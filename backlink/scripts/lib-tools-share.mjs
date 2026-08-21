@@ -13,13 +13,32 @@
  * 本模块从不输入密码。面板未登录就明确报错并停下，登录是机主自己在自己的 Chrome 里做的事。
  */
 import { firstJson, opencli } from './opencli-core.mjs';
+import { readFileSync } from 'node:fs';
 
 export const DEFAULT_DASHBOARD = 'https://dash.proxy.example.com/zh-Hans/#/page/m/home';
 
 // 卡片按自己的标签识别，不按位置：面板按订阅顺序渲染，加一个套餐或到期一个就会错位。
+/**
+ * Skill 根目录的 `.env`（已被 .gitignore 排除）里存放面板令牌等账号配置。
+ * Node 不会自动加载它，而这些脚本是直接 `node scripts/x.mjs` 跑的，没有外层加载器，
+ * 所以在这里读一次。**已存在的环境变量优先**，不覆盖调用方显式传入的值。
+ */
+function loadSkillEnv() {
+  try {
+    const file = new URL('../.env', import.meta.url);
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)$/);
+      if (!m) continue;
+      const value = m[2].trim().replace(/^["']|["']$/g, '');
+      if (value && process.env[m[1]] === undefined) process.env[m[1]] = value;
+    }
+  } catch { /* 没有 .env 是正常情况，走面板登录即可 */ }
+}
+loadSkillEnv();
+
 export const TOOLS = {
-  similarweb: { label: /PRO\s*全球版|similarweb/i, origin: 'sim.proxy.example.com', name: 'Similarweb PRO' },
-  semrush:    { label: /GURU|地区数据库|semrush/i,  origin: 'sem.proxy.example.com', name: 'Semrush GURU' },
+  similarweb: { label: /PRO\s*全球版|similarweb/i, origin: 'sim.proxy.example.com', name: 'Similarweb PRO', tokenEnv: 'SIM_GMITM' },
+  semrush:    { label: /GURU|地区数据库|semrush/i,  origin: 'sem.proxy.example.com', name: 'Semrush GURU', tokenEnv: 'SEM_GMITM' },
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -47,6 +66,32 @@ export async function launchTool({
   const evalPage = async (expression, timeoutMs = 60_000) =>
     firstJson((await opencli(['browser', session, 'eval', expression], { env, timeoutMs })).stdout);
 
+  // ── 直连兜底 ───────────────────────────────────────────────────────────────
+  // 面板的 dashboard 登录态**会单独掉**，而工具域的会话令牌此时往往还活着
+  // （2026-08-21 实测：dashboard 判为未登录，同一时刻带令牌直连 sem 域正常出数）。
+  // 所以令牌在环境里就先走直连，省掉整套面板交互，也省掉节点挑选。
+  // **令牌是密钥**：只从环境读，永远不要打印、不要写进 .rankup、不要提交。
+  // 代价：直连拿不到订阅到期与配额（面板才有），state 里这几项为 null，
+  // 调用方的 expiryWarning() 因此静默——这是已知取舍，不是 bug。
+  const directToken = (process.env[tool.tokenEnv] || '').trim();
+  if (directToken) {
+    const entry = `https://${tool.origin}/home/?__gmitm=${encodeURIComponent(directToken)}`;
+    await opencli(['browser', session, 'open', entry], { env, timeoutMs: 90_000 });
+    await sleep(Math.max(4, Number(wait)) * 1000);
+    const here = await evalPage('(() => JSON.stringify({ url: location.href, title: document.title, len: (document.body?.innerText||"").trim().length }))()');
+    const onTool = (() => { try { return new URL(here.url).hostname.endsWith(tool.origin); } catch { return false; } })();
+    if (onTool && here.len > 40) {
+      return {
+        tool,
+        state: { loggedIn: true, cards: [], expiry: null, daysLeft: null, quotas: [], via: 'direct-token' },
+        landed: { url: scrub(here.url), title: here.title },
+        evalPage, env, index: -1,
+      };
+    }
+    // 直连没成立就继续走面板，令牌可能已过期。**不要在这里抛错**——
+    // 抛了就把一条还能走的路（面板登录态尚在）也堵死了。
+  }
+
   await opencli(['browser', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
   await sleep(wait * 1000);
 
@@ -70,6 +115,32 @@ export async function launchTool({
             `See references/authorized-data-sources.md → "节点会挂，会话会焊死".`,
         );
       }
+    }
+  }
+
+  // 面板是 Angular SPA，首屏经常要 20-40 秒才渲染，期间 body.innerText 是空白。
+  // **空白页和「未登录」在这里长得一模一样**，而下面的 loggedIn 判据（没有卡片 = 未登录）
+  // 会把前者读成后者，抛出一条「请手动登录」——于是人跑去看，发现明明是登录着的。
+  // 2026-08-21 实测：连抛两次，reload 一次之后面板正常显示订阅到期 2027-02-21。
+  // 所以先轮询等「渲染完成」，只有渲染完了才允许判断登录态。
+  const readPanel = () => evalPage(`(() => {
+    const text = document.body.innerText.replace(/\\s+/g, ' ');
+    return JSON.stringify({ len: text.trim().length, hasCard: /打开/.test(text), text: text.slice(0, 200) });
+  })()`);
+  {
+    const deadline = Date.now() + Math.max(60, Number(wait) * 4) * 1000;
+    let seen = await readPanel();
+    while (!seen.hasCard && Date.now() < deadline) {
+      await evalPage(`(() => { location.reload(); return JSON.stringify({ r: 1 }); })()`).catch(() => {});
+      await sleep(12_000);
+      seen = await readPanel();
+    }
+    if (!seen.hasCard && seen.len < 40) {
+      throw new Error(
+        'Tools Share panel never rendered (body is blank after reloads). This is NOT a logged-out panel — '
+        + 'a logged-out one still renders text. Most likely a dead node or a slow SPA boot; '
+        + 'open the panel by hand in the owner\'s Chrome and check, or retry with a fresh --session.',
+      );
     }
   }
 
@@ -97,6 +168,7 @@ export async function launchTool({
   })()`);
 
   if (!state.loggedIn) {
+    // 到这里页面确定已经渲染过了（上面的轮询保证），所以「没有卡片」才真的意味着未登录。
     throw new Error(
       `Tools Share is not logged in for this Chrome profile. Sign in manually at ${dashboardUrl} — ` +
         'this script does not handle credentials.',
