@@ -57,8 +57,8 @@ httpOnly 会话**故意**不让 JS 读到，OpenCLI 也没有导出 cookie 的�
 
 ```bash
 S="webcafe-serp"          # Bash tool 里用描述性常量，不要用 $$（每次调用 PID 都变）
-opencli browser "$S" --window background open "https://seo.web.cafe/serp/"
-opencli browser "$S" --window background eval '(async()=>{ /* fetch(..., {credentials:"include"}) */ })()'
+opencli browser "$S" open "https://seo.web.cafe/serp/"
+opencli browser "$S" eval '(async()=>{ /* fetch(..., {credentials:"include"}) */ })()'
 ```
 
 写法与令牌提取见 [`seo-webcafe.md`](references/seo-webcafe.md) 的「httpOnly 会话」一节。
@@ -330,8 +330,12 @@ npx skills add example-owner/yan-skills --skill opencli -g -y   # 未安装时
    `$$` 在 Node 脚本里安全（同一个进程），在 Claude Code 的 Bash tool 里**每次调用都变**——
    第一条命令 `open` 的会话名和第二条 `eval` 的对不上，`eval` 对着空白新标签页执行。
    用描述性字面常量（`naver-birthstone`），或把 `S=$(uuidgen | cut -c1-8)` 存进文件再读回。
-3. **默认加 `--window background`**，标志位置在会话名和子命令之间。它不是无头模式，
-   不会触发反爬，也不抢焦点。
+3. **不要加 `--window foreground`。** 后台是默认值，不需要显式传——它开在用户当前那个
+   窗口里，不抬窗口、不切走他正在看的标签页，也不是无头模式（不会触发反爬）。
+   前台会**把用户的活动标签页切走**，只有需要他亲自过验证码时才用。
+   要把标签页完全挪出用户窗口用 `--window isolated`。
+   （需要 OpenCLI 扩展 ≥ 1.0.27，`opencli doctor` 那行就是判据；旧版默认是前台，
+   那种环境下每条命令都要显式带 `--window background`。）
 4. **用完 `opencli browser <session> close`；sub agent 必须在退出前显式关。**
    崩溃时不会自动清理，残留会话在用户 Chrome 里看起来就是别人正在做的活儿。
 
