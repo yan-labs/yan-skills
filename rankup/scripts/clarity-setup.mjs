@@ -8,7 +8,7 @@
  *   node <rankup-skill-dir>/scripts/clarity-setup.mjs status
  *
  *   # 为指定域名创建新项目，返回 project ID
- *   node <rankup-skill-dir>/scripts/clarity-setup.mjs create --site example.com --name example-site
+ *   node <rankup-skill-dir>/scripts/clarity-setup.mjs create --site example.com --name example
  *
  * 标志：
  *   --site <域名>     要追踪的域名（不带协议，例如 example.com）

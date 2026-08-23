@@ -8,7 +8,7 @@
  *   node <rankup-skill-dir>/scripts/ahrefs-setup.mjs status
  *
  *   # 为指定域名创建新项目
- *   node <rankup-skill-dir>/scripts/ahrefs-setup.mjs create --site example.com --name example-site
+ *   node <rankup-skill-dir>/scripts/ahrefs-setup.mjs create --site example.com --name example
  *
  *   # 通过 GSC 验证项目所有权
  *   node <rankup-skill-dir>/scripts/ahrefs-setup.mjs verify --site example.com
