@@ -20,14 +20,14 @@
 CLI 与扩展**两半都要装我们的**：
 
 ```bash
-npm i -g https://github.com/example-owner/OpenCLI/releases/download/v1.8.6-custom.1/opencli-cli-1.8.6-custom.1.tgz
+npm i -g https://github.com/example-owner/OpenCLI/releases/download/v1.8.7-custom.1/opencli-cli-1.8.7-custom.1.tgz
 # 扩展：下载 opencli-extension-v*.zip 解压 →
 #   chrome://extensions → 开发者模式 → 加载已解压的扩展程序
 #   并把 Chrome 应用商店那个 OpenCLI 移除或停用（两个都装会一起连守护进程互相打架）
 ```
 
 **只装 CLI 不换扩展是最容易踩的坑**：命令全都能跑，行为却是上游的——
-默认前台、自己开窗口、抢走活动标签页。`opencli doctor` 会在扩展低于 1.0.27 时主动报这一条。
+默认前台、自己开窗口、抢走活动标签页。`opencli doctor` 会在扩展低于 1.0.28 时主动报这一条。
 
 ## 先确认你在跑哪一个
 
