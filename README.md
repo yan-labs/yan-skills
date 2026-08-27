@@ -28,15 +28,23 @@ npx skills add example-owner/yan-skills -g --all
 | [`backlink`](backlink/) | 外链与**登录态数据** | 去哪发、能不能发、发完有没有真的生效 |
 | [`opencli`](opencli/) | 浏览器与**取数的底层** | 怎么把用户那个已登录的 Chrome 开对，怎么不让两个任务抢同一个标签页 |
 
-小游戏每日自动化由 [`game-opportunity-collect`](game-opportunity-collect/) 和
-[`game-opportunity-decision`](game-opportunity-decision/) 两张 10 项 Checklist 分别验收采集与决策；
+小游戏每日自动化由 [`game-opportunity`](game-opportunity/) 的 `collect-checklist` 和
+`decision-checklist` 两种模式分别执行 10 项采集与决策验收；
 详细规则统一维护在 [`game-opportunity`](game-opportunity/) 中。
 
 ---
 
 ## `rankup` — 网站全生命周期总控
 
-版本 `2.52.0`。它不重复实现 Wrangler、Stripe 或趋势工具，它负责把这些能力串成一条长期可维护的工作流，并且记住你在每个项目上做过什么。小游戏站另有一条从新词监控、iframe 供给、可玩页面、广告到持续迭代的[专用链路](rankup/references/game-sites.md)。
+版本 `2.56.0`。它不重复实现 Wrangler、Stripe 或趋势工具，它负责把这些能力串成一条长期可维护的工作流，并且记住你在每个项目上做过什么。小游戏站另有一条从新词监控、iframe 供给、可玩页面、广告到持续迭代的[专用链路](rankup/references/game-sites.md)。
+
+登录态数据平台可以直接走薄 CLI，把一次探路沉淀成可续跑清单：
+
+```bash
+npx @example-owner/rankup catalog semrush --json
+npx @example-owner/rankup capture semrush keyword-overview --keyword "photo signature resizer" --db us --out-dir .rankup/provider-audit/keyword-us --session rankup-semrush-keyword
+npx @example-owner/rankup audit similarweb --manifest .rankup/provider-audit/similarweb.json --out-dir .rankup/provider-audit/live/similarweb --session rankup-similarweb-audit --resume
+```
 
 ### 它覆盖的十二个阶段，分五个大阶段
 
