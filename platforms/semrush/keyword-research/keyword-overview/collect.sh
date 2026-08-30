@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Semrush Keyword Research · Keyword Overview 双证人采集（见同目录 PAGE.md）
+# 用法: collect.sh [keyword] [db]
+#   keyword 默认 "graphic design"（空格自动转 +）
+#   db      默认 us
+# 配额纪律: ground-truth.mjs 自动持机器级 semrush 锁; 同一时刻只允许一个采集者。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR" && git rev-parse --show-toplevel)"
+
+KW="${1:-graphic design}"
+DB="${2:-us}"
+Q="${KW// /+}"
+SLUG="${KW// /-}"
+OUT="$ROOT/backlink/evidence/ground-truth/semrush-keywordoverview-${SLUG}-$(date +%Y%m%d-%H%M%S)"
+
+URL="https://sem.proxy.example.com/analytics/keywordoverview/?db=${DB}&q=${Q}"
+
+exec node "$ROOT/backlink/scripts/ground-truth.mjs" \
+  --url "$URL" \
+  --out "$OUT" \
+  --budget 240
