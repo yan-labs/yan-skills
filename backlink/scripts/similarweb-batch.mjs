@@ -1,37 +1,48 @@
 #!/usr/bin/env node
 /**
- * similarweb-batch.mjs —— 一次登录，批量测流量。
+ * similarweb-batch.mjs —— 一次登录，批量**采集**流量证据。只采集，不判断。
  *
  * 为什么要有它：`similarweb-query.mjs` 每跑一个域名都要重走一遍「开面板 → 选节点 →
  * 点打开 → 等落地」，实测单域名 27 秒，其中 20 秒是启动。批量筛选外链目标动辄几百个
  * 域名，按单域名脚本跑要三个多小时，而这套面板是**共享订阅、随时会到期**的，
  * 慢就等于拿不到。本脚本把启动做一次，之后只换 hash 路由，单域名摊到 6-10 秒。
  *
+ * **输出是证据，不是判决。** 每域一行 JSONL：
+ *   { domain, totalVisits, globalRank, countryRank,
+ *     parse: parsed|no-data-marker|none, stopReason, rawExcerpt,
+ *     evidence: { screenshot, raw, screenshotError }, error, checkedAt }
+ * `pass/fail/below-floor` 不再产出——「查不到数据」只是数据源明说了空态
+ * （stopReason: empty-state），是不是低流量由 AI 拿证据（截图 + 原文）下判；
+ * 超时/不稳定/异常是「这次没测成」，**绝不能当成任何结论**。
+ * 行契约与完成语义见 lib-batch-evidence.mjs。
+ *
  * 三条硬约束，照抄别改：
  *   1. **同步前台跑，不许后台化。** 这是一长串网络调用，后台化之后没有任何东西会叫醒
  *      调用方，任务会在写下零行输出的情况下"完成"。要跑很久就调大超时，不要放后台。
- *   2. **每测完一个域名立刻追加写盘（JSONL）。** 中途挂掉时已测的部分必须留下。
- *   3. **可续跑。** 启动时读一遍输出文件，已有的域名直接跳过。
+ *   2. **每测完一个域名立刻追加写盘（JSONL）**，同时把该域采集时刻的正文全文与截图
+ *      落进 `<out>.evidence/`。中途挂掉时已测的部分必须留下现场。
+ *   3. **可续跑。** 启动时读一遍输出文件，stopReason 已完成（stable/empty-state）的
+ *      域名直接跳过；未完成（unstable/timeout/exception）的重测。旧格式行
+ *      （verdict 字段）按 legacy 规则识别，verdict=error 视为未完成。
  *
- * 「查不到数据」本身就是结论，不是失败：Similarweb 有测量下限，落在下限之下的站
- * 就是流量小到不值得为它填表。这类记为 `verdict: "below-floor"`，照样写进输出。
- *
- * **而且必须正面认出它，不能靠超时兜底。** 下限之下的域名页面是**正常渲染完成**的，
- * 只是把指标区换成了「抱歉，未找到与该搜索匹配的内容」+ 一排 N/A。第一版只认
- * 「总访问量」，于是每个这类域名都白等满一整个超时——单域名从 5 秒涨到 45 秒，
- * 而这类域名恰恰是批量筛选里最多的那一档。判据：**「没有数据」几乎总有一个自己的
- * 页面形态，去把那句话找出来，不要用超时代替它。**
+ * 「没有数据」的空态**必须正面认出，不能靠超时兜底**。下限之下的域名页面是**正常渲染
+ * 完成**的，只是把指标区换成了「抱歉，未找到与该搜索匹配的内容」+ 一排 N/A。第一版只认
+ * 「总访问量」，于是每个这类域名都白等满一整个超时。判据：**「没有数据」几乎总有一个
+ * 自己的页面形态，去把那句话找出来，不要用超时代替它。**
  *
  * 用法：
  *   node scripts/similarweb-batch.mjs --domains-file d.txt --out traffic.jsonl [--session x] [--node 3]
+ *   # 证据落在 traffic.jsonl.evidence/<domain>.png / .txt
  *
- * 已验证：2026-08-20。
+ * 截图链路（opencli browser screenshot）2026-08-30 重构后尚未实盘验证；
+ * 拍不到时行内记 screenshotError，不影响采集本身。
  */
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { resolveSession, parseFlags, showHelpIfRequested, required, validateSession } from './opencli-core.mjs';
+import { resolveSession, parseFlags, showHelpIfRequested, required, validateSession, opencli } from './opencli-core.mjs';
 import { captureStable, expiryWarning, gotoInTool, launchTool, redactSecrets } from './lib-tools-share.mjs';
 // 解析只有一份，住在 lib-similarweb.mjs。**不要在这里再抄一份 deriveMetrics。**
 import { deriveMetrics } from './lib-similarweb.mjs';
+import { isRowComplete, rawExcerptOf, screenshotPaths, writeRawEvidence } from './lib-batch-evidence.mjs';
 
 const flags = parseFlags(process.argv.slice(2));
 showHelpIfRequested(flags, import.meta.url);
@@ -40,7 +51,7 @@ const session = resolveSession(flags, 'sw-batch', 'similarweb');
 const appOrigin = (process.env.TOOLS_SHARE_APP_ORIGIN || 'https://sim.proxy.example.com').replace(/\/+$/, '');
 // settle 与超时在 2026-08-24 调大过一次，**不要为了快调回去**：占位值本身是稳定的，
 // 两次快读之间它根本不变，「连读两次一致」这条判据在小 settle 下整个失效
-// （同一天 semrush-batch 就是这么把 3 个正常站判成没流量的）。
+// （同一天 semrush-batch 就是这么把 3 个正常站的读数读成空的）。
 const perDomainTimeout = Math.max(10_000, Number(flags['domain-timeout'] || 75) * 1000);
 const settle = Number(flags.settle || 6);
 
@@ -63,16 +74,15 @@ const wanted = [];
   }
 }
 
-// 续跑：已经写过的域名不再测。
+// 续跑：已完成的域名不再测。**未完成不算跑过**——它是「这次没测成」，不是结论。
+// 把它当已完成会让一次会话挂掉造成的整段空洞永久固化下来，而且完全看不出来。
 const done = new Set();
 if (existsSync(outPath)) {
   for (const line of readFileSync(outPath, 'utf8').split('\n')) {
     if (!line.trim()) continue;
     try {
       const r = JSON.parse(line);
-      // **error 不算跑过。** 它是「这次没测成」，不是结论。把它当已完成会让一次会话
-      // 挂掉造成的整段空洞永久固化下来，而且完全看不出来——输出行数是齐的。
-      if (r.verdict !== 'error') done.add(r.domain);
+      if (isRowComplete(r)) done.add(r.domain);
     } catch { /* 半行，忽略 */ }
   }
 }
@@ -100,12 +110,34 @@ if (subscription.warning) console.error(`[batch] ${subscription.warning}`);
 
 const ROUTE = '/#/digitalsuite/websiteanalysis/overview/website-performance/*/999/28d?webSource=Total&key=';
 
+/**
+ * 该域采集时刻的现场：正文全文进 raw 文件，截图一张进 evidence 目录。
+ * 两者都是尽力而为——现场拿不全要记下为什么，但不能反过来毁掉这一行采集。
+ */
+async function captureEvidence(domain, bodyText) {
+  const evidence = { screenshot: null, raw: null, screenshotError: null };
+  if (bodyText) {
+    try {
+      evidence.raw = writeRawEvidence({ outPath, domain, text: bodyText, redact: redactSecrets });
+    } catch (e) { console.error(`[batch] raw evidence failed for ${domain}: ${redactSecrets(e.message || e)}`); }
+  }
+  const shot = screenshotPaths(outPath, domain);
+  try {
+    await opencli(['browser', launched.session || session, 'screenshot', shot.abs], { env: launched.env, timeoutMs: 60_000 });
+    evidence.screenshot = shot.rel;
+  } catch (e) {
+    evidence.screenshotError = redactSecrets(e.message || String(e)).slice(0, 300);
+  }
+  return evidence;
+}
+
 let n = 0;
-let consecutiveErrors = 0;
+let consecutiveIncomplete = 0;
 for (const domain of todo) {
   n += 1;
   const startedAt = Date.now();
   let row;
+  let lastRead = null;
   try {
     await gotoInTool(evaluate, `${appOrigin}${ROUTE}${encodeURIComponent(domain)}`, settle);
     // 轮询认「总访问量」——那是只有数据渲染完才出现的内容词。左侧导航里的「网站表现」
@@ -113,23 +145,25 @@ for (const domain of todo) {
     //
     // **认到内容词也还不算数。** 「总访问量」和空态文案都会在真实数字水合之前
     // 先出现一会儿，此时读到的是占位值。2026-08-23 实测：月访问 35 万的
-    // mmradar.gg 被记成 below-floor（totalVisits: null）。所以要连读到**指纹一致**
-    // 才收下——数值要两次一致，空态标记要三次，因为「没有数据」在加载中途出现得更频繁，
-    // 而它一旦记成 below-floor 就是终局（续跑不会重测）。
+    // mmradar.gg 被读成 totalVisits: null。所以要连读到**指纹一致**才收下——
+    // 数值要两次一致，空态标记要三次，因为「没有数据」在加载中途出现得更频繁。
     const settled = await captureStable({
-      read: () => evaluate(`(() => ({
+      read: async () => {
+        const s = await evaluate(`(() => ({
         url: location.href,
         ready: /总访问量/.test(document.body?.innerText || ''),
         noData: /抱歉，未找到与该搜索匹配的内容|没有足够的数据|Not enough data|我们没有此网站的数据/.test(document.body?.innerText || ''),
         bodyText: (document.body?.innerText || '').slice(0, 20000)
-      }))()`),
+      }))()`);
+        lastRead = s;
+        return s;
+      },
       fingerprint: (s) => {
         if (!String(s?.url || '').includes(`key=${encodeURIComponent(domain)}`)) return null;
         if (s.ready) {
           const m = deriveMetrics(s.bodyText.split(/\n+/).map((l) => l.trim()).filter(Boolean));
           // **「标签在、一个字段都没解析出来」= 还没渲染，永远不收。**
-          // 旧代码会让它稳定通过并记成 below-floor —— 同一天 semrush-batch 就是这么
-          // 把 AS 29 / 38 / 22 三个正常站判成「没流量」的。超时了记 error，续跑会重测。
+          // 旧代码会让它稳定通过并把空读数当采集完成。超时了记未完成，续跑会重测。
           if (Object.values(m).every((v) => v === null)) return s.noData ? 'no-data' : null;
           return JSON.stringify(m);
         }
@@ -140,51 +174,72 @@ for (const domain of todo) {
       timeoutMs: perDomainTimeout - (Date.now() - startedAt),
       intervalMs: Number(flags['stable-interval'] || 3) * 1000,
     });
-    const captured = settled.stable ? settled.capture : null;
-    if (!captured) {
-      // **超时不是结论，是这次没测成。** 记 error，下次续跑会重测。
-      // 曾经把它记成 below-floor，结果一个自然流量 2.4K 的站被判成「没流量」——
-      // 渲染慢和没有数据在超时这一刻长得一模一样，而两者的结论正好相反。
-      // 只有数据源**明说**「未找到匹配内容」且这句话稳定不变，才算 below-floor。
+    const bodyText = settled.capture?.bodyText ?? lastRead?.bodyText ?? '';
+    const evidence = await captureEvidence(domain, bodyText);
+    const base = {
+      domain,
+      rawExcerpt: rawExcerptOf(redactSecrets(bodyText)),
+      evidence,
+      checkedAt: new Date().toISOString(),
+    };
+    if (!settled.stable) {
+      // **超时/不稳定不是结论，是这次没测成。** 记未完成，下次续跑会重测。
+      // 曾经把它当「没有数据」，结果一个自然流量 2.4K 的站被写成空读数——
+      // 渲染慢和没有数据在超时这一刻长得一模一样，而两者的含义正好相反。
       row = {
-        domain,
-        verdict: 'error',
+        ...base,
         totalVisits: null,
+        globalRank: null,
+        countryRank: null,
+        parse: 'none',
+        stopReason: settled.fingerprint ? 'unstable' : 'timeout',
         error: settled.fingerprint
           ? `unstable: the page kept changing across ${settled.reads} reads (values still hydrating)`
           : 'timeout: no parseable metric and no empty-state marker',
-        checkedAt: new Date().toISOString(),
       };
     } else if (settled.fingerprint === 'no-data') {
-      // 页面正面写了「未找到匹配内容」，而且连着三次都这么写：这才是真的在测量下限之下。
-      row = { domain, verdict: 'below-floor', totalVisits: null, globalRank: null, countryRank: null, checkedAt: new Date().toISOString() };
+      // 页面正面写了「未找到匹配内容」，而且连着三次都这么写。这是**数据源自己的空态**，
+      // 采集到此完成——它是不是「流量太小」由 AI 对着截图和原文下判，脚本不下。
+      row = { ...base, totalVisits: null, globalRank: null, countryRank: null, parse: 'no-data-marker', stopReason: 'empty-state', error: null };
     } else {
-      const lines = captured.bodyText.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+      const lines = settled.capture.bodyText.split(/\n+/).map((l) => l.trim()).filter(Boolean);
       const m = deriveMetrics(lines);
-      const v = m.totalVisits;
       row = {
-        domain,
-        verdict: v === null ? 'below-floor' : v >= 100 ? 'pass' : 'fail',
-        totalVisits: v,
+        ...base,
+        totalVisits: m.totalVisits,
         globalRank: m.globalRank,
         countryRank: m.countryRank,
-        checkedAt: new Date().toISOString(),
+        parse: 'parsed',
+        stopReason: 'stable',
+        error: null,
       };
     }
   } catch (error) {
-    row = { domain, verdict: 'error', totalVisits: null, error: redactSecrets(error.message || error), checkedAt: new Date().toISOString() };
+    const evidence = await captureEvidence(domain, lastRead?.bodyText).catch(() => ({ screenshot: null, raw: null, screenshotError: 'evidence capture itself failed' }));
+    row = {
+      domain,
+      totalVisits: null,
+      globalRank: null,
+      countryRank: null,
+      parse: 'none',
+      stopReason: 'exception',
+      rawExcerpt: rawExcerptOf(redactSecrets(lastRead?.bodyText ?? '')),
+      evidence,
+      error: redactSecrets(error.message || error),
+      checkedAt: new Date().toISOString(),
+    };
   }
   appendFileSync(outPath, `${JSON.stringify(row)}\n`, 'utf8');
-  // 熔断：会话一旦挂了，后面每一个域名都要付满一整个超时，而且全部记成 error。
+  // 熔断：会话一旦挂了，后面每一个域名都要付满一整个超时，而且全部记成未完成。
   // 实测挂过一次，连烧 48 个域名 60 秒。**连续失败就停下换新会话，不要跑完整张表。**
-  if (row.verdict === 'error') {
-    consecutiveErrors += 1;
-    if (consecutiveErrors >= 5) {
-      console.error(`[batch] ABORT: ${consecutiveErrors} consecutive errors — the browser session is dead, not the domains. Rerun with a fresh --session; error rows are retried automatically.`);
+  if (!isRowComplete(row)) {
+    consecutiveIncomplete += 1;
+    if (consecutiveIncomplete >= 5) {
+      console.error(`[batch] ABORT: ${consecutiveIncomplete} consecutive incomplete rows — the browser session is dead, not the domains. Rerun with a fresh --session; incomplete rows are retried automatically.`);
       process.exit(3);
     }
-  } else consecutiveErrors = 0;
-  console.error(`[batch] ${n}/${todo.length} ${domain} → ${row.verdict}${row.totalVisits !== null && row.totalVisits !== undefined ? ` (${row.totalVisits})` : ''} ${Math.round((Date.now() - startedAt) / 1000)}s`);
+  } else consecutiveIncomplete = 0;
+  console.error(`[batch] ${n}/${todo.length} ${domain} → ${row.stopReason}${row.totalVisits !== null && row.totalVisits !== undefined ? ` (${row.totalVisits})` : ''} ${Math.round((Date.now() - startedAt) / 1000)}s`);
 }
 console.error('[batch] done');
 } finally {
