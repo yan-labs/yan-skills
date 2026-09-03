@@ -37,15 +37,14 @@ GA4 在批 A：媒体资源的数据流 URL 只是展示用途，换域名不用
    不按你所在地填——报表的「昨天」按这个时区切。
 2. **建网站数据流**：填当前可访问的 URL（预览域也可以），拿到 **Measurement ID**（形如 `G-XXXXXXXXXX`）。
    这是公开值，会出现在页面 HTML 里，不是秘密；但**逐站不同，记到 `<project>/.rankup/integrations.md`**。
-3. **注入，三选一**：
-   - **gtag（延迟加载，推荐）**：用 `requestIdleCallback`（不支持的浏览器回退 `setTimeout 3500ms`）
-     在主线程空闲时动态插入 `gtag.js`。GA4 不需要在首屏之前加载——它采集的是会话级数据，
-     晚几秒加载不丢数据但 LCP 完全不受影响。**「GA 脚本拖 LCP」不是推迟接入的理由，
-     延迟加载就解决了。**【实测 2026-09-03，example.com】
-   - **gtag（同步）**：官方 snippet 原样放进 `<head>`，走同意门槛的统一加载入口（见
-     [`integrations.md`](integrations.md)「同意门槛：把不加载做成结构」）。snippet 里
+3. **注入**（gtag 或 Zaraz 二选一）：
+   - **gtag 一律延迟加载，禁止同步注入**。用 `requestIdleCallback`（不支持的浏览器回退
+     `setTimeout 3500ms`）在主线程空闲时动态插入 `gtag.js`。GA4 采集的是会话级数据，
+     晚几秒加载不丢任何数据，LCP 完全不受影响。snippet 里
      `function gtag(){dataLayer.push(arguments)}` 那个 `arguments` 是契约，别改写成箭头函数
      （同文件「第三方 snippet 里写法很旧的地方，往往是契约」）。
+     **「GA 脚本拖 LCP」不是推迟接入 GA4 的理由——延迟加载就完了，以后不要再因为这个
+     把 GA4 标 ❌。**【实测 2026-09-03】
    - **Cloudflare Zaraz**：站点已在 Cloudflare 上时，Zaraz → 添加工具 → Google Analytics 4 → 填 Measurement ID。
      仓库零代码，埋点由边缘注入；代价是不受你的同意门槛管辖、字节要照记
      （同文件「边缘注入型的分析」）。同意门槛做在站内的选 gtag，站内没有同意条的选 Zaraz。
