@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "name": "rankup",
-  "version": "3.13.2",
-  "releasedAt": "2026-09-13T21:00:00.000Z",
+  "version": "3.13.3",
+  "releasedAt": "2026-09-13T22:00:00.000Z",
   "source": "example-owner/yan-skills",
   "manifestUrl": "https://raw.githubusercontent.com/example-owner/yan-skills/main/rankup/skill.json"
 }
