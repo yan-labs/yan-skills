@@ -60,6 +60,7 @@ npx skills add example-owner/yan-skills -g --all
 | 「生成 logo / 吉祥物 / og 图 / 内页配图 / 用户场景图 / 手绘插画」 | [`imagegen`](imagegen/) |
 | 「让 Codex 在后台跑一轮」 | [`codex`](codex/) |
 | 「写文章 / 改稿 / 写文案 / 写脚本 / 去 AI 味 / 翻译 / 摘要 / 排版」 | [`write`](write/) |
+| 「example.com 的 model 页 / blog / 模型对比 / 产品对比，把页面内容写出来」 | [`blog`](blog/) |
 | 「skill 没生效 / 目录重复 / 链接坏了」 | [`skill-link-check`](skill-link-check/) |
 
 三条容易走错的边界：
@@ -290,6 +291,8 @@ Cloudflare-first：SSR 与 API 走 Workers，事务数据走 D1，文件与导�
 
 ## `backlink` — 外链与登录态数据
 
+版本 `3.3.1`。
+
 `SKILL.md` 是 XML 结构的 v3.0。理由写在文件开头：这个 Skill 的主体是法则和路由，而一条容易被略过的法则，就是一条会被违反的法则。打了标签的块，让「我刚才违反了哪一条」这个问题有名字可答。
 
 **34 个脚本 + 19 篇方法论 + 4 个机读数据文件。**
@@ -368,7 +371,7 @@ candidate → qualified → filled → submitted → public → indexed@<engine>
 
 ## `opencli` — 浏览器与取数的底层
 
-版本 `1.0.0`。**用其它 Skill 之前先装它**——`rankup` 和 `backlink` 的浏览器动作全部落在这一层，规则集中在这里，那两个 Skill 只留判据和指针。
+版本 `1.8.2`。**用其它 Skill 之前先装它**——`rankup` 和 `backlink` 的浏览器动作全部落在这一层，规则集中在这里，那两个 Skill 只留判据和指针。
 
 配套的 OpenCLI 本体也是我们自己维护的构建（[example-owner/OpenCLI](https://github.com/example-owner/OpenCLI)，Apache-2.0），**不要用 Chrome 应用商店那个版本**，理由见[前置依赖](#装-opencli-cli--浏览器扩展)。
 
@@ -411,11 +414,15 @@ KD 与 SERP、用 Semrush 核对搜索量、检查可玩供给，结果统一写
 `node game-opportunity/scripts/game-opportunity.mjs daily`，最终生成带候选链接和
 `develop / research / watch` 决策的 `latest.md` 与 `latest.json`。
 
-### [`skill-link-check`](skill-link-check/) — Skill 目录审计
+### [`blog`](blog/) — example.com 文章类页面流程（非通用）
+
+我们自己的文章做法：X 调研交 Grok、资料采集交 Claude、成文交 Gemini 3.8 Flash、review 交 Claude Sonnet；不自编、只拼有出处的资料；页面必备 YouTube iframe、X 评论墙、参数/对比表、Prompt 集合卡与引导 card；最后用哥飞评分、AITDK、ChatGPT 匿名问答评判。与 `rankup`、`agent-fleet`、`write`、`gefei`、`opencli`、`design` 联动。
 
 ### [`write`](write/) — 中文写作唯一入口
 
 写文章、改稿、写文案与脚本、标题钩子、翻译摘要、公众号排版和去 AI 味都从这里进。主文件只做路由，按情形读 `references/` 里的细则（素材、塑形、按拍推进、长文笔法、文案、标题、翻译排版）；成稿一律过内置中文体检 `scripts/check.py`（硬禁项、节奏统计、字符清理）。依赖 Python 3。
+
+### [`skill-link-check`](skill-link-check/) — Skill 目录审计
 
 检查 `.agents/skills` 和 `.claude/skills` 是否遵守「前者存真源、后者用符号链接镜像」的约定，输出孤儿目录、缺失链接、重复目录、断链和错误目标，给出需人工复核的修复命令。支持 JSON 证据输出。它只报告，不动你的目录。
 
