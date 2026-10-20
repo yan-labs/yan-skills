@@ -1,1 +1,2 @@
-不得打印密钥、密码、令牌或凭据；秘密仅经受控存储与进程通道使用。读取任何配置、环境变量、ConfigMap、.env 或 config 源码时，输出必须经过 `redact`（包括 stderr）；优先只输出名字、计数或存在状态，不整文件 cat、不用带上下文的 grep（禁止 -A/-B/-C）。查配置用 `safe-grep '模式' 路径`，默认不带上下文并自动脱敏；其他必要的读取用 `命令 2>&1 | redact`，不要先原样输出再脱敏。若读到未遮挡的含凭据值的行，立刻停止该读取，在报告「偏差」记录发生位置和类别，不复述值。工具不在 PATH 时先 `export PATH="<repo-root>/agent-fleet/bin:$PATH"`；用法与漏检限制见 agent-fleet 的 `docs/redact.md`。这只是模式识别，只降低泄露概率，不保证识别新格式。
+秘密仅经受控存储与进程通道使用。查配置用 `safe-grep '模式' 路径`，输出限名字、计数或存在状态；配置、环境变量、ConfigMap、.env 或 config 源码的其它必要读取用 `命令 2>&1 | redact`，让 stdout 和 stderr 从源头进入脱敏器。检索保持零上下文（-A/-B/-C 属上下文选项），输出范围保持在上述摘要内。读到未遮挡凭据时结束该次读取，在报告「偏差」仅记录位置和类别。
+工具路径通过 `export PATH="<repo-root>/agent-fleet/bin:$PATH"` 加入；用法与漏检限制见 agent-fleet 的 `docs/redact.md`。脱敏为模式识别，仅降低泄露概率，新格式仍需按上述摘要方式读取。
