@@ -11,7 +11,7 @@
  *  - httpRequestsAdaptiveGroups：免费套餐窗口有限（常见仅最近 1~3 天，视账号），超窗口会报错，脚本会降级并在输出里标 error，不静默。
  *  - bot 分数（botScore）需 Bot Management 付费；免费套餐只能用 verifiedBotCategory + UA 家族区分，只能给“浏览器 vs 非浏览器”口径。
  *  - rumPageloadEventsAdaptiveGroups：Web Analytics 入库；空数组 = 未入库（不是 0 访问）。
- * 验证日期：2026-10-30（example.com）。
+ * 验证日期：2026-10-30。
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
