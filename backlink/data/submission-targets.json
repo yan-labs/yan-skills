@@ -1295,7 +1295,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/agentic.ai.png",
           "raw": "sw.jsonl.evidence/agentic.ai.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -9339,7 +9339,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/coolmathgames.com.png",
           "raw": "sw.jsonl.evidence/coolmathgames.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -9772,7 +9772,7 @@
       "priceCheckedAt": null,
       "status": "unverified",
       "sourceList": "flaqai/backlink_skills Free-backlink-list.md",
-      "notes": "| 585 | [https://cuspera.com/vendors#get-listed](<https://cuspera.com/vendors#get-listed>) | Cuspera : Right Software solutions for your Business Needs（cuspera.com）：是软件或 SaaS 产品目录、比较或评价平台，帮助用户发现同类工具。当前链接指向网站首页或相关功能页，具体入口需再次确认。 | — | — | | 2026-09-06 example-product run: form-not-found — genuine free 'LIST SOFTWARE' Google Form ('Listing on Cuspera and traffic will always be FREE!'), but the required 'Work Email' field's client-side validator rejected both contact@example.com and contact@example.com with 'Enter your work Email only' — appears to reject our own domain or is malfunctioning; no other genuine business email available without fabrication.",
+      "notes": "| 585 | [https://cuspera.com/vendors#get-listed](<https://cuspera.com/vendors#get-listed>) | Cuspera : Right Software solutions for your Business Needs（cuspera.com）：是软件或 SaaS 产品目录、比较或评价平台，帮助用户发现同类工具。当前链接指向网站首页或相关功能页，具体入口需再次确认。 | — | — | | 2026-09-06 example-product run: form-not-found — genuine free 'LIST SOFTWARE' Google Form ('Listing on Cuspera and traffic will always be FREE!'), but the required 'Work Email' field's client-side validator rejected both contact@example.com and team@example-product with 'Enter your work Email only' — appears to reject our own domain or is malfunctioning; no other genuine business email available without fabrication.",
       "lastProbedAt": "2026-09-06",
       "evidence": {
         "method": "anonymous-http",
@@ -11830,7 +11830,7 @@
           "windowLabel": "最后 28 天数 (As of Sep 09)",
           "screenshot": "sw.jsonl.evidence/epirus.vc.png",
           "raw": "sw.jsonl.evidence/epirus.vc.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -13064,7 +13064,7 @@
     },
     {
       "domain": "form.buzzmatic.net",
-      "route": "https://form.buzzmatic.net/public/thankyou.do",
+      "route": "https://form.buzzmatic.net/public/",
       "kind": "unknown",
       "gate": "account",
       "gates": [
@@ -13076,13 +13076,13 @@
       "priceCheckedAt": null,
       "status": "gated",
       "sourceList": "flaqai/backlink_skills Free-backlink-list.md",
-      "notes": "| 443 | [https://form.buzzmatic.net/public/thankyou.do](<https://form.buzzmatic.net/public/thankyou.do>) | form.buzzmatic.net：创业公司、独立产品或 Maker 项目发现与展示平台。当前链接指向网",
+      "notes": "| 443 | [https://form.buzzmatic.net/public/<https://form.buzzmatic.net/public/>) | form.buzzmatic.net：创业公司、独立产品或 Maker 项目发现与展示平台。当前链接指向网",
       "lastProbedAt": "2026-08-19",
       "evidence": {
         "method": "anonymous-http",
         "what": "reachable 200, gates observed: account",
         "httpStatus": 200,
-        "finalUrl": "https://form.buzzmatic.net/public/thankyou.do",
+        "finalUrl": "https://form.buzzmatic.net/public/",
         "title": null
       }
     },
@@ -13660,7 +13660,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw2.jsonl.evidence/freeonlineaigames.com.png",
           "raw": "sw2.jsonl.evidence/freeonlineaigames.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run/sw2.jsonl"
+          "jsonl": "sw2.jsonl"
         }
       }
     },
@@ -15028,7 +15028,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/gpadtester.net.png",
           "raw": "sw.jsonl.evidence/gpadtester.net.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -15366,7 +15366,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/guestbookproject.org.png",
           "raw": "sw.jsonl.evidence/guestbookproject.org.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -21686,7 +21686,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw2.jsonl.evidence/open-source-games.com.png",
           "raw": "sw2.jsonl.evidence/open-source-games.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run/sw2.jsonl"
+          "jsonl": "sw2.jsonl"
         }
       }
     },
@@ -21983,7 +21983,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw2.jsonl.evidence/originpointgames.com.png",
           "raw": "sw2.jsonl.evidence/originpointgames.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run/sw2.jsonl"
+          "jsonl": "sw2.jsonl"
         }
       }
     },
@@ -22703,7 +22703,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw2.jsonl.evidence/playlin.io.png",
           "raw": "sw2.jsonl.evidence/playlin.io.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run/sw2.jsonl"
+          "jsonl": "sw2.jsonl"
         }
       }
     },
@@ -23323,7 +23323,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/projectpedia.net.png",
           "raw": "sw.jsonl.evidence/projectpedia.net.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -24422,7 +24422,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/ryrob.com.png",
           "raw": "sw.jsonl.evidence/ryrob.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -24916,7 +24916,7 @@
       "priceCheckedAt": "2026-09-06",
       "status": "gated",
       "sourceList": "flaqai/backlink_skills Free-backlink-list.md",
-      "notes": "| 636 | [https://search.ezilon.com(收费)](<https://search.ezilon.com>) | Ezilon USA（search.ezilon.com）：是综合网站或链接目录，按分类收集和展示外部网站。当前链接指向网站首页或相关功能页，具体入口需再次确认。 | — | — | | 2026-09-06 example-product run: paid-only — free inclusion explicitly limited to non-commercial sites (gov/NGO/charity/edu); ExampleProduct does not qualify. Paid category-listing form also carries a verification-code field.",
+      "notes": "| 636 | [https://search.ezilon.com(收费)](<https://search.ezilon.com>) | Ezilon USA（search.ezilon.com）：是综合网站或链接目录，按分类收集和展示外部网站。当前链接指向网站首页或相关功能页，具体入口需再次确认。 | — | — | | 2026-09-06 example-product run: paid-only — free inclusion explicitly limited to non-commercial sites (gov/NGO/charity/edu); example-product does not qualify. Paid category-listing form also carries a verification-code field.",
       "lastProbedAt": "2026-09-06",
       "evidence": {
         "method": "anonymous-http",
@@ -25150,7 +25150,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/sentisight.ai.png",
           "raw": "sw.jsonl.evidence/sentisight.ai.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -25566,7 +25566,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/siteefy.com.png",
           "raw": "sw.jsonl.evidence/siteefy.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -30070,7 +30070,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/tooljunction.io.png",
           "raw": "sw.jsonl.evidence/tooljunction.io.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -30717,7 +30717,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/tubeonai.com.png",
           "raw": "sw.jsonl.evidence/tubeonai.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -30881,7 +30881,7 @@
           "windowLabel": null,
           "screenshot": "sw.jsonl.evidence/twelve.games.png",
           "raw": "sw.jsonl.evidence/twelve.games.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -32695,7 +32695,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/wordle0.com.png",
           "raw": "sw.jsonl.evidence/wordle0.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
@@ -33321,7 +33321,7 @@
           "windowLabel": "Mar 2026 - Aug 2026 (6 月)",
           "screenshot": "sw.jsonl.evidence/yy2k.com.png",
           "raw": "sw.jsonl.evidence/yy2k.com.txt",
-          "jsonl": "/private/tmp/claude-501/-Users-user-project/1f6f17b3-a84e-447e-8b60-5bef87b8b730/scratchpad/footprint-run2/sw.jsonl"
+          "jsonl": "sw.jsonl"
         }
       }
     },
