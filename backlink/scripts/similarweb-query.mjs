@@ -794,7 +794,7 @@ const evidenceDir = typeof flags['evidence-dir'] === 'string'
 // 面板地址与登录流程都在 lib-tools-share.mjs 里，这里不再重复一份。
 // 面板点开之后跳转到的应用域名与入口面板不是同一个 host,推导不出来,只能写死或由环境变量给。
 // Similarweb 卡片落在 sim.proxy.example.com(Semrush 是 sem.proxy.example.com)。见 references/authorized-data-sources.md。
-const appOrigin = (process.env.TOOLS_SHARE_APP_ORIGIN || 'https://sim.proxy.example.com').replace(/\/+$/, '');
+const appOrigin = (process.env.TOOLS_SHARE_APP_ORIGIN || (process.env.TOOLS_SHARE_DOMAIN ? `https://sim.${process.env.TOOLS_SHARE_DOMAIN}` : '')).replace(/\/+$/, '');
 if (!appOrigin) {
   throw new Error(
     'TOOLS_SHARE_APP_ORIGIN is not set. Point it at the origin the dashboard launches into (e.g. https://app.example.com).',

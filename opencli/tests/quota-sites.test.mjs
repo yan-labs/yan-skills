@@ -11,6 +11,7 @@ import {
 } from '../scripts/opencli-core.mjs';
 
 test('配额站收敛成固定会话名，普通站不受影响', () => {
+  process.env.TOOLS_SHARE_DOMAIN = 'proxy.example.com';
   assert.equal(quotaSession('https://sem.proxy.example.com/analytics/overview/'), 'semrush-nav');
   assert.equal(quotaSession('https://www.semrush.com/analytics/'), 'semrush-nav');
   assert.equal(quotaSession('https://sim.proxy.example.com/#/digitalsuite'), 'similarweb-nav');
@@ -25,6 +26,8 @@ test('主机名要精确匹配，不能被撞名域名骗到', () => {
   // 漏掉它等于让一部分导航绕过节流。
   assert.equal(quotaSiteOf('https://cdn.semrush.com/')?.key, 'semrush');
   assert.equal(quotaSiteOf('https://semrush.com.evil.test/'), null, '后缀撞名不算');
+  assert.equal(quotaSiteOf('https://cdn.sem.proxy.example.com/')?.key, 'semrush');
+  assert.equal(quotaSiteOf('https://sem.proxy.example.com.evil.test/'), null);
   assert.ok(QUOTA_SITES.every((s) => s.gapMs > 0), '每个配额站都要有间隔');
 });
 

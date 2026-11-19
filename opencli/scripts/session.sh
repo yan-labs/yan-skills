@@ -31,9 +31,15 @@ oc_session() {
 # 规则和 opencli-core.mjs 的 QUOTA_SITES 必须一致，改一处要同步另一处。
 oc_session_for() {
   local url="$1" base="$2"
+  if [ -n "${TOOLS_SHARE_DOMAIN:-}" ]; then
+    case "$url" in
+      *"sem.${TOOLS_SHARE_DOMAIN}"*) printf 'semrush-nav'; return 0 ;;
+      *"sim.${TOOLS_SHARE_DOMAIN}"*) printf 'similarweb-nav'; return 0 ;;
+    esac
+  fi
   case "$url" in
-    *sem.proxy.example.com*|*semrush.com*)    printf 'semrush-nav';    return 0 ;;
-    *sim.proxy.example.com*|*similarweb.com*) printf 'similarweb-nav'; return 0 ;;
+    *semrush.com*)    printf 'semrush-nav';    return 0 ;;
+    *similarweb.com*) printf 'similarweb-nav'; return 0 ;;
   esac
   oc_session "$base"
 }

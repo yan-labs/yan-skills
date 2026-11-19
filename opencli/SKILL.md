@@ -5,6 +5,8 @@ metadata:
   version: "1.8.2"
 ---
 
+安装前在本机设置 `SKILLS_SOURCE`（仓库来源）和 `OPENCLI_PACKAGE_URL`（OpenCLI 安装包地址）。共享工具地址示例使用 `proxy.example.com` 占位；运行前在本机环境设置 `TOOLS_SHARE_DOMAIN` 为实际服务域名，backlink 脚本也可写入本机 `backlink/.env`。
+
 # OpenCLI
 
 OpenCLI 把任意网站、Electron 桌面应用和外部 CLI 收敛成一条 `opencli <site> <command>`，
@@ -79,7 +81,7 @@ opencli doctor
 | 观察到 | 该做什么 |
 |---|---|
 | 命令成功但窗口/焦点行为与本文档不符 | 跑 `opencli doctor`，看 `Extension` 那行的版本 |
-| 版本 < 1.0.33 | **告诉用户他装的是应用商店版**，需要换成 [example-owner 的 Release](https://github.com/example-owner/OpenCLI/releases/latest) 里的 zip，并把商店版移除或停用 |
+| 版本 < 1.0.33 | **告诉用户他装的是应用商店版**，需要换成 example-owner 的 Release（地址见本机配置） 里的 zip，并把商店版移除或停用 |
 | `doctor` 自己就报了这条 | 照它说的做——它会打印下载地址和加载步骤 |
 | `frames` 对明明存在的跨源 iframe 返回 `[]`，不报错 | 扩展 < 1.1.0 没有 OOPIF 支持。已随 v1.9.0-custom.2 发布，装新 Release 的 tgz 并 reload 扩展即可，见第十节 |
 | `frames`/`contexts` 正常，但 `eval --frame`/`--context` 面板开合几次后静默读到主页面 | 扩展 1.1.0 的已知回归，1.1.1 已修复（`frame_not_attached` 错误码判据）。见 [`references/our-fork.md`](references/our-fork.md) |
@@ -560,16 +562,16 @@ node <opencli-skill-dir>/scripts/receiver.mjs --root . --out data/<主题>/raw
 ## 十、安装与更新
 
 ```bash
-npx skills add example-owner/yan-skills --skill opencli -g -y
+npx skills add $SKILLS_SOURCE --skill opencli -g -y
 npx skills update opencli -g -y
 ```
 
 OpenCLI 本体分两半，**两半都要装我们的构建**，来源是
-[example-owner/OpenCLI 的 Release](https://github.com/example-owner/OpenCLI/releases/latest)：
+example-owner/OpenCLI 的 Release（地址见本机配置）：
 
 ```bash
 # 1) CLI
-npm i -g https://github.com/example-owner/OpenCLI/releases/download/v1.9.0-custom.3/opencli-cli-1.9.0-custom.3.tgz
+npm i -g "$OPENCLI_PACKAGE_URL"
 
 # 2) 浏览器扩展：下载 opencli-extension-v*.zip 解压，
 #    chrome://extensions → 开启开发者模式 → 加载已解压的扩展程序

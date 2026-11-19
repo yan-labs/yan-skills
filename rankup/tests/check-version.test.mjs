@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   checkForUpdate,
+  fetchRemoteManifest,
   compareSemver,
   createInitialState,
   isCheckDue,
@@ -28,6 +29,27 @@ const localManifest = {
   manifestUrl:
     "https://raw.githubusercontent.com/example-owner/yan-skills/main/rankup/skill.json",
 };
+
+test("manifest source comes from configuration and rejects invalid sources", async () => {
+  const priorSource = process.env.SKILLS_SOURCE;
+  const priorFetch = globalThis.fetch;
+  try {
+    process.env.SKILLS_SOURCE = "fixture-owner/fixture-repo";
+    let requested;
+    globalThis.fetch = async (url) => {
+      requested = url;
+      return new Response(JSON.stringify(localManifest), { headers: { "content-type": "application/json" } });
+    };
+    await fetchRemoteManifest(localManifest);
+    assert.equal(requested, "https://raw.githubusercontent.com/fixture-owner/fixture-repo/main/rankup/skill.json");
+    process.env.SKILLS_SOURCE = "fixture-owner/../other";
+    await assert.rejects(fetchRemoteManifest(localManifest), /Set SKILLS_SOURCE/);
+  } finally {
+    globalThis.fetch = priorFetch;
+    if (priorSource === undefined) delete process.env.SKILLS_SOURCE;
+    else process.env.SKILLS_SOURCE = priorSource;
+  }
+});
 
 async function withTempProject(run) {
   const projectRoot = await mkdtemp(path.join(tmpdir(), "rankup-version-test-"));

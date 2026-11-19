@@ -115,7 +115,7 @@ export async function validReceipt(outDir, expectedRequest, acceptBounded = fals
   } catch { return false; }
 }
 function originFor(tool) {
-  return new URL(tool === 'semrush' ? (process.env.TOOLS_SHARE_APP_ORIGIN_SEMRUSH || 'https://sem.proxy.example.com') : (process.env.TOOLS_SHARE_APP_ORIGIN || 'https://sim.proxy.example.com')).origin;
+  return new URL(tool === 'semrush' ? (process.env.TOOLS_SHARE_APP_ORIGIN_SEMRUSH || (process.env.TOOLS_SHARE_DOMAIN ? `https://sem.${process.env.TOOLS_SHARE_DOMAIN}` : '')) : (process.env.TOOLS_SHARE_APP_ORIGIN || (process.env.TOOLS_SHARE_DOMAIN ? `https://sim.${process.env.TOOLS_SHARE_DOMAIN}` : ''))).origin;
 }
 function normalizeDomain(value) {
   const input = String(value || '');

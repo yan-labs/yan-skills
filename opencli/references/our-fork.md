@@ -74,11 +74,11 @@ dc992063:src/cli.ts` 核对过，合并前就已存在，不是这 50 个提交�
 
 ## 装哪一个
 
-发布在 [example-owner/OpenCLI 的 Release](https://github.com/example-owner/OpenCLI/releases/latest)，
+发布在 example-owner/OpenCLI 的 Release（地址见本机配置），
 CLI 与扩展**两半都要装我们的**：
 
 ```bash
-npm i -g https://github.com/example-owner/OpenCLI/releases/download/v1.9.0-custom.2/opencli-cli-1.9.0-custom.2.tgz
+npm i -g "$OPENCLI_PACKAGE_URL"
 # 扩展：下载 opencli-extension-v*.zip 解压 →
 #   chrome://extensions → 开发者模式 → 加载已解压的扩展程序
 #   并把 Chrome 应用商店那个 OpenCLI 移除或停用（两个都装会一起连守护进程互相打架）
