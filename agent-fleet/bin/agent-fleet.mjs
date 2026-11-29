@@ -873,7 +873,10 @@ async function main() {
         cmdStatus(rest);
         break;
       case 'status-render':
-        cmdStatus(rest, JSON.parse(readFileSync(0, 'utf8')));
+        let input = '';
+        process.stdin.setEncoding('utf8');
+        for await (const chunk of process.stdin) input += chunk;
+        cmdStatus(rest, JSON.parse(input));
         break;
       case 'say':
         cmdSay(rest);

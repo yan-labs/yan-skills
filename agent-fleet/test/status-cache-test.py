@@ -74,3 +74,20 @@ case " $* " in *' --name hit '*) printf '%s\\n' '[{"runId":"h","name":"hit","sta
     assert slow.returncode != 0 and 'FLEET_STATUS_TIMEOUT_SECONDS' in slow.stderr and '0.5 秒' in slow.stderr, slow.stderr
 
 print('status cache: concurrent running/all, expiry, failed refresh, corrupt cache, fresh reads, name scope, and timeout hint OK')
+
+
+def test_status_render_nonblocking_delayed_pipe():
+    import os, subprocess, time
+    from pathlib import Path
+    read_fd, write_fd = os.pipe()
+    os.set_blocking(read_fd, False)
+    cli = Path(__file__).resolve().parent.parent / 'bin' / 'agent-fleet.mjs'
+    proc = subprocess.Popen(['node', str(cli), 'status-render'], stdin=read_fd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    os.close(read_fd)
+    time.sleep(0.5)
+    os.write(write_fd, b'[]')
+    os.close(write_fd)
+    out, err = proc.communicate(timeout=10)
+    assert proc.returncode == 0, err.decode()
+
+test_status_render_nonblocking_delayed_pipe()
