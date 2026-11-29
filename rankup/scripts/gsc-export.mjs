@@ -184,13 +184,15 @@ function indexing() {
       const click = `(()=>{const r=Array.from(document.querySelectorAll('table tr')).find(r=>r.innerText.trim().startsWith(${JSON.stringify(cells[0])}));if(!r)return false;r.click();return true})()`
       if (cli('eval', click) !== 'true') throw new Error(`无法打开索引原因：${cells[0]}`)
       let detail = null
-      for (let n = 0; n < 8; n++) {
-        pause(900)
+      // 2026-11-13：某站的「已抓取 - 尚未编入索引」明细 8×0.9s 内未加载完，放宽到 25×1.2s；
+      // 仍未加载时只记这一条原因的总数、不丢掉整份汇总（已编入/未编入计数照常输出）。
+      for (let n = 0; n < 25; n++) {
+        pause(1200)
         const next = JSON.parse(cli('extract'))
         const table = readTable(-1)
         if (next.url?.includes('/index/drilldown') && table?.rows[0]?.[0]?.startsWith('http') && pagination(table.footer)) { detail = next; break }
       }
-      if (!detail) throw new Error(`索引原因明细未加载：${cells[0]}`)
+      if (!detail) { reason.error = `明细未加载：${cells[0]}`; reasons.push(reason); continue }
       reason.source = detail.url
       const table = readTable(-1)
       const pairs = table.rows.map(r => ({ url: r[0], lastCrawled: r[1] }))
