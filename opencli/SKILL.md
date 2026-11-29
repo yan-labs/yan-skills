@@ -601,6 +601,13 @@ CLI 侧的改动重启守护进程即可，扩展侧的不会自动生效。**`o
 
 ### X 搜索与免费原帖追溯
 
+读 X 链接首选 FxTwitter 公共接口（免登录、免密钥，用户 2026-11-15 指定；2026-11-15 实测 200）：把 `x.com` 换成 `api.fxtwitter.com`。
+- 帖子（正文、浏览、点赞、收藏、图片/视频地址）：`https://api.fxtwitter.com/2/status/<帖子ID>`
+- 用户资料：`/2/profile/<用户名>`；最近发帖：`/2/profile/<用户名>/statuses`
+- 搜索：`/2/search?q=<关键词>`，支持 `from:用户名` 等 X 搜索语法；评论：`/2/search?q=conversation_id:<帖子ID>`
+- 发到 Telegram/Discord 时把链接改成 `fxtwitter.com/...` 可正常显示预览。
+- 限制：抓不到转推；热门趋势只有美国区；不能发帖。
+
 `node scripts/x-research.mjs read POST_URL --depth 1`：通过免费 FxTwitter 公共接口读取已知帖子及回复父帖，不使用 Chrome Cookie；引用帖随响应一起精简。depth 默认 0，最多 3；遇到错误即停，不自动重试。
 
 `node scripts/x-research.mjs search 'QUERY' --scrolls 0`：OpenCLI 打开真实 Chrome 搜索页，只读 DOM，输出精简 JSON；默认仅当前已加载一屏，最多滚动 3 次。不是完整搜索全集，父帖 ID 未知保留 null，外链可能仍为 t.co。网页自身仍会请求 X，不能规避账号限速。不要对已受限账号连续运行。

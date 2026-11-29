@@ -7,7 +7,7 @@ description: 当用户要求生成图片、动图、GIF、gif 图、配图、插
 
 # imagegen
 
-**一句话定位**：静图用 Codex 内置图像生成，GIF 用 Kollab GPT Image 2.6；本 Skill 只管五件事——把需求翻成好提示词、把命令跑通、验收、压缩、放进项目该在的目录。
+**一句话定位**：静图和 GIF 都优先用本地 Codex CLI 的内置图像生成（能直接出 GIF 动图）；本 Skill 只管五件事——把需求翻成好提示词、把命令跑通、验收、压缩、放进项目该在的目录。
 
 图像生成**不是 CLI 子命令**（没有 `codex image`；`codex exec --image` 是把图当输入附上）。它是 Codex agent 的内置工具 `image_gen`。不要翻 `codex --help` 找 flag，找不到就下结论"不能生图"——这个结论是错的。描述你要的图，让 agent 自己选方法。
 
@@ -35,19 +35,15 @@ cat <outdir>/prompt.md | codex exec --skip-git-repo-check \
 
 ## 动图 GIF
 
-官网和更新日志需要展示动作或变化时优先用动图；静态素材继续走上面的内置 `image_gen`。GPT Image 2.6 经 Kollab 的 `gpt-image-2` 调用，生成和编辑支持 GIF，编辑 GIF 不支持 mask。生产是否可用以 `fleet media list` 为准；未发布时用 TEST，进程级设置 `KOLLAB_API_URL=https://gateway.example.com` 和独立 TEST 会话，勿覆盖生产 profile。
+**直接用本地 Codex CLI 出 GIF**〔用户定〕：和静图同一条「启动命令」跑 `codex exec`，内置 `image_gen` 能直接输出 GIF 动图。官网、更新日志、弹窗、营销邮件需要展示动作时优先用动图。不走 Kollab 媒体接口，也不先出关键帧再自己拼；只有 Codex 直出失败时才用 `magick`/`ffmpeg` 拼帧兜底，并在报告里写明。
 
-提示词写清首尾无缝循环、动作幅度和方向、固定镜头、帧间造型/颜色/位置连贯，主体不跳、不变形；避免文字。先用 9 帧、每帧 200ms（默认）做短循环；允许 2–16 帧、每帧 20–2000ms，按动作速度调整，帧越多通常体积越大。TEST 实测请求 2 帧曾返回默认 9 帧，落盘后检查实际帧数与时长。
+prompt.md 除下节六样外再写：输出 `.gif`、帧数（先 9 帧）、每帧时长（先 200ms）、首尾无缝循环、动作幅度和方向、固定镜头、帧间造型/颜色/位置连贯、主体不跳不变形、无文字；要沿用现有插图就把源图绝对路径写进去作参考。首帧本身要是完整好看的静态图（Outlook 等邮件客户端只显示首帧）。
 
-```bash
-fleet media run generate_image --model gpt-image-2 \
-  --input-json '{"prompt":"A blue paper bird gently flaps in place, seamless loop, fixed camera, consistent subject, no text","output_format":"gif","frame_count":9,"frame_duration_ms":200}' \
-  --out <outdir>
-```
+体积：网页尽量 < 2 MB，邮件 < 1 MB；超出先缩尺寸或帧数，已有 `gifsicle`/`ffmpeg` 再压，派单机不装软件，保留 GIF 格式。原始 GIF 与提示词留 `<project>/design/imagegen/<batch>/`，发布版放 `<project>/public/images/<section>/`。落盘后核实际帧数与时长。
 
-生成后保留原始 GIF 和提示词到 `<project>/design/imagegen/<batch>/`，发布版本放 `<project>/public/images/<section>/`；网页动图目标尽量小于 2 MB，超出先缩尺寸或帧数。已有 `gifsicle` 或 `ffmpeg` 时再压缩，并检查循环、帧时长和画质；派单机不安装软件。保留 GIF 格式，不用静图压缩命令覆盖。
+验收：逐帧抽查并看完整循环（含首尾衔接），代表帧缩到 120px 做接触印相；透明主体逐帧量 alpha 包围盒占比；独立盲评对照提示词查连贯、主体不跳及风格，单一方案无对照时如实记录盲评未做。
 
-三道验收用于动图：逐帧抽查并看完整循环（含首尾衔接），将代表帧缩到 120px 做接触印相；透明主体逐帧量 alpha 包围盒占比（不透明图不适用）；独立盲评播放结果和代表帧，对照提示词检查连贯、主体不跳及风格。单一方案无对照时如实记录盲评未做。
+用户点名 Kollab 时才用 `fleet media run generate_image --model gpt-image-2`（`output_format: gif`，2–16 帧、每帧 20–2000ms，编辑 GIF 不支持 mask；未上生产用 TEST，进程级 `KOLLAB_API_URL=https://gateway.example.com` 和独立 TEST 会话，勿覆盖生产 profile）。
 
 ## 提示词怎么写
 
