@@ -271,7 +271,7 @@ routing 显示「已禁用」但 DNS 记录和规则都在。此时 API `POST ..
 - **站点代码**：wrangler 加 `"send_email": [{ "name": "EMAIL" }]`，代码 `env.EMAIL.send({ from: {email,name}, to, subject, text, html, replyTo })`，不需要任何 secret；无幂等键，重复发送靠自己的发码/通知表去重。模板见 saas-template。
 - **脚本/人工发信（REST）**：`POST /accounts/<account>/email/sending/send`，字段 `to, from(字符串或{address,name}), reply_to, subject, text, html`；返回 `delivered/queued/permanent_bounces`，`queued` 不等于已送达，要回读。
 - **SMTP**：smtp.mx.cloudflare.net:465（TLS），用户名 api_token，密码用有 Email Sending: Edit 权限的 API token；REST 推荐同权限 token，Worker 无需部署公网测试端点。[REST](https://developers.cloudflare.com/email-service/api/send-emails/rest-api/) · [Worker](https://developers.cloudflare.com/email-service/api/send-emails/) · [SMTP](https://developers.cloudflare.com/email-service/api/send-emails/smtp/)（2026-11-27 核对）。
-- **2026-11-27 实测**：ductrise.org 开通 API HTTP 200，sending enabled=true，新增 bounce MX/SPF、DKIM、DMARC；原根域 MX 与转发规则不变。support@ductrise.org 向账户已验证 Gmail 发信 REST HTTP 200、success=true、queued，收件箱待另行核验。未购买套餐。
+- **2026-11-27 实测**：某域名开通 API HTTP 200，sending enabled=true，新增 bounce MX/SPF、DKIM、DMARC；原根域 MX 与转发规则不变。该域名的发件地址向账户已验证 Gmail 发信 REST HTTP 200、success=true、queued，收件箱待另行核验。未购买套餐。
 - **回信流程（读者/来信回复）**：①Gmail 读来信并核实事实；②做完网站改动并上线、回读页面；③用官方 `hello@<域名>` 从 REST 发感谢信（`reply_to` 设为 hello@，回信会经 Email Routing 回到收件箱）；④公开署名、转载等要先问对方同意，未获同意一律匿名。不要用个人 Gmail 回，容易被对方过滤，也不是官方身份。
 - 上线验收：真实触发一次验证码并在收件箱回读；有 Turnstile 的入口需真人在浏览器里登录一次；确认可用后再删旧的 `RESEND_API_KEY` secret，并在项目 `.rankup/integrations.md` 记录发信域名与验收时间。
 

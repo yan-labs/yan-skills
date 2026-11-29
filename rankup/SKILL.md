@@ -40,6 +40,7 @@ SEO/GEO 是主要手段，不是适用边界：项目计划、交接、功能迭
 | 做个站、加功能、成批建站 | [playbooks/build.md](references/playbooks/build.md) | [checklists](references/checklists.md) 段 3 |
 | 写页面内容 | 文章类页面走 blog Skill；工具首页、长尾内页、FAQ、title、description 走 write Skill 的站内页面卡 | 回读证据齐 |
 | 能不能上线、SEO/GEO 体检 | [playbooks/prelaunch.md](references/playbooks/prelaunch.md) | 段 4 全绿或写明原因 |
+| 在 ChatGPT 等 AI 里提问、GEO 测试、推荐复测、生成问法 | [seo-geo.md](references/seo-geo.md#geo-反推测试ai-需求验证流程)；只用 `scripts/geo-loop.mjs` / `scripts/demand/_chatgpt_web.mjs` 开临时聊天，核对不过就停，不在普通聊天里手动问 | 样本带临时聊天核对证据 |
 | 上线、绑域名、接平台、不收录 | [playbooks/launch.md](references/playbooks/launch.md) | `.rankup/integrations.md` 逐行有证据 |
 | 外链、推荐位、变现、定价、流量涨跌 | [playbooks/growth.md](references/playbooks/growth.md) | 台账与验证记录有证据 |
 | check、review | [playbooks/site-review.md](references/playbooks/site-review.md)（init 等命令见 [commands.md](references/commands.md)） | 结论写回 `.rankup/` |
