@@ -2393,6 +2393,8 @@ def main():
                 rec = json.loads(path.read_text())
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
+            if not isinstance(rec, dict):
+                continue
             if path.name.endswith('.pid.json'):
                 run_id = path.name[:-len('.pid.json')]
                 if not rec.get('finished'):
