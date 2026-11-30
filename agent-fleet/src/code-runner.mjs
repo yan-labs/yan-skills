@@ -232,7 +232,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     const safe = (identity.readonly || identity.actions.length > 0) && !production && !identity.auth.includes('paid') && identity.actions.every(action => /^(只读|read|readonly|改代码|本地提交)$/.test(action)) &&
       (identity.readonly || briefMeta?.worktree?.path === workdir) && !tools.size &&
       activeChild?.pid && !collectDescendantPids(activeChild.pid, readPidPpidTable()).length;
-    if (['repeat', 'no-artifact'].includes(signal) && safe) {
+    if (['repeat', 'stalled'].includes(signal) && safe) {
       const checkpoint = { signal, progressAt: stateView.progressAt, events: stateView.recent,
         head: sampled.head, item: safeItem, next: '核对最后有效进展与重复命令后接续' };
       writeFileSync(base + '.supervision-checkpoint.json', JSON.stringify(checkpoint), { mode: 0o600 });
