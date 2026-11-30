@@ -12,8 +12,7 @@ export const sleepSeconds = command => {
 
 export function commandObservation(item, at) {
   const command = normalize(item.command);
-  const output = normalize(item.aggregatedOutput ?? item.aggregated_output)
-    .replace(/^(?:Chunk ID|Wall time|Original token count):[^\n]*\n/gm, '').trim();
+  const output = String(item.aggregatedOutput ?? item.aggregated_output ?? '').trim();
   const exit = item.exitCode ?? item.exit_code;
   return { at, command: digest(command), output: output && digest(output),
     sleep: sleepSeconds(command), probe: probe.test(command),
@@ -24,16 +23,13 @@ export function commandObservation(item, at) {
 export function createSupervision(start, { production = false, previous = {} } = {}) {
   let progressAt = previous.progressAt ?? start, next = start, previousReview = null, good = 0, dense = true, tokenKnown = false;
   let recent = [], tokens = [], commands = [], edits = new Map(), pending = new Map();
-  let artifactAt = start, artifactCommands = [];
   const knownFiles = new Map();
   const delivered = new Map(Object.entries(previous.delivered || {}));
   let restarts = previous.restarts || 0;
-  const seen = new Set();
+  let lastOutput;
   const note = (at, kind) => { recent = [...recent.slice(-11), { at, kind }]; };
   const progress = (at, kind) => {
     progressAt = at;
-    artifactAt = at;
-    artifactCommands = [];
     restarts = 0;
     edits.clear();
     pending.clear();
@@ -41,14 +37,12 @@ export function createSupervision(start, { production = false, previous = {} } =
   };
   return {
     progress,
-    pause(at) { progressAt = artifactAt = at; commands = []; artifactCommands = []; tokens = []; edits.clear(); pending.clear(); next = at; },
+    pause(at) { progressAt = at; commands = []; tokens = []; edits.clear(); pending.clear(); next = at; },
     command(observation) {
-      const { at, output, evidence } = observation;
-      if (evidence && !seen.has(output)) progress(at, '新命令结果');
-      if (evidence) seen.add(output);
+      const { at, output } = observation;
+      if (output && output !== lastOutput) progress(at, '新命令结果');
+      if (output) lastOutput = output;
       commands.push(observation);
-      artifactCommands = artifactCommands.filter(time => at - time <= 10 * minute);
-      if (!observation.probe) artifactCommands.push(at);
       note(at, observation.sleep >= 60 ? '显式长 sleep' : '命令完成');
     },
     token(at, total) {
@@ -62,8 +56,6 @@ export function createSupervision(start, { production = false, previous = {} } =
       const known = knownFiles.get(path) || new Set();
       if (known.size && !known.has(hash)) {
         progressAt = at;
-        artifactAt = at;
-        artifactCommands = [];
         restarts = 0;
         note(at, '新产物指纹');
       }
@@ -78,12 +70,9 @@ export function createSupervision(start, { production = false, previous = {} } =
       const hits = [];
       if (!waiting && !building) {
         const repeats = new Map();
-        for (const item of commands) repeats.set(item.command, (repeats.get(item.command) || 0) + 1);
-        const tail = commands.slice(-3);
-        if ([...repeats.values()].some(count => count >= 3) ||
-            (tail.length === 3 && tail[0].output && tail.every(item => item.output === tail[0].output))) hits.push('repeat');
-        if (artifactCommands.filter(time => time >= artifactAt && at - time <= 10 * minute).length >= 3 && at - artifactAt >= 10 * minute) hits.push('no-artifact');
-        if (at - Math.max(progressAt, start) >= 30 * minute) hits.push('stalled');
+        for (const item of commands) { const key = JSON.stringify([item.command, item.output || null]); repeats.set(key, (repeats.get(key) || 0) + 1); }
+        if ([...repeats.values()].some(count => count >= 3) || (pending.has('repeat') && delivered.get('repeat') >= progressAt)) hits.push('repeat');
+        if (at - Math.max(progressAt, start) >= 60 * minute) hits.push('stalled');
         if (at - progressAt >= 10 * minute && tokens.length > 1 && tokens[0].at <= at - 10 * minute &&
             tokens[0].at >= progressAt - minute && at - tokens.at(-1).at <= minute &&
             (tokens.at(-1).total - tokens[0].total) * minute >= 1000 * (tokens.at(-1).at - tokens[0].at)) hits.push('tokens');
@@ -115,13 +104,13 @@ export function createSupervision(start, { production = false, previous = {} } =
         recent, delivered: Object.fromEntries(delivered), restarts, due,
         correction: hits.find(signal => !delivered.has(signal) || delivered.get(signal) < progressAt),
         escalation: hits.find(signal => delivered.has(signal) && delivered.get(signal) >= progressAt &&
-          at - Math.max(delivered.get(signal), pending.get(signal)) >= 10 * minute) };
+          at - Math.max(delivered.get(signal), pending.get(signal)) >= (['repeat', 'stalled'].includes(signal) ? 30 : 10) * minute) };
     },
     delivered(signal, at) { delivered.set(signal, at); note(at, '插话已送达'); },
     restart(at) {
       restarts++;
       progressAt = at;
-      commands = []; artifactCommands = []; artifactAt = at; tokens = []; edits.clear(); pending.clear();
+      commands = []; tokens = []; edits.clear(); pending.clear();
       note(at, '安全续跑');
     },
   };
