@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import { createExternalSupervision } from '../src/external-supervision.mjs';
+const minute=60000;
+let m=createExternalSupervision(1);
+for(let t=1;t<=70;t++)m.output('read-only evidence '+t,t*minute);
+assert.deepEqual(m.check(70*minute).hits,[]);
+m=createExternalSupervision(1);m.artifact('a',1);
+for(let t=1;t<=3;t++)m.command('same','same',t*minute);
+assert.equal(m.check(3*minute).correction,'repeat');m.warned(3*minute);
+assert.equal(m.check(32*minute).escalation,null);assert.equal(m.check(33*minute).escalation,'repeat');
+m.output('new evidence',34*minute);assert.deepEqual(m.check(34*minute).hits,[]);
+m=createExternalSupervision(1);assert.equal(m.check(60*minute).correction,null);assert.equal(m.check(60*minute+1).correction,'stalled');m.warned(60*minute+1);assert.equal(m.check(90*minute+1).escalation,'stalled');assert.deepEqual(m.check(90*minute+1,true).hits,[]);
+console.log('PASS external supervision');

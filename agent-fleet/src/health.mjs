@@ -16,7 +16,7 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
   for (const path of [rec.reportPath, rec.resultPath, ...(pid.artifacts || [])].filter(Boolean)) {
     try { last = Math.max(last, statSync(path).mtimeMs); } catch {}
   }
-  last = Math.max(last, pid.supervision?.progressAt || 0);
+  last = Math.max(last, pid.supervision?.progressAt || rec.genericSupervision?.progressAt || 0);
   let category = 'active', conditionResult = null;
   const parked = y?.type === 'park' && !y.resolvedAt && (rec.state === 'parked' || rec.status === 'parked');
   if (active && rec.pid && !isRecordedProcessAlive(rec.pid, rec.command) && !(rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) category = 'dead';
@@ -24,6 +24,6 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
   else if (parked) {
     if (/^(run|compat-run|job|after|at|file):/.test(y.until) || y.until === 'review') conditionResult = await localCondition(y.until, {id: y.sourceId || rec.runId, entry:y, cwd:rec.cwd || process.cwd()});
     category = now - Math.max(y.at, last) >= 1800000 || conditionResult?.status === 'done' ? 'stale-wait' : 'valid-wait';
-  } else if (active && pid.supervision?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
+  } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
   return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, overdue:pending.some(a=>a.overdue)};
 }

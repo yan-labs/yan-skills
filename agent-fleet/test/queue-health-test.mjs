@@ -22,6 +22,7 @@ assert.equal((await localCondition('review',{id:'maker',entry:{at},cwd:dir})).re
 const a={id:'a',runId:'maker',kind:'help',text:'help',at:new Date(at-10000).toISOString()}; writeFileSync(join(dir,'maker.asks'),JSON.stringify(a)+'\n');
 assert.equal((await health({runId:'maker',status:'running',pid:process.pid,startedAt:new Date(at).toISOString()},{now:at,overdueMs:1})).overdue,true);
 assert.equal(expireAsks(1,at).length,0); put('maker.json',{detach:true,runId:'maker',status:'done'}); assert.equal(expireAsks(1,at).length,1); assert.equal(pendingFor('maker').length,0);
+assert.equal((await health({runId:'external',status:'running',pid:process.pid,startedAt:new Date(at).toISOString(),genericSupervision:{hits:['stalled'],progressAt:at-3600000}},{now:at})).category,'no-progress');
 put('maker.pid.json',{runId:'maker',pid:process.pid,supervision:{hits:['repeat'],progressAt:at-1000}});
 assert.equal((await health({runId:'maker',status:'running',pid:process.pid,startedAt:new Date(at).toISOString()},{now:at})).category,'no-progress');
 assert.equal((await health({runId:'maker',state:'parked',status:'running',pid:process.pid,startedAt:new Date(at-3600000).toISOString()},{now:at+3600000})).category,'stale-wait');

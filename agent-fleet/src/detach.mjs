@@ -1,3 +1,5 @@
+import { createExternalSupervision } from './external-supervision.mjs';
+import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { health } from './health.mjs';
 import { indexedRecords } from './status-index.mjs';
@@ -6,7 +8,7 @@ import { readProgress, reportProgress, progressLimiter } from './live-progress.m
 import { isCodexModel } from './model-family.mjs';
 import { dispatchSession, watchBinding, watchRequest } from './yield.mjs';
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
@@ -232,7 +234,48 @@ export async function supervise(cli) {
     caffeine.on('error', err => console.error(`caffeinate: ${err.message}`));
     caffeine.unref();
   }
-  timer = setInterval(beat, 30_000);
+  let genericWatch, genericOffset = 0, genericFragment = '';
+  if (!isCodexModel(rec.model) && !String(rec.model || '').startsWith('agy')) {
+    genericWatch = createExternalSupervision(Date.now());
+  }
+  const sampleExternal = () => {
+    if (!genericWatch || rec.status !== 'running') return;
+    const at = Date.now(), state = queueRecord(rec.runId)?.state;
+    if (['parked', 'queued', 'waiting'].includes(state)) { genericWatch.pause(at); return; }
+    try {
+      const fd = openSync(rec.logPath, 'r');
+      try {
+        const size = fstatSync(fd).size; if (size < genericOffset) genericOffset = 0;
+        const len = Math.min(size - genericOffset, 262144);
+        if (len > 0) {
+          const b = Buffer.alloc(len), n = readSync(fd, b, 0, len, genericOffset); genericOffset += n;
+          const lines = (genericFragment + b.subarray(0,n).toString('utf8')).split('\n'); genericFragment = lines.pop() || '';
+          for (const line of lines) {
+            const text = line.replace(/^\d\d:\d\d:\d\d\s*/, '').trim();
+            if (!text || /still waiting|^\[agent-fleet\]|^\[grok-cli\]|^收到插话：|^tool=|^\{"(?:type|method)":/.test(text)) continue;
+            genericWatch.output(text, at);
+          }
+        }
+      } finally { closeSync(fd); }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const fingerprint = [rec.reportPath,rec.resultPath].filter(Boolean).map(p => { try { const st=statSync(p); return `${p}:${st.size}:${st.mtimeMs}`; } catch { return `${p}:missing`; } }).join('|');
+    genericWatch.artifact(fingerprint, at);
+    let view = genericWatch.check(at);
+    if (view.correction) {
+      appendInbox(rec.runId, {type:'say', text:`监督发现${view.correction === 'repeat' ? '相同命令重复且输出相同' : '60 分钟无新输出或产物'}，请核对进展并给出下一步；持续无进展将在 30 分钟后停止并保留交接。`});
+      genericWatch.warned(at); view = genericWatch.check(at);
+    } else if (view.escalation) {
+      const auth = rec.auth || [], actions = rec.actions || [];
+      const safe = !auth.includes('deploy-prod') && !auth.includes('paid') && (rec.readonly || (actions.length && actions.every(a => /^(只读|read|readonly|改代码|本地提交)$/.test(a))));
+      if (safe) {
+        const checkpoint = {runId:rec.runId, progressAt:view.progressAt, reason:view.escalation, logPath:rec.logPath, reportPath:rec.reportPath, next:'核对最后有效进展并接续'};
+        writeFileSync(join(runsDir(), `${rec.runId}.supervision-checkpoint.json`), JSON.stringify(checkpoint)+'\n', {mode:0o600});
+        view.decision = '停止并保留交接'; stop();
+      } else view.decision = '交主会话：无法确认安全中断';
+    }
+    rec.genericSupervision = view;
+  };
+  timer = setInterval(() => { try { sampleExternal(); } catch (error) { console.error(`[监督] ${error.message}`); } beat(); }, 30_000);
   try {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
@@ -266,6 +309,9 @@ export async function supervise(cli) {
           if (summary.reroute) rec.reroute = summary.reroute;
           if (summary.acceptanceCounts) rec.acceptance = { verdict: summary.verdict, pending: summary.pending, counts: summary.acceptanceCounts };
         }
+      }
+      if (msg.externalObservation && genericWatch) {
+        genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
       }
       if (msg.grokMetadata || msg.codexMetadata) {
         Object.assign(rec, msg.grokMetadata ?? msg.codexMetadata);
