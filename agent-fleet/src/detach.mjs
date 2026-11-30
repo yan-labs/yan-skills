@@ -1,4 +1,4 @@
-import { createExternalSupervision } from './external-supervision.mjs';
+import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
 import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { health } from './health.mjs';
@@ -8,7 +8,7 @@ import { readProgress, reportProgress, progressLimiter } from './live-progress.m
 import { isCodexModel } from './model-family.mjs';
 import { dispatchSession, watchBinding, watchRequest } from './yield.mjs';
 import { spawn } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
@@ -258,7 +258,7 @@ export async function supervise(cli) {
         }
       } finally { closeSync(fd); }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const fingerprint = [rec.reportPath,rec.resultPath].filter(Boolean).map(p => { try { const st=statSync(p); return `${p}:${st.size}:${st.mtimeMs}`; } catch { return `${p}:missing`; } }).join('|');
+    const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]);
     genericWatch.artifact(fingerprint, at);
     let view = genericWatch.check(at);
     if (view.correction) {

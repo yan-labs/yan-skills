@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { statSync } from 'node:fs';
+export function artifactFingerprint(paths) { return paths.filter(Boolean).map(p => { try { const st=statSync(p); return `${p}:${st.size}:${st.mtimeMs}`; } catch { return `${p}:missing`; } }).join('|'); }
 const hash = text => createHash('sha256').update(String(text)).digest('hex');
 const HOUR = 3600000, HALF_HOUR = 1800000;
 /** Backend-independent state machine; caller provides observed output and artifact fingerprints. */

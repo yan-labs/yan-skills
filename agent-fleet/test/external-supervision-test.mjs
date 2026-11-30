@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { createExternalSupervision } from '../src/external-supervision.mjs';
+import { createExternalSupervision, artifactFingerprint } from '../src/external-supervision.mjs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const dir=mkdtempSync(join(tmpdir(),'fleet-artifact-')); const path=join(dir,'artifact');
+writeFileSync(path,'a'); const first=artifactFingerprint([path]); writeFileSync(path,'changed'); const second=artifactFingerprint([path]); assert.notEqual(first,second); const watch=createExternalSupervision(1); watch.artifact(first,1); watch.artifact(second,3599999); assert.deepEqual(watch.check(3600001).hits,[]); rmSync(dir,{recursive:true,force:true});
 const minute=60000;
 let m=createExternalSupervision(1);
 for(let t=1;t<=70;t++)m.output('read-only evidence '+t,t*minute);
