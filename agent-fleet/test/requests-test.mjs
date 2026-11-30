@@ -27,7 +27,7 @@ assert.equal(linkedReview(review,maker).runId,'review');
 assert.equal(pendingFor('maker').length,0);
 assert.equal(await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root}),null);
 put('review.json',{detach:true,runId:'review',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'done'});
-assert.equal((await localCondition('review',{id:'maker',entry:{at:Date.now()},cwd:root})).status,'done');
+assert.equal((await localCondition('review',{id:'maker',entry:{at:Date.parse('2026-01-01T00:00:00Z')},cwd:root})).status,'done');
 put('other.json',{detach:true,runId:'other',name:'later',status:'done'});
 assert.equal((await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root})).status,'failed', 'ambiguous names remain rejected');
 rmSync(join(root,'other.json'));

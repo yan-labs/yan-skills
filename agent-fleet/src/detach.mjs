@@ -1,3 +1,5 @@
+import { heartbeatWaiter } from './waiters.mjs';
+import { health } from './health.mjs';
 import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
@@ -55,7 +57,10 @@ export function reconcileDetached(rec, { status = 'failed', reason } = {}) {
   const stopped = status === 'stopped';
   const error = reason ?? `监督进程与执行进程均已不存在，任务异常终止；最后心跳 ${fresh.heartbeatAt}`;
   const finishedAt = Number.isFinite(Date.parse(fresh.heartbeatAt ?? '')) ? fresh.heartbeatAt : new Date().toISOString();
-  const next = { ...fresh, status, verdict: stopped ? 'stopped' : 'fail', exitCode: 1, finishedAt, abnormalExit: true, error };
+  const snapshotPath = join(runsDir(), `${fresh.runId}.dead-snapshot.json`);
+  try { writeFileSync(snapshotPath, JSON.stringify(fresh) + '\n', { mode: 0o600, flag: 'wx' }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const next = { ...fresh, snapshotPath, status, verdict: stopped ? 'stopped' : 'fail', exitCode: 1, finishedAt, abnormalExit: true, error };
   next.brief = buildBrief({ model: next.model, tier: next.model, ok: false, stopped, error,
     resultPath: next.resultPath, logPath: next.logPath, durationMs: Date.parse(finishedAt) - Date.parse(next.startedAt) });
   try {
@@ -107,6 +112,7 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
     ...(effort ? { tier: effort, [effort]: true } : {}),
     resultPath: `${base}.result.md`, logPath: `${base}.log` };
   rec.dispatchSession = dispatchSession();
+  rec.waiterTrackingStartedAt = Date.now();
   rec.watchLine = process.env.FLEET_LINE || null;
   rec.watchSeat = watchRequest('bind', { run: runId, ...watchBinding(rec) });
   // 任务参数只经 IPC 传递，避免把 prompt 或认证参数留在进程命令行/状态文件。
@@ -325,18 +331,31 @@ function failureFacts(rec) {
     ...inspectGit(rec.cwd, snapshotGit(rec.cwd)) };
 }
 
-export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false } = {}) {
+export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false } = {}) {
   const resume = await releaseParentSlot();
   try {
   const id = resolveDetached(spec, cwd);
   const started = Date.now();
-  let warnedAbnormal = false, warnedMailbox = false, nextMailbox = 0, offset = 0;
+  let warnedAbnormal = false, warnedMailbox = false, nextMailbox = 0, nextHeartbeat = 0, offset = 0;
   const reports = new Set();
   const progress = progressLimiter(line => process.stdout.write(line + '\n'));
   for (;;) {
-    const rec = reconcileDetached(readState(id));
+    if (alertOnHealth && Date.now() >= nextHeartbeat) { heartbeatWaiter(id, dispatchSession()); nextHeartbeat = Date.now() + 60000; }
+    const before = readState(id);
+    const rec = reconcileDetached(before);
+    if (alertOnHealth && before?.status === 'running' && rec?.abnormalExit && rec.status !== 'running') {
+      process.stdout.write(`[agent-fleet] 异常 ${id}: dead\n`);
+      return 3;
+    }
     if (!rec) throw new Error(`找不到 detach 任务 ${id}`);
     const state = detachedState(rec);
+    const assessment = alertOnHealth ? await health({ ...rec, state }, { overdueMs: Number(process.env.FLEET_ASK_OVERDUE_MS) || 900000 }) : null;
+    if (assessment && ['running','queued','parked','waiting','abnormal'].includes(state) && (assessment.overdue || ['stale-wait','dead','no-progress','orphan'].includes(assessment.category))) {
+      if (assessment.overdue || assessment.category !== 'stale-wait' || assessment.conditionResult?.status !== 'done') {
+        process.stdout.write(`[agent-fleet] 异常 ${id}: ${assessment.overdue ? 'ask overdue' : assessment.category}\n`);
+        return 3;
+      }
+    }
     if (!quiet) { const chunk = readProgress(rec.logPath, offset, rec.model); offset = chunk.offset; for (const line of chunk.lines) progress.add(line); for (const line of reportProgress(rec.reportPath)) { const key = line.slice(9); if (!reports.has(key)) { reports.add(key); progress.add(line); } } }
     const terminal = !['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state);
     if (!quiet && (terminal || Date.now() >= nextMailbox)) {

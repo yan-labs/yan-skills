@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, records as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
@@ -749,7 +750,7 @@ async function main() {
         break;
       }
       case 'asks': {
-        const rows = allPending().map(a => ({ ...a, ageMs: Math.max(0, Date.now() - Date.parse(a.at)) }));
+        const rows = allPending().map(a => { const ageMs = Math.max(0, Date.now() - Date.parse(a.at)); return { ...a, ageMs, status: ageMs >= 900000 ? 'overdue' : 'pending' }; });
         console.log(JSON.stringify(rows, null, 2));
         break;
       }
@@ -778,10 +779,12 @@ async function main() {
           try {
           const ids = positionals.map(spec => resolveDetached(spec, matchCwd(flags)));
           const start = Date.now();
+          let nextHeartbeat = 0;
           const cursorPath = join(runsDir(), '.wait-any-' + createHash('sha256').update(JSON.stringify([...ids].sort())).digest('hex') + '.json');
           let seen; try { seen = new Set(JSON.parse(readFileSync(cursorPath, 'utf8'))); } catch { seen = new Set(); }
           const saveCursor = () => { mkdirSync(runsDir(), { recursive: true }); const temp = cursorPath + '.' + process.pid + '.tmp'; writeFileSync(temp, JSON.stringify([...seen])); renameSync(temp, cursorPath); };
           for (;;) {
+            if (Date.now() >= nextHeartbeat) { for (const id of ids) heartbeatWaiter(id, process.env.FLEET_DISPATCH_SESSION || process.env.CODEX_THREAD_ID || null); nextHeartbeat = Date.now() + 60000; }
             for (const id of ids) {
               const initial = readState(id);
               if (!initial) throw new Error(`找不到 detach 任务 ${id}`);
@@ -796,7 +799,7 @@ async function main() {
           }
           } finally { await resume(); }
         }
-        process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json) });
+        process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json), alertOnHealth: true });
         break;
       }
       case 'copy':
