@@ -1,3 +1,4 @@
+import { createCommandObserver } from './backend-observation.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -65,6 +66,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
     });
     let finalText = '', toolSequence = 0;
     const toolIds = new Map();
+    const commandObserver = createCommandObserver();
     try {
       do {
         writeFileSync(promptPath, nextPrompt);
@@ -90,9 +92,11 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
             parseError = 'Grok streaming-json 事件必须是对象'; return;
           }
           if (event.type === 'tool_call') {
+            commandObserver.start(event.toolCallId, event.rawInput?.command);
             metadata.toolCalls = ++toolSequence;
             if (event.toolCallId != null) toolIds.set(event.toolCallId, toolSequence);
           }
+          if (event.type === 'tool_call_update' && ['completed','failed'].includes(event.status)) commandObserver.finish(event.toolCallId, event.output ?? event.result ?? event.data);
           const toolId = toolIds.get(event.toolCallId);
           const timing = toolId && grokTimelineEvent(event, Date.now(), toolId);
           if (timing) {
