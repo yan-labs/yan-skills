@@ -58,6 +58,11 @@ assert.equal(watch.scan(20 * minute).intervalMinutes, 30);
 assert.equal(watch.scan(21 * minute, { sleep: 60 }).intervalMinutes, 10);
 assert.equal(createSupervision(0, { production: true }).scan(0).intervalMinutes, 10);
 
+watch = createSupervision(0);
+for (const at of [minute, 2 * minute, 3 * minute]) watch.command({ at, command: String(at), output: String(at), evidence: true, probe: false });
+assert(watch.scan(10 * minute).hits.includes('no-artifact'));
+assert(!watch.scan(10 * minute, {waiting:true}).hits.includes('no-artifact'));
+
 assert.equal(actionsTerminal({ headSha: 'old', status: 'completed', conclusion: 'success' }, 'new'), null);
 assert.equal(actionsTerminal({ headSha: 'new', status: 'in_progress' }, 'new'), null);
 assert.equal(actionsTerminal({ headSha: 'new', status: 'completed', conclusion: 'success' }, 'new').status, 'done');

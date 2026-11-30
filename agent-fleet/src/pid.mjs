@@ -118,7 +118,10 @@ export function isRecordedProcessAlive(pid, command) {
 export function finalizeDeadPidRecord(runId, rec) {
   const valid = (t) => Number.isFinite(Date.parse(t ?? ''));
   const finishedAt = valid(rec.heartbeatAt) ? rec.heartbeatAt : valid(rec.startedAt) ? rec.startedAt : new Date().toISOString();
-  return patchPidRecord(runId, { finished: true, finishedAt, verdict: 'fail', abnormalExit: true });
+  const snapshotPath = join(runsDir(), `${runId}.dead-snapshot.json`);
+  try { writeFileSync(snapshotPath, JSON.stringify(rec) + '\n', { mode: 0o600, flag: 'wx' }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  return patchPidRecord(runId, { finished: true, finishedAt, verdict: 'fail', abnormalExit: true, snapshotPath });
 }
 
 export function commandLooksLikeAgentFleet(cmd) {

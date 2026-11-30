@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { isOrphan } from './waiters.mjs';
+import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { redactEvidence } from './brief.mjs';
@@ -40,10 +41,11 @@ export function pendingFor(id, getReviewRecords = records) {
   const root = runsDir();
   const asks = lines(join(root, `${id}.asks`));
   if (!asks.length) return [];
+  const expired = new Set(lines(join(root, `${id}.asks-expired`)).map(x => x.id));
   const maker = json(join(root, `${id}.json`));
   const replies = lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say');
   return asks.map(a => ({ ...a, text: redactEvidence(a.text || '') })).filter(a => {
-    if (!a.id || !a.at) return false;
+    if (!a.id || !a.at || expired.has(a.id)) return false;
     if (a.kind === 'review') return !linkedReview(a, maker, getReviewRecords());
     return !replies.some(r => r.askId === a.id);
   });
@@ -51,4 +53,16 @@ export function pendingFor(id, getReviewRecords = records) {
 export function allPending() {
   if (!existsSync(runsDir())) return [];
   return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pendingFor(n.slice(0, -5)));
+}
+
+export function expireAsks(olderMs, now = Date.now()) {
+  const expired = [];
+  for (const a of allPending()) {
+    const run = json(join(runsDir(), `${a.runId}.json`));
+    const terminal = r => r && !['running','queued','parked','waiting','abnormal'].includes(r.status);
+    if (now - Date.parse(a.at) < olderMs || !(terminal(run) || isOrphan(run, now))) continue;
+    appendFileSync(join(runsDir(), `${a.runId}.asks-expired`), JSON.stringify({id:a.id, at:new Date(now).toISOString(), status:'expired'}) + '\n', {mode:0o600});
+    expired.push(a);
+  }
+  return expired;
 }
