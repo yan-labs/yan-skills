@@ -1,3 +1,4 @@
+import { createCommandObserver } from './backend-observation.mjs';
 import { resolveApiModel, familyOf } from './model-family.mjs';
 // 单个子任务的执行核心:把「友好模型名 + 任务描述」翻译成一次完整的 Claude Agent SDK
 // query() 调用,权限模式固定 bypassPermissions(自主读写文件、跑 bash、多轮工具调用直到
@@ -335,11 +336,13 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   };
   const unhookSignal = onProcessSignal(onSignal);
 
+  const commandObserver = createCommandObserver();
   let finalResult = null;
   let assistantText = { messageId: null, text: '' };
   let toolCalls = 0;
   try {
     for await (const message of q) {
+      commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
       if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.model) resolved.actualModel = message.message.model;
