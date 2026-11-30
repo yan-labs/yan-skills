@@ -60,6 +60,9 @@ assert.equal(createSupervision(0, { production: true }).scan(0).intervalMinutes,
 
 watch = createSupervision(0);
 for (const at of [minute, 2 * minute, 3 * minute]) watch.command({ at, command: String(at), output: String(at), evidence: true, probe: false });
+assert(!watch.scan(10 * minute).hits.includes('no-artifact'), '不断出现的新证据应重置无进展计时');
+watch = createSupervision(0);
+for (const at of [minute, 2 * minute, 3 * minute]) watch.command({ at, command: String(at), evidence: false, probe: false });
 assert(watch.scan(10 * minute).hits.includes('no-artifact'));
 assert(!watch.scan(10 * minute, {waiting:true}).hits.includes('no-artifact'));
 

@@ -32,7 +32,8 @@ export function createSupervision(start, { production = false, previous = {} } =
   const note = (at, kind) => { recent = [...recent.slice(-11), { at, kind }]; };
   const progress = (at, kind) => {
     progressAt = at;
-    if (kind !== '新命令结果') { artifactAt = at; artifactCommands = []; }
+    artifactAt = at;
+    artifactCommands = [];
     restarts = 0;
     edits.clear();
     pending.clear();
