@@ -31,11 +31,11 @@ function formatDuration(startedAt, finishedAt) {
 }
 
 /** active 为真时只返回仍在跑/排队/停靠/等待/异常的行,不为已结束的任务读日志、不拼行(status --running 的快路径)。 */
-export function collectStatus({ cwd, onDetached, active = false } = {}) {
-  return withProcessSnapshot(() => scanStatus({ cwd, onDetached, active }));
+export function collectStatus({ cwd, onDetached, active = false, reconcile = true } = {}) {
+  return withProcessSnapshot(() => scanStatus({ cwd, onDetached, active, reconcile }));
 }
 
-function scanStatus({ cwd, onDetached, active }) {
+function scanStatus({ cwd, onDetached, active, reconcile }) {
   const rows = [];
   const detached = listDetached({ indexed: true });
   onDetached?.(detached);
@@ -44,7 +44,7 @@ function scanStatus({ cwd, onDetached, active }) {
   prefetchProcessCommands([...detached.filter(r => r.status === 'running').flatMap(r => [r.pid, r.childPid]), ...pidRecords.filter(r => !r.finished).map(r => r.pid)]);
   for (const listed of detached) {
     if (cwd && !sameCwd(listed.cwd, cwd)) continue;
-    const rec = reconcileDetached(listed);
+    const rec = reconcile ? reconcileDetached(listed) : listed;
     const state = detachedState(rec);
     const live = ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state);
     if (!live && (active || Date.now() - Date.parse(rec.finishedAt) > 86_400_000)) continue;
@@ -57,7 +57,7 @@ function scanStatus({ cwd, onDetached, active }) {
     if (detachedIds.has(parent)) continue;
     if (cwd && !sameCwd(listed.cwd, cwd)) continue;
     let rec = listed;
-    if (!rec.finished && !isRecordedProcessAlive(rec.pid, rec.command)) {
+    if (reconcile && !rec.finished && !isRecordedProcessAlive(rec.pid, rec.command)) {
       rec = { ...rec, ...finalizeDeadPidRecord(rec.runId, rec) };
     }
     if (rec.finished && (active || Date.now() - Date.parse(rec.finishedAt ?? rec.startedAt) > 86_400_000)) continue;

@@ -3,6 +3,12 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { redactEvidence } from './brief.mjs';
 import { collectStatus } from './control.mjs';
+import { readState, reconcileDetached } from './detach.mjs';
+import { finalizeDeadPidRecord, readPidRecord } from './pid.mjs';
+import { ensureTracking, isOrphan } from './waiters.mjs';
+import { health } from './health.mjs';
+import { duration } from './yield.mjs';
+import { expireAsks, allPending } from './requests.mjs';
 import { pendingFor } from './requests.mjs';
 import { runsDir } from './progress.mjs';
 const read = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
@@ -20,7 +26,33 @@ export function recentArtifacts(r) {
   if (found.length > 20) truncated = true;
   return { items:found.slice(0,20), truncated };
 }
-for (const r of collectStatus({ active: true }).filter(r => ['running','queued','parked','waiting','abnormal'].includes(r.state))) {
+const args = process.argv.slice(2);
+if (args.includes('--expire-asks')) {
+  const value = args[args.indexOf('--older-than') + 1];
+  if (!args.includes('--older-than') || !value) throw new Error('--expire-asks 需要 --older-than <时长>');
+  console.log(JSON.stringify({expired: expireAsks(duration(value)).map(a => a.id)}));
+}
+if (args.includes('--summary')) {
+  const statuses = collectStatus({active:true, reconcile:false});
+  for (const r of statuses) if (r.dispatchSession && !r.waiterTrackingStartedAt) ensureTracking(r.runId);
+  const rows = await Promise.all(statuses.map(r => health(r)));
+  for (const r of rows.filter(r => r.category === 'dead')) {
+    const detached = readState(r.runId);
+    if (detached) reconcileDetached(detached);
+    else { const pid = readPidRecord(r.runId); if (pid && !pid.finished) finalizeDeadPidRecord(r.runId, pid); }
+  }
+  const asks = allPending().map(a => {
+    const run = read(join(runsDir(), `${a.runId}.json`));
+    const orphan = isOrphan(run);
+    return {...a, ageMs:Date.now()-Date.parse(a.at), orphan};
+  }).sort((a,b)=>b.ageMs-a.ageMs);
+  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks}, null, 2));
+  else {
+    for (const r of rows) console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方'})[r.category]}`);
+    console.log('未答 ask:');
+    for (const a of asks) console.log(`${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
+  }
+} else if (!args.includes('--expire-asks')) for (const r of collectStatus({ active: true }).filter(r => ['running','queued','parked','waiting','abnormal'].includes(r.state))) {
   const y = read(join(runsDir(), `${r.runId}.yield`));
   const pending = pendingFor(r.runId).map(a => ({...a, ageMs: Date.now() - Date.parse(a.at)}));
   const stages = read(join(runsDir(), `${r.runId}.stages.json`));

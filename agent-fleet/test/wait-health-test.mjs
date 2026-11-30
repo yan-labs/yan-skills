@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+const dir=mkdtempSync(join(tmpdir(),'fleet-wait-health-')); process.env.AGENT_FLEET_RUNS_DIR=dir; process.env.FLEET_ASK_OVERDUE_MS='80'; process.env.FLEET_DISPATCH_SESSION='test-session';
+const { ask } = await import('../src/yield.mjs');
+const now=Date.now();
+writeFileSync(join(dir,'test.json'),JSON.stringify({detach:true,runId:'test',name:'test',status:'running',pid:process.pid,heartbeatAt:new Date(now).toISOString(),startedAt:new Date(now).toISOString()}));
+ask('test', {kind:'help', text:'pending'});
+const child = spawn(process.execPath, [fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url)), 'wait', 'test', '--timeout', '5'], {env:process.env});
+let output=''; child.stdout.on('data', chunk => output += chunk);
+const code = await new Promise((resolve, reject) => {child.once('error', reject); child.once('close', resolve);});
+assert.equal(code, 3); assert.match(output, /ask overdue/);
+const heartbeat=JSON.parse(readFileSync(join(dir,'test.waiters',String(child.pid)),'utf8')); assert.equal(heartbeat.session,'test-session'); assert(Number.isFinite(heartbeat.at));
+rmSync(dir,{recursive:true,force:true}); console.log('PASS overdue wait');

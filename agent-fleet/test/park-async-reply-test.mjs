@@ -47,5 +47,5 @@ await pending;
 assert(Date.now() - replyAt < 4000, 'reply wakes the parked run before the slow probe finishes');
 const result = JSON.parse(readFileSync(join(runs,'parent.yield'),'utf8')).result;
 assert.equal(result.status, 'done', 'reply received during async probe wins over timeout');
-assert(result.results.some(r => r?.text?.includes('answer while probing')));
+assert(result.text.includes('answer while probing'));
 console.log('PASS - reply during async probe is processed before timeout');

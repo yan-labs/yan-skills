@@ -86,7 +86,7 @@ allowed-tools: Bash(fleet-go context*)
 
 ## 监督与巡检
 
-运行 `fleet-go patrol` 逐单查看日志、阶段、park、未答信号和产物时间并裁定；未答信号或无进展的 park 超过 30 分钟列为事故。用 `fleet asks --pending` 查看全部未答信号。先区分快照巡检、等终态和窗口值守。本单触发的外部等待交给 `fleet park`，派单方供数的验收项标等外部后交回。巡检根据实际进展、等待状态和操作风险来排下一次检查。
+运行 `fleet-go patrol --summary`，处理非 active/valid-wait 的行及列出的未答信号。先区分快照巡检、等终态和窗口值守。本单触发的外部等待交给 `fleet park`，派单方供数的验收项标等外部后交回。巡检根据实际进展、等待状态和操作风险来排下一次检查。
 
 ## 插话
 

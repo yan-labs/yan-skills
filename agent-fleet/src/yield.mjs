@@ -7,10 +7,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { runsDir } from './progress.mjs';
 import { appendInbox } from './inbox.mjs';
-import { readPidRecord } from './pid.mjs';
+import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
-import { linkedReview, records } from './requests.mjs';
+import { records } from './requests.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
 const validId = id => {
@@ -56,8 +56,26 @@ export function validateCondition(condition) {
 export function writeYield(id, entry) {
   validId(id);
   if (entry.type === 'park') {
-    if (entry.until?.startsWith('run:')) entry = { ...entry, until: 'compat-run:' + entry.until.slice(4) };
     validateCondition(entry.until);
+    const bind = condition => {
+      if (condition.startsWith('all:') || condition.startsWith('any:')) {
+        const index = condition.indexOf(':');
+        return condition.slice(0, index + 1) + JSON.stringify(JSON.parse(condition.slice(index + 1)).map(bind));
+      }
+      if (condition.startsWith('job:') && !readJSON(pathFor(condition.slice(4), 'job.json'))) throw new Error('找不到等待目标；请使用 fleet bg 返回的 job:<id>。');
+      if (condition === 'review' && !readJSON(pathFor(id, 'json')) && !readPidRecord(id)) throw new Error('找不到当前作业，review 需要有效 --run <runId>。');
+      if (!condition.startsWith('run:')) return condition;
+      const name = condition.slice(4), seen = new Map();
+      for (const r of [...listAllPidRecords(), ...records()]) if (r.runId) seen.set(r.runId, r);
+      const all = [...seen.values()], exact = all.find(r => r.runId === name);
+      const candidates = all.filter(r => r.name === name || r.name?.match(new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-[0-9]+$')))
+        .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)));
+      const match = exact || candidates[0];
+      if (!match) throw new Error(`找不到 run:${name}；请用 fleet status 查看真实作业名或完整 runId。`);
+      return `run:${match.runId}`;
+    };
+    const bound = bind(entry.until);
+    if (bound !== entry.until) entry = { ...entry, until: bound, requestedUntil: entry.until };
     if (!entry.say?.trim()) throw new Error('park 需要 --say，说明醒来做什么。');
   } else if (entry.type === 'plan') {
     if (!entry.text?.trim()) throw new Error('plan 需要阶段范围和完成条件。');
@@ -133,9 +151,15 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
 }
 export async function localCondition(condition, { id, entry, cwd, replies = [] }) {
   if (condition === 'review') {
-    const asks = (existsSync(pathFor(id, 'asks')) ? readFileSync(pathFor(id, 'asks'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []).filter(a => a.kind === 'review');
-    const review = asks.length && linkedReview(asks.at(-1), readJSON(pathFor(id, 'json')));
-    return review ? localCondition(`run:${review.runId}`, { id, entry, cwd, replies }) : null;
+    const maker = readJSON(pathFor(id, 'json')) || readPidRecord(id);
+    const associated = records().filter(r => {
+      const meta = r.briefPath && readJSON(r.briefPath.replace(/\.md$/, '.json'));
+      const live = ['running','queued','parked','waiting'].includes(r.status);
+      return meta?.for === maker?.name && (live || Date.parse(r.finishedAt) >= entry.at || Date.parse(r.startedAt) >= entry.at);
+    }).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0];
+    if (associated && !['running','queued','parked','waiting'].includes(associated.status)) return { status: associated.status === 'done' ? 'done' : 'failed', runId: associated.runId, reportPath: associated.reportPath || associated.resultPath };
+    if (associated) return null;
+    return null;
   }
   if (condition === 'reply') return replies.length ? { status: 'done', text: replies.join('\n\n') } : null;
   const index = condition.indexOf(':'), kind = condition.slice(0, index), value = condition.slice(index + 1);
@@ -152,12 +176,13 @@ export async function localCondition(condition, { id, entry, cwd, replies = [] }
   if (kind === 'file') return existsSync(resolve(cwd, value)) ? { status: 'done', path: value } : null;
   if (kind === 'after' || kind === 'at') return Date.now() >= (kind === 'after' ? entry.at + duration(value) : Date.parse(value)) ? { status: 'done' } : null;
   if (kind === 'run' || kind === 'compat-run' || kind === 'job') {
-    const matches = kind !== 'job' ? records().filter(r => r.runId === value || r.name === value || r.runId.startsWith(value)) : [];
+    const exact = kind !== 'job' ? readJSON(pathFor(value, 'json')) || readPidRecord(value) : null;
+    const matches = kind !== 'job' && !exact ? records().filter(r => r.runId === value || r.name === value || r.runId.startsWith(value)) : [];
     if (matches.length > 1) return { status: 'failed', text: `run:${value} 匹配不唯一，请指定完整 runId。` };
-    const rec = matches[0] || readJSON(pathFor(value, kind === 'job' ? 'job.json' : 'json')) || (kind !== 'job' ? readPidRecord(value) : null);
+    const rec = exact || matches[0] || readJSON(pathFor(value, kind === 'job' ? 'job.json' : 'json')) || (kind !== 'job' ? readPidRecord(value) : null);
     if (!rec) return kind !== 'job' ? null : { status: 'failed', text: `找不到本地 job:${value}` };
     if (['running', 'queued', 'parked', 'waiting'].includes(rec.status) || (!rec.status && !rec.finished)) return null;
-    return { status: rec.status === 'done' || (!rec.status && rec.verdict === 'ok') ? 'done' : 'failed', logPath: rec.logPath, resultPath: rec.resultPath };
+    return { status: rec.status === 'done' || (!rec.status && rec.verdict === 'ok') ? 'done' : 'failed', logPath: rec.logPath, resultPath: rec.resultPath, reportPath: rec.reportPath };
   }
   const wake = readJSON(pathFor(id, 'wake.json'));
   const actions = kind === 'gh-run' && value.match(exactActions);
