@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+const root=mkdtempSync(join(tmpdir(),'fleet-summary-')), env={...process.env,AGENT_FLEET_RUNS_DIR:root};
+const put=(name,obj)=>writeFileSync(join(root,name),JSON.stringify(obj));
+put('live.json',{runId:'live',detach:true,name:'live',pid:process.pid,status:'running',startedAt:new Date().toISOString(),heartbeatAt:new Date().toISOString()});
+put('old.json',{runId:'old',detach:true,name:'old',status:'done'});
+writeFileSync(join(root,'old.asks'),JSON.stringify({id:'ask',runId:'old',kind:'help',at:new Date(0).toISOString(),text:'question'})+'\n');
+const exe=fileURLToPath(new URL('../bin/fleet-go',import.meta.url));
+let result=spawnSync(exe,['patrol','--summary','--json'],{env,encoding:'utf8'});
+assert.equal(result.status,0,result.stderr); let report=JSON.parse(result.stdout); assert(report.jobs.some(x=>x.runId==='live'&&x.category==='active')); assert(report.asks.some(x=>x.id==='ask'));
+result=spawnSync(exe,['patrol','--expire-asks','--older-than','1m'],{env,encoding:'utf8'}); assert.equal(result.status,0,result.stderr); assert.deepEqual(JSON.parse(result.stdout).expired,['ask']);
+result=spawnSync(exe,['patrol','--summary','--json'],{env,encoding:'utf8'}); report=JSON.parse(result.stdout); assert(!report.asks.some(x=>x.id==='ask'));
+rmSync(root,{recursive:true,force:true}); console.log('PASS patrol summary and expire');

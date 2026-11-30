@@ -232,6 +232,18 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     const safe = (identity.readonly || identity.actions.length > 0) && !production && !identity.auth.includes('paid') && identity.actions.every(action => /^(只读|read|readonly|改代码|本地提交)$/.test(action)) &&
       (identity.readonly || briefMeta?.worktree?.path === workdir) && !tools.size &&
       activeChild?.pid && !collectDescendantPids(activeChild.pid, readPidPpidTable()).length;
+    if (['repeat', 'no-artifact'].includes(signal) && safe) {
+      const checkpoint = { signal, progressAt: stateView.progressAt, events: stateView.recent,
+        head: sampled.head, item: safeItem, next: '核对最后有效进展与重复命令后接续' };
+      writeFileSync(base + '.supervision-checkpoint.json', JSON.stringify(checkpoint), { mode: 0o600 });
+      metadata.continueStop = NO_PROGRESS_STOP;
+      metadata.supervision.decision = '停止并保留交接';
+      record();
+      intervention = rpc('turn/interrupt', { threadId: metadata.threadId, turnId })
+        .catch(error => { delete metadata.continueStop; log(`[监督] 停止未执行：${error.message}`); record(); })
+        .finally(() => { intervention = null; });
+      return;
+    }
     const decision = escalationAction({ enabled: process.env.FLEET_SUPERVISION_RESTART === '1',
       safe, terra, restarts: stateView.restarts, hits: stateView.hits });
     if (decision !== 'restart') {
@@ -467,6 +479,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         result = { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' };
         break;
       }
+      if (offsetQueue.length) {
+        result = { status: 'done', reason: 'say', text: offsetQueue.join('\n\n') };
+        break;
+      }
       if (Date.now() >= nextConditionCheck || Date.now() >= entry.at + entry.timeoutMs || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {
         metadata.pollCount = (metadata.pollCount ?? 0) + 1;
         metadata.waitMs = waited + Date.now() - parkedAt;
@@ -478,7 +494,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           result = await Promise.race([localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd: workdir, replies: offsetQueue }), wake]);
         } finally { wakeParkProbe = null; }
         if (result === interruptedProbe) { result = null; continue; }
-        nextConditionCheck = Date.now() + 30000;
+        nextConditionCheck = Date.now() + (/^(?:run|compat-run|job):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000);
         inbox.pump();
         // A reply may arrive while a condition probe is awaiting external I/O.
         if (offsetQueue.length !== seenReplies) { result = null; continue; }
