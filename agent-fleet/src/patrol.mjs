@@ -48,7 +48,12 @@ if (args.includes('--summary')) {
   }).sort((a,b)=>Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || b.ageMs-a.ageMs);
   if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks}, null, 2));
   else {
-    for (const r of rows) console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方'})[r.category]}`);
+    for (const r of rows) {
+      const base = ({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方'})[r.category];
+      const hint = r.panelHints?.length ? `建议开评审团(${r.panelHints.join('、')})` : '';
+      const advice = hint ? (base === '-' ? hint : `${base}；${hint}`) : base;
+      console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${advice}`);
+    }
     console.log('未答 ask:');
     for (const a of asks) console.log(`${a.kind === 'challenge' ? '[CHALLENGE] ' : ''}${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
   }
