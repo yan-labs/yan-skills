@@ -71,6 +71,7 @@ PRODUCTS = {'gpt': '(a) Codex 编码', 'claude': 'Claude 月度额度', 'openai'
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-prod', 'paid', 'review']
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
+# 已弃用兼容列表：--pitfalls 块已精简不再渲染，仅保留 shared-tree 提示与参数兼容校验。
 PITFALLS = ['node-proxy', 'zsh', 'pnpm-entry', 'local-preview', 'playwright-clean', 'shared-tree', 'secrets', 'fleet-bg', 'ssr-check']
 
 EARLY_RULE = "你是这单的负责人，自己掌握全局；可以把边界清晰的子步骤交给更便宜的 agent，并消化、验证它们的结果，最终给出真正的结论作为你的最终答案。"
@@ -83,8 +84,32 @@ def block(name, values=None):
     return text
 
 
+def normalize_auth_list(auth):
+    ordered = list(dict.fromkeys(a for a in auth if a))
+    if 'deploy-prod' in ordered:
+        ordered = [a for a in ordered if a not in ('local', 'local-commit')]
+    elif 'local-commit' in ordered:
+        ordered = [a for a in ordered if a != 'local']
+    return ordered
+
+
+def auth_block(name, values=None):
+    vals = dict(values or {})
+    if name in ('review', 'readonly-web'):
+        return block('auth-readonly', {**vals, 'AUTH_LABEL': name})
+    if name == 'local':
+        return block('auth-local', {**vals, 'AUTH_LABEL': 'local', 'GIT_NOTE': '不含 git 提交/推送、部署与线上写入；付费验证按付费授权执行。'})
+    if name == 'local-commit':
+        return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地分支提交（仅授权分支）；推送、合入环境分支、部署与线上写入未另授权则不做。'})
+    if name == 'deploy-prod':
+        return block('auth-deploy', vals)
+    if name == 'paid':
+        return block('auth-paid', vals)
+    raise ValueError('未知授权块：' + name)
+
+
 def rule():
-    return block('rule-sentence')
+    return '你是这单的负责人，自己掌握全局'
 
 
 def repository_roots(paths, on):
@@ -189,10 +214,12 @@ def rewrite_worktree(text, meta, wt, location):
             aliases.add(value[:len(value) - len(resolved[len(repo):])] if resolved != repo else value)
     for alias in sorted(aliases, key=len, reverse=True):
         text = re.sub(re.escape(alias) + r'(?=/|[^\w./-]|$)', lambda m: target, text)
-    marker = '## 目标' if '## 目标' in text else '## 允许范围'
+    marker = '## 目标' if '## 目标' in text else ('## 我们要解决什么' if '## 我们要解决什么' in text else '## 允许范围')
     text = text.replace(marker, 'worktree：' + target + '；分支：' + wt['branch'] + '；基点：' + str(wt.get('base') or '原有 worktree') + '\n\n' + marker, 1)
-    cleanup = block('worktree-close', {'repo': shlex.quote(repo), 'path': shlex.quote(target), 'branch': shlex.quote(wt['branch']), 'base': wt['base']})
-    text = re.sub(r'(^## 验收[^\n]*\n)', lambda m: m.group(1) + cleanup + '\n\n', text, count=1, flags=re.M)
+    is_readonly = bool(meta.get('review')) or (meta.get('auth') == ['review'])
+    if not is_readonly:
+        cleanup = f"合回基础分支 {wt['base']} 并推送后，执行者收尾：`git -C {shlex.quote(repo)} worktree remove {shlex.quote(target)}` 并 `git -C {shlex.quote(repo)} branch -D {shlex.quote(wt['branch'])}`；未合回则保留并在报告「收尾」写明释放条件。"
+        text = re.sub(r'(^## 验收(?:与报告)?[^\n]*\n)', lambda m: m.group(1) + cleanup + '\n\n', text, count=1, flags=re.M)
     def mapped(value):
         for alias in aliases:
             if value == alias or value.startswith(alias + '/'): return target + value[len(alias):]
@@ -301,28 +328,34 @@ def infer_local_auth(text, auth):
 def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     actions = text if action_text is None else action_text
     patterns = (
-        (r'部署|上线|发布|推送|(?:生产|线上).{0,16}(?:写入|修改|更新|变更|迁移)|\bdeploy\b', '--auth local-commit,deploy-prod'),
+        (r'部署|上线|发布|推送|合入|开 ?PR|(?:生产|线上).{0,16}(?:写入|修改|更新|变更|迁移)|\bdeploy\b', '--auth local-commit,deploy-prod'),
         (r'付费|充值|购买订阅|变更套餐|\bpaid\b', '--auth paid；充值、订阅和套餐变更须单独授权'),
         (r'删除|清空|擦除|清理|\b(?:DROP|TRUNCATE)\s+TABLE\b|\bDELETE\s+FROM\b', '在 brief 明确删除范围和授权'),
     )
     for number, line in enumerate(actions.splitlines(), 1):
         for pattern, suggestion in patterns:
             for match in re.finditer(pattern, line, re.I):
-                print(f'警告：第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
+                print(f'警告：{"正文" if action_text is not None else ""}第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
 
     declared = set(parse_actions(declared_action(text)))
     if review or declared == {'只读'}:
         return
 
     if auth is None:
-        grants = '\n'.join(re.findall(r'^## 授权(?:覆盖)?[ \t]*\n(.*?)(?=^## |^动作[ \t]*[:：]|\Z)', text, re.M | re.S))
-        auth = [key for key in AUTH if block('auth-' + key) in grants]
+        grants = '\n'.join(re.findall(r'^## 授权(?:覆盖|与边界)?[ \t]*\n(.*?)(?=^## |^动作[ \t]*[:：]|\Z)', text, re.M | re.S))
+        auth = []
         for value in re.findall(r'^授权块[：:][ \t]*([a-z,-]+)[ \t]*$', grants, re.M):
             auth.extend(value.split(','))
+        for key in AUTH:
+            if f'（`{key}`' in grants or f'（`{key}`）' in grants:
+                auth.append(key)
+    auth_set = set(auth)
+    if 'deploy-prod' in auth_set:
+        auth_set.update({'local', 'local-commit'})
     required = {'推送': 'local-commit', '部署': 'deploy-prod', '付费': 'paid'}
-    missing = {key for action, key in required.items() if action in declared and key not in auth}
+    missing = {key for action, key in required.items() if action in declared and key not in auth_set}
     if missing:
-        target_auth = ','.join(key for key in AUTH if key in missing or key in auth)
+        target_auth = ','.join(normalize_auth_list([key for key in AUTH if key in missing or key in auth]))
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', target_auth))
         raise ValueError('动作行缺少授权，请补 --auth ' + target_auth + hint)
 
@@ -344,8 +377,8 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
         if re.search(r'(?:^|[\s`$;(])(?:fleet|fleet-go)\s+(?:code|copy|bulk|grok-cli|grok|openai|haiku|sonnet|opus|fable|judge|run|new)\b|^\s*(?:\$\s*)?`?(?:nohup|node|npm|pnpm|python3?|bash|sh)\s+', line):
             if re.search(r'\b(?:nohup|setsid|disown)\b|(?<![&>])&(?![&\d])', line):
                 errors.append('发现脱离启动命令；请使用工具 run_in_background。')
-    if to in ('gpt', 'grok') and not all(word in text for word in ['授权覆盖', '允许范围']):
-        print('警告：GPT/Grok brief 请补齐授权覆盖与允许范围小节。', file=sys.stderr)
+    if to in ('gpt', 'grok') and not (any(w in text for w in ('授权与边界', '授权覆盖')) and '允许范围' in text):
+        print('警告：GPT/Grok brief 请补齐授权与边界和允许范围小节。', file=sys.stderr)
     if extra:
         action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*?)[ \t]*$', text, re.M)
         entry_match = re.search(r'^##?\s*入口\s*[:：]?\s*\n(.*?)(?=^##?\s|\Z)', text, re.M | re.S)
@@ -369,12 +402,12 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
         else:
             tokens = parse_actions(action_match.group(1))
             actions = set(tokens)
-            auth_match = re.search(r'^## 授权覆盖\s*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
+            auth_match = re.search(r'^## 授权(?:覆盖|与边界)\s*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
             auth_text = auth_match.group(1) if auth_match else ''
-            local = '本地文件修改、构建与预览' in auth_text or bool(re.search(r'^授权块：.*(?<![\w-])local(?![\w-])', auth_text, re.M))
-            commit = '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
             deploy = '发布全流程' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-prod\b', auth_text, re.M))
-            paid = '当前目标必要的付费验证' in auth_text or bool(re.search(r'^授权块：.*\bpaid\b', auth_text, re.M))
+            commit = deploy or '允许在本地授权分支提交' in auth_text or '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
+            local = commit or '本地开发授权' in auth_text or '本地文件修改、构建与预览' in auth_text or bool(re.search(r'^授权块：.*(?<![\w-])local(?![\w-])', auth_text, re.M))
+            paid = '当前目标必需的付费' in auth_text or '当前目标必要的付费验证' in auth_text or bool(re.search(r'^授权块：.*\bpaid\b', auth_text, re.M))
             needed = set()
             if '改代码' in actions and not (local or commit): needed.add('local')
             if '本地提交' in actions and not commit: needed.add('local-commit')
@@ -383,9 +416,9 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
                                                ('本地提交' in actions and not commit, '本地提交需要 local-commit 授权'),
                                                (False, '')] if want]
                 current = {a for a, present in [('local', local), ('local-commit', commit), ('deploy-prod', deploy), ('paid', paid)] if present}
-                current.update(a for a in ('review', 'readonly-web') if block('auth-' + a, {'REPORT': re.search(r'^REPORT: (.+)$', text, re.M).group(1) if re.search(r'^REPORT: (.+)$', text, re.M) else ''}) in auth_text or re.search(r'^授权块：.*(?<![\w-])' + re.escape(a) + r'(?![\w-])', auth_text, re.M))
+                current.update(a for a in ('review', 'readonly-web') if f'（`{a}`' in auth_text or re.search(r'^授权块：.*(?<![\w-])' + re.escape(a) + r'(?![\w-])', auth_text, re.M))
                 current.update(needed)
-                if 'local-commit' in current: current.discard('local')
+                current = set(normalize_auth_list([a for a in AUTH if a in current]))
                 errors.insert(0, '缺授权块 ' + ','.join(a for a in AUTH if a in needed) + '：' + '；'.join(why) + '。改用 --auth ' + ','.join(a for a in AUTH if a in current) + '（已派的单用 fleet-go amend <名字> "<说明>" --auth 同值）')
             if not actions or not actions <= VALID_ACTIONS:
                 unknown = ['（已隐藏）' if list(secret_findings(text)) else a for a in tokens if a not in VALID_ACTIONS]
@@ -821,11 +854,82 @@ def refresh_body(path, meta, text):
 
 
 def ensure_principles(text):
-    """relaunch/amend 重派时，缺思维准则的旧 brief 补上：紧随前两行（归类、REPORT）之后；已有则原样返回。"""
-    if '## 思维准则（每单首要' in text:
+    """relaunch/amend 重派时，缺执行共识的旧 brief 补上；已有则原样返回。"""
+    if '动手前先按工程共识想清楚' in text or '## 思维准则（每单首要' in text:
         return text
     lines = text.splitlines(keepends=True)
-    return ''.join(lines[:2]) + '\n' + block('thinking-principles') + '\n' + ''.join(lines[2:])
+    return ''.join(lines[:2]) + '\n' + block('executor-guide', {'ROLE_NOTE': ''}) + '\n' + ''.join(lines[2:])
+
+
+def collect_context_pointers(body, project, explicit_skills):
+    """收集项目与全局 context-map 指针（只放路径，不全文硬塞）。"""
+    pointers = []
+    repo_path = entry_repo(body)
+    repo_dir = Path(repo_path).expanduser().resolve() if repo_path else None
+    if repo_dir:
+        for candidate in (repo_dir / 'AGENTS.md', repo_dir / 'CLAUDE.md', repo_dir / 'README.md'):
+            if candidate.is_file():
+                pointers.append(candidate)
+    if project:
+        for candidate in (
+            project / '.agent-fleet/handbook.md',
+            project / '.agent-fleet/README.md',
+            project / '.rankup/INDEX.md',
+            project / '.rankup/decisions.md',
+            project / '.rankup/README.md',
+        ):
+            if candidate.is_file():
+                pointers.append(candidate)
+    mapped_skills = []
+    if project and (project / '.rankup').is_dir() and (Path.home() / '.agents/skills/rankup/SKILL.md').is_file():
+        mapped_skills.append('rankup')
+    # 全局 ~/.agent-fleet/context-map.json（按规则匹配仓库/项目/正文）
+    global_map = Path.home() / '.agent-fleet/context-map.json'
+    if global_map.is_file():
+        gdata = json.loads(global_map.read_text())
+        if isinstance(gdata, dict):
+            haystack = '\n'.join(filter(None, [str(repo_dir or ''), str(project or ''), body]))
+            for rule_item in gdata.get('rules', []):
+                if not isinstance(rule_item, dict):
+                    continue
+                pattern = rule_item.get('match')
+                if not isinstance(pattern, str) or not pattern:
+                    continue
+                if re.search(pattern, haystack, re.I):
+                    for s in rule_item.get('skills', []):
+                        if isinstance(s, str) and (Path.home() / '.agents/skills' / s / 'SKILL.md').is_file():
+                            mapped_skills.append(s)
+                    for doc in rule_item.get('documents', []):
+                        if isinstance(doc, str):
+                            cand = Path(doc).expanduser().resolve()
+                            if cand.is_file():
+                                pointers.append(cand)
+    # 项目级 .agent-fleet/context-map.json（兼容 context.json）
+    for rel in ('.agent-fleet/context-map.json', '.agent-fleet/context.json'):
+        context_map = (project / rel) if project else None
+        if context_map and context_map.is_file():
+            mapping = json.loads(context_map.read_text())
+            if not isinstance(mapping, dict) or any(
+                not isinstance(mapping.get(k, []), list) or any(not isinstance(v, str) for v in mapping.get(k, []))
+                for k in ('skills', 'documents')
+            ):
+                raise ValueError(f'{context_map.name} 的 skills 和 documents 必须是字符串数组')
+            mapped_skills.extend(mapping.get('skills', []))
+            for doc in mapping.get('documents', []):
+                candidate = Path(doc).expanduser()
+                candidate = (candidate if candidate.is_absolute() else project / candidate).resolve()
+                if not candidate.is_file():
+                    raise ValueError('找不到项目文档：' + str(candidate))
+                pointers.append(candidate)
+            break
+    for skill in dict.fromkeys([*mapped_skills, *explicit_skills]):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', skill):
+            raise ValueError('Skill 名称无效：' + skill)
+        candidate = Path.home() / '.agents/skills' / skill / 'SKILL.md'
+        if not candidate.is_file():
+            raise ValueError('找不到 Skill：' + str(candidate))
+        pointers.append(candidate)
+    return list(dict.fromkeys(pointers))
 
 
 def project_root(path):
@@ -1104,8 +1208,16 @@ def select_scenes(args, body, project):
     else:
         query = re.sub(r'^##?\s*入口[^\n]*\n.*?(?=^##?\s|\Z)', '', body, flags=re.M | re.S)
         query = ((args.goal or '') + '\n' + query).casefold()
+        auth_tokens = [a.strip() for a in str(args.auth or '').split(',') if a.strip()]
+        wants_review = bool(args.review or args.for_name or (args.type or '').lower() == 'review' or 'review' in auth_tokens)
+        def is_review_scene(name, data):
+            scene_auth = [a.strip() for a in str(data.get('auth') or '').split(',') if a.strip()]
+            return name == 'readonly-review' or 'review' in scene_auth
         names = [name for name, (data, _) in scenes.items()
-                 if any(keyword.casefold() in query for keyword in data['keywords'] if keyword.strip())]
+                 if (wants_review or not is_review_scene(name, data))
+                 and any(keyword.casefold() in query for keyword in data['keywords'] if keyword.strip())]
+        if not names and wants_review and 'readonly-review' in scenes:
+            names = ['readonly-review']
         if len(names) > 1:
             message = '匹配多个场景：' + ', '.join(names) + '。请指定 --scene <名> 或 --scene none。'
             if strict_dispatch():
@@ -1507,29 +1619,41 @@ def amend(args):
             suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
             hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
             raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-        if 'local-commit' in auth: auth = [a for a in auth if a != 'local']
+        auth = normalize_auth_list(auth)
         values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat()}
-        original = re.sub(r'(?<=## 授权覆盖\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda _: (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(block('auth-' + a, values) for a in dict.fromkeys(auth)) + '\n', original, count=1, flags=re.S)
+        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
         else:
-            original = original.replace('## 授权覆盖', '动作: ' + args.task_action + '\n\n## 授权覆盖', 1)
+            original = re.sub(r'(^## 授权(?:覆盖|与边界))', r'动作: ' + args.task_action + r'\n\n\1', original, count=1, flags=re.M)
+    # 补充集中在首部一个「最新补充」节：最新一条在前，较早的原样保留在后面（不丢、不叠多层修订块）。
+    latest_section = re.search(r'^## 最新补充（([^\n]+)）\n(.*?)(?=\n## |\Z)', original, re.M | re.S)
     latest_revision = re.search(r'^## 【修订 \d+（[^\n]+）】\n', original, re.M)
-    if latest_revision and original[latest_revision.end():].startswith(args.message + '\n\n'):
+    current_latest = latest_section.group(2).split('\n\n（较早补充 ', 1)[0].strip() if latest_section else None
+    already_same = bool(
+        (latest_section and current_latest == args.message.strip())
+        or (latest_revision and original[latest_revision.end():].startswith(args.message + '\n\n'))
+    )
+    if already_same:
         print('相同修订已存在，未重复插入。')
     else:
-        numbers = [int(n) for n in re.findall(r'^## 【修订 (\d+)（', original, re.M)]
-        lines = original.splitlines(keepends=True)
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
-        revised = ''.join(lines[:2]) + f'\n## 【修订 {max(numbers, default=0) + 1}（{stamp}）】\n{args.message}\n\n' + ''.join(lines[2:])
-        original = revised
+        history_path = path.with_name(path.name.replace('.brief.md', '.brief.history.md'))
+        with history_path.open('a') as hf:
+            hf.write(f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n')
+        if latest_section:
+            merged = f'{args.message}\n\n（较早补充 {latest_section.group(1)}）{latest_section.group(2).strip()}\n'
+            original = original[:latest_section.start()] + f'## 最新补充（{stamp}）\n{merged}' + original[latest_section.end():]
+        else:
+            lines = original.splitlines(keepends=True)
+            original = ''.join(lines[:2]) + f'\n## 最新补充（{stamp}）\n{args.message}\n\n' + ''.join(lines[2:])
     if not strict_dispatch():
         previous_auth = meta.get('auth', [])
         meta['auth'] = infer_local_auth(original, previous_auth)
         if meta['auth'] != previous_auth:
-            original = original.replace('## 授权覆盖\n', '## 授权覆盖\n授权块：local-commit\n', 1)
+            original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
         checked(original, meta['to'], gpt_tier(meta) == 'terra' and meta['to'] == 'gpt', args.on or meta.get('on') or 'local', True, gpt_tier(meta) in ('sol', 'astra'), meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
@@ -1537,7 +1661,7 @@ def amend(args):
         checked(original, meta['to'], no_lint=meta.get('no_lint', False), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
     original = normalize_actions(original)
     path.write_text(original)
-    if not (latest_revision and original[latest_revision.end():].startswith(args.message + '\n\n')):
+    if not already_same:
         print(f'已修订：{path}', flush=True)
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', path.read_text(), re.M)
     if action_match:
@@ -1880,36 +2004,40 @@ def new(args, prepare=False):
         suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
         raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-    if 'local-commit' in auth:
-        auth = [a for a in auth if a != 'local']
-    pitfalls = args.pitfalls.split(',') if args.pitfalls is not None else [
+    auth = normalize_auth_list(auth)
+    pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
-    if args.pitfalls is None and 'deploy-prod' in auth:
-        pitfalls.extend(p.stem[8:] for p in BLOCKS.glob('pitfall-deploy-*.md'))
+    if args.pitfalls is not None and pitfalls:
+        print('提示：--pitfalls 块已精简不再渲染，仅 shared-tree 仍用于共享工作树提示；其余已知坑请写入正文或项目 handbook。', file=sys.stderr)
     if any(p not in PITFALLS and not (BLOCKS / ('pitfall-' + p + '.md')).exists() for p in pitfalls if p):
         raise ValueError('未知已知坑块。')
-    values = {'NAME': args.name, 'REPORT': report, 'DATE': day,
-              'COMMITS': '本地提交仅限授权分支，报告列出本地提交哈希' if 'local-commit' in auth or 'deploy-prod' in auth else '本单不做 git 提交，报告不需要提交哈希'}
-    classification = PRODUCTS[args.to] + (' 只读复核' if args.review else '')
-    if args.to == 'claude':
-        classification += ' ' + (args.tier or 'sonnet')
     is_review = bool(args.review or args.for_name or (args.type or '').lower() == 'review')
     orchestrator = args.type == 'orchestrate'
     if args.subagents and not orchestrator:
         raise ValueError('--subagents 仅用于明确标明 --type orchestrate 的总管单。')
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
-    values['CHECKPOINT'] = checkpoint
-    style = block('style-sol', values)
-    discipline = block('role-orchestrator' if orchestrator else 'role-single', values)
+    commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth) else '本单不做 git 提交'
+    worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
+    review_note = '\n复核核完全部范围再下结论；每条必修项注明「现实会发生 / 仅极端条件」及能否靠 brief 预防。' if is_review else ''
+    shared_note = '（当前为共享工作树，改前核对 git status）' if ('shared-tree' in pitfalls or (args.worktree is None and not is_review)) else ''
+    role_note = '\n本单为明确授权的总管，可将边界清晰的子步骤派给合适执行者，并负责等待、验收与收尾。' if orchestrator else '\n全程在当前执行线程完成，不启动子代理或子线程。'
+    values = {
+        'NAME': args.name, 'REPORT': report, 'DATE': day, 'CHECKPOINT': checkpoint,
+        'COMMITS': commits_note, 'WORKTREE_NOTE': worktree_note, 'REVIEW_NOTE': review_note,
+        'SHARED_TREE_NOTE': shared_note, 'ROLE_NOTE': role_note,
+    }
+    classification = PRODUCTS[args.to] + (' 只读复核' if args.review else '')
+    if args.to == 'claude':
+        classification += ' ' + (args.tier or 'sonnet')
     responsibility = ('review' if is_review else 'orchestrator' if orchestrator else
                       'astra' if args.astra else 'sol' if args.sol else 'terra')
-    model_role = block('model-' + responsibility, values) if args.to == 'gpt' and not args.luna else ''
-    waiting = block('executor-wait', values) if args.to == 'gpt' else ''
-    role = '\n'.join(part for part in (discipline, model_role, waiting) if part)
-    parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', style + '\n' + role, block('time-box', values),
-             '## 授权覆盖\n' + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(block('auth-' + a, values) for a in dict.fromkeys(auth))
-             + ('\n\n推送范围：仅允许动作行明确要求的代码分支推送，部署、环境分支合入和线上写入须另有授权。'
-                if not strict_dispatch() and 'local-commit' in auth and '推送' in action else '')]
+    guide_text = block('executor-guide', values)
+    auth_rendered = [auth_block(a, values) for a in auth]
+    auth_section = ('## 授权与边界\n' + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '')
+                    + '\n\n'.join(auth_rendered)
+                    + ('\n\n推送范围：仅允许动作行明确要求的代码分支推送，部署、环境分支合入和线上写入须另有授权。'
+                       if not strict_dispatch() and 'local-commit' in auth and '推送' in action else ''))
+    parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', guide_text, auth_section]
     if args.task_action:
         parts.append('动作: ' + args.task_action)
     if args.budget:
@@ -1921,48 +2049,29 @@ def new(args, prepare=False):
         if not strict_dispatch() and not content.startswith(('## ', '动作:', '动作：')):
             content = '## 正文\n' + content
         parts.append(content)
-    pointers = []
-    repo_path = entry_repo(body)
-    if repo_path:
-        repo_dir = Path(repo_path).expanduser().resolve()
-        for candidate in (repo_dir / 'AGENTS.md', repo_dir / 'CLAUDE.md', repo_dir / 'README.md'):
-            if candidate.is_file(): pointers.append(candidate)
-    if project:
-        for candidate in (project / '.agent-fleet/README.md', project / '.rankup/README.md'):
-            if candidate.is_file(): pointers.append(candidate)
-    mapped_skills = []
-    context_map = project / '.agent-fleet/context-map.json' if project else None
-    if context_map and context_map.is_file():
-        mapping = json.loads(context_map.read_text())
-        if not isinstance(mapping, dict) or any(not isinstance(mapping.get(k, []), list) or any(not isinstance(v, str) for v in mapping.get(k, [])) for k in ('skills', 'documents')):
-            raise ValueError('context-map.json 的 skills 和 documents 必须是字符串数组')
-        mapped_skills = mapping.get('skills', [])
-        for doc in mapping.get('documents', []):
-            candidate = Path(doc).expanduser()
-            candidate = (candidate if candidate.is_absolute() else project / candidate).resolve()
-            if not candidate.is_file(): raise ValueError('找不到项目文档：' + str(candidate))
-            pointers.append(candidate)
-    for skill in dict.fromkeys([*mapped_skills, *args.skill]):
-        if not re.fullmatch(r'[A-Za-z0-9_.-]+', skill):
-            raise ValueError('Skill 名称无效：' + skill)
-        candidate = Path.home() / '.agents/skills' / skill / 'SKILL.md'
-        if not candidate.is_file(): raise ValueError('找不到 Skill：' + str(candidate))
-        pointers.append(candidate)
+    pointers = collect_context_pointers(body, project, args.skill)
     if pointers:
-        parts.append('## 自动补充的开工前先看\n请先按任务需要阅读：\n' + '\n'.join('- ' + str(p) for p in dict.fromkeys(pointers)))
+        parts.append('## 开工前先看\n请按任务需要阅读：\n' + '\n'.join('- ' + str(p) for p in pointers))
     if args.make:
-        parts.append('## 产物要求\n' + block('make-' + args.make, {'OUTDIR': '/tmp/' + args.name + '/'}))
+        outdir = '/tmp/' + args.name + '/'
         if args.make == 'image':
-            parts.append('执行方法：' + ('使用 imagegen Skill 和 Codex 内置 image_gen 工具。' if args.to == 'gpt' else 'Grok 使用内置 image_gen / image_edit 工具，model 参数留空。' if args.to == 'grok' else '使用当前产品可用的真实图片生成工具，生成受阻时如实报告缺口。'))
+            make_note = f'真实生成图片并落盘到 `{outdir}`（见 `~/.agents/skills/imagegen/SKILL.md`），不留占位图；Codex 用内置 image_gen，Grok 用内置 image_gen/image_edit（model 留空），其余用可用真实生图工具，受阻如实报缺口。'
+        elif args.make == 'video':
+            make_note = f'真实生成视频并落盘到 `{outdir}`，Grok 用内置 image_to_video / reference_to_video（model 留空）；编号、隐私报错与逐文件回报要求见 agent-fleet Skill 的 `references/media.md`「--make video」一节。'
+        else:
+            make_note = f'产物落盘到 `{outdir}` 并完成回读验证。'
+        parts.append('## 产物要求\n' + make_note)
     writes = [report, checkpoint, '/tmp/' + args.name + '/', *report_writes(args.write, report)]
     parts.append('## 允许范围\n允许写：\n' + '\n'.join('- ' + p for p in dict.fromkeys(writes)) + '\n- 正文明确写了“允许读写”的路径（含源码仓与其 .git）\n只读：\n' + ('\n'.join('- ' + p for p in (args.read or [])) or '按正文指定路径读取。'))
     if args.forbid:
         parts.append('另行授权事项：' + args.forbid)
-    pitfall_blocks = {f'pitfall-{p}': block('pitfall-' + p, values) for p in dict.fromkeys(pitfalls) if p}
-    if pitfall_blocks:
-        parts.append('## 已知坑\n' + '\n\n'.join(pitfall_blocks.values()))
-    parts.extend(['## 验收\n' + (('产物清单：\n' + '\n'.join('- ' + item for item in args.deliverables) + '\n\n') if args.deliverables else '') + block('accept-boilerplate', values) + '\n\n' + block('report-template', values)
-                  + ('\n\n' + block('review-ledger', values) if is_review else ''), rule()])
+    safety_text = block('safety-guard', values)
+    parts.append(safety_text)
+    report_text = block('report-guide', values)
+    if re.search(r'^[ \t]*(?:- )?V\d+ [^\n]*[｜|]owner[：:]', body, re.M):
+        print('提示：正文用了旧的「V1 …｜owner：…」验收行，runtime 会要求报告逐项回填；新单请改成普通编号列表。', file=sys.stderr)
+        report_text += '\n正文验收项带 V 编号时，在结论首行之后逐项写一行 `V1｜已过｜证据`（状态可用 已过 / 未过 / 等外部 / 待下游 / 已回滚 / 不适用）。'
+    parts.append('## 验收与报告\n' + (('产物清单：\n' + '\n'.join('- ' + item for item in args.deliverables) + '\n\n') if args.deliverables else '') + report_text)
     repo = entry_repo(body)
     entry = re.search(r'^## 入口[ \t]*\n(.*?)(?=^## |\Z)', body, re.M | re.S)
     entry_writes = entry_write_paths(entry.group(1)) if entry else []
@@ -1974,31 +2083,26 @@ def new(args, prepare=False):
         if not window:
             raise ValueError('快照巡检正文须填「时间窗: <起止时间>」。')
         object_['window'] = window.group(1).strip()
-    parts.insert(2, '对象: ' + json.dumps(object_, ensure_ascii=False))
     if fallback:
-        parts.insert(3, fallback)
+        parts.insert(2, fallback)
     if deviation:
-        parts.insert(3, deviation)
-    if args.on == 'local': parts.insert(3, '本机执行偏差：' + args.local_reason.strip())
-    used_ids = {int(n) for n in re.findall(r'^\s*(?:- )?V(\d+)\s', body, re.M)}
+        parts.insert(2, deviation)
+    if args.on == 'local':
+        parts.insert(2, '本机执行偏差：' + args.local_reason.strip())
     def scene_acceptance(data):
+        # 场景验收写成普通要点；旧格式的 `V90 …｜owner：本单` 去掉编号与 owner，避免触发逐项回填。
         rows = []
         for item in data['acceptance']:
-            match = re.match(r'V(\d+) ', item)
-            if match:
-                number = int(match.group(1))
-                while number in used_ids:
-                    number += 1
-                used_ids.add(number)
-                item = f'V{number} ' + item[match.end():]
+            item = re.sub(r'^V\d+\s+', '', item)
+            item = re.sub(r'[｜|]\s*owner[：:].*$', '', item).strip()
             rows.append('- ' + item)
         return '\n'.join(rows)
-    parts[1:1] = [f"## 派单场景 · {name}\n{data['description']}\n\n{content}"
-                  + ('\n\n可写路径模板（由派单人填写）：' + '、'.join(data['writes']) if data.get('writes') else '')
-                  + '\n\n验收要点：\n' + scene_acceptance(data)
-                  for name, data, content in scenes]
-    parts.insert(1, block('thinking-principles'))  # 思维准则：每单必带，紧随“归类/REPORT”首部，排在其余样板之前
-    parts.append('临时文件只放 /tmp/' + args.name + '/。')
+    if scenes:
+        scene_parts = [f"## 派单场景 · {name}\n{data['description']}\n\n{content}"
+                       + ('\n\n可写路径模板（由派单人填写）：' + '、'.join(data['writes']) if data.get('writes') else '')
+                       + ('\n\n验收要点：\n' + scene_acceptance(data) if data.get('acceptance') else '')
+                       for name, data, content in scenes]
+        parts[2:2] = scene_parts
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
@@ -2007,7 +2111,8 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, args.to == 'gpt' and not (args.sol or args.luna or args.astra), location, True, args.sol or args.astra, args.no_lint, project, auth=auth, review=args.review))
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, args.to == 'gpt' and not (args.sol or args.luna or args.astra), location, True, args.sol or args.astra, args.no_lint, project, auth=auth, review=args.review,
+                                                  sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
     requested_workspace = getattr(args, 'workspace', None)
@@ -2029,7 +2134,7 @@ def new(args, prepare=False):
             'paths': list(dict.fromkeys([*parameter_paths, *([repo] if repo else []), *report_writes(entry_writes, report)])),
             'writes': report_writes(args.write, report),
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
-            'prompt_template': f"v1/{'role-orchestrator' if orchestrator else 'role-single'}/{'model-' + responsibility if model_role else ('review' if is_review else args.to)}",
+            'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name}
     if project:
@@ -2062,12 +2167,9 @@ def new(args, prepare=False):
             print(f"将准备工作树：{object_['repo'] or '由 --write 推断'} / {args.name} / {args.worktree or '默认基点'}", file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):
             print('使用默认回滚：发布前版本或开关 0%。', file=sys.stderr)
-        blocks = {'header': parts[0], 'thinking-principles': block('thinking-principles'),
-                  'role': style + '\n' + role + '\n' + rule(), 'time-box': block('time-box', values),
-                  'accept-boilerplate': block('accept-boilerplate', values), 'report-template': block('report-template', values),
-                  **{f'auth-{a}': block(f'auth-{a}', values) for a in auth}, **pitfall_blocks}
-        if is_review:
-            blocks['review-ledger'] = block('review-ledger', values)
+        blocks = {'header': parts[0], 'executor-guide': guide_text,
+                  'safety-guard': safety_text, 'report-guide': report_text,
+                  **{f'auth-{a}': auth_block(a, values) for a in auth}}
         total = sum(map(len, blocks.values()))
         print('样板字符数：' + ' '.join(f'{name}={len(value)}' for name, value in blocks.items()) +
               f'；样板占比 {total / len(text):.1%} ({total}/{len(text)})', file=sys.stderr)

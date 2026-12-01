@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { judgeTask } from './judge-task.mjs';
-import { acceptanceResult, computeVerdict, hasControlTokens } from './verdict.mjs';
+import { acceptanceResult, computeVerdict, conclusionLine, hasControlTokens } from './verdict.mjs';
 
 export const DEFAULT_BRIEF_LINES = 3;
 
@@ -201,6 +201,8 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
   try { const path = result?.reportPath ?? result?.prompt?.match(/^REPORT: (.+)$/m)?.[1]; if (path) report = readFileSync(resolve(result.cwd ?? process.cwd(), path), 'utf8'); } catch {}
   const acceptance = Object.hasOwn(result ?? {}, 'acceptance') ? result.acceptance : acceptanceResult(result?.prompt, report, result?.yield);
   const noProgressStop = /无进展停续做|连续两次续做无进展/.test(result?.continueStop || '');
+  // 结论首行是唯一的完成度约定；Codex 回合内已解析时沿用，其它执行者从报告读。
+  const statusLine = result?.reportConclusion ?? (report ? conclusionLine(report) : '');
   const preview = previewLines(result?.ok ? result?.result : redactEvidence(result?.result ?? ''), briefLines);
   return {
     ok: Boolean(result?.ok),
@@ -208,8 +210,8 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
       : judged.verdict === 'fail' || judged.verdict === 'stopped' ? judged.verdict
       : result?.ok && noProgressStop ? 'needs-review'
       : acceptance ? acceptance.verdict
-      : result?.ok && result?.reportConclusion?.startsWith('失败') ? 'fail'
-      : result?.ok && (result?.yield || /^(?:部分完成|未完成)/.test(result?.reportConclusion || '') || result?.continueRequired) ? 'partial' : judged.verdict,
+      : result?.ok && statusLine.startsWith('失败') ? 'fail'
+      : result?.ok && (result?.yield || /^(?:部分完成|未完成|受阻|需裁定)/.test(statusLine) || result?.continueRequired) ? 'partial' : judged.verdict,
     ...(acceptance ? { pending: acceptance.pending } : {}),
     ...(acceptance?.counts ? { acceptanceCounts: acceptance.counts } : {}),
     verdictNote: !result?.ok ? null : noProgressStop ? '无进展停续做，交派单方裁定' : judged.note ?? null,

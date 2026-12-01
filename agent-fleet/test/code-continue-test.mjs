@@ -278,7 +278,7 @@ try {
   process.env.FLEET_HANDOFF_ACTIVE_MS = '1';
   await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true});
   const thresholdTrace = readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
-  assert(thresholdTrace.some(e=>e.method==='turn/steer' && /不是强停/.test(e.params.input[0].text)));
+  assert(thresholdTrace.some(e=>e.method==='turn/steer' && /换会话阈值/.test(e.params.input[0].text)));
   delete process.env.FLEET_HANDOFF_ACTIVE_MS;
   process.env.FLEET_DETACHED_RUN_ID = 'supervision-correct';
   process.env.MODE = 'supervision-correct';
@@ -450,7 +450,7 @@ try {
       if (mode === 'judge-fail') return { ok: false };
       return { ok: true, answers: { deliverable: { choice: mode === 'judge-missing' ? 'file' : 'done', confidence: mode === 'judge-low' ? 0.4 : 0.9 } } };
     };
-    const result = await runCode({ continuationJudge, prompt: `REPORT: ${process.env.REPORT_FILE}\n测试${mode === 'progress' ? `\n产物清单：\n- 文件：${process.env.REPORT_FILE}.artifact\n` : ''}`, cwd: scratch, codexBin: mock, ...options });
+    const result = await runCode({ continuationJudge, prompt: `REPORT: ${process.env.REPORT_FILE}\n测试${mode === 'missing-sections' ? '\n按 REPORT 模板写七节' : ''}${mode === 'progress' ? `\n产物清单：\n- 文件：${process.env.REPORT_FILE}.artifact\n` : ''}`, cwd: scratch, codexBin: mock, ...options });
     assert.equal(result.continueCount, expected, mode);
     assert.equal(result.continuation.length, expected, mode);
     const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
@@ -637,7 +637,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   delete process.env.FLEET_CODEX_BACKEND;
   process.env.MODE = 'missing-sections';
   process.env.TRACE = join(scratch, 'document.trace');
-  const documentRun = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档`, cwd: scratch, codexBin: mock });
+  const documentRun = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock });
   assert.equal(documentRun.continueCount, 2);
   delete process.env.FLEET_DETACHED_RUN_ID;
   delete process.env.FLEET_NO_CONTINUE;
@@ -666,7 +666,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   assert(continuationProgress(artifactBefore, readContinuationState(scratch, process.env.REPORT_FILE, artifactBrief)).files);
   const authorizedCommit = '## 授权覆盖\n允许在本地分支提交。\n## 目标\n验收：必须提交代码，给出提交哈希。';
   const missing = continuationRules({ conclusion: '完成', report: '## 结论\n完成' }, authorizedCommit + '\n给出读回结果');
-  assert(missing.some(item => item.includes('规则回执')));
+  assert(!missing.some(item => item.includes('规则回执')), '新版 brief 不强制七节');
+  assert(continuationRules({ conclusion: '完成', report: '## 结论\n完成' }, authorizedCommit + '\n按 REPORT 模板写七节').some(item => item.includes('规则回执')), '旧版七节 brief 仍检查');
+  assert(continuationRules({ conclusion: '', report: '' }, '## 目标\n写文档').some(item => item.includes('写出任务报告')), '没有报告时要求写报告');
   assert(missing.some(item => item.includes('提交哈希')));
   assert(missing.some(item => item.includes('实际读回')));
   assert.deepEqual(continuationRules({ conclusion: '失败', report: '' }, '提交哈希'), []);
@@ -718,7 +720,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const generatedCommitBrief = execFileSync('python3', [new URL('../src/fleet-go.py', import.meta.url).pathname,
     'new', 'continue-commit-test', '--to', 'gpt', '--on', 'local', '--local-reason', 'test fixture', '--auth', 'local-commit',
     '--goal', '修复并本地提交', '--body', '-', '--pitfalls', '', '--dry-run', '--no-lint'], { encoding: 'utf8', input: '' });
-  assert.match(generatedCommitBrief, /授权含提交才写哈希，否则写“本单不提交”/);
+  assert.match(generatedCommitBrief, /授权含提交，列出本地提交哈希/);
   for (const brief of [generatedCommitBrief, `${authorizedCommit}\n模板引用：授权含提交才写哈希，否则写“本单不提交”`]) {
     assert(continuationRules(completeReport, brief).some(item => item.includes('提交哈希')));
     let payload;
@@ -729,7 +731,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const generatedPatrolBrief = execFileSync('python3', [new URL('../src/fleet-go.py', import.meta.url).pathname,
     'new', 'continue-local-patrol-test', '--to', 'gpt', '--on', 'local', '--local-reason', 'test fixture', '--auth', 'local',
     '--goal', '本地巡检并记录报告', '--body', '-', '--pitfalls', '', '--dry-run', '--no-lint'], { encoding: 'utf8', input: '' });
-  assert.match(generatedPatrolBrief, /本单不做 git 提交，报告不需要提交哈希/);
+  assert.match(generatedPatrolBrief, /本单不做 git 提交/);
   // 同一张表核对规则层与 JEV；包含实际生成模板和原 local 巡检授权形态。
   const commitCases = [
     ...['禁止提交代码', '不得提交代码', '不允许提交代码', '本单不做任何 git 提交', '本单不做代码提交']
@@ -760,9 +762,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     assert.equal(decision.decision, required ? 'continue' : 'done', name);
   }
   for (const auth of ['允许在本地分支提交。', '授权块：local-commit', '授权块：deploy-prod',
-    readFileSync(new URL('../skill/templates/blocks/auth-local-commit.md', import.meta.url), 'utf8'),
-    readFileSync(new URL('../skill/templates/blocks/auth-deploy-prod.md', import.meta.url), 'utf8')]) {
-    const brief = `## 授权覆盖\n${auth}\n## 验收\n报告列出本地提交哈希。`;
+    readFileSync(new URL('../skill/templates/blocks/auth-local.md', import.meta.url), 'utf8').replace('{AUTH_LABEL}', 'local-commit').replace('{GIT_NOTE}', '允许在本地授权分支提交。'),
+    readFileSync(new URL('../skill/templates/blocks/auth-deploy.md', import.meta.url), 'utf8')]) {
+    const brief = `## 授权与边界\n${auth}\n## 验收\n报告列出本地提交哈希。`;
     assert(continuationRules(completeReport, brief).some(item => item.includes('提交哈希')), auth);
     let payload;
     const decision = await judgeContinuation({ brief, report: completeReport.report, finalReply: '', judge: async value => { payload = value; return { ok: true, answers: { deliverable: { choice: 'commit', confidence: 0.9 } } }; } });
@@ -771,8 +773,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   }
   const reportBefore = { head: 'same', files: 'same', report: 'old' };
   assert.equal(continuationProgress(reportBefore, { ...reportBefore, report: 'new' }).progress, false);
-  const style = readFileSync(new URL('../skill/templates/blocks/style-sol.md', import.meta.url), 'utf8');
+  const style = readFileSync(new URL('../skill/templates/blocks/executor-guide.md', import.meta.url), 'utf8');
   assert.deepEqual(continuationRules(completeReport, style + '\n验收：本地测试通过。不提交、不部署。'), []);
+  assert.deepEqual(continuationRules({ conclusion: '完成', report: '## 结论与判断\n完成。\n## 改动与证据\n测试通过。', head: 'same', files: 'same' }, style + '\n验收：本地测试通过。'), []);
   assert.deepEqual(continuationRules(completeReport, style + '\n要求不提交哈希，无需读回结果。'), []);
   assert(continuationRules(completeReport, style + '\n' + authorizedCommit + '\n验收：报告必须给出提交哈希和读回结果。').some(item => item.includes('提交哈希')));
   assert(continuationRules(completeReport, '不部署；验收：给出本地文件读回结果').some(item => item.includes('实际读回')));

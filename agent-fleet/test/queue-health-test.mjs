@@ -34,4 +34,18 @@ heartbeatWaiter('child2','dispatch',at); assert.equal(isOrphan(watched,at+179999
 assert.equal(isOrphan({...watched,dispatchSession:null},at+2000000),false);
 put('child2.json',{...watched,dispatchSession:'dispatch'}); writeFileSync(join(dir,'child2.asks'),JSON.stringify({id:'b',runId:'child2',kind:'help',text:'pending',at:new Date(at-10000).toISOString()})+'\n');
 assert.equal(expireAsks(1,at+1799999).length,0); assert.equal(expireAsks(1,at+1800000)[0].id,'b');
+// after: 长等待与 at: 未来时间在未到点前应判 valid-wait，不误报 stale-wait
+const longParkBase = Date.now() - 45 * 60_000; // 已挂起 45 分钟（超过普通 30 分钟阈值）
+put('wait-after.yield', { type: 'park', until: 'after:2h', at: longParkBase, timeoutMs: 7200_000, say: '到点再查' });
+assert.equal((await health({ runId: 'wait-after', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 45 * 60_000 })).category, 'valid-wait');
+assert.equal((await health({ runId: 'wait-after', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 122 * 60_000 })).category, 'valid-wait', '到点后 5 分钟内留给唤醒器');
+assert.equal((await health({ runId: 'wait-after', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 130 * 60_000 })).category, 'stale-wait');
+const futureAt = new Date(longParkBase + 3 * 3600_000).toISOString();
+put('wait-at.yield', { type: 'park', until: `at:${futureAt}`, at: longParkBase, timeoutMs: 4 * 3600_000, say: '未来时刻醒来' });
+assert.equal((await health({ runId: 'wait-at', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 45 * 60_000 })).category, 'valid-wait');
+assert.equal((await health({ runId: 'wait-at', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 3.1 * 3600_000 })).category, 'stale-wait');
+put('wait-all.yield', { type: 'park', until: 'all:' + JSON.stringify(['after:2h', 'file:nonexistent']), at: longParkBase, timeoutMs: 7200_000, say: '组合等待' });
+assert.equal((await health({ runId: 'wait-all', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 45 * 60_000 })).category, 'valid-wait');
+put('wait-all-past.yield', { type: 'park', until: 'all:' + JSON.stringify(['after:10m', 'file:nonexistent']), at: longParkBase, timeoutMs: 7200_000, say: '组合等待' });
+assert.equal((await health({ runId: 'wait-all-past', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 20 * 60_000 })).category, 'valid-wait', '组合等待过了时间点仍按普通 30 分钟规则');
 rmSync(dir,{recursive:true,force:true}); console.log('PASS queue health');

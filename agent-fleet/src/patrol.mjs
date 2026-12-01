@@ -50,7 +50,7 @@ if (args.includes('--summary')) {
   else {
     for (const r of rows) console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方'})[r.category]}`);
     console.log('未答 ask:');
-    for (const a of asks) console.log(`${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
+    for (const a of asks) console.log(`${a.kind === 'challenge' ? '[CHALLENGE] ' : ''}${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
   }
 } else if (!args.includes('--expire-asks')) for (const r of collectStatus({ active: true }).filter(r => ['running','queued','parked','waiting','abnormal'].includes(r.state))) {
   const y = read(join(runsDir(), `${r.runId}.yield`));

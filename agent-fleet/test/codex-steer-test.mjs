@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { runCode } from '../src/code-runner.mjs';
+import { runCode, isCompleteHandoff } from '../src/code-runner.mjs';
 import { appendInbox, watchInbox } from '../src/inbox.mjs';
 import { readPidRecord, processCommand } from '../src/pid.mjs';
 import { buildBrief, formatBriefHuman } from '../src/brief.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-codex-steer-'));
-const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS'];
+const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS', 'FLEET_HANDOFF_REMIND_MS'];
 const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
 process.env.HTTPS_PROXY = process.env.FLEET_EXPECTED_PROXY = 'http://127.0.0.1:19876';
 const mock = join(scratch, 'codex-mock');
@@ -27,6 +27,7 @@ process.on('SIGINT', () => { trace({ signal: 'SIGINT' }); process.exit(130); });
 if (args[0] === 'app-server') {
   if (mode === 'app-fail' || mode === 'app-fail-slow') { process.stderr.write('mock app-server unavailable\n'); process.exit(2); }
   let starts = 0, threads = 0;
+  let stopTicks = false;
   const complete = () => {
     send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 17 } } } });
     send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'commentary', text: '处理中' } } });
@@ -56,13 +57,53 @@ if (args[0] === 'app-server') {
       send({ id: req.id, result: { turn: { id: 'turn-one' } } });
       send({ method: 'turn/started', params: { turn: { id: 'turn-one' } } });
       if (mode.startsWith('rollover')) {
-        if (starts === 1) {
+        if (starts === 1 && (mode === 'rollover-ignore' || mode === 'rollover-ignore-handoff')) {
+          // 一直在跑工具、从不自己结束回合，也不理交接提醒
+          if (mode === 'rollover-ignore-handoff') {
+            const yieldFile = require('node:path').join(process.env.AGENT_FLEET_RUNS_DIR, process.env.FLEET_DETACHED_RUN_ID + '.yield');
+            fs.writeFileSync(yieldFile, JSON.stringify({ type: 'handoff', next: '继续验证', text: '现状与证据：已完成\n已定决策：不变\n坑与勿重做：无\n剩余目标：补测\n下一步：跑单测', at: Date.now() }));
+          }
+          let n = 0;
+          const tick = setInterval(() => {
+            if (stopTicks) return clearInterval(tick);
+            send({method:'item/started',params:{item:{id:'tool-' + (++n),type:'commandExecution'}}});
+            send({method:'item/completed',params:{item:{id:'tool-' + n,type:'commandExecution'}}});
+          }, 30);
+        }
+        else if (starts === 1) {
           send({method:'item/started',params:{item:{id:'tool-one',type:'commandExecution'}}});
           send({method:'item/completed',params:{item:{id:'tool-one',type:'commandExecution'}}});
           setTimeout(complete, 400);
         }
+        else if (mode === 'rollover-stubborn') setTimeout(() => {
+          send({method:'item/started',params:{item:{id:'tool-s-' + starts,type:'commandExecution',command:'echo stubborn-' + starts}}});
+          send({method:'item/completed',params:{item:{id:'tool-s-' + starts,type:'commandExecution',command:'echo stubborn-' + starts,aggregatedOutput:'stubborn-out-' + starts}}});
+          send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'还有部署在跑，不安全'}}});
+          send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+        }, 320);
+        else if (mode === 'rollover-defer-window') {
+          if (starts === 2) setTimeout(() => {
+            send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'还有部署在跑，不安全'}}});
+            send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+          }, 25);
+          else if (starts === 3) setTimeout(() => {
+            send({method:'item/started',params:{item:{id:'tool-d-3',type:'commandExecution',command:'echo step-3'}}});
+            send({method:'item/completed',params:{item:{id:'tool-d-3',type:'commandExecution',command:'echo step-3',aggregatedOutput:'step-3-ok'}}});
+            send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'继续推进步骤'}}});
+            send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+          }, 25);
+          else { fs.writeFileSync(process.env.FLEET_ROLLOVER_REPORT, '## 结论\nV1｜已过｜完成\n'); setTimeout(complete, 25); }
+        }
+        else if (starts === 2 && mode === 'rollover-file') setTimeout(() => {
+          const file = process.env.FLEET_ROLLOVER_REPORT + '.checkpoint.md';
+          fs.writeFileSync(file, '## 现状与证据\n完成一部分\n## 已定决策\n保留\n## 坑与勿重做\n无\n## 剩余目标\n完成任务\n## 下一步\n执行\n安全点：无进行中的外部写入\n');
+          send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'巡检换班，快照在 ' + file}}});
+          send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+        }, 25);
         else if (starts === 2) setTimeout(() => {
-          const text = mode === 'rollover-bad' ? '不完整' : '安全点：无进行中的外部写入\n现状与证据：完成一部分\n已定决策：保留\n坑与勿重做：无\n剩余目标：完成任务\n下一步：执行';
+          const text = mode === 'rollover-bad' ? '不完整'
+            : mode === 'rollover-echo' ? '已到安全换会话阈值。必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”。'
+            : '安全点：无进行中的外部写入\n现状与证据：完成一部分\n已定决策：保留\n坑与勿重做：无\n剩余目标：完成任务\n下一步：执行';
           send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text}}});
           send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
         }, 25);
@@ -83,6 +124,7 @@ if (args[0] === 'app-server') {
       }
     }
     if (req.method === 'turn/interrupt') {
+      stopTicks = true;
       send({ id: req.id, result: {} });
       send({ method: 'turn/completed', params: { turn: { id: 'turn-one', status: 'interrupted' } } });
     }
@@ -162,14 +204,57 @@ try {
   inbox.pump(); inbox.pump(); inbox.stop();
   assert.deepEqual(deliveries.map(entry => entry.text), ['新指令']);
 
+  // F1 纯函数单测：拒绝提示词原文复述、顿号罗列、否定安全点与空标题
+  assert.equal(isCompleteHandoff('已到安全换会话阈值。必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”；否则写明未完成操作，不得声称安全。'), false, '复述提示原文不算完整交接');
+  assert.equal(isCompleteHandoff('不能写安全点：无进行中的外部写入，因为部署还在跑。\n现状与证据、已定决策、坑与勿重做、剩余目标、下一步都还没写完'), false, '否定安全点与顿号罗列不算完整交接');
+  assert.equal(isCompleteHandoff('## 现状与证据\n## 已定决策\n## 坑与勿重做\n## 剩余目标\n## 下一步\n安全点：无进行中的外部写入'), false, '空标题无实质内容不算完整交接');
+  assert.equal(isCompleteHandoff('现状与证据：---\n已定决策：...\n坑与勿重做：。\n剩余目标：*\n下一步：-\n安全点：无进行中的外部写入'), false, '纯标点不算实质内容');
+  assert.equal(isCompleteHandoff('## 现状与证据\n已完成单测\n## 已定决策\n保留原分支\n## 坑与勿重做\n无\n## 剩余目标\n收尾\n## 下一步\n写报告\n安全点：无进行中的外部写入'), true, 'Markdown 标题格式通过');
+  assert.equal(isCompleteHandoff('- **现状与证据**：已完成单测\n- **已定决策**：保留原分支\n- **坑与勿重做**：无新坑\n- **剩余目标**：收尾\n- **下一步**：写报告\n- **安全点**：无进行中的外部写入'), true, '加粗列表格式通过');
+
   process.env.FLEET_HANDOFF_ACTIVE_MS = '1';
   const rollover = await scenario('rollover');
   assert.equal(rollover.trace.filter(x => x.method === 'thread/start').length, 2);
   assert.equal(rollover.trace.filter(x => x.method === 'turn/start').length, 3);
   assert.match(JSON.stringify(rollover.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);
+  const rolloverFile = await scenario('rollover-file');
+  assert.equal(rolloverFile.trace.filter(x => x.method === 'thread/start').length, 2, '交接单写在本单 checkpoint 文件里也能换会话');
+  assert.match(JSON.stringify(rolloverFile.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);
+  const rolloverEcho = await scenario('rollover-echo');
+  assert.equal(rolloverEcho.trace.filter(x => x.method === 'thread/start').length, 1, '复述提示原文不得换会话');
+  assert.equal(rolloverEcho.result.handoffDeferrals, 1);
   const rolloverBad = await scenario('rollover-bad');
-  assert.equal(rolloverBad.trace.filter(x => x.method === 'thread/start').length, 1);
-  assert.match(rolloverBad.result.handoffError, /交接回合/);
+  assert.equal(rolloverBad.trace.filter(x => x.method === 'thread/start').length, 1, '交接不完整时不换会话');
+  assert.equal(rolloverBad.result.handoffError, undefined, '一次不完整只暂缓、不停单');
+  assert.equal(rolloverBad.result.handoffDeferrals, 1);
+  assert.match(JSON.stringify(rolloverBad.trace.filter(x => x.method === 'turn/start')[2]), /交接暂缓.*在途等待用 fleet park/);
+  // F2：暂缓后在 FLEET_HANDOFF_REMIND_MS 冷却期内不立刻再次进交接
+  process.env.FLEET_HANDOFF_REMIND_MS = '5000';
+  const deferredWindow = await scenario('rollover-defer-window');
+  delete process.env.FLEET_HANDOFF_REMIND_MS;
+  assert.equal(deferredWindow.trace.filter(x => x.method === 'thread/start').length, 1);
+  assert.equal(deferredWindow.result.handoffDeferrals, 1, '冷却期内不应立刻再次进入交接');
+  assert.match(JSON.stringify(deferredWindow.trace.filter(x => x.method === 'turn/start')[3]), /继续完成本任务/, '暂缓后下一回合结束应正常续做而非立即交接');
+  // F2：冷却期满后再次触发交接，连续三次不安全才停单
+  process.env.FLEET_HANDOFF_REMIND_MS = '40';
+  const stubborn = await scenario('rollover-stubborn');
+  delete process.env.FLEET_HANDOFF_REMIND_MS;
+  assert.equal(stubborn.trace.filter(x => x.method === 'thread/start').length, 1);
+  assert.ok(/连续三次/.test(stubborn.result.handoffError || ''), `冷却期满连续三次不安全时应报 handoffError：${stubborn.result.handoffError} / ${stubborn.result.continueStop}`);
+  assert.equal(stubborn.result.handoffDeferrals, 3);
+  process.env.FLEET_HANDOFF_REMIND_MS = '60';
+  const ignored = await scenario('rollover-ignore');
+  const ignoredHandoff = await scenario('rollover-ignore-handoff');
+  delete process.env.FLEET_HANDOFF_REMIND_MS;
+  assert.ok(ignored.trace.filter(x => x.method === 'turn/steer').length >= 3, '先提醒三次');
+  assert.equal(ignored.trace.filter(x => x.method === 'turn/interrupt').length, 1, '提醒无效后在工具间隙中断一次');
+  assert.equal(ignored.trace.filter(x => x.method === 'thread/start').length, 2, '交接后换新会话');
+  assert.match(JSON.stringify(ignored.trace.filter(x => x.method === 'turn/start')[1]), /只在回复里输出交接/);
+  assert.match(readFileSync(ignored.result.logPath, 'utf8'), /交接提醒三次未响应/);
+  assert.equal(ignoredHandoff.trace.filter(x => x.method === 'thread/start').length, 2, '已调 fleet handoff 中断后换新会话');
+  const handoffLog = readFileSync(ignoredHandoff.result.logPath, 'utf8');
+  assert.match(handoffLog, /执行者已调用 fleet handoff/);
+  assert.doesNotMatch(handoffLog, /交接提醒三次未响应/, '已调 fleet handoff 不得再写三次未响应');
   delete process.env.FLEET_HANDOFF_ACTIVE_MS;
   const childCompletes = await scenario('child-completes');
   assert.equal(childCompletes.result.result,'任务完成','child final cannot replace root result');

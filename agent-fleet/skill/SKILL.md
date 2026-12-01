@@ -6,114 +6,70 @@ allowed-tools: Bash(fleet-go context*)
 
 # agent-fleet
 
-把明确的任务交给后台执行者，按具名验收项核对交付。
+把清晰的目标交给合适的后台执行者，像托付资深同事一样写 brief、留出质疑空间，按结果与风险验收。
 
 ## 上下文
 
 !`fleet-go context`
 
-如果看到的是命令原文，手动运行 `fleet-go context`。它输出调遣令、全局索引、项目总则和场景清单。优先级为用户当场指令 > 调遣令 > 项目层 > 全局层 > 源码默认。执行前检查授权边界。
+如果看到的是命令原文，手动运行 `fleet-go context`。优先级：用户当场指令 > 调遣令 > 项目层 > 全局层 > 源码默认；全局红线见 `AGENTS.md §4.1`。
 
 ## 派单流程
 
-1. 按调遣令、项目场景与下方路由选执行者。
-2. 对照[六条思维准则](templates/blocks/thinking-principles.md)自查目标。CLI 自动把准则插在 brief 首部之后，手写 brief 时在同一位置贴入。
-3. 用 `fleet-go scenes` 查场景，再按[派单纪律](references/dispatch-discipline.md#brief)写本单独有的入口、允许范围、具名验收和 owner。
-4. 给 `fleet-go new` 加 `--dry-run`，核对模型、样板、路径、授权和验收。按拦截提示修正后再启动。
-5. 一次后台工具调用只放一条启动命令。用工具的后台参数接收完成通知，确认拿到 runId。登记监督，按全局规则挂会话巡检。
-6. 终态通知回来后按验收表核对产物和实际回读。接班时用 `fleet status --running --json` 找在途任务，为归属本会话的 run 重新挂后台 `fleet wait`。
-7. 按全局风险分档安排独立复核，用 `--review` 和 `--for` 关联 maker。
-8. 修复、续做或换手前先确定缺口。发生拦截、返工或反复续做时按派单纪律复盘。
+1. 对照调遣令与 `~/.agent-fleet/README.md` 选执行者与档位。
+2. 按[派单纪律](references/dispatch-discipline.md)写人话 brief：说清目标与背景、标明初步想法欢迎审视、给出入口与硬边界、列出完成标准。`fleet-go new` 会自动附加精简执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块与「开工前先看」上下文指针（含项目文档与 `--skill` / `context-map.json`）。
+3. 先跑 `fleet-go new ... --dry-run` 核对模型、路径、授权与样板占比，确认无误再去掉 `--dry-run` 启动。
+4. 一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`；按全局规则挂会话巡检。
+5. 收到 `challenge` 异议信号时最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
+6. 终态回来后对照实际产物、提交和回读结果验收；按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核（`--review --for <名>`）。
+7. 收尾清理本单临时目录、进程与已合回的 worktree；发生返工或拦截时按[派单纪律](references/dispatch-discipline.md#派单复盘)与[记忆规范](references/memory.md)按需更新规则（无变化不写）。
 
-## 验收与收尾
+## 结果判定与收尾
 
-在 brief 的「验收」里用 `V1 目标及取证入口｜owner：本单`，也可写 `派单方` 或 `下游:任务名`。在报告「结论」里逐条写 `V1｜已过｜证据`。
+报告是自然中文，runtime 只读「## 结论」第一行的开头词（完成 / 部分完成 / 受阻 / 需裁定；复核写可放行 / 不可放行），唯一写法见 [report-guide](templates/blocks/report-guide.md)；旧单的 `V1｜…` 与 `LEDGER:` 仍兼容，新单不要再写。
 
-| 状态 | 如何处理 |
+- 判定依据：先看运行终态与 `yield` 状态（`handoff` / `park` / `blocked`），再看结论首行与实际产物/git 改动。
+- 发现未完成且在授权内可推进时再续做；真缺授权或外部输入按缺口处理，不虚构外部负责人。
+- 合回并推送后再删本单 worktree 和本地分支；未合回则保留并在报告「收尾」写明释放条件。
+
+## 路由入口
+
+默认分工与禁派约束统一维护在 `~/.agent-fleet/README.md`，临时可用性见调遣令。下表只列常用 CLI 参数：
+
+| 任务 | 参数 |
 |---|---|
-| 已过 / 不适用 | 核对证据或不适用理由 |
-| 未过 | 本单项未过为 `partial`。有新证据或新路径才续做 |
-| 等外部 / 待下游 | 查 `pending=external` / `downstream` 并沿 owner 交接 |
-| 已回滚 | 有回滚约定时可记 `pending=rolled-back`，核对回滚和回读 |
-| 换班 | 读 `pending=handoff` 和快照，按下一步接续 |
-
-`ok` 和 `pending` 可并存。只有 `ok` 加 `pending=none` 才折算为 `complete`，仍须核对真实产物。本单项缺报告行通常是 `needs-review`。旧 brief 仍走旧判定。失败、中止和疑似假成功先核实已产生的写入。共享工作树中的 `dirty`、`commits` 需要核实归属。
-
-按授权回读发布并清理本单进程和临时产物。合回并推送后再收尾工作树。未合回时写明释放条件。
-
-记忆维护有五个触发点，细则见[记忆规范](references/memory.md)。
-
-- 规则证伪时立即改或删。
-- 用户纠正时蒸馏规则，原始依据留在记录。
-- 调度偏好改变时用 `fleet-go order set` 更新状态。
-- 同坑多耗一轮以上时，收尾前找可复用的预防办法。
-- 每单收尾判断哪些规则被改变。没有变化就跳过写入。
-
-## 路由
-
-档位偏好与禁派约束读 `~/.agent-fleet/README.md`，临时可用性读调遣令。下列为任务可用的入口参数。
-
-| 任务 | 命令或工具参数 |
-|---|---|
-| 编码、文档、取证、监督 | `--to gpt` |
-| 开放式、多步编码与总管 | `--to gpt --sol` |
-| 架构与复杂判断 | `executor-fable` / `--to gpt --astra` |
-| 只读代码复核 | `--to gpt --review` |
-| 文案、翻译、批量写作 | `--to gemini`，批量用 `--bulk` |
-| 点名 Gemini 的编码、调研、搜索、复核 | `--to gemini`；非文案任务在独立 worktree 中使用 agy 工具，交回 diff，不提交推送 |
-| 视觉设计、复杂编码、轻量核对 | `--to claude --tier sonnet` / `opus` / `haiku` |
-| 视频、图片、实时社媒调研 | `--to grok`，媒体按需加 `--make` |
-| 结构化判断 | `--to jev` 或 `fleet judge` |
-| OpenAI API 编码 | `--to openai` |
+| 编码、文档、取证、监督 | `--to gpt`（默认 Terra；开放/跨系统/总管加 `--sol`，复杂方案加 `--astra`） |
+| 只读代码复核 | `--to gpt --review`（或按路由 `--to gemini --auth review --action 只读`） |
+| 文案、翻译、编码、调研、规则重构 | `--to gemini`（批量文案 `--bulk`；非文案单在独立 worktree 用 `agy` 执行，按 brief 授权操作） |
+| 视觉设计、复杂编码、轻量核对 | `--to claude --tier sonnet` / `opus` / `haiku`（架构判断 `executor-fable`） |
+| 视频、图片、社媒调研 | `--to grok`（媒体加 `--make image|video`） |
+| 结构化判断 / OpenAI API | `--to jev`（`fleet judge`）/ `--to openai` |
 
 ## 快速派单
 
-在仓库目录预览只读任务，运行 `printf '%s\n' "## 入口" "仓库: $PWD" "## 验收" "V1 核对 README 的文档入口｜owner：本单" | fleet-go new inspect-docs --to gpt --auth review --goal "核对文档入口" --action 只读 --body - --dry-run`。实际派发前把正文改成真实仓库和验收，确认预览后去掉 `--dry-run`。执行位置、授权和改派见 [CLI 参考](references/fleet-go.md)。
+```sh
+printf '%s\n' "## 入口" "仓库: $PWD" "## 做到什么算完成" "1. 核对 README 的文档入口并给出结论" \
+  | fleet-go new inspect-docs --to gpt --auth review --goal "核对文档入口" --action 只读 --body - --dry-run
+```
 
-## GCP 工作区（实验中）
+确认预览后去掉 `--dry-run`。更多参数（`--skill`、`--worktree`、`--scene`、`amend`）见 [CLI 参考](references/fleet-go.md)。
 
-执行者留在 Mini；工作区、Git 和构建命令留在 GCP。配置文件 `.gcpx.json` 按项目提供 `default_repo`、`repos` 与 `workers` 映射，SSH 配置使用本机绝对路径，凭据留在 worker 本机。仓库可用 `workers` 配置候选机器；各机器 `capacity` 或 `GCPX_WORKER_CAPACITY` 限定同时登记的工作区数（默认 16），含创建中及待清理的工作区。分配优先选运行中的候选机器；有容量的托管机器已停时会先校验赠金证据再尝试启动。配置 `create` 规格的候选机器不存在时，可在赠金校验通过且托管池未达 `GCPX_MAX_WORKERS`（默认 3）时尝试创建；启动脚本未就绪时明确报错，不回退本机。创建尚未在真实云环境验收。以下入口目前仅供实验，自动扩缩、空闲停机和完整 fleet 任务链尚未验收，不用于发布或生产任务。
+## 监督、插话与清理
 
-配置结构示例见源码仓 `agent-fleet/gcpx.example.json`；其中的机器和路径是占位值，不能直接用于生产。
-
-`gcpx --json status` 查看机器与工作区；`gcpx ws new <repo> [--sha <完整 SHA>|--branch <分支>]` 创建远端工作区，`gcpx ws ls` 查看，`gcpx ws rm <工作区>` 删除干净且无新增提交的工作区。`gcpx run <工作区> -- <命令>` 在远端执行并返回退出码；重活用此入口。`gcpx shell <工作区>` 进入远端 shell，`gcpx sync <工作区> <本地目录>` 建立双向同步，`gcpx cp <工作区> <远端相对路径> <本地路径>` 拉取文件，`gcpx mount <工作区> <本地目录>` 需要本机已安装 sshfs。`gcpx logs` 查看操作事件；`gcpx gc` 清理符合条件的过期工作区，未提交内容或新提交会保留。`gcpx up/down <机器>` 只处理有匹配归属标签的托管机器；停机须无活跃工作区租约。
-
-启动已停止的机器前，从账单读取赠金余额及适用范围并估算池的月费，在机器配置的绝对路径 `credit_evidence` 写入 JSON：`billing_account`（`billingAccounts/<ID>`）、`observed_at`（Unix 秒）、`remaining_usd`、`monthly_estimate_usd`、`compute_scope_verified`。证据须在一小时内、适用 Compute 且余额覆盖月估；启动时会核对项目账单账户。文件是操作者的读回记录，程序无法独立证明数字真实。启动、停止与账单校验目前均未在真实托管机器验收。
-
-托管机器的 `create` 规格需提供 `machine_type`、`image_family`、`image_project` 和 `disk_gb`；创建时默认无外网地址和实例服务账号，须已有 IAP 与出网条件。专用 Ubuntu 24.04 x86_64 worker 的工具装配脚本是 `agent-fleet/bin/gcpx-worker-bootstrap`，以 root 且设置 `GCPX_WORKER_BOOTSTRAP=yes` 执行；Node 二进制有固定版本和校验值，仓库与私包凭据须在 worker 侧单独配置。脚本尚未在新建机器上实测。
-
-编码单的实验接入使用 `FLEET_GCP_WORKSPACE_EXPERIMENTAL=1` 和 `--workspace gcp`；接入未启用或失败时不会回退本机执行。Mini 已有同步工作区的进程，可设置 `FLEET_GCPX_WORKSPACE`、绝对路径 `FLEET_GCPX_CONFIG` 和 `FLEET_GCPX_MIRROR`：实验开关开启且重活名额满时，`fleet heavy` 将当前目录映射到远端执行；缺少映射时返回 75，不自动创建工作区。可信浏览器输入、本地登录态与 iOS 模拟器验收保留本地工作区。为监督进程设置绝对路径 `FLEET_GCPX_IDLE_CONFIG` 可试验空闲检查：连续观察 30 分钟且工作区无活跃租约时才尝试停止有匹配托管标签的机器；默认不启用，尚未在真实托管机器验收。
-
-## 监督与巡检
-
-运行 `fleet-go patrol --summary`，处理非 active/valid-wait 的行及列出的未答信号。先区分快照巡检、等终态和窗口值守。本单触发的外部等待交给 `fleet park`，派单方供数的验收项标等外部后交回。巡检根据实际进展、等待状态和操作风险来排下一次检查。
-
-## 插话
-
-用 `fleet say` 给当前任务插话，或用 `fleet-go amend` 加 `--say` 同时留下 brief 修订。Codex 优先同轮 steer，Grok 要已有 sessionId 才能续跑，其余支持多轮的任务走收件箱。重启前确认旧进程和外部写入状态。
-
-## 清理
-
-普通历史清理默认七天，运行 `fleet-go clean --older-than 7d`。日志、截图、报告等合格历史产物和清理后的空子目录一起删除，各清理根保留。证据和备份按[清理细则](references/operations.md#清理)核实并单独授权。
-
-## 其他通道
-
-按需使用底层 `fleet`、网页版 ChatGPT、多模态、结构化判断或应用内子代理。发布与付费动作先对照本单授权。
+- **巡检与异议**：运行 `fleet-go patrol --summary`，优先处理 `[CHALLENGE]` 异议与超时未答 ask，其次处理 `dead` / `no-progress` / `stale-wait` / `orphan`；详规见 [巡检与换班](references/patrol-and-handoff.md)。
+- **插话与修订**：在途任务用 `fleet say <runId> "..."`；同时更新 brief 用 `fleet-go amend <名> "<补充>" --say`（旧版本自动归档到 `.brief.history.md`）。Codex 优先同轮 steer，Grok 经 session 续跑，Claude 与 `agy` 经 inbox 投递。
+- **清理**：普通历史清理默认 7 天，`fleet-go clean --older-than 7d`；证据与备份按 [操作细则](references/operations.md#清理) 单独核实。
+- **GCP 工作区（实验）**：配置 `.gcpx.json` 并用 `gcpx ws new/run/rm` 管理远端重活工作区；实验开关 `FLEET_GCP_WORKSPACE_EXPERIMENTAL=1` + `--workspace gcp`，失败不静默回退本机，不用于生产发布。详见源码仓 `agent-fleet/gcpx.example.json` 与 [CLI 参考](references/fleet-go.md)。
 
 ## 参考目录
 
-- [派单纪律](references/dispatch-discipline.md) · 写 brief、复核、复盘或拆总管任务时读。
-- [记忆规范](references/memory.md) · 放置、改写或整理规则时读。
-- [fleet-go](references/fleet-go.md) · 查参数、场景、预检、工作树和改派时读。
-- [巡检与换班](references/patrol-and-handoff.md) · 登记监督、park、干预或交班时读。
+- [派单纪律](references/dispatch-discipline.md) · 写五段式 brief、质疑机制、独立复核与派单复盘。
+- [fleet-go](references/fleet-go.md) · 参数、上下文指针（`--skill` / `context-map.json`）、场景、工作树与改派。
+- [巡检与换班](references/patrol-and-handoff.md) · 巡检、park、无进展监督、长单安全换会话与交班。
+- [记忆规范](references/memory.md) · 规则去重、归属与整理触发点。
 - [换手顺位](references/fallback-chains.md) · 执行者不可用或需要应用内工具时读。
-- [操作细则](references/operations.md) · 后台启动、清理、插话和网页通道时读。
-- [账本](references/ledger.md) · 读计分、复核配对和历史回填时读。
-- [Codex](references/codex-coding.md) · 查编程、只读复核及分阶段执行时读。
-- [Grok CLI](references/grok-cli.md) · 查本地 CLI、会话续跑和生成工具时读。
-- [OpenAI API](references/openai-bridge.md) · 使用官方 API 入口或排查适配时读。
-- [文案规范](references/copy-voice.md) · 写作、翻译与验收用户可见文本时读。
-- [多模态](references/media.md) · 查实时模型目录和媒体落盘时读。
-- [JEV](references/judge.md) · 配置结构化判断时读。
+- [操作细则](references/operations.md) · 后台启动、清理、插话和网页通道。
+- [账本](references/ledger.md) · 记分、复核配对与自然结论解析。
+- [Codex](references/codex-coding.md) · [Grok CLI](references/grok-cli.md) · [OpenAI API](references/openai-bridge.md) · [文案规范](references/copy-voice.md) · [多模态](references/media.md) · [JEV](references/judge.md)
 
-`copy` 和 `bulk` 默认使用 agy 订阅 CLI；`FLEET_AGY_BIN`、`FLEET_AGY_MODEL` 可选，并发上限由 `FLEET_AGY_MAX_PARALLEL` 控制。未登录、额度不足或失败时直接报错，派单方决定改派；只有显式指定 `kollab-gateway-*` 才使用网关。Google 媒体、文件分析和调研入口见[多模态](references/media.md)。
+`copy` 和 `bulk` 默认走 `agy` 订阅 CLI（`FLEET_AGY_BIN`/`FLEET_AGY_MODEL`/`FLEET_AGY_MAX_PARALLEL` 可选）；订阅不可用直接报错由派单方改派，不静默切网关。

@@ -1,19 +1,18 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { prepareCopyPrompt } from './copy-voice.mjs';
 import { createProgress } from './progress.mjs';
 import { writeResultFile, snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
 import { writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
+import { ensureInbox, watchInbox } from './inbox.mjs';
 
-const exec = promisify(execFile);
 const order = fileURLToPath(new URL('./order.py', import.meta.url));
 const quota = /quota|rate.?limit|exhausted|\b429\b/i;
 const bad = /authentication required|not logged in|unknown model|unrecognized.model|quota|rate.?limit|exhausted|\b429\b/i;
-const wrapper = `import fcntl,os,re,subprocess,sys,tempfile,time
+const wrapper = `import fcntl,os,re,signal,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1])
 import order
 try: order.gate('gemini-sub',warn=lambda x:None)
@@ -27,10 +26,33 @@ while not locks:
   except BlockingIOError: lock.close()
  if not locks: time.sleep(0.25)
 if locks:
+ env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
+ child=None
+ def forward(signum, _frame):
+  if child and child.poll() is None:
+   try: child.send_signal(signum)
+   except OSError: pass
+   if signum == signal.SIGINT:
+    try: child.wait()
+    except Exception: pass
+   else:
+    try: child.wait(timeout=10)
+    except Exception:
+     try: child.kill()
+     except OSError: pass
+  sys.exit(128 + signum)
+ signal.signal(signal.SIGTERM, forward)
+ signal.signal(signal.SIGINT, forward)
  try:
-  r=subprocess.run(sys.argv[3:],capture_output=True,text=True,timeout=float(sys.argv[2]),env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)})
-  sys.stdout.write(r.stdout); sys.stderr.write(r.stderr); sys.exit(r.returncode)
+  child=subprocess.Popen(sys.argv[3:],env=env)
+  rc=child.wait(timeout=float(sys.argv[2]))
+  sys.exit(rc)
  except subprocess.TimeoutExpired:
+  if child and child.poll() is None:
+   try: child.kill()
+   except OSError: pass
+   try: child.wait(timeout=2)
+   except Exception: pass
   sys.stderr.write('agy 超时 '+sys.argv[2]+' 秒'); sys.exit(124)
  except OSError as e:
   sys.stderr.write(str(e)); sys.exit(1)`;
@@ -54,25 +76,208 @@ export function agyTimeout({ agent = false, taskType, override = process.env.FLE
   return timeout;
 }
 
-export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = false, taskType }) {
-  const prepared = agent ? `在当前隔离工作区执行任务，不提交、不推送。\n\n${prompt}` : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
-  const timeout = agyTimeout({ agent, taskType });
-  const args = ['-c', wrapper, fileURLToPath(new URL('.', import.meta.url)), timeout, resolveAgyBin(), ...(!agent ? ['--disable-slash-commands'] : []), '-p', prepared];
+export function isUrgentSay(entry) {
+  if (!entry || entry.type !== 'say') return false;
+  if (entry.urgent === true || entry.priority === 'urgent') return true;
+  return /^\[?(?:紧急|URGENT)\]?[：:\s]/i.test(String(entry.text || '').trim());
+}
+
+/** 解析 agy stream-json / json 行；非结构化行返回 null。 */
+export function parseAgyJsonLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  let obj;
+  try { obj = JSON.parse(trimmed); } catch { return null; }
+  if (!obj || typeof obj !== 'object') return null;
+  if (obj.event === 'init' && typeof obj.conversation_id === 'string') {
+    return { kind: 'init', sessionId: obj.conversation_id };
+  }
+  if (obj.event === 'step_update' && obj.step_update && typeof obj.step_update === 'object') {
+    const u = obj.step_update;
+    return {
+      kind: 'step',
+      sessionId: typeof u.conversation_id === 'string' ? u.conversation_id : null,
+      stepIndex: u.step_index,
+      stepType: u.step_type,
+      state: u.state,
+      textDelta: typeof u.text_delta === 'string' ? u.text_delta : '',
+    };
+  }
+  if (obj.event === 'result' && obj.result && typeof obj.result === 'object') {
+    const r = obj.result;
+    return {
+      kind: 'result',
+      sessionId: typeof r.conversation_id === 'string' ? r.conversation_id : null,
+      response: typeof r.response === 'string' ? r.response : '',
+      status: r.status || null,
+      error: r.error || null,
+    };
+  }
+  if (typeof obj.conversation_id === 'string' && ('response' in obj || 'status' in obj)) {
+    return {
+      kind: 'result',
+      sessionId: obj.conversation_id,
+      response: typeof obj.response === 'string' ? obj.response : '',
+      status: obj.status || null,
+      error: obj.error || null,
+    };
+  }
+  return null;
+}
+
+function buildAgyArgs({ timeout, prompt, agent, effort, sessionId = null }) {
+  const args = ['-c', wrapper, fileURLToPath(new URL('.', import.meta.url)), timeout, resolveAgyBin()];
+  if (!agent) args.push('--disable-slash-commands');
+  else args.push('--output-format', 'stream-json');
+  if (sessionId) args.push('--conversation', sessionId);
+  args.push('-p', prompt);
   if (agent) args.push('--dangerously-skip-permissions');
   if (process.env.FLEET_AGY_MODEL) args.push('--model', process.env.FLEET_AGY_MODEL);
   if (effort && !process.env.FLEET_AGY_MODEL) args.push('--effort', effort);
+  return args;
+}
+
+/** 兜底：若 agy 未返回 JSON conversation_id，用启动前后的 `agy conversations list` 差集定位本单会话。 */
+export function listAgyConversations(bin = resolveAgyBin()) {
+  try {
+    const listed = spawnSync(bin, ['conversations', 'list'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return new Set([...String(listed.stdout || '').matchAll(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s/gim)].map(m => m[1].toLowerCase()));
+  } catch { return new Set(); }
+}
+
+export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = false, taskType }) {
+  const prepared = agent
+    ? `在当前隔离工作区执行任务，不提交、不推送。\n\n${prompt}`
+    : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
+  const timeout = agyTimeout({ agent, taskType });
   const before = snapshotGit(cwd);
   const progress = createProgress({ quiet: true, label: 'agy' });
   const runId = runIdFromLogPath(progress.logPath);
+  try { ensureInbox(runId); } catch { /* ignore */ }
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
-  const record = finished => writePidRecord(runId, { pid: process.pid, command: processCommand(process.pid), model: 'agy', cwd, startedAt, logPath: progress.logPath, finished });
+  let sessionId = null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
+  const known = agent ? listAgyConversations() : new Set();
+  const setSession = id => {
+    if (!id) return sessionId;
+    const normalized = String(id).toLowerCase();
+    if (sessionId !== normalized) {
+      sessionId = normalized;
+      record(false);
+    }
+    return sessionId;
+  };
+  // 优先使用 agy JSON 事件返回的 conversation_id；仅在未收到时回退到启动前后会话列表差集（有歧义不续接）。
+  const discoverSession = () => {
+    if (sessionId || !agent) return sessionId;
+    const fresh = [...listAgyConversations()].filter(id => !known.has(id));
+    if (fresh.length === 1) return setSession(fresh[0]);
+    return sessionId;
+  };
+  const record = finished => writePidRecord(runId, {
+    pid: process.pid, command: processCommand(process.pid), model: 'agy', cwd, startedAt,
+    logPath: progress.logPath, sessionId, finished,
+  });
+  const maybeInterruptUrgent = () => {
+    if (!agent || !urgentPending || !activeChild || interruptedForSay) return;
+    if (!discoverSession()) return;
+    // 仅标紧急的插话发 SIGINT 让 agy 优雅结束当前回合并保存会话，绝不在命令运行时强杀进程树。
+    interruptedForSay = true;
+    urgentPending = false;
+    progress.log(`[agy] 紧急插话触发 SIGINT（conversation=${sessionId}）`);
+    activeChild.kill('SIGINT');
+  };
   record(false);
-  let stdout = '', stderr = '', failed = false;
+  const inbox = watchInbox(runId, entry => {
+    if (entry.type !== 'say' || !entry.text) return;
+    const urgent = isUrgentSay(entry);
+    pendingSay = pendingSay ? `${pendingSay}\n${entry.text}` : entry.text;
+    progress.log(`收到${urgent ? '紧急' : ''}插话${urgent ? '' : '（将在当前回合结束后投递）'}：${redactEvidence(entry.text)}`);
+    if (urgent) {
+      urgentPending = true;
+      maybeInterruptUrgent();
+    }
+  });
+  let stdout = '', rawEvidence = '', stderr = '', failed = false;
   try {
-    try { ({ stdout, stderr } = await exec('python3', args, { cwd, maxBuffer: 10 * 1024 * 1024 })); }
-    catch (e) { stdout = e.stdout || ''; stderr = e.stderr || e.message; failed = true; }
-    const evidence = `${stdout}\n${stderr}`;
+    let nextPrompt = prepared;
+    let resume = false;
+    for (let turn = 0; turn < 9; turn++) {
+      const args = buildAgyArgs({ timeout, prompt: nextPrompt, agent, effort, sessionId: resume ? sessionId : null });
+      let turnRaw = '', turnPlain = '', lineBuf = '', turnErr = '';
+      let structuredResponse = null, sawStructured = false;
+      interruptedForSay = false;
+      const handleLine = line => {
+        const parsed = agent ? parseAgyJsonLine(line) : null;
+        if (!parsed) {
+          turnPlain += (turnPlain ? '\n' : '') + line;
+          if (agent) {
+            const safe = redactEvidence(line).trim();
+            if (safe) progress.log(safe.slice(0, 400));
+          }
+          return;
+        }
+        sawStructured = true;
+        if (parsed.sessionId) {
+          setSession(parsed.sessionId);
+          maybeInterruptUrgent();
+        }
+        if (parsed.kind === 'step') {
+          const delta = redactEvidence(parsed.textDelta).trim().slice(0, 200);
+          progress.log(`step ${parsed.stepIndex ?? '?'} ${parsed.stepType || 'update'} ${parsed.state || ''}${delta ? ': ' + delta : ''}`.trim());
+        } else if (parsed.kind === 'result') {
+          structuredResponse = parsed.response;
+          if (parsed.error) turnErr = `${turnErr}\n${parsed.error}`.trim();
+        }
+      };
+      const outcome = await new Promise(resolve => {
+        const child = spawn('python3', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+        activeChild = child;
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data', chunk => {
+          turnRaw += chunk;
+          if (!agent) return;
+          lineBuf += chunk;
+          const lines = lineBuf.split(/\r?\n/);
+          lineBuf = lines.pop() ?? '';
+          for (const line of lines) handleLine(line);
+        });
+        child.stderr.on('data', chunk => {
+          turnErr += chunk;
+          const safe = redactEvidence(chunk).trim();
+          if (safe && !/agy 超时/.test(safe)) progress.log(`stderr: ${safe.slice(0, 400)}`);
+        });
+        child.once('error', error => resolve({ error }));
+        child.once('close', (code, signal) => resolve({ code, signal }));
+      });
+      if (agent && lineBuf) handleLine(lineBuf);
+      activeChild = null;
+      inbox.pump();
+      const turnOut = agent ? (sawStructured ? (structuredResponse ?? '') : turnPlain) : turnRaw;
+      if (turnRaw) rawEvidence = rawEvidence ? `${rawEvidence}\n${turnRaw}` : turnRaw;
+      if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;
+      if (turnErr) stderr = stderr ? `${stderr}\n${turnErr}` : turnErr;
+      if (outcome.error) { stderr = `${stderr}\n${outcome.error.message}`.trim(); failed = true; break; }
+      if (agent && pendingSay && sayCount < 8 && (interruptedForSay || outcome.code === 0)) {
+        if (!discoverSession()) {
+          progress.log('[agy] 未能唯一定位本单会话，插话未投递；交派单方处理');
+          stdout = `${stdout}\n\n[fleet] 插话未投递（未能唯一定位 agy 会话）：${redactEvidence(pendingSay)}`.trim();
+          failed = outcome.code !== 0;
+          break;
+        }
+        nextPrompt = `收到派单方实时提醒，请先核对当前进展，再按提醒调整并继续完成任务：\n${pendingSay}`;
+        pendingSay = null;
+        urgentPending = false;
+        resume = true;
+        sayCount++;
+        progress.log(`[agy] 投递插话（第 ${sayCount} 次，conversation=${sessionId}）`);
+        continue;
+      }
+      failed = outcome.code !== 0;
+      break;
+    }
+    const evidence = `${stdout}\n${rawEvidence}\n${stderr}`;
     if (quota.test(evidence)) {
       try {
         const saved = spawnSync('python3', [order, 'auto'], { input: JSON.stringify({ route: 'agy', text: evidence }), timeout: 40000, stdio: ['pipe', 'ignore', 'ignore'] });
@@ -87,8 +292,9 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       return null;
     }
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
-    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls: agent ? null : 0, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
+    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls: agent ? null : 0, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, sessionId, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
   } finally {
+    inbox.stop();
     record(true);
     progress.stop();
   }
