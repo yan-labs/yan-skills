@@ -102,11 +102,11 @@ doctor 绿？ ─no→ 先修桥接（见 troubleshooting.md）
   ▼
 设计 columns
   ▼
-opencli browser init <site>/<command>    # 生成骨架
+opencli adapter init <site>/<command>     # 生成骨架到 ~/.opencli/clis/
 复制最像的邻居 adapter，改 name / URL / 映射三处
   ▼
-opencli validate                          # 语义检查，不联网不开浏览器
-opencli browser verify <site>/<command>   # 端到端跑一遍
+opencli adapter check [site/command]      # 静态检查，不联网不开浏览器
+opencli adapter test <site>/<command>     # 端到端跑一遍（可加 --no-fixture / --trace）
   │失败 → --trace retain-on-failure，见下面的自修复
   ▼
 字段 vs 网页肉眼再对一遍             ─对不上→ 回字段解码
@@ -287,9 +287,8 @@ artifact 目录里还有 `receipt.json`、`trace.jsonl`、`network.jsonl`、
    `~/.opencli/sites/<site>/notes.md`。否则改 fixture 就是在掩盖一次静默的正确性回归。
 
 ```bash
-opencli validate                            # 语义检查
-opencli verify <site>/<command>             # 用合成参数跑
-opencli browser verify <site>/<command>     # 在桥接里端到端
+opencli adapter check [site/command]        # 静态检查定义（取代 1.x 的 opencli validate）
+opencli adapter test <site>/<command>       # 执行并与 fixture 比对（取代 1.x 的 verify；可选 --no-fixture / --trace retain-on-failure）
 ```
 
 修好并验证之后，如果这个 adapter 来自上游，值得把修复回报上游——

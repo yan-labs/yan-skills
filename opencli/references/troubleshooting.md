@@ -19,24 +19,23 @@ opencli doctor          # -v 看详细
 
 | 需要 doctor 绿 | 不需要 |
 |---|---|
-| `opencli browser *` 的一切 | `opencli list` / `validate` / `verify` |
+| `opencli browser *` 的一切 | `opencli list` / `opencli adapter check` |
 | `COOKIE` / `INTERCEPT` / `UI` 策略的 adapter | `PUBLIC` / `LOCAL` 策略的 adapter |
 | | 外部 CLI 透传（`opencli gh`、`opencli docker`……） |
 
-正常输出是三行 `[OK]`：Daemon / Extension / Connectivity，外加 profile 列表。
+2.0 的 `opencli doctor` 直接输出结构化 JSON 信封：
+`{"ok":true,"data":{"cliVersion":"2.0.3-custom.1","daemonRunning":true,"extensionConnected":true,"extensionVersion":"1.7.2","extensionOutdated":false,"connectivity":{"ok":true,"durationMs":23},"profiles":[...],"issues":[]}}`。
 
-### 脚本里不要用 doctor 的文案当判据
+### 脚本里不要用 1.x 文案当判据
 
-三行全 `[OK]` 时 doctor 会在结尾打一句 `Everything looks good!`，
-**但只要存在任何 `Issues:`（比如扩展版本偏低），那句话就不再打印**——
-桥其实完全可用。
+旧版 1.x 会在结尾打一句 `Everything looks good!` 或 `[OK] Connectivity`，2.0 已改为 JSON 信封。
 
 已验证事故（2026-08-24）：一个脚本用 `stdout.includes("Everything looks good")`
 决定走不走 OpenCLI，doctor 因为扩展版本提示而漏掉那句吉祥话，脚本**静默降级**
 到了公开 RSS 路径——输出少了两列字段，不报任何错，看起来只是"这个源就这些字段"。
 
-**判据要用结构化的行**，例如 `[OK] Connectivity`；
-或者干脆直接跑一条真实命令，失败了按 error code 分支。
+**2.0 判据直接解析 JSON 字段**：检查 `ok === true && data.daemonRunning === true && data.extensionConnected === true && data.connectivity?.ok === true`；
+或者干脆直接跑一条真实命令，失败了按 `error.code` 分支。
 
 ---
 
@@ -44,15 +43,15 @@ opencli doctor          # -v 看详细
 
 **问题往往是事后才发现的**——在另一个任务里跑坏了，回过头来查时那个终端早没了。
 守护进程会把每次派发、超时、断连，以及扩展转发上来的消息落盘，
-按类分在 `~/.opencli/logs/` 下：
+按类分在 `~/.opencli/logs/` 下。**2.0 的 `opencli daemon` 仅保留 `status` / `stop` / `restart`（已移除 1.x 的 `opencli daemon logs` 子命令）**，直接读文件或查 HTTP 接口：
 
 ```bash
-opencli daemon logs                 # 默认读 errors —— 排障第一站
-opencli daemon logs commands        # 出问题的命令：超时、派发失败、结果因断连丢失
-opencli daemon logs extension       # 扩展转发上来的消息（[ext] ...）
-opencli daemon logs daemon          # 生命周期：启动、关闭、扩展连接与断开
-opencli daemon logs errors -n 50 --grep "timed out"
-opencli daemon logs --path          # 日志目录，想自己 grep 时用
+tail -n 50 ~/.opencli/logs/errors.log        # 排障第一站
+tail -n 50 ~/.opencli/logs/commands.log      # 出问题的命令：超时、派发失败、结果因断连丢失
+tail -n 50 ~/.opencli/logs/extension.log     # 扩展转发上来的消息（[ext] ...）
+tail -n 50 ~/.opencli/logs/daemon.log        # 生命周期：启动、关闭、扩展连接与断开
+grep "timed out" ~/.opencli/logs/errors.log | tail -n 50
+curl -sS -H 'X-OpenCLI: 1' "http://127.0.0.1:19825/logs"  # 内存环形日志（必须带 X-OpenCLI 头）
 ```
 
 **分四个流是有意的**：读日志时你每次只想回答一个很窄的问题，
@@ -98,16 +97,17 @@ opencli browser sessions    # 当前活跃的租约
 |---|---|---|
 | `Extension: not connected`，**而且刚重启过守护进程** | service worker 睡死了，靠自己醒不过来 | `open -g -a "Google Chrome" "https://example.com"` 给它一个事件，见下节。**先试这个**，别急着重装 |
 | `Extension: not connected` | 扩展没装 / 被禁用 / Chrome 没开 | 从 Release（地址见本机配置） 下载 zip 解压后在 `chrome://extensions` 加载已解压的扩展程序，确认 Chrome 在跑。**不要装应用商店版** |
-| 行为与本 Skill 描述不符（默认前台、`isolated` 无效） | 装的是应用商店版或旧构建 | `opencli doctor` 看 Extension 版本，< 1.0.32 就换成 Release（地址见本机配置） 里的 zip |
+| 行为与本 Skill 描述不符（默认前台、专用窗口行为异常） | 装的是应用商店版或旧构建 | `opencli doctor` 看 `data.extensionVersion` 与 `data.extensionOutdated`，低于兼容范围（2.0.3 需 ≥ 1.7.0）就换成 Release（地址见本机配置） 里的 zip |
 | `attach failed: chrome-extension://...` | 别的扩展抢 CDP | 临时禁用 1Password 一类占用 CDP 的扩展 |
 | Daemon 版本比 CLI 老 | 升级后没重启 | `opencli daemon restart` |
-| `unknown command: <你的会话名>` | `--window` 放在了会话名**前面** | 挪到会话名和子命令**之间** |
+| `unknown command '<你的会话名>'` | 写了 1.x 的位置参数会话名且后面跟了 `--window` 等选项（如 `opencli browser <s> --window dedicated open ...`），或会话名与子命令撞名 | 改用 2.0 写法：`opencli browser --session <name> --window dedicated <cmd>` |
+| `unknown option '-f'`（跑 `browser sessions -f json` 时） | 2.0 的 `opencli browser` 全部默认返回 JSON 信封，已不接受 `-f` | 去掉 `-f json`，直接跑 `opencli browser sessions` |
+| `unknown command 'cleanup'` / `'batch'` / `'window'` / `'viewport'` | 2.0 已移除这些 1.x 子命令 | 分别改用逐个 `--session <name> close`、顺序命令或 `opencli-core.mjs`、`opencli browser chrome call windows.getAll '[{"populate":true}]'`、`scripts/cdp.mjs` |
 | 每条命令都 `session_not_found` | 见下一节 | |
 | 改了扩展源码但行为没变 | Chrome 加载的还是旧构建 | `chrome://extensions` 里手动 reload；**CLI 侧改动重启守护进程即可，扩展侧不会自动生效** |
 | 读回来的页面不是你导航的那个 | 会话撞名 | 先 `opencli browser sessions` 看有没有别人的名字 |
-| `frames` 返回 `[]`，页面上明明有跨源 iframe | 扩展 < 1.1.0，没有 OOPIF 支持，**而且它是静默的** | `opencli doctor` 看 Extension 行；够 1.1.0 了再跑 `frames --debug` 看 `attachedEventCount` / `autoAttachError` |
+| `frames` 返回 `[]`，页面上明明有跨源 iframe | 扩展 < 1.1.0 没有 OOPIF 支持（2.0 需 ≥ 1.7.0），或页面 reload 后未重新附着 | `opencli doctor` 看 `data.extensionVersion`；不要 reload 恢复面板 |
 | `No iframe target found … Candidates: none` | 同上；或者页面刚 reload 过，新 iframe 在 load 阶段附着，拿不到 target | 别 reload 恢复面板，用 toggle 关再开。详见 [`browser-driving.md`](browser-driving.md) 的「跨源 iframe 与扩展注入面板」 |
-| `unknown option '--debug'`（跑 `frames --debug` 时） | 该选项已随 **v1.9.0-custom.2** 发布；全局装的仍是旧 tgz | `npm i -g "$OPENCLI_PACKAGE_URL"`，再 `opencli daemon restart`。见 [`our-fork.md`](our-fork.md) |
 
 ---
 
@@ -229,13 +229,11 @@ opencli <site> <command> --trace retain-on-failure 2>trace-error.yaml
 ## 收工清理
 
 ```bash
-opencli browser sessions     # 还有谁活着
-opencli browser cleanup      # 释放全部并关掉它们的标签页——主线专用
+opencli browser sessions                  # 还有谁活着（JSON 信封）
+opencli browser --session <name> close    # 释放指定会话并关掉它的标签页
 ```
 
-**Sub agent 必须在 finally 块或退出前显式 `close` 自己的会话**——崩溃时不会自动回收。
-**但 sub agent 不能跑 `cleanup`**：它释放的是全部租约，会把兄弟 agent 正在用的
-标签页一起关掉，而那些 agent 只会看到自己的页面莫名其妙不见了。
+2.0 CLI 已移除 1.x 的全量清理命令 `opencli browser cleanup`。**Sub agent 必须在 finally 块或退出前显式 `close` 自己的会话**——崩溃时不会自动回收；父级收尾用 `opencli-core.mjs` 的 `reconcileSessions(before, { prefix })` 按前缀差集回收，绝不误关兄弟 agent 正在用的标签页。
 留下的会话在用户 Chrome 里看起来和别人正在做的活儿一模一样，
 而且下一个任务如果撞上同名，会直接读到这个残留页面。
 
@@ -263,9 +261,9 @@ curl -s -H 'accept: application/dns-json'   'https://1.1.1.1/dns-query?name=<域
 curl -sI --max-time 20 -x "$HTTPS_PROXY" https://<域名>/robots.txt | head -1
 
 # 4. 用真实 Chrome 打开一次
-opencli browser dns-probe open "https://<域名>/"
-opencli browser dns-probe state
-opencli browser dns-probe close
+opencli browser --session dns-probe --window dedicated open "https://<域名>/"
+opencli browser --session dns-probe state
+opencli browser --session dns-probe close
 ```
 
 **判据**：第 4 步能打开 → 站点是可达的，前面的失败是我们的请求路径问题；

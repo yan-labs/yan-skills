@@ -207,9 +207,10 @@ test('URL 的 query 被完全剥掉，令牌不进输出', () => {
 
 /* ── 杂项 ───────────────────────────────────────────────────────────── */
 
-test('会话列表两种形状都收，脏条目被丢掉', () => {
+test('会话列表三种形状都收（数组 / {sessions} / 2.0 {ok,data}），脏条目被丢掉', () => {
   assert.deepEqual(normalizeSessions([{ session: 'a', url: 'u' }]).map((s) => s.session), ['a']);
   assert.deepEqual(normalizeSessions({ sessions: [{ name: 'b' }] }).map((s) => s.session), ['b']);
+  assert.deepEqual(normalizeSessions({ ok: true, data: [{ session: 'c', windowId: 123, dedicated: true }] }).map((s) => s.session), ['c']);
   assert.deepEqual(normalizeSessions(null), []);
   assert.deepEqual(normalizeSessions([{ url: 'no-name' }]), []);
 });

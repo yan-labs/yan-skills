@@ -4,8 +4,8 @@
 而它缺席时有两种截然不同的表现：
 
 - **CLI 缺席 → 吵闹**：命令直接报 `unknown command`，只是错得像「装坏了」而不是「版本不对」。
-- **扩展缺席 → 安静，而且危险得多**：`--window isolated` 这类标志照样被接受，
-  命令照样返回成功，**只有行为回到上游**——默认前台、自己开窗口、抢走用户的活动标签页。
+- **扩展缺席 → 安静，而且危险得多**：`--window dedicated` 这类标志在商店版扩展上可能退回上游默认行为——
+  默认前台、自己开窗口、抢走用户的活动标签页。
   没有任何报错，只有「怎么和文档说的不一样」。
 
 第二种是装了 Chrome 应用商店那个扩展的默认下场。`opencli doctor` 现在会主动报它。
@@ -16,7 +16,8 @@
 
 | 日期 | 上游范围 | fork 版本 | 取舍 |
 |---|---|---|---|
-| 2026-11-22 | v2.0.3，合并提交 `b2d2903a` | CLI 2.0.3-custom.1 / 扩展 1.7.1 | 沿用上游命令和桥接协议，移植专用窗口、自动铺放、保活、租约列表和会话名守卫；新写法 `opencli browser --session <会话名> <命令>`，旧写法在会话名不与子命令冲突时仍可用 |
+| 2026-12-01 | fork main `8ad3b75e` | CLI 2.0.3-custom.1 / 扩展 1.7.2 | 修复 `dedicated` 窗口在 macOS 台前调度（Stage Manager）下被误判遮挡的问题；扩展兼容范围 `>=1.7.0` |
+| 2026-11-22 | v2.0.3，合并提交 `b2d2903a` | CLI 2.0.3-custom.1 / 扩展 1.7.1 | 沿用上游 2.0 命令、JSON 信封输出与桥接协议，移植专用窗口（`--window dedicated`）、自动铺放、保活（`--keep-alive`）、租约列表（`browser sessions`）和会话名守卫；标准写法改为 `opencli browser --session <name> [--window dedicated] <command>`（裸 `opencli browser <session> <subcmd>` 暂留兼容改写，但带 `--window` 前置选项或重名时会报 `unknown command`）。随上游移除 1.x 的 `browser cleanup` / `batch` / `window` / `viewport` / `clipboard`、`daemon logs`、`--idle-timeout`、`--window isolated|active`、`--window-slot|bounds|display`、`frames --debug`、`eval --context` |
 | 2026-09-25 | v1.8.8 之后 50 个提交（到 `24136945`），合并提交 `931b0cb9`，已推 `fork/main` | CLI 1.11.0 / 扩展 1.3.0 | 保留专用窗口、窗口池、TTL 回收、关窗命令、`daemon logs`；随上游移除 `opencli external`（CLI hub）与站点 sitemap；新增 `OPENCLI_SITE_SESSION`、gmail/dribbble 等 adapter |
 | 2026-09-25（同日，本机部署） | 本机源码 link（`<opencli>`）从 `feat/dedicated-window`（`dc992063`，工作树上有 2026-09-14 遗留的 8 个文件未提交改动）切到 `fork/main`（`931b0cb9`）并实际生效 | CLI 1.10.0 → 1.11.0 / 扩展 1.2.0 → 1.3.0，`opencli doctor` 全绿 | 2026-09-14 遗留改动无损保存到 `wip/2026-09-14-uncommitted`（`6deb94f6`，已推 `fork`），评估后**未**被这次合并覆盖，见下方小节 |
 
@@ -86,8 +87,8 @@ npm i -g "$OPENCLI_PACKAGE_URL"
 ```
 
 **只装 CLI 不换扩展是最容易踩的坑**：命令全都能跑，行为却是上游的——
-默认前台、自己开窗口、抢走活动标签页。`opencli doctor` 会在扩展低于 1.0.33 时主动报这一条。
-改完扩展源码（或换了新构建）要在 chrome://extensions 里对 OpenCLI 点 **reload**——
+默认前台、自己开窗口、抢走活动标签页。`opencli doctor`（2.0 返回 JSON）会在 `data.extensionOutdated` / `data.profiles[].extensionCompatRange`（当前 `>=1.7.0`）里主动报这一条。
+改完扩展源码（或换了新构建）要在 `chrome://extensions` 里对 OpenCLI 点 **reload**——
 没 reload 时 `doctor` 同样会提示已加载版本低于最低要求，那是没 reload，不是装错。
 
 ## 先确认你在跑哪一个
@@ -111,28 +112,22 @@ git log --oneline origin/main..HEAD   # 我们领先上游的部分
 
 ---
 
-## fork 独有的能力
+## fork 独有的能力（2.0.3-custom.1 / 扩展 1.7.2 当前状态）
 
-| 能力 | 在哪一侧 | 缺了它会怎样 |
+| 能力 | 在哪一侧 | 2.0.3 状态与说明 |
 |---|---|---|
-| **后台是默认值** | 扩展 + CLI | 默认变成前台：每条命令抬窗口、抢走用户正在看的标签页 |
-| **在用户当前窗口开标签页——`browser` 与 adapter 都是**（1.0.33 起；此前 adapter 自己开窗口） | 扩展 | 每次都新开一个 1280×900 的窗口砸在用户布局上。借不到 normal 窗口才新建，且 `sessions` 报 `windowFallbackReason` |
-| **空闲回收与临时保活**：browser 默认空闲 10 分钟回收，卡死命令有硬上限；`--keep-alive` / `--idle-timeout <秒>`（环境变量接受 `never`），重启保留设置，sessions 显示保活与期限 | 扩展 + CLI | 没有这套租约回收与保活参数 |
-| **每会话一个标签页组**，组名 `OpenCLI: <会话名>`（adapter 显示站点名） | 扩展 | 所有会话挤一个组、adapter 标签页不分组，看不出哪个标签页是哪件事的 |
-| **`--window isolated`** | 扩展 + CLI | 标志被**静默忽略**，行为等同 `background` |
-| **自动化跟着用户换窗口** | 扩展 | 一直往用户早就离开的那个窗口里堆 |
-| **`sessions` 报 windowId / groupId / groupTitle / windowFallbackReason** | 扩展 + CLI | 「谁占着哪个标签页」「新窗口为什么冒出来」只能靠眯眼看浏览器猜 |
-| **借来的窗口不留占位页** | 扩展 | 释放最后一个租约时在用户标签栏留一个 `about:blank` |
-| **批量执行** `browser batch` | CLI/守护进程 | 固定序列只能一条条调，每条各付一次连接开销 |
-| **`browser sessions` / `cleanup`** | CLI + 扩展 | 看不到当前有哪些租约，也没有一键释放 |
-| **不存在会话的护栏** | 扩展 | 对不存在的会话跑 `state`/`eval` 会静默新建空白标签页，制造孤儿页 |
+| **专用窗口 `--window dedicated` 与副屏自动网格避让** | 扩展 + CLI | **已移植到 2.0.3**（adapter 默认 `dedicated`；`opencli browser` 须显式 `--window dedicated` 或 `OPENCLI_WINDOW=dedicated`；扩展 1.7.2 已修台前调度遮挡判定） |
+| **空闲回收与临时保活** | 扩展 + CLI | **已移植**：`--keep-alive` 与 `OPENCLI_BROWSER_IDLE_TIMEOUT=<正整数秒>`（或 `-1`；2.0.3 已移除 `--idle-timeout` 标志且不接受 `never`） |
+| **`browser sessions` 租约列表** | CLI + 扩展 | **已移植**：2.0 直接返回 JSON `{"ok":true,"data":[{"session","surface","windowId","dedicated","keepAlive"}]}`（不接受 `-f json`） |
+| **裸位置参数会话名临时兼容** | CLI | **仅 2.0.3-custom.1 窄兼容**：仅 `opencli browser <session> <已知子命令>` 会自动改写成 `--session`；子命令前带 `--window` 等选项时会报 `unknown command`，文档与脚本一律用 `--session <name>` |
+| **不存在会话的护栏** | 扩展 | **保留**：对不存在的会话跑 `state`/`eval` 拒绝静默新建空白标签页 |
+| **1.x 独有但 2.0.3 已移除的命令/选项** | 仅 1.x | `browser cleanup`、`browser batch`、`browser window status|ensure|relayout|reload-extension`、`browser viewport set|reset`、`browser clipboard`、`daemon logs`、`--window isolated|active`、`--window-slot|bounds|display`、`--half`、`--idle-timeout`、`frames --debug`、`eval --context` |
 
-**`batch` 是唯一一个纯 CLI/守护进程层的能力**，官方商店版扩展也能用。
-其余全部或部分在扩展侧——**只换 CLI 不换扩展，等于什么都没换**。
+**只换 CLI 不换扩展，窗口与会话隔离行为仍会回退上游。**
 
 ---
 
-## CLI 1.9.0 / 扩展 1.1.0 新增（2026-09-11 真机验证）
+## 历史记录：CLI 1.9.0 / 扩展 1.1.0–1.1.1 新增（2026-09-11，以下 `clipboard` 与 `frames --debug` 在 2.0.3 已移除）
 
 提交在 `example-owner/OpenCLI` main 的 `1d18770f` 与 `d2d3a0ec`。
 
@@ -272,4 +267,4 @@ zip）再 `gh release create` 手工把产物挂上去，别指望 Actions 自�
   再 `open` 一个真实页面并 `extract` 出内容。单测绿而端到端挂，
   正是护栏那次事故的形态。
 
-- `feat/window-layout`（待合并/启用）：dedicated 按每屏分辨率算固定网格与容量，鼠标仅影响新窗口选屏；屏幕事件/命令前/30 秒 alarm 自动对账，新增 `browser window relayout [-f json]`，status 增加每屏 cols/rows/tile 及窗口 displayId/reconciledAt。
+- 历史分支 `feat/window-layout`（1.x 时期方案，2.0.3 未带 `browser window relayout` / `window status`）：dedicated 按每屏分辨率算固定网格与容量，2.0.3-custom.1 + 扩展 1.7.2 已在扩展侧内置副屏网格与台前调度避让，查窗口分布改用 `opencli browser sessions` 与 `opencli browser chrome call windows.getAll '[{"populate":true}]'`。

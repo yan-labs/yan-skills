@@ -73,7 +73,7 @@ export async function search(query, scrolls = 0) {
   try {
     let commands = [{ cmd: 'open', args: { url } }, { cmd: 'wait', args: { selector: 'article[data-testid="tweet"], [data-testid="error-detail"], [data-testid="emptyState"]', timeout: 15000 } }, evaluate];
     for (let n = 0; n <= scrolls; n++) {
-      const results = await batchBrowser(session, commands, { windowMode: 'active', timeoutMs: 50000 });
+      const results = await batchBrowser(session, commands, { windowMode: 'dedicated', timeoutMs: 50000 });
       const last = results.at(-1);
       if (!last?.ok || !last.result?.status) throw new Error('DOM extraction failed');
       const data = last.result;

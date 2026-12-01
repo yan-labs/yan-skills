@@ -7,8 +7,14 @@ import { defaultSession } from './opencli-core.mjs';
 
 const session = defaultSession('clash-leak-check');
 function browser(...args) {
-  const output = execFileSync('opencli', ['browser', session, '--window', 'dedicated', ...args], { encoding: 'utf8', timeout: 45000 });
-  return args[0] === 'close' ? output : JSON.parse(output);
+  const output = execFileSync('opencli', ['browser', '--session', session, '--window', 'dedicated', ...args], { encoding: 'utf8', timeout: 45000 });
+  if (args[0] === 'close') return output;
+  const parsed = JSON.parse(output);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.ok === 'boolean') {
+    if (!parsed.ok) throw new Error(parsed.error?.message || 'opencli command failed');
+    return parsed.data;
+  }
+  return parsed;
 }
 async function readUntil(expression, complete) {
   const deadline = Date.now() + 90000;

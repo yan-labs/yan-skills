@@ -4,8 +4,13 @@
 只是把数据取回来，读 [`data-extraction.md`](data-extraction.md)。
 会话名和标签页归属的问题，读 [`session-laws.md`](session-laws.md)。
 
-**这条 CLI 的第一读者是 agent，不是人。** 动作命令通常返回结构化信封；eval/open/screenshot 等输出各异，
-明确告诉你匹配到了什么、有多确信、没匹配上该怎么办。**靠信封判断，不要猜。**
+**这条 CLI 的第一读者是 agent，不是人。** 2.0 中所有 `opencli browser` 子命令统一返回 JSON 信封 `{"ok": true, "data": ...}` / `{"ok": false, "error": {code, message, hint?, candidates?}}`，动作命令的 `data` 明确告诉你匹配到了什么、有多确信、没匹配上该怎么办。**靠信封和 `code` 判断，不要猜。**
+
+2.0 统一用法：所有页面子命令必须传 `--session <name>`（前置或后置均可），不抢焦点必须显式传 `--window dedicated`（或设 `OPENCLI_WINDOW=dedicated`）：
+
+```bash
+opencli browser --session <name> --window dedicated <command> [args...]
+```
 
 ## 目录
 
@@ -70,9 +75,9 @@
 ## 绑定用户已经打开的标签页
 
 ```bash
-opencli browser gmail bind      # 把当前 Chrome 标签页绑到这个会话
-opencli browser gmail state
-opencli browser gmail unbind    # 解绑，不关标签页
+opencli browser --session gmail bind      # 把当前 Chrome 标签页绑到这个会话
+opencli browser --session gmail state
+opencli browser --session gmail unbind    # 解绑，不关标签页
 ```
 
 绑定**从不拥有**用户窗口，也**从不关闭**用户标签页。标签页被关掉或变成不可调试时
@@ -101,19 +106,20 @@ opencli browser gmail unbind    # 解绑，不关标签页
 | `state --compare-sources` | 只出指标的 DOM vs AX 对比（数量和体积，不含页面文本），用来判断某个站该不该默认走 AX |
 | `find --css <sel> [--limit N]` | 跑一次 CSS 查询，每个匹配返回 `{nth, ref, tag, role, text, attrs, visible, compound?}`。会给上次快照没打标的匹配分配 ref。已知选择器时比 `state` 便宜 |
 | `find --role button --name Save` | 语义定位查询。也支持 `--label` / `--text` / `--testid`。控件有可访问标签时优先于裸 CSS |
-| `frames` | 列出跨源 iframe 目标，索引传给 `eval --frame`。**需要扩展 ≥ 1.1.0**，低于它一律返回 `[]` 且不报错 |
-| `frames --debug` | 同上，外加 `debug` 块（`treeChildCount` / `autoAttachError` / `getTargetsError` / `attachedEventCount` / `domFrameUrls`），用来判断卡在哪一层。**需要 CLI ≥ 1.9.0** |
-| `screenshot [path]` | 视口 PNG。不给路径就输出 base64 |
+| `frames` | 列出跨源 iframe 目标，索引传给 `eval --frame`（2.0.3 CLI 已移除 1.x 的 `frames --debug`）。**需要扩展 ≥ 1.1.0**（2.0 需 ≥ 1.7.0），低于它一律返回 `[]` 且不报错 |
+| `screenshot [path]` | 视口 PNG。不给路径就输出 base64。支持 `--full-page`、`--annotate`、`--width <n>`、`--height <n>` |
 | `screenshot --annotate [path]` | 视觉 ref 地图：刷新 DOM ref 并把可见的 `[N]` 叠在图上。图标按钮、图表、纯视觉布局时用 |
+| `console [--level all\|error\|warning\|log\|info\|debug] [--since 30s] [--until 2m] [--follow]` | 读取最近浏览器控制台消息 |
+| `chrome describe [method]` / `chrome call <method> [argsJson]` | 不附着页面直接调用 Chrome 原生 tabs / tabGroups / windows 管理接口（如 `opencli browser chrome call windows.getAll '[{"populate":true}]'`） |
 
 ### 读取（只读）
 
-| 命令 | 返回 |
+| 命令 | 返回（均包在 2.0 `{"ok":true,"data":...}` 信封内） |
 |---|---|
-| `get title` / `get url` | 纯文本 |
+| `get title` / `get url` | `data` 为字符串 |
 | `get text\|value\|attributes <target> [--nth N]` | `{value, matches_n, match_level}` |
 | `get text --role option --name Travel` | 语义定位读取，不需要先 `state` |
-| `get html [--selector <css>] [--as html\|json] [--depth N] [--children-max N] [--text-max N]` | 原始 HTML，或结构化树。JSON 节点是 `{tag, attrs, text, children[], compound?}`，截断情况报在 `truncated: {...}` |
+| `get html [--selector <css>] [--as html\|json] [--max N] [--depth N] [--children-max N] [--text-max N]` | 原始 HTML，或结构化树。JSON 节点是 `{tag, attrs, text, children[], compound?}`，截断情况报在 `truncated: {...}` |
 
 ### 交互
 
@@ -143,8 +149,8 @@ wait time <seconds>
 
 默认超时 10000 ms。SPA 路由、登录跳转、懒加载列表在 `state`/`get` 之前都需要 `wait`。
 
-> `wait time` 已修复。batch 中用 `{ cmd: 'wait', args: { seconds: 6 } }` 按秒等待；
-> 本仓库的 `sleepStep(seconds)` 生成该步骤，回归测试在 `backlink/tests/opencli-wait.test.mjs`。
+> `wait time <seconds>` 在 2.0 中已可用（如 `opencli browser --session "$S" wait time 3`）。
+> `opencli-core.mjs` 的 `sleepStep(seconds)` 构造 `{ cmd: 'wait', args: { seconds } }`，在 2.0 适配层会按秒等待。
 > 能用 selector、text 或 xhr 判断页面就绪时，仍优先等待对应条件。
 
 `wait download` 需要扩展 1.0.8+。尽量传窄一点的文件名或 URL 片段（如 `receipt.pdf`）；
@@ -207,14 +213,14 @@ compound 出现在三个地方：`find --css` 的每条匹配上、`get html --a
 
 ```bash
 S="login-acme"
-opencli browser "$S" open "https://example.com/login"
-opencli browser "$S" state                          # 找到 email / password / submit 的 [N]
-opencli browser "$S" type 4 "me@example.com"
-opencli browser "$S" type 5 "hunter2"
-opencli browser "$S" get value 4                    # 验证：联想框会吃字符
-opencli browser "$S" click 6
-opencli browser "$S" wait selector "[data-testid=account-menu]" --timeout 15000
-opencli browser "$S" state                          # 登录后页面的新鲜 ref
+opencli browser --session "$S" --window dedicated open "https://example.com/login"
+opencli browser --session "$S" state                          # 找到 email / password / submit 的 [N]
+opencli browser --session "$S" type 4 "me@example.com"
+opencli browser --session "$S" type 5 "hunter2"
+opencli browser --session "$S" get value 4                    # 验证：联想框会吃字符
+opencli browser --session "$S" click 6
+opencli browser --session "$S" wait selector "[data-testid=account-menu]" --timeout 15000
+opencli browser --session "$S" state                          # 登录后页面的新鲜 ref
 ```
 
 > 凭据本身不该由 agent 代填。这个配方用于用户自己提供、或已经保存在浏览器里的场景；
@@ -223,12 +229,12 @@ opencli browser "$S" state                          # 登录后页面的新鲜 r
 ### 自定义 React 下拉（Radix / shadcn / MUI）
 
 ```bash
-opencli browser "$S" state                  # 找到触发器 ref
-opencli browser "$S" state --source ax      # 触发器/选项不清楚时看 combobox/listbox/option 名字
-opencli browser "$S" click 7                # 点触发器
-opencli browser "$S" state --source ax      # portal/listbox 打开后重新取 ref
-opencli browser "$S" click 12               # 点选项
-opencli browser "$S" get text 7             # 验证可见的已选标签
+opencli browser --session "$S" state                  # 找到触发器 ref
+opencli browser --session "$S" state --source ax      # 触发器/选项不清楚时看 combobox/listbox/option 名字
+opencli browser --session "$S" click 7                # 点触发器
+opencli browser --session "$S" state --source ax      # portal/listbox 打开后重新取 ref
+opencli browser --session "$S" click 12               # 点选项
+opencli browser --session "$S" get text 7             # 验证可见的已选标签
 ```
 
 **不要对这类控件用 `select`**——它只服务原生 `<select>`。
@@ -255,11 +261,11 @@ opencli browser "$S" get text 7             # 验证可见的已选标签
 [`our-fork.md`](our-fork.md) 的「已知回归与修复」一节）。
 
 ```bash
-opencli browser "$S" frames
-# -> [{"index": 0, "url": "https://aitdk.com/", ...}]
-opencli browser "$S" eval '(() => document.querySelectorAll("[role=tab]").length)()' --frame 0
-opencli browser "$S" frames --debug     # 空了就看这个，定位卡在哪一层
+opencli browser --session "$S" frames
+# -> {"ok":true,"data":[{"index": 0, "url": "https://aitdk.com/", ...}]}
+opencli browser --session "$S" eval '(() => document.querySelectorAll("[role=tab]").length)()' --frame 0
 ```
+（注：2.0.3 CLI 已移除 1.x 的 `frames --debug` 和 `eval --context` 选项。）
 
 ### 浏览器扩展的侧边面板就是一个普通跨源 iframe
 
@@ -281,7 +287,7 @@ opencli browser "$S" frames --debug     # 空了就看这个，定位卡在哪�
 到不了扩展那一层。要用 `eval` 自己派发：
 
 ```bash
-opencli browser "$S" eval '(()=>{for(const t of ["keydown","keyup"]){document.dispatchEvent(new KeyboardEvent(t,{key:"d",code:"KeyD",keyCode:68,which:68,altKey:true,bubbles:true}))}return true})()'
+opencli browser --session "$S" eval '(()=>{for(const t of ["keydown","keyup"]){document.dispatchEvent(new KeyboardEvent(t,{key:"d",code:"KeyD",keyCode:68,which:68,altKey:true,bubbles:true}))}return true})()'
 ```
 
 **面板是 toggle，派发前先查状态**，否则连发两次等于开了又关。
@@ -348,9 +354,9 @@ opencli 会静默退回主页面执行。** 症状很阴——你在"iframe 里"
 | `type` 看起来打完了但值不对 | 联想框、掩码输入，或 React 受控重渲染。`get value` 验证，加 `keys Enter` 或重打 |
 | `get html` 输出巨大 | 加 `--selector` + `--as json --depth 3 --children-max 20 --text-max 200` |
 | 网络缓存像是过期了 | 调小 `--ttl` 或等它过期。缓存在 `~/.opencli/cache/browser-network/` |
-| `frames` 返回 `[]`，但页面上明明有跨源 iframe | **先看扩展版本**：`opencli doctor` 的 Extension 行 < 1.1.0 就是没有 OOPIF 支持，而它是静默的。够版本了再跑 `frames --debug` 看卡在哪一层 |
+| `frames` 返回 `[]`，但页面上明明有跨源 iframe | **先看扩展版本**：`opencli doctor` 的 `data.extensionVersion` < 1.1.0 就是没有 OOPIF 支持（2.0 需 ≥ 1.7.0），而它是静默的 |
 | `eval --frame N` 读到的像是宿主页的 DOM | 页面 reload 过，新 iframe 拿不到 target，opencli 静默退回主页面。用 toggle 恢复面板，不要 reload。见[跨源 iframe 与扩展注入面板](#oopif) |
-| `frames`/`contexts` 都对，`eval --frame`/`--context` 还是读到主页面，面板反复开合后必现 | 扩展 1.1.0 的已知回归（OOPIF context 缓存按 tabId 撞号）。升级扩展到 ≥ 1.1.1 并在 `chrome://extensions` reload；命中会报 `frame_not_attached`。见[`our-fork.md`](our-fork.md) |
+| `frames` 对、但面板反复开合后 `eval --frame N` 读到主页面 | 扩展 1.1.0 的历史回归（OOPIF context 缓存按 tabId 撞号），1.1.1+ 已修复；确保扩展 ≥ 1.7.0 并在 `chrome://extensions` reload；命中会报 `frame_not_attached`。见[`our-fork.md`](our-fork.md) |
 | 读回来的页面根本不是你导航的那个 | 会话撞名。见 [`session-laws.md`](session-laws.md) 的诊断顺序 |
 | `doctor` 红、连不上、`session_not_found` | 见 [`troubleshooting.md`](troubleshooting.md) |
 
@@ -359,7 +365,7 @@ opencli 会静默退回主页面执行。** 症状很阴——你在"iframe 里"
 
 1. 只用 OpenCLI 驱动本机真实 Chrome；不用 Playwright、Firefox/Nightly、headless 或沙箱浏览器。
 2. 固定动作做成脚本，stdout 只给摘要和失败点；截图必须给路径，不能输出 base64 或整页 state。入口见 [`../scripts/accept.mjs`](../scripts/accept.mjs)，所有自有会话在 finally close。
-3. 缺口必须标记：新扩展支持导航前 console/pageerror 捕获，console 输出 `captureSupported/startedAt`；模板捕获可用时报告真实错误并使验收失败。新扩展支持 `viewport set <width> <height>`（DPR=1）及 `viewport reset`，open 前设置，后续交互/eval/截图保持，close 释放。模板探测后验证顶层读数；旧扩展不支持或探测失败时明确记录原因，回退同源 iframe 固定宽度，在同一 eval 内测 innerWidth/scrollWidth；旧 console 空数组标 `consoleCaptureSupported:false`，不能当“无错误”。iframe 不覆盖顶层导航或禁止嵌入的页面，两条路径均等待字体和图片；不模拟触摸/UA。外域阻断暂缺，`--forbid-external` 仅检测并记录已完成的 Resource Timing 外域资源，发现即失败；不保证覆盖在飞、worker 或完整请求链，不声称阻断。
+3. 缺口必须标记：2.0.3 CLI 已移除 `viewport set/reset` 子命令（需要持续视口覆盖时走 `scripts/cdp.mjs` 的 `Emulation.setDeviceMetricsOverride`，一次性截图宽度用 `screenshot --width <n> --height <n>`），`accept.mjs` 在探测不到 `viewport` 子命令时回退同源 iframe 固定宽度，在同一 eval 内测 `innerWidth`/`scrollWidth` 并记录原因；`console` 输出缺少 `captureSupported`/`startedAt` 时标 `consoleCaptureSupported:false`，不能当“无错误”。iframe 不覆盖顶层导航或禁止嵌入的页面，两条路径均等待字体和图片；不模拟触摸/UA。外域阻断暂缺，`--forbid-external` 仅检测并记录已完成的 Resource Timing 外域资源，发现即失败；不保证覆盖在飞、worker 或完整请求链，不声称阻断。
 
 ```bash
 node <opencli-skill-dir>/scripts/accept.mjs --url http://localhost:3000/ --url /pricing --widths 1440,390 --height 900 --out /tmp/site-accept --forbid-external
@@ -367,7 +373,7 @@ node <opencli-skill-dir>/scripts/accept.mjs --url http://localhost:3000/ --url /
 
 `--session` 可指定任务自有名字，默认唯一；`OPENCLI_ACCEPT_CLI=/path/to/dist/src/main.js` 可验证独立构建。退出码反映 pass/fail；artifact JSON 留尺寸和外域记录，console 能力始终单独标记。异步 eval 轮询 URL/可见性带超时，超时明确失败。
 
-batch 的 args 是对象，不是数组：
+（仅维护旧版 1.x 环境时参考）1.x `batch` 的 args 是对象，不是数组；2.0 CLI 已移除 `batch` 子命令，JS 侧 `opencli-core.mjs` 的 `batchBrowser()` 仍兼容以下对象形状并在底层顺序调用 2.0 命令：
 ```json
 [
   {"cmd":"open","args":{"url":"http://localhost:3000/"}},
@@ -375,6 +381,5 @@ batch 的 args 是对象，不是数组：
   {"cmd":"screenshot","args":{"path":"/tmp/accept.png","width":390,"height":900,"annotate":true}}
 ]
 ```
-修复版任一步 `ok:false` 或 fill `verified:false` 退出非零；默认继续，`--stop-on-error` 中止，结果的 `index/cmd/error` 定位失败步。旧版可能退出 0，调用方仍须检查结果数组。
 
-安装新构建后用 [`../scripts/live-check.mjs`](../scripts/live-check.mjs) 现场验证 console.error、未捕获异常、1440/390 持续宽度与截图、reset/close 恢复。它会创建本机静态页并操作自有 Chrome 会话；源码检查阶段只 `node --check`，不可当现场通过。
+[`../scripts/live-check.mjs`](../scripts/live-check.mjs) 用于验证具备 `viewport set/reset` 与 `console.captureSupported` 能力的定制构建（2.0.3 标准 CLI 无 `viewport` 子命令）；它会创建本机静态页并操作自有 Chrome 会话；源码检查阶段只 `node --check`，不可当现场通过。

@@ -19,14 +19,22 @@ let session;
 let opened = false;
 let consoleChecks = 0;
 const cliPath = process.env.OPENCLI_ACCEPT_CLI;
+function unwrapJson(stdout) {
+  const parsed = JSON.parse(stdout);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.ok === 'boolean') {
+    if (!parsed.ok) throw new Error(parsed.error?.message || 'opencli command failed');
+    return parsed.data;
+  }
+  return parsed;
+}
 async function browser(...args) {
-  const argv = ['browser', session, '--window', 'dedicated', ...args];
+  const argv = ['browser', '--session', session, '--window', 'dedicated', ...args];
   const result = await run(cliPath ? process.execPath : 'opencli', cliPath ? [cliPath, ...argv] : argv,
     { timeoutMs: 60_000, env: { NODE_USE_ENV_PROXY: '1' } });
   return result.stdout;
 }
 async function evaluate(js) {
-  return JSON.parse(await browser('eval', js));
+  return unwrapJson(await browser('eval', js));
 }
 
 // 一次异步 eval 内轮询 URL 和可见性；超时抛错，不能以空结果继续。
@@ -75,22 +83,22 @@ try {
         opened = true;
         let persistent = false;
         try {
-          const capability = JSON.parse(await browser('viewport', 'set', String(width), String(height)));
+          const capability = unwrapJson(await browser('viewport', 'set', String(width), String(height)));
           assert(capability.supported === true, 'Extension did not acknowledge persistent viewport');
           persistent = true;
           summary.viewportSupported = true;
         } catch (error) {
           summary.viewportFallbacks.push({ point, reason: error.message });
           // If set partially succeeded, do not leave stale metrics around the fallback.
-          try { await browser('viewport', 'reset'); } catch { /* old CLI/extension */ }
+          try { await browser('viewport', 'reset'); } catch { /* old CLI/extension or 2.0 CLI without viewport subcommand */ }
         }
         // Read capture before target navigation, so a late attach cannot look like a clean page.
         let preCapture = { captureSupported: false, startedAt: null };
         if (persistent) {
           await browser('open', 'about:blank');
-          preCapture = JSON.parse(await browser('console', '--level', 'error'));
+          preCapture = unwrapJson(await browser('console', '--level', 'error'));
         } else {
-          try { preCapture = JSON.parse(await browser('console', '--level', 'error')); }
+          try { preCapture = unwrapJson(await browser('console', '--level', 'error')); }
           catch { /* legacy session may not exist until HTTP open */ }
         }
         const captureFrom = Date.now();
@@ -123,7 +131,7 @@ try {
           return { url: w.location.href, viewportSource: ${JSON.stringify(persistent ? 'persistent-viewport' : 'same-origin-iframe')}, innerWidth: w.innerWidth,
             scrollWidth: Math.max(d.documentElement.scrollWidth, d.body.scrollWidth), externalRequests };
         })()`);
-        const capture = JSON.parse(await browser('console', '--level', 'error'));
+        const capture = unwrapJson(await browser('console', '--level', 'error'));
         evidence.consoleCaptureSupported = capture.captureSupported === true && preCapture.captureSupported === true && !!capture.startedAt
           && capture.startedAt === preCapture.startedAt && new Date(capture.startedAt).getTime() <= captureFrom;
         summary.consoleCaptureSupported = consoleChecks++ === 0 ? evidence.consoleCaptureSupported
