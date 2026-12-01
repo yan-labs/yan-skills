@@ -5,7 +5,8 @@
  * 凭据：经 lib-cf-auth.mjs 读取 CLOUDFLARE_EMAIL + CLOUDFLARE_API_KEY；自动校验单账号范围与 Workers Paid 订阅。
  * 计费护栏：未显式传入 --allow-metered 时 enable 不改设置，防止按量计费在未确认额度前被开启。
  * Cloudflare zone settings API: https://developers.cloudflare.com/api/resources/zones/subresources/settings/
- * 2026-12-01：两站实测通过。
+ * 2026-12-01: https://developers.cloudflare.com/ai-search/how-to/search-for-agents/
+ * 创建实例会自动启动首次同步；仅在没有 job 时才主动提交。
  */
 import { cfAuthHeaders } from './lib-cf-auth.mjs';
 const [action,...rawArgs] = process.argv.slice(2);
@@ -19,7 +20,7 @@ if (!['status','enable'].includes(action) || (args.length && (args.length!==2 ||
   console.error(usage); process.exit(2);
 }
 const filter = args[1]?.split(',').map(x=>x.trim());
-const headers=cfAuthHeaders({env:{CLOUDFLARE_EMAIL:process.env.CLOUDFLARE_EMAIL,CLOUDFLARE_API_KEY:process.env.CLOUDFLARE_API_KEY}});
+const headers=cfAuthHeaders();
 async function api(path,method='GET',body) {
   const r=await fetch('https://api.cloudflare.com/client/v4'+path,{method,headers:{...headers,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});
   const j=await r.json();
@@ -39,23 +40,41 @@ console.error('Workers Paid: '+paid);
 const selected=zones.filter(z=>!filter||filter.includes(z.name));
 if(filter?.some(x=>!selected.some(z=>z.name===x))) throw Error('Unknown zone filter');
 async function read(path){try{return (await api(path)).result;}catch(e){return {value:'unknown',error:e.message};}}
-const rows=await Promise.all(selected.map(async z=>{
+const instanceBase='/accounts/'+zones[0].account.id+'/ai-search/namespaces/default/instances';
+const instances=(await api(instanceBase)).result;
+if(!Array.isArray(instances)) throw Error('Unexpected instance list format');
+const rows=[];
+for(const z of selected){
  const base='/zones/'+z.id+'/settings/';
+ const id='search-for-agents-'+z.id;
  let [s,m]=await Promise.all([read(base+'search_for_agents'),read(base+'content_converter')]);
- let outcome=s.value==='on'?'already on':s.error||'not changed';
- // No documented hard spend cap for automatic public crawling and queries.
- // Require a separately established allowance before any new provisioning.
- if(action==='enable'&&s.value==='off'){
-   if(s.editable===false) outcome='not editable';
-   else if(!metered) outcome='blocked: free allowance cannot be guaranteed';
-   else {
-     try {await api(base+'search_for_agents','PATCH',{value:'on'}); outcome='enabled';}
-     catch(e){outcome=e.message;}
-     s=await read(base+'search_for_agents');
-     if(s.value!=='on') outcome+='; readback not on';
+ let instance=instances.find(i=>i.id===id);
+ let outcome='not changed', jobs=[];
+ try {
+   if(z.status!=='active') outcome='skipped: inactive zone';
+   else if(action==='enable' && metered){
+     if(!instance){
+       instance=(await api(instanceBase,'POST',{id,type:'web-crawler',source:'https://'+z.name,source_params:{web_crawler:{parse_type:'discover',discover_options:{source:'all'}}},hybrid_search_enabled:true})).result;
+       outcome='created';
+     }
+     if(instance.source!=='https://'+z.name || instance.type!=='web-crawler') throw Error('Instance source mismatch');
+     if(s.value==='off'){
+       if(s.editable===false) throw Error('Setting not editable');
+       await api(base+'search_for_agents','PATCH',{value:'on'});
+       s=await read(base+'search_for_agents');
+     }
+   } else if(action==='enable') outcome='blocked: requires --allow-metered';
+   if(instance){
+     jobs=(await api(instanceBase+'/'+id+'/jobs')).result;
+     if(!Array.isArray(jobs)) throw Error('Unexpected job list format');
+     if(!jobs.length && z.status==='active' && action==='enable' && metered){
+       await api(instanceBase+'/'+id+'/jobs','POST',{});
+       jobs=(await api(instanceBase+'/'+id+'/jobs')).result;
+     }
    }
- }
- return {zone:z.name,zoneStatus:z.status,search:s.value,editable:s.editable??null,markdown:m.value,outcome,markdownError:m.error||null};
-}));
+ }catch(e){outcome=e.message;}
+ const latest=jobs.slice().sort((a,b)=>String(b.started_at).localeCompare(String(a.started_at)))[0];
+ rows.push({zone:z.name,zoneStatus:z.status,search:s.value,editable:s.editable??null,markdown:m.value,instance:instance?.id??null,instanceStatus:instance?.status??null,latestSync:latest?{started:latest.started_at,ended:latest.ended_at,reason:latest.end_reason}:null,outcome,markdownError:m.error||null});
+}
 console.log(JSON.stringify(rows,null,2));
-if(action==='enable'&&rows.some(x=>x.search!=='on'))process.exitCode=1;
+if(action==='enable'&&rows.some(x=>x.zoneStatus==='active'&&(x.search!=='on'||!x.instance||!x.latestSync)))process.exitCode=1;
