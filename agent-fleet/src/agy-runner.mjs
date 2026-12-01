@@ -10,8 +10,24 @@ import { writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
 import { ensureInbox, watchInbox } from './inbox.mjs';
 
 const order = fileURLToPath(new URL('./order.py', import.meta.url));
-const quota = /quota|rate.?limit|exhausted|\b429\b/i;
-const bad = /authentication required|not logged in|unknown model|unrecognized.model|quota|rate.?limit|exhausted|\b429\b/i;
+// 额度判定只看 agy 自己的错误通道（stderr、result 事件的 error），且只在本单确实失败时看：
+// stdout/stream 里有 prompt 回显、工具输出（如 ls 里 429 字节的文件）和模型正文，关键词在那里不代表额度用尽。
+// 429 只认 code/http/status 后面的 429，避免 error_id 尾号、文件大小之类的数字误中。
+const quota = /quota|rate.?limit|exhausted|usage limit|(?:code|http|status)["\s:=]{0,4}429\b|\b429 too many/i;
+const oneLine = text => String(text || '').replace(/\s+/g, ' ').trim();
+const errorText = value => (value && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
+
+/** 从 agy 错误通道取最后一次致命错误（`error:` / `AGY_ERROR:` 行）；没有这类行就用整段。中途已恢复的报错不参与判定。 */
+export function agyFatalError(errChannel) {
+  const text = String(errChannel || '').trim();
+  const lines = text.split(/\r?\n/).filter(line => /^\s*(?:error:|AGY_ERROR:)/i.test(line));
+  return lines.length ? lines.slice(-2).join('\n') : text;
+}
+
+/** 失败时是否属于额度类：只对 agy 错误通道判，不扫 stdout、工具输出或 prompt。 */
+export function isAgyQuotaError(errChannel) {
+  return quota.test(agyFatalError(errChannel));
+}
 const wrapper = `import fcntl,os,re,signal,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1])
 import order
@@ -198,7 +214,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       maybeInterruptUrgent();
     }
   });
-  let stdout = '', rawEvidence = '', stderr = '', failed = false;
+  let stdout = '', stderr = '', failed = false, exitCode = null;
   try {
     let nextPrompt = prepared;
     let resume = false;
@@ -213,7 +229,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           turnPlain += (turnPlain ? '\n' : '') + line;
           if (agent) {
             const safe = redactEvidence(line).trim();
-            if (safe) progress.log(safe.slice(0, 400));
+            if (safe) progress.log(`stdout: ${safe.slice(0, 400)}`);
           }
           return;
         }
@@ -223,11 +239,12 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           maybeInterruptUrgent();
         }
         if (parsed.kind === 'step') {
-          const delta = redactEvidence(parsed.textDelta).trim().slice(0, 200);
+          // 压成一行：日志会被调遣令按行扫描，模型正文不能伪装成行首的 error: 行。
+          const delta = oneLine(redactEvidence(parsed.textDelta)).slice(0, 200);
           progress.log(`step ${parsed.stepIndex ?? '?'} ${parsed.stepType || 'update'} ${parsed.state || ''}${delta ? ': ' + delta : ''}`.trim());
         } else if (parsed.kind === 'result') {
           structuredResponse = parsed.response;
-          if (parsed.error) turnErr = `${turnErr}\n${parsed.error}`.trim();
+          if (parsed.error) turnErr = `${turnErr}\n${errorText(parsed.error)}`.trim();
         }
       };
       const outcome = await new Promise(resolve => {
@@ -255,7 +272,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       activeChild = null;
       inbox.pump();
       const turnOut = agent ? (sawStructured ? (structuredResponse ?? '') : turnPlain) : turnRaw;
-      if (turnRaw) rawEvidence = rawEvidence ? `${rawEvidence}\n${turnRaw}` : turnRaw;
+      exitCode = outcome.code ?? null;
       if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;
       if (turnErr) stderr = stderr ? `${stderr}\n${turnErr}` : turnErr;
       if (outcome.error) { stderr = `${stderr}\n${outcome.error.message}`.trim(); failed = true; break; }
@@ -277,16 +294,24 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       failed = outcome.code !== 0;
       break;
     }
-    const evidence = `${stdout}\n${rawEvidence}\n${stderr}`;
-    if (quota.test(evidence)) {
-      try {
-        const saved = spawnSync('python3', [order, 'auto'], { input: JSON.stringify({ route: 'agy', text: evidence }), timeout: 40000, stdio: ['pipe', 'ignore', 'ignore'] });
-        if (saved.status !== 0) console.error('agy 额度调遣令写入失败，请检查调遣令文件');
-      } catch { console.error('agy 额度调遣令写入失败，请检查调遣令文件'); }
-    }
     if (failed && stderr.includes(`agy 超时 ${timeout} 秒`)) throw new Error(`agy 超时 ${timeout} 秒`);
-    if (failed || bad.test(evidence) || !stdout.trim()) {
-      const summary = redactEvidence(evidence).slice(0, 4000).trim() || '(无输出)';
+    // 退出码 0 且有结果就是成功：正文、工具输出里出现 quota/429/未登录等字样都不改判。
+    if (failed || !stdout.trim()) {
+      const errChannel = stderr.trim();
+      if (isAgyQuotaError(errChannel)) {
+        const fatal = agyFatalError(errChannel);
+        // 这行是调遣令识别 agy 额度失败的标记（order.py gemini-sub 规则认它和行首 error: 行），派单机扫日志时也靠它。
+        const marker = `agy 额度类失败：${oneLine(redactEvidence(fatal)).slice(0, 300)}`;
+        progress.log(marker);
+        try {
+          const saved = spawnSync('python3', [order, 'auto'], { input: JSON.stringify({ route: 'agy', runId, text: `${marker}\n${fatal}` }), timeout: 40000, stdio: ['pipe', 'ignore', 'ignore'] });
+          if (saved.status !== 0) console.error('agy 额度调遣令写入失败，请检查调遣令文件');
+        } catch { console.error('agy 额度调遣令写入失败，请检查调遣令文件'); }
+      }
+      const tailOut = oneLine(redactEvidence(stdout)).slice(-600);
+      const summary = errChannel
+        ? redactEvidence(errChannel).slice(-4000).trim()
+        : `(agy 未输出错误信息；退出码 ${exitCode ?? '无'}${tailOut ? `；最终输出末尾：${tailOut}` : '；无输出'})`;
       progress.log(`agy 失败摘要: ${summary}`);
       if (!process.env.FLEET_DETACHED_RUN_ID) console.error(`agy 失败摘要: ${summary}`);
       return null;

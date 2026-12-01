@@ -42,7 +42,11 @@ QUOTA_RULES = {
     'grok': {'match': r'usage balance exhausted|payment required|' + HTTP_402,
              'reset': ['fields', 'try_again', 'est:week'], 'label': 'Grok Build 额度'},
     'grok-api': {'match': r'payment required|budget|预算|insufficient (?:credits?|balance)|余额不足|' + HTTP_402, 'reset': ['fields', 'est:hour'], 'label': 'Grok 网关预算'},
-    'gemini-sub': {'match': r'quota|rate.?limit|exhausted|\b429\b', 'reset': ['est:5h'], 'label': 'agy 额度'},
+    # agy 的证据（run 日志尾部）里混着 prompt、工具输出和模型正文，只认 agy 自己的错误行：
+    # agy-runner 写的「agy 额度类失败」标记行，或行首（可带日志前缀、stderr:、agy 失败摘要:）的 error: / AGY_ERROR: 行。
+    'gemini-sub': {'match': r'(?im)^(?:\[[^\]\n]*\]\s*)*(?:agy 额度类失败|(?:stderr:\s*|agy 失败摘要:\s*)?(?:error:|AGY_ERROR:)[^\n]*?'
+                            r'(?:quota|rate.?limit|exhausted|usage limit|(?:code|http|status)["\s:=]{0,4}429\b|\b429 too many))',
+                   'reset': ['est:5h'], 'label': 'agy 额度'},
     'gemini': {'match': r'payment required|budget|预算|insufficient (?:credits?|balance)|余额不足|' + HTTP_402,
                'reset': ['fields', 'est:hour'], 'label': 'Gemini 网关预算'},
 }
