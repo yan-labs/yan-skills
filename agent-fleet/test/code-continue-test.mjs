@@ -1055,6 +1055,26 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
       ['- 准备基线', '- 交付验证'],
       '无序列表阶段行过滤说明项',
     );
+    assert.deepEqual(
+      parsePlanStages([
+        '1 回读已有报告、worktree、PR、Bin TEST 证据',
+        '2 准备移植候选及 SHA 范围',
+        '3 按 11:10 窗口核国内锁，发布与十分钟验收',
+        '4 分支合规与收尾',
+      ].join('\n')),
+      [
+        '1 回读已有报告、worktree、PR、Bin TEST 证据',
+        '2 准备移植候选及 SHA 范围',
+        '3 按 11:10 窗口核国内锁，发布与十分钟验收',
+        '4 分支合规与收尾',
+      ],
+      '支持无标点数字编号（1 xxx）且不被时间戳 11:10 误拆',
+    );
+    assert.deepEqual(
+      parsePlanStages('# 阶段计划\n**阶段 1**：核对基线\n**阶段 2**：收尾交付\n尾部说明文字'),
+      ['**阶段 1**：核对基线', '**阶段 2**：收尾交付'],
+      '支持加粗阶段前缀（**阶段 1**：…）并忽略标题与尾部说明',
+    );
     assert.deepEqual(parsePlanStages('# 阶段计划\n\n说明：待定\n仅说明正文'), [], '纯标题与说明行解析为空');
     assert.throws(
       () => writeYield('empty-plan-only-heading', { type: 'plan', text: '# 阶段计划\n\n说明：暂定\n' }),
@@ -1062,9 +1082,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
       'fleet plan 拒绝仅含标题与说明行的计划',
     );
     assert.deepEqual(
-      normalizeStageState({ anchor: 'a', stages: ['# 阶段计划', '1. 准备', '2. 验证'], stage: 0, baton: 1 }),
-      { anchor: 'a', stages: ['1. 准备', '2. 验证'], stage: 0, baton: 1 },
-      'normalizeStageState 清理历史 stages.json 中的标题行',
+      normalizeStageState({ anchor: 'a', stages: ['# 阶段计划', '预计 3 小时完成。', '1. 准备', '2. 验证', '完成后发通知。'], stage: 3, baton: 1 }),
+      { anchor: 'a', stages: ['1. 准备', '2. 验证'], stage: 1, baton: 1 },
+      'normalizeStageState 与 parsePlanStages 一致清理标题和纯说明行并按位置校准 stage 指针',
     );
 
     const staticStages = [

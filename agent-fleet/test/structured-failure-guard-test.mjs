@@ -342,6 +342,17 @@ exit 1
   const b2ExecRecovered = await runCode({ prompt: '## 目标\n测试 B2 exec recovered', cwd: dir, codexBin: codexReconnectRecoveredThenStderr, noContinue: true });
   check(b2ExecRecovered.ok === false && b2ExecRecovered.failureSignal?.code === 'auth', `B2 codex-exec 重连恢复后清掉旧重连错误，按最终 stderr 归 auth (${JSON.stringify(b2ExecRecovered.failureSignal)})`);
 
+  const codexReconnectUnclearThenStderr = join(dir, 'codex-reconnect-unclear-stderr');
+  writeFileSync(codexReconnectUnclearThenStderr, `#!/bin/sh
+printf '{"type":"thread.started","thread_id":"t-b2-3"}\\n'
+printf '{"type":"error","message":"Reconnecting... 1/5 (429 Too Many Requests)","error":{"httpStatusCode":429,"code":"rate_limit_exceeded"}}\\n'
+printf 'authentication_error: token expired\\n' >&2
+exit 1
+`);
+  chmodSync(codexReconnectUnclearThenStderr, 0o755);
+  const b2ExecNoLeak = await runCode({ prompt: '## 目标\n测试 B2 exec no leak', cwd: dir, codexBin: codexReconnectUnclearThenStderr, noContinue: true });
+  check(b2ExecNoLeak.ok === false && b2ExecNoLeak.failureSignal?.code === 'auth', `B2 codex-exec 有 stderr 错误时不泄露旧重连 429 httpStatus (${JSON.stringify(b2ExecNoLeak.failureSignal)})`);
+
   const codexAppCompletedErr = join(dir, 'codex-app-completed-err');
   writeFileSync(codexAppCompletedErr, `#!/usr/bin/env node
 const readline = require('node:readline');

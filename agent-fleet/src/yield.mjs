@@ -261,10 +261,10 @@ const PLAN_HEADING_RE = /^#{1,6}(?:\s|$)/;
 const PLAN_DECORATION_RE = /^(?:(?:[-*_]\s*){3,}|={3,}|`{3,}|~{3,}|>|\|?(?:\s*:?-{3,}:?\s*\|)+\s*)$/;
 const PLAN_TABLE_HEADER_RE = /^\|?\s*(?:阶段|编号|序号|stage|phase|step|#)\s*\|/i;
 const PLAN_META_PREFIX_RE = /^(?:说明|备注|附注|注|注意|注意事项|背景|总?目标|原则|约束|规则|硬?边界|前提|假设|风险|提示|范围说明|交付说明|计划说明|阶段说明|适用范围|通用约束|通用规则|执行约束|执行原则|各阶段|每阶段|以下为|本单(?:共|分|计划|预计)|计划如下|阶段如下|阶段计划|执行计划|note|notes|background|goal|overview|summary|constraints?|rules?)(?:[：:，,\s]|$)/i;
-const PLAN_STAGE_PREFIX_RE = /^(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__)?(?:阶段\s*(?:(?:\d+|[一二三四五六七八九十]+)\s*[：:｜|.\-、\s]|[：:｜|])|第\s*(?:\d+|[一二三四五六七八九十]+)\s*阶段\s*[：:｜|.\-、\s]|(?:stage|phase|step)\s*\d+\s*[:：｜|.\-、\s]|[PS]\d+\s*[:：｜|.\-、])\s*(?:\*\*|__)?\s*\S/i;
-const PLAN_ORDERED_ITEM_RE = /^(?:\*\*|__)?(?:\d+[.、)）]|[（(]\d+[）)]|[A-Z][.、)）])\s+(?:\[[ xX]\]\s+)?\S/;
+const PLAN_STAGE_PREFIX_RE = /^(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__)?(?:阶段\s*(?:(?:\d+|[一二三四五六七八九十]+)(?:\*\*|__)?\s*[：:｜|.\-、\s]|[：:｜|])|第\s*(?:\d+|[一二三四五六七八九十]+)\s*阶段(?:\*\*|__)?\s*[：:｜|.\-、\s]|(?:stage|phase|step)\s*\d+(?:\*\*|__)?\s*[:：｜|.\-、\s]|[PS]\d+(?:\*\*|__)?\s*[:：｜|.\-、])\s*(?:\*\*|__)?\s*\S/i;
+const PLAN_ORDERED_ITEM_RE = /^(?:\*\*|__)?(?:\d+[.、)）]\s*|[（(]\d+[）)]\s*|\d{1,2}\s+|[A-Z][.、)）]\s+)(?:\[[ xX]\]\s+)?\S/;
 const PLAN_BULLET_ITEM_RE = /^[-*+]\s+(?:\[[ xX]\]\s+)?\S/;
-const PLAN_COLON_STAGE_RE = /^[^：:\s][^：:]{0,24}[：:]\s*\S/;
+const PLAN_COLON_STAGE_RE = /^[^：:，,；;。\s][^：:，,；;。]{0,23}(?:：|(?<!\d):|:(?!\d))\s*\S/;
 
 function stripPlanDecorators(line) {
   return String(line ?? '')
@@ -286,15 +286,14 @@ export function isIgnoredPlanLine(line) {
   return PLAN_META_PREFIX_RE.test(core);
 }
 
-/** 解析阶段计划：忽略标题行、空行、分隔线与说明行，仅提取计划约定的阶段行。 */
-export function parsePlanStages(text) {
-  const rawLines = String(text ?? '').split(/\r?\n/);
+function selectPlanStageEntries(rawLines) {
   let hasHeading = false;
   const tier1 = [];
   const tier2 = [];
   const tier3 = [];
   const bare = [];
-  for (const raw of rawLines) {
+  for (let index = 0; index < rawLines.length; index++) {
+    const raw = String(rawLines[index] ?? '');
     const trimmed = raw.trim();
     if (!trimmed) continue;
     if (PLAN_HEADING_RE.test(trimmed)) {
@@ -306,18 +305,18 @@ export function parsePlanStages(text) {
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const cells = trimmed.slice(1, -1).split('|').map(c => c.trim()).filter(Boolean);
       if (cells.length >= 2 && /^(?:阶段\s*(?:\d+|[一二三四五六七八九十]+)|\d+|(?:stage|phase|step)\s*\d+|[PS]\d+|[A-Z])$/i.test(cells[0])) {
-        tier1.push(cells.join('：'));
+        tier1.push({ index, text: cells.join('：') });
       }
       continue;
     }
     if (indent < 2 && (PLAN_STAGE_PREFIX_RE.test(trimmed) || PLAN_ORDERED_ITEM_RE.test(trimmed))) {
-      tier1.push(trimmed);
+      tier1.push({ index, text: trimmed });
     } else if (indent < 2 && PLAN_BULLET_ITEM_RE.test(trimmed)) {
-      tier2.push(trimmed);
+      tier2.push({ index, text: trimmed });
     } else if (indent === 0 && PLAN_COLON_STAGE_RE.test(trimmed)) {
-      tier3.push(trimmed);
+      tier3.push({ index, text: trimmed });
     } else if (indent === 0) {
-      bare.push(trimmed);
+      bare.push({ index, text: trimmed });
     }
   }
   if (tier1.length) return tier1;
@@ -326,19 +325,19 @@ export function parsePlanStages(text) {
   return hasHeading ? [] : bare;
 }
 
+/** 解析阶段计划：忽略标题行、空行、分隔线与说明行，仅提取计划约定的阶段行。 */
+export function parsePlanStages(text) {
+  return selectPlanStageEntries(String(text ?? '').split(/\r?\n/)).map(entry => entry.text);
+}
+
 /** 清理历史 stages.json 里混入的标题行、空行与说明行，并按比例保持阶段指针。 */
 export function normalizeStageState(state) {
   if (!state || !Array.isArray(state.stages)) return state;
   const raw = state.stages;
   const oldStage = Number.isInteger(state.stage) && state.stage >= 0 ? state.stage : 0;
-  const kept = [];
-  let adjustedStage = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const line = String(raw[i] ?? '').trim();
-    if (isIgnoredPlanLine(line)) continue;
-    if (i < oldStage) adjustedStage++;
-    kept.push(line);
-  }
+  const selected = selectPlanStageEntries(raw);
+  const kept = selected.map(entry => entry.text);
+  const adjustedStage = selected.filter(entry => entry.index < oldStage).length;
   return { ...state, stages: kept, stage: Math.min(adjustedStage, kept.length) };
 }
 

@@ -525,8 +525,16 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       persistStages();
       log(`[codex] 交接自动接力（aligned=${aligned}）：\n${entry.text}`);
       log(fleetEvent('handoff'));
-      return { handoff: true, prompt: stages.anchor + '\n\n最新交接单：\n' + stages.latest +
-        '\n先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。' };
+      const handoffStageHint = stageResumeNote();
+      return {
+        handoff: true,
+        prompt: [
+          stages.anchor,
+          '最新交接单：\n' + stages.latest,
+          handoffStageHint,
+          '先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。',
+        ].filter(Boolean).join('\n\n'),
+      };
     }
     yielding = true;
     metadata.yield = entry;
@@ -639,6 +647,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   let zeroToolStreak = 0, turnReport = '';
   const resetTurn = () => {
     turnUsedTool = false;
+    turnStderr = '';
     lastFatalError = null;
     lastReconnectError = null;
     try { turnReport = reportPath ? readFileSync(resolve(workdir, reportPath), 'utf8') : ''; }
@@ -1282,19 +1291,20 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       });
     } else {
       const errObj = outcome.error ? { code: outcome.error.code, type: outcome.error.type, message: outcome.error.message } : undefined;
-      const errHttpStatus = outcome.error?.status ?? outcome.error?.statusCode ?? lastReconnectError?.httpStatus;
       const stderrTail = turnStderr.split(/\r?\n/).slice(-20).join('\n').trim();
+      const useReconnectFallback = !stderrTail && !outcome.error?.message && Boolean(lastReconnectError);
+      const errHttpStatus = outcome.error?.status ?? outcome.error?.statusCode ?? (useReconnectFallback ? lastReconnectError.httpStatus : undefined);
       const errChannel = [
         outcome.error?.message,
         stderrTail,
-        !stderrTail && !outcome.error?.message ? lastReconnectError?.message : '',
+        useReconnectFallback ? lastReconnectError.message : '',
       ].filter(Boolean).join('\n');
       failureSignal = classifyRunnerErrorChannel({
         source: 'code-runner',
         errorChannel: errChannel,
         httpStatus: errHttpStatus,
-        errorObject: errObj ?? lastReconnectError?.errorObject,
-        errCode: outcome.error?.code ?? lastReconnectError?.errorObject?.code,
+        errorObject: errObj ?? (useReconnectFallback ? lastReconnectError.errorObject : undefined),
+        errCode: outcome.error?.code ?? (useReconnectFallback ? lastReconnectError.errorObject?.code : undefined),
         errorInstance: outcome.error,
         codexQuota: lastCodexQuota,
       });

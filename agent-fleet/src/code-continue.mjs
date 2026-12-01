@@ -218,15 +218,15 @@ function describeStage(stageText, index) {
   let letter = null;
   let body = stripped;
   const stageNumMatch = stripped.match(/^(?:阶段\s*(\d+|[一二三四五六七八九十]+)|第\s*(\d+|[一二三四五六七八九十]+)\s*阶段|(?:stage|phase|step)\s*(\d+)|[PS](\d+))\s*[：:｜|.\-、\s]?\s*(.*)$/i);
-  const orderedMatch = !stageNumMatch && stripped.match(/^(?:(\d+)[.、)）]|[（(](\d+)[）)])\s*(?:\[[ xX]\]\s+)?(.*)$/);
+  const orderedMatch = !stageNumMatch && stripped.match(/^(?:(\d+)[.、)）]|[（(](\d+)[）)]|(\d{1,2})\s+)\s*(?:\[[ xX]\]\s+)?(.*)$/);
   const letterMatch = !stageNumMatch && !orderedMatch && stripped.match(/^([A-Z])[.、)）]\s*(?:\[[ xX]\]\s+)?(.*)$/);
   const genericStageMatch = !stageNumMatch && !orderedMatch && !letterMatch && stripped.match(/^阶段\s*[：:｜|]\s*(.*)$/);
   if (stageNumMatch) {
     explicitNum = parseStageNumber(stageNumMatch[1] || stageNumMatch[2] || stageNumMatch[3] || stageNumMatch[4]);
     body = (stageNumMatch[5] || '').trim();
   } else if (orderedMatch) {
-    explicitNum = parseStageNumber(orderedMatch[1] || orderedMatch[2]);
-    body = (orderedMatch[3] || '').trim();
+    explicitNum = parseStageNumber(orderedMatch[1] || orderedMatch[2] || orderedMatch[3]);
+    body = (orderedMatch[4] || '').trim();
   } else if (letterMatch) {
     letter = letterMatch[1];
     body = (letterMatch[2] || '').trim();
@@ -266,10 +266,10 @@ function matchesStageRef(refText, desc) {
     const n = parseStageNumber(numMatch[1] || numMatch[2] || numMatch[3]);
     if (n !== null && (n === desc.num || n === desc.posNum)) return true;
   }
-  const orderedRef = ref.match(/^(?:(\d+)[.、)）]|[（(](\d+)[）)])\s*(.*)$/);
+  const orderedRef = ref.match(/^(?:(\d+)[.、)）]|[（(](\d+)[）)]|(\d{1,2})\s+)\s*(.*)$/);
   if (orderedRef) {
-    const n = parseStageNumber(orderedRef[1] || orderedRef[2]);
-    const rest = (orderedRef[3] || '').trim();
+    const n = parseStageNumber(orderedRef[1] || orderedRef[2] || orderedRef[3]);
+    const rest = (orderedRef[4] || '').trim();
     if (n !== null && (n === desc.num || n === desc.posNum)) {
       if (!rest || !desc.core || rest.startsWith(desc.core.slice(0, 8)) || desc.core.startsWith(rest.slice(0, 8))) {
         return true;
