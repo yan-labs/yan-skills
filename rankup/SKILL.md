@@ -51,8 +51,9 @@ SEO/GEO 是主要手段，不是适用边界：项目计划、交接、功能迭
 
 以上没有的：[references/INDEX.md](references/INDEX.md)。已有项目但没说做什么：先 check。连方向都没有：只问一句有没有想好的词。
 
-## 随时生效的五条
+## 随时生效的六条
 
+- 用户无法动手操作（`AGENTS.md §〇`，最高优先）：要登录 GSC、Bing、Cloudflare、域名商、支付、联盟等平台后台或登录过期时，先跑 check/ensure 登录脚本加密码管理器自动填、自动点；做不到交回派单方修脚本。回复、报告、brief 不写让用户去登录、点击、复制或确认页面的话。
 - 先查脚本再动手，可复用操作必须落成脚本，脚本坏了修脚本：现写等价实现会让下一轮再重写一遍（[纪律二](references/discipline.md)）。
 - 浏览器走 opencli 会话：复用登录态，过程可复现（[纪律五](references/discipline.md#五浏览器与取数规则在-opencli-skill这里只留判据)）。
 - AI 爬虫全部放行并逐 UA 实测：公开内容先要能被发现和读取（`checklists.md` 段 5）。
