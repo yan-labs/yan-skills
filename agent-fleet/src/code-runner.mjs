@@ -1112,9 +1112,9 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
                     httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
                   };
                 }
-              } else if (event.type === 'error' || event.item?.type === 'error') {
+              } else if (event.type === 'error') {
                 const errObj = event.error && typeof event.error === 'object' ? event.error : undefined;
-                const msg = event.message || event.error?.message || event.item?.message || event.item?.text || '';
+                const msg = event.message || event.error?.message || '';
                 resumeDiagnostic += '\n' + msg;
                 if (isReconnectNotice(msg)) {
                   lastReconnectError = {
@@ -1129,6 +1129,10 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
                     httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
                   };
                 }
+              } else if (event.item?.type === 'error') {
+                // Codex exec 的 item.type='error'（ErrorItem）属于非致命告警/提示，仅记入续接诊断，不覆盖 lastFatalError。
+                const msg = event.item?.message || event.item?.text || '';
+                if (msg) resumeDiagnostic += '\n' + msg;
               }
               if (/^item\.(started|completed)$/.test(event.type) && /^(command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/.test(event.item?.type || '')) {
                 turnUsedTool = true;

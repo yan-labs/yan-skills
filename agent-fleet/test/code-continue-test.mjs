@@ -1075,7 +1075,77 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
       ['**阶段 1**：核对基线', '**阶段 2**：收尾交付'],
       '支持加粗阶段前缀（**阶段 1**：…）并忽略标题与尾部说明',
     );
-    assert.deepEqual(parsePlanStages('# 阶段计划\n\n说明：待定\n仅说明正文'), [], '纯标题与说明行解析为空');
+    assert.deepEqual(
+      parsePlanStages([
+        '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+        '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+        '定向单测、生产构建：记录日志并验证全部入口',
+        'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+      ].join('\n')),
+      [
+        '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+        '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+        '定向单测、生产构建：记录日志并验证全部入口',
+        'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+      ],
+      '带冒号行（含冒号前超过 23 字）与普通行合并一档按原顺序保留，不丢阶段',
+    );
+    assert.deepEqual(
+      parsePlanStages([
+        '# 计划',
+        '',
+        '说明：按顺序推进。',
+        '---',
+        '核对基线与历史记录',
+        '补齐修复并验证：全量测试通过',
+        '更新报告与收尾交付',
+      ].join('\n')),
+      [
+        '核对基线与历史记录',
+        '补齐修复并验证：全量测试通过',
+        '更新报告与收尾交付',
+      ],
+      '# 计划 标题下混写或纯写普通行只剔除标题、说明与分隔线，按原顺序全部保留',
+    );
+    assert.deepEqual(
+      parsePlanStages('# 计划\n\n核对基线\n实现修复\n验证收尾'),
+      ['核对基线', '实现修复', '验证收尾'],
+      '# 计划 标题下全是普通行不解析为空',
+    );
+    assert.equal(
+      writeYield('heading-with-plain-lines', { type: 'plan', text: '# 计划\n\n核对基线\n实现修复\n验证收尾' }).type,
+      'plan',
+      'fleet plan 接受 # 计划 标题下全普通行的阶段计划',
+    );
+    assert.deepEqual(
+      normalizeStageState({
+        anchor: 'a',
+        stages: [
+          '# 计划',
+          '说明：按顺序推进',
+          '---',
+          '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+          '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+          '纯普通行阶段三',
+          'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+        ],
+        stage: 5,
+        baton: 1,
+      }),
+      {
+        anchor: 'a',
+        stages: [
+          '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+          '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+          '纯普通行阶段三',
+          'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+        ],
+        stage: 2,
+        baton: 1,
+      },
+      'normalizeStageState 清洗旧记录时不丢冒号长前缀行与普通行，并准确校准 stage 指针',
+    );
+    assert.deepEqual(parsePlanStages('# 阶段计划\n\n说明：待定\n---'), [], '纯标题、说明与分隔线解析为空');
     assert.throws(
       () => writeYield('empty-plan-only-heading', { type: 'plan', text: '# 阶段计划\n\n说明：暂定\n' }),
       /未解析到有效阶段行/,

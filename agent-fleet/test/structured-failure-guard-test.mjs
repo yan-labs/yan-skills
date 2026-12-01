@@ -258,16 +258,30 @@ mini.record_quota_order({'id': 'g2', 'name': 'guard'}, {'verdict': 'fail', 'stat
   check(classifyRunnerErrorChannel({ source: 'run-task', errorChannel: '', httpStatus: 429 }).code === 'capacity', 'classifyRunnerErrorChannel HTTP 429 归 capacity');
 
   // 8. 账本 v2 建议项回归（B1-B3）：
-  // B3: RUNNER_QUOTA_RE 补回 budget|预算|insufficient balance|monthly (usage|limit)，只匹配 runner 错误通道、不扫正文
+  // B3: RUNNER_QUOTA_RE 补回 budget（收紧为超限/耗尽整句）|insufficient balance|monthly (usage|limit)，只匹配 runner 错误通道、不扫正文
   for (const sample of [
     'Error: Max budget has been exceeded',
+    'ExceededBudget: Budget has been exceeded for key',
+    'API error: monthly budget limit reached',
+    'API error: budget_exceeded',
+    'Error: out of budget',
     '请求失败：本月预算已耗尽',
+    '请求失败：已超出本月预算',
     'API error: insufficient balance for account',
     'You have reached your monthly usage cap',
     'monthly limit exceeded for workspace',
   ]) {
     const sig = classifyRunnerErrorChannel({ source: 'run-task', errorChannel: sample });
     check(sig.code === 'quota' && sig.category === 'quota', `B3 RUNNER_QUOTA_RE 命中错误通道 (${sample}) → quota`);
+  }
+  for (const nonQuota of [
+    'Invalid request: thinking.budget_tokens must be >= 1024',
+    'Unknown option: --budget',
+    'Invalid parameter: time budget must be positive',
+    '参数错误：预算格式无效',
+  ]) {
+    const sig = classifyRunnerErrorChannel({ source: 'run-task', errorChannel: nonQuota });
+    check(sig.code === 'unknown', `B3 非额度类 budget/预算 参数错误 (${nonQuota}) 不误判 quota (${JSON.stringify(sig)})`);
   }
   const budgetPoison = '说明：正文提到 budget、预算、insufficient balance、monthly usage 和 monthly limit';
   const budgetOkRec = {
@@ -352,6 +366,17 @@ exit 1
   chmodSync(codexReconnectUnclearThenStderr, 0o755);
   const b2ExecNoLeak = await runCode({ prompt: '## 目标\n测试 B2 exec no leak', cwd: dir, codexBin: codexReconnectUnclearThenStderr, noContinue: true });
   check(b2ExecNoLeak.ok === false && b2ExecNoLeak.failureSignal?.code === 'auth', `B2 codex-exec 有 stderr 错误时不泄露旧重连 429 httpStatus (${JSON.stringify(b2ExecNoLeak.failureSignal)})`);
+
+  const codexItemErrorNonFatal = join(dir, 'codex-item-error-nonfatal');
+  writeFileSync(codexItemErrorNonFatal, `#!/bin/sh
+printf '{"type":"thread.started","thread_id":"t-b2-4"}\\n'
+printf '{"type":"item.completed","item":{"id":"warn-1","type":"error","message":"Non-fatal warning: rate limit 429 on optional MCP server"}}\\n'
+printf 'authentication_error: token expired\\n' >&2
+exit 1
+`);
+  chmodSync(codexItemErrorNonFatal, 0o755);
+  const b2ExecItemError = await runCode({ prompt: '## 目标\n测试 B2 exec item.type=error 非致命', cwd: dir, codexBin: codexItemErrorNonFatal, noContinue: true });
+  check(b2ExecItemError.ok === false && b2ExecItemError.failureSignal?.code === 'auth', `B2 codex-exec item.type=error 非致命告警不污染 lastFatalError，按最终 stderr 归 auth (${JSON.stringify(b2ExecItemError.failureSignal)})`);
 
   const codexAppCompletedErr = join(dir, 'codex-app-completed-err');
   writeFileSync(codexAppCompletedErr, `#!/usr/bin/env node

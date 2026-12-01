@@ -264,7 +264,6 @@ const PLAN_META_PREFIX_RE = /^(?:说明|备注|附注|注|注意|注意事项|�
 const PLAN_STAGE_PREFIX_RE = /^(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__)?(?:阶段\s*(?:(?:\d+|[一二三四五六七八九十]+)(?:\*\*|__)?\s*[：:｜|.\-、\s]|[：:｜|])|第\s*(?:\d+|[一二三四五六七八九十]+)\s*阶段(?:\*\*|__)?\s*[：:｜|.\-、\s]|(?:stage|phase|step)\s*\d+(?:\*\*|__)?\s*[:：｜|.\-、\s]|[PS]\d+(?:\*\*|__)?\s*[:：｜|.\-、])\s*(?:\*\*|__)?\s*\S/i;
 const PLAN_ORDERED_ITEM_RE = /^(?:\*\*|__)?(?:\d+[.、)）]\s*|[（(]\d+[）)]\s*|\d{1,2}\s+|[A-Z][.、)）]\s+)(?:\[[ xX]\]\s+)?\S/;
 const PLAN_BULLET_ITEM_RE = /^[-*+]\s+(?:\[[ xX]\]\s+)?\S/;
-const PLAN_COLON_STAGE_RE = /^[^：:，,；;。\s][^：:，,；;。]{0,23}(?:：|(?<!\d):|:(?!\d))\s*\S/;
 
 function stripPlanDecorators(line) {
   return String(line ?? '')
@@ -287,20 +286,13 @@ export function isIgnoredPlanLine(line) {
 }
 
 function selectPlanStageEntries(rawLines) {
-  let hasHeading = false;
   const tier1 = [];
   const tier2 = [];
-  const tier3 = [];
-  const bare = [];
+  const plain = [];
   for (let index = 0; index < rawLines.length; index++) {
     const raw = String(rawLines[index] ?? '');
     const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (PLAN_HEADING_RE.test(trimmed)) {
-      hasHeading = true;
-      continue;
-    }
-    if (isIgnoredPlanLine(trimmed)) continue;
+    if (!trimmed || isIgnoredPlanLine(trimmed)) continue;
     const indent = raw.match(/^[ \t]*/)[0].replace(/\t/g, '  ').length;
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const cells = trimmed.slice(1, -1).split('|').map(c => c.trim()).filter(Boolean);
@@ -313,16 +305,13 @@ function selectPlanStageEntries(rawLines) {
       tier1.push({ index, text: trimmed });
     } else if (indent < 2 && PLAN_BULLET_ITEM_RE.test(trimmed)) {
       tier2.push({ index, text: trimmed });
-    } else if (indent === 0 && PLAN_COLON_STAGE_RE.test(trimmed)) {
-      tier3.push({ index, text: trimmed });
     } else if (indent === 0) {
-      bare.push({ index, text: trimmed });
+      plain.push({ index, text: trimmed });
     }
   }
   if (tier1.length) return tier1;
   if (tier2.length) return tier2;
-  if (tier3.length) return tier3;
-  return hasHeading ? [] : bare;
+  return plain;
 }
 
 /** 解析阶段计划：忽略标题行、空行、分隔线与说明行，仅提取计划约定的阶段行。 */
