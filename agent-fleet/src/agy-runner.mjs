@@ -223,6 +223,15 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     }
   });
   let stdout = '', stderr = '', failed = false, exitCode = null;
+  const toolSteps = new Set();
+  let anonToolSteps = 0, sawStructuredAny = false;
+  const isAgyToolStep = stepType => /^tool(?:_call|_use)?$/i.test(String(stepType || '').trim());
+  const reportedToolCalls = () => (agent ? (sawStructuredAny ? toolSteps.size + anonToolSteps : null) : 0);
+  const emitAgyMeta = (extra = {}) => {
+    const tc = reportedToolCalls();
+    const payload = { ...(Number.isFinite(tc) ? { toolCalls: tc } : {}), ...extra };
+    if (Object.keys(payload).length) process.send?.({ agyMetadata: payload });
+  };
   try {
     let nextPrompt = prepared;
     let resume = false;
@@ -242,11 +251,16 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           return;
         }
         sawStructured = true;
+        sawStructuredAny = true;
         if (parsed.sessionId) {
           setSession(parsed.sessionId);
           maybeInterruptUrgent();
         }
         if (parsed.kind === 'step') {
+          if (isAgyToolStep(parsed.stepType)) {
+            if (parsed.stepIndex != null) toolSteps.add(`${parsed.sessionId || sessionId || `turn-${turn}`}:${parsed.stepIndex}`);
+            else if (!parsed.state || /^(?:ACTIVE|STARTED)$/i.test(parsed.state)) anonToolSteps++;
+          }
           // 压成一行：日志会被调遣令按行扫描，模型正文不能伪装成行首的 error: 行。
           const delta = oneLine(redactEvidence(parsed.textDelta)).slice(0, 200);
           progress.log(`step ${parsed.stepIndex ?? '?'} ${parsed.stepType || 'update'} ${parsed.state || ''}${delta ? ': ' + delta : ''}`.trim());
@@ -302,10 +316,15 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       failed = outcome.code !== 0;
       break;
     }
-    if (failed && stderr.includes(`agy 超时 ${timeout} 秒`)) throw new Error(`agy 超时 ${timeout} 秒`);
+    if (failed && stderr.includes(`agy 超时 ${timeout} 秒`)) {
+      emitAgyMeta({ agyError: `agy 超时 ${timeout} 秒` });
+      throw new Error(`agy 超时 ${timeout} 秒`);
+    }
     // 退出码 0 且有结果就是成功：正文、工具输出里出现 quota/429/未登录等字样都不改判。
     if (failed || !stdout.trim()) {
       const errChannel = stderr.trim();
+      const fatalMeta = errChannel ? oneLine(redactEvidence(agyFatalError(errChannel))).slice(0, 400) : null;
+      emitAgyMeta(fatalMeta ? { agyError: fatalMeta } : {});
       if (isAgyQuotaError(errChannel)) {
         const fatal = agyFatalError(errChannel);
         // 这行是调遣令识别 agy 额度失败的标记（order.py gemini-sub 规则认它和行首 error: 行），派单机扫日志时也靠它。
@@ -329,8 +348,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       }
       return null;
     }
+    const toolCalls = reportedToolCalls();
+    emitAgyMeta();
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
-    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls: agent ? null : 0, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, sessionId, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
+    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, sessionId, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
   } finally {
     inbox.stop();
     record(true);

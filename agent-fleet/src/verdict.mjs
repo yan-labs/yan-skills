@@ -110,11 +110,11 @@ export function conclusionLine(report) {
 /** 复核结论只看结论首行：「不可放行」/「有必修」→ fail，「可放行」/「可合并」/「无必修」→ pass，「部分复核」→ partial。 */
 export function reviewConclusion(report) {
   const line = conclusionLine(report);
+  const blockerMatch = line.match(/必修(?:项数?|数)?\s*[：:=]?\s*(\d+)|(\d+)\s*(?:项|条|个)?必修/);
   if (/^(?:不可放行|不放行|不可合并|不合并|有必修|存在必修)/.test(line)) {
-    const n = line.match(/必修(?:项)?\s*[：:]?\s*(\d+)|(\d+)\s*(?:项|条|个)?必修/);
-    return { blockers: Math.max(1, Number(n?.[1] ?? n?.[2] ?? 1)), verdict: 'fail' };
+    return { blockers: Math.max(1, Number(blockerMatch?.[1] ?? blockerMatch?.[2] ?? 1)), verdict: 'fail' };
   }
-  if (/^部分复核/.test(line)) return { blockers: 0, verdict: 'partial' };
+  if (/^部分复核/.test(line)) return { blockers: Number(blockerMatch?.[1] ?? blockerMatch?.[2] ?? 0), verdict: 'partial' };
   if (/^(?:可放行|可合并|无必修)/.test(line)) return { blockers: 0, verdict: 'pass' };
   return null;
 }

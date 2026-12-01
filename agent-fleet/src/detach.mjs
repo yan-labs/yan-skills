@@ -321,8 +321,8 @@ export async function supervise(cli) {
       if (msg.externalObservation && genericWatch) {
         genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
       }
-      if (msg.grokMetadata || msg.codexMetadata) {
-        Object.assign(rec, msg.grokMetadata ?? msg.codexMetadata);
+      if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata) {
+        Object.assign(rec, msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata);
         beat();
       }
       if (msg.output !== undefined) output = msg.output;

@@ -180,6 +180,7 @@ process.env.FLEET_DETACHED_RUN_ID = '2026-12-01T00-00-00-000Z-detach-kw0ok';
 try {
   const ok = await runAgy({ prompt:'修 agy-quota-misjudge：quota|rate limit|exhausted|429|not logged in', cwd:dir, agent:true });
   assert.equal(ok.ok, true);
+  assert.equal(ok.toolCalls, 1, 'agy agent-mode 统计 stream-json 中的工具调用数');
   assert.match(ok.result, /429 字节/);
 } finally { delete process.env.FLEET_DETACHED_RUN_ID; }
 assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
