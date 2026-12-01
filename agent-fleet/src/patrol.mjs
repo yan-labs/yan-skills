@@ -45,7 +45,7 @@ if (args.includes('--summary')) {
     const run = read(join(runsDir(), `${a.runId}.json`));
     const orphan = isOrphan(run);
     return {...a, ageMs:Date.now()-Date.parse(a.at), orphan};
-  }).sort((a,b)=>b.ageMs-a.ageMs);
+  }).sort((a,b)=>Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || b.ageMs-a.ageMs);
   if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks}, null, 2));
   else {
     for (const r of rows) console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方'})[r.category]}`);

@@ -66,7 +66,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回
   fleet asks --pending   列全部未答信号及年龄
-  fleet signal --kind resource|decision "说明"
+  fleet signal --kind resource|decision|challenge "说明"
   fleet review-request --repo owner/repo --range base..head [--range base..head] --focus "重点"
   fleet heavy [--gcp] -- <命令> [参数]
   fleet park --until <条件> --timeout 2h --item V1 --say <醒来做什么>
@@ -760,7 +760,7 @@ async function main() {
         const id = currentRun(flags);
         const ranges = rest.flatMap((v, i) => v === '--range' ? [rest[i + 1]] : []);
         const kind = command === 'review-request' ? 'review' : flags.kind;
-        if (!['review', 'resource', 'decision'].includes(kind)) throw new Error('signal --kind review|resource|decision');
+        if (!['review', 'resource', 'decision', 'challenge'].includes(kind)) throw new Error('signal --kind review|resource|decision|challenge');
         if (kind === 'review' && (!/^[\w.-]+\/[\w.-]+$/.test(flags.repo || '') || !ranges.length || ranges.some(r => !/^\S+\.\.\S+$/.test(r || '')) || !flags.focus)) throw new Error('review-request 需要 --repo、--range 和 --focus');
         const details = kind === 'review' ? { repo: flags.repo, ranges, focus: flags.focus } : undefined;
         console.log(JSON.stringify(ask(id, { kind, text: details ? JSON.stringify(details) : positionals.join(' '), review: details })));

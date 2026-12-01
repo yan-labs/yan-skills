@@ -201,6 +201,25 @@ try {
     r = preview('--scene', 'editor');
     assert.equal(r.status, 0, r.stderr);
   });
+  test('上下文映射和显式 skill 注入指针并拒绝无效路径', () => {
+    const project = join(temp, 'mapped-project'), layer = join(project, '.agent-fleet');
+    mkdirSync(layer, { recursive: true });
+    mkdirSync(join(home, '.agents/skills/example'), { recursive: true });
+    writeFileSync(join(home, '.agents/skills/example/SKILL.md'), 'skill body');
+    writeFileSync(join(project, 'README.md'), 'document body');
+    writeFileSync(join(layer, 'context-map.json'), JSON.stringify({skills:['example'], documents:['README.md']}));
+    const body = join(temp, 'mapped-body.md');
+    writeFileSync(body, `## 入口\n仓库: ${project}\n可写路径: ${project}\n`);
+    const args = ['new', 'mapped', '--to', 'gpt', '--body', body, '--project', project, '--scene', 'none', '--skill', 'example', '--dry-run'];
+    let result = run(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(join(home, '.agents/skills/example/SKILL.md')));
+    assert.ok(result.stdout.includes(join(project, 'README.md')));
+    assert.doesNotMatch(result.stdout, /skill body|document body/);
+    result = run([...args, '--skill', '../bad']);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Skill 名称无效/);
+  });
   test('context、项目总则、声明闸门、新旧场景、doctor 与两代报告', () => {
     const project = join(temp, 'layers-project');
     const layer = join(project, '.agent-fleet');
@@ -235,11 +254,11 @@ try {
     writeFileSync(body, `## 入口\n仓库: ${project}\n可写路径: ${layer}\n## 现场\n- 入口.地址: 夹具`);
     out = run([...newArgs, '--no-launch']);
     assert.equal(out.status, 0, out.stderr);
-    assert.match(out.stderr, /超过 60 行，已截断/);
     const brief = out.stdout.match(/已生成：(.+)/)[1];
     const meta = JSON.parse(readFileSync(brief.replace(/\.md$/, '.json'), 'utf8'));
     assert.deepEqual(meta.scenes, ['new-scene']);
-    assert.match(readFileSync(brief, 'utf8'), /项目规则夹具/);
+    assert.ok(readFileSync(brief, 'utf8').includes(join(layer, 'README.md')));
+    assert.doesNotMatch(readFileSync(brief, 'utf8'), /项目规则夹具/);
     assert.doesNotMatch(readFileSync(brief, 'utf8'), /截断标记/);
     writeFileSync(meta.report, '新报告\n第二行\n');
     assert.equal(run(['read', 'layers-report', '--head', '1']).stdout, '新报告\n');
@@ -650,7 +669,7 @@ except ValueError:
     const r = spawnSync(script,args,{encoding:'utf8',env:{...env,FLEET_STRICT:''},input:body});
     assert.equal(r.status,0,r.stderr);
     assert.match(r.stdout,/派单场景 · test-ui/);
-    assert.match(r.stdout,/项目派单总则/);
+    assert.match(r.stdout,/自动补充的开工前先看/);
     assert.match(r.stderr,/命中/);
     writeFileSync(join(layer, 'scenes', 'test-ui.md'), '---\n' + JSON.stringify({description:'TEST 验收', keywords:['TEST'], acceptance:[]}) + '\n---\n生产部署需授权；部署生产环境。\n');
     const blocked = spawnSync(script,args,{encoding:'utf8',env:{...env,FLEET_STRICT:''},input:body});
