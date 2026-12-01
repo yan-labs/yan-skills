@@ -361,7 +361,7 @@ function cmdSay(argv) {
   const spec = positionals[0];
   const text = positionals.slice(1).join(' ').trim();
   try {
-    const { runId, mode } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask });
+    const { runId, mode } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
     const note = mode === 'steer' ? '（优先同轮 steer；接受不等于立即执行，失败尝试续会话）'
       : mode === 'resume' ? '（已排队，当前轮结束后续会话）' : '';
     console.log(`已投递到 ${runId}${note}`);

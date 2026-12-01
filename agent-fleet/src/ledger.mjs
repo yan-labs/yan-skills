@@ -6,7 +6,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { acceptanceResult, outcomeFor } from './verdict.mjs';
+import { acceptanceResult, outcomeFor, reviewConclusion } from './verdict.mjs';
 import { timelineFile } from './timeline.mjs';
 import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
@@ -33,13 +33,14 @@ export function readLedger(path = ledgerPath()) {
   return rows;
 }
 
-/** 复核方在回复/报告里写的机读尾注:`LEDGER: blockers=<n> verdict=<pass|fail|partial>`,多行取最后一条。 */
+/** 复核结论：优先历史机读尾注 `LEDGER: blockers=<n> verdict=<pass|fail|partial>`（多行取最后一条），否则读结论首行。 */
 export function parseTrailer(text) {
   const re = /^[ \t]*LEDGER:[ \t]*blockers=(\d+)[ \t]+verdict=(pass|fail|partial)[ \t]*$/gim;
   const s = String(text ?? '');
   let last = null;
   for (let m = re.exec(s); m; m = re.exec(s)) last = m;
-  return last ? { blockers: Number(last[1]), verdict: last[2].toLowerCase() } : null;
+  if (last) return { blockers: Number(last[1]), verdict: last[2].toLowerCase() };
+  return reviewConclusion(s);
 }
 
 export function executorOf(model = '', resolved = '') {
@@ -252,7 +253,7 @@ function resolveReroute(rec, brief, meta, prev, executor) {
 /** 报告「结论」首句的口径:完成 / 部分(含未完成、局部、阻塞) / 失败;读不出返回 null。 */
 export function conclusionOutcome(text) {
   const s = String(text ?? '').replace(/^[\s*_`>#-]+/, '');
-  if (/^(?:仍为?)?(?:部分完成|未完成|仍未|局部|范围缩小|阻塞|受阻|未达成)/.test(s)) return 'partial';
+  if (/^(?:仍为?)?(?:部分完成|未完成|仍未|局部|范围缩小|阻塞|受阻|需裁定|未达成)/.test(s)) return 'partial';
   if (/^失败/.test(s)) return 'failed';
   if (/^(?:已)?完成/.test(s)) return 'complete';
   return null;

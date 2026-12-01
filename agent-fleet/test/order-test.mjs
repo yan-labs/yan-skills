@@ -10,7 +10,7 @@ const temp = mkdtempSync(join(tmpdir(), 'fleet-order-test-'));
 const home = join(temp, 'home'), bin = join(temp, 'bin'), repo = join(temp, 'cfg');
 mkdirSync(join(home, '.claude'), { recursive: true });
 mkdirSync(bin); mkdirSync(repo);
-const rule = readFileSync(join(root, 'skill/templates/blocks/rule-sentence.md'), 'utf8').trim();
+const rule = '你是这单的负责人，自己掌握全局';
 writeFileSync(join(home, '.claude/CLAUDE.md'), rule);
 const calls = join(temp, 'calls.jsonl');
 writeFileSync(join(bin, 'fleet'), `#!${process.execPath}\nconst a = process.argv.slice(2);\nif (a[0] === 'status') { console.log('[]'); process.exit(0); }\nrequire('fs').appendFileSync(process.env.CALLS, JSON.stringify({args: a})+'\\n'); process.exit(7);\n`, { mode: 0o755 });

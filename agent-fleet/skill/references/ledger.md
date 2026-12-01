@@ -29,15 +29,9 @@
 | `report` `tokens` `costUsd` | 报告路径（`~` 缩写）、token 总量、费用（有就记）。 |
 | `backfilled` | 回填行为 `true`，实时写入为 `false`。旧记录缺少新增字段时读取与 `score` 均兼容不报错。 |
 
-## 复核尾注
+## 复核结论识别
 
-复核方在最终回复最后一行（有 REPORT 的也在「结论」节）写固定一行，单独占一行、不加引号或反引号：
-
-```
-LEDGER: blockers=<必修项数> verdict=<pass|fail|partial>
-```
-
-`blockers` 是必须修复才能放行的项数（P0/P1，以及复核方判定必须修的 P2），没有写 0；`pass` 可放行，`fail` 不可放行，`partial` 只能部分判断。多条取最后一条；没有就留空。`fleet-go new` 遇到 `--review`、`--for` 或 `--type review` 会自动把这条说明写进 brief 的「验收」节。
+复核结论只读报告「## 结论」第一行的开头词（写法见 [report-guide](../templates/blocks/report-guide.md)）：「不可放行」记 `fail` 并取首行里的必修项数，「可放行」「无必修」记 `pass`，「部分复核」记 `partial`；句中出现的「可放行」不算。历史 `LEDGER: blockers=<n> verdict=<pass|fail|partial>` 尾注仍优先兼容。
 
 ## 配对
 

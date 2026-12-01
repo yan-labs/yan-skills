@@ -2,7 +2,7 @@
 
 ## 执行者与档位
 
-`new` 要求 `--to gpt|openai|claude|grok|gemini|jev`。GPT 默认 Terra，`--sol` 和 `--astra` 互斥，`--simple` 显式选 Terra。GPT 和 Gemini 可用 `--low`、`--high`，Gemini 默认 xhigh。GPT 默认关闭 fast，按需显式 `--fast`。Claude 用 `--tier haiku|sonnet|opus`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，其他任务指定仓库并自动创建独立 worktree，通过 agy 使用工具，不提交推送。只读复核用 `--review`，适用于 GPT 和 Grok。
+`new` 要求 `--to gpt|openai|claude|grok|gemini|jev`。GPT 默认 Terra，`--sol` 和 `--astra` 互斥，`--simple` 显式选 Terra。GPT 和 Gemini 可用 `--low`、`--high`，Gemini 默认 xhigh。GPT 默认关闭 fast，按需显式 `--fast`。Claude 用 `--tier haiku|sonnet|opus`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`）。
 
 `--make image` 用 GPT 或 Grok，`--make video` 用 Grok。交付实际生成文件。授权和费用按任务范围执行。
 
@@ -10,32 +10,27 @@
 
 | 授权块 | 对应动作 |
 |---|---|
-| `local`（默认） | 本地修改、构建、预览及正文授权的远端修改 |
-| `local-commit` | 上述动作加本地提交 |
-| `local-commit,deploy-prod` | 正文明确指定的推送、合入和发布 |
+| `local`（默认） | 本地修改、构建、预览及正文授权的远端修改（不含 git 提交） |
+| `local-commit` | 本地修改加授权分支本地提交 |
+| `deploy-prod` | 正文指定的发布全流程（自动蕴含本地编辑、提交与分支推送，无需叠加 `local`/`local-commit`） |
 | `readonly-web` | 只读联网 |
 | `paid` | 已授权的付费验证 |
-| `review` | 只读复核，可联网、跑测试，临时目录及本单 REPORT 可写 |
+| `review` | 只读复核，可联网、跑测试，仅临时目录及本单报告可写 |
 
-正文写 `动作: 改代码 / 本地提交` 或用 `--action` 生成动作行。只列实际动作。授权不匹配会被拦截。缺动作行可能产生警告。提交哈希仅在任务明确要求提交时作为验收。用户给预算才用 `--budget`。
+正文写 `动作: 改代码 / 本地提交` 或用 `--action` 生成动作行。只列实际动作；授权不匹配会被拦截。用户给预算才用 `--budget`。
 
-## 入口与正文
+## 入口与上下文指针
 
-在 `## 入口` 下填 `仓库:` 和 `可写路径:` 的绝对路径，只读单省略后者。写入范围须落在实际仓库或子目录。默认编码档入口不明时补齐路径，或经路由判断改用 `--sol`。并行写入见下方工作树说明。
+在 `## 入口` 下填 `仓库:` 和 `可写路径:` 的绝对路径（只读单省略后者）。`--body` 读文件或 `-` 读标准输入；`--skill <名>` 可重复传，自动把对应 Skill 路径放进 brief 的 `## 开工前先看`。
 
-`--body` 可以读现存文件或用 `--body -` 读标准输入。省略时也可从标准输入传正文。用 `--read` 和 `--write` 传读写范围；`--deliverables` 可重复指定交付物。账本用 `--level`、`--type` 和 `--for` 记难度、类型和复核目标。
+`fleet-go context` 输出调遣令、全局索引、项目总则和场景清单；`fleet-go doctor` 检查记忆 lint、调遣令、凭据忽略、本机/远端安装及四家 CLI 的 Skill 目录完整性。
 
-## 上下文与项目场景
+从入口仓库或当前目录向上定位最近包含 `.agent-fleet/` 或 `.rankup/` 的项目根（遇 `$HOME` 立即停止，不越界读取全局 `~/.agent-fleet/`）。
 
-`fleet-go context` 输出调遣令、全局索引和项目总则（各前 60 行）、场景清单及优先级。`fleet-go doctor` 给出记忆 lint、过期调遣令、项目凭据文件忽略检查、本地及远端安装检查和旧场景候选。按输出核实，再手工改。三条命令 `context`、`doctor`、`scenes` 均支持 `--project`。
-
-从入口仓库或当前目录向上定位最近包含 `.agent-fleet/` 或 `.rankup/` 的项目根。隔离工作树找不到项目层时，传原项目入口给 `--project`。
-
-- `.agent-fleet/README.md` 是项目总则，会随 brief 注入。规则写 `.agent-fleet/lessons.md`，场景写 `.agent-fleet/scenes/<名>.md`。
-- 场景按源码样板、全局场景、兼容旧项目路径 `.rankup/dispatch-scenes/`、项目新路径依次覆盖同名场景。
-- 场景文件由两行 `---` 围住 JSON 头，后接 Markdown 正文。字段包括 `description`、`keywords`、`auth`、`action`、`tier`、`writes`、`acceptance`。`keywords`、`writes`、`acceptance` 用数组。验收项按 [Brief 规则](dispatch-discipline.md#brief) 写编号和 owner；编号冲突会调整。
-- `new --scene` 接受逗号分隔的场景名，`--scene none` 跳过匹配。省略时按 goal 与正文中的关键词子串查找，唯一匹配自动选用，多项须显式选择。显式授权、动作和档位优先；多场景默认值冲突需显式指定，写入模板由派单方填写。
-- 可选的 `.agent-fleet/project.json` 用 `briefGates` 声明必填节，例如 `{"briefGates":[{"when":{"action":"改代码"},"section":"验收环境","fields":["入口","版本"],"hint":"填写已核实的值"}]}`。匹配指定动作时检查对应二级标题和非空字段。
+- `fleet-go new` 自动收集指针写入 `## 开工前先看`（只放路径，不全文塞入）：仓库 `AGENTS.md`/`CLAUDE.md`/`README.md`、项目 `.agent-fleet/handbook.md`/`README.md`、`.rankup/INDEX.md`/`decisions.md`（存在 `.rankup/` 时自动带 `rankup` Skill）、全局 `~/.agent-fleet/context-map.json` 命中的规则、项目 `.agent-fleet/context-map.json`（或 `context.json`）以及 `--skill` 显式参数。
+- 场景按源码样板、全局场景、兼容旧路径 `.rankup/dispatch-scenes/`、项目 `.agent-fleet/scenes/` 依次覆盖同名场景。
+- 场景文件由两行 `---` 围住 JSON 头，后接 Markdown 正文。`new --scene` 接受逗号分隔的场景名，`--scene none` 跳过自动匹配。
+- 可选的 `.agent-fleet/project.json` 用 `briefGates` 声明必填节。
 
 ## 预览与预检
 
@@ -47,8 +42,8 @@
 fleet-go new inspect-docs --to gpt --auth review --goal "核对文档入口" --action 只读 --body - --dry-run <<'BRIEF'
 ## 入口
 仓库: /tmp
-## 验收
-V1 核对 README 的文档入口｜owner：本单
+## 做到什么算完成
+1. 核对 README 的文档入口并给出结论
 BRIEF
 ```
 
@@ -68,7 +63,7 @@ BRIEF
 
 `fleet-go relaunch` 按任务名沿用 brief、报告和档位；同名在途任务先处理，跨日期重名按提示指定 brief 路径。默认重新读取保存的正文文件，保留当前拼装内容用 `--keep-brief`。再次指定 `--to gpt` 不会自动重置旧档，回到 Terra 用 `--simple`。
 
-`fleet-go amend` 添加修订。加 `--say` 时在途任务收到插话，终态任务按修订重派。`--restart` 只在证实目标 run 已停止后启动新 run。修改授权、动作和模型参数时核对保存的元数据；插话不会切换正在运行的模型。调遣令停用会拦截启动或重派，经授权可用 `--override-order` 并记录理由。
+`fleet-go amend` 更新当前 brief 的「最新补充」并自动把上一版归档到 `<名>.brief.history.md`（告别顶部叠多层修订块）。加 `--say` 时在途任务收到插话，终态任务按新 brief 重派。`--restart` 只在证实目标 run 已停止后启动新 run。修改授权、动作和模型参数时核对保存的元数据；插话不会切换正在运行的模型。调遣令停用会拦截启动或重派，经授权可用 `--override-order` 并记录理由。
 
 Codex 自动续做按实质进展判断：仅新提交、改动文件、产物文件、具名验收行状态变化或外部等待状态变化算进展，报告文字改写不算；连续两轮无实质进展停止续做，verdict 标 `needs-review` 并在结果写明「无进展停续做，交派单方裁定」，有效外部等待（`fleet park`、等待流水线）豁免。具名验收只处理本单明确「未过」项，外部或下游依赖与换班由对应 owner 接手，缺报告行先复核。可用 `FLEET_NO_CONTINUE=1` 关闭自动续做。
 
