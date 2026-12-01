@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { runAgy, agyTimeout, isUrgentSay, parseAgyJsonLine } from '../src/agy-runner.mjs';
+import { runAgy, agyTimeout, isUrgentSay, parseAgyJsonLine, isAgyLocationError, isAgyQuotaError } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'fleet-gemini-test-'));
@@ -184,15 +184,20 @@ try {
 } finally { delete process.env.FLEET_DETACHED_RUN_ID; }
 assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
 assert.match(gemOrderAuto(readFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '2026-12-01T00-00-00-000Z-detach-kw0ok.log'), 'utf8')).stdout, /不是额度类/);
-// 真失败但不是额度（地区限制），工具输出和 error_id 尾号里有 429：返回 null，不写调遣令，摘要给出 agy 的真实错误。
+// 真失败但不是额度（地区限制），工具输出和 error_id 尾号里有 429：按环境类失败抛出（原因写明、交派单方改派），不写调遣令，摘要给出 agy 的真实错误。
 script(`printf '%s\\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_output":"${toolOut}"}}'\n${agyErr('FAILED_PRECONDITION', 400, 'User location is not supported for the API use.', 429)}`);
 process.env.FLEET_DETACHED_RUN_ID = '2026-12-01T00-00-00-000Z-detach-loc400';
 try {
-  assert.equal(await runAgy({ prompt:'quota 429', cwd:dir, agent:true }), null);
+  await assert.rejects(runAgy({ prompt:'quota 429', cwd:dir, agent:true }), /agy 环境类失败：Google 判定请求出口地区不受支持，Gemini 未停用，请由派单方改派/);
 } finally { delete process.env.FLEET_DETACHED_RUN_ID; }
 const locLog = readFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '2026-12-01T00-00-00-000Z-detach-loc400.log'), 'utf8');
 assert.match(locLog, /agy 失败摘要: error: FAILED_PRECONDITION \(code 400\): User location is not supported/);
+assert.match(locLog, /agy 环境类失败（出口地区不受支持）：error: FAILED_PRECONDITION/);
 assert.doesNotMatch(locLog, /agy 额度类失败/);
+// 地区判定只认 agy 致命错误；中途恢复过的地区告警、额度错误都不算。
+assert.equal(isAgyLocationError('error: PERMISSION_DENIED (code 403): Your location is not eligible for this service at this time. Detected location: CN.'), true);
+assert.equal(isAgyLocationError('error: RESOURCE_EXHAUSTED (code 429): quota'), false);
+assert.equal(isAgyQuotaError('error: FAILED_PRECONDITION (code 400): User location is not supported for the API use.'), false);
 assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
 assert.match(gemOrderAuto(locLog).stdout, /不是额度类/);
 // 登录失效：agy 报错退出 → null，不写调遣令。
