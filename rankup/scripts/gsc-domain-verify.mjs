@@ -13,6 +13,7 @@
  * 2026-10-02：轮询资源弹窗与验证结果；DNS 提供商从 listbox 选择。
  * TXT 传播查询公共 DNS，避免本机负缓存阻塞；2026-10-02 实测 TXT 新增后 GSC 自动验证成功。
  * 2026-10-27：实测新版欢迎页与已有未验证资源入口；遮挡窗口用截图推进绘制，手动 TXT 验证后可进入站点地图页。
+ * 2026-12-01：两站实测通过；stamp() 改用随机标记并加 --nth 0，避免 GSC 隐藏旧面板触发 selector_ambiguous。
  * 本机若设 HTTPS_PROXY，须将 api.cloudflare.com 加入 NO_PROXY（走代理会丢 TLS 握手）；例：NODE_USE_ENV_PROXY=1 NO_PROXY=api.cloudflare.com node scripts/gsc-domain-verify.mjs add-site --domain <域名>
  */
 import { execFileSync } from "node:child_process"
@@ -62,12 +63,14 @@ function guard() {
   return body
 }
 function stamp(js, label) {
+  // 每次用新标记：GSC SPA 会留隐藏的旧面板副本，固定标记曾匹配到两个元素（2026-12-01）
+  const token = randomUUID().slice(0, 8)
   const code = `document.querySelectorAll('[data-gsc-target]').forEach(e=>e.removeAttribute('data-gsc-target'));` +
     `const el=${js};if(!el)throw new Error(${JSON.stringify(`找不到${label}`)});` +
-    `el.setAttribute('data-gsc-target','1');return el.innerText||el.value||el.getAttribute('aria-label')||'OK'`
+    `el.setAttribute('data-gsc-target',${JSON.stringify(token)});return el.innerText||el.value||el.getAttribute('aria-label')||'OK'`
   evalJs(code)
   guard()
-  browser("click", "[data-gsc-target=\"1\"]")
+  browser("click", `[data-gsc-target="${token}"]`, "--nth", "0")
   render()
 }
 function dialogText() {

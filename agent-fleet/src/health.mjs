@@ -1,10 +1,25 @@
 import { isOrphan } from './waiters.mjs';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { readJSON, localCondition, duration } from './yield.mjs';
 import { pendingFor } from './requests.mjs';
 import { isRecordedProcessAlive, readPidRecord } from './pid.mjs';
+
+export const PANEL_ACTIVE_MS = 3 * 3600_000;
+export const PANEL_CHALLENGE_COUNT = 2;
+const PANEL_EXEMPT_NAME = /(?:^|[-_])(?:purge|cleanup|delete)(?:$|[-_])/i;
+
+function challengeCountFor(runId) {
+  try {
+    let count = 0;
+    for (const line of readFileSync(join(runsDir(), `${runId}.asks`), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try { if (JSON.parse(line)?.kind === 'challenge') count++; } catch {}
+    }
+    return count;
+  } catch { return 0; }
+}
 
 /**
  * 若 park 条件包含明确的未来时间点（after:/at: 或包含它们的 all:/any:），
@@ -66,5 +81,20 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
     else if (conditionResult?.status === 'done') category = 'stale-wait';
     else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
   } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
-  return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, overdue:pending.some(a=>a.overdue)};
+  const startedMs = Date.parse(rec.startedAt ?? '');
+  const waitMs = Number(rec.waitMs ?? pid.waitMs ?? 0) || 0;
+  const currentParkMs = parked && Number.isFinite(Number(y?.at)) ? Math.max(0, now - Number(y.at)) : 0;
+  const activeElapsedMs = Number.isFinite(startedMs) ? Math.max(0, (now - startedMs) - waitMs - currentParkMs) : null;
+  const panelHints = [];
+  if (active && !['valid-wait', 'dead'].includes(category) && !PANEL_EXEMPT_NAME.test(String(rec.name || ''))) {
+    if (Number.isFinite(activeElapsedMs) && activeElapsedMs >= PANEL_ACTIVE_MS) {
+      panelHints.push(`活跃${(activeElapsedMs / 3600_000).toFixed(1)}h`);
+    }
+    const challenges = challengeCountFor(rec.runId);
+    if (challenges >= PANEL_CHALLENGE_COUNT) panelHints.push(`challenge×${challenges}`);
+    if (category === 'no-progress' && Number.isFinite(activeElapsedMs) && activeElapsedMs >= 3600_000) {
+      panelHints.push('持续无进展');
+    }
+  }
+  return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, overdue:pending.some(a=>a.overdue), panelHints};
 }
