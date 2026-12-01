@@ -28,6 +28,14 @@ export function agyFatalError(errChannel) {
 export function isAgyQuotaError(errChannel) {
   return quota.test(agyFatalError(errChannel));
 }
+
+// Google 按请求出口 IP 判地区；代理节点 IP 常被 Google 定位到 CN/HK 等不支持地区，节点名里的国家不可信。
+// 这是出口环境问题，不是额度：不写调遣令、不停用 gemini-sub，失败原因写明后交派单方改派。
+const location = /user location is not supported|location_not_eligible|location is not eligible/i;
+/** 失败时是否属于地区限制（环境类）：同样只看 agy 错误通道的最后一次致命错误。 */
+export function isAgyLocationError(errChannel) {
+  return location.test(agyFatalError(errChannel));
+}
 const wrapper = `import fcntl,os,re,signal,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1])
 import order
@@ -314,6 +322,11 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         : `(agy 未输出错误信息；退出码 ${exitCode ?? '无'}${tailOut ? `；最终输出末尾：${tailOut}` : '；无输出'})`;
       progress.log(`agy 失败摘要: ${summary}`);
       if (!process.env.FLEET_DETACHED_RUN_ID) console.error(`agy 失败摘要: ${summary}`);
+      if (isAgyLocationError(errChannel)) {
+        const fatal = oneLine(redactEvidence(agyFatalError(errChannel))).slice(0, 200);
+        progress.log(`agy 环境类失败（出口地区不受支持）：${fatal}`);
+        throw new Error(`agy 环境类失败：Google 判定请求出口地区不受支持，Gemini 未停用，请由派单方改派；需把本机 Gemini 出口换到经 Google 验证的节点（${fatal}）`);
+      }
       return null;
     }
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
