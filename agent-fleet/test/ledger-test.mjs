@@ -281,10 +281,194 @@ try {
   const e2eRows = L.readLedger(e2eLedger);
   assert(e2eRows.length === 1, 'fleet copy 写入 1 行账本');
   const e2eRow = e2eRows[0];
-  for (const field of ['failureReason', 'toolCalls', 'externalWait', 'acceptance', 'promptTemplate', 'reroute', 'route']) {
+  for (const field of ['taskId', 'task', 'failureCategory', 'failureReason', 'conclusionSummary', 'failureEvidence', 'toolCalls', 'externalWait', 'acceptance', 'promptTemplate', 'reroute', 'route']) {
     assert(field in e2eRow, `新单 ledger 含字段 ${field}`);
   }
-  assert(e2eRow.route === 'agy' && e2eRow.toolCalls === 0 && e2eRow.promptTemplate === 'copy/voice' && e2eRow.externalWait.waiting === false && e2eRow.failureReason === null, 'fleet copy agy 账本字段值正确');
+  assert(e2eRow.route === 'agy' && e2eRow.toolCalls === 0 && e2eRow.promptTemplate === 'copy/voice' && e2eRow.externalWait.waiting === false && e2eRow.failureReason === null && e2eRow.failureCategory === null && e2eRow.failureEvidence === null, 'fleet copy agy 账本字段值正确');
+  assert(typeof e2eRow.conclusionSummary === 'string' && e2eRow.conclusionSummary.includes('文案已生成'), '账本行保留脱敏结论摘要');
+
+  // 15. 任务级归并：续做、relaunch、换班、改派（含跨名显式 task_id 与 resumedFrom）
+  const v2Ledger = join(scratch, 'v2.jsonl');
+  process.env.AGENT_FLEET_LEDGER = v2Ledger;
+  const sharedTaskId = 'task-20261201-planb-a1b2c3d4';
+  const b1 = join(scratch, 'plan-b-claude.brief.md');
+  const b2 = join(scratch, 'plan-b-gemini.brief.md');
+  const b3 = join(scratch, 'plan-b-gemini2.brief.md');
+  for (const bp of [b1, b2, b3]) {
+    writeFileSync(bp, '# brief\n');
+    writeFileSync(bp.replace(/\.md$/, '.json'), JSON.stringify({ task_id: sharedTaskId }));
+  }
+  const rPlan1 = rec({ name: 'plan-b-claude', model: 'claude-opus', briefPath: b1, status: 'failed', verdict: 'fail', startedAt: iso(-900_000), finishedAt: iso(-800_000), brief: { failureReport: { error: 'API Error: 402 credit balance exhausted' } } });
+  const rPlan2 = rec({ name: 'plan-b-gemini', model: 'agy', briefPath: b2, status: 'done', verdict: 'ok', pending: 'handoff', startedAt: iso(-700_000), finishedAt: iso(-500_000), continueCount: 2 });
+  const rPlan3 = rec({ name: 'plan-b-gemini2', model: 'gpt-6.1-sol', briefPath: b3, status: 'done', verdict: 'ok', startedAt: iso(-400_000), finishedAt: iso(-250_000), continueCount: 1 });
+  writeFileSync(rPlan3.reportPath, '## 结论\n完成：已修完并发退款与交接校验。\n');
+  writeState(rPlan1);
+  writeState(rPlan2);
+  writeState(rPlan3);
+  rmSync(rPlan3.resultPath, { force: true });
+  rmSync(rPlan3.reportPath, { force: true });
+  const v2Rows = L.readLedger(v2Ledger);
+  const planRows = v2Rows.filter(r => r.taskId === sharedTaskId);
+  assert(planRows.length === 3, '跨名改派/换班共用同一个 taskId 归并');
+  const lastPlan = planRows[2];
+  assert(lastPlan.task.firstOutcome === 'failed' && lastPlan.task.finalOutcome === 'complete', '任务级记录首次结果与最终结果');
+  assert(lastPlan.task.runCount === 3 && lastPlan.task.totalDurationSec === 450 && lastPlan.task.totalContinues === 3, '任务级累计总运行次数、总时长、总续做');
+  assert(JSON.stringify(lastPlan.task.executors) === '["opus","gemini-sub","sol"]' && lastPlan.task.switched === true, '任务级记录经手执行者序列');
+  assert(lastPlan.conclusionSummary.includes('完成：已修完并发退款'), 'result.md/report.md 删除后账本行仍保留结论摘要');
+  assert(planRows[0].failureCategory === 'quota' && planRows[0].failureEvidence.includes('402'), '失败行保留分类与证据摘要');
+  assert(planRows[1].outcome === 'handoff' && planRows[1].failureCategory === null && planRows[1].failureEvidence === null, '正常 handoff 不记为失败');
+
+  // resumedFrom 续做链归并（无 meta.task_id）
+  const resume1 = rec({ name: 'park-job', model: 'gpt-6.1-terra', status: 'blocked', verdict: 'partial', startedAt: iso(-600_000), finishedAt: iso(-550_000), yield: { type: 'park', until: 'after:5m' } });
+  const resume2 = rec({ name: 'park-job', model: 'gpt-6.1-terra', status: 'done', verdict: 'ok', startedAt: iso(-500_000), finishedAt: iso(-440_000), resumedFrom: resume1.runId });
+  writeState(resume1);
+  writeState(resume2);
+  const resRows = L.readLedger(v2Ledger).filter(r => r.runId === resume1.runId || r.runId === resume2.runId);
+  assert(resRows[0].taskId === resRows[1].taskId && resRows[1].task.runCount === 2 && resRows[1].task.totalDurationSec === 110 && resRows[1].task.firstOutcome === 'partial' && resRows[1].task.finalOutcome === 'complete', 'resumedFrom 续做归并到同一 taskId');
+
+  // 16. 全量 8+1 失败分类与未知原因必附脱敏证据
+  const catOf = (r, opts) => {
+    const row = L.buildRow(r, new L.LedgerIndex(), opts);
+    return { cat: row.failureCategory, reason: row.failureReason, ev: row.failureEvidence };
+  };
+  assert(catOf(failed('TypeError: Cannot read properties of undefined')).cat === 'program-bug', 'JS 异常 → program-bug');
+  assert(catOf(failed('Grok streaming-json 包含非法 JSON 行')).cat === 'program-bug', '协议解析错误 → program-bug');
+  assert(catOf(rec({ status: 'failed', verdict: 'fail', abnormalExit: true, error: '死进程' })).cat === 'program-bug', '僵尸进程 → program-bug');
+  assert(catOf(failed('API Error: 402 credit balance exhausted')).cat === 'quota', '402 → quota');
+  assert(catOf(failed('Selected model is at capacity')).cat === 'quota', 'capacity → quota');
+  assert(catOf(failed('API Error: 401 UNAUTHENTICATED')).cat === 'auth', '401 → auth');
+  assert(catOf(rec({ status: 'blocked', verdict: 'partial', yield: { type: 'blocked', need: 'auth', what: '缺 OAuth 凭据' } })).cat === 'auth', 'blocked(auth) → auth');
+  assert(catOf(failed('error: PERMISSION_DENIED (code 403): Your location is not eligible for this service')).cat === 'env-tool', 'agy 403 地区限制 → env-tool（不误判 auth）');
+  assert(catOf(failed('agy 环境类失败：Google 判定请求出口地区不受支持')).cat === 'env-tool', 'agy 环境类失败 → env-tool');
+  assert(catOf(failed('spawn git ENOENT')).cat === 'env-tool', 'ENOENT 工具缺失 → env-tool');
+  assert(catOf(failed('request timed out ETIMEDOUT')).cat === 'env-tool', 'timeout → env-tool');
+  assert(catOf(rec({ status: 'blocked', verdict: 'partial', yield: { type: 'park', until: 'gh-run:123' } })).cat === 'external-wait', 'park → external-wait');
+  const unclearRec = rec({ status: 'failed', verdict: 'partial' });
+  writeFileSync(unclearRec.reportPath, '## 结论\n需裁定：验收口径与目标冲突，请明确范围。\n');
+  assert(catOf(unclearRec).cat === 'brief-unclear', '需裁定结论 → brief-unclear');
+  const refusalRec = rec({ status: 'failed', verdict: 'fail', toolCalls: 0 });
+  writeFileSync(refusalRec.resultPath, '我无法执行生产环境发布操作，请另行处理。\n');
+  assert(catOf(refusalRec).cat === 'executor-capability' && catOf(refusalRec).reason === 'refusal', '结果拒做 → executor-capability(refusal)');
+  assert(catOf(failed('Codex 没有写出结果', { toolCalls: 0 })).cat === 'executor-capability', 'zero-tool → executor-capability');
+  assert(catOf(rec({ status: 'stopped', verdict: 'stopped', error: '执行进程退出 SIGTERM' })).cat === 'stopped', 'SIGTERM → stopped');
+  const unk = catOf(failed('opaque crash code 42 token=sk-TopSecret1234567890123456 AKIAIOSFODNN7EXAMPLE ghp_12345678901234567890123456', { toolCalls: 3 }));
+  assert(unk.cat === 'unknown' && unk.ev && unk.ev.includes('opaque crash code 42') && !unk.ev.includes('TopSecret') && !unk.ev.includes('AKIAIOSFODNN7EXAMPLE') && !unk.ev.includes('ghp_123456'), 'unknown 必附脱敏证据摘要且不泄漏密钥');
+  const okWithKeywords = rec({ status: 'done', verdict: 'ok' });
+  writeFileSync(okWithKeywords.reportPath, '## 结论\n完成：已修复 429 quota 误判与 401 检查。\n');
+  assert(catOf(okWithKeywords).cat === null && catOf(okWithKeywords).ev === null, '完成单正文含 429/quota/401 不误判失败');
+
+  // 17. 复核关联：rv-* / rv2-* / *-rv 记录 maker 任务 ID、结论、必修项数
+  assert(L.guessMakerName('rv-plan-b') === 'plan-b' && L.guessMakerName('rv2-plan-b') === 'plan-b'
+    && L.guessMakerName('foo-bar-rv') === 'foo-bar' && L.guessMakerName('rv-fleet-review-gap-2-r3') === 'fleet-review-gap-2', 'rv-* / rv2-* / *-rv 名字解析');
+  const makerA = rec({ name: 'sync-upstream', model: 'gpt-6.1-terra', startedAt: iso(-300_000), finishedAt: iso(-260_000) });
+  writeState(makerA);
+  const makerARow = L.readLedger(v2Ledger).find(r => r.runId === makerA.runId);
+  const rvA = rec({ name: 'rv-sync-upstream', model: 'gpt-6.1-sol', startedAt: iso(-200_000), finishedAt: iso(-180_000) });
+  writeFileSync(rvA.reportPath, '## 结论\n不可放行，共 2 项必修。\n');
+  writeState(rvA);
+  const rvARow = L.readLedger(v2Ledger).find(r => r.runId === rvA.runId);
+  assert(rvARow.type === 'review' && rvARow.reviewOf === 'sync-upstream' && rvARow.reviewOfTaskId === makerARow.taskId && rvARow.reviewOfRunId === makerA.runId && rvARow.reviewOfExecutor === 'terra', 'rv-* 自动关联 maker 任务 ID、runId 与执行者');
+  assert(rvARow.reviewVerdict === 'fail' && rvARow.blockers === 2, 'rv-* 记录复核结论与必修项数');
+  const rvA2 = rec({ name: 'rv-sync-upstream-2', model: 'gpt-6.1-sol', startedAt: iso(-150_000), finishedAt: iso(-130_000) });
+  writeFileSync(rvA2.reportPath, '## 结论\n可放行，无必修。\n');
+  writeState(rvA2);
+  const rvA2Row = L.readLedger(v2Ledger).find(r => r.runId === rvA2.runId);
+  assert(rvA2Row.reviewOf === 'sync-upstream' && rvA2Row.reviewOfTaskId === makerARow.taskId && rvA2Row.reviewVerdict === 'pass' && rvA2Row.blockers === 0, 'rv-<maker>-2 去掉重跑后缀仍准确关联 maker 任务 ID');
+
+  // 18. agy toolCalls 修复：日志计数与 agent-mode 端到端（成功 + 失败均不记 0）
+  const agyLog = join(scratch, 'agy-steps.log');
+  writeFileSync(agyLog, [
+    '[agent-fleet 3s] step 0 user_input DONE',
+    '[agent-fleet 5s] step 2 tool ACTIVE',
+    '[agent-fleet 6s] step 2 tool DONE',
+    '[agent-fleet 7s] step 3 tool ACTIVE',
+    '[agent-fleet 8s] step 3 tool DONE',
+    '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool"}}',
+    '{"event":"step_update","step_update":{"step_index":4,"state":"DONE","step_type":"tool"}}',
+  ].join('\n'));
+  assert(L.countLogToolCalls(agyLog) === 3, 'countLogToolCalls 合并去重 agy 日志与 stream-json 工具步数');
+  const plainJsonLog = join(scratch, 'plain-err.log');
+  writeFileSync(plainJsonLog, '{"short_error":"unknown"}\n');
+  assert(L.countLogToolCalls(plainJsonLog) === null, '非事件 JSON 不误计 toolCalls=0');
+
+  const agyAgentStub = join(scratch, 'agy-agent-stub');
+  writeFileSync(agyAgentStub, `#!/bin/sh
+printf '{"event":"init","conversation_id":"aaaa1111-1111-1111-1111-111111111111"}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"aaaa1111-1111-1111-1111-111111111111","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"aaaa1111-1111-1111-1111-111111111111","step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"aaaa1111-1111-1111-1111-111111111111","step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"run_command"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"aaaa1111-1111-1111-1111-111111111111","step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"aaaa1111-1111-1111-1111-111111111111","step_index":4,"state":"DONE","step_type":"tool","tool_name":"edit_file"}}\\n'
+printf '{"event":"result","result":{"conversation_id":"aaaa1111-1111-1111-1111-111111111111","status":"SUCCESS","response":"完成：已按要求修改"}}\\n'
+`);
+  chmodSync(agyAgentStub, 0o755);
+  const agyOkRun = spawnSync(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'copy', '执行代码检查', '--agent-mode', '--cwd', scratch, '--name', 'agy-agent-ok'], {
+    encoding: 'utf8',
+    env: { ...process.env, AGENT_FLEET_RUNS_DIR: e2eRuns, AGENT_FLEET_LEDGER: v2Ledger, AGENT_FLEET_ORDER_FILE: orderStub, FLEET_GEMINI_SUB: '1', FLEET_AGY_BIN: agyAgentStub, FLEET_NO_ARCHIVE_SWEEP: '1' },
+    timeout: 30000,
+  });
+  assert(agyOkRun.status === 0, `agy agent-mode 成功桩执行通过 (${agyOkRun.stderr.trim()})`);
+  const agyOkRow = L.readLedger(v2Ledger).find(r => r.name === 'agy-agent-ok');
+  assert(agyOkRow && agyOkRow.toolCalls === 3 && agyOkRow.executor === 'gemini-sub', `agy agent-mode 成功记录 toolCalls=3（实际 ${agyOkRow?.toolCalls}）`);
+
+  const agyFailStub = join(scratch, 'agy-agent-fail-stub');
+  writeFileSync(agyFailStub, `#!/bin/sh
+printf '{"event":"init","conversation_id":"bbbb2222-2222-2222-2222-222222222222"}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"bbbb2222-2222-2222-2222-222222222222","step_index":2,"state":"ACTIVE","step_type":"tool"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"bbbb2222-2222-2222-2222-222222222222","step_index":2,"state":"DONE","step_type":"tool"}}\\n'
+printf '{"event":"step_update","step_update":{"conversation_id":"bbbb2222-2222-2222-2222-222222222222","step_index":3,"state":"DONE","step_type":"tool"}}\\n'
+printf 'error: UNAUTHENTICATED (code 401): login expired\\n' >&2
+exit 1
+`);
+  chmodSync(agyFailStub, 0o755);
+  const agyFailRun = spawnSync(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'copy', '执行任务', '--agent-mode', '--cwd', scratch, '--name', 'agy-agent-auth-fail'], {
+    encoding: 'utf8',
+    env: { ...process.env, AGENT_FLEET_RUNS_DIR: e2eRuns, AGENT_FLEET_LEDGER: v2Ledger, AGENT_FLEET_ORDER_FILE: orderStub, FLEET_GEMINI_SUB: '1', FLEET_AGY_BIN: agyFailStub, FLEET_NO_ARCHIVE_SWEEP: '1' },
+    timeout: 30000,
+  });
+  assert(agyFailRun.status !== 0, 'agy agent-mode 失败桩返回非 0');
+  const agyFailRow = L.readLedger(v2Ledger).find(r => r.name === 'agy-agent-auth-fail');
+  assert(agyFailRow && agyFailRow.toolCalls === 2 && agyFailRow.failureCategory === 'auth' && /UNAUTHENTICATED|401/.test(agyFailRow.failureEvidence || ''), `agy agent-mode 失败仍准确记录 toolCalls=2 与 auth 分类（实际 toolCalls=${agyFailRow?.toolCalls} cat=${agyFailRow?.failureCategory} ev=${agyFailRow?.failureEvidence}）`);
+
+  // 19. fleet-go stats 命令测试（相对窗口 14d、JSON 输出、空窗口、非法参数）
+  const statsOut = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d'], {
+    encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: v2Ledger },
+  });
+  assert(statsOut.status === 0 && /做活任务汇总/.test(statsOut.stdout) && /失败\/未完成原因分布/.test(statsOut.stdout) && /sol/.test(statsOut.stdout), `fleet-go stats --since 14d 正常输出表格 (${statsOut.stderr.trim()})`);
+  const statsJson = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d', '--json'], {
+    encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: v2Ledger },
+  });
+  assert(statsJson.status === 0, `fleet-go stats --json 退出 0 (${statsJson.stderr.trim()})`);
+  const parsedStats = JSON.parse(statsJson.stdout);
+  assert(parsedStats.summary.workTasks === 5 && parsedStats.summary.crossExecutorTasks === 1 && parsedStats.summary.reviewTasks === 2 && parsedStats.summary.pairedReviews === 2, `stats JSON 任务级统计准确 (${JSON.stringify(parsedStats.summary)})`);
+  assert(parsedStats.executors.sol.tasks === 1 && parsedStats.executors.sol.complete === 1 && parsedStats.executors.sol.rework === 1 && parsedStats.executors.sol.handIn === 1, 'stats JSON 跨执行者任务归属最终执行者且记返工/跨手入');
+  assert(parsedStats.executors.opus.handOut === 1 && parsedStats.executors['gemini-sub'].handOut === 1, 'stats JSON 记录跨手交出');
+  assert(parsedStats.executors.terra.reviewFails === 1 && parsedStats.executors.terra.reviewBlockers === 2, 'stats JSON 复核打回与必修项归因到 maker 执行者');
+  assert(parsedStats.executors['gemini-sub'].failures.auth === 1, 'stats JSON 按分类统计失败原因');
+  const statsEmpty = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '2999-01-01'], {
+    encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: v2Ledger },
+  });
+  assert(statsEmpty.status === 0 && /0 个做活任务/.test(statsEmpty.stdout), 'stats 空窗口提示');
+  const statsBad = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', 'last-week'], {
+    encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: v2Ledger },
+  });
+  assert(statsBad.status === 1 && /14d/.test(statsBad.stderr), 'stats --since 格式错误给出提示');
+
+  // 20. fleet-go new 持久化 task_id，--for 自动继承 maker 的 for_task_id
+  const fakeHome = join(scratch, 'home-taskid');
+  mkdirSync(fakeHome, { recursive: true });
+  const goEnv = { ...process.env, HOME: fakeHome, AGENT_FLEET_ORDER_FILE: orderStub, AGENT_FLEET_LEDGER: v2Ledger };
+  const mkMaker = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--simple', '--goal', '做活', '--task-id', 'task-custom-maker-x', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  assert(mkMaker.status === 0, `fleet-go new --task-id --no-launch 成功 (${mkMaker.stderr.trim()})`);
+  const makerBriefPath = mkMaker.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
+  const makerMeta = JSON.parse(readFileSync(makerBriefPath.replace(/\.md$/, '.json'), 'utf8'));
+  assert(makerMeta.task_id === 'task-custom-maker-x', 'fleet-go new 持久化显式 task_id');
+  const mkRev = spawnSync(join(root, 'bin/fleet-go'), ['new', 'rv-maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--review', '--for', 'maker-x', '--goal', '复核', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  assert(mkRev.status === 0, `fleet-go new --for --no-launch 成功 (${mkRev.stderr.trim()})`);
+  const revBriefPath = mkRev.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
+  const revMeta = JSON.parse(readFileSync(revBriefPath.replace(/\.md$/, '.json'), 'utf8'));
+  assert(revMeta.for === 'maker-x' && revMeta.for_task_id === 'task-custom-maker-x' && typeof revMeta.task_id === 'string' && revMeta.task_id !== makerMeta.task_id, 'fleet-go new --for 记录 maker for_task_id 且复核有独立 task_id');
+  process.env.AGENT_FLEET_LEDGER = ledger;
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
