@@ -19,7 +19,7 @@
 3. **等待异常（`stale-wait`）**：`after:` / `at:`（及包含它们的 `all:`/`any:`）在未到约定时间前属正常 `valid-wait`，不误报；到点未醒或其他等待超时未动才判 `stale-wait`。
 4. **死进程 / 孤儿（`dead` / `orphan`）**：核对真实终态与创建方。
 
-巡检简报用自然短句逐单写清现象、证据和建议动作（不动 / 插话纠正 / 要求换会话 / 停止 / 交主会话），不再使用 8 列管道符表；用 `fleet watch patrol --record-reviews` 写回裁定并绑定证据摘要，证据未变不重复复查。
+巡检简报用自然短句逐单写清现象、证据和建议动作（不动 / 插话纠正 / 要求换班 / 停止 / 交主会话），不再使用 8 列管道符表；用 `fleet watch patrol --record-reviews` 写回裁定并绑定证据摘要，证据未变不重复复查。
 
 ## 席位监听与信箱
 
@@ -31,5 +31,6 @@ Claude 的 `SessionStart` 和 `UserPromptSubmit` hook 调用 `fleet watch hook` 
 
 ## 长单安全换会话与交班
 
-- **Runtime 自动安全换会话**：Codex 活跃时长（不含 park/排队）达 **2.5 小时**或上下文达 **160k tokens** 时，runner 自动 steer 提醒在安全点执行 `fleet handoff`；若当前回合结束仍需续做，runner 会进入无工具交接回合，要求给出五项交接（现状与证据、已定决策、坑与勿重做、剩余目标、下一步）并确认「安全点：无进行中的外部写入」，随后归档旧线程、开启全新 `threadId` 带着原锚与交接单继续。若当前有进行中的外部写入或交接不完整，runner 安全停下交派单方，绝不盲目重复外部写入。
+- **Codex 由 Runtime 自动安全换会话**：活跃时长（不含 park/排队）达 2.5 小时或上下文达 160k tokens 时，runner 每 5 分钟 steer 一次，请执行者在安全点 `fleet handoff`。回合自然结束且仍需续做时，或连续三次提醒仍没交接时（runner 在两次工具调用之间中断回合），进入无工具的交接回合：执行者写五项交接（现状与证据、已定决策、坑与勿重做、剩余目标、下一步）并确认「安全点：无进行中的外部写入」，runner 归档旧线程、开全新 `threadId` 带原锚与交接单继续。交接不完整或仍有进行中的外部写入时不换会话，先回原会话收尾、稍后再交接；连续三次仍不行才停下交派单方。阈值可用 `FLEET_HANDOFF_ACTIVE_MS`、`FLEET_HANDOFF_TOKENS`、`FLEET_HANDOFF_REMIND_MS` 调整。
+- **其他执行者（Claude、Gemini `agy`、Grok）**：没有 Runtime 换会话，巡检发现约 5 小时且日志、报告、进度都停更时，用 `fleet say` 发「换班」要求；brief 的 safety-guard 已写明执行者收到后把接力快照写到 `<报告名>.checkpoint.md`、结论首行写「巡检换班，快照在…」再结束本轮，派单方据快照 relaunch。
 - **主会话交班**：核实真实在途 `runId`、完成两机盘点清理（详见 `~/.agent-fleet/README.md`「交班」）、将接班所需方向与在途状态交给新会话；接班确认后旧会话撤销定时与等待再归档。

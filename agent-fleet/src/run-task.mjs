@@ -39,9 +39,9 @@ import { prepareCopyPrompt, COPY_VOICE_PATH } from './copy-voice.mjs';
  */
 export const DEFAULT_EXECUTOR_SYSTEM_PROMPT =
   '你是本单执行者，拿到任务直接动手完成并验证结果，不要转发任务或只回"已启动/等结果"就结束。' +
-  '禁止用 Bash 调用 agent-fleet 自己（避免递归嵌套），禁止调用 Agent/Task 转派任务。' +
-  '需要领域规范时可按需读取 ~/.agents/skills/<skill>/SKILL.md 及 brief「开工前先看」列出的文档。' +
-  '绝不 kill / pkill / killall 不是你自己启动的进程。' +
+  '禁止用 Bash 调用 agent-fleet 自己（会递归嵌套）；禁止调用 Agent/Task 工具，禁止转派任务。' +
+  '需要领域规范时按需读 ~/.agents/skills/<skill>/SKILL.md 和 brief「开工前先看」列出的文档。' +
+  '绝不 kill / pkill / killall 任何不是你自己启动的进程。' +
   SCOPE_LOCK;
 
 /**

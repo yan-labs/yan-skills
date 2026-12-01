@@ -11,7 +11,7 @@ import { readPidRecord, processCommand } from '../src/pid.mjs';
 import { buildBrief, formatBriefHuman } from '../src/brief.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-codex-steer-'));
-const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS'];
+const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS', 'FLEET_HANDOFF_REMIND_MS'];
 const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
 process.env.HTTPS_PROXY = process.env.FLEET_EXPECTED_PROXY = 'http://127.0.0.1:19876';
 const mock = join(scratch, 'codex-mock');
@@ -27,6 +27,7 @@ process.on('SIGINT', () => { trace({ signal: 'SIGINT' }); process.exit(130); });
 if (args[0] === 'app-server') {
   if (mode === 'app-fail' || mode === 'app-fail-slow') { process.stderr.write('mock app-server unavailable\n'); process.exit(2); }
   let starts = 0, threads = 0;
+  let stopTicks = false;
   const complete = () => {
     send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 17 } } } });
     send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'commentary', text: '处理中' } } });
@@ -56,11 +57,30 @@ if (args[0] === 'app-server') {
       send({ id: req.id, result: { turn: { id: 'turn-one' } } });
       send({ method: 'turn/started', params: { turn: { id: 'turn-one' } } });
       if (mode.startsWith('rollover')) {
-        if (starts === 1) {
+        if (starts === 1 && mode === 'rollover-ignore') {
+          // 一直在跑工具、从不自己结束回合，也不理交接提醒
+          let n = 0;
+          const tick = setInterval(() => {
+            if (stopTicks) return clearInterval(tick);
+            send({method:'item/started',params:{item:{id:'tool-' + (++n),type:'commandExecution'}}});
+            send({method:'item/completed',params:{item:{id:'tool-' + n,type:'commandExecution'}}});
+          }, 30);
+        }
+        else if (starts === 1) {
           send({method:'item/started',params:{item:{id:'tool-one',type:'commandExecution'}}});
           send({method:'item/completed',params:{item:{id:'tool-one',type:'commandExecution'}}});
           setTimeout(complete, 400);
         }
+        else if (mode === 'rollover-stubborn') setTimeout(() => {
+          send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'还有部署在跑，不安全'}}});
+          send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+        }, 25);
+        else if (starts === 2 && mode === 'rollover-file') setTimeout(() => {
+          const file = process.env.FLEET_ROLLOVER_REPORT + '.checkpoint.md';
+          fs.writeFileSync(file, '## 现状与证据\n完成一部分\n## 已定决策\n保留\n## 坑与勿重做\n无\n## 剩余目标\n完成任务\n## 下一步\n执行\n安全点：无进行中的外部写入\n');
+          send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'巡检换班，快照在 ' + file}}});
+          send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+        }, 25);
         else if (starts === 2) setTimeout(() => {
           const text = mode === 'rollover-bad' ? '不完整' : '安全点：无进行中的外部写入\n现状与证据：完成一部分\n已定决策：保留\n坑与勿重做：无\n剩余目标：完成任务\n下一步：执行';
           send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text}}});
@@ -83,6 +103,7 @@ if (args[0] === 'app-server') {
       }
     }
     if (req.method === 'turn/interrupt') {
+      stopTicks = true;
       send({ id: req.id, result: {} });
       send({ method: 'turn/completed', params: { turn: { id: 'turn-one', status: 'interrupted' } } });
     }
@@ -167,9 +188,25 @@ try {
   assert.equal(rollover.trace.filter(x => x.method === 'thread/start').length, 2);
   assert.equal(rollover.trace.filter(x => x.method === 'turn/start').length, 3);
   assert.match(JSON.stringify(rollover.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);
+  const rolloverFile = await scenario('rollover-file');
+  assert.equal(rolloverFile.trace.filter(x => x.method === 'thread/start').length, 2, '交接单写在本单 checkpoint 文件里也能换会话');
+  assert.match(JSON.stringify(rolloverFile.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);
   const rolloverBad = await scenario('rollover-bad');
-  assert.equal(rolloverBad.trace.filter(x => x.method === 'thread/start').length, 1);
-  assert.match(rolloverBad.result.handoffError, /交接回合/);
+  assert.equal(rolloverBad.trace.filter(x => x.method === 'thread/start').length, 1, '交接不完整时不换会话');
+  assert.equal(rolloverBad.result.handoffError, undefined, '一次不完整只暂缓、不停单');
+  assert.equal(rolloverBad.result.handoffDeferrals, 1);
+  assert.match(JSON.stringify(rolloverBad.trace.filter(x => x.method === 'turn/start')[2]), /交接暂缓/);
+  const stubborn = await scenario('rollover-stubborn');
+  assert.equal(stubborn.trace.filter(x => x.method === 'thread/start').length, 1);
+  assert.ok(/连续三次/.test(stubborn.result.handoffError || '') || /无进展/.test(stubborn.result.continueStop || ''), `一直不安全时停下交派单方：${stubborn.result.handoffError} / ${stubborn.result.continueStop}`);
+  assert.ok(stubborn.result.handoffDeferrals >= 1);
+  process.env.FLEET_HANDOFF_REMIND_MS = '60';
+  const ignored = await scenario('rollover-ignore');
+  delete process.env.FLEET_HANDOFF_REMIND_MS;
+  assert.ok(ignored.trace.filter(x => x.method === 'turn/steer').length >= 3, '先提醒三次');
+  assert.equal(ignored.trace.filter(x => x.method === 'turn/interrupt').length, 1, '提醒无效后在工具间隙中断一次');
+  assert.equal(ignored.trace.filter(x => x.method === 'thread/start').length, 2, '交接后换新会话');
+  assert.match(JSON.stringify(ignored.trace.filter(x => x.method === 'turn/start')[1]), /只在回复里输出交接/);
   delete process.env.FLEET_HANDOFF_ACTIVE_MS;
   const childCompletes = await scenario('child-completes');
   assert.equal(childCompletes.result.result,'任务完成','child final cannot replace root result');

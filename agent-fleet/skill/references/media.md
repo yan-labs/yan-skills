@@ -9,3 +9,7 @@
 认证变量保留实际名称 `KOLLAB_API_KEY`、`KOLLAB_STANDALONE_API_KEY`、`KOLLAB_API_TOKEN`。测试环境显式设 `KOLLAB_API_URL` 并用独立 profile。凭据通过进程环境或已有登录会话传入。
 
 Google 官方通道：`fleet media run image|video --provider gemini-api --prompt "..." [--input 文件] [--out 文件] [--model 模型]`；未设置 `GEMINI_API_KEY` 时明确报错。文件分析用 `fleet analyze --to gemini-api --prompt "问题" --input 文件`，深度调研用 `fleet research --to gemini-api --prompt "问题"`，返回后台任务 ID，可用 `gemini-api agent status <ID>` 查看结果；这两项缺 key 时明确报错。四种命令加 `--dry-run` 离线预览请求，不消耗额度；真实请求使用 API 计费，须先确认付费授权。
+
+## `--make video` 交付要求（Grok）
+
+产物放 brief 给的 `/tmp/<单名>/`，按 `01-video.mp4` 起编号，正文写清尺寸比例、时长和画面要求。Grok 用内置 `image_to_video` / `reference_to_video` 工具，走当前 OAuth 账号，不传 model 参数。只交真实生成的视频（占位文件、ASCII、纯色块与网上下载都不算）；遇到 ZDR/privacy 类错误，写明原因与处理办法。报告每个文件的绝对路径、实际尺寸、时长、字节数和所用方法。图片的同类要求见 `~/.agents/skills/imagegen/SKILL.md`。

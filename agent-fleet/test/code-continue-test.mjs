@@ -637,7 +637,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   delete process.env.FLEET_CODEX_BACKEND;
   process.env.MODE = 'missing-sections';
   process.env.TRACE = join(scratch, 'document.trace');
-  const documentRun = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档`, cwd: scratch, codexBin: mock });
+  const documentRun = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock });
   assert.equal(documentRun.continueCount, 2);
   delete process.env.FLEET_DETACHED_RUN_ID;
   delete process.env.FLEET_NO_CONTINUE;
@@ -666,7 +666,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   assert(continuationProgress(artifactBefore, readContinuationState(scratch, process.env.REPORT_FILE, artifactBrief)).files);
   const authorizedCommit = '## 授权覆盖\n允许在本地分支提交。\n## 目标\n验收：必须提交代码，给出提交哈希。';
   const missing = continuationRules({ conclusion: '完成', report: '## 结论\n完成' }, authorizedCommit + '\n给出读回结果');
-  assert(missing.some(item => item.includes('规则回执')));
+  assert(!missing.some(item => item.includes('规则回执')), '新版 brief 不强制七节');
+  assert(continuationRules({ conclusion: '完成', report: '## 结论\n完成' }, authorizedCommit + '\n按 REPORT 模板写七节').some(item => item.includes('规则回执')), '旧版七节 brief 仍检查');
+  assert(continuationRules({ conclusion: '', report: '' }, '## 目标\n写文档').some(item => item.includes('写出任务报告')), '没有报告时要求写报告');
   assert(missing.some(item => item.includes('提交哈希')));
   assert(missing.some(item => item.includes('实际读回')));
   assert.deepEqual(continuationRules({ conclusion: '失败', report: '' }, '提交哈希'), []);
@@ -718,7 +720,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const generatedCommitBrief = execFileSync('python3', [new URL('../src/fleet-go.py', import.meta.url).pathname,
     'new', 'continue-commit-test', '--to', 'gpt', '--on', 'local', '--local-reason', 'test fixture', '--auth', 'local-commit',
     '--goal', '修复并本地提交', '--body', '-', '--pitfalls', '', '--dry-run', '--no-lint'], { encoding: 'utf8', input: '' });
-  assert.match(generatedCommitBrief, /授权含提交，请列本地提交哈希/);
+  assert.match(generatedCommitBrief, /授权含提交，列出本地提交哈希/);
   for (const brief of [generatedCommitBrief, `${authorizedCommit}\n模板引用：授权含提交才写哈希，否则写“本单不提交”`]) {
     assert(continuationRules(completeReport, brief).some(item => item.includes('提交哈希')));
     let payload;

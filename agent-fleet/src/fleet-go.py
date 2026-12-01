@@ -99,7 +99,7 @@ def auth_block(name, values=None):
     if name == 'local':
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local', 'GIT_NOTE': '不含 git 提交/推送、部署与线上写入；付费验证按付费授权执行。'})
     if name == 'local-commit':
-        return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地授权分支提交；推送、合入环境分支、部署与线上写入未另授权则不做。'})
+        return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地分支提交（仅授权分支）；推送、合入环境分支、部署与线上写入未另授权则不做。'})
     if name == 'deploy-prod':
         return block('auth-deploy', vals)
     if name == 'paid':
@@ -327,14 +327,14 @@ def infer_local_auth(text, auth):
 def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     actions = text if action_text is None else action_text
     patterns = (
-        (r'部署|上线|发布|推送|(?:生产|线上).{0,16}(?:写入|修改|更新|变更|迁移)|\bdeploy\b', '--auth local-commit,deploy-prod'),
+        (r'部署|上线|发布|推送|合入|开 ?PR|(?:生产|线上).{0,16}(?:写入|修改|更新|变更|迁移)|\bdeploy\b', '--auth local-commit,deploy-prod'),
         (r'付费|充值|购买订阅|变更套餐|\bpaid\b', '--auth paid；充值、订阅和套餐变更须单独授权'),
         (r'删除|清空|擦除|清理|\b(?:DROP|TRUNCATE)\s+TABLE\b|\bDELETE\s+FROM\b', '在 brief 明确删除范围和授权'),
     )
     for number, line in enumerate(actions.splitlines(), 1):
         for pattern, suggestion in patterns:
             for match in re.finditer(pattern, line, re.I):
-                print(f'警告：第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
+                print(f'警告：{"正文" if action_text is not None else ""}第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
 
     declared = set(parse_actions(declared_action(text)))
     if review or declared == {'只读'}:
@@ -1612,17 +1612,19 @@ def amend(args):
             raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
         auth = normalize_auth_list(auth)
         values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat()}
-        original = re.sub(r'(?<=## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda _: (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + '\n', original, count=1, flags=re.S)
+        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
         else:
             original = re.sub(r'(^## 授权(?:覆盖|与边界))', r'动作: ' + args.task_action + r'\n\n\1', original, count=1, flags=re.M)
-    latest_section = re.search(r'^## 最新补充（[^\n]+）\n(.*?)(?=\n## |\Z)', original, re.M | re.S)
+    # 补充集中在首部一个「最新补充」节：最新一条在前，较早的原样保留在后面（不丢、不叠多层修订块）。
+    latest_section = re.search(r'^## 最新补充（([^\n]+)）\n(.*?)(?=\n## |\Z)', original, re.M | re.S)
     latest_revision = re.search(r'^## 【修订 \d+（[^\n]+）】\n', original, re.M)
+    current_latest = latest_section.group(2).split('\n\n（较早补充 ', 1)[0].strip() if latest_section else None
     already_same = bool(
-        (latest_section and latest_section.group(1).strip() == args.message.strip())
+        (latest_section and current_latest == args.message.strip())
         or (latest_revision and original[latest_revision.end():].startswith(args.message + '\n\n'))
     )
     if already_same:
@@ -1633,7 +1635,8 @@ def amend(args):
         with history_path.open('a') as hf:
             hf.write(f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n')
         if latest_section:
-            original = original[:latest_section.start()] + f'## 最新补充（{stamp}）\n{args.message}' + original[latest_section.end():]
+            merged = f'{args.message}\n\n（较早补充 {latest_section.group(1)}）{latest_section.group(2).strip()}\n'
+            original = original[:latest_section.start()] + f'## 最新补充（{stamp}）\n{merged}' + original[latest_section.end():]
         else:
             lines = original.splitlines(keepends=True)
             original = ''.join(lines[:2]) + f'\n## 最新补充（{stamp}）\n{args.message}\n\n' + ''.join(lines[2:])
@@ -2002,9 +2005,9 @@ def new(args, prepare=False):
     if args.subagents and not orchestrator:
         raise ValueError('--subagents 仅用于明确标明 --type orchestrate 的总管单。')
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
-    commits_note = '授权含提交，请列本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth) else '本单不做 git 提交'
+    commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth) else '本单不做 git 提交'
     worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
-    review_note = '\n只读复核请直接给出明确结论（无必修可放行 / 不可放行及具体必修项），每条必修项注明「现实会发生 / 仅极端条件」及能否靠 brief 预防。' if is_review else ''
+    review_note = '\n复核核完全部范围再下结论；每条必修项注明「现实会发生 / 仅极端条件」及能否靠 brief 预防。' if is_review else ''
     shared_note = '（当前为共享工作树，改前核对 git status）' if ('shared-tree' in pitfalls or (args.worktree is None and not is_review)) else ''
     role_note = '\n本单为明确授权的总管，可将边界清晰的子步骤派给合适执行者，并负责等待、验收与收尾。' if orchestrator else '\n全程在当前执行线程完成，不启动子代理或子线程。'
     values = {
@@ -2043,7 +2046,7 @@ def new(args, prepare=False):
         if args.make == 'image':
             make_note = f'真实生成图片并落盘到 `{outdir}`（见 `~/.agents/skills/imagegen/SKILL.md`），不留占位图；Codex 用内置 image_gen，Grok 用内置 image_gen/image_edit（model 留空），其余用可用真实生图工具，受阻如实报缺口。'
         elif args.make == 'video':
-            make_note = f'真实生成视频并落盘到 `{outdir}`（参考 agent-fleet `references/media.md`），交付文件路径与时长/分辨率回读，受阻如实报缺口。'
+            make_note = f'真实生成视频并落盘到 `{outdir}`，Grok 用内置 image_to_video / reference_to_video（model 留空）；编号、隐私报错与逐文件回报要求见 agent-fleet Skill 的 `references/media.md`「--make video」一节。'
         else:
             make_note = f'产物落盘到 `{outdir}` 并完成回读验证。'
         parts.append('## 产物要求\n' + make_note)
@@ -2054,6 +2057,9 @@ def new(args, prepare=False):
     safety_text = block('safety-guard', values)
     parts.append(safety_text)
     report_text = block('report-guide', values)
+    if re.search(r'^[ \t]*(?:- )?V\d+ [^\n]*[｜|]owner[：:]', body, re.M):
+        print('提示：正文用了旧的「V1 …｜owner：…」验收行，runtime 会要求报告逐项回填；新单请改成普通编号列表。', file=sys.stderr)
+        report_text += '\n正文验收项带 V 编号时，在结论首行之后逐项写一行 `V1｜已过｜证据`（状态可用 已过 / 未过 / 等外部 / 待下游 / 已回滚 / 不适用）。'
     parts.append('## 验收与报告\n' + (('产物清单：\n' + '\n'.join('- ' + item for item in args.deliverables) + '\n\n') if args.deliverables else '') + report_text)
     repo = entry_repo(body)
     entry = re.search(r'^## 入口[ \t]*\n(.*?)(?=^## |\Z)', body, re.M | re.S)
@@ -2072,17 +2078,12 @@ def new(args, prepare=False):
         parts.insert(2, deviation)
     if args.on == 'local':
         parts.insert(2, '本机执行偏差：' + args.local_reason.strip())
-    used_ids = {int(n) for n in re.findall(r'^\s*(?:- )?V(\d+)\s', body, re.M)}
     def scene_acceptance(data):
+        # 场景验收写成普通要点；旧格式的 `V90 …｜owner：本单` 去掉编号与 owner，避免触发逐项回填。
         rows = []
         for item in data['acceptance']:
-            match = re.match(r'V(\d+) ', item)
-            if match:
-                number = int(match.group(1))
-                while number in used_ids:
-                    number += 1
-                used_ids.add(number)
-                item = f'V{number} ' + item[match.end():]
+            item = re.sub(r'^V\d+\s+', '', item)
+            item = re.sub(r'[｜|]\s*owner[：:].*$', '', item).strip()
             rows.append('- ' + item)
         return '\n'.join(rows)
     if scenes:
@@ -2099,7 +2100,8 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, args.to == 'gpt' and not (args.sol or args.luna or args.astra), location, True, args.sol or args.astra, args.no_lint, project, auth=auth, review=args.review))
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, args.to == 'gpt' and not (args.sol or args.luna or args.astra), location, True, args.sol or args.astra, args.no_lint, project, auth=auth, review=args.review,
+                                                  sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
     requested_workspace = getattr(args, 'workspace', None)

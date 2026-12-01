@@ -42,8 +42,8 @@
 fleet-go new inspect-docs --to gpt --auth review --goal "核对文档入口" --action 只读 --body - --dry-run <<'BRIEF'
 ## 入口
 仓库: /tmp
-## 验收
-V1 核对 README 的文档入口｜owner：本单
+## 做到什么算完成
+1. 核对 README 的文档入口并给出结论
 BRIEF
 ```
 
