@@ -53,16 +53,26 @@ for(const z of selected){
  const base='/zones/'+z.id+'/settings/';
  const id='search-for-agents-'+z.id;
  let [s,m]=await Promise.all([read(base+'search_for_agents'),read(base+'content_converter')]);
- let instance=instances.find(i=>i.id===id);
+ const binding={zone_id:z.id,zone_name:z.name,hostname:z.name};
+ const matches=i=>{const b=i?.metadata?.search_for_agents;return b?.zone_id===z.id && b?.zone_name===z.name && b?.hostname===z.name;};
+ const bound=instances.filter(matches);
+ let instance=bound[0]??instances.find(i=>i.id===id);
  let outcome='not changed', jobs=[];
  try {
+   if(bound.length>1) throw Error('Multiple bound instances');
    if(z.status!=='active') outcome='skipped: inactive zone';
    else if(action==='enable' && metered){
      if(!instance){
-       instance=(await api(instanceBase,'POST',{id,type:'web-crawler',source:'https://'+z.name,source_params:{web_crawler:{parse_type:'discover',discover_options:{source:'all'}}},hybrid_search_enabled:true})).result;
+       instance=(await api(instanceBase,'POST',{id,type:'web-crawler',source:'https://'+z.name,source_params:{web_crawler:{parse_type:'discover',discover_options:{source:'all'}}},hybrid_search_enabled:true,metadata:{search_for_agents:binding}})).result;
        outcome='created';
      }
      if(instance.source!=='https://'+z.name || instance.type!=='web-crawler') throw Error('Instance source mismatch');
+     if(!matches(instance)){
+       if(instance.metadata?.search_for_agents) throw Error('Conflicting instance binding');
+       instance=(await api(instanceBase+'/'+instance.id,'PUT',{metadata:{...instance.metadata,search_for_agents:binding}})).result;
+       if(!matches(instance)) throw Error('Binding readback mismatch');
+       outcome='bound';
+     }
      if(s.value==='off'){
        if(s.editable===false) throw Error('Setting not editable');
        await api(base+'search_for_agents','PATCH',{value:'on'});
@@ -70,16 +80,16 @@ for(const z of selected){
      }
    } else if(action==='enable') outcome='blocked: requires --allow-metered';
    if(instance){
-     jobs=(await api(instanceBase+'/'+id+'/jobs')).result;
+     jobs=(await api(instanceBase+'/'+instance.id+'/jobs')).result;
      if(!Array.isArray(jobs)) throw Error('Unexpected job list format');
      if(!jobs.length && z.status==='active' && action==='enable' && metered){
-       await api(instanceBase+'/'+id+'/jobs','POST',{});
-       jobs=(await api(instanceBase+'/'+id+'/jobs')).result;
+       await api(instanceBase+'/'+instance.id+'/jobs','POST',{});
+       jobs=(await api(instanceBase+'/'+instance.id+'/jobs')).result;
      }
    }
  }catch(e){outcome=e.message;}
  const latest=jobs.slice().sort((a,b)=>String(b.started_at).localeCompare(String(a.started_at)))[0];
- rows.push({zone:z.name,zoneStatus:z.status,search:s.value,editable:s.editable??null,markdown:m.value,instance:instance?.id??null,instanceStatus:instance?.status??null,latestSync:latest?{started:latest.started_at,ended:latest.ended_at,reason:latest.end_reason}:null,outcome,markdownError:m.error||null});
+ rows.push({zone:z.name,zoneStatus:z.status,search:s.value,editable:s.editable??null,markdown:m.value,instance:instance?.id??null,instanceStatus:instance?.status??null,bound:bound.length<=1&&matches(instance),latestSync:latest?{started:latest.started_at,ended:latest.ended_at,reason:latest.end_reason}:null,outcome,markdownError:m.error||null});
 }
 console.log(JSON.stringify(rows,null,2));
-if(action==='enable'&&rows.some(x=>x.zoneStatus==='active'&&(x.search!=='on'||!x.instance||!x.latestSync)))process.exitCode=1;
+if(action==='enable'&&rows.some(x=>x.zoneStatus==='active'&&(x.search!=='on'||!x.instance||!x.bound||!x.latestSync)))process.exitCode=1;
