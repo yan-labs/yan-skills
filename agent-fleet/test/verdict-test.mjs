@@ -196,7 +196,7 @@ try {
 }
 
 
-const { acceptanceResult, outcomeFor } = await import('../src/verdict.mjs');
+const { acceptanceResult, outcomeFor, conclusionLine, reviewConclusion } = await import('../src/verdict.mjs');
 const named = '## 验收\nV1 核验｜owner：本单\n## 授权覆盖\n回滚条件：异常时回原版本';
 for (const [status, verdict, pending] of [
   ['已过', 'ok', 'none'], ['未过', 'partial', 'none'], ['等外部', 'needs-review', 'external'],
@@ -245,6 +245,22 @@ if (acceptanceResult('归类：只读复核\n' + named, '## 结论\n需裁定，
       const got = buildBrief({ ok: true, model: 'agy', result: '已写报告', reportPath: join(dir, 'r.md'), cwd: dir, prompt: '## 目标\n测试' }).verdict;
       assert(got === expected, `结论首行「${line}」判为 ${expected}（实际 ${got}）`);
     }
+    // F3：无「## 结论」时跳过 # 标题行，标题含「失败/未完成」不得误判
+    assert(conclusionLine('# 失败排查报告\n\n服务正常') === '服务正常', '无结论节时跳过 # 标题行');
+    assert(conclusionLine('# 未完成排查清单\n## 背景\n') === '', '只有标题行时返回空串');
+    for (const content of ['# 失败原因排查\n\n已修复并验证', '# 未完成清单\n']) {
+      writeFileSync(join(dir, 'no-sec.md'), content);
+      const got = buildBrief({ ok: true, model: 'agy', result: '已写报告', reportPath: join(dir, 'no-sec.md'), cwd: dir, prompt: '## 目标\n测试' }).verdict;
+      assert(got === 'ok', `标题含失败/未完成但不含结论节不应误判（实际 ${got}）`);
+    }
+    // F3：兼容「结论：可放行」「**结论**：可合并」「可合并」「有必修」写法
+    assert(JSON.stringify(reviewConclusion('## 结论\n结论：可放行，无必修')) === '{"blockers":0,"verdict":"pass"}', '支持「结论：可放行」');
+    assert(JSON.stringify(reviewConclusion('## 结论\n**结论**：可合并，检查全过')) === '{"blockers":0,"verdict":"pass"}', '支持「**结论**：可合并」');
+    assert(JSON.stringify(reviewConclusion('## 结论\n可合并')) === '{"blockers":0,"verdict":"pass"}', '支持「可合并」');
+    assert(JSON.stringify(reviewConclusion('## 结论\n有必修 2 项，见下')) === '{"blockers":2,"verdict":"fail"}', '支持「有必修 2 项」');
+    assert(JSON.stringify(reviewConclusion('## 结论\n结论：有必修，请先补测试')) === '{"blockers":1,"verdict":"fail"}', '支持「结论：有必修」');
+    assert(JSON.stringify(reviewConclusion('## 结论\n不可合并，3 项必修')) === '{"blockers":3,"verdict":"fail"}', '支持「不可合并」');
+    assert(reviewConclusion('## 结论\n需裁定：修完后可合并') === null, '句中「可合并」不算通过');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 finish();

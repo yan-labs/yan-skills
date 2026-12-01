@@ -201,6 +201,27 @@ try {
     writeBody('## 验收环境\n- 账号：测试身份\n- 免费空间：fixture-a\n- 付费空间：fixture-b\n- 开关：0%\n- 夹具：fixture\n- 性能闸门：计划 §3\n');
     r = preview('--scene', 'editor');
     assert.equal(r.status, 0, r.stderr);
+    // 收尾项 3：readonly-review 按 --review / --auth 判断，编码单正文出现「复核」字样不自动挂 readonly-review
+    const rvProject = join(temp, 'review-scene-project');
+    mkdirSync(join(rvProject, '.agent-fleet/scenes'), { recursive: true });
+    writeFileSync(join(rvProject, '.agent-fleet/scenes/readonly-review.md'), '---\n' + JSON.stringify({
+      description: '只读复核', keywords: ['只读复核', 'diff 复核', '独立复核'], auth: 'review,readonly-web', action: '只读', acceptance: ['逐条列必修']
+    }) + '\n---\n只读审 diff。');
+    const rvBody = join(temp, 'rv-body.md');
+    writeFileSync(rvBody, `## 入口\n仓库: ${rvProject}\n可写路径: ${rvProject}\n## 目标\n按上次独立复核与 diff 复核意见修 bug\n`);
+    r = run(['new', 'code-mentions-review', '--to', 'gpt', '--auth', 'local-commit', '--action', '改代码 / 本地提交', '--body', rvBody, '--project', rvProject, '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /派单场景 · readonly-review/, '非复核单正文含复核字样不得自动挂 readonly-review');
+    r = run(['new', 'real-review', '--to', 'gpt', '--review', '--goal', '核对改动', '--body', rvBody, '--project', rvProject, '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /派单场景 · readonly-review/, '带 --review 时自动挂 readonly-review');
+    r = run(['new', 'auth-review', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对改动', '--body', rvBody, '--project', rvProject, '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /派单场景 · readonly-review/, '带 --auth review 时自动挂 readonly-review');
+    // 收尾项 1：显式传 --pitfalls 时给出精简不再渲染提示
+    r = run(['new', 'pitfalls-hint', '--to', 'gpt', '--pitfalls', 'node-proxy', '--body', rvBody, '--project', rvProject, '--scene', 'none', '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /--pitfalls 块已精简不再渲染/);
   });
   test('上下文映射和显式 skill 注入指针并拒绝无效路径', () => {
     const project = join(temp, 'mapped-project'), layer = join(project, '.agent-fleet');

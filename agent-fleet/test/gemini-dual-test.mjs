@@ -3,10 +3,12 @@ import { existsSync, mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { runAgy, agyTimeout } from '../src/agy-runner.mjs';
+import { runAgy, agyTimeout, isUrgentSay, parseAgyJsonLine } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'fleet-gemini-test-'));
+const savedTmpDir = process.env.TMPDIR;
+process.env.TMPDIR = dir;
 try {
 process.env.AGENT_FLEET_ORDER_FILE = join(dir, 'order.md');
 writeFileSync(process.env.AGENT_FLEET_ORDER_FILE, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n| --- | --- | --- | --- |\n| gemini-sub | 正常 | 用户另说 | 测试 |\n');
@@ -34,29 +36,73 @@ assert.doesNotMatch(args, /--model|dangerously-skip-permissions/);
 await runAgy({ prompt:'执行', cwd:dir, agent:true });
 const agentArgs = readFileSync(join(dir, 'args'), 'utf8');
 assert.doesNotMatch(agentArgs, /--disable-slash-commands/);
-assert.match(agentArgs, /按 brief 授权范围执行/);
-assert.doesNotMatch(agentArgs, /不提交、不推送/);
+assert.match(agentArgs, /不提交、不推送/);
+assert.match(agentArgs, /--output-format\nstream-json/);
+assert.equal(isUrgentSay({ type: 'say', text: '顺便改一下标题' }), false);
+assert.equal(isUrgentSay({ type: 'say', text: '立刻停手', urgent: true }), true);
+assert.equal(isUrgentSay({ type: 'say', text: '[紧急] 改用方案 B' }), true);
+assert.equal(isUrgentSay({ type: 'say', text: '紧急：停止当前部署' }), true);
+assert.equal(parseAgyJsonLine('{"conversation_id":"aaaa-1111","status":"SUCCESS","response":"单对象结果"}')?.sessionId, 'aaaa-1111');
 process.env.FLEET_AGY_MODEL = 'gemini-4-neon-high';
 await runAgy({ prompt:'写 REPORT 文件', cwd:dir, noVoice:true, effort:'xhigh' });
 const modelArgs = readFileSync(join(dir, 'args'), 'utf8');
 assert.match(modelArgs, /--model\ngemini-4-neon-high/);
 assert.doesNotMatch(modelArgs, /--effort/);
 delete process.env.FLEET_AGY_MODEL;
-// 验证 agy agent 模式：插话会中断当前回合，并按启动前后会话差集续接本单会话
-const sayRunId = '2026-12-01T00-00-00-000Z-agy-say-test';
-const sayCalls = join(dir, 'agy-say-calls.log');
+// F4 + 收尾项 6：普通插话不发 SIGINT，等当前回合自然结束后用 stream-json conversation_id 续接（即使同时多出多个会话也无歧义）
+const normalSayRunId = '2026-12-01T00-00-00-000Z-agy-say-normal';
+const normalSayCalls = join(dir, 'agy-normal-say-calls.log');
+const normalSigLog = join(dir, 'agy-normal-sig.log');
 const convs = join(dir, 'agy-convs.txt');
+writeFileSync(convs, 'ID  SIZE\n');
+writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh
+if [ "$1" = conversations ]; then cat '${convs}'; exit 0; fi
+printf '%s\\n' "$@" >> '${normalSayCalls}'
+printf -- '---TURN---\\n' >> '${normalSayCalls}'
+if echo "$*" | grep -q -- "--conversation"; then
+  printf '{"event":"result","result":{"conversation_id":"22222222-2222-2222-2222-222222222222","status":"SUCCESS","response":"普通插话已在回合后处理"}}\\n'
+else
+  printf '22222222-2222-2222-2222-222222222222  1 MB  x  running  a\\n99999999-9999-9999-9999-999999999999  1 MB  x  running  other\\n' >> '${convs}'
+  trap 'printf "SIGINT\\n" >> "${normalSigLog}"; exit 130' INT
+  printf '{"event":"init","conversation_id":"22222222-2222-2222-2222-222222222222"}\\n'
+  sleep 0.7
+  printf '{"event":"result","result":{"conversation_id":"22222222-2222-2222-2222-222222222222","status":"SUCCESS","response":"首轮自然结束"}}\\n'
+fi
+`);
+chmodSync(process.env.FLEET_AGY_BIN, 0o755);
+process.env.FLEET_DETACHED_RUN_ID = normalSayRunId;
+try {
+  const startedNormal = Date.now();
+  const runningNormal = runAgy({ prompt: '长任务', cwd: dir, agent: true });
+  setTimeout(() => {
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${normalSayRunId}.inbox`), JSON.stringify({ type: 'say', text: '完成后顺带检查日志' }) + '\n');
+  }, 200);
+  const normalRes = await runningNormal;
+  assert.equal(normalRes.ok, true);
+  assert.match(normalRes.result, /首轮自然结束/);
+  assert.match(normalRes.result, /普通插话已在回合后处理/);
+  assert.equal(normalRes.sessionId, '22222222-2222-2222-2222-222222222222');
+  assert.equal(existsSync(normalSigLog), false, '普通插话不得发 SIGINT 中断当前回合');
+  assert.ok(Date.now() - startedNormal >= 600, '普通插话应等待当前回合自然结束');
+  const calls = readFileSync(normalSayCalls, 'utf8');
+  assert.match(calls, /--conversation\n22222222-2222-2222-2222-222222222222/);
+  assert.match(calls, /完成后顺带检查日志/);
+} finally {
+  delete process.env.FLEET_DETACHED_RUN_ID;
+}
+// F4：标紧急的插话才发 SIGINT（且不强杀进程树），并用 JSON conversation_id 续接
+const sayRunId = '2026-12-01T00-00-00-000Z-agy-say-urgent';
+const sayCalls = join(dir, 'agy-say-calls.log');
 writeFileSync(convs, 'ID  SIZE\n11111111-1111-1111-1111-111111111111  1 MB  2026-11-28 04:21  idle  旧会话\n');
 writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh
 if [ "$1" = conversations ]; then cat '${convs}'; exit 0; fi
 printf '%s\\n' "$@" >> '${sayCalls}'
 printf -- '---TURN---\\n' >> '${sayCalls}'
 if echo "$*" | grep -q -- "--conversation"; then
-  printf '已收到插话并完成\\n'
+  printf '{"conversation_id":"22222222-2222-2222-2222-222222222222","status":"SUCCESS","response":"已收到紧急插话并完成"}\\n'
 else
-  printf '22222222-2222-2222-2222-222222222222  1 MB  2026-12-01 13:41  running  本单\\n' >> '${convs}'
-  trap 'printf "回合被中断\\n"; exit 130' INT
-  printf '首轮进展\\n'
+  printf '{"event":"init","conversation_id":"22222222-2222-2222-2222-222222222222"}\\n'
+  trap 'printf "回合被优雅中断\\n"; exit 130' INT
   i=0; while [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
 fi
 `);
@@ -66,21 +112,21 @@ try {
   const startedSay = Date.now();
   const runningAgy = runAgy({ prompt: '长任务', cwd: dir, agent: true });
   setTimeout(() => {
-    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${sayRunId}.inbox`), JSON.stringify({ type: 'say', text: '请改用更稳妥方案' }) + '\n');
-  }, 600);
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${sayRunId}.inbox`), JSON.stringify({ type: 'say', text: '[紧急] 请改用更稳妥方案', urgent: true }) + '\n');
+  }, 500);
   const sayRes = await runningAgy;
   assert.equal(sayRes.ok, true);
-  assert.match(sayRes.result, /已收到插话并完成/);
+  assert.match(sayRes.result, /已收到紧急插话并完成/);
   assert.equal(sayRes.sessionId, '22222222-2222-2222-2222-222222222222');
   const recordedCalls = readFileSync(sayCalls, 'utf8');
   assert.match(recordedCalls, /--conversation\n22222222-2222-2222-2222-222222222222/);
   assert.doesNotMatch(recordedCalls, /--continue/);
   assert.match(recordedCalls, /请改用更稳妥方案/);
-  assert.ok(Date.now() - startedSay < 3500, '插话应中断当前回合而不是等它跑完');
+  assert.ok(Date.now() - startedSay < 3500, '紧急插话应发 SIGINT 提前中断当前回合');
 } finally {
   delete process.env.FLEET_DETACHED_RUN_ID;
 }
-// 有歧义（同时新增两个会话）时不续接，插话写进结果交派单方
+// 纯文本回退兜底：无 JSON conversation_id 且同时新增两个会话时，有歧义不续接
 const ambiguousRunId = '2026-12-01T00-00-00-000Z-agy-say-ambiguous';
 writeFileSync(convs, 'ID  SIZE\n');
 writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh
@@ -169,7 +215,11 @@ assert.match(fallback.stderr, /改派/);
 assert.equal(existsSync(join(dir, 'kollab-args')), false);
 console.log('fleet media: no-key Kollab fallback OK');
 
-} finally { rmSync(dir, { recursive: true, force: true }); }
+} finally {
+  if (savedTmpDir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = savedTmpDir;
+  rmSync(dir, { recursive: true, force: true });
+}
 
 assert.equal(agyTimeout({ taskType: 'research', override: '' }), '3600');
 assert.equal(agyTimeout({ agent: true, taskType: 'work', override: '' }), '3600');
