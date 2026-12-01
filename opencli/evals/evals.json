@@ -11,7 +11,7 @@
     {
       "id": 1,
       "name": "bridge-broken-diagnosis",
-      "prompt": "opencli 现在全挂了。opencli doctor 打出来 Daemon 那行是 [OK]，Extension 那行也是 [OK]，profile 也列出来了，但第三行 Connectivity 是 [FAIL]，写着 No active session \"__doctor__\". No active sessions. 我随便跑 opencli browser mytest open https://example.com 也报 session_not_found，提示说 Open a URL first with \"opencli browser <session> open <url>\"。daemon restart 试过了没用。这什么情况，怎么修？",
+      "prompt": "opencli 现在全挂了。opencli doctor 返回 JSON 里 daemonRunning 是 true，extensionConnected 也是 true，profile 也列出来了，但 connectivity.ok 是 false，写着 No active session \"__doctor__\". No active sessions. 我随便跑 opencli browser --session mytest --window dedicated open https://example.com 也报 session_not_found，提示说先 open 一个 URL。daemon restart 试过了没用。这什么情况，怎么修？",
       "expected_output": "识别出提示自相矛盾（挂掉的正是 open 本身）→ 不是用户用法问题；不要去重装扩展/重启 Chrome 打转；怀疑本地构建/最近提交引入的回归；用 npm ls -g 确认 CLI 是否 link 到本地源码并去看 git log；理解 doctor 只诊断浏览器桥。",
       "files": []
     },
@@ -49,12 +49,12 @@
     {
       "id": 5,
       "prompt": "我的扩展侧边面板里明明有一张跨域表，frames 却是空数组。另一个同事能列出 frame，但面板重新打开后 eval 读到了主页面。请定位两人的可能差别并列出应看的证据。",
-      "expected_output": "分别核对 doctor 的 Extension 版本；frames 空数组考虑低于 1.1.0 的 OOPIF 缺失，能列 frame 但 eval 错路由考虑扩展 1.1.0 已知回归及 1.1.1 修复；运行 frames --debug 看 attachedEventCount/autoAttachError，核对 CLI 与扩展加载版本并 reload；不能把主页面结果冒充面板数据。",
+      "expected_output": "分别核对 opencli doctor 返回的 data.extensionVersion；frames 空数组考虑低于 1.1.0 的 OOPIF 缺失（2.0 需 ≥ 1.7.0）或 reload 后未重新附着，能列 frame 但 eval 错路由考虑扩展 1.1.0 已知回归及 1.1.1+ 修复；核对 CLI 与扩展加载版本并在 chrome://extensions reload；不能把主页面结果冒充面板数据。",
       "files": [],
       "checks": [
         "区分 frames 空数组和 eval 错路由两种症状",
         "包含 1.1.0 和 1.1.1 版本线索",
-        "包含 frames --debug",
+        "核对 opencli doctor 扩展版本与 reload",
         "不得把主页面数据视为面板数据"
       ]
     },

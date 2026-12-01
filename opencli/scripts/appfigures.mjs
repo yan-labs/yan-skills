@@ -133,7 +133,7 @@ export async function main(argv = process.argv.slice(2)) {
     for (const url of urls) {
       let result;
       try {
-        let page = await openAndExtract(session, url, EXTRACT, { windowMode: 'isolated', settleSeconds: 4, timeoutMs: 60000 });
+        let page = await openAndExtract(session, url, EXTRACT, { windowMode: 'dedicated', settleSeconds: 4, timeoutMs: 60000 });
         if (typeof page === 'string') page = JSON.parse(page);
         result = page.degraded ? { sourceUrl: url, status: page.kind, evidence: page.evidence } : report === 'keywords' ? parseKeywords(page) : parseProfile(page);
         if (!page.degraded && !matchesReportUrl(result.sourceUrl, url)) result.status = 'page_mismatch';

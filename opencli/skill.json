@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "name": "opencli",
-  "version": "1.8.2",
-  "releasedAt": "2026-10-03T17:15:27Z",
+  "version": "2.0.0",
+  "releasedAt": "2026-12-02T03:00:00Z",
   "source": "example-owner/yan-skills",
   "manifestUrl": "https://raw.githubusercontent.com/example-owner/yan-skills/main/opencli/skill.json"
 }

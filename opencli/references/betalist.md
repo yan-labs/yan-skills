@@ -244,56 +244,48 @@ document.querySelector('form').appendChild(hiddenInput);
 <a id="scripting"></a>
 ## 脚本化策略
 
-### 单产品提交
+### 单产品提交（OpenCLI 2.0.3 写法）
 
 ```bash
-# 1. 使用 Google OAuth 登录
-# （需手动或用特殊工具处理 OAuth 认证）
-opencli browser <session> navigate https://betalist.com
-opencli browser <session> click <sign-in-button>
-# ... 完成 Google OAuth 流程 ...
+S="betalist-submit"
 
-# 2. 导航到提交页
-opencli browser <session> navigate https://betalist.com/submit
+# 1. 打开并确认登录（复用 Chrome 已登录 Google OAuth 会话）
+opencli browser --session "$S" --window dedicated open "https://betalist.com"
+opencli browser --session "$S" state
+# 若未登录再点击登录按钮完成 OAuth
 
-# 3. 填写基本信息
-opencli browser <session> form_input <name-ref> "Your Product Name"
-opencli browser <session> form_input <url-ref> "https://yourproduct.com"
-opencli browser <session> form_input <tagline-ref> "Short description"
+# 2. 导航到提交页并获取表单 ref
+opencli browser --session "$S" open "https://betalist.com/submit"
+opencli browser --session "$S" state
 
-# 4. 填写分类
-opencli browser <session> form_input <category-ref> "AI Tools"
+# 3. 填写基本信息（<*-ref> 取自上一步 state）
+opencli browser --session "$S" fill <name-ref> "Your Product Name"
+opencli browser --session "$S" fill <url-ref> "https://yourproduct.com"
+opencli browser --session "$S" fill <tagline-ref> "Short description"
+
+# 4. 填写/选择分类
+opencli browser --session "$S" select <category-ref> "AI Tools"
 
 # 5. 填写描述
-opencli browser <session> form_input <description-ref> "Your full description..."
+opencli browser --session "$S" fill <description-ref> "Your full description..."
 
-# 6. 上传 Icon（需通过 DirectUpload API）
-# 方法 A：手动文件上传
-opencli browser <session> click <icon-upload-input>
-# ... 选择本地图片文件 ...
+# 6. 上传 Icon
+# 方法 A：通过 CDP 挂载本地文件到 input[type="file"]
+opencli browser --session "$S" upload 'input[type="file"][id*="icon"]' /abs/path/to/icon.png
 
-# 方法 B：脚本 DirectUpload
-# 先创建临时图片文件，再执行脚本上传
-opencli browser <session> javascript_tool << 'SCRIPT'
-  // DirectUpload 脚本（见上方详细代码）
-  // 上传完成后返回 blob id
-  return blobId;
-SCRIPT
+# 方法 B：页面内执行 DirectUpload JS（包 IIFE）
+opencli browser --session "$S" eval '(async () => { /* DirectUpload 脚本，见上方代码 */ return true; })()'
 
-# 7. 提交表单（免费方案）
-opencli browser <session> click <submit-free-button>
+# 7. 提交表单（免费方案；提交前遵守业务 Skill 提交闸门）
+opencli browser --session "$S" click <submit-free-button>
 
-# 或选择付费（需输入信用卡）
-opencli browser <session> click <submit-paid-button>
-# opencli browser <session> form_input <card-ref> "4111111111111111"
-# （实际信用卡细节通常不脚本化，手动输入）
+# 或选择付费（信用卡不脚本化，交人工或按授权处理）
+# opencli browser --session "$S" click <submit-paid-button>
 
-# 8. 等待提交完成
-sleep 3
-
-# 9. 捕获确认页，提取 Listing ID
-opencli browser <session> snapshot --to listing-confirmed.html
-# 从页面中提取 ID（如 "#187490"）
+# 8. 等待提交完成并读取确认页（提取 Listing ID 如 "#187490"）
+opencli browser --session "$S" wait time 3
+opencli browser --session "$S" get html > listing-confirmed.json
+opencli browser --session "$S" close
 ```
 
 ### 多产品批量提交
@@ -303,121 +295,82 @@ opencli browser <session> snapshot --to listing-confirmed.html
 #### 方案 A：顺序提交（同一账号）
 
 ```bash
-# 循环提交 N 个产品
+S="betalist-batch"
 PRODUCTS=("product1" "product2" "product3")
 
 for product in "${PRODUCTS[@]}"; do
-  # 导航到提交页
-  opencli browser <session> navigate https://betalist.com/submit
-  sleep 2
-  
-  # 填表（关键字段）
-  opencli browser <session> form_input <name-ref> "$product"
-  opencli browser <session> form_input <url-ref> "https://$product.com"
-  opencli browser <session> form_input <tagline-ref> "Tagline for $product"
-  opencli browser <session> form_input <description-ref> "Description for $product"
-  opencli browser <session> form_input <category-ref> "AI Tools"
-  
-  # 上传 Icon
-  # （使用 DirectUpload 或手动）
-  
-  # 选择免费或付费提交
+  opencli browser --session "$S" --window dedicated open "https://betalist.com/submit"
+  opencli browser --session "$S" wait time 2
+  opencli browser --session "$S" state
+
+  opencli browser --session "$S" fill <name-ref> "$product"
+  opencli browser --session "$S" fill <url-ref> "https://$product.com"
+  opencli browser --session "$S" fill <tagline-ref> "Tagline for $product"
+  opencli browser --session "$S" fill <description-ref> "Description for $product"
+  opencli browser --session "$S" select <category-ref> "AI Tools"
+
   if [[ "$product" == "product1" ]]; then
-    # 第一个产品付费
-    opencli browser <session> click <submit-paid-button>
-    # ... 手动输入信用卡（暂不脚本化）
+    opencli browser --session "$S" click <submit-paid-button>
   else
-    # 其他产品免费
-    opencli browser <session> click <submit-free-button>
+    opencli browser --session "$S" click <submit-free-button>
   fi
-  
-  sleep 3
-  
-  # 记录 ID
-  opencli browser <session> snapshot --to listing-${product}.html
-  
-  # 等待页面稳定再进行下一个
-  sleep 2
+
+  opencli browser --session "$S" wait time 3
+  opencli browser --session "$S" get html > "listing-${product}.json"
 done
+opencli browser --session "$S" close
 ```
 
-#### 方案 B：并行提交（多账号）
+#### 方案 B：并行提交（多会话）
 
 ```bash
-# 创建 3 个 Google 账号，各自独立提交一个产品
-# 每个账号对应一个浏览器会话
-
 for i in {1..3}; do
   (
-    SESSION="betalist_session_$i"
+    SESSION="betalist-session-$i"
     PRODUCT="product$i"
-    
-    # 各会话独立登录
-    opencli browser $SESSION navigate https://betalist.com
-    opencli browser $SESSION click <sign-in-button>
-    # ... OAuth 认证流程 ...
-    
-    # 填表和提交
-    opencli browser $SESSION navigate https://betalist.com/submit
-    opencli browser $SESSION form_input <name-ref> "$PRODUCT"
+
+    opencli browser --session "$SESSION" --window dedicated open "https://betalist.com/submit"
+    opencli browser --session "$SESSION" state
+    opencli browser --session "$SESSION" fill <name-ref> "$PRODUCT"
     # ... 其他字段 ...
-    opencli browser $SESSION click <submit-button>
-    
-    sleep 3
-    opencli browser $SESSION snapshot --to listing-${PRODUCT}.html
+    opencli browser --session "$SESSION" click <submit-button>
+    opencli browser --session "$SESSION" wait time 3
+    opencli browser --session "$SESSION" get html > "listing-${PRODUCT}.json"
+    opencli browser --session "$SESSION" close
   ) &
 done
 
-wait  # 等待所有后台进程完成
+wait
 ```
 
 #### 方案 C：混合（付费加速）
 
 ```bash
-# 第一个产品付费（$99 快速曝光）
-# 其他产品免费（后续批量投票）
-
+S="betalist-hybrid"
 PRODUCTS=("priority_product" "standard_product1" "standard_product2")
 
 for i in "${!PRODUCTS[@]}"; do
   product="${PRODUCTS[$i]}"
-  
-  opencli browser <session> navigate https://betalist.com/submit
-  sleep 2
-  
-  # ... 填表 ...
-  
+  opencli browser --session "$S" --window dedicated open "https://betalist.com/submit"
+  opencli browser --session "$S" wait time 2
+  # ... state & fill ...
+
   if [[ $i -eq 0 ]]; then
-    # 第一个产品付费
     echo "提交付费版本：$product"
-    opencli browser <session> click <submit-paid-button>
-    # 手动或其他方式处理信用卡输入
+    opencli browser --session "$S" click <submit-paid-button>
   else
-    # 其他产品免费
     echo "提交免费版本：$product"
-    opencli browser <session> click <submit-free-button>
+    opencli browser --session "$S" click <submit-free-button>
   fi
-  
-  sleep 3
-  sleep 2
+
+  opencli browser --session "$S" wait time 3
 done
+opencli browser --session "$S" close
 ```
 
-### Google OAuth 自动化
+### Google OAuth 认证
 
-Google OAuth 通常需要手动交互（二因素认证等），脚本化难度高。**建议方案：**
-
-1. **预存 session cookie** — 第一次手动登录后，导出 cookie 保存
-2. **重用 cookie** — 后续脚本化提交前，注入已保存的 cookie
-3. **多会话隔离** — 若需多账号，各用一套 Google 账号和预存 cookie
-
-```bash
-# 导出 cookie（首次登录后）
-opencli browser <session> javascript_tool 'document.cookie'
-
-# 存储 cookie 到文件或环境变量
-# 后续提交前重新注入 cookie
-```
+OpenCLI 直接复用用户本机已登录的 Chrome 会话（无需导出或注入 `document.cookie`，httpOnly cookie 也无法从 JS 读出）。首次未登录时先在 Chrome 中完成登录，再按上述 `--session` 流程运行；详见 [`data-extraction.md`](data-extraction.md#httponly)。
 
 ---
 

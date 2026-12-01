@@ -266,12 +266,12 @@ export async function run(command, args, options = {}) {
 const ACCESS_LOG_MAX_BYTES = 8 * 1024 * 1024;
 const lastUrlBySession = new Map();
 
-// `sessions` / `cleanup` 是子命令本身，不是会话名。三处都得认它：会话归属、
+// `sessions` / `cleanup` / `chrome` 是子命令本身，不是会话名。三处都得认它：会话归属、
 // 动作归属，以及 opencli() 注入 --window 的时候。
-const BARE_BROWSER_SUBCOMMANDS = new Set(['sessions', 'cleanup']);
+const BARE_BROWSER_SUBCOMMANDS = new Set(['sessions', 'cleanup', 'chrome']);
 // 带值的选项。动作扫描要跳过它们的值，否则 `--window background` 的
-// `background` 会被当成动作。
-const VALUE_FLAGS = new Set(['--window', '--source', '--commands', '-f', '--format']);
+// `background` 或 `--session foo` 的 `foo` 会被当成动作。
+const VALUE_FLAGS = new Set(['--session', '--window', '--source', '--commands', '-f', '--format', '--profile', '--tab']);
 
 function accessLogPath() {
   return join(homedir(), '.opencli', 'logs', 'site-access.jsonl');
@@ -369,12 +369,22 @@ export function urlFromArgs(args) {
 }
 
 export function accessEntry(args, { ms, ok, bytes, error }) {
-  const session = args[0] === 'browser' && args[1] && !BARE_BROWSER_SUBCOMMANDS.has(args[1])
-    ? args[1] : null;
+  let session = null;
+  let positionalSessionIdx = -1;
+  if (args[0] === 'browser') {
+    for (let i = 1; i < args.length; i += 1) {
+      if (args[i] === '--session' && args[i + 1]) { session = args[i + 1]; break; }
+      if (args[i]?.startsWith('--session=')) { session = args[i].slice('--session='.length); break; }
+    }
+    if (!session && args[1] && !args[1].startsWith('-') && !BARE_BROWSER_SUBCOMMANDS.has(args[1])) {
+      session = args[1];
+      positionalSessionIdx = 1;
+    }
+  }
   // eval 的参数里没有 URL——页面是上一次 open 留下的。所以按会话记住最后
   // 一次导航目标，让 eval 也能归到路由上；否则「访问频次」只数得到 open，
   // 而真正的取数几乎全发生在 eval 里。
-  let url = urlFromArgs(args.slice(2));
+  let url = urlFromArgs(args.slice(1));
   if (url && session) rememberUrl(session, url);
   else if (session) url = recallUrl(session);
 
@@ -382,15 +392,11 @@ export function accessEntry(args, { ms, ok, bytes, error }) {
   if (url) {
     try { const u = new URL(url); site = u.hostname; route = u.pathname; } catch { /* 不是合法 URL */ }
   }
-  // 动作名。两个坑，都是实测踩出来的：
-  //   1. `browser sessions -f json` 的动作是 sessions——它在位置 1，而扫描从 2
-  //      起步，于是第一个非 `--` 的词 `-f` 成了动作。4 小时的日志里 45 条会话
-  //      列表全记成了 `-f`，按动作分组时它们既不算 sessions 也不算别的。
-  //   2. 判据写的是 `--` 开头，短横线选项漏网。改成任何 `-` 开头都算选项。
+  // 动作名：跳过短横线选项、带值选项的参数，以及 1.x 位置参数会话名。
   const action = args[0] === 'browser'
     ? (BARE_BROWSER_SUBCOMMANDS.has(args[1])
         ? args[1]
-        : args.find((a, i) => i >= 2 && !a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1])) || 'unknown')
+        : args.find((a, i) => i >= 1 && i !== positionalSessionIdx && !a.startsWith('-') && !VALUE_FLAGS.has(args[i - 1])) || 'unknown')
     : args[0];
   return {
     ts: new Date().toISOString(),
@@ -435,11 +441,9 @@ async function withAccessLog(args, fn) {
  * 调用点行为保持不变，只是让 active/isolated 从「接口存在但从不生效」变成
  * 「真的生效」。三处调用方都必须走这一个函数，不许各自重新发明。
  */
-// 2026-09-14 加入第五档 dedicated：opencli 新增的专用窗口模式（会话标签页焊死在一个
-// 按 slot 命名的独立窗口里，扩展负责隔离与自动选中）。旧版 opencli/旧扩展不认这个值，
-// 调用方要先探测支持（`opencli browser window status`）再决定用不用；这里只负责让它
-// 和其余四档一样能透传、能校验，不做能力探测。
-export const ALLOWED_WINDOW_MODES = ['foreground', 'active', 'background', 'isolated', 'dedicated'];
+// 2.0 CLI 仅接受 foreground / background / dedicated（1.x 的 active / isolated 已移除，
+// 传入时由 normalizeWindowMode 回落到 dedicated）。
+export const ALLOWED_WINDOW_MODES = ['foreground', 'background', 'dedicated'];
 
 // 默认 dedicated：专用窗口不抢焦点，有副屏时由 CLI/扩展负责放置；显式模式和环境变量可覆盖。
 export function normalizeWindowMode(value, fallback = 'dedicated') {
@@ -447,19 +451,23 @@ export function normalizeWindowMode(value, fallback = 'dedicated') {
 }
 
 /**
- * 纯函数：给定原始 `opencli` args 和调用方的 windowMode 相关 options，算出
- * 「要不要在 args 里插进 `--window`，插哪个值」。调用方已经在 args 字面量里
- * 显式写了 `--window` 时完全不碰：那是调用方自己要的值，原样透传。
+ * 纯函数：把 `opencli browser ...` 参数规整为 2.0 写法：
+ *   1. 若调用方仍传 1.x 位置参数会话名（`['browser', session, subcmd, ...]`），改写为 `--session <session>`；
+ *   2. 若尚未显式传 `--window`，注入 `--window <mode>`（默认 `dedicated`）。
+ * `sessions` / `chrome` / `cleanup` 等非会话子命令原样放行。
  */
 export function resolveBrowserWindowArgs(args, options = {}) {
   const resolved = [...args];
-  // `sessions` / `cleanup` 不是会话名，是子命令本身。给它们注入 --window 会让
-  // CLI 把子命令当成会话名解析，命令整个失败——而调用方通常 allowFailure，
-  // 于是失败被吞掉，snapshotSessions() 静默返回空数组，差集回收变成空操作。
-  if (resolved[0] === 'browser' && resolved[1] && !BARE_BROWSER_SUBCOMMANDS.has(resolved[1])
-      && !resolved.includes('--window')) {
+  if (resolved[0] !== 'browser' || !resolved[1] || BARE_BROWSER_SUBCOMMANDS.has(resolved[1])) {
+    return resolved;
+  }
+  const hasSessionFlag = resolved.some((a) => a === '--session' || a.startsWith('--session='));
+  if (!hasSessionFlag && !resolved[1].startsWith('-')) {
+    resolved.splice(1, 1, '--session', resolved[1]);
+  }
+  if (!resolved.includes('--window')) {
     const requested = options.windowMode || options.env?.OPENCLI_WINDOW || process.env.OPENCLI_WINDOW || 'dedicated';
-    resolved.splice(2, 0, '--window', normalizeWindowMode(requested, 'dedicated'));
+    resolved.splice(1, 0, '--window', normalizeWindowMode(requested, 'dedicated'));
   }
   return resolved;
 }
@@ -470,7 +478,7 @@ export async function opencli(args, options = {}) {
   // fewer tokens than the full DOM tree.  Callers can still override with an
   // explicit `--source dom`.
   if (resolved[0] === 'browser' && !resolved.includes('--source')) {
-    const sub = resolved.findIndex((a, i) => i >= 2 && a === 'state');
+    const sub = resolved.findIndex((a, i) => i >= 1 && a === 'state' && !VALUE_FLAGS.has(resolved[i - 1]));
     if (sub >= 0) { resolved = [...resolved]; resolved.splice(sub + 1, 0, '--source', 'ax'); }
   }
   return await withAccessLog(resolved, () => run('opencli', resolved, options));
@@ -505,29 +513,107 @@ export function printJson(value) {
   process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+function unwrapBrowserOutput(stdout) {
+  const trimmed = String(stdout ?? '').trim();
+  if (!trimmed) return null;
+  let parsed;
+  try { parsed = JSON.parse(trimmed); } catch { return trimmed; }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.ok === 'boolean') {
+    if (parsed.ok) return parsed.data;
+    throw new Error(parsed.error?.message || parsed.error?.code || 'OpenCLI browser command failed');
+  }
+  return parsed;
+}
+
+function stepToBrowserArgv(session, windowMode, step) {
+  const base = ['browser', '--session', session, '--window', windowMode];
+  const cmd = step?.cmd;
+  const a = step?.args ?? {};
+  switch (cmd) {
+    case 'open':
+      return [...base, 'open', String(Array.isArray(a) ? a[0] : a.url)];
+    case 'wait': {
+      if (Array.isArray(a)) return [...base, 'wait', ...a.map(String)];
+      const timeout = a.timeout != null ? ['--timeout', String(a.timeout)] : [];
+      if (a.selector) return [...base, 'wait', 'selector', String(a.selector), ...timeout];
+      if (a.text) return [...base, 'wait', 'text', String(a.text), ...timeout];
+      if (a.xhr) return [...base, 'wait', 'xhr', String(a.xhr), ...timeout];
+      if (a.download !== undefined) return [...base, 'wait', 'download', ...(a.download ? [String(a.download)] : []), ...timeout];
+      return [...base, 'wait', 'time', String(a.seconds ?? 0)];
+    }
+    case 'eval':
+      return [...base, 'eval', ...(a.frame != null ? ['--frame', String(a.frame)] : []), String(Array.isArray(a) ? a[0] : (a.js ?? ''))];
+    case 'scroll':
+      return [...base, 'scroll', String(Array.isArray(a) ? (a[0] ?? 'down') : (a.direction ?? 'down')), ...(a.amount != null ? ['--amount', String(a.amount)] : [])];
+    case 'state':
+      return [...base, 'state', ...(a.source ? ['--source', String(a.source)] : [])];
+    case 'extract':
+      return [...base, 'extract',
+        ...(a.selector ? ['--selector', String(a.selector)] : []),
+        ...(a.chunkSize ? ['--chunk-size', String(a.chunkSize)] : []),
+        ...(a.start ? ['--start', String(a.start)] : []),
+      ];
+    case 'screenshot':
+      return [...base, 'screenshot',
+        ...(a.path ? [String(a.path)] : []),
+        ...(a.width ? ['--width', String(a.width)] : []),
+        ...(a.height ? ['--height', String(a.height)] : []),
+        ...(a.fullPage ? ['--full-page'] : []),
+        ...(a.annotate ? ['--annotate'] : []),
+      ];
+    case 'click':
+    case 'hover':
+    case 'focus':
+    case 'dblclick':
+    case 'check':
+    case 'uncheck':
+      return [...base, cmd, ...(Array.isArray(a) ? a.map(String) : (a.target != null ? [String(a.target)] : []))];
+    case 'fill':
+    case 'type':
+    case 'select':
+      return [...base, cmd, ...(Array.isArray(a) ? a.map(String) : [String(a.target ?? ''), String(a.text ?? a.option ?? '')])];
+    case 'keys':
+      return [...base, 'keys', String(Array.isArray(a) ? a[0] : (a.key ?? ''))];
+    case 'back':
+      return [...base, 'back'];
+    default:
+      return [...base, String(cmd), ...(Array.isArray(a) ? a.map(String) : [])];
+  }
+}
+
 /**
- * Execute multiple browser operations in a single CLI call. Each command is
- * {cmd, args} matching the `opencli browser <session> batch` contract.
- * Returns the parsed results array; each element has {cmd, index, ok, result?, error?}.
+ * Execute multiple browser operations in sequence using 2.0 `--session` CLI calls
+ * (2.0 CLI removed `browser batch`; preserves the `{cmd, index, ok, result?, error?}` return contract).
  */
-/** 纯函数版的 batchBrowser 参数构造——同样的「能直接断言、不用起子进程」理由。 */
 export function buildBatchBrowserArgs(session, commands, options = {}) {
   const requested = options.windowMode || options.env?.OPENCLI_WINDOW || process.env.OPENCLI_WINDOW || 'dedicated';
   return [
-    'browser', session, '--window', normalizeWindowMode(requested, 'dedicated'),
+    'browser', '--session', session, '--window', normalizeWindowMode(requested, 'dedicated'),
     'batch', '--commands', JSON.stringify(commands),
   ];
 }
 
 export async function batchBrowser(session, commands, options = {}) {
-  const args = buildBatchBrowserArgs(session, commands, options);
-  const result = await withAccessLog(args, () => run('opencli', args, options));
-  return JSON.parse(result.stdout);
+  const requested = options.windowMode || options.env?.OPENCLI_WINDOW || process.env.OPENCLI_WINDOW || 'dedicated';
+  const windowMode = normalizeWindowMode(requested, 'dedicated');
+  const results = [];
+  for (let index = 0; index < commands.length; index += 1) {
+    const step = commands[index];
+    const args = stepToBrowserArgv(session, windowMode, step);
+    try {
+      const res = await withAccessLog(args, () => run('opencli', args, options));
+      results.push({ cmd: step.cmd, index, ok: true, result: unwrapBrowserOutput(res.stdout) });
+    } catch (error) {
+      results.push({ cmd: step.cmd, index, ok: false, error: String(error?.message || error) });
+      if (options.stopOnError) break;
+    }
+  }
+  return results;
 }
 
 /**
  * Open a URL, optionally wait, then eval an expression — the most common
- * three-step browser sequence, collapsed into one CLI call.
+ * three-step browser sequence.
  */
 export async function openAndEval(session, url, expression, options = {}) {
   const wait = options.wait ?? 3;
@@ -543,7 +629,7 @@ export async function openAndEval(session, url, expression, options = {}) {
 }
 
 export async function closeSession(session) {
-  await opencli(['browser', session, 'close'], { allowFailure: true, timeoutMs: 20_000 });
+  await opencli(['browser', '--session', session, 'close'], { allowFailure: true, timeoutMs: 20_000 });
   forgetUrl(session);
 }
 
@@ -766,8 +852,14 @@ export async function sequentialCrawl(items, handler, options = {}) {
  * ------------------------------------------------------------------ */
 
 export async function snapshotSessions() {
-  const out = await opencli(['browser', 'sessions', '-f', 'json'], { allowFailure: true, timeoutMs: 20_000 });
-  try { return firstJson(out.stdout); } catch { return []; }
+  const out = await opencli(['browser', 'sessions'], { allowFailure: true, timeoutMs: 20_000 });
+  try {
+    const parsed = firstJson(out.stdout);
+    if (Array.isArray(parsed)) return parsed;
+    if (Array.isArray(parsed?.data)) return parsed.data;
+    if (Array.isArray(parsed?.sessions)) return parsed.sessions;
+    return [];
+  } catch { return []; }
 }
 
 /**
@@ -845,7 +937,7 @@ export function resolveSession(flags, base, siteKey = null) {
  *      （实测 `browser eval (pid 49191) has been driving it for 110s`，
  *      而那个 pid 早已不存在——这把锁不像 backlink 那层文件锁会探活回收）
  *
- * 逃生路径是 `opencli browser <session> close`：它同样要排队，但最终会成功，
+ * 逃生路径是 `opencli browser --session <name> close`：它同样要排队，但最终会成功，
  * 关掉标签页也就带走了 alert。**不是 `dialog accept`。**
  *
  * 另外两条实测顺带钉住，免得下次又用错测法：
@@ -863,7 +955,7 @@ export async function captureSample(session, reason = 'unspecified') {
   if (process.env.OPENCLI_ACCESS_LOG === '0') return null;
   const attempt = async (args, ms) => {
     try {
-      const out = await run('opencli', ['browser', session, ...args],
+      const out = await run('opencli', ['browser', '--session', session, ...args],
         { allowFailure: true, timeoutMs: ms });
       return out.stdout || '';
     } catch { return ''; }
@@ -888,7 +980,7 @@ export async function captureSample(session, reason = 'unspecified') {
         '取样时会话无响应——dialog 和 eval 都没在短超时内返回。',
         '这本身就是判据：多半有一个原生对话框（alert/confirm）挡在前面，',
         '它阻塞了 JS 线程，而会话锁被那个挂住的调用握着，dialog accept 排不进去。',
-        `脱困：opencli browser ${session} close（要排队，但会成功）。`,
+        `脱困：opencli browser --session ${session} close（要排队，但会成功）。`,
       ].join('\n');
     }
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');

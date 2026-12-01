@@ -53,12 +53,12 @@
 ## network：接口几乎总比 DOM 可靠
 
 ```bash
-opencli browser "$S" network                          # 形状预览 + 缓存 key 列表
-opencli browser "$S" network --filter "title,score"   # 只保留 body 形状同时含这些路径段的条目
-opencli browser "$S" network --detail <key>           # 取某一条的完整 body
-opencli browser "$S" network --all                    # 包含静态资源（通常是噪音）
-opencli browser "$S" network --raw                    # 全部 body 内联——很大，慎用
-opencli browser "$S" network --ttl <ms>               # 缓存 TTL，默认 24h
+opencli browser --session "$S" network                          # 形状预览 + 缓存 key 列表
+opencli browser --session "$S" network --filter "title,score"   # 只保留 body 形状同时含这些路径段的条目
+opencli browser --session "$S" network --detail <key>           # 取某一条的完整 body
+opencli browser --session "$S" network --all                    # 包含静态资源（通常是噪音）
+opencli browser --session "$S" network --raw                    # 全部 body 内联——很大，慎用
+opencli browser --session "$S" network --ttl <ms>               # 缓存 TTL，默认 24h
 ```
 
 列表条目形如 `{key, method, status, url, ct, size, shape, body_truncated?}`。
@@ -88,9 +88,9 @@ content-type 或 URL 过滤挡掉了。
 ## extract：长文分块
 
 ```bash
-opencli browser "$S" extract --chunk-size 8000
-# -> {url, title, selector, total_chars, chunk_size, start, end, next_start_char, content}
-opencli browser "$S" extract --start 8000 --chunk-size 8000
+opencli browser --session "$S" extract --chunk-size 8000
+# -> {"ok":true,"data":{url, title, selector, total_chars, chunk_size, start, end, next_start_char, content}}
+opencli browser --session "$S" extract --start 8000 --chunk-size 8000
 # ... 循环到 next_start_char 为 null
 ```
 
@@ -109,7 +109,7 @@ AJAX 外壳页用 `--wait-for "<selector>" --wait-until networkidle --diagnose`�
 ## eval：定点提取
 
 ```bash
-opencli browser "$S" eval '(() => JSON.stringify([...document.querySelectorAll("tr")].map(r => r.innerText)))()'
+opencli browser --session "$S" eval '(() => JSON.stringify([...document.querySelectorAll("tr")].map(r => r.innerText)))()'
 ```
 
 三条硬规则：
@@ -118,7 +118,7 @@ opencli browser "$S" eval '(() => JSON.stringify([...document.querySelectorAll("
    **而且那次调用根本没执行**——看起来像页面有问题，其实是上一次的变量还在。
 2. **`eval` 是只读的。** 要改页面就用 `click`/`type`/`select`/`keys`，
    它们有结构化输出和指纹，`eval` 没有。
-3. 返回值是字符串时 stdout 就是原始字符串，否则是 JSON。
+3. 2.0 中 `eval` 输出 JSON 信封 `{"ok":true,"data":<返回值>}`，脚本解析时需取 `.data`。
 
 跨源 iframe 用 `--frame N`（索引来自 `frames`）。
 
@@ -133,8 +133,8 @@ httpOnly 会话**故意**不让 JS 读到，OpenCLI 也没有导出 cookie 的�
 
 ```bash
 S="panel-query"
-opencli browser "$S" open "https://panel.example.com/"
-opencli browser "$S" eval '(async () => {
+opencli browser --session "$S" --window dedicated open "https://panel.example.com/"
+opencli browser --session "$S" eval '(async () => {
   const r = await fetch("/api/report?range=90d", { credentials: "include" });
   return JSON.stringify(await r.json());
 })()'

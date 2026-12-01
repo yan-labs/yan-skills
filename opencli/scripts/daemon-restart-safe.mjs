@@ -38,7 +38,16 @@ const sh = (cmd, args, opts = {}) => {
   try { return execFileSync(cmd, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 60_000 }); }
   catch (error) { return String(error.stdout || '') + String(error.stderr || ''); }
 };
-const doctorOk = () => /\[OK\]\s+Extension/.test(sh('opencli', ['doctor']));
+const doctorOk = () => {
+  const out = sh('opencli', ['doctor']).trim();
+  try {
+    const parsed = JSON.parse(out);
+    if (parsed && typeof parsed === 'object' && typeof parsed.ok === 'boolean') {
+      return parsed.ok === true && parsed.data?.extensionConnected === true && parsed.data?.connectivity?.ok !== false;
+    }
+  } catch { /* fallback to 1.x text output */ }
+  return /\[OK\]\s+Extension/.test(out);
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 1) 有活儿在跑就别动
@@ -51,7 +60,8 @@ if (busy && !has('--force')) {
 }
 
 console.log('重启守护进程…');
-console.log(sh('opencli', ['daemon', 'restart']).split('\n').filter((l) => /Daemon|⚠/.test(l)).join('\n'));
+const restartOut = sh('opencli', ['daemon', 'restart']).trim();
+if (restartOut) console.log(restartOut);
 
 // 2) 等桥回来；不回来就唤醒 service worker
 for (let round = 0; round < 3; round += 1) {

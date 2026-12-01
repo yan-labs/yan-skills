@@ -81,7 +81,7 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 
 ## 沙箱浏览器（运行环境自带的那个）
 
-本机一切浏览器动作默认走 OpenCLI（`opencli browser <描述性会话名>`，dedicated 窗口，结束后 `close`）。
+本机一切浏览器动作默认走 OpenCLI（`opencli browser --session <描述性会话名> --window dedicated`，结束后 `close`）。
 沙箱浏览器，包括 agent-browser、Playwright、Chrome for Testing 和 headless，
 不再是可选项；只有用户明确点名时才用。
 
