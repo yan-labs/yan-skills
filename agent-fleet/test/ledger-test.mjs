@@ -63,6 +63,8 @@ try {
   assert(JSON.stringify(L.parseTrailer('x\nLEDGER: blockers=2 verdict=fail\n')) === '{"blockers":2,"verdict":"fail"}', '尾注解析');
   assert(JSON.stringify(L.parseTrailer('## 结论与判断\n无必修项，建议放行。')) === '{"blockers":0,"verdict":"pass"}', '自然语言复核通过解析');
   assert(JSON.stringify(L.parseTrailer('## 结论与判断\n不可放行，共 3 项必修。')) === '{"blockers":3,"verdict":"fail"}', '自然语言复核不通过解析');
+  assert(L.parseTrailer('## 结论\n需裁定：修完后可放行，但缺一项必修证据') === null, '只认结论首行开头词，句中「可放行」不算通过');
+  assert(JSON.stringify(L.parseTrailer('## 结论\n不可放行，必修 2 项\n其余无必修')) === '{"blockers":2,"verdict":"fail"}', '首行不可放行优先');
   assert(L.parseTrailer('LEDGER: blockers=0 verdict=pass\nLEDGER: blockers=3 verdict=partial').blockers === 3, '多条取最后一条');
   assert(L.parseTrailer('`LEDGER: blockers=1 verdict=pass`') === null, '带反引号不算');
   assert(L.parseTrailer('LEDGER: blockers=<n> verdict=<pass|fail|partial>') === null, '模板占位不算');
@@ -190,7 +192,7 @@ try {
   const plain = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-plain', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gpt', '--simple', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
   assert(plain.status === 0 && !plain.stdout.includes('LEDGER:'), '普通 new --dry-run 不受影响、不带尾注说明');
   const review = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-chk', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gemini', '--type', 'copy', '--for', 'alpha', '--level', '3', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
-  assert(review.status === 0 && review.stdout.includes('只读复核请直接给出明确结论') && !review.stdout.includes('LEDGER: blockers=<n>'), '--for 的 brief 带自然复核提示且不强加 LEDGER 尾注');
+  assert(review.status === 0 && review.stdout.includes('只读复核写 可放行 / 不可放行') && review.stdout.includes('复核核完全部范围再下结论') && !review.stdout.includes('LEDGER: blockers=<n>'), '--for 的 brief 带自然复核提示且不强加 LEDGER 尾注');
   const badLevel = spawnSync(join(root, 'bin/fleet-go'), ['new', 'x', '--to', 'gpt', '--level', '7', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
   assert(badLevel.status !== 0 && /L1.L4/.test(badLevel.stderr), '难度档非法时报错');
 

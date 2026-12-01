@@ -42,32 +42,60 @@ const modelArgs = readFileSync(join(dir, 'args'), 'utf8');
 assert.match(modelArgs, /--model\ngemini-4-neon-high/);
 assert.doesNotMatch(modelArgs, /--effort/);
 delete process.env.FLEET_AGY_MODEL;
-// 验证 agy agent 模式支持 watchInbox 实时插话投递
+// 验证 agy agent 模式：插话会中断当前回合，并按启动前后会话差集续接本单会话
 const sayRunId = '2026-12-01T00-00-00-000Z-agy-say-test';
 const sayCalls = join(dir, 'agy-say-calls.log');
+const convs = join(dir, 'agy-convs.txt');
+writeFileSync(convs, 'ID  SIZE\n11111111-1111-1111-1111-111111111111  1 MB  2026-11-28 04:21  idle  旧会话\n');
 writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh
+if [ "$1" = conversations ]; then cat '${convs}'; exit 0; fi
 printf '%s\\n' "$@" >> '${sayCalls}'
-printf '---TURN---\\n' >> '${sayCalls}'
-if echo "$*" | grep -q -- "--continue"; then
+printf -- '---TURN---\\n' >> '${sayCalls}'
+if echo "$*" | grep -q -- "--conversation"; then
   printf '已收到插话并完成\\n'
 else
+  printf '22222222-2222-2222-2222-222222222222  1 MB  2026-12-01 13:41  running  本单\\n' >> '${convs}'
+  trap 'printf "回合被中断\\n"; exit 130' INT
   printf '首轮进展\\n'
-  sleep 0.5
+  i=0; while [ $i -lt 40 ]; do sleep 0.1; i=$((i+1)); done
 fi
 `);
 chmodSync(process.env.FLEET_AGY_BIN, 0o755);
 process.env.FLEET_DETACHED_RUN_ID = sayRunId;
 try {
+  const startedSay = Date.now();
   const runningAgy = runAgy({ prompt: '长任务', cwd: dir, agent: true });
   setTimeout(() => {
     writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${sayRunId}.inbox`), JSON.stringify({ type: 'say', text: '请改用更稳妥方案' }) + '\n');
-  }, 150);
+  }, 600);
   const sayRes = await runningAgy;
   assert.equal(sayRes.ok, true);
   assert.match(sayRes.result, /已收到插话并完成/);
+  assert.equal(sayRes.sessionId, '22222222-2222-2222-2222-222222222222');
   const recordedCalls = readFileSync(sayCalls, 'utf8');
-  assert.match(recordedCalls, /--continue/);
+  assert.match(recordedCalls, /--conversation\n22222222-2222-2222-2222-222222222222/);
+  assert.doesNotMatch(recordedCalls, /--continue/);
   assert.match(recordedCalls, /请改用更稳妥方案/);
+  assert.ok(Date.now() - startedSay < 3500, '插话应中断当前回合而不是等它跑完');
+} finally {
+  delete process.env.FLEET_DETACHED_RUN_ID;
+}
+// 有歧义（同时新增两个会话）时不续接，插话写进结果交派单方
+const ambiguousRunId = '2026-12-01T00-00-00-000Z-agy-say-ambiguous';
+writeFileSync(convs, 'ID  SIZE\n');
+writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh
+if [ "$1" = conversations ]; then cat '${convs}'; exit 0; fi
+printf '33333333-3333-3333-3333-333333333333  1 MB  x  running  a\\n44444444-4444-4444-4444-444444444444  1 MB  x  running  b\\n' >> '${convs}'
+sleep 0.5; printf '首轮完成\\n'
+`);
+process.env.FLEET_DETACHED_RUN_ID = ambiguousRunId;
+try {
+  const running = runAgy({ prompt: '长任务', cwd: dir, agent: true });
+  setTimeout(() => writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${ambiguousRunId}.inbox`), JSON.stringify({ type: 'say', text: '换个方向' }) + '\n'), 150);
+  const res = await running;
+  assert.equal(res.ok, true);
+  assert.match(res.result, /插话未投递.*换个方向/s);
+  assert.equal(res.sessionId, null);
 } finally {
   delete process.env.FLEET_DETACHED_RUN_ID;
 }

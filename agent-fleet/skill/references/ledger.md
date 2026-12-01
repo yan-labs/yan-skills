@@ -31,7 +31,7 @@
 
 ## 复核结论识别
 
-不再强制复核方写机械的 `LEDGER:` 尾巴。复核报告在「结论与判断」里直接用自然中文写明「无必修可放行 / 复核通过」或「不可放行（必修项 N 条）」即可，`ledger.mjs` 会自动解析必修项数与 `pass`/`fail`/`partial`；历史 `LEDGER: blockers=<n> verdict=<pass|fail|partial>` 尾注继续兼容。
+复核结论只读报告「## 结论」第一行的开头词（写法见 [report-guide](../templates/blocks/report-guide.md)）：「不可放行」记 `fail` 并取首行里的必修项数，「可放行」「无必修」记 `pass`，「部分复核」记 `partial`；句中出现的「可放行」不算。历史 `LEDGER: blockers=<n> verdict=<pass|fail|partial>` 尾注仍优先兼容。
 
 ## 配对
 

@@ -236,4 +236,15 @@ if (acceptanceResult(named, '## 结论\nV1｜已过｜证据\n## 未完成\n受�
 if (acceptanceResult(named + '\n受阻行格式：受阻：类型｜缺什么｜找过哪里｜派单方需做什么。验收 owner 只写本单。', '## 结论\nV1｜已过｜证据').verdict !== 'ok') throw new Error('格式说明不应被当作受阻行');
 if (acceptanceResult('## 验收\nV1 测试｜owner：派单方', '## 结论\nV1｜等外部｜等待派单方').pending !== 'external') throw new Error('派单方 owner');
 if (acceptanceResult('归类：只读复核\n' + named, '## 结论与判断\n无必修项，可放行。').verdict !== 'ok') throw new Error('自然语言无必修复核应直接通过，不依赖 LEDGER 尾注');
+if (acceptanceResult('归类：只读复核\n' + named, '## 结论\n需裁定，修完后可放行').verdict === 'ok') throw new Error('句中「可放行」不算复核结论');
+{
+  const dir = mkdtempSync(join(tmpdir(), 'status-line-'));
+  try {
+    for (const [line, expected] of [['完成，链接已修', 'ok'], ['部分完成：还差回读', 'partial'], ['受阻：缺授权', 'partial'], ['需裁定：方案有硬伤', 'partial'], ['失败：构建报错', 'fail']]) {
+      writeFileSync(join(dir, 'r.md'), `# 报告\n## 结论\n${line}\n## 其他\n完成`);
+      const got = buildBrief({ ok: true, model: 'agy', result: '已写报告', reportPath: join(dir, 'r.md'), cwd: dir, prompt: '## 目标\n测试' }).verdict;
+      assert(got === expected, `结论首行「${line}」判为 ${expected}（实际 ${got}）`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 finish();

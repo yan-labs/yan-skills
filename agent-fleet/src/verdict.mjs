@@ -95,6 +95,23 @@ function hasEvidence(value) {
 }
 
 const conclusionText = report => String(report ?? '').match(/^## 结论(?:与判断)?[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? '';
+/** 报告唯一的机读约定：「结论」节第一行的开头词。没有结论节时取报告首个非标题行。 */
+export function conclusionLine(report) {
+  const text = String(report ?? '');
+  const body = /^## 结论/m.test(text) ? conclusionText(text) : text;
+  return body.split(/\r?\n/).map(line => line.replace(/^[\s*_`>#-]+/, '').trim()).find(Boolean) ?? '';
+}
+/** 复核结论只看结论首行：「不可放行」→ fail，「可放行」/「无必修」→ pass，「部分复核」→ partial。 */
+export function reviewConclusion(report) {
+  const line = conclusionLine(report);
+  if (/^(?:不可放行|不放行)/.test(line)) {
+    const n = line.match(/必修(?:项)?\s*[：:]?\s*(\d+)|(\d+)\s*(?:项|条|个)必修/);
+    return { blockers: Math.max(1, Number(n?.[1] ?? n?.[2] ?? 1)), verdict: 'fail' };
+  }
+  if (/^部分复核/.test(line)) return { blockers: 0, verdict: 'partial' };
+  if (/^(?:可放行|无必修)/.test(line)) return { blockers: 0, verdict: 'pass' };
+  return null;
+}
 const handoffMarker = report => conclusionText(report).trimStart().match(/^巡检换班[，,:：][^\r\n]*/)?.[0]?.trim();
 
 export function acceptanceResult(brief = '', report = '', yielded = null, priorReport) {
@@ -118,7 +135,7 @@ export function acceptanceResult(brief = '', report = '', yielded = null, priorR
   const handoff = yielded?.type === 'handoff' || Boolean(marker && marker !== handoffMarker(priorReport));
   if (!items.size) return handoff ? { verdict: 'ok', pending: 'handoff', unmet: [], counts: null, table: '' } : null;
   const rows = new Map();
-  const reviewNatural = /(?:无必修|没有必修|0\s*(?:项|条|个)?必修|可放行|建议放行|复核通过|不可放行|不放行)/.test(conclusion);
+  const reviewNatural = ['pass', 'fail'].includes(reviewConclusion(report)?.verdict);
   const reviewComplete = /(?:只读复核|只读审查)/.test(brief) && (/^LEDGER:[ \t]*blockers=\d+[ \t]+verdict=(?:pass|fail)[ \t]*$/im.test(report) || reviewNatural);
   for (const [, id, status, deviation, evidence] of conclusion.matchAll(/^[ \t]*(?:- )?(V\d+)[ \t]*[｜|][ \t]*(已过|未过|等外部|待下游|已回滚|不适用)(?:[（(]([^）)\r\n]+)[）)])?[ \t]*[｜|][ \t]*([^\s\r\n][^\r\n]*)/gm)) {
     rows.set(id, { status, evidence: evidence.trim(), ...(deviation ? { deviation } : {}) });
