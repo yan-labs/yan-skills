@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {
   quotaSession, quotaSiteOf, sessionForUrl, guardSessionName,
   sleepStep, buildExtractCommands, QUOTA_SITES, resolveSession, urlFromArgs, logSiteAccess, captureSample,
-  accessEntry,
+  accessEntry, resolveBrowserWindowArgs, normalizeWindowMode,
 } from '../scripts/opencli-core.mjs';
 
 test('配额站收敛成固定会话名，普通站不受影响', () => {
@@ -91,15 +91,45 @@ test('访问记账能从各种参数形状里认出 URL', () => {
 
 test('访问记账认得出动作名，短横线选项不冒充动作', () => {
   const meta = { ms: 1, ok: true, bytes: 0 };
-  // 真实形状：opencli() 会在位置 2 插入 --window <mode>，子命令因此排在第 4 位。
+  // 2.0 标准形状：--session 与 --window 均作为选项
+  const v2Open = accessEntry(['browser', '--window', 'dedicated', '--session', 'access-entry-v2', 'open', 'https://sem.proxy.example.com/x'], meta);
+  assert.equal(v2Open.session, 'access-entry-v2');
+  assert.equal(v2Open.action, 'open');
+  const v2Eval = accessEntry(['browser', '--session', 'access-entry-v2', '--window', 'dedicated', 'eval', '1+1'], meta);
+  assert.equal(v2Eval.session, 'access-entry-v2');
+  assert.equal(v2Eval.action, 'eval');
+  // 兼容 1.x 位置参数形状
   assert.equal(accessEntry(['browser', 'access-entry-test', '--window', 'background', 'open', 'https://sem.proxy.example.com/x'], meta).action, 'open');
   assert.equal(accessEntry(['browser', 'access-entry-test', '--window', 'background', 'eval', '1+1'], meta).action, 'eval');
-  // 回归：`sessions` 是子命令而不是会话名，动作曾被记成 `-f`。
-  const listing = accessEntry(['browser', 'sessions', '-f', 'json'], meta);
+  // 回归：`sessions` / `chrome` 是子命令而不是会话名
+  const listing = accessEntry(['browser', 'sessions'], meta);
   assert.equal(listing.action, 'sessions');
   assert.equal(listing.session, null, 'sessions 不是会话名');
+  assert.equal(accessEntry(['browser', 'chrome', 'call', 'windows.getAll'], meta).action, 'chrome');
   assert.equal(accessEntry(['browser', 'cleanup'], meta).action, 'cleanup');
   assert.equal(accessEntry(['doctor'], meta).action, 'doctor', '非 browser 命令按 argv[0] 记');
+});
+
+test('2.0 resolveBrowserWindowArgs 规整 --session 与 --window', () => {
+  assert.deepEqual(
+    resolveBrowserWindowArgs(['browser', '--session', 'demo', 'open', 'https://example.com']),
+    ['browser', '--window', 'dedicated', '--session', 'demo', 'open', 'https://example.com'],
+  );
+  assert.deepEqual(
+    resolveBrowserWindowArgs(['browser', 'demo', 'open', 'https://example.com']),
+    ['browser', '--window', 'dedicated', '--session', 'demo', 'open', 'https://example.com'],
+  );
+  assert.deepEqual(
+    resolveBrowserWindowArgs(['browser', 'sessions']),
+    ['browser', 'sessions'],
+  );
+  assert.deepEqual(
+    resolveBrowserWindowArgs(['browser', 'chrome', 'call', 'windows.getAll']),
+    ['browser', 'chrome', 'call', 'windows.getAll'],
+  );
+  assert.equal(normalizeWindowMode('isolated'), 'dedicated');
+  assert.equal(normalizeWindowMode('active'), 'dedicated');
+  assert.equal(normalizeWindowMode('background'), 'background');
 });
 
 test('调用方归属：入口脚本名自动记，显式 tag 压过它', () => {

@@ -17,14 +17,22 @@ const cli = process.env.OPENCLI_ACCEPT_CLI;
 const out = resolve(process.env.OPENCLI_LIVE_OUT || '/tmp/opencli-live-check');
 const summary = { passed: 0, artifacts: [], session, failures: [] };
 let attempted = false;
+function unwrapJson(stdout) {
+  const parsed = JSON.parse(stdout);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.ok === 'boolean') {
+    if (!parsed.ok) throw new Error(parsed.error?.message || 'opencli command failed');
+    return parsed.data;
+  }
+  return parsed;
+}
 async function browser(...args) {
   attempted = true;
-  const argv = ['browser', session, '--window', 'dedicated', ...args];
+  const argv = ['browser', '--session', session, '--window', 'dedicated', ...args];
   const { stdout } = await exec(cli ? process.execPath : 'opencli', cli ? [cli, ...argv] : argv,
     { timeout: 60_000, maxBuffer: 1024 * 1024, env: { ...process.env, NODE_USE_ENV_PROXY: '1' } });
   return stdout;
 }
-async function evaluate(js) { return JSON.parse(await browser('eval', js)); }
+async function evaluate(js) { return unwrapJson(await browser('eval', js)); }
 const server = createServer((_req, res) => {
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
   res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0}.overflow{width:2000px;height:20px;background:red}</style><div class="overflow"></div><button id="click" onclick="this.dataset.clicked='yes'">Click</button><script>console.error('opencli-fixture-console');setTimeout(()=>{throw new Error('opencli-fixture-pageerror')},0)</script>`);
@@ -37,7 +45,7 @@ try {
   const baseline = await evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');
   let restored;
   for (const width of [1440, 390]) {
-    const set = JSON.parse(await browser('viewport', 'set', String(width), '900'));
+    const set = unwrapJson(await browser('viewport', 'set', String(width), '900'));
     assert.equal(set.supported, true, 'New extension must acknowledge viewport support');
     const before = Date.now();
     await browser('open', `${url}?width=${width}`);
@@ -50,7 +58,7 @@ try {
     assert(measurements.scrollWidth > width, 'Fixture must expose horizontal overflow');
     await browser('click', '#click');
     assert.deepEqual(await evaluate("({clicked:document.querySelector('#click').dataset.clicked,width:innerWidth})"), { clicked: 'yes', width });
-    const capture = JSON.parse(await browser('console', '--level', 'error'));
+    const capture = unwrapJson(await browser('console', '--level', 'error'));
     assert.equal(capture.captureSupported, true);
     assert(new Date(capture.startedAt).getTime() <= navigationReturnedAt, 'Capture must be active by navigation completion');
     const errors = capture.messages.filter(message => new Date(message.timestamp).getTime() >= before);
@@ -66,7 +74,7 @@ try {
     // A one-shot screenshot size must restore the session override too.
     await browser('screenshot', join(out, `${width}-temporary.png`), '--width', '600', '--height', '700');
     assert.deepEqual(await evaluate('({width:innerWidth,height:innerHeight})'), { width, height: 900 });
-    const reset = JSON.parse(await browser('viewport', 'reset'));
+    const reset = unwrapJson(await browser('viewport', 'reset'));
     assert.equal(reset.supported, true);
     assert.equal(reset.viewport, null);
     const natural = await evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})');

@@ -145,43 +145,31 @@ if (match) {
 <a id="scripting"></a>
 ## 脚本化策略
 
-### 单产品提交
+### 单产品提交（OpenCLI 2.0.3 写法）
 
 ```bash
-# 1. 导航到提交页
-opencli browser <session> navigate https://www.launchingnext.com/submit/
+S="launchigniter-submit"
 
-# 2. 填写产品名
-opencli browser <session> form_input <name-field-ref> "Your Product Name"
+# 1. 导航到提交页并获取表单 ref
+opencli browser --session "$S" --window dedicated open "https://www.launchingnext.com/submit/"
+opencli browser --session "$S" state
 
-# 3. 填写产品 URL
-opencli browser <session> form_input <url-field-ref> "https://yourproduct.com"
+# 2. 填写表单字段（<*-ref> 取自上一步 state）
+opencli browser --session "$S" fill <name-field-ref> "Your Product Name"
+opencli browser --session "$S" fill <url-field-ref> "https://yourproduct.com"
+opencli browser --session "$S" fill <description-field-ref> "One-sentence product tagline"
+opencli browser --session "$S" select <category-select-ref> "AI Tools"
+opencli browser --session "$S" fill <email-field-ref> "contact@example.com"
 
-# 4. 填写短描述
-opencli browser <session> form_input <description-field-ref> "One-sentence product tagline"
+# 3. 读取页面确认验证码题目，按业务规则处理后填入
+opencli browser --session "$S" extract --chunk-size 4000
+opencli browser --session "$S" fill <captcha-field-ref> "<answer>"
 
-# 5. 选择分类
-opencli browser <session> form_input <category-select-ref> "AI Tools"
-
-# 6. 填写邮箱
-opencli browser <session> form_input <email-field-ref> "contact@example.com"
-
-# 7. 捕获验证码题目
-opencli browser <session> snapshot --to captcha-check.html
-
-# 8. 解算术验证码并填入答案
-# （从快照中提取题目，如 "8 + 3 = ?"，计算答案 11）
-opencli browser <session> form_input <captcha-field-ref> "11"
-
-# 9. 提交表单
-opencli browser <session> click <submit-button-ref>
-
-# 10. 等待重定向（通常 <2 秒）
-sleep 2
-
-# 11. 捕获确认页面，提取提交 ID
-opencli browser <session> snapshot --to submission-confirmed.html
-# 从页面中提取 ID（如 "#150115"）
+# 4. 提交并读取确认页（提取提交 ID 如 "#150115"）
+opencli browser --session "$S" click <submit-button-ref>
+opencli browser --session "$S" wait time 2
+opencli browser --session "$S" get html > submission-confirmed.json
+opencli browser --session "$S" close
 ```
 
 ### 多产品批量提交
@@ -191,54 +179,41 @@ opencli browser <session> snapshot --to submission-confirmed.html
 #### 方案 A：逐个提交（顺序）
 
 ```bash
-# 循环提交 N 个产品
+S="launchigniter-batch"
 for product in product1 product2 product3; do
-  # 导航
-  opencli browser <session> navigate https://www.launchingnext.com/submit/
-  
-  # 填表（自动化或手动）
-  opencli browser <session> form_input <name-ref> "$product"
-  opencli browser <session> form_input <url-ref> "https://$product.com"
-  opencli browser <session> form_input <description-ref> "Description for $product"
-  opencli browser <session> form_input <category-ref> "AI Tools"
-  opencli browser <session> form_input <email-ref> "contact@example.com"
-  
-  # 验证码
-  opencli browser <session> snapshot --to captcha-$product.html
-  # 手动解题或脚本提取答案
-  opencli browser <session> form_input <captcha-ref> "ANSWER"
-  
-  # 提交
-  opencli browser <session> click <submit-ref>
-  sleep 2
-  
-  # 记录 ID
-  opencli browser <session> snapshot --to confirmation-$product.html
-  
-  # 等待 1 秒后进行下一个
-  sleep 1
+  opencli browser --session "$S" --window dedicated open "https://www.launchingnext.com/submit/"
+  opencli browser --session "$S" state
+
+  opencli browser --session "$S" fill <name-ref> "$product"
+  opencli browser --session "$S" fill <url-ref> "https://$product.com"
+  opencli browser --session "$S" fill <description-ref> "Description for $product"
+  opencli browser --session "$S" select <category-ref> "AI Tools"
+  opencli browser --session "$S" fill <email-ref> "contact@example.com"
+  opencli browser --session "$S" fill <captcha-ref> "<answer>"
+
+  opencli browser --session "$S" click <submit-ref>
+  opencli browser --session "$S" wait time 2
+  opencli browser --session "$S" get html > "confirmation-${product}.json"
 done
+opencli browser --session "$S" close
 ```
 
 #### 方案 B：并行提交（多会话）
 
 ```bash
-# 创建多个浏览器会话，各自同时提交
-opencli browser session1 navigate https://www.launchingnext.com/submit/
-opencli browser session2 navigate https://www.launchingnext.com/submit/
-opencli browser session3 navigate https://www.launchingnext.com/submit/
+# 每个目标使用独立描述性会话名，结束后各自 close
+opencli browser --session launch-p1 --window dedicated open "https://www.launchingnext.com/submit/"
+opencli browser --session launch-p2 --window dedicated open "https://www.launchingnext.com/submit/"
+opencli browser --session launch-p3 --window dedicated open "https://www.launchingnext.com/submit/"
 
-# 各会话同时填表
-opencli browser session1 form_input <name-ref> "Product 1"
-opencli browser session2 form_input <name-ref> "Product 2"
-opencli browser session3 form_input <name-ref> "Product 3"
+opencli browser --session launch-p1 fill <name-ref> "Product 1"
+opencli browser --session launch-p2 fill <name-ref> "Product 2"
+opencli browser --session launch-p3 fill <name-ref> "Product 3"
 
-# ... 类似步骤完成各字段 ...
-
-# 同时提交
-opencli browser session1 click <submit-ref>
-opencli browser session2 click <submit-ref>
-opencli browser session3 click <submit-ref>
+# ... 填完其余字段并提交后释放会话 ...
+opencli browser --session launch-p1 close
+opencli browser --session launch-p2 close
+opencli browser --session launch-p3 close
 ```
 
 ### 验证码自动化建议

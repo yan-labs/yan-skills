@@ -32,12 +32,12 @@ Chrome（也就是本 Skill）；是 → 先找 API 或现成脚本。
 最小操作示例（选择本地或预览 URL，`state` 返回的输入框引用也可替代 CSS 选择器）：
 
 ```bash
-opencli browser site-acceptance open http://localhost:3000 --window dedicated
-opencli browser site-acceptance upload 'input[type="file"]' /path/to/file.png
-opencli browser site-acceptance click --role button --name '提交'
-opencli browser site-acceptance network --since 30s
-opencli browser site-acceptance screenshot /tmp/site-acceptance.png
-opencli browser site-acceptance close
+opencli browser --session site-acceptance --window dedicated open http://localhost:3000
+opencli browser --session site-acceptance upload 'input[type="file"]' /path/to/file.png
+opencli browser --session site-acceptance click --role button --name '提交'
+opencli browser --session site-acceptance network --since 30s
+opencli browser --session site-acceptance screenshot /tmp/site-acceptance.png
+opencli browser --session site-acceptance close
 ```
 
 
@@ -132,9 +132,11 @@ backlink Skill 的 `one-collector-per-quota-tool`（`backlink/SKILL.md`，实现
 UA 不含 `Headless`、`plugins.length` 为 5。
 **「后台模式会被反爬识破」不是真问题**，每一项无头特征都是负的。
 
-## 专用窗口与旧版可见性方案
+## 专用窗口与旧版可见性方案（历史记录：仅 1.x CLI）
 
-### 专用窗口（扩展 ≥ 1.2.0 / CLI ≥ 1.10.0）
+> **2.0.3 说明**：以下 `opencli browser window status|ensure`、`--window-slot` / `--window-bounds` / `--window-display` 及 `--window isolated` 均已在 OpenCLI 2.0.3 移除；2.0.3 的现行专用窗口用法见 [`../SKILL.md`](../SKILL.md#专用窗口与可见性)（`--window dedicated` + `opencli browser sessions` + `opencli browser chrome call windows.getAll '[{"populate":true}]'`）。以下为 1.x 时期的设计/实测留档，请勿直接照抄 1.x 命令到 2.0.3。
+
+### 专用窗口（1.x 历史：扩展 1.2.0–1.5.x / CLI 1.10.0–1.12.x）
 
 第五种模式 `dedicated`：`OPENCLI_WINDOW=dedicated` 或 `--window dedicated` 显式开启，不配置时默认仍是
 `background`，其余四种模式行为逐字节不变。它是"专门给自动化用、但仍在用户**同一个 Chrome、同一份 profile**
@@ -303,7 +305,7 @@ dialog accept ——唯一能清掉 alert 的命令——排在同一把锁后�
 
 | | |
 |---|---|
-| **脱困** | `opencli browser <session> close`——同样要排队，但最终会成功，关掉标签页也带走 alert |
+| **脱困** | `opencli browser --session <name> close`——同样要排队，但最终会成功，关掉标签页也带走 alert |
 | **不要做** | `dialog accept`（排不进去）· 重开一个会话重试（原来那个标签页还挂着） |
 | **判据** | 同一会话上连续超时 + `access-report.mjs --suspicious` 里的「超时」行 |
 

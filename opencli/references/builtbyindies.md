@@ -143,36 +143,36 @@ BuiltByIndies 是独立开发者的产品发布和展示平台。
 <a id="scripting"></a>
 ## 脚本化策略
 
-### 单产品提交（使用 Autofill）
+### 单产品提交（使用 Autofill，OpenCLI 2.0.3 写法）
 
 ```bash
-# 1. 导航到提交页
-opencli browser <session> navigate https://builtbyindies.com/submit
+S="bbi-submit"
 
-# 2. 填入产品 URL 到 Autofill 输入框（id/class 待实测）
-opencli browser <session> form_input <ref> <product-url>
+# 1. 导航到提交页并获取表单 ref
+opencli browser --session "$S" --window dedicated open "https://builtbyindies.com/submit"
+opencli browser --session "$S" state
+
+# 2. 填入产品 URL 到 Autofill 输入框
+opencli browser --session "$S" fill <url-input-ref> "https://yourproduct.com"
 
 # 3. 点击 Autofill 按钮
-opencli browser <session> click <autofill-button-ref>
+opencli browser --session "$S" click <autofill-button-ref>
 
-# 4. 等待 ~30s
-sleep 30
+# 4. 等待 ~30s 并重新取快照
+opencli browser --session "$S" wait time 30
+opencli browser --session "$S" state
 
-# 5. 验证填充结果（特别检查产品名是否需要改回英文）
-opencli browser <session> snapshot --to autofill-result.html
+# 5. 编辑产品名（如 Autofill 填了非英文）
+opencli browser --session "$S" fill <name-field-ref> "English Product Name"
 
-# 6. 编辑产品名（如需要）
-opencli browser <session> form_input <name-field-ref> "English Product Name"
+# 6. 上传 Logo（如未自动生成）
+# opencli browser --session "$S" upload '#logo-upload' /abs/path/to/logo.png
 
-# 7. 上传 Logo 和 Cover（如未自动生成）
-#    file input 可能需要特殊处理，见下
-
-# 8. 提交
-opencli browser <session> click <submit-button-ref>
-
-# 9. 捕获重定向后的 product_id
-opencli browser <session> snapshot --to upgrade-page.html
-# 从 URL /upgrade?product_id=<uuid> 提取 uuid
+# 7. 提交并读取重定向后的 /upgrade?product_id=<uuid>
+opencli browser --session "$S" click <submit-button-ref>
+opencli browser --session "$S" wait time 3
+opencli browser --session "$S" get url
+opencli browser --session "$S" close
 ```
 
 ### 多产品批量策略

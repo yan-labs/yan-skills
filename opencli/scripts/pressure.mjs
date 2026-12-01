@@ -121,9 +121,11 @@ export function scrubUrl(url) {
   return noQuery.replace(/((?:__gmitm|token|access_token|auth|sid)=)[^&/\s]+/gi, '$1<redacted>');
 }
 
-/** 会话列表的形状随 CLI 版本变过（裸数组 / {sessions:[...]}），两种都收。 */
+/** 会话列表的形状随 CLI 版本变过（裸数组 / {sessions:[...]} / 2.0 {ok:true,data:[...]}），全部兼容。 */
 export function normalizeSessions(payload) {
-  const list = Array.isArray(payload) ? payload : payload?.sessions;
+  const list = Array.isArray(payload) ? payload
+    : Array.isArray(payload?.data) ? payload.data
+    : payload?.sessions;
   if (!Array.isArray(list)) return [];
   return list.map((entry) => ({
     session: String(entry?.session ?? entry?.name ?? ''),
@@ -241,7 +243,7 @@ export function assessPressure({
     const bucket = tabs.bySite[key];
     reasons.push(`${key} 已有 ${bucket.total} 个标签页（线是 ${bucket.limit}）`);
     actions.push(`→ 不要给 ${key} 开新标签页，也不要加重试循环。撞上限的第一动作是 close 不是 sleep。`);
-    if (bucket.mine > 0) actions.push(`→ 你自己占着 ${bucket.mine} 个，先 \`opencli browser <session> close\` 还回去。`);
+    if (bucket.mine > 0) actions.push(`→ 你自己占着 ${bucket.mine} 个，先 \`opencli browser --session <name> close\` 还回去。`);
     if (bucket.other > 0) actions.push(`→ 其中 ${bucket.other} 个不是你的，**不要关**——那是别的 agent 正在读的页面。`);
     actions.push(`→ 配额站请用固定会话名 \`${key}-nav\`（见 opencli SKILL「配额站：法律 1 的唯一例外」一节）。`);
   }
@@ -273,7 +275,7 @@ export function atLimit(count, limit) {
 export async function gatherSessions() {
   let out;
   try {
-    out = await opencli(['browser', 'sessions', '-f', 'json'], { allowFailure: true, timeoutMs: 20_000 });
+    out = await opencli(['browser', 'sessions'], { allowFailure: true, timeoutMs: 20_000 });
   } catch (error) {
     return { ok: false, error: String(error?.message || error) };
   }

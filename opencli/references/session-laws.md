@@ -21,7 +21,7 @@ SKILL.md 里只有法律本身，这里是支撑它们的实测数据、边界�
 <a id="law-1"></a>
 ## 法律 1 —— 一个会话一个标签页
 
-`opencli browser <session>` 是一个**单页抽象**。一个会话名恰好拥有一个标签页。
+`opencli browser --session <name>` 是一个**单页抽象**。一个会话名恰好拥有一个标签页。
 不同名字之间永远不会互相偷、切换或污染，每个会话的 `tab list` 只看得到自己那一个。
 
 2026-08-25 在 OpenCLI 1.8.7 本地源码复测：守护进程会串行保护同一
@@ -52,12 +52,12 @@ daemon 排成一队，站点那边永远只看到一个标签页在一页页地�
 反例（这就是它要防的事）：2026-08-28 一次扇出让 19 个 `tm-*` 会话同时压在
 同一个 Semrush 报表上，因为扇出的单位是 agent，而资源是页面。
 
-2026-08-19 在 opencli 1.8.6 上实测：
+2026-08-19 实测（按 2.0 写法重写）：
 
 ```bash
-opencli browser isoA open https://example.com/
-opencli browser isoB open https://example.org/
-opencli browser isoA open https://example.net/
+opencli browser --session isoA --window dedicated open https://example.com/
+opencli browser --session isoB --window dedicated open https://example.org/
+opencli browser --session isoA --window dedicated open https://example.net/
 # isoA -> https://example.net/    isoB -> https://example.org/
 ```
 
@@ -72,9 +72,9 @@ opencli browser isoA open https://example.net/
 
 ```bash
 # 正确：三个页面，三个名字
-opencli browser recon-sw-notion  open "https://..."
-opencli browser recon-sw-figma   open "https://..."
-opencli browser recon-sem-rival  open "https://..."
+opencli browser --session recon-sw-notion --window dedicated open "https://..."
+opencli browser --session recon-sw-figma  --window dedicated open "https://..."
+opencli browser --session recon-sem-rival --window dedicated open "https://..."
 ```
 
 ### 法律 1 保护的是标签页身份，不是站点的服务端状态
@@ -145,10 +145,8 @@ CLI 一个都寻址不到。事后重建显示：`tab new` 创建的三个标签
 而是**两个任务挑了同一个会话名**。并发写现在会自动排队，
 但顺序或交替复用同名会话仍不会报错，因为那本来就是同一个标签页。
 
-这类碰撞最常见的来源就是文档本身。`opencli browser --help` 开篇第一个例子是
-`opencli browser work open https://x.com`，于是每个照抄例子的 agent 都落在 `work` 上。
-**预期到这一点**：一个读完这些法律、然后去翻 `--help` 找语法的 agent，
-会亲眼看到工具示范它刚刚被警告过的那个反模式。相信法律。
+这类碰撞最常见的来源就是照抄固定名字（比如 1.x `opencli browser --help` 示例里的 `work`），每个照抄例子的 agent 都落在同一个会话上。
+**预期到这一点**：任何文档示例里的会话名都只是占位符，真实执行必须用带任务语义的独立名字。
 
 ### 名字需要两个区分部分，很容易只做了一半
 
@@ -196,20 +194,19 @@ CLAUDE_CODE_HOST_SESSION_ID=local_55a8...  整个应用共享
 `recon-pricing-<后缀>` 胜过 `s1`。会话名是唯一存在的标识符，
 一个唯一但无意义的名字仍然回答不了「这是谁的标签页」。
 
-**每个会话一个 Chrome 标签页组，组名就是会话名**（我们的 fork，扩展 1.0.33 起）：
-`opencli browser recon-pricing …` 的标签页在 `OpenCLI: recon-pricing` 组里。adapter 会话也分组，
+**每个会话一个 Chrome 标签页组，组名就是会话名**（我们的 fork 扩展）：
+`opencli browser --session recon-pricing …` 的标签页在 `OpenCLI: recon-pricing` 组里。adapter 会话也分组，
 运行时起的 `site:<x>` / `site:<x>:<uuid>` 显示为 `OpenCLI: <x>`（`opencli reddit …` → `OpenCLI: reddit`）。
 同一会话 `tab new` 出来的标签页进同一个组，别的会话永远不会被并进来。
 
 **用法：一个任务 = 一个会话 = 一个组。** 人看标签栏就知道哪一组是哪件事的，
-收工 `close` 整组一起消失。`opencli browser sessions` 每行还报 `groupId` / `groupTitle` /
-`windowFallbackReason`（`-f json` 同名字段），不用去浏览器里数。
-跑 Chrome Web Store 的官方扩展则没有分组——这个特性需要我们的扩展。
+收工 `close` 整组一起消失。2.0 的 `opencli browser sessions` 直接返回 JSON 信封 `{"ok":true,"data":[{"session","surface","windowId","dedicated","keepAlive"}]}`（不接受 `-f json`），不用去浏览器里数。
+跑 Chrome Web Store 的官方扩展则没有这些能力——需要我们的扩展。
 
 ### 收工要还租约
 
 ```bash
-opencli browser <session> close
+opencli browser --session <name> close
 ```
 
 留着不关的会话，在用户的 Chrome 里看起来和别人正在做的活儿一模一样。
@@ -231,20 +228,15 @@ opencli browser <session> close
 <a id="background"></a>
 ## 后台模式不是无头模式
 
-默认给每个会话加后台模式。标志位置在**会话名和子命令之间**：
+2.0 起 `--session <name>` 和 `--window <mode>` 都是标准选项，放在子命令前或子命令后均可（推荐统一前置）：
 
 ```bash
-opencli browser <session> <command>
+opencli browser --session <name> --window dedicated <command>
+# 只取数、不需要渲染或可信输入时：
+opencli browser --session <name> --window background <command>
 ```
 
-放在会话名**前面**会报 `unknown command: <你的会话名>`，读起来像装坏了，其实是语法错。
-放在子命令**后面**也能工作——2026-08-21 复测过，CLI 自己的 `--help`
-第二个例子就是这个尾置形式。
-
-> 本文件早先的版本声称两个位置都会失败。一位测试者用一条命令证伪了它，
-> 然后说周围那些法律因此变得更难相信了——这是正确的反应，
-> 也是这条更正被写出来而不是悄悄改掉的原因。
-> 统一用中置形式，但不要把尾置形式当成别人脚本里的 bug。
+> 2.0 标志规则：`--window` 仅接受 `dedicated` / `background` / `foreground`（1.x 的 `isolated` / `active` 已移除）。**注意默认值**：adapter 命令（`opencli <site> <cmd>`）默认 `dedicated`；`opencli browser` 未传 `--window` 且未设 `OPENCLI_WINDOW` 时默认是 `foreground`，会抢焦点——所以 `opencli browser` 必须显式传 `--window dedicated`（或设 `OPENCLI_WINDOW=dedicated`）。另外，不要再写 1.x 的位置参数形式 `opencli browser <session> --window ... <cmd>`，在 2.0 会报 `unknown command`。
 
 后台模式跑的是用户真实的、已登录的 Chrome。会话内实测探针：
 
@@ -276,94 +268,30 @@ opencli browser <session> <command>
 也就是说，前台模式的 raise + select 里，**select 那一半是真的会执行的**——
 用户正在看的那一页被换掉了，而 macOS 层面的应用焦点没动，所以只查前台应用的测量看不见它。
 
-**规矩：dedicated 是默认值。** CLI、扩展与 JS 封装默认使用不抢焦点的专用窗口；有副屏时由扩展放到副屏。`--window background` 仅在调用方显式选择时复用用户窗口。
+**规矩：自动化必须用 `--window dedicated`（adapter 已默认；`opencli browser` 须显式传 `--window dedicated` 或设 `OPENCLI_WINDOW=dedicated`）。** `dedicated` 使用不抢焦点的专用窗口，有副屏时由扩展放到副屏并按网格避让。`--window background` 仅在只取数、不需要页面渲染或可信输入时显式选择。
 
 **`--window foreground` 只有一个正当用途：把一件必须由用户亲手做完的事交给他**
 （验证码、短信验证码、他明确说要看着）。那种时候你本来就是要他的注意力。
 除此之外一律不用——包括调 adapter 时「方便看最终页面」，那用 `--keep-tab true`
 把标签页留着，用户想看自己切过去；要机器看就用 `screenshot` / `state`，
-两者在后台模式下都正常工作。
+两者在专用/后台模式下都正常工作。
 
-**自动化默认用 `--window dedicated` 离开用户窗口**；`isolated` 仍可显式指定，
-不要为此去用前台。
+> 1.x 的 `--window isolated` / `--window active` 已在 2.0 移除，由 `--window dedicated` 取代；历史故障复盘（2026-08-23 / 2026-08-24 四层静默否决与并发覆盖）见 [`field-notes.md`](field-notes.md#窗口模式与版本记录)。
 
-`background` 对 `opencli browser` 与 adapter 命令（`opencli <site> …`）**都**复用用户当前的
-normal 窗口（扩展 1.0.33 起；此前 adapter 每次自己开一个窗口）。只有借不到 normal 窗口才新建，
-`sessions` 那行会带 `[new window: <reason>]`：`no-normal-window`（一个普通窗口都没开）、
-`all-incognito`（只有无痕窗口，登录态不是用户的，不借）、`all-owned`（只剩我们自己建的窗口）、
-`query-failed`（问 Chrome 有哪些窗口这步失败）。browser 与 adapter 都借不到时只建一个替身窗口共用。
-
-`isolated` 隔离的是**用户 vs 自动化**，不是会话之间：isolated 会话落在自动化自己的独立窗口里，
-多个 isolated 会话共用那一个独立窗口，各自仍是自己的标签页组。会话之间的隔离靠会话名，就是上面四条法律。
-（2026-08-24 复测于扩展 1.0.30：两个 isolated 会话并存、都可读、
-`windowId` 同为那个独立窗口，与用户窗口不同。）
-
-后台模式本身是干净的：实测 `open` / `eval` / `screenshot` / `click` / `type` 全程，
-页面侧 `document.hasFocus()` 恒为 `false`、`visibilityState` 恒为 `hidden`，
-用户的活动标签页索引不变。
-
-**曾经的一个坑（2026-08-23 修好）**：`--window isolated` 当时**不新开窗口**，
-行为与 `background` 一模一样，于是这里一度写着「没办法把 agent 的标签页挪出用户窗口」。
-
-它值得留在这里，因为坏法很典型——**四层各自静默地否决同一个功能**：
-
-1. 运行时白名单只认 `foreground|background` 两个值，`isolated` 一路通过 CLI 解析、
-   传到扩展、然后被那个 `if` 丢掉。标志「生效」了，行为是默认值，**零报错**。
-2. 「这个窗口是不是我自己的」靠猜（全是非 http 页面就算我的），
-   于是用户随手开的一个只有 `chrome://newtab` 的空窗口被认成了容器。
-3. 窗口终于建对了，**分组收敛**又去认领用户窗口里那个规范分组，把标签页搬了回去。
-4. 挑「用户在哪个窗口」用的是 `getAll().find(w => w.focused)`，
-   而 **Chrome 不在最前面时所有窗口的 `focused` 都是 false**——agent 从终端驱动它时
-   永远如此，于是回退到「列表里最后一个」，随机挑。
-
-每一层都不报错，所以每修一层都以为好了。**判据：一个标志「不生效但也不报错」时，
-不要只查它最表层的实现，沿着整条链路每一层都问一遍「这里会不会把它悄悄丢掉」。**
-
-**同一个功能后来又坏过第二次，坏法同构**（扩展 1.0.27，2026-08-24 修好）：
-第一个 isolated 会话正常拿到独立窗口，**开第二个时，第一个整条会话从 `sessions` 蒸发**，
-再访问 `session_not_found`，而创建第二个的那一方毫无报错。跨 agent 一样会踩。
-还有一处：adapter 命令走的是 CLI 里**另一份白名单**，它只列了两个值，
-于是 `opencli <site> <cmd> --window isolated` 报「must be one of: foreground, background」，
-而紧挨着的 help 文案却在宣传 isolated——同一个标志、两条代码路径、两套答案。
-
-**所以这个自查每次都值得做**：`--window isolated` 起的会话，
-它在 `opencli browser sessions` 里的 `windowId` 应该与默认模式会话的不同，
-默认模式那行**不该有** `[new window: …]`；并发场景下再确认一次**先开的那个还在 `sessions` 里**。
-
-如果有人报告屏幕「一直在跳」，先查有没有人用了前台；排除之后再怀疑
+如果有人报告屏幕「一直在跳」，先查有没有人省略了 `opencli browser` 的 `--window dedicated` 或显式传了 `foreground`；排除之后再怀疑
 几个任务在写同一个共享页面——那看起来像抖动，实际是法律 1 被违反了。
 
 ---
 
 <a id="batch"></a>
-## batch：一次调用跑多步
+## batch（仅 1.x CLI；2.0 已移除）
 
-`opencli browser <session> batch` 在一次 CLI 调用里执行多个浏览器操作，
-复用同一条 Page 连接，省掉每条命令各付一次的连接 → 解析 → 拆除开销。
+2.0 CLI 已移除 `opencli browser batch` 子命令。固定序列（open → wait → eval）现在有两种等价做法：
 
-```bash
-opencli browser <session> batch --commands '[
-  {"cmd": "open",  "args": ["https://example.com"]},
-  {"cmd": "wait",  "args": ["selector", ".loaded"]},
-  {"cmd": "state", "args": []}
-]'
-```
+- **Shell 侧**：顺序调用带 `--session "$S"` 的 2.0 命令（`open` → `wait` → `eval`）；
+- **JS 侧**：使用 `opencli/scripts/opencli-core.mjs` 的 `openAndEval()` / `openAndExtract()` / `batchBrowser()`（已适配 2.0，底层按顺序调用 `--session` 命令并返回同样的 `{cmd, index, ok, result?, error?}` 数组）；需要连续 CDP 覆盖（视口/降速）时用 `scripts/cdp.mjs --run`。
 
-支持 `open`、`state`、`click`、`type`、`fill`、`eval`、`wait`、`extract`、
-`screenshot`、`scroll`、`find`、`keys`、`hover`、`select`、`back`。
-
-输出是 `{cmd, index, ok, result?, error?}` 数组。默认遇错继续，
-`--stop-on-error` 改为首次失败即停。输入可以走 `--commands <json>` 或 stdin 管道。
-
-**什么时候用 batch，什么时候顺序调用：**
-
-- **固定序列**（open → wait → eval）：一律 batch。`opencli-core.mjs` 的
-  `openAndEval()` 封装了最常见的那一种。
-- **条件逻辑**（每一步决定下一步）：顺序调用才对。比如面板启动需要先读状态，
-  再决定是重试、切节点还是继续。
-- **持续交互**（调用方攥着会话，随时间发命令）：顺序调用。
-
-batch 跑在 CLI/守护进程层，**不需要**重新构建的扩展，官方商店版扩展也能用。
+（以下 1.x `batch` 契约仅在维护旧版 1.x 环境时参考：1.x 曾支持 `batch --commands '[{"cmd":"open","args":{"url":"..."}}]'` 与 `--stop-on-error`。）
 
 ---
 
@@ -381,9 +309,9 @@ adapter 命令（`opencli <site> <cmd>`）的会话名不是你起的，是运�
 每个都先刷一遍首页的标签页——像「一直在刷新首页」。**批量调用同一站点一律加
 `--site-session persistent`**：一个标签页、一个 `OpenCLI: <x>` 组、不重复导航。
 
-持久标签页**按设计保留**，不随命令结束关闭。`opencli browser site:<x> close` 关不掉它——
+持久标签页**按设计保留**，不随命令结束关闭。`opencli browser --session site:<x> close` 关不掉它——
 那条关的是 browser surface 下同名的租约，adapter surface 的 `site:<x>` 是另一把钥匙
-（租约键 = surface + 会话名）。它留到用户自己关标签页，或主线收工时的 `cleanup`。
+（租约键 = surface + 会话名）。它留到用户自己关标签页，或重启守护进程后失效。
 
 ---
 
@@ -392,8 +320,7 @@ adapter 命令（`opencli <site> <cmd>`）的会话名不是你起的，是运�
 
 ```bash
 opencli browser sessions
-#  recon-pricing   browser  owned  win379220956  https://example.com/
-#  bulk-harvest    browser  owned  win379221782  https://panel.example.com/
+# {"ok":true,"data":[{"session":"recon-pricing","surface":"browser","windowId":1788582599,"dedicated":true,"keepAlive":false}]}
 ```
 
 **`windowId` 是所有标签页归属问题的最终落点**：两个会话共用一个 windowId
@@ -403,32 +330,28 @@ opencli browser sessions
 一台机器上同时跑着两个 Chrome 进程（其中一个是别的脚本起的 headless），
 `tell application "Google Chrome"` 数出来 1 个窗口 1 个标签页，
 而同一时刻扩展握着 3 个活标签页分布在 2 个窗口里。**两边看的根本不是同一个 Chrome。**
-扩展的视角才是自动化真正作用的那个，所以问扩展。
+扩展的视角才是自动化真正作用的那个，所以问扩展（也可配 `opencli browser chrome call windows.getAll '[{"populate":true}]'` 核对窗口坐标与标签列表）。
 
-想知道用户此刻在哪个窗口：`opencli browser <临时名> bind` 绑一下他的当前标签页，
-读它的 windowId，再 `unbind`。默认模式新开的会话应该落在同一个 windowId 上。
+想知道用户此刻在哪个窗口：`opencli browser --session check-win bind` 绑一下他的当前标签页，
+读 `opencli browser sessions` 里的 `windowId`，再 `opencli browser --session check-win unbind`（不关用户标签页）。
 
 <a id="diagnosing"></a>
 ## 诊断「有东西抢了我的标签页」
 
 按这个顺序往下走，它是按「哪一条最常是真凶」排的。
 
-1. **两个任务共用了一个会话名。** 用 `opencli browser <session> tab list` 确认——
+1. **两个任务共用了一个会话名。** 用 `opencli browser --session <name> tab list` 确认——
    它应该只显示你自己开的标签页。修法是给每个任务一个不同的、描述性的名字。
 2. **一个会话被要求攥住好几个页面。** 在代码路径里找 `tab new`、`tab select`、
    `open --tab`。按法律 1 修：一页一会话。
-3. **一次无法指名目标的读取。** `get url` 没有 `--tab`。换成 `state --tab <id>`，
-   或者靠法律 1 让会话只有一个页面。
+3. **一次无法指名目标的读取。** `get url` 在一页一会话时安全；若确实多页，按法律 1 拆开会话。
 4. **握住 handle 之前就开工了。** 见法律 4。
 5. **到这一步才该怀疑站点或 CLI。**
 
 `opencli browser sessions` 列出当前全部活跃租约。**排查时先跑它**——
 它会直接告诉你有没有别人的名字在里面。
 
-`opencli browser cleanup` 释放**全部**租约并关掉它们的标签页。
-**它是主线专用**：sub agent 跑它会把兄弟 agent 正在用的标签页一起关掉，
-而那些 agent 只会看到自己的页面莫名其妙不见了——一个比会话撞名更难查的故障。
-并行扇出时，每个 agent 只 `close` 自己的会话，`cleanup` 留给父级在全部收工之后跑。
+2.0 CLI 已移除 1.x 的全量清理命令 `opencli browser cleanup`。并行扇出时，每个 agent 必须在 `finally` 里 `opencli browser --session <name> close` 释放自己的会话；父级收尾用 `opencli-core.mjs` 的 `reconcileSessions(before, { prefix })` 做差集回收，只关自己这一批，绝不碰兄弟 agent 的会话。
 
 **如果 `eval` 返回的是一个你没有导航过去的页面，几乎总是成因 1 或 2。**
 导航报成功、紧接着读到别人的 document，就是这个签名。

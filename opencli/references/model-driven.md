@@ -1,5 +1,7 @@
 # 让便宜模型替 agent 点浏览器（JEV 动作选择器）
 
+> **2.0.3 版本提示**：`opencli browser ... auto` 属于未合入 `fork/main` 的 1.x 实验分支 `feat/jev-auto`（CLI 1.12.x），**当前 OpenCLI 2.0.3-yan.1 不含 `auto` 子命令**（先跑 `opencli browser --help` 确认）。下面示例中的 `open` / `close` 已对齐 2.0 `--session` 写法；`auto` 命令行语法仅适用于安装了 `feat/jev-auto` 分支的环境。
+
 ## 先说结论
 
 - **上游 OpenCLI 没有「内置模型驱动浏览器」这个功能。** 2026-09-25 核对过：`jackwener/opencli`
@@ -40,10 +42,11 @@ TypeSafe 的 System One 决策模型：只对已枚举好的动作集合做校�
 
 ```bash
 # 密钥只从环境变量读，绝不打印、不写进命令行参数或文件
-S=my-task-$(date +%s)
-opencli browser "$S" open https://example.com
-opencli browser "$S" auto --goal "目标用一句英文写清楚" --max-steps 6
-opencli browser "$S" close
+S="my-task-nav"
+opencli browser --session "$S" --window dedicated open https://example.com
+# （以下 auto 仅在安装了 feat/jev-auto 分支的环境可用；2.0.3 未合入）
+opencli browser --session "$S" auto --goal "目标用一句英文写清楚" --max-steps 6
+opencli browser --session "$S" close
 ```
 
 `auto` 每步记录一次 JEV 选择（候选数、choice、confidence、耗时、token），
@@ -64,18 +67,18 @@ opencli browser "$S" close
 原则：**JEV 负责便宜的「选」，agent 负责贵的「想」和「确认」**。已有 adapter 或固定脚本的，
 仍优先走 adapter/脚本（第零节），JEV 循环是「没有现成路径、但每步只是挑一个链接」时的中间档。
 
-## 更彻底的接法：`opencli browser <session> auto`（已实现，2026-09-26）
+## 更彻底的接法：`opencli browser --session <name> auto`（仅 `feat/jev-auto` 1.x 分支，2.0.3 未合入）
 
 上一节的脚本原型证明了可行性；`feat/jev-auto` 分支（CLI 1.12.0，源码
-`src/browser/auto/*.ts`，`src/cli.ts` 只加最小的命令注册，尚未合入 `fork/main`，
-先 `git fetch fork` 确认合并进度）把它做成了 daemon 原生子命令，复用已有的
+`src/browser/auto/*.ts`，`src/cli.ts` 只加最小的命令注册，尚未合入 `fork/main` 或 2.0.3，
+先 `opencli browser --help` 确认）把它做成了 daemon 原生子命令，复用已有的
 snapshot/getFormState/click/fillText/setChecked，省掉每步起一个 CLI 进程，
 并且把「填表」也纳入了同一个循环——不再只是点链接。
 
-### 用法
+### 用法（1.x `feat/jev-auto` 语法；2.0.3 尚未合入）
 
 ```bash
-opencli browser <session> auto --goal "<目标>" \
+opencli browser --session <name> auto --goal "<目标>" \
   [--data payload.json]        # JSON 对象，JEV 语义映射到表单字段，值不编造
   [--max-steps 20]             # 步数上限
   [--min-confidence 0.55]      # 低于这个置信度就停，交回人工
