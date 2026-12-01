@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 
 import { judgeTask } from './judge-task.mjs';
 import { acceptanceResult, computeVerdict, conclusionLine, hasControlTokens } from './verdict.mjs';
+import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 export const DEFAULT_BRIEF_LINES = 3;
 
@@ -125,6 +126,7 @@ export function failureReport(result) {
     ...(result?.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
     ...(result?.errorObject ? { errorObject: JSON.parse(redactEvidence(result.errorObject)) } : {}),
     ...(result?.errors?.length ? { errors: JSON.parse(redactEvidence(result.errors)) } : {}),
+    ...(isFailureSignal(result?.failureSignal) ? { failureSignal: result.failureSignal } : {}),
     progress: result?.progress ? JSON.parse(redactEvidence(result.progress)) : { phase: result?.subtype ?? '执行结束', numTurns: result?.numTurns ?? null, stopReason: result?.stopReason ?? null },
     artifacts: { resultPath: result?.resultPath ?? null, logPath: result?.logPath ?? null, newCommits: result?.newCommits ?? [] },
     dirty: Boolean(result?.hasUncommittedChanges),
@@ -204,17 +206,50 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
   // 结论首行是唯一的完成度约定；Codex 回合内已解析时沿用，其它执行者从报告读。
   const statusLine = result?.reportConclusion ?? (report ? conclusionLine(report) : '');
   const preview = previewLines(result?.ok ? result?.result : redactEvidence(result?.result ?? ''), briefLines);
+  const verdict = !result?.ok && !result?.stopped ? 'fail'
+    : judged.verdict === 'fail' || judged.verdict === 'stopped' ? judged.verdict
+    : result?.ok && noProgressStop ? 'needs-review'
+    : acceptance ? acceptance.verdict
+    : result?.ok && statusLine.startsWith('失败') ? 'fail'
+    : result?.ok && (result?.yield || /^(?:部分完成|未完成|受阻|需裁定)/.test(statusLine) || result?.continueRequired) ? 'partial' : judged.verdict;
+  const pending = acceptance ? acceptance.pending : undefined;
+  let failureSignal = null;
+  if (pending !== 'handoff' && !(verdict === 'ok' && (!pending || pending === 'none') && !result?.externalWait?.waiting)) {
+    if (verdict === 'stopped') {
+      failureSignal = makeFailureSignal({ code: 'stopped', raw: result?.error || judged.note || '任务被停止', source: 'verdict' });
+    } else if (isFailureSignal(result?.failureSignal) && result.failureSignal.code !== 'unknown') {
+      failureSignal = result.failureSignal;
+    } else if (result?.yield?.type === 'blocked') {
+      const need = result.yield.need;
+      const bCode = result.yield.external ? 'external-wait' : (need === 'auth' || need === 'access') ? 'auth' : need === 'input' ? 'brief-unclear' : 'external-wait';
+      failureSignal = makeFailureSignal({ code: bCode, raw: `blocked(${need || 'unknown'}): ${result.yield.what || ''}`, source: 'yield' });
+    } else if (pending === 'external' || pending === 'downstream' || result?.externalWait?.waiting || result?.yield?.type === 'park' || result?.yield?.external) {
+      failureSignal = makeFailureSignal({ code: 'external-wait', raw: result?.externalWait?.reason || pending || 'external-wait', source: 'verdict' });
+    } else if (noProgressStop) {
+      failureSignal = makeFailureSignal({ code: result?.zeroToolStreak >= 2 ? 'zero-tool' : 'no-progress', raw: result?.continueStop || '无进展停续做', source: 'verdict' });
+    } else if (judged.reasonCode) {
+      failureSignal = makeFailureSignal({ code: judged.reasonCode, raw: judged.note || judged.reasonCode, source: 'verdict' });
+    } else if (acceptance && (acceptance.counts?.failed > 0 || acceptance.counts?.missing > 0)) {
+      failureSignal = makeFailureSignal({ code: 'acceptance-gap', raw: `acceptance failed=${acceptance.counts.failed} missing=${acceptance.counts.missing}`, source: 'verdict' });
+    } else if (/^需裁定(?:$|[：:，,。\s（(])/.test(statusLine)) {
+      failureSignal = makeFailureSignal({ code: 'brief-unclear', raw: statusLine, source: 'verdict' });
+    } else if (isFailureSignal(result?.failureSignal)) {
+      failureSignal = result.failureSignal;
+    } else if (verdict === 'partial' || verdict === 'needs-review') {
+      failureSignal = makeFailureSignal({ code: 'acceptance-gap', raw: statusLine || judged.note || verdict, source: 'verdict' });
+    } else {
+      failureSignal = makeFailureSignal({ code: 'unknown', raw: result?.error || judged.note || verdict, source: 'verdict' });
+    }
+  }
   return {
     ok: Boolean(result?.ok),
-    verdict: !result?.ok && !result?.stopped ? 'fail'
-      : judged.verdict === 'fail' || judged.verdict === 'stopped' ? judged.verdict
-      : result?.ok && noProgressStop ? 'needs-review'
-      : acceptance ? acceptance.verdict
-      : result?.ok && statusLine.startsWith('失败') ? 'fail'
-      : result?.ok && (result?.yield || /^(?:部分完成|未完成|受阻|需裁定)/.test(statusLine) || result?.continueRequired) ? 'partial' : judged.verdict,
-    ...(acceptance ? { pending: acceptance.pending } : {}),
+    verdict,
+    ...(pending !== undefined ? { pending } : {}),
     ...(acceptance?.counts ? { acceptanceCounts: acceptance.counts } : {}),
     verdictNote: !result?.ok ? null : noProgressStop ? '无进展停续做，交派单方裁定' : judged.note ?? null,
+    ...(judged.reasonCode ? { verdictReason: judged.reasonCode } : {}),
+    ...(noProgressStop ? { noProgress: true } : {}),
+    ...(failureSignal ? { failureSignal } : {}),
     durationMs: result?.durationMs ?? null,
     sdkDurationMs: result?.sdkDurationMs ?? null,
     totalCostUsd: result?.totalCostUsd ?? null,

@@ -64,7 +64,7 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
     let state = rec.slotRunId && queueRecord(rec.slotRunId)?.state === 'parked' ? 'parked' : 'running';
     if (rec.finished) {
       const log = rec.logPath && existsSync(rec.logPath) ? readFileSync(rec.logPath, 'utf8') : '';
-      state = rec.verdict ? rec.verdict === 'ok' ? 'done' : 'failed' : /\] done error/.test(log) ? 'failed' : 'done';
+      state = rec.verdict ? rec.verdict === 'ok' ? 'done' : 'failed' : /^\[agent-fleet[^\]]*\] done error\b/m.test(log) ? 'failed' : 'done';
     }
     rows.push({
       runId: rec.runId,

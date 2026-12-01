@@ -320,7 +320,7 @@ async function cmdJudge(argv) {
   } else {
     printJudgeResultHuman(result);
   }
-  if (process.env.FLEET_DETACHED_RUN_ID) process.send?.({ brief: { model: 'jev', verdict: result.ok ? 'ok' : 'fail', ok: result.ok }, resultText: JSON.stringify(result, null, 2) });
+  if (process.env.FLEET_DETACHED_RUN_ID) process.send?.({ brief: { model: 'jev', verdict: result.ok ? 'ok' : 'fail', ok: result.ok, ...(result.failureSignal ? { failureSignal: result.failureSignal } : {}), ...(result.failureReport ? { failureReport: result.failureReport } : {}) }, resultText: JSON.stringify(result, null, 2) });
   process.exitCode = result.ok ? 0 : 1;
 }
 
