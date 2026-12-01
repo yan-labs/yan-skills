@@ -48,4 +48,26 @@ put('wait-all.yield', { type: 'park', until: 'all:' + JSON.stringify(['after:2h'
 assert.equal((await health({ runId: 'wait-all', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 45 * 60_000 })).category, 'valid-wait');
 put('wait-all-past.yield', { type: 'park', until: 'all:' + JSON.stringify(['after:10m', 'file:nonexistent']), at: longParkBase, timeoutMs: 7200_000, say: '组合等待' });
 assert.equal((await health({ runId: 'wait-all-past', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 20 * 60_000 })).category, 'valid-wait', '组合等待过了时间点仍按普通 30 分钟规则');
+// 评审团触发提示：活跃 >=3h、累计 challenge >=2、no-progress >=1h 提示，valid-wait/dead/purge 豁免
+const panelNow = at + 4 * 3600_000;
+const slow = await health({ runId: 'slow-task', name: 'search-prod', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 3.5 * 3600_000).toISOString() }, { now: panelNow });
+assert.deepEqual(slow.panelHints, ['活跃3.5h']);
+const waited = await health({ runId: 'waited-task', name: 'search-prod', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 3.5 * 3600_000).toISOString(), waitMs: 2 * 3600_000 }, { now: panelNow });
+assert.deepEqual(waited.panelHints, []);
+const exempt = await health({ runId: 'purge-task', name: 'bin-prod-purge', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 5 * 3600_000).toISOString() }, { now: panelNow });
+assert.deepEqual(exempt.panelHints, []);
+const deadSlow = await health({ runId: 'dead-slow', name: 'search-prod', status: 'running', pid: 99999999, startedAt: new Date(panelNow - 5 * 3600_000).toISOString() }, { now: panelNow });
+assert.deepEqual(deadSlow.panelHints, []);
+put('wait-long.yield', { type: 'park', until: 'after:5h', at: panelNow - 4 * 3600_000, timeoutMs: 5 * 3600_000, say: '到点再查' });
+const validLong = await health({ runId: 'wait-long', name: 'search-prod', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 4 * 3600_000).toISOString() }, { now: panelNow });
+assert.equal(validLong.category, 'valid-wait');
+assert.deepEqual(validLong.panelHints, []);
+writeFileSync(join(dir, 'chal-task.asks'),
+  JSON.stringify({ id: 'c1', runId: 'chal-task', kind: 'challenge', text: '方向疑点1', at: new Date(panelNow - 1200_000).toISOString() }) + '\n' +
+  JSON.stringify({ id: 'c2', runId: 'chal-task', kind: 'challenge', text: '方向疑点2', at: new Date(panelNow - 600_000).toISOString() }) + '\n');
+writeFileSync(join(dir, 'chal-task.inbox'), JSON.stringify({ type: 'say', askId: 'c1', text: 'reply' }) + '\n');
+const challenged = await health({ runId: 'chal-task', name: 'search-prod', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 1800_000).toISOString() }, { now: panelNow });
+assert.deepEqual(challenged.panelHints, ['challenge×2']);
+const stalledLong = await health({ runId: 'stalled-long', name: 'search-prod', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 1.5 * 3600_000).toISOString(), genericSupervision: { hits: ['stalled'], progressAt: panelNow - 3600_000 } }, { now: panelNow });
+assert.deepEqual(stalledLong.panelHints, ['持续无进展']);
 rmSync(dir,{recursive:true,force:true}); console.log('PASS queue health');

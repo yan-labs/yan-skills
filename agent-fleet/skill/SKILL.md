@@ -57,6 +57,7 @@ printf '%s\n' "## 入口" "仓库: $PWD" "## 做到什么算完成" "1. 核对 R
 ## 监督、插话与清理
 
 - **巡检与异议**：运行 `fleet-go patrol --summary`，优先处理 `[CHALLENGE]` 异议与超时未答 ask，其次处理 `dead` / `no-progress` / `stale-wait` / `orphan`；详规见 [巡检与换班](references/patrol-and-handoff.md)。
+- **评审团**：难单久拖或反复返工命中触发条件时，主线程按 [评审团](references/review-panel.md) 派多视角只读评委（`--scene review-panel`）做减法，汇总后用 `fleet say` / `fleet-go amend` 下发裁定。
 - **插话与修订**：在途任务用 `fleet say <runId> "..."`；同时更新 brief 用 `fleet-go amend <名> "<补充>" --say`（旧版本自动归档到 `.brief.history.md`）。Codex 优先同轮 steer，Grok 经 session 续跑，Claude 与 `agy` 经 inbox 投递。
 - **清理**：普通历史清理默认 7 天，`fleet-go clean --older-than 7d`；证据与备份按 [操作细则](references/operations.md#清理) 单独核实。
 - **GCP 工作区（实验）**：配置 `.gcpx.json` 并用 `gcpx ws new/run/rm` 管理远端重活工作区；实验开关 `FLEET_GCP_WORKSPACE_EXPERIMENTAL=1` + `--workspace gcp`，失败不静默回退本机，不用于生产发布。详见源码仓 `agent-fleet/gcpx.example.json` 与 [CLI 参考](references/fleet-go.md)。
@@ -66,6 +67,7 @@ printf '%s\n' "## 入口" "仓库: $PWD" "## 做到什么算完成" "1. 核对 R
 - [派单纪律](references/dispatch-discipline.md) · 写五段式 brief、质疑机制、独立复核与派单复盘。
 - [fleet-go](references/fleet-go.md) · 参数、上下文指针（`--skill` / `context-map.json`）、场景、工作树与改派。
 - [巡检与换班](references/patrol-and-handoff.md) · 巡检、park、无进展监督、长单安全换会话与交班。
+- [评审团](references/review-panel.md) · 难单/久拖/反复返工时的多视角减法评审、触发条件与裁定模板。
 - [记忆规范](references/memory.md) · 规则去重、归属与整理触发点。
 - [换手顺位](references/fallback-chains.md) · 执行者不可用或需要应用内工具时读。
 - [操作细则](references/operations.md) · 后台启动、清理、插话和网页通道。
