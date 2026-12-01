@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * cf-search-for-agents.mjs —— 查询或开启 Cloudflare 各 zone 的 Search for Agents（同时回读 content_converter 状态）。
- * 用法：node cf-search-for-agents.mjs status|enable [--zones domain1,domain2] [--allow-metered]
+ * 用法：node cf-search-for-agents.mjs status|enable|disable [--zones domain1,domain2] [--allow-metered]
  * 凭据：经 lib-cf-auth.mjs 读取 CLOUDFLARE_EMAIL + CLOUDFLARE_API_KEY；自动校验单账号范围与 Workers Paid 订阅。
  * 计费护栏：未显式传入 --allow-metered 时 enable 不改设置，防止按量计费在未确认额度前被开启。
  * Cloudflare zone settings API: https://developers.cloudflare.com/api/resources/zones/subresources/settings/
@@ -10,13 +10,13 @@
  */
 import { cfAuthHeaders } from './lib-cf-auth.mjs';
 const [action,...rawArgs] = process.argv.slice(2);
-const usage = 'Usage: cf-search-for-agents.mjs status|enable [--zones domain1,domain2] [--allow-metered]';
+const usage = 'Usage: cf-search-for-agents.mjs status|enable|disable [--zones domain1,domain2] [--allow-metered]';
 if (action === '--help' || action === '-h') {
   console.log(usage); process.exit(0);
 }
 const metered=rawArgs.includes('--allow-metered');
 const args=rawArgs.filter(x=>x!=='--allow-metered');
-if (!['status','enable'].includes(action) || (args.length && (args.length!==2 || args[0]!=='--zones' || !args[1]))) {
+if (!['status','enable','disable'].includes(action) || (args.length && (args.length!==2 || args[0]!=='--zones' || !args[1]))) {
   console.error(usage); process.exit(2);
 }
 const filter = args[1]?.split(',').map(x=>x.trim());
@@ -46,7 +46,35 @@ for(let page=1;;page++){
  const j=await api(instanceBase+'?per_page=100&page='+page);
  if(!Array.isArray(j.result)) throw Error('Unexpected instance list format');
  instances.push(...j.result);
- if(instances.length>=j.result_info.total_count || !j.result.length) break;
+ if(typeof j.result_info?.total_count!=='number') throw Error('Missing instance pagination count');
+ if(instances.length>=j.result_info.total_count) break;
+ if(!j.result.length) throw Error('Incomplete instance pagination');
+}
+if(action==='disable'){
+ const results=[];
+ for(const z of selected){
+   const path='/zones/'+z.id+'/settings/search_for_agents';
+   let error=null;
+   try { const before=(await api(path)).result; if(before.value!=='off') await api(path,'PATCH',{value:'off'}); }
+   catch(e){error=e.message;}
+   const after=await read(path);
+   results.push({zone:z.name,search:after.value,error:error||after.error||null});
+ }
+ const targets=instances.filter(i=>typeof i.id==='string' && i.id.startsWith('search-for-agents-') && (!filter || selected.some(z=>i.id==='search-for-agents-'+z.id || i.id.startsWith('search-for-agents-'+z.id+'-'))));
+ const deleted=[];
+ for(const i of targets){try{await api(instanceBase+'/'+encodeURIComponent(i.id),'DELETE');deleted.push({id:i.id,ok:true});}catch(e){deleted.push({id:i.id,ok:false,error:e.message});}}
+ const remaining=[];
+ for(let page=1;;page++){
+   const j=await api(instanceBase+'?per_page=100&page='+page);
+   if(!Array.isArray(j.result)||typeof j.result_info?.total_count!=='number') throw Error('Invalid instance pagination');
+   remaining.push(...j.result);
+   if(remaining.length>=j.result_info.total_count) break;
+   if(!j.result.length) throw Error('Incomplete instance pagination');
+ }
+ const left=remaining.filter(i=>typeof i.id==='string' && i.id.startsWith('search-for-agents-') && (!filter || selected.some(z=>i.id==='search-for-agents-'+z.id || i.id.startsWith('search-for-agents-'+z.id+'-'))));
+ console.log(JSON.stringify({zones:results,deleted,remaining:left.map(i=>i.id),otherInstances:remaining.filter(i=>!i.id.startsWith('search-for-agents-')).map(i=>i.id)},null,2));
+ if(results.some(r=>r.search!=='off')||deleted.some(d=>!d.ok)||left.length)process.exitCode=1;
+ process.exit();
 }
 const rows=[];
 for(const z of selected){
