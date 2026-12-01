@@ -196,7 +196,12 @@ function link() {
   goToLinks()
   if (linked()) return "已关联"
   goToLinks()
-  const choices = drawer().filter(x=>x.domain===domain)
+  let choices = drawer().filter(x=>x.domain===domain)
+  while (!choices.length && evaluate("const n=[...document.querySelectorAll(\"mat-paginator button[class*=paginator-navigation-next]\")].at(-1);return !!n && !n.disabled && n.getAttribute(\"aria-disabled\")!==\"true\"") === "true") {
+    click("[...document.querySelectorAll(\"mat-paginator button[class*=paginator-navigation-next]\")].at(-1)", "下一页")
+    pause(1000)
+    choices = JSON.parse(evaluate(`return JSON.stringify([...document.querySelectorAll(\'tr,[role="row"],mat-row\')].map(x=>({name:(x.querySelector(\'[class*="column-propertyName"]\')?.innerText||\'\').trim(),checkbox:!!x.querySelector(\'input[type="checkbox"],[role="checkbox"]\')})).filter(x=>x.name))`)).map(x=>({name:x.name,domain:host(x.name),linked:!x.checkbox})).filter(x=>x.domain===domain)
+  }
   if (choices.length !== 1) throw new Error(`${domain} 的 GSC 资源匹配 ${choices.length} 个，停止提交`)
   if (choices[0].linked) throw new Error(`${domain} 已关联其他 GA4 媒体资源`)
   const row = `[...document.querySelectorAll('tr,[role="row"],mat-row')].filter(x=>{const c=x.querySelector('[class*="column-propertyName"]');return c && (c.innerText||'').trim()===${JSON.stringify(choices[0].name)}})`
