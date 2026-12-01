@@ -830,8 +830,13 @@ def ensure_principles(text):
 
 def project_root(path):
     path = Path(path).expanduser().resolve()
-    return next((root for root in (path, *path.parents)
-                 if any((root / marker).is_dir() for marker in ('.agent-fleet', '.rankup'))), None)
+    home = Path.home().resolve()
+    for root in (path, *path.parents):
+        if root == home:
+            break
+        if any((root / marker).is_dir() for marker in ('.agent-fleet', '.rankup')):
+            return root
+    return None
 
 
 def resolve_project(explicit=None, repo=None):
@@ -983,6 +988,13 @@ def machine_checks(source, config):
             dest = shlex.quote(str(link))
             print(f'Skill {name}：软链目标有差异；移走旧安装后修复：test ! -e {dest} && test ! -L {dest} && '
                   f'ln -s {shlex.quote(str(expected))} {dest}')
+
+    skill_source = Path.home() / '.agents/skills'
+    for target in (Path.home() / '.codex/skills', Path.home() / '.claude/skills',
+                   Path.home() / '.gemini/config/skills', Path.home() / '.grok/skills'):
+        missing = [p.name for p in skill_source.iterdir() if (p / 'SKILL.md').is_file()
+                   and not (target / p.name / 'SKILL.md').is_file()] if skill_source.is_dir() else []
+        print(f'Skill 目录 {target}：' + (f'缺少 {len(missing)} 项；运行全局 link.sh --check 检查' if missing else '完整'))
 
     script = Path(config) / 'link.sh'
     if script.is_file():
@@ -1873,7 +1885,6 @@ def new(args, prepare=False):
     pitfalls = args.pitfalls.split(',') if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
     if args.pitfalls is None and 'deploy-prod' in auth:
-        pitfalls.append('pnpm-entry')
         pitfalls.extend(p.stem[8:] for p in BLOCKS.glob('pitfall-deploy-*.md'))
     if any(p not in PITFALLS and not (BLOCKS / ('pitfall-' + p + '.md')).exists() for p in pitfalls if p):
         raise ValueError('未知已知坑块。')
@@ -1910,14 +1921,35 @@ def new(args, prepare=False):
         if not strict_dispatch() and not content.startswith(('## ', '动作:', '动作：')):
             content = '## 正文\n' + content
         parts.append(content)
+    pointers = []
+    repo_path = entry_repo(body)
+    if repo_path:
+        repo_dir = Path(repo_path).expanduser().resolve()
+        for candidate in (repo_dir / 'AGENTS.md', repo_dir / 'CLAUDE.md', repo_dir / 'README.md'):
+            if candidate.is_file(): pointers.append(candidate)
     if project:
-        general = project / '.agent-fleet/README.md'
-        if general.is_file():
-            lines = general.read_text().splitlines()
-            if len(lines) > 60:
-                print(f'警告：{general} 超过 60 行，已截断。', file=sys.stderr)
-            # Quote project guidance so its headings and fields cannot satisfy brief gates.
-            parts.append('## 项目派单总则\n' + '\n'.join('> ' + line for line in lines[:60]))
+        for candidate in (project / '.agent-fleet/README.md', project / '.rankup/README.md'):
+            if candidate.is_file(): pointers.append(candidate)
+    mapped_skills = []
+    context_map = project / '.agent-fleet/context-map.json' if project else None
+    if context_map and context_map.is_file():
+        mapping = json.loads(context_map.read_text())
+        if not isinstance(mapping, dict) or any(not isinstance(mapping.get(k, []), list) or any(not isinstance(v, str) for v in mapping.get(k, [])) for k in ('skills', 'documents')):
+            raise ValueError('context-map.json 的 skills 和 documents 必须是字符串数组')
+        mapped_skills = mapping.get('skills', [])
+        for doc in mapping.get('documents', []):
+            candidate = Path(doc).expanduser()
+            candidate = (candidate if candidate.is_absolute() else project / candidate).resolve()
+            if not candidate.is_file(): raise ValueError('找不到项目文档：' + str(candidate))
+            pointers.append(candidate)
+    for skill in dict.fromkeys([*mapped_skills, *args.skill]):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', skill):
+            raise ValueError('Skill 名称无效：' + skill)
+        candidate = Path.home() / '.agents/skills' / skill / 'SKILL.md'
+        if not candidate.is_file(): raise ValueError('找不到 Skill：' + str(candidate))
+        pointers.append(candidate)
+    if pointers:
+        parts.append('## 自动补充的开工前先看\n请先按任务需要阅读：\n' + '\n'.join('- ' + str(p) for p in dict.fromkeys(pointers)))
     if args.make:
         parts.append('## 产物要求\n' + block('make-' + args.make, {'OUTDIR': '/tmp/' + args.name + '/'}))
         if args.make == 'image':
@@ -2170,6 +2202,7 @@ def build_parser():
     p.add_argument('--auth')
     p.add_argument('--scene', help='项目场景，逗号分隔；none 跳过自动匹配')
     p.add_argument('--project', help='场景所属项目根目录')
+    p.add_argument('--skill', action='append', default=[], help='执行前要读的 Skill 名称，可重复')
     p.add_argument('--no-lint', action='store_true', help='仅豁免样板 lint，仍检查入口与授权')
     p.add_argument('--worktree', nargs='?', const='')
     p.add_argument('--workspace', choices=['gcp', 'local'], help='工作区位置；实验开关开启时编码单默认 gcp，否则默认 local')

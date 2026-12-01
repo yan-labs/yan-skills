@@ -31,6 +31,8 @@ assert.match(args, /直接在回复中给出最终文本，不读写文件、不
 assert.match(args, /REPORT 由调用方回填/);
 assert.match(args, /--effort\nxhigh/);
 assert.doesNotMatch(args, /--model|dangerously-skip-permissions/);
+await runAgy({ prompt:'执行', cwd:dir, agent:true });
+assert.doesNotMatch(readFileSync(join(dir, 'args'), 'utf8'), /--disable-slash-commands/);
 process.env.FLEET_AGY_MODEL = 'gemini-4-neon-high';
 await runAgy({ prompt:'写 REPORT 文件', cwd:dir, noVoice:true, effort:'xhigh' });
 const modelArgs = readFileSync(join(dir, 'args'), 'utf8');

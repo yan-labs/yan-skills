@@ -130,7 +130,7 @@ export function watchBinding(rec) {
 
 export function ask(id, { kind = 'help', text, wait = false, timeout, review } = {}) {
   validId(id);
-  if (!['help', 'shared', 'decision', 'review', 'resource'].includes(kind) || !text?.trim()) throw new Error('ask 需要 --kind help|shared|decision 和问题。');
+  if (!['help', 'shared', 'decision', 'review', 'resource', 'challenge'].includes(kind) || !text?.trim()) throw new Error('ask 需要 --kind help|shared|decision 和问题。');
   const rec = { type: 'ask', id: randomUUID(), runId: id, kind, text: redactEvidence(text), ...(review ? { review: { repo: redactEvidence(review.repo), ranges: review.ranges.map(redactEvidence), focus: redactEvidence(review.focus) } } : {}), at: new Date().toISOString() };
   // Install the reply wait before publishing the question so a fast say cannot race it.
   const park = wait && writeYield(id, { type: 'park', until: 'reply', timeout: timeout || '30m', say: `答复后继续：${text}` });

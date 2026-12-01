@@ -52,7 +52,8 @@ export function pendingFor(id, getReviewRecords = records) {
 }
 export function allPending() {
   if (!existsSync(runsDir())) return [];
-  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pendingFor(n.slice(0, -5)));
+  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pendingFor(n.slice(0, -5)))
+    .sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || String(a.at).localeCompare(String(b.at)));
 }
 
 export function expireAsks(olderMs, now = Date.now()) {

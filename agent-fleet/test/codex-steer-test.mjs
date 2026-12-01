@@ -11,7 +11,7 @@ import { readPidRecord, processCommand } from '../src/pid.mjs';
 import { buildBrief, formatBriefHuman } from '../src/brief.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-codex-steer-'));
-const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME'];
+const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS'];
 const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
 process.env.HTTPS_PROXY = process.env.FLEET_EXPECTED_PROXY = 'http://127.0.0.1:19876';
 const mock = join(scratch, 'codex-mock');
@@ -26,6 +26,7 @@ trace({ nodeProxy: process.env.NODE_USE_ENV_PROXY, proxyInherited: process.env.H
 process.on('SIGINT', () => { trace({ signal: 'SIGINT' }); process.exit(130); });
 if (args[0] === 'app-server') {
   if (mode === 'app-fail' || mode === 'app-fail-slow') { process.stderr.write('mock app-server unavailable\n'); process.exit(2); }
+  let starts = 0, threads = 0;
   const complete = () => {
     send({ method: 'thread/tokenUsage/updated', params: { tokenUsage: { total: { totalTokens: 17 } } } });
     send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'commentary', text: '处理中' } } });
@@ -49,10 +50,24 @@ if (args[0] === 'app-server') {
       if (req.params.threadId === 'invalid-thread') send({id:req.id,error:{code:-32000,message:'session not found'}});
       else send({id:req.id,result:{thread:{id:req.params.threadId}}});
     }
-    if (req.method === 'thread/start') send({ id: req.id, result: { thread: { id: 'thread-one' } } });
+    if (req.method === 'thread/start') send({ id: req.id, result: { thread: { id: mode.startsWith('rollover') ? 'thread-' + (++threads) : 'thread-one' } } });
     if (req.method === 'turn/start') {
+      starts++;
       send({ id: req.id, result: { turn: { id: 'turn-one' } } });
       send({ method: 'turn/started', params: { turn: { id: 'turn-one' } } });
+      if (mode.startsWith('rollover')) {
+        if (starts === 1) {
+          send({method:'item/started',params:{item:{id:'tool-one',type:'commandExecution'}}});
+          send({method:'item/completed',params:{item:{id:'tool-one',type:'commandExecution'}}});
+          setTimeout(complete, 400);
+        }
+        else if (starts === 2) setTimeout(() => {
+          const text = mode === 'rollover-bad' ? '不完整' : '安全点：无进行中的外部写入\n现状与证据：完成一部分\n已定决策：保留\n坑与勿重做：无\n剩余目标：完成任务\n下一步：执行';
+          send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text}}});
+          send({method:'turn/completed',params:{turn:{id:'turn-one',status:'completed'}}});
+        }, 25);
+        else { fs.writeFileSync(process.env.FLEET_ROLLOVER_REPORT, '## 结论\nV1｜已过｜完成\n'); setTimeout(complete, 25); }
+      }
       if (mode === 'normal' || mode === 'archive-fail') setTimeout(complete, 25);
       if (mode === 'child-completes') {
         send({method:'turn/started',params:{threadId:'child-thread',turn:{id:'child-turn'}}});
@@ -78,7 +93,7 @@ if (args[0] === 'app-server') {
         send({ id: req.id, error: { code: -32000, message: 'mock steer rejected' } });
         send({ method: 'turn/completed', params: { turn: { id: 'turn-one', status: 'failed', error: { message: 'mock genuine failure' } } } });
       }
-      else { send({ id: req.id, result: {} }); setTimeout(complete, 25); }
+      else { send({ id: req.id, result: {} }); if (!mode.startsWith('rollover')) setTimeout(complete, 25); }
     }
   });
 } else {
@@ -123,7 +138,10 @@ async function scenario(mode, { backend, say, stop, resume, review = false, low 
   process.env.FLEET_STEER_TEST_TRACE = join(scratch, `${runId}.trace`);
   if (backend) process.env.FLEET_CODEX_BACKEND = backend;
   else delete process.env.FLEET_CODEX_BACKEND;
-  const pending = runCode({ noContinue: true, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mock, resume, review, low, high, xhigh, max, simple, sol, luna, fast });
+  process.env.FLEET_ROLLOVER_REPORT = join(scratch, `${runId}.report`);
+  if (mode.startsWith('rollover')) writeFileSync(process.env.FLEET_ROLLOVER_REPORT, '## 结论\nV1｜未过｜未完成\n');
+  const rolloverBrief = mode.startsWith('rollover') ? `\n## 验收\nV1 完成任务｜owner：本单\n` : '';
+  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mock, resume, review, low, high, xhigh, max, simple, sol, luna, fast });
   if (say || stop) {
     for (let attempt = 0; attempt < 500; attempt++) {
       if (existsSync(process.env.FLEET_STEER_TEST_TRACE) && readFileSync(process.env.FLEET_STEER_TEST_TRACE, 'utf8').includes(waitFor)) break;
@@ -144,6 +162,15 @@ try {
   inbox.pump(); inbox.pump(); inbox.stop();
   assert.deepEqual(deliveries.map(entry => entry.text), ['新指令']);
 
+  process.env.FLEET_HANDOFF_ACTIVE_MS = '1';
+  const rollover = await scenario('rollover');
+  assert.equal(rollover.trace.filter(x => x.method === 'thread/start').length, 2);
+  assert.equal(rollover.trace.filter(x => x.method === 'turn/start').length, 3);
+  assert.match(JSON.stringify(rollover.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);
+  const rolloverBad = await scenario('rollover-bad');
+  assert.equal(rolloverBad.trace.filter(x => x.method === 'thread/start').length, 1);
+  assert.match(rolloverBad.result.handoffError, /交接回合/);
+  delete process.env.FLEET_HANDOFF_ACTIVE_MS;
   const childCompletes = await scenario('child-completes');
   assert.equal(childCompletes.result.result,'任务完成','child final cannot replace root result');
   assert.equal(childCompletes.result.numTurns,1,'child turn is not counted as our turn');

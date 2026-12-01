@@ -156,7 +156,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const stages = stageState(sourceId, prompt);
   saveStages(runId, stages);
   const persistStages = () => { saveStages(sourceId, stages); saveStages(runId, stages); };
-  let thresholdSent = false, activeSince = Date.now(), activeElapsed = 0;
+  let thresholdSent = false, lastHandoffReminder = 0, activeSince = Date.now(), activeElapsed = 0;
 
   let offsetQueue = [], drain = Promise.resolve(), activeDescendants = [], sayInterrupted = false;
   const pendingAsks = new Set();
@@ -718,7 +718,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         metadata.resumeCount++;
         record();
       };
-      let threshold;
+      let threshold, checkpointPending = false;
       try {
         await connect(resume);
         let nextPrompt = resume ? stages.anchor : fullPrompt;
@@ -740,10 +740,10 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             record();
           }
           const tokens = metadata.usage?.last?.totalTokens || metadata.usage?.total?.totalTokens || 0;
-          if (!thresholdSent && !yielding && turnId && !completed && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 150000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 7200000))) {
-            thresholdSent = true;
+          if (!yielding && turnId && !completed && (!thresholdSent || Date.now() - lastHandoffReminder >= 300000) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
+            thresholdSent = true; lastHandoffReminder = Date.now();
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
-              input: textInput('已到交接提示阈值；这不是强停。到阶段边界写五项交接单并 fleet handoff；没有阶段计划先 fleet plan 提交计划后直接继续，不等批准。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
+              input: textInput('已到换会话阈值。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；不要开启新的外部写入。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
           }
         }, 250);
         while (true) {
@@ -785,9 +785,27 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             await rpc('thread/archive', { threadId: metadata.threadId });
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
-            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; record();
+            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; metadata.usage = null; record();
           }
           if (yielded?.blocked) break;
+          if (checkpointPending) {
+            const checkpoint = readFileSync(resultPath, 'utf8').trim();
+            const sections = ['现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步'];
+            if (turnUsedTool || !checkpoint.includes('安全点：无进行中的外部写入') || sections.some(section => !new RegExp(section + '[：:]\\s*[^\\s]').test(checkpoint))) {
+              outcome = { error: new Error('安全换会话失败：交接回合使用工具或缺少必需内容') };
+              metadata.handoffError = outcome.error.message; record();
+              break;
+            }
+            stages.latest = checkpoint; stages.baton++; persistStages();
+            await rpc('thread/archive', { threadId: metadata.threadId });
+            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+            metadata.threadId = metadata.sessionId = fresh.thread.id;
+            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; checkpointPending = false; metadata.usage = null;
+            nextPrompt = stages.anchor + '\n\n最新交接单：\n' + checkpoint + '\n先核对原始目标和本阶段边界，再按下一步继续。';
+            turnUsedTool = false; record();
+            log(fleetEvent('handoff'));
+            continue;
+          }
           if (yielded?.prompt) {
             zeroToolStreak = 0;
             if (yielded.parked) stagnant = 0;
@@ -851,13 +869,18 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           if (!state.acceptance && metadata.continueRequired && !metadata.continueStop && stagnant >= 2) metadata.continueStop = NO_PROGRESS_STOP;
           record();
           if (!metadata.continueRequired || metadata.continueStop) break;
+          if (thresholdSent && completed?.status === 'completed') {
+            checkpointPending = true; turnUsedTool = false;
+            nextPrompt = '已到安全换会话阈值。当前回合已结束；不要调用任何工具或执行操作，只输出交接，必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。逐项写明具体内容，保留原任务和授权边界。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”；否则写明未完成操作，不得声称安全。';
+            continue;
+          }
           metadata.continueCount++;
           nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${missing.map(item => `- ${item}`).join('\n')}\n只做 brief 已授权范围；做完更新报告七节及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
           turnUsedTool = false;
           log(`[codex] 续做 ${metadata.continueCount} 次`);
         }
-        if (completed?.status === 'completed' || metadata.yield?.external) outcome = { code: 0 };
-        else outcome = { error: new Error(completed?.error?.message || `Codex turn ${completed?.status || 'disconnected'}`) };
+        if (!outcome && (completed?.status === 'completed' || metadata.yield?.external)) outcome = { code: 0 };
+        else if (!outcome) outcome = { error: new Error(completed?.error?.message || `Codex turn ${completed?.status || 'disconnected'}`) };
       } catch (error) {
         if (remoteEnvironment) throw new Error(`GCP workspace execution unavailable: ${error.message}`, { cause: error });
         fallback(`app-server unavailable: ${error.message}; exec${metadata.threadId ? ' resume' : ''}`);
