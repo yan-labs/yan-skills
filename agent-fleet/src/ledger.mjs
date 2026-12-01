@@ -33,13 +33,21 @@ export function readLedger(path = ledgerPath()) {
   return rows;
 }
 
-/** 复核方在回复/报告里写的机读尾注:`LEDGER: blockers=<n> verdict=<pass|fail|partial>`,多行取最后一条。 */
+/** 复核结论解析：兼容历史机读尾注 `LEDGER: blockers=<n> verdict=<pass|fail|partial>`，并支持自然中文复核结论。 */
 export function parseTrailer(text) {
   const re = /^[ \t]*LEDGER:[ \t]*blockers=(\d+)[ \t]+verdict=(pass|fail|partial)[ \t]*$/gim;
   const s = String(text ?? '');
   let last = null;
   for (let m = re.exec(s); m; m = re.exec(s)) last = m;
-  return last ? { blockers: Number(last[1]), verdict: last[2].toLowerCase() } : null;
+  if (last) return { blockers: Number(last[1]), verdict: last[2].toLowerCase() };
+  const conclusion = s.match(/^## 结论(?:与判断)?[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? s;
+  if (/不可放行|不放行|需修复后放行/.test(conclusion)) {
+    const n = conclusion.match(/(?:必修(?:项)?[：:\s]*(\d+)|(\d+)\s*(?:项|条|个)必修)/);
+    return { blockers: Math.max(1, Number(n?.[1] ?? n?.[2] ?? 1)), verdict: 'fail' };
+  }
+  if (/只能部分判断|部分复核/.test(conclusion)) return { blockers: 0, verdict: 'partial' };
+  if (/无必修|没有必修|0\s*(?:项|条|个)?必修|可放行|建议放行|复核通过/.test(conclusion)) return { blockers: 0, verdict: 'pass' };
+  return null;
 }
 
 export function executorOf(model = '', resolved = '') {

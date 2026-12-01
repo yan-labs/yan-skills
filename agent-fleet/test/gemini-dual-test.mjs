@@ -32,13 +32,45 @@ assert.match(args, /REPORT 由调用方回填/);
 assert.match(args, /--effort\nxhigh/);
 assert.doesNotMatch(args, /--model|dangerously-skip-permissions/);
 await runAgy({ prompt:'执行', cwd:dir, agent:true });
-assert.doesNotMatch(readFileSync(join(dir, 'args'), 'utf8'), /--disable-slash-commands/);
+const agentArgs = readFileSync(join(dir, 'args'), 'utf8');
+assert.doesNotMatch(agentArgs, /--disable-slash-commands/);
+assert.match(agentArgs, /按 brief 授权范围执行/);
+assert.doesNotMatch(agentArgs, /不提交、不推送/);
 process.env.FLEET_AGY_MODEL = 'gemini-4-neon-high';
 await runAgy({ prompt:'写 REPORT 文件', cwd:dir, noVoice:true, effort:'xhigh' });
 const modelArgs = readFileSync(join(dir, 'args'), 'utf8');
 assert.match(modelArgs, /--model\ngemini-4-neon-high/);
 assert.doesNotMatch(modelArgs, /--effort/);
 delete process.env.FLEET_AGY_MODEL;
+// 验证 agy agent 模式支持 watchInbox 实时插话投递
+const sayRunId = '2026-12-01T00-00-00-000Z-agy-say-test';
+const sayCalls = join(dir, 'agy-say-calls.log');
+writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh
+printf '%s\\n' "$@" >> '${sayCalls}'
+printf '---TURN---\\n' >> '${sayCalls}'
+if echo "$*" | grep -q -- "--continue"; then
+  printf '已收到插话并完成\\n'
+else
+  printf '首轮进展\\n'
+  sleep 0.5
+fi
+`);
+chmodSync(process.env.FLEET_AGY_BIN, 0o755);
+process.env.FLEET_DETACHED_RUN_ID = sayRunId;
+try {
+  const runningAgy = runAgy({ prompt: '长任务', cwd: dir, agent: true });
+  setTimeout(() => {
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${sayRunId}.inbox`), JSON.stringify({ type: 'say', text: '请改用更稳妥方案' }) + '\n');
+  }, 150);
+  const sayRes = await runningAgy;
+  assert.equal(sayRes.ok, true);
+  assert.match(sayRes.result, /已收到插话并完成/);
+  const recordedCalls = readFileSync(sayCalls, 'utf8');
+  assert.match(recordedCalls, /--continue/);
+  assert.match(recordedCalls, /请改用更稳妥方案/);
+} finally {
+  delete process.env.FLEET_DETACHED_RUN_ID;
+}
 const fallbackHome = join(dir, 'fallback-home');
 mkdirSync(join(fallbackHome, '.local', 'bin'), { recursive: true });
 writeFileSync(join(fallbackHome, '.local', 'bin', 'agy'), '#!/bin/sh\nprintf "来自兜底路径\\n"\n');

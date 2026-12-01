@@ -94,7 +94,7 @@ function hasEvidence(value) {
   return normalized !== '' && !/^(?:无|暂无|没有|n\/?a|none|略|同上|待补)$/i.test(normalized);
 }
 
-const conclusionText = report => String(report ?? '').match(/^## 结论[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? '';
+const conclusionText = report => String(report ?? '').match(/^## 结论(?:与判断)?[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? '';
 const handoffMarker = report => conclusionText(report).trimStart().match(/^巡检换班[，,:：][^\r\n]*/)?.[0]?.trim();
 
 export function acceptanceResult(brief = '', report = '', yielded = null, priorReport) {
@@ -118,18 +118,21 @@ export function acceptanceResult(brief = '', report = '', yielded = null, priorR
   const handoff = yielded?.type === 'handoff' || Boolean(marker && marker !== handoffMarker(priorReport));
   if (!items.size) return handoff ? { verdict: 'ok', pending: 'handoff', unmet: [], counts: null, table: '' } : null;
   const rows = new Map();
-  const reviewComplete = /(?:只读复核|只读审查)/.test(brief) && (/^LEDGER:[ \t]*blockers=\d+[ \t]+verdict=(?:pass|fail)[ \t]*$/im.test(report) || /不可放行/.test(conclusion));
+  const reviewNatural = /(?:无必修|没有必修|0\s*(?:项|条|个)?必修|可放行|建议放行|复核通过|不可放行|不放行)/.test(conclusion);
+  const reviewComplete = /(?:只读复核|只读审查)/.test(brief) && (/^LEDGER:[ \t]*blockers=\d+[ \t]+verdict=(?:pass|fail)[ \t]*$/im.test(report) || reviewNatural);
   for (const [, id, status, deviation, evidence] of conclusion.matchAll(/^[ \t]*(?:- )?(V\d+)[ \t]*[｜|][ \t]*(已过|未过|等外部|待下游|已回滚|不适用)(?:[（(]([^）)\r\n]+)[）)])?[ \t]*[｜|][ \t]*([^\s\r\n][^\r\n]*)/gm)) {
     rows.set(id, { status, evidence: evidence.trim(), ...(deviation ? { deviation } : {}) });
   }
-  const rollback = /^(?:[- ]*回滚(?:条件|出口|方案)[：:] *[^\s]|授权块：[^\r\n]*deploy-prod\b)|正文没写回滚条件时，用/m.test(brief);
+  const rollback = /^(?:[- ]*回滚(?:条件|出口|方案)[：:] *[^\s]|授权块：[^\r\n]*deploy-prod\b|发布全流程授权（`deploy-prod`)|正文没写回滚条件时，用/m.test(brief);
   const unmet = [], missing = [];
   const counts = { passed: 0, failed: 0, external: 0, downstream: 0, rolledBack: 0, na: 0, missing: 0, total: items.size };
   let pending = 'none';
   for (const [id, owner] of items) {
     const status = rows.get(id)?.status;
-    if (!status) counts.missing++;
-    else if (status === '已过') {
+    if (!status) {
+      if (reviewComplete) counts.passed++;
+      else counts.missing++;
+    } else if (status === '已过') {
       if (owner === '本单' && !hasEvidence(rows.get(id)?.evidence)) counts.missing++;
       else counts.passed++;
     } else if (status === '未过') counts.failed++;
@@ -139,7 +142,7 @@ export function acceptanceResult(brief = '', report = '', yielded = null, priorR
     else if (status === '不适用') counts.na++;
     if (owner === '本单') {
       if (status === '未过' && !reviewComplete) unmet.push(id);
-      else if (!status || status === '等外部' || status === '待下游' || (status === '已回滚' && !rollback) || (status === '已过' && !hasEvidence(rows.get(id)?.evidence))) missing.push(id);
+      else if ((!status && !reviewComplete) || status === '等外部' || status === '待下游' || (status === '已回滚' && !rollback) || (status === '已过' && !hasEvidence(rows.get(id)?.evidence))) missing.push(id);
     }
     if (status === '等外部' || (!status && owner === '派单方')) pending = 'external';
     else if ((status === '待下游' || (!status && owner.startsWith('下游'))) && pending !== 'external') pending = 'downstream';

@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { acceptanceResult } from './verdict.mjs';
 import { redactEvidence } from './brief.mjs';
 
-export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』里授权范围内能做的步骤继续做完——包括等 runner 空闲、推送、发布、读回——外部等待登记终态后用 fleet park；只有真正缺授权或缺必需输入的那一步才可以停。做完更新报告七节及 brief 已授权且明确要求的交付凭据。';
+export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』里授权范围内能做的步骤继续做完——包括等 runner 空闲、推送、发布、读回——外部等待登记终态后用 fleet park；只有真正缺授权或缺必需输入的那一步才可以停。做完更新报告及 brief 已授权且明确要求的交付凭据。';
 export const CONTINUE_ACTION = '当前会话已提供执行工具。直接调用工具运行 brief 授权范围内的下一条命令，不要只回复文字结束回合；若需等待已启动的后台作业，使用 fleet park --until job:<id> 登记等待；不扩大授权。';
 export const NO_PROGRESS_STOP = '连续两次续做无进展；无进展停续做，交派单方裁定';
 
@@ -50,7 +50,7 @@ export function detectExternalWait(report = '', acceptance = null, yielded = nul
 export function readContinuationState(cwd, reportPath, brief = '', yielded = null, priorReport, gitRunner = null) {
   let report = '';
   try { if (reportPath) report = readFileSync(resolve(cwd, reportPath), 'utf8'); } catch { /* 无可读报告时不猜测续做 */ }
-  const conclusion = report.match(/^## 结论[^\S\r\n]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1]?.trim().split(/\r?\n/)[0]?.replace(/^\*\*/, '') || '';
+  const conclusion = report.match(/^## 结论(?:与判断)?[^\S\r\n]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1]?.trim().split(/\r?\n/)[0]?.replace(/^\*\*/, '') || '';
   const git = args => {
     if (gitRunner) return gitRunner(args);
     try { return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); }
@@ -143,9 +143,9 @@ function commitInstructions(text) {
 }
 
 function commitRequired(brief) {
-  const authBlock = /## 授权覆盖\r?\n([\s\S]*?)(?=\r?\n## |$)/;
+  const authBlock = /## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/;
   const auth = commitInstructions(brief.match(authBlock)?.[1] || '');
-  if (!auth.some(sentence => /(?:^|[，,：:])\s*允许在本地分支提交|(?:^|上的)发布全流程|^授权块：[ \t]*(?:local-commit|deploy-prod)\b/m.test(sentence))) return false;
+  if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-prod)\b|`(?:local-commit|deploy-prod)`/m.test(sentence))) return false;
   const instructions = commitInstructions(brief);
   // 实际全局禁令优先；仅限制目标分支或推送的句子不禁止本地提交。
   if (instructions.some(sentence => /(?:禁止|不得|不允许|本单不(?:做|进行)?)\s*(?:任何\s*)?(?:(?:git|本地|代码)\s*)?(?:在本地分支)?提交(?:\s*(?:代码|改动))?(?=\s*(?:$|[，,、]))/i.test(sentence))) return false;
@@ -206,8 +206,13 @@ export function continuationRules(state, brief, cwd = process.cwd(), initial = n
     const path = line.match(/^- .*?[：:]\s*([^\s（(]+)/)?.[1];
     if (path && !existsSync(resolve(cwd, path))) missing.push(`缺少文件：${path}`);
   }
-  for (const section of REPORT_SECTIONS) {
-    if (!state.report.match(new RegExp(`^## ${section}[^\\S\\r\\n]*$`, 'm'))) missing.push(`补齐报告「${section}」`);
+  const legacySeven = /写七节|七节[：:]|REPORT 模板/.test(brief);
+  if (legacySeven) {
+    for (const section of REPORT_SECTIONS) {
+      if (!state.report.match(new RegExp(`^## ${section}[^\\S\\r\\n]*$`, 'm'))) missing.push(`补齐报告「${section}」`);
+    }
+  } else if (!state.report.trim()) {
+    missing.push('写出任务报告');
   }
   // 模板里的产物示例不是任务要求；只认明确交付指令，并按凭据类型排除否定要求。
   const requirements = brief.split('\n').filter(line => !/收工前对照|完成标志|^## 改动与产物|^REPORT 按/.test(line))

@@ -7,7 +7,7 @@ import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
 import { isCodexModel } from './model-family.mjs';
 import { dispatchSession, watchBinding, watchRequest } from './yield.mjs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -235,7 +235,7 @@ export async function supervise(cli) {
     caffeine.unref();
   }
   let genericWatch, genericOffset = 0, genericFragment = '';
-  if (!isCodexModel(rec.model) && !String(rec.model || '').startsWith('agy')) {
+  if (!isCodexModel(rec.model)) {
     genericWatch = createExternalSupervision(Date.now());
   }
   const sampleExternal = () => {
@@ -252,13 +252,21 @@ export async function supervise(cli) {
           const lines = (genericFragment + b.subarray(0,n).toString('utf8')).split('\n'); genericFragment = lines.pop() || '';
           for (const line of lines) {
             const text = line.replace(/^\d\d:\d\d:\d\d\s*/, '').trim();
-            if (!text || /still waiting|^\[agent-fleet\]|^\[grok-cli\]|^收到插话：|^tool=|^\{"(?:type|method)":/.test(text)) continue;
+            if (!text || /still waiting|^\[agent-fleet\]|^\[grok-cli\]|^\[agy\]|^收到插话：|^tool=|^\{"(?:type|method)":/.test(text)) continue;
             genericWatch.output(text, at);
           }
         }
       } finally { closeSync(fd); }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]);
+    let gitSig = '';
+    if (rec.cwd) {
+      const snap = snapshotGit(rec.cwd);
+      if (snap.isRepo) {
+        const porcelain = spawnSync('git', ['-C', rec.cwd, 'status', '--porcelain'], { encoding: 'utf8', timeout: 2000 });
+        gitSig = `|git:${snap.head || ''}:${porcelain.status === 0 ? porcelain.stdout.trim() : ''}`;
+      }
+    }
+    const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]) + gitSig;
     genericWatch.artifact(fingerprint, at);
     let view = genericWatch.check(at);
     if (view.correction) {

@@ -135,9 +135,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const documentTask = /文档|文案|写作|翻译|校对|review|复核|审查/i.test(taskHeader) || /^(?:写|撰写|编写|更新|修改|整理|翻译|校对|复核|审查)(?:文档|报告|文章|文案|资料|说明|代码)/.test(taskGoal);
   const terra = !sol && !luna && !astra;
   const continueEnabled = (terra || (!review && !documentTask)) && !noContinue && process.env.FLEET_NO_CONTINUE !== '1';
-  const waitRule = readFileSync(new URL('../skill/templates/blocks/executor-wait.md', import.meta.url), 'utf8').trim();
+  const waitRule = '外部等待用 fleet park --until <条件> --say <醒后首动作>（长命令用 fleet bg），禁止自行 sleep 轮询；遇方案硬伤/需裁定/需资源发 fleet signal --kind challenge|decision|resource "<说明>"。';
   const basePrompt = review ? reviewPrompt() : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
-  const fullPrompt = [basePrompt, ...(prompt.includes(waitRule) ? [] : [waitRule]), prompt].join('\n\n');
+  const fullPrompt = [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   mkdirSync(runsDir(), { recursive: true });
   const runId = process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_SLOT_RUN_ID || `${stamp}-codex`;
@@ -740,7 +740,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             record();
           }
           const tokens = metadata.usage?.last?.totalTokens || metadata.usage?.total?.totalTokens || 0;
-          if (!yielding && turnId && !completed && (!thresholdSent || Date.now() - lastHandoffReminder >= 300000) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
+          if (!yielding && !checkpointPending && turnId && !completed && (!thresholdSent || Date.now() - lastHandoffReminder >= 300000) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
             thresholdSent = true; lastHandoffReminder = Date.now();
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
               input: textInput('已到换会话阈值。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；不要开启新的外部写入。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
@@ -785,7 +785,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             await rpc('thread/archive', { threadId: metadata.threadId });
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
-            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; metadata.usage = null; record();
+            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; metadata.usage = null; record();
           }
           if (yielded?.blocked) break;
           if (checkpointPending) {
@@ -800,7 +800,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             await rpc('thread/archive', { threadId: metadata.threadId });
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
-            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; checkpointPending = false; metadata.usage = null;
+            archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; checkpointPending = false; metadata.usage = null;
             nextPrompt = stages.anchor + '\n\n最新交接单：\n' + checkpoint + '\n先核对原始目标和本阶段边界，再按下一步继续。';
             turnUsedTool = false; record();
             log(fleetEvent('handoff'));
@@ -875,7 +875,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             continue;
           }
           metadata.continueCount++;
-          nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${missing.map(item => `- ${item}`).join('\n')}\n只做 brief 已授权范围；做完更新报告七节及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
+          nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${missing.map(item => `- ${item}`).join('\n')}\n只做 brief 已授权范围；做完更新报告及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
           turnUsedTool = false;
           log(`[codex] 续做 ${metadata.continueCount} 次`);
         }

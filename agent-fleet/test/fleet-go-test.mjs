@@ -24,7 +24,7 @@ mkdirSync(join(home, '.claude'), { recursive: true });
 mkdirSync(join(home, '.agents'), { recursive: true });
 writeFileSync(join(home, '.agents/dispatch-order.md'), '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n');
 mkdirSync(bin);
-const rule = readFileSync(join(root, 'skill/templates/blocks/rule-sentence.md'), 'utf8').trim();
+const rule = '你是这单的负责人，自己掌握全局';
 writeFileSync(join(home, '.claude/CLAUDE.md'), "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案");
 const calls = join(temp, 'calls.jsonl');
 const states = join(temp, 'states.json');
@@ -74,25 +74,26 @@ try {
     reset();
   });
   let brief;
-  test('dry-run 必需元素及顺序、最后一行逐字规则、无文件或派发', () => {
+  test('dry-run 必需元素及顺序、精简 7 块样板、无文件或派发', () => {
     const r=run(['new','--to','gpt','one','--goal','独有目标','--dry-run','--write','/tmp/project','--read','/tmp/source']);
     assert.equal(r.status,0,r.stderr); brief=r.stdout;
     let previous=-1;
-    for(const text of ['归类：','REPORT:','## 思维准则（每单首要','根因优先','自我证伪','围绕本 brief','## 授权覆盖','## 目标','## 允许范围','## 验收',rule]) {
+    for(const text of ['归类：','REPORT:','动手前先按工程共识想清楚','fleet signal --kind challenge',rule,'## 授权与边界','## 目标','## 允许范围','硬边界：','## 验收与报告']) {
       const i=brief.indexOf(text); assert.ok(i>previous,text); previous=i;
     }
-    assert.equal(brief.trim().split('\n').at(-1),'临时文件只放 /tmp/one/。');
+    assert.doesNotMatch(brief,/^对象: /m);
     assert.match(r.stderr,/将执行：fleet code .*--name one --report /);
     assert.doesNotMatch(brief,/NODE_USE_ENV_PROXY=1/);
     assert.match(r.stderr,/样板字符数.*样板占比/);
-    assert.match(brief,/规则回执/);
+    assert.match(brief,/结论与判断/);
+    assert.doesNotMatch(brief,/规则回执/);
     assert.equal(history().length,0);
     assert.ok(!existsSync(join(home,'.agent-fleet/reports')));
     assert.match(brief, /不启动子代理或子线程/);
-    assert.doesNotMatch(brief, /可以把边界清晰的子步骤交给/);
+    assert.doesNotMatch(brief, /可将边界清晰的子步骤派给/);
     const orchestrator = run(['new','orchestrator','--to','gpt','--type','orchestrate','--goal','x','--dry-run']);
     assert.equal(orchestrator.status,0,orchestrator.stderr);
-    assert.match(orchestrator.stdout,/可以把边界清晰的子步骤交给/);
+    assert.match(orchestrator.stdout,/可将边界清晰的子步骤派给/);
     assert.doesNotMatch(orchestrator.stdout,/不启动子代理或子线程/);
   });
   test('Codex 额度自动改派及停用边界', () => {
@@ -190,8 +191,8 @@ try {
     writeFileSync(file, `## 入口\n仓库: ${repo}\n可写路径: ${repo}、${project}\n`);
     r = preview('--scene', 'editor');
     assert.equal(r.status, 0, r.stderr);
-    const object = JSON.parse(r.stdout.match(/^对象: (.+)$/m)[1]);
-    assert.deepEqual(object.writes, [repo, project]);
+    assert.doesNotMatch(r.stdout, /^对象: /m);
+    assert.ok(r.stdout.includes(repo) && r.stdout.includes(project));
     writeBody('');
     writeFileSync(join(project, 'AGENTS.md'), '# example-project / Buildin 项目规则\n');
     r = preview('--scene', 'editor');
@@ -219,6 +220,15 @@ try {
     result = run([...args, '--skill', '../bad']);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Skill 名称无效/);
+    // 验证全局 context-map.json 规则与 deploy-prod 自动合并 local/local-commit
+    mkdirSync(join(home, '.agent-fleet'), { recursive: true });
+    mkdirSync(join(home, '.agents/skills/macmini'), { recursive: true });
+    writeFileSync(join(home, '.agents/skills/macmini/SKILL.md'), 'macmini skill');
+    writeFileSync(join(home, '.agent-fleet/context-map.json'), JSON.stringify({ rules: [{ match: 'mapped-project', skills: ['macmini'], documents: [] }] }));
+    result = run(['new', 'mapped-global', '--to', 'gpt', '--auth', 'local,local-commit,deploy-prod', '--body', body, '--project', project, '--scene', 'none', '--dry-run']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(join(home, '.agents/skills/macmini/SKILL.md')), '全局 context-map 生效');
+    assert.match(result.stdout, /授权块：deploy-prod\n/, 'deploy-prod 自动合并冗余 local/local-commit');
   });
   test('context、项目总则、声明闸门、新旧场景、doctor 与两代报告', () => {
     const project = join(temp, 'layers-project');
@@ -376,11 +386,15 @@ try {
     const r=run(['new','--to','gpt','one','--goal','覆盖']); assert.equal(r.status,1); assert.match(r.stderr,/amend/); assert.equal(readFileSync(path,'utf8'),original);
     assert.match(r.stderr,/fleet-go relaunch one\n/); assert.match(r.stderr,/one-2/);
   });
-  test('amend 递增、不重复、原文保留、归类首行和规则末行保留', () => {
+  test('amend 干净覆写最新补充、历史归档、不重复', () => {
     for(const message of ['第一处要求','第二处要求','第二处要求']) assert.equal(run(['amend','one',message]).status,0);
     const revised=readFileSync(path,'utf8');
-    assert.match(revised,/修订 1（/); assert.match(revised,/修订 2（/); assert.doesNotMatch(revised,/修订 3（/);
-    assert.equal(revised.replace(/\n## 【修订 \d+（[^\n]+）】\n[^\n]+\n\n/g,''),original);
+    const historyFile = path.replace(/\.brief\.md$/, '.brief.history.md');
+    assert.ok(existsSync(historyFile), 'amend 生成 history 归档');
+    assert.match(readFileSync(historyFile,'utf8'), /第一处要求/);
+    assert.match(revised,/## 最新补充（[^\n]+）\n第二处要求/);
+    assert.equal((revised.match(/## 最新补充（/g)||[]).length, 1);
+    assert.equal(revised.replace(/\n## 最新补充（[^\n]+）\n[^\n]+\n\n/g,''),original);
     assert.equal(run(['lint',path]).status,0);
   });
   const state=()=>writeFileSync(states,JSON.stringify([{runId:'fake-run',name:'one',briefPath:path,status:'running',duration:'3m',launchDetached:true}]));
@@ -669,7 +683,7 @@ except ValueError:
     const r = spawnSync(script,args,{encoding:'utf8',env:{...env,FLEET_STRICT:''},input:body});
     assert.equal(r.status,0,r.stderr);
     assert.match(r.stdout,/派单场景 · test-ui/);
-    assert.match(r.stdout,/自动补充的开工前先看/);
+    assert.match(r.stdout,/## 开工前先看/);
     assert.match(r.stderr,/命中/);
     writeFileSync(join(layer, 'scenes', 'test-ui.md'), '---\n' + JSON.stringify({description:'TEST 验收', keywords:['TEST'], acceptance:[]}) + '\n---\n生产部署需授权；部署生产环境。\n');
     const blocked = spawnSync(script,args,{encoding:'utf8',env:{...env,FLEET_STRICT:''},input:body});
@@ -702,7 +716,7 @@ except ValueError:
     assert.equal(r.status,0,r.stderr);
     r=run(['amend',name,'删除测试数据','--say']);
     assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/命中「删除」/);
-    assert.match(readFileSync(file,'utf8'), /【修订 \d+[^\n]*\n删除测试数据/);
+    assert.match(readFileSync(file,'utf8'), /## 最新补充（[^\n]*\n删除测试数据/);
     r=run(['amend',name,'继续','--say','--action','部署']);
     assert.equal(r.status,1,r.stderr); assert.match(r.stderr,/--auth .*deploy-prod/);
     writeFileSync(states,'[]');
@@ -1189,12 +1203,12 @@ except ValueError:
     assert.equal(run(['amend','refresh','修订甲']).status,0);
     writeFileSync(bodyFile,'新正文 B\n仓库: /tmp\n');
     reset(); r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.match(r.stdout,/已按 .*refresh\.body\.md 更新 brief 正文/);
-    const text=readFileSync(bp,'utf8'); assert.match(text,/新正文 B/); assert.doesNotMatch(text,/旧正文 A/); assert.match(text,/修订 1（[^\n]+）】\n修订甲/); assert.match(text,/^对象: \{"repo": "\/tmp"/m);
+    const text=readFileSync(bp,'utf8'); assert.match(text,/新正文 B/); assert.doesNotMatch(text,/旧正文 A/); assert.match(text,/最新补充（[^\n]+）\n修订甲/); assert.equal(JSON.parse(readFileSync(bp.replace(/\.md$/,'.json'),'utf8')).object.repo, '/tmp');
     assert.equal(history().at(-1).args[0],'code');
     r=run(['relaunch','refresh']); assert.equal(r.status,7); assert.doesNotMatch(r.stdout,/更新 brief 正文/);
-    // 换班重派：缺思维准则的旧 brief 自动补上，已有的不重复。
-    writeFileSync(bp,readFileSync(bp,'utf8').replace(/## 思维准则[\s\S]*?\n\n(?=对象:)/,'')); assert.doesNotMatch(readFileSync(bp,'utf8'),/思维准则/);
-    r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.equal((readFileSync(bp,'utf8').match(/## 思维准则（每单首要/g)||[]).length,1);
+    // 换班重派：缺执行共识的旧 brief 自动补上，已有的不重复。
+    writeFileSync(bp,readFileSync(bp,'utf8').replace(/动手前先按工程共识想清楚[\s\S]*?(?=## 授权与边界)/,'')); assert.doesNotMatch(readFileSync(bp,'utf8'),/动手前先按工程共识想清楚/);
+    r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.equal((readFileSync(bp,'utf8').match(/动手前先按工程共识想清楚/g)||[]).length,1);
     writeFileSync(bp, readFileSync(bp,'utf8').replace('新正文 B', '已手改正文'));
     writeFileSync(bodyFile,'下一版正文');
     const bodyFuture = new Date(Date.now() + 1000);
@@ -1293,10 +1307,10 @@ except ValueError:
     })) {
       const render = invoke(['new', 'preview-' + role, '--to', 'gpt', '--dry-run', '--goal', 'x', ...flags], base);
       assert.equal(render.status, 0, render.stderr);
-      for (const model of ['terra', 'sol', 'astra', 'review', 'orchestrator']) {
-        const sentence = readFileSync(join(root, 'skill/templates/blocks/model-' + model + '.md'), 'utf8').trim();
-        assert.equal(render.stdout.split(sentence).length - 1, Number(role === model));
-      }
+      assert.match(render.stdout, /动手前先按工程共识想清楚/);
+      if (role === 'orchestrator') assert.match(render.stdout, /本单为明确授权的总管/);
+      else assert.match(render.stdout, /全程在当前执行线程完成/);
+      if (role === 'review') assert.match(render.stdout, /只读复核请直接给出明确结论/);
     }
   });
   test('V2 预检 input 拦截输出可复制修正命令且 Mini 本机自动识别不放宽授权', () => {
