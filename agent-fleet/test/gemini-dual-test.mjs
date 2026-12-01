@@ -162,8 +162,48 @@ try {
   process.env.HOME = savedHome;
   process.env.PATH = savedPath;
 }
-stub('authentication required');
+const orderText = () => readFileSync(process.env.AGENT_FLEET_ORDER_FILE, 'utf8');
+const resetOrder = () => writeFileSync(process.env.AGENT_FLEET_ORDER_FILE, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n| --- | --- | --- | --- |\n| gemini-sub | 正常 | 用户另说 | 测试 |\n');
+const script = body => { writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh\n${body}\n`); chmodSync(process.env.FLEET_AGY_BIN, 0o755); };
+const agyErr = (status, code, msg, step = 6) => `printf '%s\\n' 'error: ${status} (code ${code}): ${msg}' 'AGY_ERROR: {"short_error":"${status} (code ${code}): ${msg}","status":"${status}","error_code":${code},"code_kind":"http","retryable":false,"error_id":"1d94433b-b1a0-42a4-976c-7915f4161d81-${step}"}' >&2; exit 1`;
+const gemOrderAuto = text => spawnSync('python3', [new URL('../src/order.py', import.meta.url).pathname, 'auto'], { input: JSON.stringify({ route: 'agy', runId: 'scan', text }), encoding: 'utf8' });
+
+// 回归：执行内容里的关键词不能把好单判失败、更不能停用 gemini-sub（2026-12-01 两次误杀）。
+resetOrder();
+stub('已核对 quota、rate limit、exhausted 与 HTTP 429 的处理');
+assert.equal((await runAgy({ prompt:'hello', cwd:dir, noVoice:true })).result, '已核对 quota、rate limit、exhausted 与 HTTP 429 的处理');
+script(`printf '%s\\n' "$@" | tail -n 1`);
+assert.match((await runAgy({ prompt:'brief 正文：quota exhausted 429 rate limit not logged in authentication required', cwd:dir, noVoice:true })).result, /quota exhausted 429/);
+const toolOut = '-rw-r--r--  1 yan  staff  429 Dec  1 17:15 quota-notes.md\\nerror: quota exhausted (code 429) 是被测字符串';
+script(`printf '%s\\n' '{"event":"init","conversation_id":"11111111-1111-1111-1111-111111111111","init":{"cwd":"/tmp/agy-quota-misjudge"}}' '{"event":"step_update","step_update":{"conversation_id":"11111111-1111-1111-1111-111111111111","step_index":2,"state":"DONE","step_type":"tool","tool_output":"${toolOut}"}}' '{"event":"step_update","step_update":{"conversation_id":"11111111-1111-1111-1111-111111111111","step_index":3,"state":"DONE","step_type":"agent_response","text_delta":"看到 429 字节文件\\nerror: quota exhausted (code 429) 只是引用"}}' '{"event":"result","result":{"conversation_id":"11111111-1111-1111-1111-111111111111","response":"完成：ls 里有个 429 字节的文件，quota 正常","status":"done"}}'`);
+process.env.FLEET_DETACHED_RUN_ID = '2026-12-01T00-00-00-000Z-detach-kw0ok';
+try {
+  const ok = await runAgy({ prompt:'修 agy-quota-misjudge：quota|rate limit|exhausted|429|not logged in', cwd:dir, agent:true });
+  assert.equal(ok.ok, true);
+  assert.match(ok.result, /429 字节/);
+} finally { delete process.env.FLEET_DETACHED_RUN_ID; }
+assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
+assert.match(gemOrderAuto(readFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '2026-12-01T00-00-00-000Z-detach-kw0ok.log'), 'utf8')).stdout, /不是额度类/);
+// 真失败但不是额度（地区限制），工具输出和 error_id 尾号里有 429：返回 null，不写调遣令，摘要给出 agy 的真实错误。
+script(`printf '%s\\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_output":"${toolOut}"}}'\n${agyErr('FAILED_PRECONDITION', 400, 'User location is not supported for the API use.', 429)}`);
+process.env.FLEET_DETACHED_RUN_ID = '2026-12-01T00-00-00-000Z-detach-loc400';
+try {
+  assert.equal(await runAgy({ prompt:'quota 429', cwd:dir, agent:true }), null);
+} finally { delete process.env.FLEET_DETACHED_RUN_ID; }
+const locLog = readFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '2026-12-01T00-00-00-000Z-detach-loc400.log'), 'utf8');
+assert.match(locLog, /agy 失败摘要: error: FAILED_PRECONDITION \(code 400\): User location is not supported/);
+assert.doesNotMatch(locLog, /agy 额度类失败/);
+assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
+assert.match(gemOrderAuto(locLog).stdout, /不是额度类/);
+// 登录失效：agy 报错退出 → null，不写调遣令。
+script(agyErr('UNAUTHENTICATED', 401, 'authentication required'));
 assert.equal(await runAgy({ prompt:'hello', cwd:dir, noVoice:true }), null);
+assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
+// 中途报过 429 但已恢复、最终正常完成：成功，不写调遣令。
+script(`printf '%s\\n' 'error: RESOURCE_EXHAUSTED (code 429): retrying' >&2; printf '%s\\n' '完成：重试后成功'`);
+assert.equal((await runAgy({ prompt:'hello', cwd:dir, noVoice:true })).result, '完成：重试后成功');
+assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
+console.log('agy: keyword in output/prompt/tool output no longer fails or disables gemini-sub; non-quota failure keeps order OK');
 writeFileSync(process.env.FLEET_AGY_BIN, '#!/bin/sh\necho "token=fixture-secret failure-detail" >&2\nexit 1\n');
 chmodSync(process.env.FLEET_AGY_BIN, 0o755);
 process.env.FLEET_DETACHED_RUN_ID = '2026-11-27T00-00-00-000Z-detach-deadbeef';
@@ -182,9 +222,20 @@ process.env.FLEET_AGY_TIMEOUT_S = '1';
 await assert.rejects(runAgy({ prompt:'slow', cwd:dir, agent:true }), /超时 1 秒/);
 delete process.env.FLEET_AGY_TIMEOUT_S;
 
-stub('quota exhausted 429');
-assert.equal(await runAgy({ prompt:'hello', cwd:dir, noVoice:true }), null);
-assert.match(readFileSync(process.env.AGENT_FLEET_ORDER_FILE, 'utf8'), /gemini-sub.*停用/);
+// 真实额度错误（agy 自己的 stderr + 非 0 退出）：返回 null，写标记行，调遣令停用 gemini-sub；派单机扫日志也认得出。
+resetOrder();
+script(agyErr('RESOURCE_EXHAUSTED', 429, 'Resource has been exhausted (e.g. check quota).'));
+process.env.FLEET_DETACHED_RUN_ID = '2026-12-01T00-00-00-000Z-detach-quota429';
+try {
+  assert.equal(await runAgy({ prompt:'hello', cwd:dir, noVoice:true }), null);
+} finally { delete process.env.FLEET_DETACHED_RUN_ID; }
+assert.match(orderText(), /\| gemini-sub \| 停用 \|.*agy 额度类失败/);
+const quotaLog = readFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '2026-12-01T00-00-00-000Z-detach-quota429.log'), 'utf8');
+assert.match(quotaLog, /agy 额度类失败：error: RESOURCE_EXHAUSTED \(code 429\)/);
+resetOrder();
+assert.match(gemOrderAuto(quotaLog).stdout, /已记入调遣令：gemini-sub 停用/);
+assert.match(gemOrderAuto('[agent-fleet 9s] stderr: error: quota exhausted, try later').stdout, /已记入|未改/);
+resetOrder();
 console.log('agy: success, fallback bin, detach failure summary, authentication fallback, quota fallback and order OK');
 process.env.FLEET_GEMINI_API_BIN = join(dir, 'gemini-api');
 writeFileSync(process.env.FLEET_GEMINI_API_BIN, '#!/bin/sh\nprintf \'%s\\n\' \'{"dry_run":true}\'\n');

@@ -23,15 +23,21 @@ try {
   const agy = join(dir, 'agy');
   const env = { ...process.env, MOCK_API_KEY: 'fixture', GEMINI_API_KEY: '', FLEET_GEMINI_SUB: '1', FLEET_AGY_BIN: agy,
     AGENT_FLEET_ORDER_FILE: order, AGENT_FLEET_RUNS_DIR: join(dir, 'runs'), HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '' };
-  for (const [name, response, expectedRequests] of [['success', 'completed copy', 0], ['login', 'authentication required', 0], ['quota', 'quota exhausted 429', 0]]) {
+  // 只有 agy 自己报错（stderr + 非 0 退出）才算失败；正文里的 quota/429/未登录字样不改判，也不停用 gemini-sub。
+  const fail = line => `printf '%s\\n' '${line}' >&2; exit 1`;
+  for (const [name, body, expectedRequests] of [['success', `printf '%s\\n' 'completed copy'`, 0], ['keywords', `printf '%s\\n' 'copy about quota exhausted 429 and authentication required'`, 0],
+    ['login', fail('error: UNAUTHENTICATED (code 401): authentication required'), 0], ['quota', fail('error: RESOURCE_EXHAUSTED (code 429): quota exhausted'), 0]]) {
     resetOrder();
-    writeFileSync(agy, `#!/bin/sh\nprintf '%s\\n' '${response}'\n`); chmodSync(agy, 0o755);
+    writeFileSync(agy, `#!/bin/sh\n${body}\n`); chmodSync(agy, 0o755);
     const before = server.receivedRequests.length;
     const r = await run(['copy', 'hello', '--attach', '--no-voice', '--cwd', dir, '--models-config', config, '--full'], env);
-    assert.equal(r.code, name === 'success' ? 0 : 1, `${name}: ${r.stderr} ${r.stdout}`);
+    const ok = ['success', 'keywords'].includes(name);
+    assert.equal(r.code, ok ? 0 : 1, `${name}: ${r.stderr} ${r.stdout}`);
+    assert.match(readFileSync(order, 'utf8'), name === 'quota' ? /\| gemini-sub \| 停用 \|/ : /\| gemini-sub \| 正常 \|/, `${name}: order`);
     const requests = server.receivedRequests.slice(before).filter(x => x.url?.startsWith('/v1/messages') && !x.url.includes('count_tokens'));
     assert.equal(requests.length, expectedRequests, `${name}: gateway requests`);
     if (name === 'success') assert.ok(r.stdout.includes('completed copy'));
+    else if (name === 'keywords') assert.ok(r.stdout.includes('quota exhausted 429'));
     else assert.match(r.stderr, /agy/);
     console.log(`PASS fleet copy ${name}: ${requests.length} gateway requests`);
   }
