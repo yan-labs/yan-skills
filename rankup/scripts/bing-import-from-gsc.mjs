@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * bing-import-from-gsc.mjs —— Bing Webmaster 默认从 Google Search Console 导入网站。
- * 用法：node bing-import-from-gsc.mjs --sites example.com,example.org [--session sp-gpt] [--sitemap]
+ * 用法：node bing-import-from-gsc.mjs --sites example.com,example.org [--verify gsc|cname] [--session sp-gpt] [--sitemap]
  * 默认只检查指定站点是否已在 Bing；已有站点不重复导入。缺站时仅导入 --sites
  * 中尚未添加的站点，绝不导入 GSC 预选的其他站。--sitemap 为缺失的 sitemap 提交。
  * 登录态：OpenCLI 连接用户已登录 Bing 与 Google 的 Chrome；Bing 显示登录页时先点
@@ -14,13 +14,14 @@
  * 五个真实站点上验证。2026-10-02：等待 Google 账户选择器并处理既有关系重新登录继续页；使用 dedicated 窗口。
  * 2026-10-02：单域名导入、既有权限确认及重复导入检查已实测；sitemap 已入列。
  * 新增权限同意、密码与验证码仍停止；批量缺站分支未在本轮复测。
+ * 2026-12-01：两站实测通过；遇 Google 密码/验证码页先停，不再自动转 CNAME；--verify cname 支持已添加未验证站点，并经 Cloudflare DoH 确认 CNAME 生效后再点验证；放宽页面文本读取上限。
  */
 import { execFileSync } from "node:child_process"
-import { parseCname, verificationBranch, ensureCname } from "./bing-cname-lib.mjs"
+import { parseCname, ensureCname } from "./bing-cname-lib.mjs"
 
 const argv = process.argv.slice(2)
 if (!argv.length || argv.includes("--help") || argv.includes("-h")) {
-  console.log("用法: node bing-import-from-gsc.mjs --sites domain1,domain2 [--session sp-gpt] [--sitemap]")
+  console.log("用法: node bing-import-from-gsc.mjs --sites domain1,domain2 [--verify gsc|cname] [--session sp-gpt] [--sitemap]")
   process.exit(argv.length ? 0 : 1)
 }
 function opt(name) { const index = argv.indexOf(name); return index === -1 ? undefined : argv[index + 1] }
@@ -62,7 +63,7 @@ function open(url) {
 }
 function inspect() {
   return JSON.parse(evalJs(`return {url:location.origin+location.pathname,
-    text:(document.body?.innerText||'').slice(0,3000),password:!!document.querySelector('input[type=password]'),
+    text:([...document.querySelectorAll('[role=dialog]')].map(e=>e.innerText).join(' ' )+' '+(document.body?.innerText||'')).slice(0,15000),password:!!document.querySelector('input[type=password]'),
     permissions:[...document.querySelectorAll('input[type=checkbox],[role=checkbox]')].some(e=>e.offsetParent!==null),
     navigation:!!document.querySelector('button[aria-label="显示导航面板"],button[aria-label="Show navigation panel"],button[aria-label="选择网站"],button[aria-label="Select site"],button[aria-label="Select website"]'),
     buttons:[...document.querySelectorAll('button,a,[role=button]')].filter(e=>e.offsetParent!==null)
@@ -108,7 +109,6 @@ function recoverSession({ preview = false } = {}) {
   const deadline = Date.now() + 90_000
   while (Date.now() < deadline) {
     const page = inspect()
-    if (preview && verificationBranch(verifyMode, page) === "cname") return "cname"
     stopIfSensitive(page)
     if (preview && (page.dataTags.includes("importButton") || page.dialogs.some(d => /可导入的网站|Sites available for import|Choose sites to import|Select sites to import/i.test(d)))) return
     if (!preview && isDashboard(page)) return
@@ -195,13 +195,20 @@ async function addByCname(domain) {
   const selector = 'button[aria-label="选择网站"],button[aria-label="Select site"],button[aria-label="Select website"]'
   if (evalJs(`return !!document.querySelector(${JSON.stringify(selector)})?.offsetParent`) !== "true") click('button[aria-label="显示导航面板"],button[aria-label="Show navigation panel"]')
   click(selector)
-  if (listedSites().has(domain)) { console.log(`Bing 已有 ${domain}；跳过重复导入。`); return }
-  click('button[aria-label="添加网站"],button[aria-label="Add site"],button[aria-label="Add a site"]')
-  waitFor(() => evalJs(`return !!document.querySelector('input[aria-label="Enter your site URL"],input[aria-label="输入网站 URL"],input[aria-label="输入站点网址"]')`) === "true", "手动添加输入框")
-  const input = 'input[aria-label="Enter your site URL"],input[aria-label="输入网站 URL"],input[aria-label="输入站点网址"]'
-  const filled = JSON.parse(browser("fill", input, `https://${domain}`))
-  if (filled.ok === false || (filled.data && filled.data.verified === false)) throw new Error("站点 URL 输入失败")
-  clickVisible(`[...document.querySelectorAll('button')].find(e=>e.offsetParent!==null&&/^(Add|添加)$/i.test((e.innerText||e.getAttribute('aria-label')||'').trim()))`, "手动添加")
+  if (listedSites().has(domain)) {
+    const option = `a[role="option"][aria-label="${domain}"]`
+    waitFor(() => evalJs(`return !!document.querySelector(${JSON.stringify(option)})`) === "true", "目标站点")
+    const unverified = evalJs(`return /verifySite/i.test(document.querySelector(${JSON.stringify(option)})?.getAttribute("href") || "")`) === "true"
+    if (!unverified) { console.log(`Bing ${domain} 已验证。`); return }
+    click(option)
+  } else {
+    click('button[aria-label="添加网站"],button[aria-label="Add site"],button[aria-label="Add a site"]')
+    waitFor(() => evalJs(`return !!document.querySelector('input[aria-label="Enter your site URL"],input[aria-label="输入网站 URL"],input[aria-label="输入站点网址"]')`) === "true", "手动添加输入框")
+    const input = 'input[aria-label="Enter your site URL"],input[aria-label="输入网站 URL"],input[aria-label="输入站点网址"]'
+    const filled = JSON.parse(browser("fill", input, `https://${domain}`))
+    if (filled.ok === false || (filled.data && filled.data.verified === false)) throw new Error("站点 URL 输入失败")
+    clickVisible(`[...document.querySelectorAll('button')].find(e=>e.offsetParent!==null&&/^(Add|添加)$/i.test((e.innerText||e.getAttribute('aria-label')||'').trim()))`, "手动添加")
+  }
   waitFor(p => /Add CNAME record to DNS|添加 CNAME/i.test(p.text), "CNAME 验证方式")
   clickVisible(`[...document.querySelectorAll('button,[role=button],label,div')].find(e=>e.offsetParent!==null&&/^(Add CNAME record to DNS|添加 CNAME.*DNS)$/i.test(e.innerText.trim()))`, "CNAME 验证")
   const page = waitFor(p => !!parseCname(p.text, domain), "CNAME 记录")
@@ -210,6 +217,11 @@ async function addByCname(domain) {
   const result = await ensureCname(domain, record)
   if (result === 'no-zone') throw new Error(`Cloudflare 账号没有 ${domain} 对应 zone；请手动添加上述记录后重试`)
   console.log(`Cloudflare CNAME ${result === 'existing' ? '已存在' : '已创建并回读'}。`)
+  const dnsResponse = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(record.name)}&type=CNAME`, { headers: { accept: "application/dns-json" } })
+  if (!dnsResponse.ok) throw new Error("公共 DNS 查询失败")
+  const dnsData = await dnsResponse.json()
+  const answers = (dnsData.Answer || []).filter(item => item.type === 5).map(item => item.data)
+  if (!answers.some(value => value.replace(/\.$/, "").toLowerCase() === record.content)) throw new Error(`公共 DNS 尚未读到 ${domain} CNAME；稍后重试`)
   clickVisible(`[...document.querySelectorAll('button')].find(e=>e.offsetParent!==null&&/^(Verify|验证)$/i.test((e.innerText||e.getAttribute('aria-label')||'').trim()))`, "验证")
   waitFor(p => /验证成功|successfully verified|verification successful|Congratulations/i.test(p.text), "Bing 验证结果", 35)
   console.log(`${domain} Bing 显示验证成功；请在后台回读站点。`)
@@ -251,28 +263,22 @@ try {
   click(siteSelector)
   const existing = listedSites()
   const missing = sites.filter(site => !existing.has(site))
-  if (!missing.length) {
+  if (verifyMode === "cname") {
+    for (const domain of sites) await addByCname(domain)
+  } else if (!missing.length) {
     console.log(`Bing 已有 ${sites.join(", ")}；跳过重复导入。`)
   } else {
-    if (verifyMode === "cname") {
-      for (const domain of missing) await addByCname(domain)
-    } else {
     click('button[aria-label="添加网站"],button[aria-label="Add site"],button[aria-label="Add a site"]')
     waitFor(p => p.dataTags.includes("importFromGSC") || p.dialogs.some(d => /从 GSC 导入|Import.*(?:GSC|Google Search Console)/i.test(d)), "Bing 添加网站弹窗")
     click('button[data-tag="importFromGSC"]')
     waitFor(p => p.dataTags.includes("addSiteButton") || p.dialogs.some(d => /我们将从你的 Google Search Console|what data.*Search Console|Import.*Search Console/i.test(d)), "Bing 导入说明")
     click('button[data-tag="addSiteButton"]')
-    const branch = recoverSession({ preview: true })
-    if (branch === "cname") {
-      for (const domain of missing) await addByCname(domain)
-    } else {
+    recoverSession({ preview: true })
     waitFor(p => p.dataTags.includes("importButton") || p.dialogs.some(d => /可导入的网站|Sites available for import|Choose sites to import|Select sites to import/i.test(d)), "GSC 站点预览", 35)
     selectOnly(missing)
     click('button[data-tag="importButton"]')
     waitFor(p => p.dialogs.some(d => /正在添加网站信息|Adding site|成功添加|Congratulations|Sites added/i.test(d)) || p.dialogs.length === 0, "导入提交响应")
     console.log(`已点击导入 ${missing.length} 站；需逐站读回 Bing sitemap 页面确认。`)
-    }
-    }
   }
   }
 } finally {
