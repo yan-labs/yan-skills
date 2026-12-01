@@ -166,7 +166,7 @@ const orderText = () => readFileSync(process.env.AGENT_FLEET_ORDER_FILE, 'utf8')
 const resetOrder = () => writeFileSync(process.env.AGENT_FLEET_ORDER_FILE, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n| --- | --- | --- | --- |\n| gemini-sub | 正常 | 用户另说 | 测试 |\n');
 const script = body => { writeFileSync(process.env.FLEET_AGY_BIN, `#!/bin/sh\n${body}\n`); chmodSync(process.env.FLEET_AGY_BIN, 0o755); };
 const agyErr = (status, code, msg, step = 6) => `printf '%s\\n' 'error: ${status} (code ${code}): ${msg}' 'AGY_ERROR: {"short_error":"${status} (code ${code}): ${msg}","status":"${status}","error_code":${code},"code_kind":"http","retryable":false,"error_id":"1d94433b-b1a0-42a4-976c-7915f4161d81-${step}"}' >&2; exit 1`;
-const gemOrderAuto = text => spawnSync('python3', [new URL('../src/order.py', import.meta.url).pathname, 'auto'], { input: JSON.stringify({ route: 'agy', runId: 'scan', text }), encoding: 'utf8' });
+const gemOrderAuto = (text, failureSignal = undefined) => spawnSync('python3', [new URL('../src/order.py', import.meta.url).pathname, 'auto'], { input: JSON.stringify({ route: 'agy', runId: 'scan', text, ...(failureSignal !== undefined ? { failureSignal } : {}) }), encoding: 'utf8' });
 
 // 回归：执行内容里的关键词不能把好单判失败、更不能停用 gemini-sub（2026-12-01 两次误杀）。
 resetOrder();
@@ -199,6 +199,7 @@ assert.doesNotMatch(locLog, /agy 额度类失败/);
 assert.equal(isAgyLocationError('error: PERMISSION_DENIED (code 403): Your location is not eligible for this service at this time. Detected location: CN.'), true);
 assert.equal(isAgyLocationError('error: RESOURCE_EXHAUSTED (code 429): quota'), false);
 assert.equal(isAgyQuotaError('error: FAILED_PRECONDITION (code 400): User location is not supported for the API use.'), false);
+assert.equal(isAgyQuotaError('error: RESOURCE_EXHAUSTED (code 429): transient retrying\nerror: tool crashed'), false);
 assert.match(orderText(), /\| gemini-sub \| 正常 \|/);
 assert.match(gemOrderAuto(locLog).stdout, /不是额度类/);
 // 登录失效：agy 报错退出 → null，不写调遣令。
@@ -228,19 +229,20 @@ process.env.FLEET_AGY_TIMEOUT_S = '1';
 await assert.rejects(runAgy({ prompt:'slow', cwd:dir, agent:true }), /超时 1 秒/);
 delete process.env.FLEET_AGY_TIMEOUT_S;
 
-// 真实额度错误（agy 自己的 stderr + 非 0 退出）：返回 null，写标记行，调遣令停用 gemini-sub；派单机扫日志也认得出。
+// 真实额度错误（agy 自己的 stderr + 非 0 退出）：返回 null，写标记行与结构化 failureSignal，调遣令停用 gemini-sub；order.py 只认结构化 failureSignal，不扫自由日志文本。
 resetOrder();
 script(agyErr('RESOURCE_EXHAUSTED', 429, 'Resource has been exhausted (e.g. check quota).'));
 process.env.FLEET_DETACHED_RUN_ID = '2026-12-01T00-00-00-000Z-detach-quota429';
 try {
   assert.equal(await runAgy({ prompt:'hello', cwd:dir, noVoice:true }), null);
 } finally { delete process.env.FLEET_DETACHED_RUN_ID; }
-assert.match(orderText(), /\| gemini-sub \| 停用 \|.*agy 额度类失败/);
+assert.match(orderText(), /\| gemini-sub \| 停用 \|.*RESOURCE_EXHAUSTED/);
 const quotaLog = readFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '2026-12-01T00-00-00-000Z-detach-quota429.log'), 'utf8');
 assert.match(quotaLog, /agy 额度类失败：error: RESOURCE_EXHAUSTED \(code 429\)/);
 resetOrder();
-assert.match(gemOrderAuto(quotaLog).stdout, /已记入调遣令：gemini-sub 停用/);
-assert.match(gemOrderAuto('[agent-fleet 9s] stderr: error: quota exhausted, try later').stdout, /已记入|未改/);
+assert.match(gemOrderAuto(quotaLog).stdout, /不是额度类/, '无结构化 failureSignal 时 order.py 不扫日志文本');
+assert.match(gemOrderAuto('', { category: 'quota', code: 'quota', raw: 'error: RESOURCE_EXHAUSTED (code 429): quota exhausted', source: 'agy-runner' }).stdout, /已记入调遣令：gemini-sub 停用/);
+assert.match(gemOrderAuto('', { category: 'env-tool', code: 'env-location', raw: 'error: PERMISSION_DENIED (code 403): location is not eligible', source: 'agy-runner' }).stdout, /不是额度类/);
 resetOrder();
 console.log('agy: success, fallback bin, detach failure summary, authentication fallback, quota fallback and order OK');
 process.env.FLEET_GEMINI_API_BIN = join(dir, 'gemini-api');

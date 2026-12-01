@@ -10,6 +10,7 @@ import { writePidRecord, processCommand, signalProcessTree } from './pid.mjs';
 import { watchInbox } from './inbox.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
 import { grokTimelineEvent } from './timeline.mjs';
+import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
 
 const execute = promisify(execFile);
 
@@ -27,9 +28,11 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
   let phase = 'grok models';
   const before = snapshotGit(workdir);
   let result = '', error = null, git = {}, stderrEvidence = '', errorObject, httpStatus, signal;
+  let lastParseError = null, lastEnded = false, lastExitCode = null;
   let metadata = { sessionId: resume || null, review, subagents, maxTurns, reasoningEffort,
     toolCalls: 0, promptTemplate: review ? 'grok/review' : 'grok/default',
-    stopReason: null, numTurns: null, totalCostUsd: null, usage: null, modelUsage: null, costSource: 'grok 自报' };
+    stopReason: null, numTurns: null, totalCostUsd: null, usage: null, modelUsage: null, costSource: 'grok 自报',
+    failureSignal: null };
   let suspectNote = null;
   const timeline = event => appendFileSync(logPath, `\n${JSON.stringify(event)}\n`);
   timeline({ method: 'grok/start', emittedAtMs: startedAt });
@@ -146,6 +149,9 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
         stderrEvidence = stderr;
         errorObject = outcome.error ? { code: outcome.error.code } : undefined;
         signal = outcome.signal;
+        lastParseError = parseError;
+        lastEnded = ended;
+        lastExitCode = outcome.code ?? null;
         if (pendingSay && metadata.sessionId) {
           session = metadata.sessionId;
           nextPrompt = `${review ? `${reviewInstruction}\n` : ''}${pendingSay}\n最终回答请用“结论：”说明实际结果。`;
@@ -176,8 +182,34 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
     httpStatus = err.status ?? err.statusCode;
     error = err.message;
   } finally {
-    if (error && (errorObject?.killed === true || errorObject?.signal === 'SIGTERM' || errorObject?.code === 'ETIMEDOUT' ||
-      /timed?\s*out|timeout|ETIMEDOUT|超时/i.test(`${error} ${stderrEvidence}`)) &&
+    let failureSignal = null;
+    if (error) {
+      if (lastParseError) {
+        failureSignal = makeFailureSignal({ code: 'program-bug', raw: lastParseError, source: 'grok-runner' });
+      } else if (lastEnded && metadata.stopReason !== 'end_turn') {
+        const stopCode = (metadata.stopReason === 'max_tokens' || metadata.stopReason === 'max_turns') ? 'max-turns'
+          : metadata.stopReason === 'refusal' ? 'refusal' : 'unknown';
+        failureSignal = makeFailureSignal({ code: stopCode, raw: error, source: 'grok-runner' });
+      } else if (lastExitCode === 0 && !lastEnded) {
+        failureSignal = makeFailureSignal({ code: 'unknown', raw: error, source: 'grok-runner' });
+      } else if (lastExitCode === 0 && !result.trim()) {
+        failureSignal = makeFailureSignal({ code: 'empty-result', raw: error, source: 'grok-runner' });
+      } else if (errorObject?.killed === true || errorObject?.signal === 'SIGTERM' || signal === 'SIGTERM') {
+        failureSignal = makeFailureSignal({ code: 'timeout', raw: [error, stderrEvidence].filter(Boolean).join(' '), source: 'grok-runner', httpStatus });
+      } else {
+        failureSignal = classifyRunnerErrorChannel({
+          source: 'grok-runner',
+          errorChannel: [stderrEvidence, error].filter(Boolean).join('\n'),
+          httpStatus,
+          errorObject,
+          errCode: errorObject?.code,
+        });
+      }
+    } else if (suspectNote) {
+      failureSignal = makeFailureSignal({ code: 'suspect', raw: suspectNote, source: 'grok-runner' });
+    }
+    metadata.failureSignal = failureSignal;
+    if (error && failureSignal?.code === 'timeout' &&
       !['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'https_proxy', 'http_proxy', 'all_proxy'].some(key => process.env[key]))
       error += '；终端未设置 HTTPS_PROXY，Grok 需要它联网，请使用本机实际代理地址';
     if (error) appendFileSync(logPath, `\n[grok-cli] ${redactEvidence(error)}\n`);

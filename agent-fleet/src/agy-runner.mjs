@@ -8,25 +8,25 @@ import { createProgress } from './progress.mjs';
 import { writeResultFile, snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
 import { writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
 import { ensureInbox, watchInbox } from './inbox.mjs';
+import { classifyAgyFailureChannel, lastAgyFatalLine, makeFailureSignal } from './failure-signal.mjs';
 
 const order = fileURLToPath(new URL('./order.py', import.meta.url));
 // 额度判定只看 agy 自己的错误通道（stderr、result 事件的 error），且只在本单确实失败时看：
 // stdout/stream 里有 prompt 回显、工具输出（如 ls 里 429 字节的文件）和模型正文，关键词在那里不代表额度用尽。
 // 429 只认 code/http/status 后面的 429，避免 error_id 尾号、文件大小之类的数字误中。
-const quota = /quota|rate.?limit|exhausted|usage limit|(?:code|http|status)["\s:=]{0,4}429\b|\b429 too many/i;
+const quota = /RESOURCE_EXHAUSTED|quota|rate.?limit|exhausted|usage limit|(?:code|http|status)["\s:=]{0,4}429\b|\b429 too many/i;
 const oneLine = text => String(text || '').replace(/\s+/g, ' ').trim();
 const errorText = value => (value && typeof value === 'object' ? JSON.stringify(value) : String(value ?? ''));
 
-/** 从 agy 错误通道取最后一次致命错误（`error:` / `AGY_ERROR:` 行）；没有这类行就用整段。中途已恢复的报错不参与判定。 */
+/** 从 agy 错误通道取最后一次致命错误（仅认行首 `error:` / `AGY_ERROR:` 行；无此类行返回空串，绝不退回自由正文）。 */
 export function agyFatalError(errChannel) {
-  const text = String(errChannel || '').trim();
-  const lines = text.split(/\r?\n/).filter(line => /^\s*(?:error:|AGY_ERROR:)/i.test(line));
-  return lines.length ? lines.slice(-2).join('\n') : text;
+  return lastAgyFatalLine(errChannel);
 }
 
-/** 失败时是否属于额度类：只对 agy 错误通道判，不扫 stdout、工具输出或 prompt。 */
+/** 失败时是否属于额度类：只对 agy 错误通道最后一次致命错误判，不扫 stdout、工具输出或 prompt。 */
 export function isAgyQuotaError(errChannel) {
-  return quota.test(agyFatalError(errChannel));
+  const fatal = agyFatalError(errChannel);
+  return Boolean(fatal) && !location.test(fatal) && quota.test(fatal);
 }
 
 // Google 按请求出口 IP 判地区；代理节点 IP 常被 Google 定位到 CN/HK 等不支持地区，节点名里的国家不可信。
@@ -34,7 +34,8 @@ export function isAgyQuotaError(errChannel) {
 const location = /user location is not supported|location_not_eligible|location is not eligible/i;
 /** 失败时是否属于地区限制（环境类）：同样只看 agy 错误通道的最后一次致命错误。 */
 export function isAgyLocationError(errChannel) {
-  return location.test(agyFatalError(errChannel));
+  const fatal = agyFatalError(errChannel);
+  return Boolean(fatal) && location.test(fatal);
 }
 const wrapper = `import fcntl,os,re,signal,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1])
@@ -316,22 +317,30 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       failed = outcome.code !== 0;
       break;
     }
-    if (failed && stderr.includes(`agy 超时 ${timeout} 秒`)) {
-      emitAgyMeta({ agyError: `agy 超时 ${timeout} 秒` });
-      throw new Error(`agy 超时 ${timeout} 秒`);
+    if (failed && (exitCode === 124 || stderr.includes(`agy 超时 ${timeout} 秒`))) {
+      const failureSignal = classifyAgyFailureChannel(stderr, { exitCode, timedOut: true, timeoutSec: timeout });
+      emitAgyMeta({ agyError: failureSignal.raw, failureSignal });
+      const err = new Error(`agy 超时 ${timeout} 秒`);
+      err.failureSignal = failureSignal;
+      throw err;
     }
     // 退出码 0 且有结果就是成功：正文、工具输出里出现 quota/429/未登录等字样都不改判。
     if (failed || !stdout.trim()) {
       const errChannel = stderr.trim();
-      const fatalMeta = errChannel ? oneLine(redactEvidence(agyFatalError(errChannel))).slice(0, 400) : null;
-      emitAgyMeta(fatalMeta ? { agyError: fatalMeta } : {});
-      if (isAgyQuotaError(errChannel)) {
-        const fatal = agyFatalError(errChannel);
-        // 这行是调遣令识别 agy 额度失败的标记（order.py gemini-sub 规则认它和行首 error: 行），派单机扫日志时也靠它。
-        const marker = `agy 额度类失败：${oneLine(redactEvidence(fatal)).slice(0, 300)}`;
+      const failureSignal = (!failed && !stdout.trim())
+        ? makeFailureSignal({ code: 'empty-result', raw: 'agy 返回空结果', source: 'agy-runner' })
+        : classifyAgyFailureChannel(errChannel, { exitCode });
+      const fatalMeta = errChannel ? oneLine(redactEvidence(agyFatalError(errChannel) || errChannel)).slice(0, 400) : null;
+      emitAgyMeta({ ...(fatalMeta ? { agyError: fatalMeta } : {}), failureSignal });
+      if (failureSignal.code === 'quota') {
+        const marker = `agy 额度类失败：${failureSignal.raw.slice(0, 300)}`;
         progress.log(marker);
         try {
-          const saved = spawnSync('python3', [order, 'auto'], { input: JSON.stringify({ route: 'agy', runId, text: `${marker}\n${fatal}` }), timeout: 40000, stdio: ['pipe', 'ignore', 'ignore'] });
+          const saved = spawnSync('python3', [order, 'auto'], {
+            input: JSON.stringify({ route: 'agy', runId, failureSignal }),
+            timeout: 40000,
+            stdio: ['pipe', 'ignore', 'ignore'],
+          });
           if (saved.status !== 0) console.error('agy 额度调遣令写入失败，请检查调遣令文件');
         } catch { console.error('agy 额度调遣令写入失败，请检查调遣令文件'); }
       }
@@ -341,17 +350,19 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         : `(agy 未输出错误信息；退出码 ${exitCode ?? '无'}${tailOut ? `；最终输出末尾：${tailOut}` : '；无输出'})`;
       progress.log(`agy 失败摘要: ${summary}`);
       if (!process.env.FLEET_DETACHED_RUN_ID) console.error(`agy 失败摘要: ${summary}`);
-      if (isAgyLocationError(errChannel)) {
-        const fatal = oneLine(redactEvidence(agyFatalError(errChannel))).slice(0, 200);
+      if (failureSignal.code === 'env-location') {
+        const fatal = failureSignal.raw.slice(0, 200);
         progress.log(`agy 环境类失败（出口地区不受支持）：${fatal}`);
-        throw new Error(`agy 环境类失败：Google 判定请求出口地区不受支持，Gemini 未停用，请由派单方改派；需把本机 Gemini 出口换到经 Google 验证的节点（${fatal}）`);
+        const err = new Error(`agy 环境类失败：Google 判定请求出口地区不受支持，Gemini 未停用，请由派单方改派；需把本机 Gemini 出口换到经 Google 验证的节点（${fatal}）`);
+        err.failureSignal = failureSignal;
+        throw err;
       }
       return null;
     }
     const toolCalls = reportedToolCalls();
-    emitAgyMeta();
+    emitAgyMeta({ failureSignal: null });
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
-    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, sessionId, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
+    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls, failureSignal: null, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, sessionId, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
   } finally {
     inbox.stop();
     record(true);

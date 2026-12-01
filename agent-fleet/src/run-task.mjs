@@ -20,6 +20,7 @@ import { patchPidRecord, processCommand, readPidRecord, runIdFromLogPath, writeP
 import { onProcessSignal } from './signals.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH } from './copy-voice.mjs';
+import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
 
 /**
  * 默认追加给每个任务的执行者系统提示。
@@ -175,7 +176,15 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
     // 未预见的异常:同样补一行 done error 再抛,保住"日志必有 done 行收尾"的不变量,
     // 否则 tail --follow 会对这份日志永远等下去。
     output.log(`done error ${oneLine(redactEvidence(err?.message ?? String(err)), 160)}`);
-    const failed = { ok: false, model: friendlyModel, route: friendlyModel, toolCalls: 0, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), cwd, error: err.message, durationMs: wallClockDurationMs(startedAt), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
+    const failureSignal = classifyRunnerErrorChannel({
+      source: 'run-task',
+      errorChannel: [err?.message, err?.stderr].filter(Boolean).join('\n'),
+      httpStatus: err?.status ?? err?.statusCode,
+      errorObject: err?.error ?? { code: err?.code, type: err?.type, message: err?.message },
+      errCode: err?.code,
+      errorInstance: err,
+    });
+    const failed = { ok: false, model: friendlyModel, route: friendlyModel, toolCalls: 0, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), cwd, error: err.message, failureSignal, durationMs: wallClockDurationMs(startedAt), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts({ ...failed, httpStatus: err.status ?? err.statusCode, errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr }, output.logPath, inspectGit(cwd, gitBefore));
   } finally {
     markPidFinished(runId);
@@ -244,7 +253,10 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       // 这类错误发生在真正发起请求之前;也补一行 done error,保证"每份日志都以 done 行
       // 收尾"的不变量成立——tail --follow 靠这一行判断停止。
       log(`done error ${oneLine(err.message, 160)}`);
-      return { ok: false, model: friendlyModel, route: friendlyModel, toolCalls: 0, prompt, cwd, progress: { phase: '配置加载' }, error: err.message, durationMs: wallClockDurationMs(startedAt) };
+      const configCode = err instanceof ProjectTrustError ? 'auth'
+        : /API_KEY|凭据|密钥|未设置|missing/i.test(err.message) ? 'auth' : 'env-tool';
+      const failureSignal = makeFailureSignal({ code: configCode, raw: err.message, source: 'run-task' });
+      return { ok: false, model: friendlyModel, route: friendlyModel, toolCalls: 0, prompt, cwd, progress: { phase: '配置加载' }, error: err.message, failureSignal, durationMs: wallClockDurationMs(startedAt) };
     }
     throw err;
   }
@@ -362,6 +374,20 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     log(`done error cost=? ${oneLine(err.message, 160)}`);
     inbox?.stop();
     if (interruptTimer) clearTimeout(interruptTimer);
+    const stopped = stopRequested || Boolean(signalName);
+    const errMsg = signalName
+      ? `被外部信号 ${signalName} 终止: ${err.message}`
+      : `调用 Claude Agent SDK 失败: ${err.message}`;
+    const failureSignal = stopped
+      ? makeFailureSignal({ code: 'stopped', raw: errMsg, source: 'run-task' })
+      : classifyRunnerErrorChannel({
+          source: 'run-task',
+          errorChannel: [err.message, err.stderr].filter(Boolean).join('\n'),
+          httpStatus: err.status ?? err.statusCode,
+          errorObject: err.error ?? { code: err.code, type: err.type, message: err.message },
+          errCode: err.code,
+          errorInstance: err,
+        });
     return {
       ok: false,
       model: friendlyModel,
@@ -371,14 +397,13 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       prompt,
       cwd,
       progress: { phase: 'SDK 执行', assistantText: assistantText.text },
-      error: signalName
-        ? `被外部信号 ${signalName} 终止: ${err.message}`
-        : `调用 Claude Agent SDK 失败: ${err.message}`,
+      error: errMsg,
+      failureSignal,
       httpStatus: err.status ?? err.statusCode,
       errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr,
       toolCalls,
       durationMs: wallClockDurationMs(startedAt),
-      stopped: stopRequested || Boolean(signalName),
+      stopped,
       signal: signalName,
       ...(resumedFrom ? { resumedFrom } : {}),
     };
@@ -392,6 +417,11 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
 
   if (!finalResult) {
     log('done error cost=? (SDK 没有产出 result 消息)');
+    const stopped = stopRequested || Boolean(signalName);
+    const errMsg = signalName
+      ? `被外部信号 ${signalName} 终止,SDK 没有产出 result 消息`
+      : 'SDK 没有产出 result 消息';
+    const failureSignal = makeFailureSignal({ code: stopped ? 'stopped' : 'unknown', raw: errMsg, source: 'run-task' });
     return {
       ok: false,
       model: friendlyModel,
@@ -401,12 +431,11 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       prompt,
       cwd,
       progress: { phase: 'SDK 执行', assistantText: assistantText.text },
-      error: signalName
-        ? `被外部信号 ${signalName} 终止,SDK 没有产出 result 消息`
-        : 'SDK 没有产出 result 消息',
+      error: errMsg,
+      failureSignal,
       toolCalls,
       durationMs: wallClockDurationMs(startedAt),
-      stopped: stopRequested || Boolean(signalName),
+      stopped,
       signal: signalName,
       ...(resumedFrom ? { resumedFrom } : {}),
     };
@@ -417,10 +446,24 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const joinedErrors = (finalResult.errors ?? []).join('; ');
   const errorText = joinedErrors || (typeof finalResult.result === 'string' ? finalResult.result : '');
   const wasStopped = stopRequested || Boolean(signalName);
+  let failureSignal = null;
   if (finalResult.is_error) {
     log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}${errorText ? ` ${oneLine(errorText, 160)}` : ''}`);
+    if (finalResult.subtype === 'error_max_turns') {
+      failureSignal = makeFailureSignal({ code: 'max-turns', raw: errorText || 'error_max_turns', source: 'run-task' });
+    } else if (finalResult.stop_reason === 'refusal') {
+      failureSignal = makeFailureSignal({ code: 'refusal', raw: errorText || 'refusal', source: 'run-task' });
+    } else {
+      failureSignal = classifyRunnerErrorChannel({
+        source: 'run-task',
+        errorChannel: errorText,
+        httpStatus: finalResult.http_status,
+        errorObject: finalResult.error,
+      });
+    }
   } else if (wasStopped) {
     log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)} stopped`);
+    failureSignal = makeFailureSignal({ code: 'stopped', raw: signalName ? `被外部信号 ${signalName} 终止` : '任务被停止', source: 'run-task' });
   } else {
     log(`done ok cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}`);
   }
@@ -452,6 +495,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     sessionId: finalResult.session_id,
     errors: finalResult.errors ?? [],
     ...(finalResult.is_error ? { error: errorText } : {}),
+    failureSignal,
     stopped: wasStopped,
     signal: signalName,
     ...(resumedFrom ? { resumedFrom } : {}),

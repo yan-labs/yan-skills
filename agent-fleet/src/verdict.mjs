@@ -59,34 +59,34 @@ export function computeVerdict({
   const empty = isEmptyResult(text);
   const control = hasControlTokens(text);
 
-  if (stopped) return { verdict: 'stopped', note: error || '任务被停止' };
-  if (control) return { verdict: 'fail', note: '最终回复含裸 tool-call 控制 token' };
-  if (error && !hitMaxTurns) return { verdict: 'fail', note: error };
-  if (!ok && !hitMaxTurns) return { verdict: 'fail', note: error || '任务失败' };
-  if (empty && !hitMaxTurns) return { verdict: 'fail', note: '结果为空' };
+  if (stopped) return { verdict: 'stopped', note: error || '任务被停止', reasonCode: 'stopped' };
+  if (control) return { verdict: 'fail', note: '最终回复含裸 tool-call 控制 token', reasonCode: 'control-token' };
+  if (error && !hitMaxTurns) return { verdict: 'fail', note: error, reasonCode: null };
+  if (!ok && !hitMaxTurns) return { verdict: 'fail', note: error || '任务失败', reasonCode: null };
+  if (empty && !hitMaxTurns) return { verdict: 'fail', note: '结果为空', reasonCode: 'empty-result' };
 
   if (looksLikeSkillIntro(text) && !hasChanges) {
-    return { verdict: 'suspect', note: '最终回复像在复述 Skill/项目介绍' };
+    return { verdict: 'suspect', note: '最终回复像在复述 Skill/项目介绍', reasonCode: 'skill-intro' };
   }
   if (expectChanges && !hasChanges) {
-    return { verdict: 'suspect', note: '声明需要改文件,但运行期间零提交、零改动' };
+    return { verdict: 'suspect', note: '声明需要改文件,但运行期间零提交、零改动', reasonCode: 'suspect' };
   }
 
   if (hitMaxTurns && hasChanges) {
-    return { verdict: 'partial', note: '可能已完成' };
+    return { verdict: 'partial', note: '可能已完成', reasonCode: 'max-turns' };
   }
   if (hitMaxTurns) {
-    return { verdict: empty ? 'fail' : 'suspect', note: '撞到 max-turns 且没有文件改动' };
+    return { verdict: empty ? 'fail' : 'suspect', note: '撞到 max-turns 且没有文件改动', reasonCode: 'max-turns' };
   }
 
-  if (!ok) return { verdict: 'fail', note: error || '任务失败' };
-  if (empty) return { verdict: 'fail', note: '结果为空' };
+  if (!ok) return { verdict: 'fail', note: error || '任务失败', reasonCode: null };
+  if (empty) return { verdict: 'fail', note: '结果为空', reasonCode: 'empty-result' };
 
   if (typeof judgeConfidence === 'number' && judgeConfidence < 0.55) {
-    return { verdict: 'needs-review', note: `JEV 置信度 ${judgeConfidence} < 0.55` };
+    return { verdict: 'needs-review', note: `JEV 置信度 ${judgeConfidence} < 0.55`, reasonCode: 'suspect' };
   }
 
-  return { verdict: 'ok' };
+  return { verdict: 'ok', reasonCode: null };
 }
 
 function hasEvidence(value) {
