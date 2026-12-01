@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+/**
+ * cf-search-for-agents.mjs —— 查询或开启 Cloudflare 各 zone 的 Search for Agents（同时回读 content_converter 状态）。
+ * 用法：node cf-search-for-agents.mjs status|enable [--zones domain1,domain2] [--allow-metered]
+ * 凭据：经 lib-cf-auth.mjs 读取 CLOUDFLARE_EMAIL + CLOUDFLARE_API_KEY；自动校验单账号范围与 Workers Paid 订阅。
+ * 计费护栏：未显式传入 --allow-metered 时 enable 不改设置，防止按量计费在未确认额度前被开启。
+ * Cloudflare zone settings API: https://developers.cloudflare.com/api/resources/zones/subresources/settings/
+ * 2026-12-01：两站实测通过。
+ */
+import { cfAuthHeaders } from './lib-cf-auth.mjs';
+const [action,...rawArgs] = process.argv.slice(2);
+const usage = 'Usage: cf-search-for-agents.mjs status|enable [--zones domain1,domain2] [--allow-metered]';
+if (action === '--help' || action === '-h') {
+  console.log(usage); process.exit(0);
+}
+const metered=rawArgs.includes('--allow-metered');
+const args=rawArgs.filter(x=>x!=='--allow-metered');
+if (!['status','enable'].includes(action) || (args.length && (args.length!==2 || args[0]!=='--zones' || !args[1]))) {
+  console.error(usage); process.exit(2);
+}
+const filter = args[1]?.split(',').map(x=>x.trim());
+const headers=cfAuthHeaders({env:{CLOUDFLARE_EMAIL:process.env.CLOUDFLARE_EMAIL,CLOUDFLARE_API_KEY:process.env.CLOUDFLARE_API_KEY}});
+async function api(path,method='GET',body) {
+  const r=await fetch('https://api.cloudflare.com/client/v4'+path,{method,headers:{...headers,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});
+  const j=await r.json();
+  if(!r.ok || !j.success) throw Error('HTTP '+r.status+' API '+(j.errors||[]).map(x=>x.code).join(','));
+  return j;
+}
+const zones=[];
+for(let page=1;;page++){
+  const j=await api('/zones?per_page=50&page='+page);
+  zones.push(...j.result);
+  if(page>=j.result_info.total_pages) break;
+}
+if(new Set(zones.map(z=>z.account.id)).size!==1) throw Error('Expected exactly one account; refusing ambiguous scope');
+const subscriptions=(await api('/accounts/'+zones[0].account.id+'/subscriptions')).result;
+const paid=subscriptions.some(x=>x.rate_plan?.id==='workers_paid');
+console.error('Workers Paid: '+paid);
+const selected=zones.filter(z=>!filter||filter.includes(z.name));
+if(filter?.some(x=>!selected.some(z=>z.name===x))) throw Error('Unknown zone filter');
+async function read(path){try{return (await api(path)).result;}catch(e){return {value:'unknown',error:e.message};}}
+const rows=await Promise.all(selected.map(async z=>{
+ const base='/zones/'+z.id+'/settings/';
+ let [s,m]=await Promise.all([read(base+'search_for_agents'),read(base+'content_converter')]);
+ let outcome=s.value==='on'?'already on':s.error||'not changed';
+ // No documented hard spend cap for automatic public crawling and queries.
+ // Require a separately established allowance before any new provisioning.
+ if(action==='enable'&&s.value==='off'){
+   if(s.editable===false) outcome='not editable';
+   else if(!metered) outcome='blocked: free allowance cannot be guaranteed';
+   else {
+     try {await api(base+'search_for_agents','PATCH',{value:'on'}); outcome='enabled';}
+     catch(e){outcome=e.message;}
+     s=await read(base+'search_for_agents');
+     if(s.value!=='on') outcome+='; readback not on';
+   }
+ }
+ return {zone:z.name,zoneStatus:z.status,search:s.value,editable:s.editable??null,markdown:m.value,outcome,markdownError:m.error||null};
+}));
+console.log(JSON.stringify(rows,null,2));
+if(action==='enable'&&rows.some(x=>x.search!=='on'))process.exitCode=1;
