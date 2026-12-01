@@ -28,7 +28,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
   let phase = 'grok models';
   const before = snapshotGit(workdir);
   let result = '', error = null, git = {}, stderrEvidence = '', errorObject, httpStatus, signal;
-  let lastParseError = null, lastEnded = false, lastExitCode = null;
+  let lastParseError = null, lastEnded = false, lastExitCode = null, lastOutcomeError = null;
   let metadata = { sessionId: resume || null, review, subagents, maxTurns, reasoningEffort,
     toolCalls: 0, promptTemplate: review ? 'grok/review' : 'grok/default',
     stopReason: null, numTurns: null, totalCostUsd: null, usage: null, modelUsage: null, costSource: 'grok 自报',
@@ -147,7 +147,8 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
         clearTimeout(killTimer); killTimer = null;
         inbox.pump();
         stderrEvidence = stderr;
-        errorObject = outcome.error ? { code: outcome.error.code } : undefined;
+        errorObject = outcome.error ? { code: outcome.error.code, message: outcome.error.message } : undefined;
+        lastOutcomeError = outcome.error ?? null;
         signal = outcome.signal;
         lastParseError = parseError;
         lastEnded = ended;
@@ -179,23 +180,43 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
   } catch (err) {
     stderrEvidence = err.stderr || err.stdout || stderrEvidence;
     errorObject = err.error ?? { ...err, message: err.message };
+    lastOutcomeError = err;
     httpStatus = err.status ?? err.statusCode;
     error = err.message;
   } finally {
     let failureSignal = null;
     if (error) {
-      if (lastParseError) {
-        failureSignal = makeFailureSignal({ code: 'program-bug', raw: lastParseError, source: 'grok-runner' });
+      const nonZeroOrError = lastExitCode !== 0 || Boolean(errorObject) || Boolean(lastOutcomeError);
+      if (nonZeroOrError) {
+        if (errorObject?.killed === true || errorObject?.signal === 'SIGTERM' || signal === 'SIGTERM') {
+          failureSignal = makeFailureSignal({ code: 'timeout', raw: [error, stderrEvidence].filter(Boolean).join(' '), source: 'grok-runner', httpStatus });
+        } else {
+          const channelSignal = classifyRunnerErrorChannel({
+            source: 'grok-runner',
+            errorChannel: [stderrEvidence, error].filter(Boolean).join('\n'),
+            httpStatus,
+            errorObject,
+            errCode: errorObject?.code,
+            errorInstance: lastOutcomeError,
+          });
+          if (channelSignal.code === 'unknown' && lastEnded && metadata.stopReason !== 'end_turn') {
+            const stopCode = (metadata.stopReason === 'max_tokens' || metadata.stopReason === 'max_turns') ? 'max-turns'
+              : metadata.stopReason === 'refusal' ? 'refusal' : 'unknown';
+            failureSignal = makeFailureSignal({ code: stopCode, raw: error, source: 'grok-runner' });
+          } else {
+            failureSignal = channelSignal;
+          }
+        }
       } else if (lastEnded && metadata.stopReason !== 'end_turn') {
         const stopCode = (metadata.stopReason === 'max_tokens' || metadata.stopReason === 'max_turns') ? 'max-turns'
           : metadata.stopReason === 'refusal' ? 'refusal' : 'unknown';
         failureSignal = makeFailureSignal({ code: stopCode, raw: error, source: 'grok-runner' });
-      } else if (lastExitCode === 0 && !lastEnded) {
+      } else if (lastParseError) {
+        failureSignal = makeFailureSignal({ code: 'program-bug', raw: lastParseError, source: 'grok-runner' });
+      } else if (!lastEnded) {
         failureSignal = makeFailureSignal({ code: 'unknown', raw: error, source: 'grok-runner' });
-      } else if (lastExitCode === 0 && !result.trim()) {
+      } else if (!result.trim()) {
         failureSignal = makeFailureSignal({ code: 'empty-result', raw: error, source: 'grok-runner' });
-      } else if (errorObject?.killed === true || errorObject?.signal === 'SIGTERM' || signal === 'SIGTERM') {
-        failureSignal = makeFailureSignal({ code: 'timeout', raw: [error, stderrEvidence].filter(Boolean).join(' '), source: 'grok-runner', httpStatus });
       } else {
         failureSignal = classifyRunnerErrorChannel({
           source: 'grok-runner',
