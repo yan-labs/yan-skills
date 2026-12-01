@@ -41,8 +41,13 @@ const selected=zones.filter(z=>!filter||filter.includes(z.name));
 if(filter?.some(x=>!selected.some(z=>z.name===x))) throw Error('Unknown zone filter');
 async function read(path){try{return (await api(path)).result;}catch(e){return {value:'unknown',error:e.message};}}
 const instanceBase='/accounts/'+zones[0].account.id+'/ai-search/namespaces/default/instances';
-const instances=(await api(instanceBase)).result;
-if(!Array.isArray(instances)) throw Error('Unexpected instance list format');
+const instances=[];
+for(let page=1;;page++){
+ const j=await api(instanceBase+'?per_page=100&page='+page);
+ if(!Array.isArray(j.result)) throw Error('Unexpected instance list format');
+ instances.push(...j.result);
+ if(instances.length>=j.result_info.total_count || !j.result.length) break;
+}
 const rows=[];
 for(const z of selected){
  const base='/zones/'+z.id+'/settings/';
