@@ -2,9 +2,41 @@ import { isOrphan } from './waiters.mjs';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
-import { readJSON, localCondition } from './yield.mjs';
+import { readJSON, localCondition, duration } from './yield.mjs';
 import { pendingFor } from './requests.mjs';
 import { isRecordedProcessAlive, readPidRecord } from './pid.mjs';
+
+/**
+ * 若 park 条件包含明确的未来时间点（after:/at: 或包含它们的 all:/any:），
+ * 返回最早可唤醒或必须等到的目标时间戳；尚未到点时不算 stale-wait。
+ */
+export function scheduledWaitTarget(until, entryAt) {
+  const raw = String(until || '').trim();
+  if (!raw) return null;
+  const idx = raw.indexOf(':');
+  if (idx < 1) return null;
+  const kind = raw.slice(0, idx), value = raw.slice(idx + 1);
+  if (kind === 'after') {
+    try { return Number(entryAt) + duration(value); } catch { return null; }
+  }
+  if (kind === 'at') {
+    const ts = Date.parse(value);
+    return Number.isFinite(ts) ? ts : null;
+  }
+  if (kind === 'all' || kind === 'any') {
+    try {
+      const children = JSON.parse(value);
+      if (!Array.isArray(children) || !children.length) return null;
+      const targets = children.map(c => scheduledWaitTarget(c, entryAt));
+      if (kind === 'all') {
+        const finite = targets.filter(Number.isFinite);
+        return finite.length ? Math.max(...finite) : null;
+      }
+      return targets.every(Number.isFinite) ? Math.min(...targets) : null;
+    } catch { return null; }
+  }
+  return null;
+}
 
 export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {}) {
   const pid = readPidRecord(rec.runId) || {};
@@ -22,8 +54,16 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
   if (active && rec.pid && !isRecordedProcessAlive(rec.pid, rec.command) && !(rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) category = 'dead';
   else if (orphan && active) category = 'orphan';
   else if (parked) {
-    if (/^(run|compat-run|job|after|at|file):/.test(y.until) || y.until === 'review') conditionResult = await localCondition(y.until, {id: y.sourceId || rec.runId, entry:y, cwd:rec.cwd || process.cwd()});
-    category = now - Math.max(y.at, last) >= 1800000 || conditionResult?.status === 'done' ? 'stale-wait' : 'valid-wait';
+    if (/^(run|compat-run|job|after|at|file|all|any):/.test(y.until) || y.until === 'review') {
+      conditionResult = await localCondition(y.until, {id: y.sourceId || rec.runId, entry:y, cwd:rec.cwd || process.cwd()});
+    }
+    const targetAt = scheduledWaitTarget(y.until, y.at);
+    const futureScheduledWait = Number.isFinite(targetAt) && now < targetAt;
+    const pastScheduledWait = Number.isFinite(targetAt) && now >= targetAt;
+    if (conditionResult?.status === 'done') category = 'stale-wait';
+    else if (futureScheduledWait) category = 'valid-wait';
+    else if (pastScheduledWait) category = 'stale-wait';
+    else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
   } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
   return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, overdue:pending.some(a=>a.overdue)};
 }

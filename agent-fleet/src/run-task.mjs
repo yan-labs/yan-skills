@@ -38,12 +38,10 @@ import { prepareCopyPrompt, COPY_VOICE_PATH } from './copy-voice.mjs';
  * 默认文本之后,两者都保留,不是二选一。
  */
 export const DEFAULT_EXECUTOR_SYSTEM_PROMPT =
-  '你是执行者,拿到任务要直接动手完成,不是把任务转述或转发给别人就结束。' +
-  '禁止用 Bash 工具调用 agent-fleet 自己(bin/agent-fleet.mjs、npx agent-fleet 或等价命令),' +
-  '那会造成递归嵌套。禁止调用 Agent/Task 工具，禁止转派任务。' +
-  '必须自己完成任务并验证结果，不允许只回"已启动/等结果"就结束当轮。' +
-  '任何时候都不允许杀死、停止或干预不是你自己这次任务启动的进程。' +
-  '绝不 kill / pkill / killall 任何不是你自己启动的进程。' +
+  '你是本单执行者，拿到任务直接动手完成并验证结果，不要转发任务或只回"已启动/等结果"就结束。' +
+  '禁止用 Bash 调用 agent-fleet 自己（避免递归嵌套），禁止调用 Agent/Task 转派任务。' +
+  '需要领域规范时可按需读取 ~/.agents/skills/<skill>/SKILL.md 及 brief「开工前先看」列出的文档。' +
+  '绝不 kill / pkill / killall 不是你自己启动的进程。' +
   SCOPE_LOCK;
 
 /**
