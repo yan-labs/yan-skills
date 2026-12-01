@@ -233,7 +233,7 @@ async function doStatus() {
     }
     cli('click "button[class*="myProjectsButton"]"')
   }
-  if (!waitFor(`return location.pathname==='/projects' && !!document.querySelector('[data-clarity-id="addNewProjectButton"]') && !!document.querySelector('table')`, 30)) {
+  if (!waitFor(`return location.pathname==='/projects' && !!document.querySelector('[data-clarity-id="addNewProjectButton"]') && !!document.querySelector('table,[class*=projectTitle],[class*=ProjectTitle]')`, 30)) {
     bail("projects-not-rendered", "Clarity 项目列表未加载，不把仪表板或异常页误报为列表。")
   }
   if (evalJs(loginWall) === "true") bail("login-or-challenge", "Clarity 出现登录或验证页面，停止操作。")
