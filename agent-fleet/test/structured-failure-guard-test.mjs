@@ -257,6 +257,113 @@ mini.record_quota_order({'id': 'g2', 'name': 'guard'}, {'verdict': 'fail', 'stat
   check(classifyRunnerErrorChannel({ source: 'run-task', errorChannel: '', httpStatus: 402 }).code === 'quota', 'classifyRunnerErrorChannel HTTP 402 归 quota');
   check(classifyRunnerErrorChannel({ source: 'run-task', errorChannel: '', httpStatus: 429 }).code === 'capacity', 'classifyRunnerErrorChannel HTTP 429 归 capacity');
 
+  // 8. 账本 v2 建议项回归（B1-B3）：
+  // B3: RUNNER_QUOTA_RE 补回 budget|预算|insufficient balance|monthly (usage|limit)，只匹配 runner 错误通道、不扫正文
+  for (const sample of [
+    'Error: Max budget has been exceeded',
+    '请求失败：本月预算已耗尽',
+    'API error: insufficient balance for account',
+    'You have reached your monthly usage cap',
+    'monthly limit exceeded for workspace',
+  ]) {
+    const sig = classifyRunnerErrorChannel({ source: 'run-task', errorChannel: sample });
+    check(sig.code === 'quota' && sig.category === 'quota', `B3 RUNNER_QUOTA_RE 命中错误通道 (${sample}) → quota`);
+  }
+  const budgetPoison = '说明：正文提到 budget、预算、insufficient balance、monthly usage 和 monthly limit';
+  const budgetOkRec = {
+    detach: true, runId: 'guard-budget-ok', name: 'guard-budget-ok', model: 'gpt-6.1-terra', route: 'gpt-6.1-terra',
+    status: 'done', verdict: 'ok', exitCode: 0,
+    startedAt: '2026-12-01T10:05:00Z', finishedAt: '2026-12-01T10:06:00Z',
+    stderr: budgetPoison, brief: { verdict: 'ok', result: budgetPoison },
+  };
+  check(classifyFailureReason(budgetOkRec) === null, 'B3 正文含 budget/预算/monthly limit 且成功时不误判');
+  const budgetUnstructFail = { ...budgetOkRec, runId: 'guard-budget-fail', status: 'failed', verdict: 'fail', exitCode: 1, error: budgetPoison, brief: { verdict: 'fail', error: budgetPoison } };
+  check(classifyFailureReason(budgetUnstructFail) === 'unknown', 'B3 无结构化 failureSignal 时即使自由文本含 budget/预算仍记 unknown 不猜');
+
+  // B1: grok-runner 非 0 退出优先按错误通道分类（即使 stdout 有非 JSON 行），仅退出码 0 的 parseError 记 program-bug
+  const grokNonZeroBadJson = join(dir, 'grok-nonzero-badjson');
+  writeFileSync(grokNonZeroBadJson, `#!/bin/sh
+if [ "$1" = "models" ]; then printf 'Default model: grok-test\\n'; exit 0; fi
+printf 'not-json-plain-output\\n'
+printf 'API error: insufficient balance (status 402)\\n' >&2
+exit 1
+`);
+  chmodSync(grokNonZeroBadJson, 0o755);
+  const grokB1Quota = await runGrok({ prompt: '测试', cwd: dir, grokBin: grokNonZeroBadJson });
+  check(grokB1Quota.ok === false && grokB1Quota.failureSignal?.code === 'quota', `B1 grok 非 0 退出 + 非法 JSON 行先按错误通道归 quota (${JSON.stringify(grokB1Quota.failureSignal)})`);
+
+  const grokNonZeroOpaque = join(dir, 'grok-nonzero-opaque');
+  writeFileSync(grokNonZeroOpaque, `#!/bin/sh
+if [ "$1" = "models" ]; then printf 'Default model: grok-test\\n'; exit 0; fi
+printf 'not-json-plain-output\\n'
+printf 'some opaque crash\\n' >&2
+exit 1
+`);
+  chmodSync(grokNonZeroOpaque, 0o755);
+  const grokB1Unknown = await runGrok({ prompt: '测试', cwd: dir, grokBin: grokNonZeroOpaque });
+  check(grokB1Unknown.ok === false && grokB1Unknown.failureSignal?.code === 'unknown', `B1 grok 非 0 退出 + 非法 JSON 行 + 未知 stderr 归 unknown 而非 program-bug (${JSON.stringify(grokB1Unknown.failureSignal)})`);
+
+  const grokZeroBadJson = join(dir, 'grok-zero-badjson');
+  writeFileSync(grokZeroBadJson, `#!/bin/sh
+if [ "$1" = "models" ]; then printf 'Default model: grok-test\\n'; exit 0; fi
+printf 'not-json-plain-output\\n'
+printf '{"type":"text","data":"结论：完成"}\\n'
+printf '{"type":"end","stopReason":"end_turn","sessionId":"g-zero-bad","num_turns":1}\\n'
+exit 0
+`);
+  chmodSync(grokZeroBadJson, 0o755);
+  const grokB1Bug = await runGrok({ prompt: '测试', cwd: dir, grokBin: grokZeroBadJson });
+  check(grokB1Bug.ok === false && grokB1Bug.failureSignal?.code === 'program-bug', `B1 grok 退出码 0 且 parseError 仍归 program-bug (${JSON.stringify(grokB1Bug.failureSignal)})`);
+
+  // B2: code-runner 优先 completed.error，其次最后一条致命错误事件，不把已恢复的重连拼进来
+  const codexReconnectThenFatal = join(dir, 'codex-reconnect-then-fatal');
+  writeFileSync(codexReconnectThenFatal, `#!/bin/sh
+printf '{"type":"thread.started","thread_id":"t-b2-1"}\\n'
+printf '{"type":"error","message":"Reconnecting... 1/5 (429 Too Many Requests)"}\\n'
+printf '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo ok","exit_code":0,"aggregated_output":"ok"}}\\n'
+printf '{"type":"turn.failed","error":{"message":"invalid_api_key"}}\\n'
+printf 'transient 429 rate limit earlier\\n' >&2
+exit 1
+`);
+  chmodSync(codexReconnectThenFatal, 0o755);
+  process.env.FLEET_CODEX_BACKEND = 'exec';
+  const b2ExecFatal = await runCode({ prompt: '## 目标\n测试 B2 exec', cwd: dir, codexBin: codexReconnectThenFatal, noContinue: true });
+  check(b2ExecFatal.ok === false && b2ExecFatal.failureSignal?.code === 'auth', `B2 codex-exec 忽略已恢复的 429 重连，按最后一条致命 turn.failed 归 auth (${JSON.stringify(b2ExecFatal.failureSignal)})`);
+
+  const codexReconnectRecoveredThenStderr = join(dir, 'codex-reconnect-recovered-stderr');
+  writeFileSync(codexReconnectRecoveredThenStderr, `#!/bin/sh
+printf '{"type":"thread.started","thread_id":"t-b2-2"}\\n'
+printf '{"type":"error","message":"Reconnecting... 1/5 (429 Too Many Requests)"}\\n'
+printf '{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"echo ok","exit_code":0,"aggregated_output":"ok"}}\\n'
+printf 'authentication_error: token expired\\n' >&2
+exit 1
+`);
+  chmodSync(codexReconnectRecoveredThenStderr, 0o755);
+  const b2ExecRecovered = await runCode({ prompt: '## 目标\n测试 B2 exec recovered', cwd: dir, codexBin: codexReconnectRecoveredThenStderr, noContinue: true });
+  check(b2ExecRecovered.ok === false && b2ExecRecovered.failureSignal?.code === 'auth', `B2 codex-exec 重连恢复后清掉旧重连错误，按最终 stderr 归 auth (${JSON.stringify(b2ExecRecovered.failureSignal)})`);
+
+  const codexAppCompletedErr = join(dir, 'codex-app-completed-err');
+  writeFileSync(codexAppCompletedErr, `#!/usr/bin/env node
+const readline = require('node:readline');
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const req = JSON.parse(line);
+  if (req.method === 'initialize') send({ id: req.id, result: {} });
+  else if (req.method === 'thread/start') send({ id: req.id, result: { thread: { id: 'app-b2' } } });
+  else if (req.method === 'turn/start') {
+    process.stderr.write('transient 429 Too Many Requests retrying\\n');
+    send({ id: req.id, result: { turn: { id: 'turn-b2' } } });
+    send({ method: 'turn/started', params: { turn: { id: 'turn-b2' } } });
+    send({ method: 'error', params: { willRetry: true, error: { message: 'Reconnecting... 1/5 (429 Too Many Requests)', httpStatusCode: 429 } } });
+    send({ method: 'turn/completed', params: { turn: { id: 'turn-b2', status: 'failed', error: { message: 'authentication_error', httpStatusCode: 401 } } } });
+  } else if (req.id !== undefined) send({ id: req.id, result: {} });
+});
+`);
+  chmodSync(codexAppCompletedErr, 0o755);
+  delete process.env.FLEET_CODEX_BACKEND;
+  const b2AppCompleted = await runCode({ prompt: '## 目标\n测试 B2 app-server', cwd: dir, codexBin: codexAppCompletedErr, noContinue: true });
+  check(b2AppCompleted.ok === false && b2AppCompleted.failureSignal?.code === 'auth', `B2 codex-app-server 优先 completed.error(401) 归 auth，不被已恢复 429 污染 (${JSON.stringify(b2AppCompleted.failureSignal)})`);
+
   finish();
 } finally {
   for (const [k, v] of Object.entries(savedEnv)) {

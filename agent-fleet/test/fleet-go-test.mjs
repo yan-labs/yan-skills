@@ -1411,5 +1411,22 @@ except ValueError:
     assert.equal(ordinary.status, 0, ordinary.stderr);
     assert.doesNotMatch(ordinary.stdout, /## 派单场景 · review-panel/);
   });
+  test('relaunch 继承上一轮 stages.json 引用供续做读取阶段进度', () => {
+    const isolatedRuns = join(temp, 'stage-relaunch-runs');
+    mkdirSync(isolatedRuns, { recursive: true });
+    writeFileSync(join(isolatedRuns, 'prev-stage-run.stages.json'), JSON.stringify({
+      anchor: 'old',
+      stages: ['1. 第一阶段', '2. 第二阶段'],
+      stage: 0,
+      baton: 1,
+    }));
+    writeFileSync(states, JSON.stringify([{ runId: 'prev-stage-run', name: 'one', status: 'stopped', startedAt: '2026-12-01T10:00:00Z' }]));
+    reset();
+    const r = run(['relaunch', 'one'], { AGENT_FLEET_RUNS_DIR: isolatedRuns });
+    assert.equal(r.status, 7, r.stderr);
+    const meta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
+    assert.equal(meta.previous_stages_run_id, 'prev-stage-run');
+    writeFileSync(states, '[]');
+  });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

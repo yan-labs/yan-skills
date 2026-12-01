@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { acceptanceResult } from './verdict.mjs';
 import { redactEvidence } from './brief.mjs';
+import { normalizeStageState } from './yield.mjs';
 
 export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』里授权范围内能做的步骤继续做完——包括等 runner 空闲、推送、发布、读回——外部等待登记终态后用 fleet park；只有真正缺授权或缺必需输入的那一步才可以停。做完更新报告及 brief 已授权且明确要求的交付凭据。';
 export const CONTINUE_ACTION = '当前会话已提供执行工具。直接调用工具运行 brief 授权范围内的下一条命令，不要只回复文字结束回合；若需等待已启动的后台作业，使用 fleet park --until job:<id> 登记等待；不扩大授权。';
@@ -49,7 +50,15 @@ export function detectExternalWait(report = '', acceptance = null, yielded = nul
 /** 读取回合结束时的实际状态；文件内容指纹能识别同一脏文件再次修改。 */
 export function readContinuationState(cwd, reportPath, brief = '', yielded = null, priorReport, gitRunner = null) {
   let report = '';
-  try { if (reportPath) report = readFileSync(resolve(cwd, reportPath), 'utf8'); } catch { /* 无可读报告时不猜测续做 */ }
+  let checkpoint = '';
+  if (reportPath) {
+    const resolvedReport = resolve(cwd, reportPath);
+    try { report = readFileSync(resolvedReport, 'utf8'); } catch { /* 无可读报告时不猜测续做 */ }
+    const checkpointPath = resolvedReport.endsWith('.md')
+      ? resolvedReport.replace(/\.md$/, '.checkpoint.md')
+      : `${resolvedReport}.checkpoint.md`;
+    try { checkpoint = readFileSync(checkpointPath, 'utf8'); } catch { /* 无 checkpoint 文件时忽略 */ }
+  }
   const conclusion = report.match(/^## 结论(?:与判断)?[^\S\r\n]*\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1]?.trim().split(/\r?\n/)[0]?.replace(/^\*\*/, '') || '';
   const git = args => {
     if (gitRunner) return gitRunner(args);
@@ -76,7 +85,7 @@ export function readContinuationState(cwd, reportPath, brief = '', yielded = nul
   }
   const acceptance = acceptanceResult(brief, report, yielded, priorReport === null ? report : priorReport);
   const externalWait = detectExternalWait(report, acceptance, yielded);
-  return { conclusion, report, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex') };
+  return { conclusion, report, checkpoint, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex') };
 }
 
 /** 对比相邻回合；仅提交、文件/产物、具名验收状态或外部等待状态变化算进展，报告文字改写不算。 */
@@ -180,6 +189,325 @@ export function unblockedItems(items, report) {
   return items.filter(item => !matched.includes(item));
 }
 
+const CHINESE_DIGITS = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+
+function parseStageNumber(token) {
+  const s = String(token ?? '').trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return Number(s);
+  if (s === '十') return 10;
+  if (s.startsWith('十') && s.length === 2 && CHINESE_DIGITS[s[1]]) return 10 + CHINESE_DIGITS[s[1]];
+  if (s.endsWith('十') && s.length === 2 && CHINESE_DIGITS[s[0]]) return CHINESE_DIGITS[s[0]] * 10;
+  if (s.length === 3 && s[1] === '十' && CHINESE_DIGITS[s[0]] && CHINESE_DIGITS[s[2]]) {
+    return CHINESE_DIGITS[s[0]] * 10 + CHINESE_DIGITS[s[2]];
+  }
+  return CHINESE_DIGITS[s] ?? null;
+}
+
+const STAGE_NOT_DONE_STATUS_RE = /(?:未完成|尚未完成|还未完成|没完成|不完成|部分完成|未过|未通过|进行中|待完成|待办|待做|未开始|待续|待验证|失败|受阻|阻塞|in[\s_-]?progress|pending|todo|not[\s_-]?done|incomplete|failed|blocked)/i;
+const STAGE_DONE_STATUS_RE = /(?:^|[\s｜|：:（(\[\-—])(?:已完成|已过|已通过|完成(?:本单交付|交付)?|通过|done|completed|passed)(?:$|[\s｜|：:）)\]。.,，;；])/i;
+const STAGE_DONE_PREFIX_RE = /^(?:已完成|已过|已通过|完成(?:本单交付|交付)?|通过|done|completed|passed)(?:$|[\s｜|：:（(\[）)\]。.,，;；])/i;
+
+function describeStage(stageText, index) {
+  const raw = String(stageText ?? '').trim();
+  const stripped = raw
+    .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, '')
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)/, '$1')
+    .trim();
+  let explicitNum = null;
+  let letter = null;
+  let body = stripped;
+  const stageNumMatch = stripped.match(/^(?:阶段\s*(\d+|[一二三四五六七八九十]+)|第\s*(\d+|[一二三四五六七八九十]+)\s*阶段|(?:stage|phase|step)\s*(\d+)|[PS](\d+))\s*[：:｜|.\-、\s]?\s*(.*)$/i);
+  const orderedMatch = !stageNumMatch && stripped.match(/^(?:(\d+)[.、)）]|[（(](\d+)[）)])\s*(?:\[[ xX]\]\s+)?(.*)$/);
+  const letterMatch = !stageNumMatch && !orderedMatch && stripped.match(/^([A-Z])[.、)）]\s*(?:\[[ xX]\]\s+)?(.*)$/);
+  const genericStageMatch = !stageNumMatch && !orderedMatch && !letterMatch && stripped.match(/^阶段\s*[：:｜|]\s*(.*)$/);
+  if (stageNumMatch) {
+    explicitNum = parseStageNumber(stageNumMatch[1] || stageNumMatch[2] || stageNumMatch[3] || stageNumMatch[4]);
+    body = (stageNumMatch[5] || '').trim();
+  } else if (orderedMatch) {
+    explicitNum = parseStageNumber(orderedMatch[1] || orderedMatch[2]);
+    body = (orderedMatch[3] || '').trim();
+  } else if (letterMatch) {
+    letter = letterMatch[1];
+    body = (letterMatch[2] || '').trim();
+  } else if (genericStageMatch) {
+    body = (genericStageMatch[1] || '').trim();
+  }
+  const core = body.split(/[；;，,]\s*完成条件|完成条件[：:]/)[0].trim();
+  const labelCandidate = body.split(/[：:；;｜|]/)[0].trim();
+  const label = labelCandidate.length >= 2 && labelCandidate.length <= 24 ? labelCandidate : '';
+  return { index, posNum: index + 1, num: explicitNum ?? (index + 1), explicitNum, letter, raw, stripped, body, core, label };
+}
+
+function cleanStageRef(text) {
+  return String(text ?? '')
+    .trim()
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, '')
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)/, '$1')
+    .replace(/^完成阶段[：:]\s*/, '')
+    .trim();
+}
+
+function matchesStageRef(refText, desc) {
+  const ref = cleanStageRef(refText);
+  if (!ref) return false;
+  if (ref === desc.raw || ref === desc.stripped || (desc.body && ref === desc.body) || (desc.core && ref === desc.core)) {
+    return true;
+  }
+  if (desc.core.length >= 8 && (ref.startsWith(desc.core) || desc.core.startsWith(ref) && ref.length >= 8)) {
+    return true;
+  }
+  if (ref.length >= 10 && (desc.raw.startsWith(ref) || desc.stripped.startsWith(ref))) {
+    return true;
+  }
+  const numMatch = ref.match(/^(?:阶段\s*(\d+|[一二三四五六七八九十]+)|第\s*(\d+|[一二三四五六七八九十]+)\s*阶段|(?:stage|phase|step)\s*(\d+))(?:\s*[/／、,，]\s*(?:V\d+|阶段\s*\d+|P\d+|S\d+))*(?:\s*[：:｜|.\-—（(\[]|\s|$)/i);
+  if (numMatch) {
+    const n = parseStageNumber(numMatch[1] || numMatch[2] || numMatch[3]);
+    if (n !== null && (n === desc.num || n === desc.posNum)) return true;
+  }
+  const orderedRef = ref.match(/^(?:(\d+)[.、)）]|[（(](\d+)[）)])\s*(.*)$/);
+  if (orderedRef) {
+    const n = parseStageNumber(orderedRef[1] || orderedRef[2]);
+    const rest = (orderedRef[3] || '').trim();
+    if (n !== null && (n === desc.num || n === desc.posNum)) {
+      if (!rest || !desc.core || rest.startsWith(desc.core.slice(0, 8)) || desc.core.startsWith(rest.slice(0, 8))) {
+        return true;
+      }
+    }
+  }
+  if (desc.letter) {
+    const letterRe = new RegExp(`^(?:阶段\\s*)?${desc.letter}(?:[.、)）]|\\s*[：:｜|\\-—]|$)`);
+    if (letterRe.test(ref)) return true;
+  }
+  if (desc.label && (ref === desc.label || ref === `阶段：${desc.label}` || ref === `阶段:${desc.label}` || ref.startsWith(`${desc.label}：`) || ref.startsWith(`${desc.label}:`))) {
+    return true;
+  }
+  return false;
+}
+
+function classifyStatusText(statusText) {
+  const s = String(statusText ?? '').trim();
+  if (!s) return null;
+  const lead = s.split(/[｜|。；;]/)[0].trim().slice(0, 32);
+  if (STAGE_NOT_DONE_STATUS_RE.test(lead)) return 'not-done';
+  if (STAGE_DONE_PREFIX_RE.test(lead) || STAGE_DONE_STATUS_RE.test(lead)) return 'done';
+  return null;
+}
+
+function markNumbers(nums, descriptors, targetSet) {
+  for (const n of nums) {
+    for (const d of descriptors) {
+      if (d.num === n || d.posNum === n) targetSet.add(d.index);
+    }
+  }
+}
+
+function extractMentionedStageNums(text) {
+  const nums = new Set();
+  const s = String(text ?? '');
+  for (const m of s.matchAll(/(?:阶段|stage|phase|step)\s*(\d+|[一二三四五六七八九十]+)\s*[-~–—至到]\s*(?:(?:阶段|stage|phase|step)\s*)?(\d+|[一二三四五六七八九十]+)/gi)) {
+    const a = parseStageNumber(m[1]);
+    const b = parseStageNumber(m[2]);
+    if (a !== null && b !== null && a <= b && b - a <= 30) {
+      for (let n = a; n <= b; n++) nums.add(n);
+    }
+  }
+  for (const m of s.matchAll(/(?:阶段|stage|phase|step)\s*(\d+|[一二三四五六七八九十]+)((?:\s*[、,，/与和]\s*(?:(?:阶段|stage|phase|step)\s*)?(?:\d+|[一二三四五六七八九十]+))+)/gi)) {
+    const first = parseStageNumber(m[1]);
+    if (first !== null) nums.add(first);
+    for (const part of m[2].matchAll(/(\d+|[一二三四五六七八九十]+)/g)) {
+      const n = parseStageNumber(part[1]);
+      if (n !== null) nums.add(n);
+    }
+  }
+  for (const m of s.matchAll(/(?:(?:阶段|stage|phase|step)\s*(\d+|[一二三四五六七八九十]+)|第\s*(\d+|[一二三四五六七八九十]+)\s*阶段)/gi)) {
+    const n = parseStageNumber(m[1] || m[2]);
+    if (n !== null) nums.add(n);
+  }
+  return nums;
+}
+
+function scanStageDocument(text, descriptors) {
+  const done = new Set();
+  const notDone = new Set();
+  if (!text || !descriptors.length) return { done, notDone };
+  let section = 'neutral';
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#{1,6}\s+/.test(line)) {
+      const heading = line.replace(/^#{1,6}\s+/, '').trim();
+      if (/^(?:已完成(?:阶段|清单|工作)?|阶段(?:进度|完成|状态|计划逐项核对))/.test(heading)) section = 'done';
+      else if (/^(?:未完成(?:阶段|清单)?|剩余目标|待办|待完成)(?:$|[\s：:])/.test(heading)) section = 'unfinished';
+      else if (/^未完成[/／、]/.test(heading)) section = 'unfinished-mixed';
+      else section = 'neutral';
+      continue;
+    }
+    if (/^(?:[-*+]\s+)?受阻[：:]/.test(line)) continue;
+
+    // 1. Markdown 任务勾选框（- [x] / 1. [x] / - [ ]）
+    const checkMatch = line.match(/^(?:[-*+]|\d+[.、)）])\s+\[([ xX])\]\s+(.+)$/);
+    if (checkMatch) {
+      const checked = checkMatch[1].toLowerCase() === 'x';
+      const body = checkMatch[2].trim();
+      for (const d of descriptors) {
+        if (matchesStageRef(body, d)) {
+          if (checked && !STAGE_NOT_DONE_STATUS_RE.test(body)) done.add(d.index);
+          else if (!checked) notDone.add(d.index);
+        }
+      }
+      continue;
+    }
+
+    // 2. 管道分隔状态行（阶段 1｜已完成｜…、完成阶段：1. …｜已完成…、| 阶段 1 | 已完成 |）
+    if (/[｜|]/.test(line)) {
+      const parts = (line.startsWith('|') && line.endsWith('|') ? line.slice(1, -1) : line)
+        .split(/[｜|]/)
+        .map(p => p.trim());
+      if (parts.length >= 2 && parts[0]) {
+        const verdict = classifyStatusText(parts[1]);
+        if (verdict) {
+          let matched = false;
+          for (const d of descriptors) {
+            if (matchesStageRef(parts[0], d)) {
+              matched = true;
+              if (verdict === 'done') done.add(d.index);
+              else notDone.add(d.index);
+            }
+          }
+          if (matched) continue;
+        }
+      }
+    }
+
+    // 3. 冒号/破折号/括号/方括号状态行（阶段 1：已完成、阶段 1（已完成）、1. 核对基线 [已完成]）
+    const inlineStatusMatch =
+      line.match(/^(?:[-*+]\s+)?(?:完成阶段[：:]\s*)?(.+?)\s*[（(\[]\s*([^）)\]]{1,24})\s*[）)\]]\s*(?:[：:].*)?$/) ||
+      line.match(/^(?:[-*+]\s+)?(?:完成阶段[：:]\s*)?((?:阶段\s*(?:\d+|[一二三四五六七八九十]+)|第\s*(?:\d+|[一二三四五六七八九十]+)\s*阶段|(?:stage|phase|step)\s*\d+)(?:\s*[/／、,，]\s*V\d+)?)\s*[：:\-—]\s*(.+)$/i);
+    if (inlineStatusMatch) {
+      const verdict = classifyStatusText(inlineStatusMatch[2]);
+      if (verdict) {
+        let matched = false;
+        for (const d of descriptors) {
+          if (matchesStageRef(inlineStatusMatch[1], d)) {
+            matched = true;
+            if (verdict === 'done') done.add(d.index);
+            else notDone.add(d.index);
+          }
+        }
+        if (matched) continue;
+      }
+    }
+
+    // 4. checkpoint / 报告内联分节标签（已完成：… / 未完成：… / 剩余目标：…）
+    const inlineDone = line.match(/^(?:[-*+]\s+)?(?:\*\*|__)?(?:已完成(?:阶段|清单)?)(?:\*\*|__)?[：:]\s*(.*)$/);
+    const inlineUnfinished = !inlineDone && line.match(/^(?:[-*+]\s+)?(?:\*\*|__)?(?:未完成(?:阶段|清单)?|剩余目标|待办事项?)(?:\*\*|__)?[：:]\s*(.*)$/);
+    const inlineOther = !inlineDone && !inlineUnfinished && line.match(/^(?:[-*+]\s+)?(?:\*\*|__)?(?:下一步(?:第一动作)?|现状与证据|已定决策|坑与勿重做|下游与信号|授权裁定)(?:\*\*|__)?[：:]/);
+    let activeSection = section;
+    let body = line;
+    if (inlineDone) {
+      section = 'done';
+      activeSection = 'done';
+      body = inlineDone[1].trim();
+    } else if (inlineUnfinished) {
+      section = 'unfinished';
+      activeSection = 'unfinished';
+      body = inlineUnfinished[1].trim();
+    } else if (inlineOther) {
+      section = 'neutral';
+      activeSection = 'neutral';
+    }
+    if (!body || /^(?:无|暂无|无。|none)$/i.test(body)) continue;
+
+    if (activeSection === 'done') {
+      for (const clause of body.split(/[；;。]/)) {
+        const c = clause.trim();
+        if (!c || STAGE_NOT_DONE_STATUS_RE.test(c)) continue;
+        const nums = extractMentionedStageNums(c);
+        if (nums.size) markNumbers(nums, descriptors, done);
+        for (const d of descriptors) {
+          if (matchesStageRef(c, d)) done.add(d.index);
+        }
+      }
+    } else if (activeSection === 'unfinished') {
+      for (const clause of body.split(/[；;。]/)) {
+        const c = clause.trim();
+        if (!c || /(?:已完成|已通过|裁定[：:]\s*接受)/.test(c)) continue;
+        const nums = extractMentionedStageNums(c);
+        if (nums.size) markNumbers(nums, descriptors, notDone);
+        for (const d of descriptors) {
+          if (matchesStageRef(c, d)) notDone.add(d.index);
+        }
+      }
+    }
+  }
+  return { done, notDone };
+}
+
+/** 结合已有报告、checkpoint 与阶段指针，计算已完成阶段下标集合。报告显式记录优先于旧 checkpoint。 */
+export function completedStageIndices(stagesList = [], { report = '', checkpoint = '', latest = '', baseStage = 0 } = {}) {
+  const list = Array.isArray(stagesList) ? stagesList : [];
+  const descriptors = list.map((text, index) => describeStage(text, index));
+  const completed = new Set();
+  const floor = Number.isInteger(baseStage) && baseStage > 0 ? Math.min(baseStage, list.length) : 0;
+  for (let i = 0; i < floor; i++) completed.add(i);
+
+  const priorDocs = [latest, checkpoint].filter(Boolean);
+  for (const doc of priorDocs) {
+    const scan = scanStageDocument(doc, descriptors);
+    for (const idx of scan.done) {
+      if (!scan.notDone.has(idx)) completed.add(idx);
+    }
+  }
+  if (report) {
+    const reportScan = scanStageDocument(report, descriptors);
+    for (const idx of reportScan.done) {
+      if (!reportScan.notDone.has(idx)) completed.add(idx);
+    }
+    for (const idx of reportScan.notDone) {
+      if (idx >= floor) completed.delete(idx);
+    }
+  }
+  return completed;
+}
+
+/** 同步 stages.stage 到第一个未完成阶段，清理历史标题/说明行，返回剩余未完成阶段列表。 */
+export function syncStageProgress(stages, state = null) {
+  if (!stages || !Array.isArray(stages.stages)) {
+    return { changed: false, stage: 0, completedCount: 0, total: 0, remaining: [], firstUnfinished: null };
+  }
+  const normalized = normalizeStageState(stages);
+  const prevStage = Number.isInteger(stages.stage) ? stages.stage : 0;
+  const prevLen = stages.stages.length;
+  stages.stages = normalized.stages;
+  stages.stage = normalized.stage;
+  const completed = completedStageIndices(stages.stages, {
+    report: state?.report || '',
+    checkpoint: state?.checkpoint || '',
+    latest: stages.latest || '',
+    baseStage: stages.stage,
+  });
+  let firstUnfinishedIdx = stages.stage;
+  while (firstUnfinishedIdx < stages.stages.length && completed.has(firstUnfinishedIdx)) {
+    firstUnfinishedIdx++;
+  }
+  const remaining = [];
+  for (let i = stages.stage; i < stages.stages.length; i++) {
+    if (!completed.has(i)) remaining.push(stages.stages[i]);
+  }
+  const changed = firstUnfinishedIdx !== prevStage || stages.stages.length !== prevLen;
+  stages.stage = firstUnfinishedIdx;
+  return {
+    changed,
+    stage: stages.stage,
+    completedCount: completed.size,
+    total: stages.stages.length,
+    remaining,
+    firstUnfinished: stages.stages[firstUnfinishedIdx] ?? null,
+  };
+}
+
 export function reportContinuation(state, stages = null) {
   if (state.yield || state.acceptance?.pending === 'handoff') return [];
   const missing = [];
@@ -191,8 +519,23 @@ export function reportContinuation(state, stages = null) {
     if (!blockers.length) missing.push('完成报告中未完成的任务');
     else missing.push(...unblockedItems(items, state.report).map(item => `完成未完成项：${item}`));
   }
-  if (Array.isArray(stages?.stages) && Number.isInteger(stages.stage) && stages.stage < stages.stages.length) {
-    missing.push(...unblockedItems(stages.stages.slice(stages.stage), state.report).map(stage => `完成阶段：${stage}`));
+  if (Array.isArray(stages?.stages) && Number.isInteger(stages.stage)) {
+    const normalized = normalizeStageState(stages);
+    if (normalized.stage < normalized.stages.length) {
+      const completed = completedStageIndices(normalized.stages, {
+        report: state.report || '',
+        checkpoint: state.checkpoint || '',
+        latest: normalized.latest || '',
+        baseStage: normalized.stage,
+      });
+      const remaining = [];
+      for (let i = normalized.stage; i < normalized.stages.length; i++) {
+        if (!completed.has(i)) remaining.push(normalized.stages[i]);
+      }
+      if (remaining.length) {
+        missing.push(...unblockedItems(remaining, state.report).map(stage => `完成阶段：${stage}`));
+      }
+    }
   }
   return missing;
 }

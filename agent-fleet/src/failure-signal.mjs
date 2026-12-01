@@ -314,10 +314,10 @@ export function classifyAgyFailureChannel(errChannel, { exitCode = null, timedOu
 
 const HTTP_402_RE = /(?:status|http|code)["\s:=]{0,4}402\b|\b402\s+payment|\bapi error:\s*402\b/i;
 const RUNNER_QUOTA_RE = new RegExp(
-  'usage[_ ]limits?|hit your usage|weekly (?:usage|limit)|周用量|额度已用尽|额度用尽|' +
+  'usage[_ ]limits?|hit your usage|weekly (?:usage|limit)|monthly (?:usage|limit)|周用量|额度已用尽|额度用尽|' +
   'insufficient[_ ]quota|exceeded your current quota|billing_hard_limit|credit_balance_exhausted|' +
   'credit balance is too low|credit_balance|insufficient credits?|credits? remaining|' +
-  'usage balance exhausted|payment required|usage budget exceeded|余额不足|' +
+  'insufficient balance|usage balance exhausted|payment required|budget|预算|余额不足|' +
   HTTP_402_RE.source,
   'i',
 );

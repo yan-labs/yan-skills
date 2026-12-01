@@ -79,6 +79,9 @@ export function writeYield(id, entry) {
     if (!entry.say?.trim()) throw new Error('park 需要 --say，说明醒来做什么。');
   } else if (entry.type === 'plan') {
     if (!entry.text?.trim()) throw new Error('plan 需要阶段范围和完成条件。');
+    if (!parsePlanStages(entry.text).length) {
+      throw new Error('plan 未解析到有效阶段行（标题行、空行和说明行不算阶段）；请用「1. …」「- …」或「阶段 1：…」逐行列出各阶段范围和完成条件。');
+    }
   } else if (entry.type === 'handoff') {
     if (!entry.next?.trim() || !entry.text?.trim() || Buffer.byteLength(entry.text + entry.next) > 2048) throw new Error('handoff 需要 --next 和五项交接正文（≤2KB）。');
   } else if (entry.type === 'blocked') {
@@ -254,10 +257,97 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
   save(pathFor(id, 'job.json'), { ...previous, ...result, status: result.code === 0 ? 'done' : 'failed', finishedAt: Date.now() });
 }
 
+const PLAN_HEADING_RE = /^#{1,6}(?:\s|$)/;
+const PLAN_DECORATION_RE = /^(?:(?:[-*_]\s*){3,}|={3,}|`{3,}|~{3,}|>|\|?(?:\s*:?-{3,}:?\s*\|)+\s*)$/;
+const PLAN_TABLE_HEADER_RE = /^\|?\s*(?:阶段|编号|序号|stage|phase|step|#)\s*\|/i;
+const PLAN_META_PREFIX_RE = /^(?:说明|备注|附注|注|注意|注意事项|背景|总?目标|原则|约束|规则|硬?边界|前提|假设|风险|提示|范围说明|交付说明|计划说明|阶段说明|适用范围|通用约束|通用规则|执行约束|执行原则|各阶段|每阶段|以下为|本单(?:共|分|计划|预计)|计划如下|阶段如下|阶段计划|执行计划|note|notes|background|goal|overview|summary|constraints?|rules?)(?:[：:，,\s]|$)/i;
+const PLAN_STAGE_PREFIX_RE = /^(?:[-*+]\s+(?:\[[ xX]\]\s+)?)?(?:\*\*|__)?(?:阶段\s*(?:(?:\d+|[一二三四五六七八九十]+)\s*[：:｜|.\-、\s]|[：:｜|])|第\s*(?:\d+|[一二三四五六七八九十]+)\s*阶段\s*[：:｜|.\-、\s]|(?:stage|phase|step)\s*\d+\s*[:：｜|.\-、\s]|[PS]\d+\s*[:：｜|.\-、])\s*(?:\*\*|__)?\s*\S/i;
+const PLAN_ORDERED_ITEM_RE = /^(?:\*\*|__)?(?:\d+[.、)）]|[（(]\d+[）)]|[A-Z][.、)）])\s+(?:\[[ xX]\]\s+)?\S/;
+const PLAN_BULLET_ITEM_RE = /^[-*+]\s+(?:\[[ xX]\]\s+)?\S/;
+const PLAN_COLON_STAGE_RE = /^[^：:\s][^：:]{0,24}[：:]\s*\S/;
+
+function stripPlanDecorators(line) {
+  return String(line ?? '')
+    .trim()
+    .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, '')
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)/, '$1')
+    .trim();
+}
+
+export function isIgnoredPlanLine(line) {
+  const trimmed = String(line ?? '').trim();
+  if (!trimmed) return true;
+  if (PLAN_HEADING_RE.test(trimmed)) return true;
+  if (PLAN_DECORATION_RE.test(trimmed)) return true;
+  if (PLAN_TABLE_HEADER_RE.test(trimmed)) return true;
+  if (/[：:]$/.test(trimmed)) return true;
+  const core = stripPlanDecorators(trimmed);
+  if (!core) return true;
+  return PLAN_META_PREFIX_RE.test(core);
+}
+
+/** 解析阶段计划：忽略标题行、空行、分隔线与说明行，仅提取计划约定的阶段行。 */
+export function parsePlanStages(text) {
+  const rawLines = String(text ?? '').split(/\r?\n/);
+  let hasHeading = false;
+  const tier1 = [];
+  const tier2 = [];
+  const tier3 = [];
+  const bare = [];
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (PLAN_HEADING_RE.test(trimmed)) {
+      hasHeading = true;
+      continue;
+    }
+    if (isIgnoredPlanLine(trimmed)) continue;
+    const indent = raw.match(/^[ \t]*/)[0].replace(/\t/g, '  ').length;
+    if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      const cells = trimmed.slice(1, -1).split('|').map(c => c.trim()).filter(Boolean);
+      if (cells.length >= 2 && /^(?:阶段\s*(?:\d+|[一二三四五六七八九十]+)|\d+|(?:stage|phase|step)\s*\d+|[PS]\d+|[A-Z])$/i.test(cells[0])) {
+        tier1.push(cells.join('：'));
+      }
+      continue;
+    }
+    if (indent < 2 && (PLAN_STAGE_PREFIX_RE.test(trimmed) || PLAN_ORDERED_ITEM_RE.test(trimmed))) {
+      tier1.push(trimmed);
+    } else if (indent < 2 && PLAN_BULLET_ITEM_RE.test(trimmed)) {
+      tier2.push(trimmed);
+    } else if (indent === 0 && PLAN_COLON_STAGE_RE.test(trimmed)) {
+      tier3.push(trimmed);
+    } else if (indent === 0) {
+      bare.push(trimmed);
+    }
+  }
+  if (tier1.length) return tier1;
+  if (tier2.length) return tier2;
+  if (tier3.length) return tier3;
+  return hasHeading ? [] : bare;
+}
+
+/** 清理历史 stages.json 里混入的标题行、空行与说明行，并按比例保持阶段指针。 */
+export function normalizeStageState(state) {
+  if (!state || !Array.isArray(state.stages)) return state;
+  const raw = state.stages;
+  const oldStage = Number.isInteger(state.stage) && state.stage >= 0 ? state.stage : 0;
+  const kept = [];
+  let adjustedStage = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const line = String(raw[i] ?? '').trim();
+    if (isIgnoredPlanLine(line)) continue;
+    if (i < oldStage) adjustedStage++;
+    kept.push(line);
+  }
+  return { ...state, stages: kept, stage: Math.min(adjustedStage, kept.length) };
+}
+
 // The original brief and ordered revisions are retained verbatim, never summarized.
 export function stageState(id, anchor) {
-  const state = readJSON(pathFor(validId(id), 'stages.json')) ||
-    { anchor, stages: anchor.match(/^阶段[:：].+$/gm) || [], baton: 1, stage: 0 };
+  const existing = readJSON(pathFor(validId(id), 'stages.json'));
+  const state = existing
+    ? normalizeStageState(existing)
+    : { anchor, stages: (anchor.match(/^阶段[:：].+$/gm) || []).filter(line => !isIgnoredPlanLine(line)), baton: 1, stage: 0 };
   save(pathFor(id, 'stages.json'), state);
   return state;
 }

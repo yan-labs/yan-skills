@@ -59,7 +59,7 @@ try {
   assert.equal(started.status, 0, started.stderr);
   const id = started.stdout.match(/runId: (\S+)/)[1];
   createdRuns.push(id);
-  await until(() => readPidRecord(id)?.sessionId);
+  await until(() => readState(id)?.sessionId);
   assert.equal(deliverSay('control-grok', 'count to three').runId, id);
   const finished = await until(() => { const rec = readState(id); return rec?.status !== 'running' && rec; });
   assert.equal(finished.verdict, 'ok');
