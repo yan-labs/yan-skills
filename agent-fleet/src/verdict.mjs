@@ -94,22 +94,28 @@ function hasEvidence(value) {
   return normalized !== '' && !/^(?:无|暂无|没有|n\/?a|none|略|同上|待补)$/i.test(normalized);
 }
 
+const CONCLUSION_HEADING = /^## 结论(?:与判断)?[ \t]*$/m;
 const conclusionText = report => String(report ?? '').match(/^## 结论(?:与判断)?[ \t]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] ?? '';
-/** 报告唯一的机读约定：「结论」节第一行的开头词。没有结论节时取报告首个非标题行。 */
+/** 报告唯一的机读约定：「结论」节第一行的开头词。没有结论节时跳过标题行取首个非标题行。 */
 export function conclusionLine(report) {
   const text = String(report ?? '');
-  const body = /^## 结论/m.test(text) ? conclusionText(text) : text;
-  return body.split(/\r?\n/).map(line => line.replace(/^[\s*_`>#-]+/, '').trim()).find(Boolean) ?? '';
+  const body = CONCLUSION_HEADING.test(text) ? conclusionText(text) : text;
+  const line = body
+    .split(/\r?\n/)
+    .filter(raw => !/^\s*#/.test(raw))
+    .map(raw => raw.replace(/^[\s*_`>-]+/, '').trim())
+    .find(Boolean) ?? '';
+  return line.replace(/^(?:结论|复核结论|判定)(?:[*_`]+)?[ \t]*[：:][ \t]*(?:[*_`]+)?/, '').trim();
 }
-/** 复核结论只看结论首行：「不可放行」→ fail，「可放行」/「无必修」→ pass，「部分复核」→ partial。 */
+/** 复核结论只看结论首行：「不可放行」/「有必修」→ fail，「可放行」/「可合并」/「无必修」→ pass，「部分复核」→ partial。 */
 export function reviewConclusion(report) {
   const line = conclusionLine(report);
-  if (/^(?:不可放行|不放行)/.test(line)) {
-    const n = line.match(/必修(?:项)?\s*[：:]?\s*(\d+)|(\d+)\s*(?:项|条|个)必修/);
+  if (/^(?:不可放行|不放行|不可合并|不合并|有必修|存在必修)/.test(line)) {
+    const n = line.match(/必修(?:项)?\s*[：:]?\s*(\d+)|(\d+)\s*(?:项|条|个)?必修/);
     return { blockers: Math.max(1, Number(n?.[1] ?? n?.[2] ?? 1)), verdict: 'fail' };
   }
   if (/^部分复核/.test(line)) return { blockers: 0, verdict: 'partial' };
-  if (/^(?:可放行|无必修)/.test(line)) return { blockers: 0, verdict: 'pass' };
+  if (/^(?:可放行|可合并|无必修)/.test(line)) return { blockers: 0, verdict: 'pass' };
   return null;
 }
 const handoffMarker = report => conclusionText(report).trimStart().match(/^巡检换班[，,:：][^\r\n]*/)?.[0]?.trim();

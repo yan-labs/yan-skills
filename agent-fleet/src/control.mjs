@@ -98,7 +98,7 @@ export function formatStatusHuman(rows) {
 }
 
 /** say 以 detach 的监督状态判断存活，收件箱始终绑定精确 runId。 */
-export function deliverSay(spec, text, { cwd, askId } = {}) {
+export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   if (!text) throw new Error('缺少消息。用法: agent-fleet say <run-id|latest> "<消息>"');
   const selected = spec === 'latest' ? collectStatus({ cwd: cwd ?? process.cwd() }).find(row => ['running', 'parked', 'waiting'].includes(row.state))?.runId : spec;
   const runId = resolveRunId(selected && selected !== 'latest' ? resolveDetached(selected, cwd) : spec, cwd);
@@ -120,7 +120,7 @@ export function deliverSay(spec, text, { cwd, askId } = {}) {
     throw new Error(`任务 ${runId} 已不在运行,无法投递插话。`);
   }
   if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
-  appendInbox(runId, { type: 'say', text, askId });
+  appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
   return { runId, delivered: true, mode: codex ? rec.backend === 'codex-app-server' && !rec.resumeBlocked ? 'steer' : 'resume' : undefined };
 }
 

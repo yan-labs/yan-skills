@@ -71,6 +71,7 @@ PRODUCTS = {'gpt': '(a) Codex 编码', 'claude': 'Claude 月度额度', 'openai'
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-prod', 'paid', 'review']
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
+# 已弃用兼容列表：--pitfalls 块已精简不再渲染，仅保留 shared-tree 提示与参数兼容校验。
 PITFALLS = ['node-proxy', 'zsh', 'pnpm-entry', 'local-preview', 'playwright-clean', 'shared-tree', 'secrets', 'fleet-bg', 'ssr-check']
 
 EARLY_RULE = "你是这单的负责人，自己掌握全局；可以把边界清晰的子步骤交给更便宜的 agent，并消化、验证它们的结果，最终给出真正的结论作为你的最终答案。"
@@ -1207,8 +1208,16 @@ def select_scenes(args, body, project):
     else:
         query = re.sub(r'^##?\s*入口[^\n]*\n.*?(?=^##?\s|\Z)', '', body, flags=re.M | re.S)
         query = ((args.goal or '') + '\n' + query).casefold()
+        auth_tokens = [a.strip() for a in str(args.auth or '').split(',') if a.strip()]
+        wants_review = bool(args.review or args.for_name or (args.type or '').lower() == 'review' or 'review' in auth_tokens)
+        def is_review_scene(name, data):
+            scene_auth = [a.strip() for a in str(data.get('auth') or '').split(',') if a.strip()]
+            return name == 'readonly-review' or 'review' in scene_auth
         names = [name for name, (data, _) in scenes.items()
-                 if any(keyword.casefold() in query for keyword in data['keywords'] if keyword.strip())]
+                 if (wants_review or not is_review_scene(name, data))
+                 and any(keyword.casefold() in query for keyword in data['keywords'] if keyword.strip())]
+        if not names and wants_review and 'readonly-review' in scenes:
+            names = ['readonly-review']
         if len(names) > 1:
             message = '匹配多个场景：' + ', '.join(names) + '。请指定 --scene <名> 或 --scene none。'
             if strict_dispatch():
@@ -1996,8 +2005,10 @@ def new(args, prepare=False):
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
         raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
     auth = normalize_auth_list(auth)
-    pitfalls = args.pitfalls.split(',') if args.pitfalls is not None else [
+    pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
+    if args.pitfalls is not None and pitfalls:
+        print('提示：--pitfalls 块已精简不再渲染，仅 shared-tree 仍用于共享工作树提示；其余已知坑请写入正文或项目 handbook。', file=sys.stderr)
     if any(p not in PITFALLS and not (BLOCKS / ('pitfall-' + p + '.md')).exists() for p in pitfalls if p):
         raise ValueError('未知已知坑块。')
     is_review = bool(args.review or args.for_name or (args.type or '').lower() == 'review')
