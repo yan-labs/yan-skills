@@ -17,7 +17,7 @@ allowed-tools: Bash(fleet-go context*)
 ## 派单流程
 
 1. 对照调遣令与 `~/.agent-fleet/README.md` 选执行者与档位。
-2. 按[派单纪律](references/dispatch-discipline.md)写人话 brief：说清目标与背景、标明初步想法欢迎审视、给出入口与硬边界、列出完成标准。`fleet-go new` 会自动附加精简执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块与「开工前先看」上下文指针（含项目文档与 `--skill` / `context-map.json`）。
+2. 按[派单纪律](references/dispatch-discipline.md)写人话 brief：说清目标与背景、标明初步想法欢迎审视、给出入口与硬边界、列出完成标准；brief 和回复不写要用户动手的步骤（用户无法动手，规则在 executor-guide）。`fleet-go new` 会自动附加精简执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块与「开工前先看」上下文指针（含项目文档与 `--skill` / `context-map.json`）。
 3. 先跑 `fleet-go new ... --dry-run` 核对模型、路径、授权与样板占比，确认无误再去掉 `--dry-run` 启动。
 4. 一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`；按全局规则挂会话巡检。
 5. 收到 `challenge` 异议信号时最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
