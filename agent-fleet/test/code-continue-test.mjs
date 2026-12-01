@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeYield, readYield, ask, watchRequest, localCondition, startBackground } from '../src/yield.mjs';
+import { writeYield, readYield, ask, watchRequest, localCondition, startBackground, parsePlanStages, normalizeStageState } from '../src/yield.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState } from '../src/queue.mjs';
 import { waitDetached } from '../src/detach.mjs';
 import { readPidRecord } from '../src/pid.mjs';
@@ -11,7 +11,7 @@ import { appendInbox } from '../src/inbox.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceResult } from '../src/verdict.mjs';
 import { runCode } from '../src/code-runner.mjs';
-import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, unblockedItems, judgeContinuation, acceptanceContinuation } from '../src/code-continue.mjs';
+import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, completedStageIndices, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation } from '../src/code-continue.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence } from '../src/brief.mjs';
 import { splitShortArgs } from '../src/shortcuts.mjs';
 
@@ -76,6 +76,69 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
    }
    if (['named-stuck','named-rewrite','zero-proof','evidence-proof'].includes(mode) && (mode !== 'zero-proof' || count > 1)) send({method:'item/completed',params:{item:{id:'tool-'+count,type:'commandExecution',command:'check',aggregatedOutput:mode === 'evidence-proof' && count === 3 ? 'new' : 'same',exitCode:0}}});
    if ((mode === 'zero-proof' && count > 1) || (mode === 'evidence-proof' && count > 3)) { fs.writeFileSync(process.env.REPORT_FILE, '## 结论\\nV1｜已过｜fixture'); send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'完成'}}}); send({method:'turn/completed',params:{turn:{id,status:'completed'}}}); return; }
+   if (mode === 'static-split-plan') {
+    if (count === 1) {
+     fs.writeFileSync(process.env.YIELD_FILE, JSON.stringify({
+      type: 'plan',
+      text: '# 阶段计划\\n\\n说明：按顺序推进，不跳阶段。\\n\\n1. 核对生产头与基线；完成条件：记录证据\\n  - 注意不改线上配置\\n2. 移植补丁并冻结候选；完成条件：候选 SHA\\n3. 独立复核无必修；完成条件：复核通过\\n\\n各阶段完成后更新报告。',
+      at: Date.now(),
+     }));
+     send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'已提交计划'}}});
+     send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+     return;
+    }
+    if (count === 2) {
+     fs.writeFileSync(process.env.REPORT_FILE, [
+      '# static-split-prod',
+      '## 结论',
+      '部分完成：前两阶段已完成。',
+      'V1｜已过｜候选冻结',
+      'V2｜未过｜待复核',
+      '### 阶段计划逐项核对',
+      '完成阶段：1. 核对生产头与基线；完成条件：记录证据｜已完成：已记录基线。',
+      '完成阶段：2. 移植补丁并冻结候选；完成条件：候选 SHA｜已完成：候选 abc1234。',
+      '## 未完成/风险/需要用户决定的事',
+      '阶段 2 验收裁定：接受现有证据，不补验。',
+     ].join('\\n'));
+     send({method:'item/completed',params:{item:{id:'stage-tool-2',type:'commandExecution',command:'check-2',aggregatedOutput:'stage2-ok',exitCode:0}}});
+     send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'完成前两阶段'}}});
+     send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+     return;
+    }
+    fs.writeFileSync(process.env.REPORT_FILE, [
+     '# static-split-prod',
+     '## 结论',
+     '完成：全部三阶段与验收均已通过。',
+     'V1｜已过｜候选冻结',
+     'V2｜已过｜复核无必修',
+     '### 阶段计划逐项核对',
+     '完成阶段：1. 核对生产头与基线；完成条件：记录证据｜已完成：已记录基线。',
+     '完成阶段：2. 移植补丁并冻结候选；完成条件：候选 SHA｜已完成：候选 abc1234。',
+     '完成阶段：3. 独立复核无必修；完成条件：复核通过｜已完成：必修 0。',
+     '## 未完成/风险/需要用户决定的事',
+     '阶段 2 验收裁定：接受现有证据，不补验。',
+    ].join('\\n'));
+    send({method:'item/completed',params:{item:{id:'stage-tool-3',type:'commandExecution',command:'check-3',aggregatedOutput:'stage3-ok',exitCode:0}}});
+    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'全部完成'}}});
+    send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+    return;
+   }
+   if (mode === 'resume-unfinished-stage') {
+    fs.writeFileSync(process.env.REPORT_FILE, [
+     '# resume-stage',
+     '## 结论',
+     '完成：全部阶段已完成。',
+     'V1｜已过｜阶段 1-4 已全部完成',
+     '阶段 1｜已完成｜基线',
+     '阶段 2｜已完成｜实现',
+     '阶段 3｜已完成｜验证',
+     '阶段 4｜已完成｜收尾',
+    ].join('\\n'));
+    send({method:'item/completed',params:{item:{id:'resume-tool',type:'commandExecution',command:'finish-remaining',aggregatedOutput:'all-done',exitCode:0}}});
+    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'完成剩余阶段'}}});
+    send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+    return;
+   }
    if ((mode === 'plan' && count === 1) || (mode === 'replan' && count === 2)) fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'plan',text:'实现：假测试通过\\n验收点：报告完成',at:Date.now()}));
    if ((mode === 'handoff' && count === 1) || (mode === 'handoff-stuck' && count < 6) || (mode === 'replan' && (count === 1 || count === 3)))
      fs.writeFileSync(process.env.YIELD_FILE, JSON.stringify({type:'handoff',text:'已完成及证据；决定及理由；未决外部事项；坑勿重做；下一步',next:'继续',at:Date.now()}));
@@ -960,6 +1023,246 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     assert.equal(continuationProgress(w2, w3).externalWait, true, '外部等待状态变化算进展');
   }
   console.log('PASS - V1 续做闸门：文字改写不续做第三轮(needs-review)、有新产物继续、park 与等待流水线豁免');
+  // 回归：阶段计划解析（忽略标题/空行/说明行）与续做读报告+checkpoint（从第一个未完成阶段接着做，全完成停续做）。
+  {
+    assert.deepEqual(
+      parsePlanStages([
+        '# 阶段计划',
+        '',
+        '说明：预计 3 小时，按阶段推进。',
+        '---',
+        '1. 核对基线；完成条件：记录 SHA',
+        '  - 子说明：不改生产',
+        '2. 实现修复；完成条件：单测通过',
+        '3. 收尾交付；完成条件：交报告',
+        '',
+        '各阶段提交独立复核范围。',
+      ].join('\n')),
+      [
+        '1. 核对基线；完成条件：记录 SHA',
+        '2. 实现修复；完成条件：单测通过',
+        '3. 收尾交付；完成条件：交报告',
+      ],
+      '过滤 # 阶段计划 标题、空行、分隔线、子说明和尾部说明行',
+    );
+    assert.deepEqual(
+      parsePlanStages('# 搜索计划\nA. P3：标题搜索\nB. P4：正文索引\n各阶段提交复核。'),
+      ['A. P3：标题搜索', 'B. P4：正文索引'],
+      '支持字母编号阶段行并忽略标题与尾部说明',
+    );
+    assert.deepEqual(
+      parsePlanStages('# 阶段计划\n- 准备基线\n- 说明：不推远端\n- 交付验证'),
+      ['- 准备基线', '- 交付验证'],
+      '无序列表阶段行过滤说明项',
+    );
+    assert.deepEqual(
+      parsePlanStages([
+        '1 回读已有报告、worktree、PR、Bin TEST 证据',
+        '2 准备移植候选及 SHA 范围',
+        '3 按 11:10 窗口核国内锁，发布与十分钟验收',
+        '4 分支合规与收尾',
+      ].join('\n')),
+      [
+        '1 回读已有报告、worktree、PR、Bin TEST 证据',
+        '2 准备移植候选及 SHA 范围',
+        '3 按 11:10 窗口核国内锁，发布与十分钟验收',
+        '4 分支合规与收尾',
+      ],
+      '支持无标点数字编号（1 xxx）且不被时间戳 11:10 误拆',
+    );
+    assert.deepEqual(
+      parsePlanStages('# 阶段计划\n**阶段 1**：核对基线\n**阶段 2**：收尾交付\n尾部说明文字'),
+      ['**阶段 1**：核对基线', '**阶段 2**：收尾交付'],
+      '支持加粗阶段前缀（**阶段 1**：…）并忽略标题与尾部说明',
+    );
+    assert.deepEqual(
+      parsePlanStages([
+        '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+        '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+        '定向单测、生产构建：记录日志并验证全部入口',
+        'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+      ].join('\n')),
+      [
+        '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+        '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+        '定向单测、生产构建：记录日志并验证全部入口',
+        'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+      ],
+      '带冒号行（含冒号前超过 23 字）与普通行合并一档按原顺序保留，不丢阶段',
+    );
+    assert.deepEqual(
+      parsePlanStages([
+        '# 计划',
+        '',
+        '说明：按顺序推进。',
+        '---',
+        '核对基线与历史记录',
+        '补齐修复并验证：全量测试通过',
+        '更新报告与收尾交付',
+      ].join('\n')),
+      [
+        '核对基线与历史记录',
+        '补齐修复并验证：全量测试通过',
+        '更新报告与收尾交付',
+      ],
+      '# 计划 标题下混写或纯写普通行只剔除标题、说明与分隔线，按原顺序全部保留',
+    );
+    assert.deepEqual(
+      parsePlanStages('# 计划\n\n核对基线\n实现修复\n验证收尾'),
+      ['核对基线', '实现修复', '验证收尾'],
+      '# 计划 标题下全是普通行不解析为空',
+    );
+    assert.equal(
+      writeYield('heading-with-plain-lines', { type: 'plan', text: '# 计划\n\n核对基线\n实现修复\n验证收尾' }).type,
+      'plan',
+      'fleet plan 接受 # 计划 标题下全普通行的阶段计划',
+    );
+    assert.deepEqual(
+      normalizeStageState({
+        anchor: 'a',
+        stages: [
+          '# 计划',
+          '说明：按顺序推进',
+          '---',
+          '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+          '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+          '纯普通行阶段三',
+          'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+        ],
+        stage: 5,
+        baton: 1,
+      }),
+      {
+        anchor: 'a',
+        stages: [
+          '环境、时区、摘要、V3、同步、水印：逐项对照生产并确认入口行为',
+          '事务、影子校验、导入、Markdown、表查询、写回、读取修复、删除、日历、关联：对照生产合同并核实入口',
+          '纯普通行阶段三',
+          'PR、CI、独立复核、合入 test-oversea 和收尾：记录真实证据',
+        ],
+        stage: 2,
+        baton: 1,
+      },
+      'normalizeStageState 清洗旧记录时不丢冒号长前缀行与普通行，并准确校准 stage 指针',
+    );
+    assert.deepEqual(parsePlanStages('# 阶段计划\n\n说明：待定\n---'), [], '纯标题、说明与分隔线解析为空');
+    assert.throws(
+      () => writeYield('empty-plan-only-heading', { type: 'plan', text: '# 阶段计划\n\n说明：暂定\n' }),
+      /未解析到有效阶段行/,
+      'fleet plan 拒绝仅含标题与说明行的计划',
+    );
+    assert.deepEqual(
+      normalizeStageState({ anchor: 'a', stages: ['# 阶段计划', '预计 3 小时完成。', '1. 准备', '2. 验证', '完成后发通知。'], stage: 3, baton: 1 }),
+      { anchor: 'a', stages: ['1. 准备', '2. 验证'], stage: 1, baton: 1 },
+      'normalizeStageState 与 parsePlanStages 一致清理标题和纯说明行并按位置校准 stage 指针',
+    );
+
+    const staticStages = [
+      '1. 核对生产头与基线；完成条件：记录证据',
+      '2. 移植补丁并冻结候选；完成条件：候选 SHA',
+      '3. 独立复核无必修；完成条件：复核通过',
+      '4. 预发生产与观察；完成条件：证据齐全',
+    ];
+    const partialReport = [
+      '## 结论',
+      '部分完成：阶段 1 完成，阶段 2 进行中。',
+      '阶段 1｜已完成｜基线已记录',
+      '阶段 2｜未完成｜待补测试',
+      '## 验证证据',
+      '准备完成阶段 3 的复核材料，但尚未开始。',
+    ].join('\n');
+    const partialCheckpoint = [
+      '# checkpoint',
+      '已完成：阶段 1',
+      '未完成：阶段 2–4',
+    ].join('\n');
+    assert.deepEqual([...completedStageIndices(staticStages, { report: partialReport, checkpoint: partialCheckpoint })], [0], '仅认显式完成状态，不被未完成或普通正文误判');
+    assert.deepEqual(
+      reportContinuation({ conclusion: '完成', report: partialReport, checkpoint: partialCheckpoint }, { stages: ['# 阶段计划', ...staticStages], stage: 0 }),
+      staticStages.slice(1).map(s => `完成阶段：${s}`),
+      '跳过已完成阶段 1 与标题行，从第一个未完成阶段 2 续做',
+    );
+
+    // 报告中显式完成覆盖旧 checkpoint 中的未完成
+    const newerReport = '## 结论\n完成\n阶段 1｜已完成｜a\n阶段 2｜已完成｜b\n阶段 3｜已完成｜c\n阶段 4｜已完成｜d\n## 未完成/风险/需要用户决定的事\n阶段 2 验收裁定：接受现有证据，不补验。\n';
+    assert.deepEqual(
+      reportContinuation({ conclusion: '完成', report: newerReport, checkpoint: partialCheckpoint }, { stages: ['# 阶段计划', ...staticStages], stage: 0 }),
+      [],
+      '报告显示全部阶段已完成（含风险节提及阶段 2 裁定）时不再自动续做',
+    );
+
+    // 端到端 1：复现 static-split-prod（# 阶段计划 + 报告逐项记录完成 → 自动跳过已完成阶段并在全部完成后停止续做）
+    const id1 = 'static-split-plan';
+    process.env.FLEET_DETACHED_RUN_ID = id1;
+    process.env.MODE = id1;
+    process.env.TRACE = join(scratch, `${id1}.trace`);
+    process.env.YIELD_FILE = join(scratch, `${id1}.yield`);
+    process.env.REPORT_FILE = join(scratch, `${id1}.md`);
+    const res1 = await runCode({
+      prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 候选冻结｜owner：本单\nV2 独立复核｜owner：本单`,
+      cwd: scratch,
+      codexBin: mock,
+    });
+    assert.equal(res1.ok, true, 'static-split-plan 正常结束');
+    const savedStages1 = JSON.parse(readFileSync(join(scratch, `${id1}.stages.json`), 'utf8'));
+    assert.deepEqual(savedStages1.stages, [
+      '1. 核对生产头与基线；完成条件：记录证据',
+      '2. 移植补丁并冻结候选；完成条件：候选 SHA',
+      '3. 独立复核无必修；完成条件：复核通过',
+    ], 'stages.json 不含 # 阶段计划 与说明行');
+    assert.equal(savedStages1.stage, 3, '全部阶段完成后 stage 指针推进到末尾');
+    const trace1 = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.method === 'turn/start');
+    assert.equal(trace1.length, 3, '第 1 轮提计划、第 2 轮完成 1-2 阶段、第 3 轮完成第 3 阶段后停止续做');
+    const continueTurnPrompt = trace1[2].params.input[0].text;
+    assert.match(continueTurnPrompt, /完成阶段：3\. 独立复核无必修/, '续做只列未完成阶段 3');
+    assert.doesNotMatch(continueTurnPrompt, /完成阶段：# 阶段计划/, '续做不含标题行');
+    assert.doesNotMatch(continueTurnPrompt, /完成阶段：1\. 核对生产头/, '续做不重跑已完成阶段 1');
+    assert.doesNotMatch(continueTurnPrompt, /完成阶段：2\. 移植补丁/, '续做不重跑已完成阶段 2');
+
+    // 端到端 2：跨 run 续做（通过 briefMeta.previous_stages_run_id 模拟 relaunch）读取已有报告与 checkpoint，从第 3 阶段续做
+    const prevRunId = 'prev-relaunch-stages';
+    const nextRunId = 'next-relaunch-stages';
+    const relaunchReport = join(scratch, 'relaunch-stage-task.md');
+    const relaunchCheckpoint = join(scratch, 'relaunch-stage-task.checkpoint.md');
+    const relaunchBrief = join(scratch, 'relaunch-stage-task.brief.md');
+    writeFileSync(join(scratch, `${prevRunId}.stages.json`), JSON.stringify({
+      anchor: 'old anchor',
+      stages: ['# 阶段计划', ...staticStages],
+      stage: 0,
+      baton: 1,
+    }));
+    writeFileSync(relaunchReport, '## 结论\n部分完成\n阶段 1｜已完成｜基线\n');
+    writeFileSync(relaunchCheckpoint, '# checkpoint\n已完成：阶段 1–2\n未完成：阶段 3–4\n');
+    writeFileSync(relaunchBrief, `REPORT: ${relaunchReport}\n## 验收\nV1 全部完成｜owner：本单\n`);
+    writeFileSync(relaunchBrief.replace(/\.md$/, '.json'), JSON.stringify({ previous_stages_run_id: prevRunId }));
+    process.env.FLEET_DETACHED_RUN_ID = nextRunId;
+    process.env.MODE = 'resume-unfinished-stage';
+    process.env.TRACE = join(scratch, `${nextRunId}.trace`);
+    process.env.REPORT_FILE = relaunchReport;
+    const res2 = await runCode({
+      prompt: readFileSync(relaunchBrief, 'utf8'),
+      briefPath: relaunchBrief,
+      reportPath: relaunchReport,
+      cwd: scratch,
+      codexBin: mock,
+    });
+    assert.equal(res2.ok, true);
+    assert.equal(res2.continueCount, 0, '剩余阶段完成后不再自动续做');
+    const trace2 = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.method === 'turn/start');
+    assert.equal(trace2.length, 1, '一次完成剩余阶段即收工');
+    assert.match(trace2[0].params.input[0].text, /前 2 个阶段已完成.*第一个未完成阶段继续：3\. 独立复核无必修/, '启动续做提示直指第一个未完成阶段 3');
+    const savedStages2 = JSON.parse(readFileSync(join(scratch, `${nextRunId}.stages.json`), 'utf8'));
+    assert.equal(savedStages2.stages.length, 4, '继承并清理了旧 stages.json 中的 # 阶段计划');
+    assert.equal(savedStages2.stage, 4, '完成后 stage 指针到达末尾');
+    const stageStateSync = { stages: ['# 阶段计划', ...staticStages], stage: 0 };
+    const synced = syncStageProgress(stageStateSync, {
+      report: readFileSync(relaunchReport, 'utf8'),
+      checkpoint: readFileSync(relaunchCheckpoint, 'utf8'),
+    });
+    assert.equal(synced.stage, 4);
+    assert.deepEqual(synced.remaining, []);
+  }
+  console.log('PASS - 阶段计划解析忽略标题/空行/说明行，续做读取报告与 checkpoint 从首个未完成阶段接着做并在全完成后停止续做');
   console.log('PASS - 部分完成同线程续做、终态/开关/review 跳过、连续两次无进展停止、超过三次的进展续做');
 } finally {
   for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];

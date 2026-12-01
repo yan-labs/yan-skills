@@ -1345,6 +1345,25 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
                         path.write_text(''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:]))
                     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
                     os.execvp('fleet', ['fleet', 'resume', run_id])
+    prev_stages_run_id = None
+    runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
+    for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True):
+        run_id = str(previous.get('runId') or '').strip()
+        if not run_id:
+            continue
+        stages_file = runs_root / f'{run_id}.stages.json'
+        if stages_file.is_file():
+            try:
+                stages_data = json.loads(stages_file.read_text())
+                if isinstance(stages_data, dict) and stages_data.get('stages'):
+                    prev_stages_run_id = run_id
+                    break
+            except (OSError, ValueError):
+                pass
+    if prev_stages_run_id:
+        meta['previous_stages_run_id'] = prev_stages_run_id
+    else:
+        meta.pop('previous_stages_run_id', None)
     target = to or meta['to']
     if tier and target != 'claude':
         raise ValueError('--tier 仅用于 --to claude。')

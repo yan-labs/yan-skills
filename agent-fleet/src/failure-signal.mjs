@@ -314,10 +314,14 @@ export function classifyAgyFailureChannel(errChannel, { exitCode = null, timedOu
 
 const HTTP_402_RE = /(?:status|http|code)["\s:=]{0,4}402\b|\b402\s+payment|\bapi error:\s*402\b/i;
 const RUNNER_QUOTA_RE = new RegExp(
-  'usage[_ ]limits?|hit your usage|weekly (?:usage|limit)|周用量|额度已用尽|额度用尽|' +
+  'usage[_ ]limits?|hit your usage|weekly (?:usage|limit)|monthly (?:usage|limit)|周用量|额度已用尽|额度用尽|' +
   'insufficient[_ ]quota|exceeded your current quota|billing_hard_limit|credit_balance_exhausted|' +
   'credit balance is too low|credit_balance|insufficient credits?|credits? remaining|' +
-  'usage balance exhausted|payment required|usage budget exceeded|余额不足|' +
+  'insufficient balance|usage balance exhausted|payment required|' +
+  '\\b(?:exceeded[_ ]?budget|exceeded (?:your |the |current |monthly |daily |max )?budget|' +
+  'budget(?:[_ ]limit)?(?:[_ ](?:exceeded|exhausted|reached|depleted)| (?:has been |is )?(?:exceeded|exhausted|reached|depleted|too low))|' +
+  'insufficient budget|out of budget|over[_ ]budget)\\b|' +
+  '预算(?:已)?(?:耗尽|用尽|用完|不足|超限|超出|达到?上限)|(?:已)?超(?:出|过)(?:本月|当月|每日|当日|当前|网关|可用)?预算|余额不足|' +
   HTTP_402_RE.source,
   'i',
 );

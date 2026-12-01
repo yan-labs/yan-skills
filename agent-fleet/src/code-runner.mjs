@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
-import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage } from './yield.mjs';
+import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -198,23 +198,57 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const startedAt = Date.now();
   writeFileSync(resultPath, '');
   if (!process.env.FLEET_DETACHED_RUN_ID) writeFileSync(logPath, '');
-  let stderr = '', activeChild, closed, rpc, turnId, completed, turnFinished, stopping = false;
-  let lastCodexQuota = null, lastExecError = '';
+  let stderr = '', turnStderr = '', activeChild, closed, rpc, turnId, completed, turnFinished, stopping = false;
+  let lastCodexQuota = null, lastFatalError = null, lastReconnectError = null;
+  const isReconnectNotice = msg => /^\s*(?:\[[^\]]+\]\s*)?reconnecting\b/i.test(String(msg || '').trim());
   let yielding = false;
+  const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
+  briefPath ??= slot?.briefPath;
+  const briefMetaInit = briefPath && readJSON(briefPath.replace(/\.md$/, '.json'));
   const sourceId = resumedFrom || runId;
-  const stages = stageState(sourceId, prompt);
+  let inheritedStages = false;
+  let stages;
+  if (resumedFrom) {
+    stages = stageState(sourceId, prompt);
+  } else {
+    const prevStagesId = briefMetaInit?.previous_stages_run_id;
+    const prevStagesRaw = prevStagesId && /^[\w.-]+$/.test(prevStagesId)
+      ? readJSON(join(runsDir(), `${prevStagesId}.stages.json`))
+      : null;
+    const prevNormalized = prevStagesRaw ? normalizeStageState(prevStagesRaw) : null;
+    if (prevNormalized?.stages?.length) {
+      inheritedStages = true;
+      stages = {
+        anchor: prompt,
+        stages: prevNormalized.stages,
+        baton: prevNormalized.baton || 1,
+        stage: prevNormalized.stage || 0,
+        ...(prevNormalized.latest ? { latest: prevNormalized.latest } : {}),
+      };
+    } else {
+      stages = stageState(sourceId, prompt);
+    }
+  }
+  syncStageProgress(stages, initial);
   saveStages(runId, stages);
   const persistStages = () => { saveStages(sourceId, stages); saveStages(runId, stages); };
+  const stageResumeNote = () => {
+    if (!stages.stages.length || stages.stage <= 0) return '';
+    if (stages.stage < stages.stages.length) {
+      return `已有报告/checkpoint 显示前 ${stages.stage} 个阶段已完成；请勿重跑已完成阶段，直接从第一个未完成阶段继续：${stages.stages[stages.stage]}`;
+    }
+    if (resumedFrom || inheritedStages) {
+      return `已有报告/checkpoint 显示原计划的 ${stages.stages.length} 个阶段均已完成；请勿重跑已完成阶段，仅核对是否有新增修订或未过验收项后确认收尾。`;
+    }
+    return '';
+  };
   let thresholdSent = false, lastHandoffReminder = 0, handoffReminders = 0, handoffDeferUntil = 0, interruptedForHandoff = false, handoffDeferrals = 0, activeSince = Date.now(), activeElapsed = 0;
 
   let offsetQueue = [], drain = Promise.resolve(), activeDescendants = [], sayInterrupted = false;
   const pendingAsks = new Set();
-  const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
-  briefPath ??= slot?.briefPath;
   const identity = taskIdentity({ ...slot, briefPath, review });
   const { env: codexEnv, overrides: commandOverrides } = codexCommandEnvironment();
   const overrides = [...codexSessionOverrides(prompt, identity.auth), ...commandOverrides];
-  const briefMetaInit = briefPath && readJSON(briefPath.replace(/\.md$/, '.json'));
   const metadata = { ...identity, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
@@ -324,10 +358,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     const command = [args[0], ...overrides, ...args.slice(1)];
     const child = spawn(codexBin, command, { stdio: ['pipe', 'pipe', 'pipe'], env: codexEnv });
     activeChild = child;
+    turnStderr = '';
     activeDescendants = [];
     protectedChildren.clear();
     child.stdin.on('error', () => {});
-    child.stderr.on('data', chunk => { stderr += chunk; log(chunk); });
+    child.stderr.on('data', chunk => { stderr += chunk; turnStderr += chunk; log(chunk); });
     closed = new Promise(done => {
       child.once('error', error => done({ error }));
       child.once('close', (code, signal) => done({ code, signal }));
@@ -461,14 +496,22 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (!entry || entry.resolvedAt) return null;
     const plan = entry.type === 'plan' ? entry.text : entry.pendingPlan;
     if (plan) {
-      log(`[codex] 阶段计划自动放行：\n${plan}`);
-      stages.stages = plan.split('\n').filter(Boolean);
+      const parsed = parsePlanStages(plan);
+      log(`[codex] 阶段计划自动放行（${parsed.length} 阶段）：\n${parsed.join('\n') || plan}`);
+      stages.stages = parsed;
       stages.stage = 0;
       stages.baton = 1;
+      const planProgress = syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner));
       persistStages();
       if (entry.type === 'plan') {
         resolveYield(runId, entry, { status: 'accepted' });
-        return { prompt: '阶段计划已记录，按计划直接继续完成当前阶段：\n' + plan + '\n' + CONTINUE_ACTION };
+        if (planProgress.total > 0 && planProgress.remaining.length === 0) {
+          return { prompt: `阶段计划已记录（共 ${planProgress.total} 阶段），已有报告/checkpoint 显示全部阶段已完成；请勿重跑已完成阶段，核对结论与验收项后收尾。\n${CONTINUE_ACTION}` };
+        }
+        const resumeFocus = planProgress.stage > 0 && planProgress.firstUnfinished
+          ? `\n已有报告/checkpoint 显示前 ${planProgress.stage} 个阶段已完成，请勿重跑；直接从第一个未完成阶段继续：${planProgress.firstUnfinished}`
+          : '';
+        return { prompt: '阶段计划已记录，按计划直接继续完成当前阶段：\n' + (parsed.join('\n') || plan) + resumeFocus + '\n' + CONTINUE_ACTION };
       }
     }
     if (entry.type === 'handoff') {
@@ -478,11 +521,20 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       stages.latest = entry.text;
       stages.baton++;
       if (aligned && stageCompleted) stages.stage++;
+      syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner));
       persistStages();
       log(`[codex] 交接自动接力（aligned=${aligned}）：\n${entry.text}`);
       log(fleetEvent('handoff'));
-      return { handoff: true, prompt: stages.anchor + '\n\n最新交接单：\n' + stages.latest +
-        '\n先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。' };
+      const handoffStageHint = stageResumeNote();
+      return {
+        handoff: true,
+        prompt: [
+          stages.anchor,
+          '最新交接单：\n' + stages.latest,
+          handoffStageHint,
+          '先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。',
+        ].filter(Boolean).join('\n\n'),
+      };
     }
     yielding = true;
     metadata.yield = entry;
@@ -595,6 +647,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   let zeroToolStreak = 0, turnReport = '';
   const resetTurn = () => {
     turnUsedTool = false;
+    turnStderr = '';
+    lastFatalError = null;
+    lastReconnectError = null;
     try { turnReport = reportPath ? readFileSync(resolve(workdir, reportPath), 'utf8') : ''; }
     catch { turnReport = ''; }
   };
@@ -718,6 +773,16 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           // app-server also emits child-thread events; only our thread can finish this run.
           if (params.threadId && params.threadId !== metadata.threadId) return;
           if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); }
+          if (event.method === 'error') {
+            const errObj = params.error && typeof params.error === 'object' ? params.error : undefined;
+            const msg = params.error?.message || params.message || '';
+            const errStatus = errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode;
+            if (params.willRetry === true || isReconnectNotice(msg)) {
+              if (msg) lastReconnectError = { message: msg, errorObject: errObj, httpStatus: errStatus };
+            } else if (msg || errObj) {
+              lastFatalError = { message: msg, errorObject: errObj, httpStatus: errStatus };
+            }
+          }
           if (event.method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.phase !== 'commentary')
             writeFileSync(resultPath, params.item.text || '');
           if (event.method === 'thread/tokenUsage/updated') {
@@ -726,6 +791,9 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             // Codex outputTokens already includes reasoningOutputTokens.
             supervision.token(Date.now(), total?.outputTokens);
             record();
+          }
+          if (/^item\/(started|completed)$/.test(event.method) && params.item && params.item.type !== 'error') {
+            lastReconnectError = null;
           }
           if (/^item\/(started|completed)$/.test(event.method) && params.item && /^(commandExecution|mcpToolCall|dynamicToolCall|fileChange|webSearch|collabAgentToolCall)$/.test(params.item.type)) {
             turnUsedTool = true;
@@ -751,7 +819,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           }
           // A steer/interrupt race may produce a second terminal notification.
           // The first terminal state (including failure) is authoritative.
-          if (event.method === 'turn/completed' && !completed) { completed = params.turn; finishTurn(); }
+          if (event.method === 'turn/completed' && !completed) {
+            if (params.turn?.status === 'completed') { lastFatalError = null; lastReconnectError = null; }
+            completed = params.turn;
+            finishTurn();
+          }
         };
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', chunk => {
@@ -780,7 +852,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       let threshold, checkpointPending = false;
       try {
         await connect(resume);
-        let nextPrompt = resume ? stages.anchor : fullPrompt;
+        const initialStageHint = stageResumeNote();
+        let nextPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint].filter(Boolean).join('\n\n');
         if (resumedFrom) {
           const pendingYield = readYield(resumedFrom);
           if (pendingYield && !pendingYield.resolvedAt) {
@@ -873,12 +946,15 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               log(`[codex] 交接暂缓 ${handoffDeferrals} 次`); record();
               continue;
             }
-            stages.latest = checkpoint; stages.baton++; persistStages();
+            stages.latest = checkpoint; stages.baton++;
+            syncStageProgress(stages, { ...readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner), checkpoint });
+            persistStages();
             await rpc('thread/archive', { threadId: metadata.threadId });
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; checkpointPending = false; metadata.usage = null;
-            nextPrompt = stages.anchor + '\n\n最新交接单：\n' + checkpoint + '\n先核对原始目标和本阶段边界，再按下一步继续。';
+            const checkpointHint = stageResumeNote();
+            nextPrompt = [stages.anchor, '最新交接单：\n' + checkpoint, checkpointHint, '先核对原始目标和本阶段边界，再按下一步继续。'].filter(Boolean).join('\n\n');
             turnUsedTool = false; record();
             log(fleetEvent('handoff'));
             continue;
@@ -899,6 +975,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner);
           state.finalReply = readFileSync(resultPath, 'utf8');
           metadata.reportConclusion = state.conclusion;
+          if (syncStageProgress(stages, state).changed) persistStages();
           if (/^(?:阻塞|受阻)/.test(state.conclusion)) log(fleetEvent(FLEET_EVENTS.BLOCKED));
           checkProgress(state);
           const stalled = zeroToolStop(state);
@@ -976,7 +1053,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         (offsetQueue.length && completed?.status !== 'failed' && (outcome.code === 0 || sayInterrupted)))) {
       metadata.backend = 'codex-exec';
       let session = metadata.threadId;
-      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : fullPrompt);
+      const execStageHint = stageResumeNote();
+      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : [fullPrompt, execStageHint].filter(Boolean).join('\n\n'));
       do {
         resetTurn();
         writeFileSync(resultPath, '');
@@ -1020,10 +1098,41 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               if (event.type === 'thread.started') { executionStarted = true; metadata.threadId = metadata.sessionId = event.thread_id; record(); schedule(); }
               if (['turn.started', 'turn.completed', 'turn.failed'].includes(event.type) ||
                   (event.type?.startsWith('item.') && event.item?.type !== 'error')) executionStarted = true;
-              if (event.type === 'error' || event.type === 'turn.failed' || event.item?.type === 'error') {
-                const msg = event.message || event.error?.message || event.item?.message || event.item?.text || '';
+              if (event.type?.startsWith('item.') && event.item?.type !== 'error') {
+                lastReconnectError = null;
+              }
+              if (event.type === 'turn.failed') {
+                const errObj = event.error && typeof event.error === 'object' ? event.error : undefined;
+                const msg = event.error?.message || event.message || '';
                 resumeDiagnostic += '\n' + msg;
-                if (msg) lastExecError = `${lastExecError}\n${msg}`.trim();
+                if (msg || errObj) {
+                  lastFatalError = {
+                    message: msg,
+                    errorObject: errObj,
+                    httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
+                  };
+                }
+              } else if (event.type === 'error') {
+                const errObj = event.error && typeof event.error === 'object' ? event.error : undefined;
+                const msg = event.message || event.error?.message || '';
+                resumeDiagnostic += '\n' + msg;
+                if (isReconnectNotice(msg)) {
+                  lastReconnectError = {
+                    message: msg,
+                    errorObject: errObj,
+                    httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
+                  };
+                } else if (msg || errObj) {
+                  lastFatalError = {
+                    message: msg,
+                    errorObject: errObj,
+                    httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
+                  };
+                }
+              } else if (event.item?.type === 'error') {
+                // Codex exec 的 item.type='error'（ErrorItem）属于非致命告警/提示，仅记入续接诊断，不覆盖 lastFatalError。
+                const msg = event.item?.message || event.item?.text || '';
+                if (msg) resumeDiagnostic += '\n' + msg;
               }
               if (/^item\.(started|completed)$/.test(event.type) && /^(command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/.test(event.item?.type || '')) {
                 turnUsedTool = true;
@@ -1032,6 +1141,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               }
               if (event.type === 'item.completed' && event.item?.type === 'command_execution') recordCommandEvidence(event.item);
               if (event.type === 'turn.completed') {
+                lastFatalError = null;
+                lastReconnectError = null;
                 metadata.usage = event.usage;
                 supervision.token(Date.now(), event.usage?.output_tokens);
               }
@@ -1086,6 +1197,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner);
         state.finalReply = readFileSync(resultPath, 'utf8');
         metadata.reportConclusion = state.conclusion;
+        if (syncStageProgress(stages, state).changed) persistStages();
         checkProgress(state);
         const stalled = zeroToolStop(state);
         if (stalled && namedZeroPending(state)) {
@@ -1160,24 +1272,47 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
   } else if (metadata.handoffError) {
     failureSignal = makeFailureSignal({ code: 'no-progress', raw: metadata.handoffError, source: 'code-runner' });
   } else if (outcome.error || outcome.code !== 0) {
-    const errObj = completed?.error ?? (outcome.error ? { code: outcome.error.code, type: outcome.error.type, message: outcome.error.message } : undefined);
-    const errHttpStatus = completed?.error?.httpStatusCode ?? outcome.error?.status ?? outcome.error?.statusCode;
-    const errChannel = [
-      completed?.error?.message,
-      completed?.error?.additionalDetails,
-      lastExecError,
-      outcome.error?.message,
-      stderr.split(/\r?\n/).slice(-20).join('\n'),
-    ].filter(Boolean).join('\n');
-    failureSignal = classifyRunnerErrorChannel({
-      source: 'code-runner',
-      errorChannel: errChannel,
-      httpStatus: errHttpStatus,
-      errorObject: errObj,
-      errCode: outcome.error?.code,
-      errorInstance: outcome.error,
-      codexQuota: lastCodexQuota,
-    });
+    // 优先级与 agy 一致：先看 completed.error，其次看最后一条致命错误事件，绝不把已恢复的重连拼进来。
+    const completedErr = completed?.error;
+    const completedChannel = [completedErr?.message, completedErr?.additionalDetails].filter(Boolean).join('\n');
+    if (completedErr && (completedChannel || completedErr.code || completedErr.type || completedErr.httpStatusCode)) {
+      failureSignal = classifyRunnerErrorChannel({
+        source: 'code-runner',
+        errorChannel: completedChannel,
+        httpStatus: completedErr.httpStatusCode ?? completedErr.status ?? completedErr.statusCode,
+        errorObject: completedErr,
+        errCode: completedErr.code,
+        codexQuota: lastCodexQuota,
+      });
+    } else if (lastFatalError) {
+      failureSignal = classifyRunnerErrorChannel({
+        source: 'code-runner',
+        errorChannel: lastFatalError.message || '',
+        httpStatus: lastFatalError.httpStatus,
+        errorObject: lastFatalError.errorObject,
+        errCode: lastFatalError.errorObject?.code,
+        codexQuota: lastCodexQuota,
+      });
+    } else {
+      const errObj = outcome.error ? { code: outcome.error.code, type: outcome.error.type, message: outcome.error.message } : undefined;
+      const stderrTail = turnStderr.split(/\r?\n/).slice(-20).join('\n').trim();
+      const useReconnectFallback = !stderrTail && !outcome.error?.message && Boolean(lastReconnectError);
+      const errHttpStatus = outcome.error?.status ?? outcome.error?.statusCode ?? (useReconnectFallback ? lastReconnectError.httpStatus : undefined);
+      const errChannel = [
+        outcome.error?.message,
+        stderrTail,
+        useReconnectFallback ? lastReconnectError.message : '',
+      ].filter(Boolean).join('\n');
+      failureSignal = classifyRunnerErrorChannel({
+        source: 'code-runner',
+        errorChannel: errChannel,
+        httpStatus: errHttpStatus,
+        errorObject: errObj ?? (useReconnectFallback ? lastReconnectError.errorObject : undefined),
+        errCode: outcome.error?.code ?? (useReconnectFallback ? lastReconnectError.errorObject?.code : undefined),
+        errorInstance: outcome.error,
+        codexQuota: lastCodexQuota,
+      });
+    }
   } else if (!result.trim()) {
     failureSignal = makeFailureSignal({ code: 'empty-result', raw: 'Codex 没有写出结果', source: 'code-runner' });
   } else if (metadata.continueStop === NO_PROGRESS_STOP) {
