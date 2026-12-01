@@ -1399,5 +1399,17 @@ except ValueError:
     assert.match(autoMiniAuthBlocked.stderr, /deploy-prod/);
     assert.match(autoMiniAuthBlocked.stderr, /可复制修正命令：/);
   });
+  test('内建 review-panel 场景自动补只读授权且不自动误匹配普通派单', () => {
+    const panel = run(['new', 'search-panel-usage', '--to', 'grok', '--scene', 'review-panel', '--goal', '评审团视角①：search-prod', '--body', '-', '--dry-run'], '## 入口\n仓库: /tmp\n当前卡点：索引器恢复协议反复返工\n');
+    assert.equal(panel.status, 0, panel.stderr);
+    assert.match(panel.stdout, /## 派单场景 · review-panel/);
+    assert.match(panel.stdout, /只读授权（`review`）/);
+    assert.match(panel.stdout, /动作: 只读/);
+    assert.match(panel.stdout, /严守减法原则/);
+    assert.doesNotMatch(panel.stdout, /复核核完全部范围再下结论/);
+    const ordinary = run(['new', 'ordinary-work', '--to', 'gpt', '--goal', '评审团讨论后的普通修改', '--body', '-', '--dry-run'], '动作: 改代码\n## 入口\n仓库: /tmp\n可写路径: /tmp/app\n');
+    assert.equal(ordinary.status, 0, ordinary.stderr);
+    assert.doesNotMatch(ordinary.stdout, /## 派单场景 · review-panel/);
+  });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }
