@@ -58,11 +58,15 @@ if(action==='disable'){
    try { const before=(await api(path)).result; if(before.value!=='off') await api(path,'PATCH',{value:'off'}); }
    catch(e){error=e.message;}
    const after=await read(path);
-   results.push({zone:z.name,search:after.value,error:error||after.error||null});
+   results.push({zone:z.name,id:z.id,search:after.value,error:error||after.error||null});
  }
  const targets=instances.filter(i=>typeof i.id==='string' && i.id.startsWith('search-for-agents-') && (!filter || selected.some(z=>i.id==='search-for-agents-'+z.id || i.id.startsWith('search-for-agents-'+z.id+'-'))));
  const deleted=[];
- for(const i of targets){try{await api(instanceBase+'/'+encodeURIComponent(i.id),'DELETE');deleted.push({id:i.id,ok:true});}catch(e){deleted.push({id:i.id,ok:false,error:e.message});}}
+ for(const i of targets){
+   const zone=results.find(z=>i.id==='search-for-agents-'+z.id || i.id.startsWith('search-for-agents-'+z.id+'-'));
+   if(!zone || zone.error || zone.search!=='off'){deleted.push({id:i.id,ok:false,error:'Zone not confirmed off; instance retained'});continue;}
+   try{await api(instanceBase+'/'+encodeURIComponent(i.id),'DELETE');deleted.push({id:i.id,ok:true});}catch(e){deleted.push({id:i.id,ok:false,error:e.message});}
+ }
  const remaining=[];
  for(let page=1;;page++){
    const j=await api(instanceBase+'?per_page=100&page='+page);
@@ -73,7 +77,7 @@ if(action==='disable'){
  }
  const left=remaining.filter(i=>typeof i.id==='string' && i.id.startsWith('search-for-agents-') && (!filter || selected.some(z=>i.id==='search-for-agents-'+z.id || i.id.startsWith('search-for-agents-'+z.id+'-'))));
  console.log(JSON.stringify({zones:results,deleted,remaining:left.map(i=>i.id),otherInstances:remaining.filter(i=>!i.id.startsWith('search-for-agents-')).map(i=>i.id)},null,2));
- if(results.some(r=>r.search!=='off')||deleted.some(d=>!d.ok)||left.length)process.exitCode=1;
+ if(results.some(r=>r.search!=='off'||r.error)||deleted.some(d=>!d.ok)||left.length)process.exitCode=1;
  process.exit();
 }
 const rows=[];
