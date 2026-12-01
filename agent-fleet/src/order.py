@@ -26,29 +26,20 @@ HEADER = ('执行者', '状态', '有效至', '原因与用户原话')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
 MIN_RESET_SECONDS = 600
 
-# 额度类失败识别表：fleet run 的 route（模型路由名）归到调遣令执行者，再用该执行者自己的规则判断。
-# 人读版见 skill/references/fallback-chains.md「什么算不可用」；这里是唯一的机读版。
+# 额度类失败策略表：fleet run 的 route（模型路由名）归到调遣令执行者。
+# 是否属于额度失败由源头 runner 写入的结构化 failureSignal（code == 'quota'）唯一决定；
+# order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
 ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
                   (r'^agy', 'gemini-sub'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway-(?:copy|bulk)|gemini', 'gemini'), (r'^jev', 'jev')]
-HTTP_402 = r'(?:status|http|code)["\s:=]{0,4}402\b|\b402\s+payment'
 QUOTA_RULES = {
-    'codex': {'match': r'usage[_ ]limit|hit your usage|weekly (?:usage|limit)|周用量|额度已用尽|额度用尽',
-              'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
-    'openai-api': {'match': r'insufficient[_ ]quota|exceeded your current quota|billing_hard_limit|credit_balance_exhausted',
-                   'reset': ['fields', 'try_again', 'none'], 'label': 'OpenAI API 额度'},
-    'claude-api': {'match': r'credit balance is too low|credit_balance|insufficient credits?|' + HTTP_402 + r'|monthly (?:usage|limit)',
-                   'reset': ['fields', 'try_again', 'est:month'], 'label': 'Claude API 月度额度'},
-    'grok': {'match': r'usage balance exhausted|payment required|' + HTTP_402,
-             'reset': ['fields', 'try_again', 'est:week'], 'label': 'Grok Build 额度'},
-    'grok-api': {'match': r'payment required|budget|预算|insufficient (?:credits?|balance)|余额不足|' + HTTP_402, 'reset': ['fields', 'est:hour'], 'label': 'Grok 网关预算'},
-    # agy 的证据（run 日志尾部）里混着 prompt、工具输出和模型正文，只认 agy 自己的错误行：
-    # agy-runner 写的「agy 额度类失败」标记行，或行首（可带日志前缀、stderr:、agy 失败摘要:）的 error: / AGY_ERROR: 行。
-    'gemini-sub': {'match': r'(?im)^(?:\[[^\]\n]*\]\s*)*(?:agy 额度类失败|(?:stderr:\s*|agy 失败摘要:\s*)?(?:error:|AGY_ERROR:)[^\n]*?'
-                            r'(?:quota|rate.?limit|exhausted|usage limit|(?:code|http|status)["\s:=]{0,4}429\b|\b429 too many))',
-                   'reset': ['est:5h'], 'label': 'agy 额度'},
-    'gemini': {'match': r'payment required|budget|预算|insufficient (?:credits?|balance)|余额不足|' + HTTP_402,
-               'reset': ['fields', 'est:hour'], 'label': 'Gemini 网关预算'},
+    'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
+    'openai-api': {'reset': ['fields', 'try_again', 'none'], 'label': 'OpenAI API 额度'},
+    'claude-api': {'reset': ['fields', 'try_again', 'est:month'], 'label': 'Claude API 月度额度'},
+    'grok': {'reset': ['fields', 'try_again', 'est:week'], 'label': 'Grok Build 额度'},
+    'grok-api': {'reset': ['fields', 'est:hour'], 'label': 'Grok 网关预算'},
+    'gemini-sub': {'reset': ['est:5h'], 'label': 'agy 额度'},
+    'gemini': {'reset': ['fields', 'est:hour'], 'label': 'Gemini 网关预算'},
 }
 ESTIMATES = {'5h': '按 5 小时估计', '24h': '按 24 小时估计', 'week': '按周重置估计（7 天）', 'month': '按每月 1 日 00:00 UTC 重置估计',
              'hour': '按网关下一整点（UTC）估计'}
@@ -401,45 +392,73 @@ def estimate(kind, now):
     return (utc.replace(minute=0, second=0, microsecond=0) + datetime.timedelta(hours=1))
 
 
-def detect_quota(route, text, codex_quota=None, now=None):
-    """命中额度类失败返回 {executor,until,estimated,basis,summary}，否则 None。瞬时限流（重置不足 10 分钟）也返回 None。"""
+def parse_signal_reset(signal, now):
+    """从结构化 failureSignal 的 resetAt / retryAfterSec 字段读取重置时间。"""
+    if not isinstance(signal, dict):
+        return None, ''
+    reset_at = signal.get('resetAt')
+    if reset_at is not None and reset_at != '':
+        try:
+            if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool):
+                dt = epoch_to_dt(float(reset_at))
+            elif re.fullmatch(r'\d+(?:\.\d+)?', str(reset_at).strip()):
+                dt = epoch_to_dt(float(str(reset_at).strip()))
+            else:
+                dt = parse_until(str(reset_at).strip(), now)
+            if dt and dt > now:
+                return dt, '结构化失败信号 resetAt'
+        except (OrderError, ValueError, OverflowError, OSError):
+            pass
+    retry_after = signal.get('retryAfterSec')
+    if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool) and retry_after >= 0:
+        return now + datetime.timedelta(seconds=float(retry_after)), '结构化失败信号 retryAfterSec'
+    return None, ''
+
+
+def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
+    """只认源头结构化 failureSignal（code == 'quota'），不扫自由文本/stdout/日志。
+    命中额度类失败返回 {executor,until,estimated,basis,summary}，否则 None。瞬时限流（重置不足 10 分钟）也返回 None。"""
+    if not isinstance(failure_signal, dict) or failure_signal.get('code') != 'quota':
+        return None
     now = now or now_local()
     executor = executor_of_route(route)
     rule = QUOTA_RULES.get(executor)
-    match = rule and re.search(rule['match'], text, re.I)
-    if not match:
+    if not rule:
         return None
-    for strategy in rule['reset']:
-        until, estimated, basis = None, False, ''
-        if strategy == 'codex_quota' and codex_quota and (codex_quota.get('resetsAt') or 0) > 0:
-            until, basis = epoch_to_dt(float(codex_quota['resetsAt'])), 'Codex 用量记录 resetsAt'
-        elif strategy == 'fields':
-            until, basis = parse_fields(text, now), '错误信息里的重置字段'
-        elif strategy == 'try_again':
-            until, basis = parse_try_again(text, now), '错误信息里的 try again 提示'
-        elif strategy.startswith('est:'):
-            until, estimated, basis = estimate(strategy[4:], now), True, ESTIMATES[strategy[4:]]
-        elif strategy == 'none':
-            basis = '没有自动重置，充值后手动 clear'
-        else:
-            continue
-        if strategy == 'none' or until:
-            break
+    raw = re.sub(r'\s+', ' ', str(failure_signal.get('raw') or '')).strip()
+    until, estimated, basis = None, False, ''
+    sig_until, sig_basis = parse_signal_reset(failure_signal, now)
+    if sig_until:
+        until, estimated, basis = sig_until, False, sig_basis
     else:
-        return None
+        for strategy in rule['reset']:
+            until, estimated, basis = None, False, ''
+            if strategy == 'codex_quota' and codex_quota and (codex_quota.get('resetsAt') or 0) > 0:
+                until, basis = epoch_to_dt(float(codex_quota['resetsAt'])), 'Codex 用量记录 resetsAt'
+            elif strategy == 'fields':
+                until, basis = parse_fields(raw, now), '错误信息里的重置字段'
+            elif strategy == 'try_again':
+                until, basis = parse_try_again(raw, now), '错误信息里的 try again 提示'
+            elif strategy.startswith('est:'):
+                until, estimated, basis = estimate(strategy[4:], now), True, ESTIMATES[strategy[4:]]
+            elif strategy == 'none':
+                basis = '没有自动重置，充值后手动 clear'
+            else:
+                continue
+            if strategy == 'none' or until:
+                break
+        else:
+            return None
     if until and not estimated and (until - now).total_seconds() < MIN_RESET_SECONDS:
         return None
-    line = next((l for l in text.splitlines() if re.search(rule['match'], l, re.I)), match[0])
-    line = re.sub(r'\s+', ' ', line)
-    at = re.search(rule['match'], line, re.I).start()
-    summary = scrub(line[max(0, at - 40):at + 80]).strip() or rule['label']
+    summary = scrub(raw)[:120].strip() or rule['label']
     return {'executor': executor, 'until': until, 'estimated': estimated, 'basis': basis, 'summary': summary, 'label': rule['label']}
 
 
 def auto_record(info, now=None, warn=lambda m: print(m, file=sys.stderr)):
-    """run 失败结束时调用：额度类就写「停用 + 重置时间」。人工写的有效令不覆盖停用；返回一行结果说明。"""
+    """run 失败结束时调用：只读结构化 failureSignal（code == 'quota'）写「停用 + 重置时间」。人工写的有效令不覆盖停用；返回一行结果说明。"""
     now = now or now_local()
-    hit = detect_quota(info.get('route'), info.get('text') or '', info.get('codexQuota'), now)
+    hit = detect_quota(info.get('route'), info.get('failureSignal'), info.get('codexQuota'), now)
     if not hit:
         return '不是额度类失败，未记账。'
     finished = info.get('finishedAt')
@@ -487,7 +506,7 @@ def add_parser(sub):
     s.add_argument('--reason', default='', help='原因与用户原话（含日期）')
     c = ops.add_parser('clear')
     c.add_argument('executor')
-    ops.add_parser('auto', help='stdin 读 {runId,name,route,text,finishedAt,codexQuota}，额度类失败就记账')
+    ops.add_parser('auto', help='stdin 读 {runId,name,route,failureSignal,finishedAt,codexQuota}，结构化额度失败就记账')
 
 
 def main(args):

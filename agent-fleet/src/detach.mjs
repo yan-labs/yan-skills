@@ -16,6 +16,7 @@ import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile,
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot } from './queue.mjs';
+import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
 export const statePath = (id) => join(runsDir(), `${id}.json`);
@@ -62,8 +63,9 @@ export function reconcileDetached(rec, { status = 'failed', reason } = {}) {
   const snapshotPath = join(runsDir(), `${fresh.runId}.dead-snapshot.json`);
   try { writeFileSync(snapshotPath, JSON.stringify(fresh) + '\n', { mode: 0o600, flag: 'wx' }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
-  const next = { ...fresh, snapshotPath, status, verdict: stopped ? 'stopped' : 'fail', exitCode: 1, finishedAt, abnormalExit: true, error };
-  next.brief = buildBrief({ model: next.model, tier: next.model, ok: false, stopped, error,
+  const failureSignal = makeFailureSignal({ code: stopped ? 'stopped' : 'zombie', raw: error, source: 'detach' });
+  const next = { ...fresh, snapshotPath, status, verdict: stopped ? 'stopped' : 'fail', exitCode: 1, finishedAt, abnormalExit: true, error, failureSignal };
+  next.brief = buildBrief({ model: next.model, tier: next.model, ok: false, stopped, error, failureSignal,
     resultPath: next.resultPath, logPath: next.logPath, durationMs: Date.parse(finishedAt) - Date.parse(next.startedAt) });
   try {
     if (next.resultPath && !existsSync(next.resultPath)) writeFileSync(next.resultPath, `${error}\n`);
@@ -316,13 +318,19 @@ export async function supervise(cli) {
           if (summary.promptTemplate) rec.promptTemplate = summary.promptTemplate;
           if (summary.reroute) rec.reroute = summary.reroute;
           if (summary.acceptanceCounts) rec.acceptance = { verdict: summary.verdict, pending: summary.pending, counts: summary.acceptanceCounts };
+          if (isFailureSignal(summary.failureSignal) && (!isFailureSignal(rec.failureSignal) || rec.failureSignal.code === 'unknown')) {
+            rec.failureSignal = summary.failureSignal;
+          }
         }
       }
       if (msg.externalObservation && genericWatch) {
         genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
       }
-      if (msg.grokMetadata || msg.codexMetadata) {
-        Object.assign(rec, msg.grokMetadata ?? msg.codexMetadata);
+      if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata) {
+        const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata;
+        const prevSig = rec.failureSignal;
+        Object.assign(rec, meta);
+        if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;
         beat();
       }
       if (msg.output !== undefined) output = msg.output;
@@ -338,12 +346,27 @@ export async function supervise(cli) {
     if (admitted) process.send?.({ ready: true, warnings });
     if (stopping) stop();
     const { code, signal } = await outcome;
-    rec.brief = summary ?? buildBrief({ ...failureFacts(rec), ok: false, progress: { phase: '执行进程结束', exitCode: code, signal }, error: `执行进程退出 ${code ?? signal}`,
+    const fallbackSig = isFailureSignal(rec.failureSignal)
+      ? rec.failureSignal
+      : makeFailureSignal({ code: stopping ? 'stopped' : 'unknown', raw: stopping ? '任务被停止' : `执行进程退出 ${code ?? signal}`, source: 'detach' });
+    rec.brief = summary ?? buildBrief({ ...failureFacts(rec), ok: false, stopped: stopping, failureSignal: fallbackSig, progress: { phase: '执行进程结束', exitCode: code, signal }, error: `执行进程退出 ${code ?? signal}`,
       durationMs: Date.now() - Date.parse(rec.startedAt), resultPath: rec.resultPath, logPath: rec.logPath });
     rec.output = output;
-    if (stopping) rec.brief = { ...rec.brief, ok: false, verdict: 'stopped', stopped: true };
+    if (stopping) {
+      rec.failureSignal = makeFailureSignal({ code: 'stopped', raw: '任务被停止', source: 'detach' });
+      rec.brief = { ...rec.brief, ok: false, verdict: 'stopped', stopped: true, failureSignal: rec.failureSignal };
+    } else if (!Array.isArray(rec.brief) && isFailureSignal(rec.brief?.failureSignal)) {
+      if (!isFailureSignal(rec.failureSignal) || (rec.failureSignal.code === 'unknown' && rec.brief.failureSignal.code !== 'unknown')) {
+        rec.failureSignal = rec.brief.failureSignal;
+      }
+    } else if (!summary && !isFailureSignal(rec.failureSignal)) {
+      rec.failureSignal = fallbackSig;
+    }
     rec.verdict = Array.isArray(rec.brief) ? rec.brief.every(b => b.verdict === 'ok') ? 'ok' : 'fail' : rec.brief.verdict;
     rec.pending = Array.isArray(rec.brief) ? undefined : rec.brief?.pending;
+    if (rec.verdict === 'ok' && (!rec.pending || rec.pending === 'none') && !rec.externalWait?.waiting) {
+      rec.failureSignal = null;
+    }
     rec.exitCode = rec.verdict === 'ok' ? 0 : 1;
     const blocked = rec.yield?.type === 'blocked' || rec.brief?.continueStop?.startsWith('受阻：');
     rec.status = stopping ? 'stopped' : blocked ? 'blocked' : rec.verdict === 'ok' ? 'done' : 'failed';
@@ -355,8 +378,15 @@ export async function supervise(cli) {
     rec.exitCode = 1;
     rec.dispatchRejected = Boolean(err.dispatchRejected);
     rec.error = redactEvidence(err.message);
+    const errCode = stopping ? 'stopped'
+      : rec.dispatchRejected ? 'env-tool'
+      : (err instanceof TypeError || err instanceof ReferenceError || err instanceof SyntaxError || err instanceof RangeError) ? 'program-bug'
+      : 'unknown';
+    rec.failureSignal = isFailureSignal(err?.failureSignal)
+      ? err.failureSignal
+      : makeFailureSignal({ code: errCode, raw: rec.error, source: 'detach' });
     if (process.connected) process.send({ ready: false, error: (rec.dispatchRejected ? '[fleet-queue-rejected] ' : '') + rec.error });
-    rec.brief = buildBrief({ ...failureFacts(rec), ok: false, error: rec.error, progress: { phase: '监督进程' }, resultPath: rec.resultPath, logPath: rec.logPath });
+    rec.brief = buildBrief({ ...failureFacts(rec), ok: false, stopped: stopping, error: rec.error, failureSignal: rec.failureSignal, progress: { phase: '监督进程' }, resultPath: rec.resultPath, logPath: rec.logPath });
     console.error(rec.error);
   } finally {
     clearInterval(timer);
@@ -474,7 +504,8 @@ export async function stopDetached(rec) {
     killGroup(rec.childPid, 'SIGKILL');
     rec.status = 'stopped'; rec.verdict = 'stopped'; rec.exitCode = 1;
     rec.finishedAt = new Date().toISOString();
-    rec.brief = buildBrief({ ...failureFacts(rec), ok: false, stopped: true, error: '监督进程异常退出后停止执行器',
+    rec.failureSignal = makeFailureSignal({ code: 'stopped', raw: '监督进程异常退出后停止执行器', source: 'detach' });
+    rec.brief = buildBrief({ ...failureFacts(rec), ok: false, stopped: true, error: '监督进程异常退出后停止执行器', failureSignal: rec.failureSignal,
       resultPath: rec.resultPath, logPath: rec.logPath, durationMs: Date.now() - Date.parse(rec.startedAt) });
     const body = existsSync(rec.resultPath) ? readFileSync(rec.resultPath, 'utf8') : '监督进程异常退出后停止任务，未生成结果。\n';
     writeFileSync(rec.resultPath, `${redactEvidence(body)}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);

@@ -120,15 +120,16 @@ await test('relaunch 同样拦停用;override 放行并把理由带进 brief 与
   assert.equal(JSON.parse(readFileSync(brief.replace(/\.md$/, '.json'), 'utf8')).order_override, '用户点名');
 });
 
-const grokText = 'Error: Internal error: {\n  "message": "API error (status 402 Payment Required): Grok Build usage balance exhausted",\n  "http_status": 402\n}';
+const grokText = 'API error (status 402 Payment Required): Grok Build usage balance exhausted';
+const quotaSig = (raw, extra = {}) => ({ category: 'quota', code: 'quota', raw, source: 'test-runner', ...extra });
 await test('脱敏:Bearer、api_key=、sk- 开头和长随机串都被遮掉', () => {
   const r = sh('python3', ['-I', '-c', `import sys; sys.path.insert(0, ${JSON.stringify(join(root, 'src'))}); import order; print(order.scrub('Authorization: Bearer abc.def-123 api_key=sk-secret-value-123456 token: zzzz1234 sk-abcdefgh12345 ${'A'.repeat(40)}'))`]);
   assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stdout, /abc\.def|secret-value|zzzz1234|abcdefgh|AAAAAAAA/); assert.match(r.stdout, /REDACTED/);
 });
 const auto = (info, extra = {}) => spawnSync(script, ['order', 'auto'], { encoding: 'utf8', env: { ...env, ...extra }, input: JSON.stringify(info) });
 
-await test('自动记账:Grok 402 → 停用到估计的重置时间，原因带 run 名/时间/脱敏摘要/估计标记', () => {
-  const r = auto({ runId: 'r-grok', name: 'fix-card', route: 'grok-cli:grok-4.7', finishedAt: '2026-11-13T06:05:00Z', text: grokText });
+await test('自动记账:Grok 结构化 quota failureSignal → 停用到估计的重置时间，原因带 run 名/时间/脱敏摘要/估计标记', () => {
+  const r = auto({ runId: 'r-grok', name: 'fix-card', route: 'grok-cli:grok-4.7', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig(grokText, { httpStatus: 402 }) });
   assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /已记入调遣令：grok 停用/);
   const line = row('grok');
   assert.match(line, /^\| grok \| 停用 \| 20\d\d-\d\d-\d\dT/); assert.match(line, /自动：fix-card 2026-11-13 \d\d:05 报/); assert.match(line, /usage balance exhausted/); assert.match(line, /重置时间估计：按周重置估计/);
@@ -137,7 +138,7 @@ await test('自动记账:Grok 402 → 停用到估计的重置时间，原因带
   assert.equal(git('show', '--name-only', '--format=', 'HEAD').stdout.trim(), 'dispatch-order.md');
   // 同一个 run 再报一次不重复提交
   const count = git('rev-list', '--count', 'HEAD').stdout.trim();
-  assert.match(auto({ runId: 'r-grok', name: 'fix-card', route: 'grok-cli:grok-4.7', finishedAt: '2026-11-13T06:05:00Z', text: grokText }).stdout, /未改/);
+  assert.match(auto({ runId: 'r-grok', name: 'fix-card', route: 'grok-cli:grok-4.7', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig(grokText, { httpStatus: 402 }) }).stdout, /未改/);
   assert.equal(git('rev-list', '--count', 'HEAD').stdout.trim(), count);
   const show = go(['order', 'show']).stdout; assert.match(show, /- 停用 grok（有效至 20\d\d-/);
   // 到重置时间后:show 提示恢复、闸门放行
@@ -147,53 +148,61 @@ await test('自动记账:Grok 402 → 停用到估计的重置时间，原因带
   reset();
 });
 
-await test('自动记账:resetsAt / Retry-After / 用量记录取准确时间;Claude 402 取下月初;OpenAI 无自动重置', () => {
+await test('自动记账:resetAt / retryAfterSec / resetsAt / Retry-After / 用量记录取准确时间;Claude 402 取下月初;OpenAI 无自动重置', () => {
   const at = Math.floor(Date.now() / 1000) + 3 * 86400;
   resetCodexFree();
-  auto({ runId: 'r1', name: 'c1', route: 'gpt-6.1-terra', text: `You've hit your usage limit.\n{"rateLimits":{"primary":{"usedPercent":100,"resetsAt":${at}}}}` });
+  auto({ runId: 'r1', name: 'c1', route: 'gpt-6.1-terra', failureSignal: quotaSig(`You've hit your usage limit. {"rateLimits":{"primary":{"usedPercent":100,"resetsAt":${at}}}}`) });
   assert.equal(Date.parse(row('codex').split(' | ')[2]) / 1000, Math.floor(at / 60) * 60); assert.match(row('codex'), /重置时间取自错误信息里的重置字段/); assert.doesNotMatch(row('codex'), /估计/);
-  auto({ runId: 'r6', name: 'o2', route: 'openai-gpt-terra', text: 'rate_limit insufficient_quota Retry-After: 7200' });
+  auto({ runId: 'r6', name: 'o2', route: 'openai-gpt-terra', failureSignal: quotaSig('rate_limit insufficient_quota Retry-After: 7200') });
   const retry = Date.parse(row('openai-api').split(' | ')[2]); assert.ok(retry > Date.now() + 7000_000 && retry < Date.now() + 7400_000); assert.match(row('openai-api'), /重置时间取自错误信息里的重置字段/);
   resetCodexFree();
-  auto({ runId: 'r2', name: 'c2', route: 'gpt-6-luna', text: 'usage limit reached', codexQuota: { usedPercent: 100, resetsAt: at + 3600 } });
+  auto({ runId: 'r2', name: 'c2', route: 'gpt-6-luna', failureSignal: quotaSig('usage limit reached'), codexQuota: { usedPercent: 100, resetsAt: at + 3600 } });
   assert.equal(Date.parse(row('codex').split(' | ')[2]) / 1000, Math.floor((at + 3600) / 60) * 60); assert.match(row('codex'), /Codex 用量记录 resetsAt/);
   reset();
-  auto({ runId: 'r3', name: 'a1', route: 'claude-sonnet', text: '调用 Claude Agent SDK 失败: Claude Code returned an error result: Credit balance is too low' });
+  auto({ runId: 'r3', name: 'a1', route: 'claude-sonnet', failureSignal: quotaSig('Credit balance is too low') });
   const now = new Date(), nextMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
   assert.equal(Date.parse(row('claude-api').split(' | ')[2]), nextMonth); assert.match(row('claude-api'), /^\| claude-api \| 停用 \|.*重置时间估计：按每月 1 日/);
   reset();
-  auto({ runId: 'r4', name: 'o1', route: 'openai-gpt-terra', text: '{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}' });
+  auto({ runId: 'r4', name: 'o1', route: 'openai-gpt-terra', failureSignal: quotaSig('{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}') });
   assert.match(row('openai-api'), /^\| openai-api \| 停用 \| 用户另说 \|/); assert.match(row('openai-api'), /没有自动重置/);
   reset();
-  auto({ runId: 'r5', name: 'g1', route: 'kollab-gateway-copy', finishedAt: '2026-11-13T06:05:00Z', text: 'HTTP 402 usage budget exceeded' });
+  auto({ runId: 'r5', name: 'g1', route: 'kollab-gateway-copy', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig('HTTP 402 usage budget exceeded', { httpStatus: 402 }) });
   const hour = Date.parse(row('gemini').split(' | ')[2]);
   assert.ok(hour % 3600000 === 0 && hour > Date.now() && hour <= Date.now() + 3600000); assert.match(row('gemini'), /^\| gemini \| 停用 \|.*按网关下一整点/);
   reset();
 });
 
-await test('自动记账:不是额度类/瞬时限流/并发 429 不记;人工停用不被覆盖;人工省着用被升级且保留原令', () => {
+await test('自动记账:无结构化信号/非 quota/瞬时限流/并发 429 不记;人工停用不被覆盖;人工省着用被升级且保留原令', () => {
   const before = text();
-  assert.match(auto({ runId: 'n1', name: 'n1', route: 'kollab-gateway-copy', text: 'HTTP 429 workspace concurrent request limit' }).stdout, /不是额度类/);
-  assert.match(auto({ runId: 'n2', name: 'n2', route: 'grok-cli:grok-4.7', text: '测试失败：expected 402 files, got 3' }).stdout, /不是额度类/);
-  assert.match(auto({ runId: 'n3', name: 'n3', route: 'openai-gpt-terra', text: 'insufficient_quota retry-after: 30' }).stdout, /不是额度类/);
-  assert.match(auto({ runId: 'n4', name: 'n4', route: 'mock', text: 'usage limit' }).stdout, /不是额度类/);
+  // 纯自由文本（无 failureSignal）即使含 402/usage limit/quota 也绝不记账
+  assert.match(auto({ runId: 'n0', name: 'n0', route: 'grok-cli:grok-4.7', text: grokText }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n0b', name: 'n0b', route: 'agy', text: '[agent-fleet 6s] agy 额度类失败：error: RESOURCE_EXHAUSTED (code 429)' }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n1', name: 'n1', route: 'kollab-gateway-copy', failureSignal: { category: 'quota', code: 'capacity', raw: 'HTTP 429 workspace concurrent request limit', source: 'run-task' } }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n2', name: 'n2', route: 'grok-cli:grok-4.7', failureSignal: { category: 'unknown', code: 'unknown', raw: '测试失败：expected 402 files, got 3', source: 'grok-runner' } }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n3', name: 'n3', route: 'openai-gpt-terra', failureSignal: quotaSig('insufficient_quota retry-after: 30', { retryAfterSec: 30 }) }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n4', name: 'n4', route: 'mock', failureSignal: quotaSig('usage limit') }).stdout, /不是额度类/);
   assert.equal(text(), before);
-  assert.match(auto({ runId: 'n5', name: 'n5', route: 'gpt-6.1-sol', text: 'usage limit reached' }).stdout, /未改/); // codex 人工停用
+  assert.match(auto({ runId: 'n5', name: 'n5', route: 'gpt-6.1-sol', failureSignal: quotaSig('usage limit reached') }).stdout, /未改/); // codex 人工停用
   assert.equal(text(), before);
   writeFileSync(orderFile, seed.replace('| grok | 正常 | 用户另说 | |', '| grok | 省着用 | 用户另说 | 只给视频 |'));
-  assert.match(auto({ runId: 'n6', name: 'n6', route: 'grok-cli:grok-4.7', text: grokText }).stdout, /已记入/);
+  assert.match(auto({ runId: 'n6', name: 'n6', route: 'grok-cli:grok-4.7', failureSignal: quotaSig(grokText) }).stdout, /已记入/);
   assert.match(row('grok'), /^\| grok \| 停用 .*原令：省着用（只给视频），重置后请重新确认 \|$/);
   reset();
 });
 
-await test('run 结束钩子:ledger 写入失败 run 时自动记调遣令;Mini 上的 run 不在此处记', async () => {
+await test('run 结束钩子:ledger 写入结构化 quota 失败时自动记调遣令;无结构化信号不扫日志;Mini 上的 run 不在此处记', async () => {
   const keys = ['AGENT_FLEET_LEDGER', 'AGENT_FLEET_ORDER_FILE', 'HOME', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_CONFIG_GLOBAL'];
   const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   Object.assign(process.env, { ...Object.fromEntries(keys.filter(k => env[k]).map(k => [k, env[k]])), AGENT_FLEET_LEDGER: join(temp, 'ledger.jsonl') });
   try {
     const { recordRun } = await import('../src/ledger.mjs');
     const log = join(temp, 'run.log'); writeFileSync(log, 'Error: Internal error: API error (status 402 Payment Required): Grok Build usage balance exhausted\n');
-    const rec = { runId: 'h1', name: 'hook-run', detach: true, status: 'failed', verdict: 'fail', model: 'grok-cli:grok-4.7', startedAt: '2026-11-13T05:00:00Z', finishedAt: '2026-11-13T05:01:00Z', logPath: log, error: 'Grok 退出码 1' };
+    // 仅有日志里 402、无结构化 failureSignal → 不误记调遣令
+    const recNoSig = { runId: 'h-nosig', name: 'hook-nosig', detach: true, status: 'failed', verdict: 'fail', model: 'grok-cli:grok-4.7', startedAt: '2026-11-13T05:00:00Z', finishedAt: '2026-11-13T05:01:00Z', logPath: log, error: 'Grok 退出码 1' };
+    delete process.env.FLEET_MACHINE; recordRun(recNoSig);
+    assert.match(row('grok'), /\| 正常 \|/);
+    // 带结构化 quota failureSignal → 记账；Mini 上不记
+    const rec = { ...recNoSig, runId: 'h1', name: 'hook-run', failureSignal: quotaSig(grokText, { httpStatus: 402 }) };
     process.env.FLEET_MACHINE = 'mini'; recordRun({ ...rec, runId: 'h0' });
     assert.match(row('grok'), /\| 正常 \|/);
     delete process.env.FLEET_MACHINE; recordRun(rec);
@@ -205,11 +214,15 @@ await test('run 结束钩子:ledger 写入失败 run 时自动记调遣令;Mini 
   reset();
 });
 
-await test('派单机路径:Mini run 失败结束,mini.record_quota_order 读 Mini 日志尾后记账', () => {
+await test('派单机路径:Mini run 失败结束,mini.record_quota_order 只读 Mini 结构化 failureSignal 后记账', () => {
   const py = `import sys, json, subprocess
 sys.path.insert(0, ${JSON.stringify(join(root, 'src'))})
 import mini
-mini.call = lambda script, payload, timeout=30, kill_group=False: subprocess.CompletedProcess([], 0, stdout=json.dumps({'text': 'API error (status 402 Payment Required): Grok Build usage balance exhausted', 'codexQuota': None}), stderr='')
+# 无结构化 failureSignal（即使 Mini 有日志文本）→ 不记账
+mini.call = lambda script, payload, timeout=30, kill_group=False: subprocess.CompletedProcess([], 0, stdout=json.dumps({'failureSignal': None, 'codexQuota': None}), stderr='')
+mini.record_quota_order({'id': 'm0', 'name': 'mini-nosig'}, {'verdict': 'fail', 'status': 'failed', 'model': 'grok-cli:grok-4.7', 'resultPath': '/x/m0.result.md', 'finishedAt': '2026-11-13T05:01:00Z'})
+# 有结构化 quota failureSignal → 记账
+mini.call = lambda script, payload, timeout=30, kill_group=False: subprocess.CompletedProcess([], 0, stdout=json.dumps({'failureSignal': {'category': 'quota', 'code': 'quota', 'raw': 'API error (status 402 Payment Required): Grok Build usage balance exhausted', 'source': 'grok-runner', 'httpStatus': 402}, 'codexQuota': None}), stderr='')
 mini.record_quota_order({'id': 'm1', 'name': 'mini-job'}, {'verdict': 'fail', 'status': 'failed', 'model': 'grok-cli:grok-4.7', 'resultPath': '/x/m1.result.md', 'finishedAt': '2026-11-13T05:01:00Z'})
 mini.call = lambda *a, **k: (_ for _ in ()).throw(OSError('boom'))
 mini.record_quota_order({'id': 'm2', 'name': 'x'}, {'verdict': 'fail', 'status': 'failed', 'model': 'grok-cli:grok-4.7', 'resultPath': '/x/m2.result.md'})
@@ -272,7 +285,7 @@ git -C "$FLEET_TEST_PEER" push
   ok(go(['order', 'clear', 'codex'], automatic));
   assert.equal(remoteHead(), head());
   const auto = spawnSync(script, ['order', 'auto'], { encoding: 'utf8', env: { ...env, ...automatic },
-    input: JSON.stringify({ name: 'sync-quota', route: 'grok-cli', text: 'usage balance exhausted' }) });
+    input: JSON.stringify({ name: 'sync-quota', route: 'grok-cli', failureSignal: quotaSig('usage balance exhausted') }) });
   ok(auto);
   assert.equal(remoteHead(), head());
   writeFileSync(gitHook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });

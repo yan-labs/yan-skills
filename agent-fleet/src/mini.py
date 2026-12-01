@@ -518,26 +518,43 @@ def wait(rec, pull=False, quiet=False):
 
 
 def record_quota_order(rec, row):
-    """Mini 上的 run 失败结束：读 Mini 端日志/结果尾部和 Codex 用量记录，交给调遣令自动记账（规则见 order.py）。错误一律吞掉。"""
+    """Mini 上的 run 失败结束：只读 Mini 端结构化状态文件里的 failureSignal 和 Codex 用量记录，交给调遣令自动记账；绝不扫 .log / .result.md 自由文本。错误一律吞掉。"""
     try:
         if row.get('verdict') == 'ok' or row.get('status') == 'stopped': return
         result = row.get('resultPath') or ''
+        state_path = result.removesuffix('.result.md') + '.json' if result else ''
         script = PATH_FIX + '''import base64,json,pathlib,sys
 p=json.loads(base64.b64decode(sys.argv[1]))
-def tail(path,n):
-    f=pathlib.Path(path) if path else None
-    return f.read_text(errors='replace')[-n:] if f and f.is_file() else ''
+signal=None
+for cand in (p.get('state'), str(pathlib.Path.home()/'.agent-fleet/runs'/(str(p.get('runId') or '') + '.json'))):
+    if not cand: continue
+    f=pathlib.Path(cand)
+    if not f.is_file(): continue
+    try:
+        st=json.loads(f.read_text(errors='replace'))
+        brief=st.get('brief') if isinstance(st.get('brief'), dict) else {}
+        fr=brief.get('failureReport') if isinstance(brief.get('failureReport'), dict) else {}
+        for s in (st.get('failureSignal'), brief.get('failureSignal'), fr.get('failureSignal')):
+            if isinstance(s, dict) and s.get('code'):
+                signal=s
+                if s.get('code') != 'unknown': break
+        if signal: break
+    except Exception:
+        pass
 quota=None
 try: quota=json.loads((pathlib.Path.home()/'.agent-fleet/runs/codex-quota.json').read_text())
 except Exception: pass
-print(json.dumps({'text':tail(p['log'],6000)+'\\n'+tail(p['result'],3000),'codexQuota':quota}))
+print(json.dumps({'failureSignal':signal,'codexQuota':quota}))
 '''
-        p = call(script, {'log': result.removesuffix('.result.md') + '.log' if result else '', 'result': result}, timeout=20)
+        p = call(script, {'state': state_path, 'runId': rec.get('id')}, timeout=20)
         if p.returncode: return
         data = json.loads(p.stdout)
+        signal = data.get('failureSignal')
+        if not isinstance(signal, dict) or signal.get('code') != 'quota':
+            return
         import order
-        order.auto_record({'runId': rec['id'], 'name': rec.get('name'), 'route': row.get('model'), 'finishedAt': row.get('finishedAt'),
-                           'text': data.get('text', ''), 'codexQuota': data.get('codexQuota')},
+        order.auto_record({'runId': rec['id'], 'name': rec.get('name'), 'route': row.get('route') or row.get('model'), 'finishedAt': row.get('finishedAt'),
+                           'failureSignal': signal, 'codexQuota': data.get('codexQuota')},
                           warn=lambda message: print(message, file=sys.stderr))
     except Exception:
         pass

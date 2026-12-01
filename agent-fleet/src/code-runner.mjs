@@ -25,6 +25,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
 import { registerGcpEnvironment, validateGcpEnvironment } from './gcp-environment.mjs';
 import { remoteGit } from './gcp-git.mjs';
+import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
 
 const REVIEW_REFERENCE = fileURLToPath(new URL('../skill/references/codex-coding.md', import.meta.url));
 
@@ -198,6 +199,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   writeFileSync(resultPath, '');
   if (!process.env.FLEET_DETACHED_RUN_ID) writeFileSync(logPath, '');
   let stderr = '', activeChild, closed, rpc, turnId, completed, turnFinished, stopping = false;
+  let lastCodexQuota = null, lastExecError = '';
   let yielding = false;
   const sourceId = resumedFrom || runId;
   const stages = stageState(sourceId, prompt);
@@ -709,7 +711,10 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             return;
           }
           const params = event.params || {};
-          if (event.method === 'account/rateLimits/updated') saveCodexQuota(params.rateLimits);
+          if (event.method === 'account/rateLimits/updated') {
+            lastCodexQuota = params.rateLimits?.primary ?? params.rateLimits ?? null;
+            saveCodexQuota(params.rateLimits);
+          }
           // app-server also emits child-thread events; only our thread can finish this run.
           if (params.threadId && params.threadId !== metadata.threadId) return;
           if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); }
@@ -1015,8 +1020,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               if (event.type === 'thread.started') { executionStarted = true; metadata.threadId = metadata.sessionId = event.thread_id; record(); schedule(); }
               if (['turn.started', 'turn.completed', 'turn.failed'].includes(event.type) ||
                   (event.type?.startsWith('item.') && event.item?.type !== 'error')) executionStarted = true;
-              if (event.type === 'error' || event.type === 'turn.failed' || event.item?.type === 'error')
-                resumeDiagnostic += '\n' + (event.message || event.error?.message || event.item?.message || event.item?.text || '');
+              if (event.type === 'error' || event.type === 'turn.failed' || event.item?.type === 'error') {
+                const msg = event.message || event.error?.message || event.item?.message || event.item?.text || '';
+                resumeDiagnostic += '\n' + msg;
+                if (msg) lastExecError = `${lastExecError}\n${msg}`.trim();
+              }
               if (/^item\.(started|completed)$/.test(event.type) && /^(command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/.test(event.item?.type || '')) {
                 turnUsedTool = true;
                 if (metadata.numTurns === 1) firstTurnUsedTool = true;
@@ -1144,6 +1152,39 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
   if (acceptance?.pending === 'external' && !metadata.externalWait?.waiting) {
     metadata.externalWait = { waiting: true, reason: 'acceptance-external' };
   }
+  const ok = !stopping && outcome.code === 0 && Boolean(result.trim());
+  const finalError = outcome.error?.message ?? (outcome.code === 0 ? (result.trim() ? null : 'Codex 没有写出结果') : `Codex 退出码 ${outcome.code ?? outcome.signal ?? '?'}`);
+  let failureSignal = null;
+  if (stopping) {
+    failureSignal = makeFailureSignal({ code: 'stopped', raw: 'Codex stopped', source: 'code-runner' });
+  } else if (metadata.handoffError) {
+    failureSignal = makeFailureSignal({ code: 'no-progress', raw: metadata.handoffError, source: 'code-runner' });
+  } else if (outcome.error || outcome.code !== 0) {
+    const errObj = completed?.error ?? (outcome.error ? { code: outcome.error.code, type: outcome.error.type, message: outcome.error.message } : undefined);
+    const errHttpStatus = completed?.error?.httpStatusCode ?? outcome.error?.status ?? outcome.error?.statusCode;
+    const errChannel = [
+      completed?.error?.message,
+      completed?.error?.additionalDetails,
+      lastExecError,
+      outcome.error?.message,
+      stderr.split(/\r?\n/).slice(-20).join('\n'),
+    ].filter(Boolean).join('\n');
+    failureSignal = classifyRunnerErrorChannel({
+      source: 'code-runner',
+      errorChannel: errChannel,
+      httpStatus: errHttpStatus,
+      errorObject: errObj,
+      errCode: outcome.error?.code,
+      errorInstance: outcome.error,
+      codexQuota: lastCodexQuota,
+    });
+  } else if (!result.trim()) {
+    failureSignal = makeFailureSignal({ code: 'empty-result', raw: 'Codex 没有写出结果', source: 'code-runner' });
+  } else if (metadata.continueStop === NO_PROGRESS_STOP) {
+    failureSignal = makeFailureSignal({ code: metadata.zeroToolStreak >= 2 ? 'zero-tool' : 'no-progress', raw: NO_PROGRESS_STOP, source: 'code-runner' });
+  }
+  metadata.failureSignal = failureSignal;
+  record({ failureSignal });
   return attachArtifacts({
     ...metadata,
     acceptance: finalAcceptance,
@@ -1152,9 +1193,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     stderr: stderr.split(/\r?\n/).slice(-20).join('\n'),
     errorObject: outcome.error ? { ...outcome.error, message: outcome.error.message } : undefined,
     signal: outcome.signal,
-    ok: outcome.code === 0 && Boolean(result.trim()),
+    ok,
+    stopped: stopping,
     result,
-    error: outcome.error?.message ?? (outcome.code === 0 ? (result.trim() ? null : 'Codex 没有写出结果') : `Codex 退出码 ${outcome.code ?? outcome.signal ?? '?'}`),
+    error: finalError,
+    failureSignal,
     durationMs: Date.now() - startedAt,
     model,
     cwd: workdir,

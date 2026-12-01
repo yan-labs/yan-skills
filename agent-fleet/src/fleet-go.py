@@ -505,7 +505,7 @@ def replace_positional(argv, old_value, new_value):
         '--to', '--on', '--local-reason', '--tier', '--model', '--make',
         '--why', '--goal', '--body', '--budget', '--forbid', '--pitfalls',
         '--report', '--after', '--environment', '--question', '--override-order',
-        '--level', '--type', '--for', '--deliverables', '--action', '--auth',
+        '--level', '--type', '--for', '--task-id', '--deliverables', '--action', '--auth',
         '--scene', '--project',
     }
     i = 1
@@ -1301,6 +1301,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         hint = fix_hint(lambda argv: replace_option(argv, '--on', 'local'))
         raise ValueError('--local-reason 仅用于 --on local。' + hint)
     path, meta = locate(name)
+    # 缺失 task_id 的旧 brief 不在此随机生成，交由账本 buildRow 按 resumedFrom / 同名链继承，避免过渡期拆单。
     old_to = meta['to']
     old_tier = gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
@@ -1851,6 +1852,479 @@ def score(args):
         print(f'\n复核单 {len(checkers)} 条，已关联被复核任务 {paired} 条（--for 显式 {sum(1 for r in checkers if r.get("pairSource") == "explicit")}，同名前缀推测 {sum(1 for r in checkers if r.get("pairSource") == "inferred")}）。')
 
 
+STATS_FAILURE_CATS = [
+    ('executor-capability', '能力'),
+    ('external-wait', '等外部'),
+    ('env-tool', '环境/工具'),
+    ('quota', '额度'),
+    ('auth', '授权'),
+    ('program-bug', '程序bug'),
+    ('brief-unclear', 'brief不清'),
+    ('stopped', '人为停止'),
+    ('unknown', '未知'),
+]
+STATS_REVIEW_TOKEN = re.compile(r'^(?:re)?review\d*$|^recheck\d*$|^rv\d*$', re.I)
+
+
+def parse_since_arg(value, flag='--since'):
+    """支持 YYYY-MM-DD 或相对时间窗（如 14d、24h），返回 (date_str, cutoff_ts_or_None)。"""
+    if not value:
+        return None, None
+    rel = re.fullmatch(r'(\d+)([dh])', value.strip(), re.I)
+    if rel:
+        amount = int(rel.group(1))
+        unit = rel.group(2).lower()
+        if amount <= 0:
+            raise ValueError(f'{flag} 相对时间窗须大于 0。')
+        now = datetime.datetime.now(datetime.timezone.utc)
+        delta = datetime.timedelta(days=amount) if unit == 'd' else datetime.timedelta(hours=amount)
+        cutoff = now - delta
+        return cutoff.astimezone().date().isoformat(), cutoff.timestamp()
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        datetime.date.fromisoformat(value)
+        return value, None
+    raise ValueError(f'{flag} 需要 YYYY-MM-DD 或相对窗口（如 14d、24h）。')
+
+
+def parse_row_ts(row):
+    stamp = row.get('startedAt') or row.get('finishedAt')
+    if stamp:
+        try:
+            return datetime.datetime.fromisoformat(str(stamp).replace('Z', '+00:00')).timestamp()
+        except ValueError:
+            pass
+    d = row.get('date')
+    if d and re.fullmatch(r'\d{4}-\d{2}-\d{2}', str(d)):
+        return datetime.datetime.fromisoformat(str(d) + 'T00:00:00+00:00').timestamp()
+    return 0.0
+
+
+def infer_failure_category(row):
+    outcome = row.get('outcome')
+    if outcome in ('complete', 'handoff'):
+        return None
+    explicit = row.get('failureCategory')
+    if explicit:
+        return explicit
+    reason = row.get('failureReason') or ''
+    if reason in ('program-bug', 'zombie'):
+        return 'program-bug'
+    if reason in ('quota', 'capacity'):
+        return 'quota'
+    if reason == 'auth':
+        return 'auth'
+    if reason in ('env-tool', 'env-location', 'network', 'timeout'):
+        return 'env-tool'
+    if reason == 'external-wait':
+        return 'external-wait'
+    if reason == 'brief-unclear':
+        return 'brief-unclear'
+    if reason in ('acceptance-gap', 'zero-tool', 'refusal', 'control-token', 'skill-intro', 'max-turns', 'empty-result', 'suspect', 'no-progress'):
+        return 'executor-capability'
+    if reason == 'stopped':
+        return 'stopped'
+    legacy = row.get('failure') or ''
+    if legacy == 'zombie':
+        return 'program-bug'
+    if legacy in ('quota', 'capacity'):
+        return 'quota'
+    if legacy == 'auth-gateway':
+        return 'auth'
+    if legacy == 'stopped':
+        return 'stopped'
+    if legacy == 'capability':
+        return 'executor-capability'
+    if outcome == 'stopped':
+        return 'stopped'
+    if outcome in ('external', 'downstream'):
+        return 'external-wait'
+    return 'unknown'
+
+
+def guess_maker_name_py(name):
+    tokens = [t for t in re.split(r'[-_.]', str(name or '')) if t]
+    idx = next((i for i, t in enumerate(tokens) if STATS_REVIEW_TOKEN.match(t)), -1)
+    if idx < 0:
+        return None
+    kept = [t for j, t in enumerate(tokens) if j != idx]
+    while len(kept) > 1 and re.fullmatch(r'r\d+', kept[-1], re.I):
+        kept.pop()
+    return '-'.join(kept) if kept else None
+
+
+def format_duration_short(seconds):
+    if seconds is None:
+        return '-'
+    sec = float(seconds)
+    if sec < 60:
+        return f'{round(sec)}s'
+    if sec < 3600:
+        return f'{sec / 60:.1f}m'
+    return f'{sec / 3600:.1f}h'
+
+
+def stats(args):
+    """按任务级归并统计各执行者完成率、返工、复核打回与失败原因分布（兼容 v1 旧记录与 v2 新记录）。"""
+    path, raw_rows = ledger_rows()
+    since_date, since_ts = parse_since_arg(args.since, '--since')
+    until_date = args.until
+    if until_date:
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', until_date):
+            raise ValueError('--until 需要 YYYY-MM-DD。')
+        datetime.date.fromisoformat(until_date)
+    if since_date and until_date and since_date > until_date:
+        raise ValueError('--since 不得晚于 --until。')
+
+    # 按 runId 去重（保留后写行），再按时间排序建任务级归并索引。
+    dedup = {}
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        rid = row.get('runId')
+        if rid:
+            dedup[rid] = row
+    ordered = sorted(dedup.values(), key=lambda r: (parse_row_ts(r), str(r.get('runId') or '')))
+
+    def is_review_row(row):
+        if row.get('type') == 'review' or row.get('reviewOf') or row.get('reviewOfTaskId'):
+            return True
+        return bool(guess_maker_name_py(row.get('name'))) and row.get('reviewVerdict') is not None
+
+    by_id = {}
+    by_name = {}
+    resolved_tid = {}
+    by_task = {}
+    for row in ordered:
+        rid = row['runId']
+        name = row.get('name') or rid
+        is_rev = is_review_row(row)
+        tid = row.get('taskId')
+        if not tid:
+            parent = by_id.get(row.get('prevRunId')) if row.get('prevRunId') else None
+            if not parent:
+                earlier = [r for r in by_name.get(name, []) if r['runId'] != rid and parse_row_ts(r) <= parse_row_ts(row)]
+                parent = earlier[-1] if earlier else None
+            if parent:
+                p_is_rev = is_review_row(parent)
+                same_report = bool(row.get('report') and parent.get('report') and row.get('report') == parent.get('report'))
+                same_date = bool(row.get('date') and parent.get('date') and row.get('date') == parent.get('date'))
+                if p_is_rev == is_rev and (same_report or same_date):
+                    tid = resolved_tid.get(parent['runId'])
+            if not tid:
+                tid = f"legacy:{row.get('date') or 'unknown'}:{name}:{rid}"
+        resolved_tid[rid] = tid
+        by_id[rid] = row
+        by_name.setdefault(name, []).append(row)
+        by_task.setdefault(tid, []).append(row)
+
+    def in_window(row):
+        d = str(row.get('date') or '')
+        if since_ts is not None:
+            if parse_row_ts(row) < since_ts and (not d or d < since_date):
+                return False
+        elif since_date and d < since_date:
+            return False
+        if until_date and d > until_date:
+            return False
+        return True
+
+    # 汇总每个任务
+    tasks = {}
+    work_by_name = {}
+    for tid, runs in by_task.items():
+        first, last = runs[0], runs[-1]
+        executors = []
+        total_dur = 0
+        has_dur = False
+        total_cont = 0
+        for r in runs:
+            ex = r.get('executor') or 'unknown'
+            if ex not in executors:
+                executors.append(ex)
+            dur = r.get('durationSec')
+            if isinstance(dur, (int, float)) and dur >= 0:
+                total_dur += dur
+                has_dur = True
+            cont = r.get('continues')
+            if isinstance(cont, (int, float)) and cont > 0:
+                total_cont += int(cont)
+        is_review = any(is_review_row(r) for r in runs)
+        final_outcome = last.get('outcome')
+        final_cat = infer_failure_category(last)
+        item = {
+            'taskId': tid,
+            'name': last.get('name') or first.get('name') or tid,
+            'isReview': is_review,
+            'firstOutcome': first.get('outcome'),
+            'finalOutcome': final_outcome,
+            'runCount': len(runs),
+            'totalDurationSec': total_dur if has_dur else None,
+            'totalContinues': total_cont,
+            'executors': executors,
+            'firstExecutor': executors[0] if executors else 'unknown',
+            'finalExecutor': executors[-1] if executors else 'unknown',
+            'switched': len(executors) > 1,
+            'finalFailureCategory': final_cat,
+            'firstTs': parse_row_ts(first),
+            'lastTs': parse_row_ts(last),
+            'lastDate': str(last.get('date') or ''),
+            'inWindow': in_window(last),
+            'hasV2': any(r.get('v', 1) >= 2 for r in runs),
+            'reviewOf': last.get('reviewOf') or next((r.get('reviewOf') for r in reversed(runs) if r.get('reviewOf')), None),
+            'reviewOfTaskId': last.get('reviewOfTaskId') or next((r.get('reviewOfTaskId') for r in reversed(runs) if r.get('reviewOfTaskId')), None),
+            'reviewOfExecutor': last.get('reviewOfExecutor') or next((r.get('reviewOfExecutor') for r in reversed(runs) if r.get('reviewOfExecutor')), None),
+            'reviewVerdict': last.get('reviewVerdict'),
+            'blockers': last.get('blockers'),
+            'runs': runs,
+        }
+        tasks[tid] = item
+        if not is_review:
+            work_by_name.setdefault(item['name'], []).append(item)
+
+    # 复核任务关联到 maker 任务 ID
+    review_links = {}  # maker_task_id -> list[review_task]
+    window_reviews = [t for t in tasks.values() if t['isReview'] and t['inWindow']]
+    paired_reviews = 0
+    for rv in window_reviews:
+        maker_tid = rv.get('reviewOfTaskId')
+        if maker_tid not in tasks:
+            maker_name = rv.get('reviewOf') or guess_maker_name_py(rv['name'])
+            candidates = []
+            if maker_name:
+                candidates = [m for m in work_by_name.get(maker_name, []) if m['firstTs'] < rv['lastTs']]
+                if not candidates:
+                    stripped = re.sub(r'-\d+$', '', maker_name)
+                    if stripped != maker_name:
+                        candidates = [m for m in work_by_name.get(stripped, []) if m['firstTs'] < rv['lastTs']]
+                if not candidates:
+                    prefixed = [n for n in work_by_name if n.startswith(maker_name + '-') and any(m['firstTs'] < rv['lastTs'] for m in work_by_name[n])]
+                    if len(prefixed) == 1:
+                        candidates = [m for m in work_by_name[prefixed[0]] if m['firstTs'] < rv['lastTs']]
+            if candidates:
+                candidates.sort(key=lambda m: m['lastTs'])
+                maker_tid = candidates[-1]['taskId']
+        if maker_tid and maker_tid in tasks:
+            paired_reviews += 1
+            review_links.setdefault(maker_tid, []).append(rv)
+
+    window_work = [t for t in tasks.values() if not t['isReview'] and t['inWindow']]
+    window_runs = [r for r in ordered if in_window(r)]
+    v1_count = sum(1 for r in window_runs if r.get('v', 1) < 2)
+
+    # 按「任务 × 执行者段」归属：每个经手执行者的一段连续运行算一次尝试。
+    # 最后一段按任务终态计；交出去的段按该段最后一行的 outcome 与 failureCategory 计非完成（不把前任失败甩锅或藏掉）。
+    # 首次完成只归 first_executor 的第一段；任务最终结果另行单独汇总。
+    exec_names = sorted({t['finalExecutor'] for t in window_work} | {ex for t in window_work for ex in t['executors']})
+    exec_buckets = {
+        ex: {
+            'segments': 0, 'complete': 0, 'finalTasks': 0, 'finalComplete': 0,
+            'firstComplete': 0, 'rework': 0, 'continues': 0,
+            'reviewFails': 0, 'reviewBlockers': 0,
+            'handIn': 0, 'handOut': 0, 'handoff': 0,
+            'durations': [], 'nonComplete': 0,
+            'failures': {k: 0 for k, _ in STATS_FAILURE_CATS},
+        }
+        for ex in exec_names
+    }
+    for t in window_work:
+        segments = []
+        for r in t['runs']:
+            ex = r.get('executor') or 'unknown'
+            if segments and segments[-1]['executor'] == ex:
+                segments[-1]['runs'].append(r)
+            else:
+                segments.append({'executor': ex, 'runs': [r]})
+        for idx, seg in enumerate(segments):
+            ex = seg['executor']
+            b = exec_buckets[ex]
+            is_first = (idx == 0)
+            is_final = (idx == len(segments) - 1)
+            seg_first = seg['runs'][0]
+            seg_last = seg['runs'][-1]
+            seg_outcome = seg_last.get('outcome')
+            b['segments'] += 1
+            if idx > 0:
+                b['handIn'] += 1
+            if not is_final:
+                b['handOut'] += 1
+            if is_final:
+                b['finalTasks'] += 1
+                if seg_outcome == 'complete':
+                    b['complete'] += 1
+                    b['finalComplete'] += 1
+                elif seg_outcome == 'handoff':
+                    b['handoff'] += 1
+                else:
+                    b['nonComplete'] += 1
+                    cat = infer_failure_category(seg_last) or 'unknown'
+                    b['failures'][cat if cat in b['failures'] else 'unknown'] += 1
+            else:
+                # 交出段未完成本任务；若该段末尾为正常 handoff 不记为失败，其余非完成按该段最后一行记到原执行者头上。
+                if seg_outcome == 'handoff':
+                    b['handoff'] += 1
+                elif seg_outcome != 'complete':
+                    b['nonComplete'] += 1
+                    cat = infer_failure_category(seg_last) or 'unknown'
+                    b['failures'][cat if cat in b['failures'] else 'unknown'] += 1
+            if is_first and seg_first.get('outcome') == 'complete':
+                b['firstComplete'] += 1
+            if len(seg['runs']) > 1:
+                b['rework'] += 1
+            b['continues'] += sum(
+                int(r['continues']) for r in seg['runs']
+                if isinstance(r.get('continues'), (int, float)) and r['continues'] > 0
+            )
+            seg_durs = [r['durationSec'] for r in seg['runs'] if isinstance(r.get('durationSec'), (int, float)) and r['durationSec'] >= 0]
+            if seg_durs:
+                b['durations'].append(sum(seg_durs))
+
+        for rv in review_links.get(t['taskId'], []):
+            blockers = rv.get('blockers')
+            if rv.get('reviewVerdict') == 'fail' or (isinstance(blockers, (int, float)) and blockers > 0):
+                target_ex = rv.get('reviewOfExecutor')
+                if not target_ex or target_ex not in exec_buckets:
+                    earlier_runs = [r for r in t['runs'] if parse_row_ts(r) < rv['firstTs']]
+                    target_ex = (earlier_runs[-1].get('executor') if earlier_runs else t['finalExecutor']) or 'unknown'
+                if target_ex in exec_buckets:
+                    exec_buckets[target_ex]['reviewFails'] += 1
+                    if isinstance(blockers, (int, float)) and blockers > 0:
+                        exec_buckets[target_ex]['reviewBlockers'] += int(blockers)
+
+    exec_stats = {}
+    for ex in exec_names:
+        b = exec_buckets[ex]
+        durs = sorted(b['durations'])
+        med = None
+        if durs:
+            mid = len(durs) // 2
+            med = durs[mid] if len(durs) % 2 == 1 else (durs[mid - 1] + durs[mid]) / 2.0
+        exec_stats[ex] = {
+            'segments': b['segments'],
+            'tasks': b['segments'],
+            'complete': b['complete'],
+            'completeRate': (b['complete'] / b['segments']) if b['segments'] else None,
+            'finalTasks': b['finalTasks'],
+            'finalComplete': b['finalComplete'],
+            'finalCompleteRate': (b['finalComplete'] / b['finalTasks']) if b['finalTasks'] else None,
+            'firstComplete': b['firstComplete'],
+            'rework': b['rework'],
+            'continues': b['continues'],
+            'reviewFails': b['reviewFails'],
+            'reviewBlockers': b['reviewBlockers'],
+            'handIn': b['handIn'],
+            'handOut': b['handOut'],
+            'handoff': b['handoff'],
+            'medianDurationSec': med,
+            'nonComplete': b['nonComplete'],
+            'failures': b['failures'],
+        }
+
+    run_fail_dist = {k: 0 for k, _ in STATS_FAILURE_CATS}
+    for r in window_runs:
+        if is_review_row(r) or r.get('outcome') in ('complete', 'handoff'):
+            continue
+        cat = infer_failure_category(r) or 'unknown'
+        run_fail_dist[cat if cat in run_fail_dist else 'unknown'] += 1
+
+    final_outcomes = {'complete': 0, 'partial': 0, 'failed': 0, 'stopped': 0, 'external': 0, 'handoff': 0, 'other': 0}
+    cross_complete = 0
+    for t in window_work:
+        fo = t.get('finalOutcome')
+        if fo == 'complete':
+            final_outcomes['complete'] += 1
+            if t['switched']:
+                cross_complete += 1
+        elif fo == 'partial':
+            final_outcomes['partial'] += 1
+        elif fo == 'failed':
+            final_outcomes['failed'] += 1
+        elif fo == 'stopped':
+            final_outcomes['stopped'] += 1
+        elif fo in ('external', 'downstream'):
+            final_outcomes['external'] += 1
+        elif fo == 'handoff':
+            final_outcomes['handoff'] += 1
+        else:
+            final_outcomes['other'] += 1
+    handoff_tasks = final_outcomes['handoff']
+    handoff_segments = sum(s['handoff'] for s in exec_stats.values())
+    cross_tasks = sum(1 for t in window_work if t['switched'])
+    final_complete_rate = (final_outcomes['complete'] / len(window_work)) if window_work else None
+
+    if args.json:
+        payload = {
+            'ledger': str(path),
+            'window': {'since': args.since or None, 'sinceDate': since_date, 'until': until_date},
+            'summary': {
+                'runsInWindow': len(window_runs),
+                'workTasks': len(window_work),
+                'workSegments': sum(s['segments'] for s in exec_stats.values()),
+                'handoffTasks': handoff_tasks,
+                'handoffSegments': handoff_segments,
+                'crossExecutorTasks': cross_tasks,
+                'crossExecutorComplete': cross_complete,
+                'finalOutcomes': {**final_outcomes, 'completeRate': final_complete_rate},
+                'reviewTasks': len(window_reviews),
+                'pairedReviews': paired_reviews,
+                'legacyV1Runs': v1_count,
+            },
+            'executors': exec_stats,
+            'runFailureDistribution': run_fail_dist,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    window_label = f"{since_date or '最早'} 至 {until_date or '最新'}"
+    if args.since and since_date and args.since != since_date:
+        window_label = f"{args.since}（自 {since_date} 起至 {until_date or '最新'}）"
+    print(f"账本 {path}：窗口 {window_label}；{len(window_runs)} 次运行 → {len(window_work)} 个做活任务（跨执行者 {cross_tasks} 个）+ {len(window_reviews)} 个复核任务（已关联 maker {paired_reviews}/{len(window_reviews)}）。")
+    if not window_work:
+        print('窗口内无做活任务记录。')
+        return
+
+    final_rate_str = f"{final_complete_rate * 100:.1f}%" if final_complete_rate is not None else '-'
+    other_part = f"，其他 {final_outcomes['other']}" if final_outcomes['other'] else ''
+    print(
+        f"任务最终结果（任务级，共 {len(window_work)} 单）：最终完成 {final_outcomes['complete']} ({final_rate_str})，"
+        f"部分 {final_outcomes['partial']}，失败 {final_outcomes['failed']}，人为停止 {final_outcomes['stopped']}，"
+        f"等外部/下游 {final_outcomes['external']}，终态 handoff {handoff_tasks}{other_part}；"
+        f"跨执行者 {cross_tasks} 单（最终完成 {cross_complete} 单）。"
+    )
+
+    t1 = [['执行者', '经手段', '段完成', '完成率', '终态完成/总', '首次完成', '段内返工', '续做次', '复核打回(必修)', '跨手(入/出)', '中位时长', '备注']]
+    for ex in exec_names:
+        s = exec_stats[ex]
+        rate = f"{s['completeRate'] * 100:.1f}%" if s['completeRate'] is not None else '-'
+        note = '样本不足' if s['segments'] < MIN_SAMPLE else ''
+        t1.append([
+            ex, s['segments'], s['complete'], rate, f"{s['finalComplete']}/{s['finalTasks']}",
+            s['firstComplete'], s['rework'], s['continues'],
+            f"{s['reviewFails']}({s['reviewBlockers']})", f"{s['handIn']}/{s['handOut']}",
+            format_duration_short(s['medianDurationSec']), note,
+        ])
+    print('\n做活任务汇总（按经手执行者段，交出前失败计原执行者；终态归属另列）\n' + cells(t1))
+
+    t2 = [['执行者', '非完成'] + [label for _, label in STATS_FAILURE_CATS]]
+    for ex in exec_names:
+        s = exec_stats[ex]
+        if s['nonComplete'] == 0:
+            continue
+        t2.append([ex, s['nonComplete']] + [s['failures'][k] for k, _ in STATS_FAILURE_CATS])
+    if len(t2) > 1:
+        handoff_note = f'，不含 handoff 段 {handoff_segments} 个' if handoff_segments else '，不含 handoff'
+        print(f'\n失败/未完成原因分布（按经手执行者段，含交出前失败{handoff_note}）\n' + cells(t2))
+
+    nonzero_run_fails = [f"{label}:{run_fail_dist[k]}" for k, label in STATS_FAILURE_CATS if run_fail_dist[k] > 0]
+    if nonzero_run_fails:
+        print('\n做活运行级失败分布（含重跑前失败）：' + '，'.join(nonzero_run_fails))
+    if window_reviews:
+        verdicts = [sum(1 for r in window_reviews if r.get('reviewVerdict') == v) for v in ('pass', 'fail', 'partial')]
+        counted = [r['blockers'] for r in window_reviews if isinstance(r.get('blockers'), (int, float))]
+        print(f"复核汇总：{len(window_reviews)} 个复核任务（关联 maker {paired_reviews}），pass/fail/partial={'/'.join(map(str, verdicts))}，必修均值 {mean_text(counted)}。")
+    if v1_count:
+        print(f"口径提示：窗口内含 {v1_count}/{len(window_runs)} 条 v1 旧记录（未回填），按 prevRunId/同报告或同日归并任务，历史缺失败原因的旧行记为「未知」。")
+
+
 def report_writes(paths, report):
     target = Path(report).resolve()
     checkpoint = target.with_suffix('.checkpoint.md')
@@ -1960,10 +2434,13 @@ def new(args, prepare=False):
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):
         raise ValueError('--for 需要被复核的任务名（字母、数字、下划线与连字符）。')
+    if getattr(args, 'task_id', None) and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', args.task_id):
+        raise ValueError('--task-id 只能包含字母、数字、下划线、连字符、点与冒号（最长 128 字符）。')
     day = datetime.date.today().isoformat()
     folder = clean.report_roots()[0] / day
     path = folder / (args.name + '.brief.md')
     retry = retry_metadata(path) if path.exists() and not args.dry_run else None
+    inherited_task_id = None
     if not strict_dispatch():
         if report_matches(args.name + '.brief.md'):
             candidates = [r for r in running(False, name=args.name) if r.get('name') == args.name]
@@ -1977,9 +2454,24 @@ def new(args, prepare=False):
                     hint = fix_hint(lambda argv: replace_option(argv, '--report', new_report))
                     raise ValueError('指定报告已存在；请为新任务使用新报告路径。' + hint)
                 original = args.name
+                latest = max(candidates, key=lambda r: str(r.get('startedAt') or r.get('runId') or ''))
+                latest_status = latest.get('status', latest.get('state'))
+                latest_verdict = latest.get('verdict')
+                latest_pending = latest.get('pending') or (latest.get('brief') if isinstance(latest.get('brief'), dict) else {}).get('pending')
+                if not getattr(args, 'task_id', None) and (
+                    latest_status in ('failed', 'stopped', 'blocked')
+                    or (latest_verdict is not None and latest_verdict != 'ok')
+                    or latest_pending == 'handoff'
+                ):
+                    try:
+                        prev_meta = json.loads(path.with_suffix('.json').read_text()) if path.with_suffix('.json').exists() else locate(original)[1]
+                        inherited_task_id = prev_meta.get('task_id')
+                    except (OSError, ValueError):
+                        inherited_task_id = None
                 args.name = next_available_name(original, folder)
                 path = folder / (args.name + '.brief.md')
-                print(f'提示：{original} 已结束，本次改用 {args.name}，保留原产物。', file=sys.stderr)
+                inherit_note = f'（沿用未完成原任务 task_id={inherited_task_id}）' if inherited_task_id else ''
+                print(f'提示：{original} 已结束，本次改用 {args.name}{inherit_note}，保留原产物。', file=sys.stderr)
     if args.report and Path(args.report).expanduser().exists() and not args.dry_run and retry is None:
         new_report = next_available_report(args.report)
         hint = fix_hint(lambda argv: replace_option(argv, '--report', new_report))
@@ -2123,20 +2615,28 @@ def new(args, prepare=False):
     temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo
     if temporary_cwd:
         print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
-    meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
+    task_id = getattr(args, 'task_id', None) or (retry or {}).get('task_id') or inherited_task_id or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
+    for_task_id = None
+    if args.for_name:
+        try:
+            _, maker_meta = locate(args.for_name)
+            for_task_id = maker_meta.get('task_id')
+        except (ValueError, OSError):
+            for_task_id = None
+    meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
             'tier': ('astra' if args.astra else 'luna' if args.luna else 'sol' if args.sol else 'terra') if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
-            # 账本用：难度档、任务类型、被复核任务名；relaunch/amend 沿用 meta，不另存。
+            # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
             'paths': list(dict.fromkeys([*parameter_paths, *([repo] if repo else []), *report_writes(entry_writes, report)])),
             'writes': report_writes(args.write, report),
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
-            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name}
+            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id}
     if project:
         meta['project'] = str(project)
     if scenes:
@@ -2299,6 +2799,7 @@ def build_parser():
     p.add_argument('--level', type=level_arg, help='难度档 L1–L4，记入账本')
     p.add_argument('--type', type=str.lower, help='任务类型，记入账本：work|review|research|copy|media|orchestrate|judge|ops 等')
     p.add_argument('--for', dest='for_name', help='本单复核的任务名，记入账本做 maker/checker 配对')
+    p.add_argument('--task-id', dest='task_id', help='显式指定任务 ID，用于改名重派或换班归并到同一任务')
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')
     p.add_argument('--auth')
@@ -2400,6 +2901,10 @@ def build_parser():
     p.add_argument('--fault-window', action='store_true', help='输出判定和派单的七项指标')
     p.add_argument('--until', help='只统计该日期（YYYY-MM-DD）及以前的账本行')
     p.add_argument('--since', help='只统计该日期（YYYY-MM-DD）及以后的账本行')
+    p = sub.add_parser('stats', help='按执行者输出任务级完成率、返工与失败原因分布')
+    p.add_argument('--since', help='起始时间窗：相对窗口（如 14d、24h）或 YYYY-MM-DD')
+    p.add_argument('--until', help='截止日期（YYYY-MM-DD）')
+    p.add_argument('--json', action='store_true', help='输出结构化 JSON')
     return parser
 
 
@@ -2522,6 +3027,8 @@ def main():
         print('lint 通过。')
     elif args.action == 'score':
         score(args)
+    elif args.action == 'stats':
+        stats(args)
     else:
         rows = running(False, status_timeout=float(os.environ.get('FLEET_MINI_STATUS_TIMEOUT', '10')), recent_seconds=None if args.all else 3600)
         # fleet status 只返回最近 24 小时；补入本地已结束的历史记录。
