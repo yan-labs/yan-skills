@@ -11,6 +11,7 @@
 // 任何新的密钥来源。
 
 import { resolveModel, ConfigError } from './config.mjs';
+import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
 
 const TYPES = 'noul|choice|score';
 const EXAMPLE = '合法 questions.json 示例: {"is_urgent":{"type":"noul","instructions":"这条消息是否紧急？"}}';
@@ -69,7 +70,7 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
   const startedAt = Date.now();
 
   const questionsError = validateQuestions(questions);
-  if (questionsError) return { ok: false, model: friendlyModel, error: questionsError, durationMs: Date.now() - startedAt };
+  if (questionsError) return { ok: false, model: friendlyModel, error: questionsError, failureSignal: makeFailureSignal({ code: 'brief-unclear', raw: questionsError, source: 'judge-task' }), durationMs: Date.now() - startedAt };
 
   // 协议检查放在 resolveModel() 之前(用 config 里的原始条目直接看 protocol 字段):
   // 「用错命令」和「密钥没配」是两类不同的错误,前者应该无论密钥配没配都立刻、清楚地
@@ -82,7 +83,7 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
         ? `"${friendlyModel}" 是 anthropic-messages 协议(普通对话/Agent 模型),judge 命令只支持` +
           `typesafe-systemone 协议的模型,请改用 \`run\`/\`run-many\`。`
         : `"${friendlyModel}" 的 protocol("${def.protocol}")不是 judge 命令支持的 typesafe-systemone。`;
-    return { ok: false, model: friendlyModel, error: hint, durationMs: Date.now() - startedAt };
+    return { ok: false, model: friendlyModel, error: hint, failureSignal: makeFailureSignal({ code: 'env-tool', raw: hint, source: 'judge-task' }), durationMs: Date.now() - startedAt };
   }
 
   let resolved;
@@ -90,13 +91,15 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
     resolved = resolveModel(friendlyModel, config);
   } catch (err) {
     if (err instanceof ConfigError) {
-      return { ok: false, model: friendlyModel, error: err.message, durationMs: Date.now() - startedAt };
+      const configCode = /API_KEY|凭据|密钥|未设置|missing/i.test(err.message) ? 'auth' : 'env-tool';
+      return { ok: false, model: friendlyModel, error: err.message, failureSignal: makeFailureSignal({ code: configCode, raw: err.message, source: 'judge-task' }), durationMs: Date.now() - startedAt };
     }
     throw err;
   }
 
   if (state === undefined || state === null || state === '') {
-    return { ok: false, model: friendlyModel, error: '缺少 state(要评估的内容,不能为空)。', durationMs: Date.now() - startedAt };
+    const msg = '缺少 state(要评估的内容,不能为空)。';
+    return { ok: false, model: friendlyModel, error: msg, failureSignal: makeFailureSignal({ code: 'brief-unclear', raw: msg, source: 'judge-task' }), durationMs: Date.now() - startedAt };
   }
   const body = JSON.stringify({ state, model: resolved.model, questions });
 
@@ -116,12 +119,14 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
       body,
     });
   } catch (err) {
+    const error = `请求 ${resolved.baseURL} 失败: ${err.message}`;
     return {
       ok: false,
       model: friendlyModel,
       resolvedModel: resolved.model,
       baseURL: resolved.baseURL,
-      error: `请求 ${resolved.baseURL} 失败: ${err.message}`,
+      error,
+      failureSignal: classifyRunnerErrorChannel({ source: 'judge-task', errorChannel: err.message, errCode: err.code || err.name, errorInstance: err }),
       durationMs: Date.now() - startedAt,
     };
   }
@@ -135,6 +140,7 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
   }
 
   if (!res.ok) {
+    const error = `上游返回 HTTP ${res.status}: ${parsed ? JSON.stringify(parsed) : text}`;
     return {
       ok: false,
       model: friendlyModel,
@@ -142,7 +148,8 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
       baseURL: resolved.baseURL,
       httpStatus: res.status,
       errorObject: parsed,
-      error: `上游返回 HTTP ${res.status}: ${parsed ? JSON.stringify(parsed) : text}`,
+      error,
+      failureSignal: classifyRunnerErrorChannel({ source: 'judge-task', errorChannel: error, httpStatus: res.status, errorObject: parsed }),
       durationMs: Date.now() - startedAt,
     };
   }
@@ -155,6 +162,7 @@ export async function judgeTask({ friendlyModel, state, questions, config, signa
     httpStatus: res.status,
     answers: parsed?.answers ?? null,
     usage: parsed?.usage ?? null,
+    failureSignal: null,
     durationMs: Date.now() - startedAt,
   };
 }

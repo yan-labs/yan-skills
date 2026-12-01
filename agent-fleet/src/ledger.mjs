@@ -10,25 +10,21 @@ import { acceptanceResult, conclusionLine, outcomeFor, reviewConclusion } from '
 import { timelineFile } from './timeline.mjs';
 import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
-import { parkWaitReason } from './code-continue.mjs';
-import { agyFatalError, isAgyLocationError, isAgyQuotaError } from './agy-runner.mjs';
+import { NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
+import {
+  FAILURE_CATEGORIES,
+  VALID_FAILURE_CODES,
+  categoryForCode,
+  legacyFailureForCode,
+  extractFailureSignal,
+  classifyMachineError,
+} from './failure-signal.mjs';
 
 export const LEDGER_VERSION = 2;
-export const FAILURE_CATEGORIES = Object.freeze([
-  'program-bug',
-  'quota',
-  'auth',
-  'env-tool',
-  'external-wait',
-  'brief-unclear',
-  'executor-capability',
-  'stopped',
-  'unknown',
-]);
+export { FAILURE_CATEGORIES };
 const TERMINAL = new Set(['done', 'failed', 'stopped', 'blocked']);
 // 测试用的 mock 与 run-many 批量父记录不是真实执行者,不进账本。
 const NOISE_MODELS = new Set(['mock', 'run-many']);
-const SAME_NAME_TASK_WINDOW_MS = 7 * 86400_000;
 
 /** 账本路径。显式给了 AGENT_FLEET_LEDGER 就用它;测试挪走了 runs 目录而没给账本路径时不写,免得污染真账本。 */
 export function ledgerPath() {
@@ -91,68 +87,23 @@ export function executorOf(model = '', resolved = '') {
   return String(model) || 'unknown';
 }
 
-const QUOTA = /\b402\b|credit balance|credits? remaining|insufficient[_ ]quota|credit_balance_exhausted|usage limits?|额度|余额不足/i;
-const CAPACITY = /at capacity|\b429\b|rate.?limit|concurrent request|overloaded|too many requests|容量/i;
-const AUTH = /unrecognized_model|\b401\b|\b403\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|authentication|not logged in|login (?:required|expired)|登录失效|鉴权|failed to refresh|request timed out|not scoped to a workspace|unsupported_role|ECONN|ETIMEDOUT|ENOTFOUND|fetch failed/i;
-const KILLED = /退出 SIG(?:TERM|KILL|INT)|被外部信号/;
-const STRICT_QUOTA = /status 402|Payment Required|usage balance exhausted/i;
-const CAPABILITY_NOTE = /控制 token|结果为空|max-turns|零提交|复述 Skill/;
-const TIMEOUT_ERR = /\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|504)\b|timed?\s*out|timeout|超时/i;
-const NETWORK_ERR = /\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|502|503)\b|fetch failed|\bssl\b|\btls\b|certificate|hostname mismatch|network error|socket hang up|connection reset|代理|不可达/i;
-const AUTH_ERR = /\b(?:401|403)\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|authentication|not logged in|login (?:required|expired)|登录失效|鉴权|failed to refresh|not scoped to a workspace|unrecognized_model|unsupported_role|permission denied|无权限|缺授权|未授权|动作行缺少授权/i;
-const ENV_TOOL_ERR = /\b(?:ENOENT|ENOSPC|EADDRINUSE|EACCES)\b|command not found|not found in PATH|worktree 已移除|Mini 不可达|环境类失败|工具不可用|docker daemon|出口地区不受支持|user location is not supported|location_not_eligible/i;
-const PROGRAM_BUG_ERR = /程序误判|误判(?:额度|超时|失败)|streaming-json 包含非法 JSON|detach 监督进程启动超时|(?:\bTypeError|\bReferenceError|\bSyntaxError|\bRangeError):|Traceback \(most recent call last\)|JSON\.parse/i;
-const BRIEF_UNCLEAR_HEAD = /^需裁定(?:$|[：:，,。\s（(])|^(?:受阻|部分完成|未完成|失败)[：:,\s][^\n]{0,120}(?:brief\s*不清|需求不清|目标冲突|口径冲突|验收冲突|缺少必需输入|问题定义)/i;
-const BRIEF_UNCLEAR_ERR = /brief\s*不清|需求不明确|验收条件冲突|缺少必需输入|ambiguous brief/i;
-const REFUSAL_ERR = /refus(?:al|ed)|content[_ ]policy|safety[_ ]filter|policy violation|cannot assist|can't assist|unable to fulfill|cannot comply|拒做|拒绝执行|安全策略/i;
-const REFUSAL_RESULT = /\b(?:I cannot assist|I can't assist|I cannot help|I can't help|I must refuse|I cannot comply|I can't comply|unable to fulfill)\b|(?:我不能|我无法|拒绝)(?:协助|帮助|执行|完成)/i;
-const ZERO_TOOL_TEXT = /首轮没有任何工具调用|零工具|zero[- ]tool/i;
 const NON_TOOL_ROUTES = new Set(['agy', 'jev', 'kollab-gateway-copy', 'kollab-gateway-bulk']);
 const TOOL_ITEM_RE = /^(?:commandExecution|mcpToolCall|dynamicToolCall|fileChange|webSearch|collabAgentToolCall|command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/;
+// 报告结论首行约定的单一判定词（不扫正文关键词）。
+const BRIEF_UNCLEAR_HEAD_WORD = /^需裁定(?:$|[：:，,。\s（(])/;
 
-function agyLogErrorLines(logTail) {
-  if (!logTail) return '';
-  return logTail
-    .split(/\r?\n/)
-    .filter(line => /agy (?:失败摘要|额度类失败|环境类失败|超时)/.test(line) || /\[agent-fleet[^\]]*\]\s+stderr:\s+(?:error:|AGY_ERROR:)/i.test(line))
-    .slice(-6)
-    .join('\n');
-}
-
-/** 失败原因分类(旧兼容字段):能从记录里自动判的自动判,判不了写 unknown;成功与部分完成不分类。 */
+/** 失败原因分类(旧兼容字段):纯映射自结构化 classifyFailureReason,不扫自由文本/stdout/日志;成功与部分完成不分类。 */
 export function classifyFailure(rec) {
-  const verdict = rec.verdict ?? rec.brief?.verdict;
+  const verdict = rec?.verdict ?? rec?.brief?.verdict;
   if (verdict === 'ok' || verdict === 'partial') return null;
-  const report = rec.brief?.failureReport ?? {};
-  const text = [rec.agyError, rec.error, rec.stopReason, rec.brief?.verdictNote, report.error, String(report.stderr ?? '').slice(-1500), String(rec.stderr ?? '').slice(-1500)]
-    .filter(Boolean).join('\n');
-  if (rec.abnormalExit || /死进程|监督进程与执行进程均已不存在/.test(text)) return 'zombie';
-  if (QUOTA.test(text)) return 'quota';
-  if (CAPACITY.test(text)) return 'capacity';
-  if (AUTH.test(text)) return 'auth-gateway';
-  // Grok 等执行器只给「退出码 1」,402 在日志尾部。
-  const logTail = safeRead(rec.logPath, 6000);
-  if (STRICT_QUOTA.test(logTail) || /agy 额度类失败/.test(logTail)) return 'quota';
-  if (rec.status === 'stopped' || verdict === 'stopped' || KILLED.test(text)) return 'stopped';
-  if (verdict === 'suspect' || CAPABILITY_NOTE.test(text)) return 'capability';
-  return 'unknown';
+  const reason = classifyFailureReason(rec);
+  return reason ? legacyFailureForCode(reason) : null;
 }
 
 /** 把细粒度 failureReason / 旧 failure / outcome 映射到 8+1 个任务级失败大类。 */
 export function failureCategoryOf(reason, legacyFailure = null, outcome = null) {
   if (outcome === 'complete' || outcome === 'handoff') return null;
-  const r = reason || '';
-  if (r === 'program-bug' || r === 'zombie') return 'program-bug';
-  if (r === 'quota' || r === 'capacity') return 'quota';
-  if (r === 'auth') return 'auth';
-  if (r === 'env-tool' || r === 'env-location' || r === 'network' || r === 'timeout') return 'env-tool';
-  if (r === 'external-wait') return 'external-wait';
-  if (r === 'brief-unclear') return 'brief-unclear';
-  if (['acceptance-gap', 'zero-tool', 'refusal', 'control-token', 'skill-intro', 'max-turns', 'empty-result', 'suspect', 'no-progress'].includes(r)) {
-    return 'executor-capability';
-  }
-  if (r === 'stopped') return 'stopped';
-  if (r === 'unknown') return 'unknown';
+  if (reason && VALID_FAILURE_CODES.has(reason)) return categoryForCode(reason);
   const f = legacyFailure || '';
   if (f === 'zombie') return 'program-bug';
   if (f === 'quota' || f === 'capacity') return 'quota';
@@ -165,73 +116,71 @@ export function failureCategoryOf(reason, legacyFailure = null, outcome = null) 
   return 'unknown';
 }
 
-/** 结构化失败/未达标原因枚举，覆盖程序 bug、额度、授权、环境/工具、等外部、brief 不清、执行者能力、人为停止与 unknown。 */
+/**
+ * 结构化失败/未达标原因判定（零自由文本猜测）：
+ * 只读 runner/verdict/detach 写入的 failureSignal 及明确结构化状态字段
+ * （abnormalExit、status/verdict/stopped、yield、externalWait、httpStatus/errorObject 机器码、
+ * hasControlTokens、subtype、verdictReason、stopReason、zeroToolStreak、acceptance、noProgress、toolCalls）。
+ * 拿不到结构化信号一律记 unknown，绝不扫 stderr、stdout、模型正文、工具输出或进度流。
+ */
 export function classifyFailureReason(rec, {
   toolCalls = null, acceptance = null, externalWait = null,
-  report = '', result = '', conclusionSummary = null, outcome = null,
+  report = '', conclusionSummary = null, outcome = null,
 } = {}) {
-  const brief = rec.brief && !Array.isArray(rec.brief) ? rec.brief : {};
-  const verdict = rec.verdict ?? brief.verdict ?? null;
-  const pending = brief.pending ?? rec.pending ?? 'none';
+  const brief = rec?.brief && !Array.isArray(rec.brief) ? rec.brief : {};
+  const verdict = rec?.verdict ?? brief.verdict ?? null;
+  const pending = brief.pending ?? rec?.pending ?? 'none';
   if (outcome === 'complete' || outcome === 'handoff') return null;
   if (outcome == null && verdict === 'ok' && pending === 'none' && !externalWait?.waiting) return null;
 
-  const failureReport = brief.failureReport ?? {};
-  const continueStop = rec.continueStop ?? brief.continueStop ?? '';
-  const logTail = safeRead(rec.logPath, 6000);
-  const agyLogErr = agyLogErrorLines(logTail);
-  const agyErrText = [rec.agyError, agyLogErr].filter(Boolean).join('\n');
-  const text = [
-    rec.agyError, rec.error, rec.stopReason, brief.verdictNote, continueStop,
-    failureReport.error, String(failureReport.stderr ?? '').slice(-1500),
-    String(rec.stderr ?? '').slice(-1500), agyLogErr,
-  ].filter(Boolean).join('\n');
+  // 1. 优先消费源头结构化失败信号（runner / verdict / detach 在失败源头写入）
+  const signal = extractFailureSignal(rec, brief);
+  if (signal && signal.code !== 'unknown') return signal.code;
+
   const yielded = readYieldFile(rec);
+  const failureReport = brief.failureReport ?? {};
   const conclusion = String(conclusionSummary ?? (report ? conclusionLine(report) : '') ?? '').trim();
 
-  if (rec.abnormalExit || /死进程|监督进程与执行进程均已不存在/.test(text)) return 'zombie';
-  if (isAgyLocationError(agyErrText) || isAgyLocationError(text) || /agy 环境类失败|user location is not supported|location_not_eligible|location is not eligible/i.test(text)) return 'env-location';
-  if (QUOTA.test(text) || isAgyQuotaError(agyErrText) || STRICT_QUOTA.test(logTail) || /agy 额度类失败/.test(logTail)) return 'quota';
-  if (CAPACITY.test(text)) return 'capacity';
-  if (PROGRAM_BUG_ERR.test(text)) return 'program-bug';
-  if (TIMEOUT_ERR.test(text)) return 'timeout';
-  if (NETWORK_ERR.test(text)) return 'network';
-  if (AUTH_ERR.test(text) || (yielded?.type === 'blocked' && (yielded.need === 'auth' || yielded.need === 'access'))) return 'auth';
-  if (ENV_TOOL_ERR.test(text)) return 'env-tool';
-  if (REFUSAL_ERR.test(text)) return 'refusal';
-  if (rec.status === 'stopped' || verdict === 'stopped' || KILLED.test(text)) return 'stopped';
-  if (BRIEF_UNCLEAR_ERR.test(text) || BRIEF_UNCLEAR_HEAD.test(conclusion)
-    || (yielded?.type === 'blocked' && yielded.need === 'input' && BRIEF_UNCLEAR_ERR.test(String(yielded.what || '')))) {
-    return 'brief-unclear';
-  }
-  if (externalWait?.waiting || pending === 'external' || pending === 'downstream'
-    || yielded?.type === 'park' || yielded?.external || yielded?.type === 'blocked') {
+  // 2. 明确结构化状态字段（不含任何自由文本正则扫描）
+  if (rec?.abnormalExit === true) return 'zombie';
+  if (rec?.status === 'stopped' || verdict === 'stopped' || brief.stopped === true) return 'stopped';
+  if (yielded?.type === 'blocked') {
+    if (yielded.external) return 'external-wait';
+    if (yielded.need === 'auth' || yielded.need === 'access') return 'auth';
+    if (yielded.need === 'input') return 'brief-unclear';
     return 'external-wait';
   }
-  if (/^受阻(?:$|[：:，,。\s（(])/.test(conclusion)) {
-    if (/授权|凭据|登录|权限|401|403|token|密钥|账号/i.test(conclusion)) return 'auth';
-    if (/额度|余额|quota|402/i.test(conclusion)) return 'quota';
-    if (/外部|CI|Actions|流水线|等待|下游|上游|审核/i.test(conclusion)) return 'external-wait';
-    if (/brief|需求|裁定|输入|口径|冲突/i.test(conclusion)) return 'brief-unclear';
-    if (/环境|网络|代理|地区|超时|不可达|工具|端口|磁盘/i.test(conclusion)) return 'env-tool';
+  if (externalWait?.waiting || pending === 'external' || pending === 'downstream'
+    || yielded?.type === 'park' || yielded?.external) {
+    return 'external-wait';
   }
-  if (ZERO_TOOL_TEXT.test(text)) return 'zero-tool';
-  if (/控制 token/.test(text)) return 'control-token';
-  if (/复述 Skill/.test(text)) return 'skill-intro';
-  if (/max-turns/i.test(text)) return 'max-turns';
-  if ((acceptance && (acceptance.failed > 0 || acceptance.missing > 0)) || /无进展|无新证据/.test(continueStop)) {
+
+  // 3. 机器字段（数字 HTTP 状态 / 白名单 errorObject.code|type）
+  const machineCode = classifyMachineError({
+    httpStatus: failureReport.httpStatus ?? rec?.httpStatus,
+    errorObject: failureReport.errorObject ?? rec?.errorObject,
+  });
+  if (machineCode) return machineCode;
+
+  // 4. verdict / 协议结构化字段
+  if (brief.hasControlTokens === true) return 'control-token';
+  if (brief.subtype === 'error_max_turns') return 'max-turns';
+  if (brief.verdictReason && VALID_FAILURE_CODES.has(brief.verdictReason) && brief.verdictReason !== 'unknown') {
+    return brief.verdictReason;
+  }
+  if (rec?.stopReason === 'refusal' || brief.stopReason === 'refusal') return 'refusal';
+  if ((rec?.zeroToolStreak ?? brief.zeroToolStreak ?? 0) >= 2) return 'zero-tool';
+  if (acceptance && (acceptance.failed > 0 || acceptance.missing > 0)) return 'acceptance-gap';
+  if (rec?.noProgress === true || brief.noProgress === true || (rec?.continueStop ?? brief.continueStop) === NO_PROGRESS_STOP) {
     return 'acceptance-gap';
   }
-  const shortResult = String(result || '').trim().slice(0, 600);
-  if (REFUSAL_RESULT.test(conclusion) || (shortResult && (toolCalls === 0 || verdict === 'fail' || verdict === 'partial') && REFUSAL_RESULT.test(shortResult))) {
-    return 'refusal';
-  }
-  const route = rec.route ?? brief.route ?? rec.model ?? '';
-  if (toolCalls === 0 && !NON_TOOL_ROUTES.has(route) && (verdict === 'fail' || verdict === 'suspect' || /没有写出结果|结果为空/.test(text))) {
+  if (BRIEF_UNCLEAR_HEAD_WORD.test(conclusion)) return 'brief-unclear';
+
+  const route = rec?.route ?? brief.route ?? rec?.model ?? '';
+  if (toolCalls === 0 && !NON_TOOL_ROUTES.has(route) && (verdict === 'fail' || verdict === 'suspect')) {
     return 'zero-tool';
   }
   if (verdict === 'suspect') return 'suspect';
-  if (/没有写出结果|结果为空/.test(text)) return 'empty-result';
   if (verdict === 'partial' || verdict === 'needs-review') return 'acceptance-gap';
   return 'unknown';
 }
@@ -409,30 +358,24 @@ function extractConclusionSummary(rec, report, result, useReport) {
   return null;
 }
 
-function extractFailureEvidence(rec, { brief, verdict, outcome, logTail, conclusionSummary, result, yielded }) {
+function extractFailureEvidence(rec, { brief, verdict, outcome, conclusionSummary, yielded, signal }) {
   if (outcome === 'complete' || outcome === 'handoff') return null;
   const failureReport = brief.failureReport ?? {};
   const candidates = [];
-  if (rec.agyError) candidates.push(rec.agyError);
-  const agyLogErr = agyLogErrorLines(logTail);
-  if (agyLogErr) candidates.push(agyFatalError(agyLogErr) || agyLogErr);
+  if (signal?.raw) candidates.push(signal.raw);
   if (rec.error) candidates.push(rec.error);
   if (failureReport.error) candidates.push(failureReport.error);
+  if (failureReport.httpStatus !== undefined && failureReport.httpStatus !== null) {
+    candidates.push(`HTTP ${failureReport.httpStatus}${failureReport.errorObject ? ` ${JSON.stringify(failureReport.errorObject)}` : ''}`);
+  } else if (failureReport.errorObject) {
+    candidates.push(JSON.stringify(failureReport.errorObject));
+  }
   if (rec.stopReason) candidates.push(rec.stopReason);
   if (brief.verdictNote) candidates.push(brief.verdictNote);
   if (rec.continueStop ?? brief.continueStop) candidates.push(rec.continueStop ?? brief.continueStop);
   if (yielded?.type === 'blocked') candidates.push(`blocked(${yielded.need || 'unknown'}): ${yielded.what || ''}`);
   else if (yielded?.type === 'park') candidates.push(`park(${parkWaitReason(yielded.until)})`);
-  const stderrText = String(failureReport.stderr || rec.stderr || '').trim();
-  if (stderrText) {
-    const lines = stderrText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    if (lines.length) candidates.push(lines.slice(-2).join(' | '));
-  }
   if (conclusionSummary) candidates.push(conclusionSummary);
-  if (result) {
-    const lines = String(result).split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    if (lines.length) candidates.push(lines.slice(-2).join(' | '));
-  }
   for (const c of candidates) {
     const cleaned = redactLedgerText(c, 300);
     if (cleaned) return cleaned;
@@ -475,9 +418,8 @@ function sameTaskByName(prev, row) {
   if (!prev) return false;
   if ((prev.type === 'review') !== (row.type === 'review')) return false;
   if (row.report && prev.report && row.report === prev.report) return true;
-  if (prev.outcome && prev.outcome !== 'complete') return true;
-  const gap = Math.abs(startMs(row) - startMs(prev));
-  return gap <= SAME_NAME_TASK_WINDOW_MS;
+  if (prev.date && row.date && prev.date === row.date) return true;
+  return false;
 }
 
 function summarizeTaskRuns(taskId, runs) {
@@ -603,7 +545,6 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   const name = rec.name ?? (rec.briefPath ? rec.briefPath.split('/').pop().replace(/(\.brief)?\.md$/, '') : rec.runId);
   const result = safeRead(rec.resultPath, 200_000);
   const report = useReport ? safeRead(rec.reportPath) : '';
-  const logTail = safeRead(rec.logPath, 6000);
   const section = /^##\s*结论[ \t]*\n+([^\n]{0,200})/m.exec(report);
   const concluded = conclusionOutcome(rec.reportConclusion ?? section?.[1]);
   const pending = brief.pending ?? rec.pending ?? 'none';
@@ -625,13 +566,14 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   const promptTemplate = resolvePromptTemplate(rec, brief, meta);
   const conclusionSummary = extractConclusionSummary(rec, report, result, useReport);
   const yielded = readYieldFile(rec);
-  const legacyFailure = classifyFailure(rec);
+  const signal = extractFailureSignal(rec, brief);
   const failureReason = classifyFailureReason(rec, {
-    toolCalls, acceptance, externalWait, report, result, conclusionSummary, outcome,
+    toolCalls, acceptance, externalWait, report, conclusionSummary, outcome,
   });
+  const legacyFailure = (verdict === 'ok' || verdict === 'partial') ? null : (failureReason ? legacyFailureForCode(failureReason) : null);
   const failureCategory = failureCategoryOf(failureReason, legacyFailure, outcome);
   const failureEvidence = extractFailureEvidence(rec, {
-    brief, verdict, outcome, logTail, conclusionSummary, result, yielded,
+    brief, verdict, outcome, conclusionSummary, yielded, signal,
   });
   const date = localDate(rec.startedAt);
   const row = {
@@ -647,10 +589,11 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     localReason: meta.local_reason ?? null,
     type: meta.type ?? (isReview ? 'review' : /orchestrat/i.test(name) ? 'orchestrate' : 'work'),
     status: rec.status, verdict, outcome, pending,
-    noProgress: /无进展|无新证据/.test(rec.continueStop ?? brief.continueStop ?? ''),
+    noProgress: Boolean(rec.noProgress || brief.noProgress || (rec.continueStop ?? brief.continueStop) === NO_PROGRESS_STOP),
     failure: legacyFailure,
     failureReason,
     failureCategory,
+    failureSource: (outcome === 'complete' || outcome === 'handoff') ? null : (signal?.source ?? null),
     conclusionSummary,
     failureEvidence,
     toolCalls,

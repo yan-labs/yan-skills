@@ -1301,10 +1301,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         hint = fix_hint(lambda argv: replace_option(argv, '--on', 'local'))
         raise ValueError('--local-reason 仅用于 --on local。' + hint)
     path, meta = locate(name)
-    if not meta.get('task_id'):
-        day_dir = path.parent.name if re.fullmatch(r'\d{4}-\d{2}-\d{2}', path.parent.name) else datetime.date.today().isoformat()
-        base_name = meta.get('name') or path.name[:-len('.brief.md')]
-        meta['task_id'] = f"task-{day_dir.replace('-', '')}-{base_name}-{uuid.uuid4().hex[:8]}"
+    # 缺失 task_id 的旧 brief 不在此随机生成，交由账本 buildRow 按 resumedFrom / 同名链继承，避免过渡期拆单。
     old_to = meta['to']
     old_tier = gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
@@ -2010,8 +2007,8 @@ def stats(args):
             if parent:
                 p_is_rev = is_review_row(parent)
                 same_report = bool(row.get('report') and parent.get('report') and row.get('report') == parent.get('report'))
-                gap = abs(parse_row_ts(row) - parse_row_ts(parent))
-                if p_is_rev == is_rev and (same_report or parent.get('outcome') != 'complete' or gap <= 7 * 86400):
+                same_date = bool(row.get('date') and parent.get('date') and row.get('date') == parent.get('date'))
+                if p_is_rev == is_rev and (same_report or same_date):
                     tid = resolved_tid.get(parent['runId'])
             if not tid:
                 tid = f"legacy:{row.get('date') or 'unknown'}:{name}:{rid}"
@@ -2075,6 +2072,7 @@ def stats(args):
             'hasV2': any(r.get('v', 1) >= 2 for r in runs),
             'reviewOf': last.get('reviewOf') or next((r.get('reviewOf') for r in reversed(runs) if r.get('reviewOf')), None),
             'reviewOfTaskId': last.get('reviewOfTaskId') or next((r.get('reviewOfTaskId') for r in reversed(runs) if r.get('reviewOfTaskId')), None),
+            'reviewOfExecutor': last.get('reviewOfExecutor') or next((r.get('reviewOfExecutor') for r in reversed(runs) if r.get('reviewOfExecutor')), None),
             'reviewVerdict': last.get('reviewVerdict'),
             'blockers': last.get('blockers'),
             'runs': runs,
@@ -2113,52 +2111,112 @@ def stats(args):
     window_runs = [r for r in ordered if in_window(r)]
     v1_count = sum(1 for r in window_runs if r.get('v', 1) < 2)
 
-    # 按执行者聚合任务级指标
+    # 按「任务 × 执行者段」归属：每个经手执行者的一段连续运行算一次尝试。
+    # 最后一段按任务终态计；交出去的段按该段最后一行的 outcome 与 failureCategory 计非完成（不把前任失败甩锅或藏掉）。
+    # 首次完成只归 first_executor 的第一段；任务最终结果另行单独汇总。
     exec_names = sorted({t['finalExecutor'] for t in window_work} | {ex for t in window_work for ex in t['executors']})
+    exec_buckets = {
+        ex: {
+            'segments': 0, 'complete': 0, 'finalTasks': 0, 'finalComplete': 0,
+            'firstComplete': 0, 'rework': 0, 'continues': 0,
+            'reviewFails': 0, 'reviewBlockers': 0,
+            'handIn': 0, 'handOut': 0, 'handoff': 0,
+            'durations': [], 'nonComplete': 0,
+            'failures': {k: 0 for k, _ in STATS_FAILURE_CATS},
+        }
+        for ex in exec_names
+    }
+    for t in window_work:
+        segments = []
+        for r in t['runs']:
+            ex = r.get('executor') or 'unknown'
+            if segments and segments[-1]['executor'] == ex:
+                segments[-1]['runs'].append(r)
+            else:
+                segments.append({'executor': ex, 'runs': [r]})
+        for idx, seg in enumerate(segments):
+            ex = seg['executor']
+            b = exec_buckets[ex]
+            is_first = (idx == 0)
+            is_final = (idx == len(segments) - 1)
+            seg_first = seg['runs'][0]
+            seg_last = seg['runs'][-1]
+            seg_outcome = seg_last.get('outcome')
+            b['segments'] += 1
+            if idx > 0:
+                b['handIn'] += 1
+            if not is_final:
+                b['handOut'] += 1
+            if is_final:
+                b['finalTasks'] += 1
+                if seg_outcome == 'complete':
+                    b['complete'] += 1
+                    b['finalComplete'] += 1
+                elif seg_outcome == 'handoff':
+                    b['handoff'] += 1
+                else:
+                    b['nonComplete'] += 1
+                    cat = infer_failure_category(seg_last) or 'unknown'
+                    b['failures'][cat if cat in b['failures'] else 'unknown'] += 1
+            else:
+                # 交出段未完成本任务；若该段末尾为正常 handoff 不记为失败，其余非完成按该段最后一行记到原执行者头上。
+                if seg_outcome == 'handoff':
+                    b['handoff'] += 1
+                elif seg_outcome != 'complete':
+                    b['nonComplete'] += 1
+                    cat = infer_failure_category(seg_last) or 'unknown'
+                    b['failures'][cat if cat in b['failures'] else 'unknown'] += 1
+            if is_first and seg_first.get('outcome') == 'complete':
+                b['firstComplete'] += 1
+            if len(seg['runs']) > 1:
+                b['rework'] += 1
+            b['continues'] += sum(
+                int(r['continues']) for r in seg['runs']
+                if isinstance(r.get('continues'), (int, float)) and r['continues'] > 0
+            )
+            seg_durs = [r['durationSec'] for r in seg['runs'] if isinstance(r.get('durationSec'), (int, float)) and r['durationSec'] >= 0]
+            if seg_durs:
+                b['durations'].append(sum(seg_durs))
+
+        for rv in review_links.get(t['taskId'], []):
+            blockers = rv.get('blockers')
+            if rv.get('reviewVerdict') == 'fail' or (isinstance(blockers, (int, float)) and blockers > 0):
+                target_ex = rv.get('reviewOfExecutor')
+                if not target_ex or target_ex not in exec_buckets:
+                    earlier_runs = [r for r in t['runs'] if parse_row_ts(r) < rv['firstTs']]
+                    target_ex = (earlier_runs[-1].get('executor') if earlier_runs else t['finalExecutor']) or 'unknown'
+                if target_ex in exec_buckets:
+                    exec_buckets[target_ex]['reviewFails'] += 1
+                    if isinstance(blockers, (int, float)) and blockers > 0:
+                        exec_buckets[target_ex]['reviewBlockers'] += int(blockers)
+
     exec_stats = {}
     for ex in exec_names:
-        mine = [t for t in window_work if t['finalExecutor'] == ex]
-        hand_in = sum(1 for t in mine if t['switched'])
-        hand_out = sum(1 for t in window_work if t['finalExecutor'] != ex and ex in t['executors'])
-        completed = sum(1 for t in mine if t['finalOutcome'] == 'complete')
-        first_ok = sum(1 for t in mine if t['firstOutcome'] == 'complete')
-        rework = sum(1 for t in mine if t['runCount'] > 1)
-        continues = sum(t['totalContinues'] for t in mine)
-        rv_fails = 0
-        rv_blockers = 0
-        for t in mine:
-            for rv in review_links.get(t['taskId'], []):
-                b = rv.get('blockers')
-                if rv.get('reviewVerdict') == 'fail' or (isinstance(b, (int, float)) and b > 0):
-                    rv_fails += 1
-                    if isinstance(b, (int, float)) and b > 0:
-                        rv_blockers += int(b)
-        durs = sorted(t['totalDurationSec'] for t in mine if t['totalDurationSec'] is not None)
+        b = exec_buckets[ex]
+        durs = sorted(b['durations'])
         med = None
         if durs:
             mid = len(durs) // 2
             med = durs[mid] if len(durs) % 2 == 1 else (durs[mid - 1] + durs[mid]) / 2.0
-        fail_dist = {k: 0 for k, _ in STATS_FAILURE_CATS}
-        non_complete = 0
-        for t in mine:
-            if t['finalOutcome'] not in ('complete', 'handoff'):
-                non_complete += 1
-                cat = t['finalFailureCategory'] or 'unknown'
-                fail_dist[cat if cat in fail_dist else 'unknown'] += 1
         exec_stats[ex] = {
-            'tasks': len(mine),
-            'complete': completed,
-            'completeRate': (completed / len(mine)) if mine else None,
-            'firstComplete': first_ok,
-            'rework': rework,
-            'continues': continues,
-            'reviewFails': rv_fails,
-            'reviewBlockers': rv_blockers,
-            'handIn': hand_in,
-            'handOut': hand_out,
+            'segments': b['segments'],
+            'tasks': b['segments'],
+            'complete': b['complete'],
+            'completeRate': (b['complete'] / b['segments']) if b['segments'] else None,
+            'finalTasks': b['finalTasks'],
+            'finalComplete': b['finalComplete'],
+            'finalCompleteRate': (b['finalComplete'] / b['finalTasks']) if b['finalTasks'] else None,
+            'firstComplete': b['firstComplete'],
+            'rework': b['rework'],
+            'continues': b['continues'],
+            'reviewFails': b['reviewFails'],
+            'reviewBlockers': b['reviewBlockers'],
+            'handIn': b['handIn'],
+            'handOut': b['handOut'],
+            'handoff': b['handoff'],
             'medianDurationSec': med,
-            'nonComplete': non_complete,
-            'failures': fail_dist,
+            'nonComplete': b['nonComplete'],
+            'failures': b['failures'],
         }
 
     run_fail_dist = {k: 0 for k, _ in STATS_FAILURE_CATS}
@@ -2168,7 +2226,30 @@ def stats(args):
         cat = infer_failure_category(r) or 'unknown'
         run_fail_dist[cat if cat in run_fail_dist else 'unknown'] += 1
 
-    handoff_tasks = sum(1 for t in window_work if t['finalOutcome'] == 'handoff')
+    final_outcomes = {'complete': 0, 'partial': 0, 'failed': 0, 'stopped': 0, 'external': 0, 'handoff': 0, 'other': 0}
+    cross_complete = 0
+    for t in window_work:
+        fo = t.get('finalOutcome')
+        if fo == 'complete':
+            final_outcomes['complete'] += 1
+            if t['switched']:
+                cross_complete += 1
+        elif fo == 'partial':
+            final_outcomes['partial'] += 1
+        elif fo == 'failed':
+            final_outcomes['failed'] += 1
+        elif fo == 'stopped':
+            final_outcomes['stopped'] += 1
+        elif fo in ('external', 'downstream'):
+            final_outcomes['external'] += 1
+        elif fo == 'handoff':
+            final_outcomes['handoff'] += 1
+        else:
+            final_outcomes['other'] += 1
+    handoff_tasks = final_outcomes['handoff']
+    handoff_segments = sum(s['handoff'] for s in exec_stats.values())
+    cross_tasks = sum(1 for t in window_work if t['switched'])
+    final_complete_rate = (final_outcomes['complete'] / len(window_work)) if window_work else None
 
     if args.json:
         payload = {
@@ -2177,8 +2258,12 @@ def stats(args):
             'summary': {
                 'runsInWindow': len(window_runs),
                 'workTasks': len(window_work),
+                'workSegments': sum(s['segments'] for s in exec_stats.values()),
                 'handoffTasks': handoff_tasks,
-                'crossExecutorTasks': sum(1 for t in window_work if t['switched']),
+                'handoffSegments': handoff_segments,
+                'crossExecutorTasks': cross_tasks,
+                'crossExecutorComplete': cross_complete,
+                'finalOutcomes': {**final_outcomes, 'completeRate': final_complete_rate},
                 'reviewTasks': len(window_reviews),
                 'pairedReviews': paired_reviews,
                 'legacyV1Runs': v1_count,
@@ -2192,23 +2277,32 @@ def stats(args):
     window_label = f"{since_date or '最早'} 至 {until_date or '最新'}"
     if args.since and since_date and args.since != since_date:
         window_label = f"{args.since}（自 {since_date} 起至 {until_date or '最新'}）"
-    cross_tasks = sum(1 for t in window_work if t['switched'])
     print(f"账本 {path}：窗口 {window_label}；{len(window_runs)} 次运行 → {len(window_work)} 个做活任务（跨执行者 {cross_tasks} 个）+ {len(window_reviews)} 个复核任务（已关联 maker {paired_reviews}/{len(window_reviews)}）。")
     if not window_work:
         print('窗口内无做活任务记录。')
         return
 
-    t1 = [['执行者', '任务', '最终完成', '完成率', '首次完成', '返工(多轮)', '续做次', '复核打回(必修)', '跨手(入/出)', '中位时长', '备注']]
+    final_rate_str = f"{final_complete_rate * 100:.1f}%" if final_complete_rate is not None else '-'
+    other_part = f"，其他 {final_outcomes['other']}" if final_outcomes['other'] else ''
+    print(
+        f"任务最终结果（任务级，共 {len(window_work)} 单）：最终完成 {final_outcomes['complete']} ({final_rate_str})，"
+        f"部分 {final_outcomes['partial']}，失败 {final_outcomes['failed']}，人为停止 {final_outcomes['stopped']}，"
+        f"等外部/下游 {final_outcomes['external']}，终态 handoff {handoff_tasks}{other_part}；"
+        f"跨执行者 {cross_tasks} 单（最终完成 {cross_complete} 单）。"
+    )
+
+    t1 = [['执行者', '经手段', '段完成', '完成率', '终态完成/总', '首次完成', '段内返工', '续做次', '复核打回(必修)', '跨手(入/出)', '中位时长', '备注']]
     for ex in exec_names:
         s = exec_stats[ex]
         rate = f"{s['completeRate'] * 100:.1f}%" if s['completeRate'] is not None else '-'
-        note = '仅交出' if s['tasks'] == 0 else ('样本不足' if s['tasks'] < MIN_SAMPLE else '')
+        note = '样本不足' if s['segments'] < MIN_SAMPLE else ''
         t1.append([
-            ex, s['tasks'], s['complete'], rate, s['firstComplete'], s['rework'], s['continues'],
+            ex, s['segments'], s['complete'], rate, f"{s['finalComplete']}/{s['finalTasks']}",
+            s['firstComplete'], s['rework'], s['continues'],
             f"{s['reviewFails']}({s['reviewBlockers']})", f"{s['handIn']}/{s['handOut']}",
             format_duration_short(s['medianDurationSec']), note,
         ])
-    print('\n做活任务汇总（按最终执行者，任务级）\n' + cells(t1))
+    print('\n做活任务汇总（按经手执行者段，交出前失败计原执行者；终态归属另列）\n' + cells(t1))
 
     t2 = [['执行者', '非完成'] + [label for _, label in STATS_FAILURE_CATS]]
     for ex in exec_names:
@@ -2217,8 +2311,8 @@ def stats(args):
             continue
         t2.append([ex, s['nonComplete']] + [s['failures'][k] for k, _ in STATS_FAILURE_CATS])
     if len(t2) > 1:
-        handoff_note = f'，不含终态 handoff {handoff_tasks} 个' if handoff_tasks else '，不含 handoff'
-        print(f'\n失败/未完成原因分布（任务终态{handoff_note}）\n' + cells(t2))
+        handoff_note = f'，不含 handoff 段 {handoff_segments} 个' if handoff_segments else '，不含 handoff'
+        print(f'\n失败/未完成原因分布（按经手执行者段，含交出前失败{handoff_note}）\n' + cells(t2))
 
     nonzero_run_fails = [f"{label}:{run_fail_dist[k]}" for k, label in STATS_FAILURE_CATS if run_fail_dist[k] > 0]
     if nonzero_run_fails:
@@ -2228,7 +2322,7 @@ def stats(args):
         counted = [r['blockers'] for r in window_reviews if isinstance(r.get('blockers'), (int, float))]
         print(f"复核汇总：{len(window_reviews)} 个复核任务（关联 maker {paired_reviews}），pass/fail/partial={'/'.join(map(str, verdicts))}，必修均值 {mean_text(counted)}。")
     if v1_count:
-        print(f"口径提示：窗口内含 {v1_count}/{len(window_runs)} 条 v1 旧记录（未回填），按 prevRunId/同名归并任务，历史缺失败原因的旧行记为「未知」。")
+        print(f"口径提示：窗口内含 {v1_count}/{len(window_runs)} 条 v1 旧记录（未回填），按 prevRunId/同报告或同日归并任务，历史缺失败原因的旧行记为「未知」。")
 
 
 def report_writes(paths, report):
@@ -2346,6 +2440,7 @@ def new(args, prepare=False):
     folder = clean.report_roots()[0] / day
     path = folder / (args.name + '.brief.md')
     retry = retry_metadata(path) if path.exists() and not args.dry_run else None
+    inherited_task_id = None
     if not strict_dispatch():
         if report_matches(args.name + '.brief.md'):
             candidates = [r for r in running(False, name=args.name) if r.get('name') == args.name]
@@ -2359,9 +2454,24 @@ def new(args, prepare=False):
                     hint = fix_hint(lambda argv: replace_option(argv, '--report', new_report))
                     raise ValueError('指定报告已存在；请为新任务使用新报告路径。' + hint)
                 original = args.name
+                latest = max(candidates, key=lambda r: str(r.get('startedAt') or r.get('runId') or ''))
+                latest_status = latest.get('status', latest.get('state'))
+                latest_verdict = latest.get('verdict')
+                latest_pending = latest.get('pending') or (latest.get('brief') if isinstance(latest.get('brief'), dict) else {}).get('pending')
+                if not getattr(args, 'task_id', None) and (
+                    latest_status in ('failed', 'stopped', 'blocked')
+                    or (latest_verdict is not None and latest_verdict != 'ok')
+                    or latest_pending == 'handoff'
+                ):
+                    try:
+                        prev_meta = json.loads(path.with_suffix('.json').read_text()) if path.with_suffix('.json').exists() else locate(original)[1]
+                        inherited_task_id = prev_meta.get('task_id')
+                    except (OSError, ValueError):
+                        inherited_task_id = None
                 args.name = next_available_name(original, folder)
                 path = folder / (args.name + '.brief.md')
-                print(f'提示：{original} 已结束，本次改用 {args.name}，保留原产物。', file=sys.stderr)
+                inherit_note = f'（沿用未完成原任务 task_id={inherited_task_id}）' if inherited_task_id else ''
+                print(f'提示：{original} 已结束，本次改用 {args.name}{inherit_note}，保留原产物。', file=sys.stderr)
     if args.report and Path(args.report).expanduser().exists() and not args.dry_run and retry is None:
         new_report = next_available_report(args.report)
         hint = fix_hint(lambda argv: replace_option(argv, '--report', new_report))
@@ -2505,7 +2615,7 @@ def new(args, prepare=False):
     temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo
     if temporary_cwd:
         print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
-    task_id = getattr(args, 'task_id', None) or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
+    task_id = getattr(args, 'task_id', None) or (retry or {}).get('task_id') or inherited_task_id or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
     for_task_id = None
     if args.for_name:
         try:

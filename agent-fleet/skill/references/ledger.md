@@ -16,9 +16,9 @@
 | `type` | `work`（默认）`review` `orchestrate` `media` 等。`--type` 显式传；`--review` / `--for` 或 `rv-*` / `*-review` 自动记 `review`，`--make` 记 `media`，名字含 orchestrat 记 `orchestrate`。 |
 | `status` `verdict` `outcome` | fleet 终态、verdict、折算结果：`complete`（真完成）/ `partial` / `failed` / `stopped` / `handoff`。当前依据 verdict 和 pending 折算，旧记录回填可参考报告结论。 |
 | `pending` | `none`、`external`、`downstream`、`rolled-back`、`handoff`。verdict 为 ok 时，非 none 值也作为 outcome。 |
-| `failureCategory` | 非完成/非正常换班 run 必填的 8+1 失败大类：`program-bug`（程序误判/程序 bug）、`quota`（额度/容量）、`auth`（授权/凭据）、`env-tool`（环境/工具/网络/超时/地区限制）、`external-wait`（等外部）、`brief-unclear`（brief 不清）、`executor-capability`（执行者能力：验收未过/零工具/拒做/控制 token 等）、`stopped`（人为停止）、`unknown`（未知，必附脱敏 `failureEvidence`）。`complete` 与正常 `handoff` 为空。 |
+| `failureCategory` | 非完成/非正常换班 run 必填的 8+1 失败大类：`program-bug`（程序误判/程序 bug）、`quota`（额度/容量）、`auth`（授权/凭据）、`env-tool`（环境/工具/网络/超时/地区限制）、`external-wait`（等外部）、`brief-unclear`（brief 不清）、`executor-capability`（执行者能力：验收未过/零工具/拒做/控制 token 等）、`stopped`（人为停止）、`unknown`（未知，必附脱敏 `failureEvidence`）。`complete` 与正常 `handoff` 为空。**源头结构化**：各 runner / verdict / detach 在失败源头写入 `failureSignal`（`category` + `code` + 脱敏单行 `raw` + `source`），账本、调遣令（`order.py` / `order-hook.mjs` / `mini.py`）和 `stats` 只读结构化字段，不再扫 stdout、模型正文、工具输出或进度流；拿不到结构化信号一律记 `unknown`，不猜。 |
 | `failure` | 旧兼容失败原因分类：`quota`、`capacity`、`zombie`、`stopped`、`auth-gateway`、`capability`、`unknown`。ok 与 partial 为空。前五项都是非能力因素，供 `score` 兼容使用。 |
-| `failureReason` | 细粒度结构化失败/未达标原因枚举：`program-bug`、`zombie`、`quota`、`capacity`、`auth`、`env-location`、`env-tool`、`network`、`timeout`、`external-wait`、`brief-unclear`、`acceptance-gap`、`zero-tool`、`refusal`、`control-token`、`skill-intro`、`max-turns`、`empty-result`、`suspect`、`stopped`、`unknown`；`complete` / 正常 `handoff` 时为空。 |
+| `failureReason` `failureSource` | 细粒度结构化失败/未达标原因枚举：`program-bug`、`zombie`、`quota`、`capacity`、`auth`、`env-location`、`env-tool`、`network`、`timeout`、`external-wait`、`brief-unclear`、`acceptance-gap`、`zero-tool`、`refusal`、`control-token`、`skill-intro`、`max-turns`、`empty-result`、`suspect`、`no-progress`、`stopped`、`unknown`；`complete` / 正常 `handoff` 时为空。`failureSource` 标注产出结构化信号的源头（如 `agy-runner`、`code-runner`、`grok-runner`、`run-task`、`verdict`、`detach`）。 |
 | `conclusionSummary` `failureEvidence` | 脱敏且限长的单行结论摘要（≤240 字）与失败证据摘要（≤300 字，非完成 run 必填），不依赖会被清理的 `result.md`。 |
 | `toolCalls` | 本单工具调用总数（整数；`agy` agent 模式按 stream-json 与日志去重计步，旧记录或无结构化日志时为空）。 |
 | `externalWait` | 外部等待对象 `{waiting: boolean, reason: string|null}`，记录是否命中 `park`、流水线等待或验收等外部状态及脱敏分类原因（不落命令/URL 参数或密钥）。 |
@@ -46,7 +46,7 @@ Agent 工具拉起的子代理（executor-*、general-purpose 等）由 Subagent
 
 ## 命令
 
-- `fleet-go stats [--since 14d|YYYY-MM-DD] [--until YYYY-MM-DD] [--json]`：按**任务级**汇总各执行者的最终完成率、首次完成、多轮返工、续做次数、复核打回（含必修项）、跨执行者交接（入/出）、中位任务时长与 8+1 失败原因分布；兼容 v1 旧记录（旧记录按 `prevRunId`/同名归并，未回填的缺因行记「未知」）。
+- `fleet-go stats [--since 14d|YYYY-MM-DD] [--until YYYY-MM-DD] [--json]`：按**任务 × 执行者段**汇总各经手执行者的段完成率（每个经手执行者的一段连续运行算一次尝试：最后一段按任务终态计，交出前的非完成与失败原因计在原执行者头上、正常 `handoff` 不计入失败表，首次完成只归首位执行者第一段），并**另列任务级最终结果汇总**（最终完成、部分、失败、停止、等外部、终态 handoff 与终态归属 `终态完成/总`）、段内返工、续做次数、复核打回（含必修项）、跨手（入/出）、中位段时长与 8+1 失败原因分布；兼容 v1 旧记录（旧记录按 `prevRunId`/同报告或同日归并，避免跨天不同报告同名误并，未回填的缺因行记「未知」）。
 - `fleet-go score [--since YYYY-MM-DD] [--until YYYY-MM-DD]`：按运行级汇总做活与复核者计数（样本少于 8 标「样本不足」）。
 - 在 agent-fleet 目录运行 `node bin/fleet-ledger-backfill.mjs --days 14 --dry-run` 预览历史回填。
 
