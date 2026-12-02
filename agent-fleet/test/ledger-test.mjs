@@ -243,6 +243,10 @@ try {
   assert(richRow.promptTemplate === 'v1/role-single/model-terra', 'promptTemplate 记录样板版本/角色');
   assert(richRow.reroute === 'relaunch:gpt->grok', 'reroute 记录改派原因');
   assert(richRow.failureReason === 'external-wait', 'failureReason 记录结构化失败枚举');
+  const fastSolRec = rec({ model: 'gpt-6.1-sol', route: 'gpt-6.1-sol', serviceTier: 'priority' });
+  const fastSolRow = L.buildRow(fastSolRec, new L.LedgerIndex());
+  assert(fastSolRow.executor === 'sol' && fastSolRow.serviceTier === 'priority', '账本记录 sol + priority serviceTier');
+  assert(richRow.serviceTier === null, '非 fast 记录 serviceTier 为 null');
 
   const secretToken = 'sk-' + 'SecretLeakCheckToken987654321';
   const secretRec = rec({
