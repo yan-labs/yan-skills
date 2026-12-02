@@ -5,7 +5,7 @@ export const MODEL_ALIASES = Object.freeze({
   grok: 'grok-cli:default',
   bulk: 'agy',
   gpt: 'codex',
-  openai: 'openai-gpt-terra',
+  openai: 'openai-gpt-sol',
   // Claude 官方端点直连，走订阅附赠的每月 API 额度（ANTHROPIC_CREDIT_API_KEY），不占 Claude App 用量。
   haiku: 'claude-haiku',
   sonnet: 'claude-sonnet',

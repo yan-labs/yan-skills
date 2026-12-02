@@ -9,7 +9,7 @@
 | `runId` `taskId` `name` | run 标识、任务级归并 ID（同一单的续做、relaunch、换班、改派共享同一个 `taskId`，由 `fleet-go new` 持久化到 `.brief.json` 或由 `resumedFrom`/同名链继承，也可用 `fleet-go new --task-id` 显式指定）与任务名。 |
 | `task` | 截至当前 run 的任务级累计快照 `{taskId, firstOutcome, finalOutcome, runCount, totalDurationSec, totalContinues, executors, firstRunId, lastRunId, switched}`。账本保持单文件只追加，不改旧行。 |
 | `date` `startedAt` `finishedAt` `durationSec` | 本机日期、起止时间、秒数。僵尸记录的时长不可信，score 不用时长。 |
-| `executor` | 执行者族含 `astra` `sol` `terra`，另保留历史档位标签；主要通道还有  `grok` `gemini` `gemini-sub` `sonnet` `opus` `haiku` `fable` `jev`。官方 API、网关、Codex 通道统一归并（如 `openai-gpt-terra` 记为 `terra`）。 |
+| `executor` | 当前 GPT 执行者族为 `sol` `astra`，另保留已停派的历史档位标签 `terra` `luna` 供旧账本统计；主要通道还有 `grok` `gemini` `gemini-sub` `sonnet` `opus` `haiku` `fable` `jev`。官方 API、网关、Codex 通道统一归并（如 `openai-gpt-sol` 记为 `sol`，历史 `openai-gpt-terra` 记为 `terra`）。 |
 | `model` `route` `effort` `serviceTier` | 实际模型、真实执行路由（如 `agy`、`kollab-gateway-copy`、`gpt-6.1-sol`、`grok-cli:...`）、推理档位（Codex 的 medium/xhigh 等，读不到为空）、服务档位（Codex 开启 fast 时为 `priority`，否则为空）。 |
 | `level` | 难度档 `L1`–`L4`，由 `fleet-go new --level` 传入，缺省为空。L1 单文件/小脚本，L2 单模块，L3 跨模块或根因定位，L4 生产高风险或架构级（总管按 L4）。 |
 | `orderOverride` | 派单时用 `--override-order` 放行了被调遣令「停用」的执行者，这里记放行理由；平时为空。 |
@@ -23,7 +23,7 @@
 | `toolCalls` | 本单工具调用总数（整数；`agy` agent 模式按 stream-json 与日志去重计步，旧记录或无结构化日志时为空）。 |
 | `externalWait` | 外部等待对象 `{waiting: boolean, reason: string|null}`，记录是否命中 `park`、流水线等待或验收等外部状态及脱敏分类原因（不落命令/URL 参数或密钥）。 |
 | `acceptance` | 具名验收各状态计数对象 `{passed, failed, external, downstream, rolledBack, na, missing, total}`，非具名验收单为空，不落验收正文。 |
-| `promptTemplate` | 样板版本与角色标记（如 `v2/executor/terra`、`v2/orchestrator/orchestrator`、`copy/voice`），缺省为空。 |
+| `promptTemplate` | 样板版本与角色标记（如 `v2/executor/sol`、`v2/orchestrator/orchestrator`、`copy/voice`），缺省为空。 |
 | `reroute` | 改派原因分类（如 `relaunch:gpt->grok`、`relaunch-after-capacity`），无改派为空。 |
 | `continues` | Codex 续做闸门续做次数。 |
 | `prevRunId` `prevExecutor` `prevFailure` | 同名上一个 run（或 `resumedFrom`）及其执行者、失败原因：看得出谁换手、为什么换。 |
