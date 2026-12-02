@@ -5,7 +5,7 @@
 ## 五条红线（各一句理由）
 
 1. 先查脚本再动手（[`lifecycle.md` 速查](lifecycle.md#各段入口与常用脚本速查)、[`capability-map.md`](capability-map.md)），脚本坏了修脚本；可复用操作落成脚本，避免下一轮重写。
-2. 浏览器一律走 opencli 会话（[纪律五](discipline.md#五浏览器与取数规则在-opencli-skill这里只留判据)）：复用登录态，过程可复现。
+2. 要登录态的浏览器动作走 opencli 会话，自己项目的本地或预览页面验收用 ego lite（[纪律五](discipline.md#五浏览器与取数规则在-opencli-skill这里只留判据)、opencli Skill「零」）。
 3. AI 爬虫全部放行并逐 UA 实测：公开内容先要能被发现和读取。
 4. 部署前先把代码合入对应环境分支并推送，再走项目现有流水线（[纪律二十二](discipline.md#二十二部署红线先合入对应环境分支并推送再部署)）：防止互相冲掉。
 5. 严禁在 Skill、`.rankup/`、Git、测试或回复中保存真实密钥、token、密码、私钥、支付或个人敏感信息：这些位置都会被复制和分享。

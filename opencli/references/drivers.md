@@ -2,7 +2,7 @@
 
 有人问「为什么不用 X」，或者 OpenCLI 这条路确实走不通时读这一篇。
 
-结论先给：**OpenCLI 是默认，包括快速看一眼页面这种活儿。**
+结论先给：**要登录态的页面 OpenCLI 是默认，包括快速看一眼页面这种活儿；自己项目的本地或预览页用 ego lite（SKILL.md「零」）。**
 
 ---
 
@@ -81,7 +81,7 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 
 ## 沙箱浏览器（运行环境自带的那个）
 
-本机一切浏览器动作默认走 OpenCLI（`opencli browser --session <描述性会话名> --window dedicated`，结束后 `close`）。
+要登录态的浏览器动作默认走 OpenCLI（`opencli browser --session <描述性会话名> --window dedicated`，结束后 `close`），自己项目的本地或预览页走 ego。
 沙箱浏览器，包括 agent-browser、Playwright、Chrome for Testing 和 headless，
 不再是可选项；只有用户明确点名时才用。
 
@@ -105,5 +105,6 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 | 需要用户的登录态 | **OpenCLI** |
 | 要能被脚本 / 别的运行时重放 | **OpenCLI** |
 | 多个 agent 并行操作页面 | **OpenCLI** + 每个 agent 一个显式会话名 |
-| 测试/验收自己的网站、E2E、截图、支付测试 | **OpenCLI**（dedicated 窗口 + 描述性会话名，结束 `close`） |
+| 测试/验收自己项目的本地或预览页、E2E、IME、性能测量 | **ego lite**（各开 TaskSpace，见 SKILL.md「零」） |
+| 验收要登录态的线上站、截图、支付测试 | **OpenCLI**（dedicated 窗口 + 描述性会话名，结束 `close`） |
 | 只是读一段公开文本 | `curl` / 公开 API，**不要开浏览器** |

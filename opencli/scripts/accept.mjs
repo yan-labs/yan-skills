@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 可复跑的 Chrome 响应式验收；无需登录。验证日期：2026-10-10。
- * node accept.mjs --url http://localhost:3000/ --url /pricing --widths 1440,390 --height 900 --out /tmp/accept
+ * node accept.mjs --url https://example.com/ --url /pricing --widths 1440,390 --height 900 --out /tmp/accept
  * --session 覆盖唯一会话名；--forbid-external 只检测并记录（发现即失败），不阻断。
  * OPENCLI_ACCEPT_CLI=/path/to/dist/src/main.js 可选择独立构建；默认调用已安装 opencli。
  * shortcut: 旧扩展能力探测失败时回退同源 iframe，新扩展使用持续顶层 viewport。

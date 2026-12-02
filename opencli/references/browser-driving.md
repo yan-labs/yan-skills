@@ -364,11 +364,11 @@ opencli 会静默退回主页面执行。** 症状很阴——你在"iframe 里"
 ## 验收三铁律
 
 1. 按 SKILL.md「零」分工：自己项目的本地或预览页面用 ego lite，要用户登录态的用 OpenCLI 驱动本机真实 Chrome；不用 Playwright、Firefox/Nightly、headless 或沙箱浏览器。
-2. 固定动作做成脚本，stdout 只给摘要和失败点；截图必须给路径，不能输出 base64 或整页 state。入口见 [`../scripts/accept.mjs`](../scripts/accept.mjs)，所有自有会话在 finally close。
+2. 固定动作做成脚本，stdout 只给摘要和失败点；截图必须给路径，不能输出 base64 或整页 state。登录态站点的入口见 [`../scripts/accept.mjs`](../scripts/accept.mjs)（自己项目的本地或预览页走 ego，见 SKILL.md「零」），所有自有会话在 finally close。
 3. 缺口必须标记：2.0.3 CLI 已移除 `viewport set/reset` 子命令（需要持续视口覆盖时走 `scripts/cdp.mjs` 的 `Emulation.setDeviceMetricsOverride`，一次性截图宽度用 `screenshot --width <n> --height <n>`），`accept.mjs` 在探测不到 `viewport` 子命令时回退同源 iframe 固定宽度，在同一 eval 内测 `innerWidth`/`scrollWidth` 并记录原因；`console` 输出缺少 `captureSupported`/`startedAt` 时标 `consoleCaptureSupported:false`，不能当“无错误”。iframe 不覆盖顶层导航或禁止嵌入的页面，两条路径均等待字体和图片；不模拟触摸/UA。外域阻断暂缺，`--forbid-external` 仅检测并记录已完成的 Resource Timing 外域资源，发现即失败；不保证覆盖在飞、worker 或完整请求链，不声称阻断。
 
 ```bash
-node <opencli-skill-dir>/scripts/accept.mjs --url http://localhost:3000/ --url /pricing --widths 1440,390 --height 900 --out /tmp/site-accept --forbid-external
+node <opencli-skill-dir>/scripts/accept.mjs --url https://example.com/ --url /pricing --widths 1440,390 --height 900 --out /tmp/site-accept --forbid-external
 ```
 
 `--session` 可指定任务自有名字，默认唯一；`OPENCLI_ACCEPT_CLI=/path/to/dist/src/main.js` 可验证独立构建。退出码反映 pass/fail；artifact JSON 留尺寸和外域记录，console 能力始终单独标记。异步 eval 轮询 URL/可见性带超时，超时明确失败。
@@ -376,7 +376,7 @@ node <opencli-skill-dir>/scripts/accept.mjs --url http://localhost:3000/ --url /
 （仅维护旧版 1.x 环境时参考）1.x `batch` 的 args 是对象，不是数组；2.0 CLI 已移除 `batch` 子命令，JS 侧 `opencli-core.mjs` 的 `batchBrowser()` 仍兼容以下对象形状并在底层顺序调用 2.0 命令：
 ```json
 [
-  {"cmd":"open","args":{"url":"http://localhost:3000/"}},
+  {"cmd":"open","args":{"url":"https://example.com/dashboard"}},
   {"cmd":"wait","args":{"selector":".loaded","timeout":10000}},
   {"cmd":"screenshot","args":{"path":"/tmp/accept.png","width":390,"height":900,"annotate":true}}
 ]
