@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><title>ego probe</title>
+<style>body{font:14px -apple-system;margin:20px}#ed{border:1px solid #888;min-height:80px;padding:8px}#log{white-space:pre;font:11px monospace;max-height:400px;overflow:auto}</style></head>
+<body><h3>ego probe</h3>
+<input id="inp" style="width:400px" placeholder="input">
+<div id="ed" contenteditable="true"></div>
+<div id="vp"></div><div id="log"></div>
+<script>
+window.__ev=[];
+const rec=(e)=>{const o={t:e.type,trusted:e.isTrusted,tgt:e.target.id,key:e.key,code:e.code,data:e.data,ic:e.isComposing,it:e.inputType,ts:Math.round(performance.now())};
+ if(e.type==="paste"){o.clip=e.clipboardData&&e.clipboardData.getData("text/plain");}
+ window.__ev.push(o);};
+for(const t of ["keydown","keyup","keypress","beforeinput","input","paste","compositionstart","compositionupdate","compositionend","focus","blur"]) document.addEventListener(t,rec,true);
+document.addEventListener("visibilitychange",()=>window.__ev.push({t:"visibility",v:document.visibilityState,ts:Math.round(performance.now())}));
+window.addEventListener("focus",()=>window.__ev.push({t:"winfocus",ts:Math.round(performance.now())}));
+window.addEventListener("blur",()=>window.__ev.push({t:"winblur",ts:Math.round(performance.now())}));
+window.__summary=()=>{const c={};for(const e of window.__ev){const k=e.t+":"+e.trusted;c[k]=(c[k]||0)+1;}return c;};
+document.getElementById("vp").textContent="viewport "+innerWidth+"x"+innerHeight+" dpr "+devicePixelRatio;
+console.log("probe-loaded", location.href);
+fetch("/api-ping.json?x="+Date.now()).then(r=>console.log("ping", r.status));
+// rAF counter to detect background throttling
+window.__raf=0;(function f(){window.__raf++;requestAnimationFrame(f)})();
+window.__tick=0;setInterval(()=>window.__tick++,100);
+</script></body></html>

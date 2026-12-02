@@ -1,6 +1,6 @@
 ---
 name: opencli
-description: 当用户要用本机已登录 Chrome 操作或验收网页（含测试自己的站、E2E、截图）、读取登录后台、抓取无 API 的数据、填表，或排查 OpenCLI doctor、会话、adapter 故障，或明确提到 opencli、浏览器自动化、标签页被抢时使用。公开文本先用 HTTP；话题调研交 agent-reach；SEO 与选词决策交 rankup；外链选点、提交与 Semrush、Similarweb 报表判读交 backlink；本 Skill 只负责浏览器驱动、会话与取数机制。
+description: 当用户要用本机已登录 Chrome 操作网页、读取登录后台、抓取无 API 的数据、填表，或排查 OpenCLI doctor、会话、adapter 故障，或明确提到 opencli、浏览器自动化、标签页被抢时使用。自己项目的本地或预览页面验收、E2E、IME、性能测量与开发调试默认用 Mini 上的 ego lite（ego-browser Skill，常驻与自检脚本在本 Skill scripts/ego/）；本 Skill 只管需要用户真实 Chrome 登录态的操作、adapter 与取数。公开文本先用 HTTP；话题调研交 agent-reach；SEO 与选词决策交 rankup；外链选点、提交与 Semrush、Similarweb 报表判读交 backlink；本 Skill 只负责浏览器驱动、会话与取数机制。
 metadata:
   version: "2.0.0"
 ---
@@ -22,16 +22,18 @@ OpenCLI 把任意网站、Electron 桌面应用和外部 CLI 收敛成一条 `op
 
 ## 零、选入口与沉淀
 
-验收入口：[`scripts/accept.mjs`](scripts/accept.mjs)。例如：
+**先分工（用户定 2026-12-03）**：自己项目的本地或预览页面（localhost、`*.localhost`、预览槽）的验收、E2E、IME、性能测量与开发调试，默认用 Mini 上的 ego lite（`ego-browser nodejs < 场景.js`，写法见 ego-browser Skill）：后台跑不抢前台、可并发、粘贴不碰系统剪贴板，可信按键/粘贴/IME、CPU 降速、读控制台都支持。开跑前调 [`scripts/ego/ensure-ego.sh`](scripts/ego/ensure-ego.sh)（LaunchAgent `dev.ego-ensure` 常驻），ego 自动更新后跑 `scripts/ego/probe.sh` 自检，报告记 ego 版本。需要用户真实 Chrome 登录态的后台、adapter、取数、人工过验证码才用本 Skill。
+
+登录态站点的验收入口：[`scripts/accept.mjs`](scripts/accept.mjs)。例如：
 ```bash
-node <opencli-skill-dir>/scripts/accept.mjs --url http://localhost:3000/ --url /pricing --widths 1440,390 --height 900 --out /tmp/site-accept
+node <opencli-skill-dir>/scripts/accept.mjs --url https://example.com/ --url /pricing --widths 1440,390 --height 900 --out /tmp/site-accept
 ```
 
-**验收三铁律**：①只用 OpenCLI 驱动真实 Chrome，不用 Playwright、Firefox/Nightly 或沙箱浏览器；②固定验收做成脚本，只输出摘要，截图落盘；③能力缺口必须明说：2.0 CLI 已移除 `viewport set/reset` 子命令，持续视口覆盖请走 `scripts/cdp.mjs`（`Emulation.setDeviceMetricsOverride`），一次性截图宽度用 `screenshot --width <n> --height <n>`，`accept.mjs` 在探测不到 `viewport` 子命令时回退同源 iframe 并记录原因；`console` 输出缺少 `captureSupported` 时不得把空数组当无错误；外域只能检测记录，暂不能阻断。详见 [`references/browser-driving.md`](references/browser-driving.md#验收三铁律)。
+**验收三铁律**：①按上面的分工选 ego 或 OpenCLI，不用 Playwright、Firefox/Nightly 或无头沙箱浏览器；②固定验收做成脚本，只输出摘要，截图落盘；③能力缺口必须明说：2.0 CLI 已移除 `viewport set/reset` 子命令，持续视口覆盖请走 `scripts/cdp.mjs`（`Emulation.setDeviceMetricsOverride`），一次性截图宽度用 `screenshot --width <n> --height <n>`，`accept.mjs` 在探测不到 `viewport` 子命令时回退同源 iframe 并记录原因；`console` 输出缺少 `captureSupported` 时不得把空数组当无错误；外域只能检测记录，暂不能阻断。详见 [`references/browser-driving.md`](references/browser-driving.md#验收三铁律)。
 
 外站瞬时失败：同 URL 约隔 5 秒重试，最多 5 次；仍失败标「无法验证」，继续其他项。用户在远程控制时少让他动手：他要做的步骤（如登录）先打开页面、填好非敏感字段、放大到看得清，只留最后一下；密码和验证码由用户本人输入。
 
-OpenCLI 负责用户真实 Chrome 中的页面操作和数据获取；调研主题先进 `agent-reach`，SEO / 外链决策先进 `rankup` / `backlink`。公开文本先用 `curl` 或公开 API；需要登录态、截图、E2E、填表或浏览器实测时用本 Skill。提交决策归业务 Skill。浏览器只用用户本机已登录的 Chrome；沙箱浏览器（Playwright / agent-browser / headless）在本机不作为选项，含测试自己的站、E2E、截图，只有用户明确点名时才用。
+OpenCLI 负责用户真实 Chrome 中的页面操作和数据获取；调研主题先进 `agent-reach`，SEO / 外链决策先进 `rankup` / `backlink`。公开文本先用 `curl` 或公开 API；需要登录态的页面操作、截图、填表或取数时用本 Skill，自己项目页面的验收见上面分工。提交决策归业务 Skill。沙箱浏览器（Playwright / agent-browser / headless）在本机不作为选项，只有用户明确点名时才用。
 
 按顺序找：现成项目或 Skill 脚本 → HTTP API → `opencli <site> <command>` adapter → `opencli browser --session <name>` → 确需复用时写 adapter。先用 `opencli list`、`opencli <site> --help` 查现有能力；不要重走已经有脚本的链路。配额站先读第三节并运行 `scripts/pressure.mjs`。
 
@@ -48,7 +50,7 @@ OpenCLI 负责用户真实 Chrome 中的页面操作和数据获取；调研主�
 最小浏览器闭环：
 
 ```bash
-opencli browser --session site-acceptance --window dedicated open http://localhost:3000
+opencli browser --session site-acceptance --window dedicated open https://example.com/dashboard
 opencli browser --session site-acceptance state
 opencli browser --session site-acceptance screenshot /tmp/site-acceptance.png
 opencli browser --session site-acceptance close
@@ -339,7 +341,7 @@ opencli browser --session "$S" state             # 页面变了就必须重新 s
 opencli browser --session "$S" close
 ```
 
-**CDP、视口、CPU 降速、可信按键/粘贴**：2.0.x 命令行没有 cdp/viewport 子命令，用 `node scripts/cdp.mjs <会话名> <CDP方法> [JSON]` 直发；要先设视口或降速再测量，用 `--run <脚本.mjs>` 在同一进程里编排（进程退出覆盖即失效，脚本结束自动复原）。验收里的输入一律走 `Input.*`，不在页面里派合成事件（合成事件不被编辑器接住，会误判）。用法与示例见脚本头注释。
+**CDP、视口、可信按键**：2.0.x 命令行没有 cdp/viewport 子命令，用 `node scripts/cdp.mjs <会话名> <CDP方法> [JSON]` 直发；要先设视口再测量，用 `--run <脚本.mjs>` 在同一进程里编排（进程退出覆盖即失效，脚本结束自动复原）。2.0.3-custom.1 守护拒绝 `Emulation.setCPUThrottlingRate` 和 `Input.imeSetComposition`，`console` 也读不到消息（2026-12-03 实测），CPU 降速、IME、读控制台走 ego（见「零」）。`cdp.mjs` 在会话不存在时按默认 foreground 建会话、会抬起 Chrome，先用 `--window dedicated` 打开会话再调。验收里的输入一律走 `Input.*`，不在页面里派合成事件（合成事件不被编辑器接住，会误判）。用法与示例见脚本头注释。
 
 四条心智模型，够用来读懂所有返回：
 
@@ -490,6 +492,7 @@ node <opencli-skill-dir>/scripts/access-report.mjs --degraded
 | `scripts/orphan-windows.mjs` | 只读诊断空白窗口残留：对照 `opencli browser sessions` 与 `opencli browser chrome call windows.getAll '[{"populate":true}]'`，分类 `held` / `untracked`，不关任何窗口 |
 | `tests/quota-sites.test.mjs` | 上面那些护栏的纯函数测试，不碰浏览器：`node --test opencli/tests/quota-sites.test.mjs` |
 | `tests/pressure.test.mjs` | `pressure.mjs` 的纯函数测试，会话列表和锁状态全部注入，不碰浏览器 |
+| `scripts/ego/` | ego lite 常驻与自检：`ensure-ego.sh`（没跑就后台拉起、把前台还回去；`--install` 装 LaunchAgent `dev.ego-ensure`）、`probe.sh`（可信按键/粘贴/IME、CPU 降速、控制台、前台不变自检，输出 JSON 含 ego 版本） |
 | `scripts/receiver.mjs` | 本地接收端：页面把数据 POST 进项目目录，绕开下载目录。端口按项目根派生、占用即崩、`/ping` 回报 root、`/script` 按白名单喂提取器源码 |
 
 ```bash

@@ -2,11 +2,12 @@
 // opencli 2.0.x 没在命令行暴露 cdp / viewport，但守护进程支持 Page.cdp。
 // 本脚本从已安装的 opencli 命令动态找到 Page，按会话名直发 CDP，不写死 pnpm 存储路径。
 // 用法：node cdp.mjs <会话名> <CDP方法> [JSON参数]
-//   例：node cdp.mjs s1 Emulation.setCPUThrottlingRate '{"rate":4}'
-//       node cdp.mjs s1 Emulation.setDeviceMetricsOverride '{"width":390,"height":844,"deviceScaleFactor":3,"mobile":true}'
+//   例：node cdp.mjs s1 Emulation.setDeviceMetricsOverride '{"width":390,"height":844,"deviceScaleFactor":3,"mobile":true}'
 //       node cdp.mjs s1 Input.dispatchKeyEvent '{"type":"keyDown","key":"v","code":"KeyV","modifiers":4}'
-// 注意：视口、CPU 降速等 Emulation 覆盖只在本进程连着时有效，进程退出即失效。
-// 需要「先设视口/降速再测量」时用 --run，在同一进程里拿到 page 自己编排：
+// 注意：视口等 Emulation 覆盖只在本进程连着时有效，进程退出即失效。
+// 2.0.3-custom.1 守护拒绝 Emulation.setCPUThrottlingRate、Input.imeSetComposition（2026-12-03 实测），CPU 降速与 IME 走 ego（scripts/ego/）。
+// 会话不存在时守护按默认 foreground 建会话、会抬起 Chrome：先 `opencli browser --session <名> --window dedicated open <url>` 再调本脚本。
+// 需要「先设视口再测量」时用 --run，在同一进程里拿到 page 自己编排：
 //   node cdp.mjs <会话名> --run measure.mjs   （measure.mjs: export default async (page) => { await page.cdp(...); return await page.evaluate("...") }）
 // 按键、插入文字这类一次性输入可直接用第一种写法；可信输入请走 Input.*，不要在页面里派合成事件。
 import { execFileSync } from "node:child_process";

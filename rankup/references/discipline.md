@@ -171,7 +171,7 @@ opencli browser "$S" eval '(async()=>{ /* fetch(..., {credentials:"include"}) */
 ---
 ## 五、浏览器与取数：规则在 `opencli` Skill，这里只留判据
 
-**浏览器动作默认用 OpenCLI 驱动用户本机的 Chrome（dedicated 窗口）；沙箱浏览器（Playwright / agent-browser / headless）禁止。**沙箱没有用户的 cookie，失败会伪装成「这个工具没有这项数据」。例外、四条最常被违反的判据与下载目录规则全文见 [`discipline/browser.md`](discipline/browser.md)。
+**要登录态的浏览器动作用 OpenCLI 驱动用户本机的 Chrome（dedicated 窗口）；自己项目的本地或预览页面验收用 ego lite（分工见 opencli Skill「零」）；沙箱浏览器（Playwright / agent-browser / headless）禁止。**沙箱没有用户的 cookie，失败会伪装成「这个工具没有这项数据」。例外、四条最常被违反的判据与下载目录规则全文见 [`discipline/browser.md`](discipline/browser.md)。
 
 ---
 ## 六、数据面板（Semrush / Similarweb）：先查能力表，再决定开不开浏览器
