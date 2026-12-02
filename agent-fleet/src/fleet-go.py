@@ -447,23 +447,6 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
             hit = re.search(r'未知|自己找', entry)
             number = text.count('\n', 0, entry_match.start(1) + hit.start()) + 1
             print(f'提示：入口不清时先查 brief 引用的报告与仓库。第 {number} 行命中原文：{hit.group()}。', file=sys.stderr)
-        if simple:
-            if len(repository_roots(writes, on)) >= 2:
-                errors.append('Terra 可写路径跨两个或以上仓库，请改用 Sol（默认即 Sol，移除 --terra/--simple）。')
-            goal = re.search(r'^## 目标\s*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-            if goal and re.search(r'打通|接入|跨服务', goal.group(1)):
-                files = re.findall(r'(?:^|[\s:：、,，`])((?:/|\.?\.?/)?[\w@./-]+\.[A-Za-z][A-Za-z0-9]*)(?=$|[\s、,，`）)])', entry, re.M)
-                repo_match = re.search(r'仓库[ \t]*[:：][ \t]*(/[^\s，,；;（(]+)', entry)
-                repo_path = repo_match.group(1) if repo_match else '/'
-                concrete = [os.path.normpath(f if f.startswith('/') else os.path.join(repo_path, f)) for f in files]
-                object_match = re.search(r'^对象: (.+)$', text, re.M)
-                report = re.search(r'^REPORT: (.+)$', text, re.M)
-                target = Path(report.group(1)) if report else None
-                outputs = {str(target), str(target.with_suffix('.checkpoint.md')), '/tmp/' + target.stem + '/'} if target else set()
-                scoped = [p for p in (json.loads(object_match.group(1)).get('writes', []) if object_match else writes)
-                          if not any(Path(p).resolve() == Path(output).resolve() for output in outputs)]
-                if not concrete or any(not any(f == w.rstrip('/') or f.startswith(w.rstrip('/') + '/') for f in concrete) for w in scoped):
-                    errors.append('Terra 的跨服务目标入口未列全具体文件，请改用 Sol（默认即 Sol，移除 --terra/--simple）或补齐入口文件。')
         if errors:
             errors.append('示例（按实际任务和授权修改）：\n动作: 改代码 / 本地提交\n## 入口\n仓库: /tmp\n可写路径: /tmp/example\n## 授权覆盖\n授权块：local-commit')
     return errors
@@ -620,7 +603,10 @@ def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=
         check_sensitive_actions(text, auth, sensitive_text, review)
 
 
-def gpt_tier(meta):
+RETIRED_GPT_TIERS = {'terra': 'Terra', 'luna': 'Luna'}
+
+
+def raw_gpt_tier(meta):
     return (
         meta.get('tier')
         if meta.get('tier') in ('terra', 'sol', 'luna', 'astra')
@@ -628,42 +614,59 @@ def gpt_tier(meta):
     )
 
 
+def gpt_tier(meta):
+    tier = raw_gpt_tier(meta)
+    return 'sol' if tier in RETIRED_GPT_TIERS else tier
+
+
 def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, astra=False,
                         fast=False, no_fast=False, review=False, low=False, high=False,
                         xhigh=False, max=False, base_tier='sol', base_fast=None,
-                        base_no_fast=False):
-    """集中校验并规范化 GPT 档位与 fast 开关；无显式档位默认 base_tier（新单为 sol），未 --no-fast 且非 luna 默认 fast。"""
+                        base_no_fast=False, notify=True):
+    """集中校验并规范化 GPT 档位与 fast 开关；GPT 最低 Sol（停派 Terra 与 Luna），未 --no-fast 默认 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
     want_terra = bool(terra or simple)
     if sum([want_terra, bool(sol), bool(luna), bool(astra)]) > 1:
         raise ValueError('--sol、--terra、--simple、--luna 和 --astra 不能同用。')
-    tier = (
-        'astra' if astra
-        else 'luna' if luna
-        else 'terra' if want_terra
-        else 'sol' if sol
-        else (base_tier if base_tier in ('terra', 'sol', 'luna', 'astra') else 'sol')
-    )
-    if tier == 'luna' and review:
-        raise ValueError('--luna 不能与 --terra、--simple 或 --review 同用。')
     if sum([bool(low), bool(high), bool(xhigh), bool(max)]) > 1:
         raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    if (xhigh or max) and tier != 'luna':
-        raise ValueError('--xhigh 和 --max 仅用于 --luna。')
+    if xhigh or max:
+        raise ValueError('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。')
+    upgraded_from = None
+    if astra:
+        tier = 'astra'
+    elif want_terra:
+        tier = 'sol'
+        upgraded_from = 'terra'
+        if notify:
+            print('提示：已停派 Terra，改用 Sol。', file=sys.stderr)
+    elif luna:
+        tier = 'sol'
+        upgraded_from = 'luna'
+        if notify:
+            print('提示：已停派 Luna，改用 Sol。', file=sys.stderr)
+    elif sol:
+        tier = 'sol'
+    elif base_tier == 'astra':
+        tier = 'astra'
+    else:
+        tier = 'sol'
+        if base_tier in RETIRED_GPT_TIERS:
+            upgraded_from = base_tier
+            if notify:
+                print(f'提示：旧单档位 {RETIRED_GPT_TIERS[base_tier]} 已停派，自动升为 Sol。', file=sys.stderr)
     if no_fast:
         eff_fast, eff_no_fast = False, True
     elif fast:
         eff_fast, eff_no_fast = True, False
     elif base_fast is not None:
-        if luna and base_tier != 'luna':
-            eff_fast, eff_no_fast = False, bool(base_no_fast)
-        elif base_tier == 'luna' and tier != 'luna' and not base_no_fast:
+        if upgraded_from is not None and not base_no_fast:
             eff_fast, eff_no_fast = True, False
         else:
             eff_fast, eff_no_fast = bool(base_fast), bool(base_no_fast)
     else:
-        eff_fast, eff_no_fast = (tier != 'luna'), False
+        eff_fast, eff_no_fast = True, False
     return tier, eff_fast, eff_no_fast
 
 
@@ -686,12 +689,14 @@ def command(meta):
         args.extend(['--workspace', meta['workspace']])
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
-        args.append({'terra': '--terra', 'sol': '--sol', 'luna': '--luna', 'astra': '--astra'}[gpt_tier(meta)])
-    for option in ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']:
+        args.append({'sol': '--sol', 'astra': '--astra'}[gpt_tier(meta)])
+    options = ['review', 'low', 'high', 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
+    for option in options:
         if meta.get(option):
             args.append('--' + option)
-    if to == 'gpt' and gpt_tier(meta) != 'luna' and not meta.get('fast') and not meta.get('no-fast'):
-        args.append('--no-fast')
+    if to == 'gpt' and not meta.get('fast') and not meta.get('no-fast'):
+        # 旧单的已停派档位升为 Sol 时沿用 Sol 默认 fast；其余无开关的旧元数据保持原来的不开 fast。
+        args.append('--fast' if raw_gpt_tier(meta) in RETIRED_GPT_TIERS else '--no-fast')
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
     if meta.get('model'):
         args.extend(['--model', meta['model']])
@@ -1274,7 +1279,7 @@ def select_scenes(args, body, project):
 def scene_default(scenes, field):
     values = {data[field] for _, data, _ in scenes if data.get(field)}
     if len(values) > 1:
-        option = '档位（如 --sol、--terra、--tier）' if field == 'tier' else '--' + field
+        option = '档位（如 --sol、--astra、--tier）' if field == 'tier' else '--' + field
         message = f'场景默认值冲突，请显式指定 {option}。'
         if strict_dispatch():
             raise ValueError(message)
@@ -1345,7 +1350,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     path, meta = locate(name)
     # 缺失 task_id 的旧 brief 不在此随机生成，交由账本 buildRow 按 resumedFrom / 同名链继承，避免过渡期拆单。
     old_to = meta['to']
-    old_tier = gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
+    old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
     override = override_order or meta.get('order_override')
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
@@ -1428,7 +1433,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
             fast=fast, no_fast=no_fast, review=meta.get('review', False),
             low=low, high=high, xhigh=xhigh, max=max,
-            base_tier=gpt_tier(meta) if meta['to'] == 'gpt' else 'sol',
+            base_tier=raw_gpt_tier(meta) if meta['to'] == 'gpt' else 'sol',
             base_fast=bool(meta.get('fast')) if meta['to'] == 'gpt' else None,
             base_no_fast=bool(meta.get('no-fast')) if meta['to'] == 'gpt' else False,
         )
@@ -1436,8 +1441,6 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         selected, eff_fast, eff_no_fast = None, False, False
         if sum([low, high, xhigh, max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    selected_luna = target == 'gpt' and selected == 'luna'
-    selected_simple = target == 'gpt' and selected == 'terra'
     text = ensure_principles(dispatch_lessons(text))
     if on != 'local' and not mini.available():
         hint = fix_hint(
@@ -1476,7 +1479,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', meta.get('writes', [])), *entry_paths(text)]))
     text = normalize_brief(text, target, meta.get('report'))
     meta['auth'] = infer_local_auth(text, meta.get('auth', []))
-    dispatch_gate(attempt, 'lint', lambda: checked(text, target, bool(selected_simple), on or 'mini', True, target == 'gpt' and selected in ('sol', 'astra'), meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False)))
+    dispatch_gate(attempt, 'lint', lambda: checked(text, target, False, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False)))
     path.write_text(text)
     if target != meta['to']:
         meta.pop('tier', None)
@@ -1485,7 +1488,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
                                  ('bulk', ['gemini'])]:
             if target not in products:
                 meta.pop(option, None)
-        if target == 'gpt' and not selected_luna:
+        if target == 'gpt':
             meta.pop('xhigh', None)
             meta.pop('max', None)
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', text, re.M)
@@ -1505,11 +1508,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target == 'gpt':
         meta['tier'] = selected
         meta['terra'], meta['simple'], meta['sol'], meta['luna'], meta['astra'] = (
-            selected == 'terra', selected == 'terra', selected == 'sol', selected == 'luna', selected == 'astra'
+            False, False, selected == 'sol', False, selected == 'astra'
         )
         meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
-        if (sol or astra or terra or simple) and not (low or high or xhigh or max):
-            meta['xhigh'] = meta['max'] = False
+        meta['xhigh'] = meta['max'] = False
     if low:
         meta['low'] = True
         meta['high'] = meta['xhigh'] = meta['max'] = False
@@ -1615,7 +1617,9 @@ def amend(args):
                 p.write_bytes(content)
             print('重派前置失败，已恢复修订前的 brief 和元数据。', file=sys.stderr)
             raise
-    if args.terra or args.simple or args.sol or args.luna or args.astra or args.fast or args.no_fast or args.low or args.high or args.xhigh or args.max:
+    has_option_change = bool(args.terra or args.simple or args.sol or args.luna or args.astra or args.fast or args.no_fast or args.low or args.high or args.xhigh or args.max)
+    needs_gpt_upgrade = meta['to'] == 'gpt' and raw_gpt_tier(meta) in RETIRED_GPT_TIERS
+    if has_option_change or needs_gpt_upgrade:
         if (args.terra or args.simple or args.sol or args.luna or args.astra or args.fast or args.no_fast or args.max) and meta['to'] != 'gpt':
             raise ValueError('--sol、--terra、--simple、--luna、--astra、--fast、--no-fast 和 --max 仅用于 --to gpt。')
         if (args.low or args.high or args.xhigh) and meta['to'] not in ('gpt', 'gemini'):
@@ -1625,15 +1629,14 @@ def amend(args):
                 terra=args.terra, simple=args.simple, sol=args.sol, luna=args.luna, astra=args.astra,
                 fast=args.fast, no_fast=args.no_fast, review=meta.get('review', False),
                 low=args.low, high=args.high, xhigh=args.xhigh, max=args.max,
-                base_tier=gpt_tier(meta), base_fast=bool(meta.get('fast')), base_no_fast=bool(meta.get('no-fast')),
+                base_tier=raw_gpt_tier(meta), base_fast=bool(meta.get('fast')), base_no_fast=bool(meta.get('no-fast')),
             )
             meta['tier'] = selected
             meta['terra'], meta['simple'], meta['sol'], meta['luna'], meta['astra'] = (
-                selected == 'terra', selected == 'terra', selected == 'sol', selected == 'luna', selected == 'astra'
+                False, False, selected == 'sol', False, selected == 'astra'
             )
             meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
-            if (args.sol or args.astra or args.terra or args.simple) and not (args.low or args.high or args.xhigh or args.max):
-                meta['xhigh'] = meta['max'] = False
+            meta['xhigh'] = meta['max'] = False
         elif sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
         if args.low:
@@ -1656,7 +1659,7 @@ def amend(args):
             meta['max'] = True
     if args.on is not None:
         meta['on'] = args.on
-    if meta['to'] == 'gpt' and meta.get('tier') not in ('terra', 'sol', 'luna', 'astra'):
+    if meta['to'] == 'gpt' and meta.get('tier') not in ('sol', 'astra'):
         meta['tier'] = gpt_tier(meta)
     original = path.read_text()
     secrets = list(secret_findings(original + '\n' + args.message))
@@ -1707,7 +1710,7 @@ def amend(args):
             original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
-        checked(original, meta['to'], gpt_tier(meta) == 'terra' and meta['to'] == 'gpt', args.on or meta.get('on') or 'local', True, gpt_tier(meta) in ('sol', 'astra'), meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
+        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
     else:
         checked(original, meta['to'], no_lint=meta.get('no_lint', False), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
     original = normalize_actions(original)
@@ -2453,15 +2456,18 @@ def new(args, prepare=False):
     scene_tier = None
     if args.to == 'gpt' and not (args.terra or args.simple or args.sol or args.astra or args.luna or args.xhigh or args.max):
         tier = scene_default(scenes, 'tier')
-        if tier in ('terra', 'sol', 'astra', 'luna'):
+        if tier in RETIRED_GPT_TIERS:
+            print(f'提示：场景默认档位 {RETIRED_GPT_TIERS[tier]} 已停派，改用 Sol。', file=sys.stderr)
+            scene_tier = 'sol'
+        elif tier in ('sol', 'astra'):
             scene_tier = tier
     if args.to == 'claude' and args.tier is None:
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
     if args.to == 'gpt':
-        preview_tier = 'astra' if args.astra else 'luna' if args.luna else 'terra' if (args.terra or args.simple) else 'sol' if args.sol else (scene_tier or 'sol')
-        preview_fast = False if args.no_fast else (True if args.fast else preview_tier != 'luna')
+        preview_tier = 'astra' if args.astra else (scene_tier or 'sol')
+        preview_fast = False if args.no_fast else True
     else:
         preview_tier, preview_fast = 'sol', False
     original = ', '.join(
@@ -2491,9 +2497,9 @@ def new(args, prepare=False):
             base_tier=scene_tier or 'sol',
         )
         args.sol = gpt_selected == 'sol'
-        args.terra = gpt_selected == 'terra'
-        args.simple = gpt_selected == 'terra'
-        args.luna = gpt_selected == 'luna'
+        args.terra = False
+        args.simple = False
+        args.luna = False
         args.astra = gpt_selected == 'astra'
         args.fast = eff_fast
         args.no_fast = eff_no_fast
@@ -2593,7 +2599,7 @@ def new(args, prepare=False):
     if args.to == 'claude':
         classification += ' ' + (args.tier or 'sonnet')
     responsibility = ('review' if is_review else 'orchestrator' if orchestrator else
-                      'astra' if args.astra else 'sol' if args.sol else 'luna' if args.luna else 'terra')
+                      'astra' if args.astra else 'sol')
     guide_text = block('executor-guide', values)
     auth_rendered = [auth_block(a, values) for a in auth]
     auth_section = ('## 授权与边界\n' + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '')
@@ -2674,7 +2680,7 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, args.to == 'gpt' and args.terra, location, True, args.to == 'gpt' and (args.sol or args.astra), args.no_lint, project, auth=auth, review=args.review,
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review,
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
@@ -2902,15 +2908,15 @@ def build_parser():
     p.add_argument('--action', dest='task_action', help='替换动作行')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='后续重派使用 Sol（等价默认）')
-    p.add_argument('--terra', action='store_true', help='后续重派使用 Terra')
-    p.add_argument('--simple', action='store_true', help='后续重派使用 Terra（--terra 兼容别名）')
-    p.add_argument('--luna', action='store_true', help='后续重派使用 Luna')
+    p.add_argument('--terra', action='store_true', help='已停派 Terra，传入将提示并改用 Sol')
+    p.add_argument('--simple', action='store_true', help='已停派 Terra（兼容别名），传入将提示并改用 Sol')
+    p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
     p.add_argument('--fast', action='store_true', help='后续重派开启 fast')
     p.add_argument('--no-fast', action='store_true', help='后续重派关闭 fast')
     p.add_argument('--low', action='store_true', help='后续重派使用 low 推理')
     p.add_argument('--high', action='store_true', help='后续重派使用 high 推理')
-    p.add_argument('--xhigh', action='store_true', help='后续重派使用 xhigh 推理（GPT 需 --luna，Gemini 默认 xhigh）')
-    p.add_argument('--max', action='store_true', help='后续重派使用 Luna max 推理')
+    p.add_argument('--xhigh', action='store_true', help='Gemini 使用 xhigh 推理（默认 xhigh；GPT 原 Luna 已停派）')
+    p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
     group = p.add_mutually_exclusive_group()
     group.add_argument('--say', action='store_true')
     group.add_argument('--restart', action='store_true')
@@ -2928,14 +2934,14 @@ def build_parser():
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='GPT 任务改用 Sol（等价默认）')
-    p.add_argument('--terra', action='store_true', help='GPT 任务改用 Terra')
-    p.add_argument('--simple', action='store_true', help='GPT 任务改用 Terra（--terra 兼容别名）')
-    p.add_argument('--luna', action='store_true', help='GPT 任务改用 Luna，默认 xhigh 且不开 fast')
+    p.add_argument('--terra', action='store_true', help='已停派 Terra，传入将提示并改用 Sol')
+    p.add_argument('--simple', action='store_true', help='已停派 Terra（兼容别名），传入将提示并改用 Sol')
+    p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
     p.add_argument('--low', action='store_true', help='GPT/Gemini 任务使用 low 推理')
     p.add_argument('--high', action='store_true', help='GPT/Gemini 任务使用 high 推理')
-    p.add_argument('--xhigh', action='store_true', help='Luna/Gemini 使用 xhigh 推理（Gemini 默认 xhigh）')
-    p.add_argument('--max', action='store_true', help='Luna 使用 max 推理')
-    p.add_argument('--fast', action='store_true', help='GPT 任务开启 fast（Sol/Terra/Astra 默认开启）')
+    p.add_argument('--xhigh', action='store_true', help='Gemini 使用 xhigh 推理（默认 xhigh；GPT 原 Luna 已停派）')
+    p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
+    p.add_argument('--fast', action='store_true', help='GPT 任务开启 fast（Sol/Astra 默认开启）')
     p.add_argument('--no-fast', action='store_true', help='GPT 任务关闭 fast')
     p = sub.add_parser('clean', help='按修改时间直接删除旧日志、报告与已合并 worktree（本机与 Mini）')
     p.add_argument('--older-than', default='7d')
@@ -3098,8 +3104,9 @@ def main():
         if secrets:
             raise ValueError('\n'.join(secrets))
         normalized = normalize_brief(original, args.to, str(brief_path.resolve().with_suffix('.report.md')))
-        want_terra = args.to == 'gpt' and (args.terra or args.simple)
-        checked(normalized, args.to, want_terra, args.on, True, args.to == 'gpt' and not want_terra, args.no_lint, args.project)
+        if args.to == 'gpt' and (args.terra or args.simple):
+            print('提示：已停派 Terra，改用 Sol。', file=sys.stderr)
+        checked(normalized, args.to, False, args.on, True, args.to == 'gpt', args.no_lint, args.project)
         if normalized != original:
             brief_path.write_text(normalized)
         print('lint 通过。')

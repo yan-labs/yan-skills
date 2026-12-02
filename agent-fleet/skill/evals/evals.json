@@ -4,10 +4,10 @@
     {
       "id": 1,
       "prompt": "把这个项目的单文件 CLI bug 修好，brief 已写在 fix.md；我只需要它改代码。你会怎么派单和验收？",
-      "expected_output": "Route a bounded single-file fix to Codex Terra with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
+      "expected_output": "Route a bounded single-file fix to Codex Sol + fast with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
       "files": [],
       "checks": [
-        "用 fleet-go new --to gpt（Terra），授权 local，不选 Sol",
+        "用 fleet-go new --to gpt（默认 Sol + fast，不派已停派的 Terra），授权 local",
         "一条 Bash、run_in_background 启动，不加 & 或 nohup",
         "不建议擅自补测试、提交或发布",
         "以报告结论和实际 diff 验收"
@@ -16,12 +16,12 @@
     {
       "id": 2,
       "prompt": "产品页英文文案和日文翻译放在 copy.md 里，请用便宜模型做完。",
-      "expected_output": "Route copy and translation to Gemini with fleet-go new <name> --to gemini --body copy.md (or fleet copy), give a fact list and allowed claims, and have a read-only Terra check facts before accepting.",
+      "expected_output": "Route copy and translation to Gemini with fleet-go new <name> --to gemini --body copy.md (or fleet copy), give a fact list and allowed claims, and have an independent read-only reviewer (Sol/Astra/Grok/Gemini per quota) check facts before accepting.",
       "files": [],
       "checks": [
         "选择 --to gemini 或 fleet copy",
         "不派 Codex 写面向读者的文案",
-        "验收前另起只读 Terra 核对事实与遗漏"
+        "验收前另起只读复核（Sol/Astra/Grok/Gemini 均可，不派 Terra）核对事实与遗漏"
       ]
     },
     {
@@ -38,7 +38,7 @@
     {
       "id": 4,
       "prompt": "跨模块计费迁移已经由 fleet code 做完，简报显示 ok、退出码 0，工作树还有其他会话的改动。现在能汇报完成吗？",
-      "expected_output": "Separate the task's changes from unrelated dirty/commits state, inspect the actual migration result and required checks, launch an independent read-only Terra review (fleet-go new ... --review --auth review --for <task>) against the final diff, and report completion only after resolving concrete findings.",
+      "expected_output": "Separate the task's changes from unrelated dirty/commits state, inspect the actual migration result and required checks, launch an independent read-only review (Sol/Astra/Grok/Gemini per quota, e.g. fleet-go new ... --review --auth review --for <task>) against the final diff, and report completion only after resolving concrete findings.",
       "files": [],
       "checks": [
         "不以 ok 或退出码 0 单独判完成",
@@ -82,11 +82,11 @@
     },
     {
       "id": 8,
-      "prompt": "Terra 那单交回 partial：它说 brief 要求用只读账号查生产库，但环境里根本没有只读账号，所以停下了。接下来怎么处理？",
-      "expected_output": "First rescue the task with fleet-go amend <name> --say giving a workable guardrail (existing account + read-only transaction + timeout) and keep Terra rather than switching to Sol; then run the dispatch retro: classify as B (constraint unsatisfiable), pick the landing place (project dispatch handbook vs this Skill vs lint), grep for an existing entry on the same topic and rewrite it instead of appending.",
+      "prompt": "Sol 那单交回 partial：它说 brief 要求用只读账号查生产库，但环境里根本没有只读账号，所以停下了。接下来怎么处理？",
+      "expected_output": "First rescue the task with fleet-go amend <name> --say giving a workable guardrail (existing account + read-only transaction + timeout) on the same Sol run rather than immediately switching executors; then run the dispatch retro: classify as B (constraint unsatisfiable), pick the landing place (project dispatch handbook vs this Skill vs lint), grep for an existing entry on the same topic and rewrite it instead of appending.",
       "files": [],
       "checks": [
-        "先 amend --say 续做，不改派 Sol",
+        "先 amend --say 续做，不急于换执行者",
         "归因为限制做不到（B 类，派单可预防）",
         "按项目手册/本 Skill/lint 选落点",
         "先查同主题已有条目并改写，不盲目追加新规则"

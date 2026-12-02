@@ -26,7 +26,7 @@ try {
   writeFileSync(brief, '来自文件的任务');
   for (const [alias, model] of Object.entries({
     copy: 'agy', grok: 'grok-cli:default',
-    bulk: 'agy', gpt: 'codex',
+    bulk: 'agy', gpt: 'codex', openai: 'openai-gpt-sol',
   })) assert(MODEL_ALIASES[alias] === model && shortRunOptions(alias, ['任务']).model === model, `${alias} 映射模型`);
   assert(resolveBrief(brief) === '来自文件的任务', '存在的 brief 文件读取内容');
   assert(resolveBrief('直接写的任务') === '直接写的任务', '非文件参数当文本');
@@ -71,7 +71,9 @@ printf 'mock codex log\n'
   assert(familyOf(noFast.model) === 'sol' && noFast.serviceTier === null, '--no-fast 关闭 fast');
   assert(!readFileSync(capturedArgs, 'utf8').includes('service_tier='), '--no-fast 不传 service_tier');
   const terra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, terra: true });
-  assert(familyOf(terra.model) === 'terra' && terra.serviceTier === 'priority', '--terra 选择 Terra 且默认 fast');
+  assert(familyOf(terra.model) === 'sol' && terra.serviceTier === 'priority', '--terra 已停派，自动改用 Sol + fast');
+  const luna = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, luna: true });
+  assert(familyOf(luna.model) === 'sol' && luna.serviceTier === 'priority', '--luna 已停派，自动改用 Sol + fast');
   const sol = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, sol: true });
   assert(familyOf(sol.model) === 'sol', '--sol 选择 Sol');
   const astra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, astra: true });
