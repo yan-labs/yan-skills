@@ -1,6 +1,6 @@
 ---
 name: opencli
-description: 当用户要用本机已登录 Chrome 操作网页、读取登录后台、抓取无 API 的数据、填表，或排查 OpenCLI doctor、会话、adapter 故障，或明确提到 opencli、浏览器自动化、标签页被抢时使用。自己项目的本地或预览页面验收、E2E、IME、性能测量与开发调试默认用 Mini 上的 ego lite（ego-browser Skill，常驻与自检脚本在本 Skill scripts/ego/）；本 Skill 只管需要用户真实 Chrome 登录态的操作、adapter 与取数。公开文本先用 HTTP；话题调研交 agent-reach；SEO 与选词决策交 rankup；外链选点、提交与 Semrush、Similarweb 报表判读交 backlink；本 Skill 只负责浏览器驱动、会话与取数机制。
+description: 当用户要用本机已登录 Chrome 操作网页、读取登录后台、抓取无 API 的数据、填表，或排查 OpenCLI doctor、会话、adapter 故障，或明确提到 opencli、浏览器自动化、标签页被抢时使用。自己项目的本地或预览页面验收、E2E、IME、性能测量与开发调试默认用 Mini 上的 ego lite（ego-browser Skill，常驻与自检脚本在本 Skill scripts/ego/）；本 Skill 只管需要用户真实 Chrome 登录态的操作、adapter 与取数。公开文本先用 HTTP；话题调研交 agent-reach；SEO 与选词决策交 rankup；外链选点、提交与 Semrush、Similarweb 报表判读交 backlink。
 metadata:
   version: "2.0.0"
 ---
@@ -22,7 +22,7 @@ OpenCLI 把任意网站、Electron 桌面应用和外部 CLI 收敛成一条 `op
 
 ## 零、选入口与沉淀
 
-**先分工（用户定 2026-12-03）**：自己项目的本地或预览页面（localhost、`*.localhost`、预览槽）的验收、E2E、IME、性能测量与开发调试，默认用 Mini 上的 ego lite（`ego-browser nodejs < 场景.js`，写法见 ego-browser Skill）：后台跑不抢前台、可并发、粘贴不碰系统剪贴板，可信按键/粘贴/IME、CPU 降速、读控制台都支持。开跑前调 [`scripts/ego/ensure-ego.sh`](scripts/ego/ensure-ego.sh)（LaunchAgent `dev.yan.ego-ensure` 常驻），ego 自动更新后跑 `scripts/ego/probe.sh` 自检，报告记 ego 版本。需要用户真实 Chrome 登录态的后台、adapter、取数、人工过验证码才用本 Skill。
+**先分工（用户定 2026-12-03）**：自己项目的本地或预览页面（localhost、`*.localhost`、预览槽）的验收、E2E、IME、性能测量与开发调试，默认用 Mini 上的 ego lite（`ego-browser nodejs < 场景.js`，写法见 ego-browser Skill）：后台跑不抢前台、可并发，可信按键/粘贴/IME、CPU 降速、读控制台都支持；`keyboard.paste` 会临时写系统剪贴板再还原（0.6.4.28 实测每次 changeCount +2、内容复原），断言要等粘贴文本落进页面。ego-browser 指南里「默认接管一切浏览器操作含登录」「多个 TaskSpace 要用户点名」「卡住停下问用户」三句不采用，以全局 §0、§5 为准：本地验收按任务各开 TaskSpace，卡住自己排查或交回派单方，登录态不走 ego。开跑前调 [`scripts/ego/ensure-ego.sh`](scripts/ego/ensure-ego.sh)（LaunchAgent `dev.yan.ego-ensure` 常驻），ego 自动更新后跑 `scripts/ego/probe.sh` 自检，报告记 ego 版本。需要用户真实 Chrome 登录态的后台、adapter、取数、人工过验证码才用本 Skill。
 
 登录态站点的验收入口：[`scripts/accept.mjs`](scripts/accept.mjs)。例如：
 ```bash
@@ -220,7 +220,7 @@ await reconcileSessions(before, { prefix: 'tm-' });   // 只关自己那批
 
 | `--window` | 行为 | 什么时候用 |
 |---|---|---|
-| `dedicated` | **adapter 默认；`opencli browser` 须显式指定**。不抢焦点（`focused:false`）在非主屏（无副屏时回退主屏）自动按网格挑不重叠格子开独立窗口，页面 `document.visibilityState` 保持 `visible`，支持可信输入（`click` / `type` / `keys`）与懒加载渲染 | 网站验收、截图、E2E、懒加载报表、需要可信输入或并行多开，又不能打扰用户正在用的窗口 |
+| `dedicated` | **adapter 默认；`opencli browser` 须显式指定**。不抢焦点（`focused:false`）在非主屏（无副屏时回退主屏）自动按网格挑不重叠格子开独立窗口，页面 `document.visibilityState` 保持 `visible`，支持可信输入（`click` / `type` / `keys`）与懒加载渲染 | 登录态站点的验收、截图、E2E、懒加载报表、可信输入或并行多开，又不能打扰用户正在用的窗口（自己项目的本地或预览页不在此列，见「零」） |
 | `background` | 在后台容器窗口中开标签页，不抬窗口、不抢焦点；页面可能为 `hidden`，不适用于需要可见性的可信输入 | 只取数、不需要页面真渲染或可信输入的场景 |
 | `foreground` | 抬起窗口（`chrome.windows.update({focused:true})`）并选中标签页；`opencli browser` 未传 `--window` 时的默认值 | **只有**需要用户亲自完成验证码、或他明确说要看着的时候 |
 
@@ -267,7 +267,7 @@ opencli browser --session <name> --window dedicated open "https://..."
 | 场景 | 必须用 | 禁止 |
 |---|---|---|
 | 只取数、不需要页面真正渲染 | 必须显式 `--window background` | 禁止加 foreground |
-| 网站验收、截图、E2E、懒加载报表需要真渲染 / 可信输入 | 必须用 `--window dedicated` | 禁止用 `foreground` 代替（除非人机验证） |
+| 登录态站点的验收、截图、E2E、懒加载报表需要真渲染 / 可信输入（本地或预览页见「零」） | 必须用 `--window dedicated` | 禁止用 `foreground` 代替（除非人机验证） |
 | 多个页面需同时可见 | 必须每个页面各用一个独立 `--session <name>`，各自 `--window dedicated` | 禁止一个会话里 tab new / tab select |
 | 需要指定视口宽高（如 390 / 1360 视口对比） | 用 `scripts/cdp.mjs` 的 `Emulation.setDeviceMetricsOverride` 或 `scripts/accept.mjs --widths` | 禁止依赖 1.x 已移除的 `--window-bounds` / `--half` |
 | 用户要亲自过验证码 | 必须用 `--window foreground`，并告诉用户去哪个标签页点什么 | 禁止其他任何情况用 foreground |

@@ -12,7 +12,7 @@
 
 | 用户大概会这么说 | 该走哪条 | 为什么 |
 |---|---|---|
-| 「测试/验收自己的网站」「跑 E2E」「截图比对」「走一遍支付测试」 | **用**（`opencli browser`，dedicated 窗口） | 浏览器里的真实页面和操作都从本机 Chrome 验收 |
+| 「测试/验收自己的网站」「跑 E2E」「截图比对」 | 本地或预览页用 ego（SKILL.md「零」）；要登录态的线上站才**用**（`opencli browser`，dedicated 窗口） | 本地页不需要用户身份，ego 后台跑不抢前台 |
 | 「帮我登录后台查一下」「看我的 GSC / 数据面板」 | **用**（`opencli browser`） | 需要身份。沙箱浏览器要么跳登录页，要么以匿名身份返回**更少的字段、更低的配额** |
 | 「这个站没有 API，把表格给我」 | **用**，但先看第四节有没有 adapter | adapter 里封装过的坑，现场驱动要重踩一遍 |
 | 「填一下这个表单」「帮我提交」 | **用**，但提交动作归业务 Skill 管 | 本 Skill 只负责把浏览器开对；能不能按提交见 `backlink` 的三道闸 |
@@ -29,10 +29,10 @@
 Chrome（也就是本 Skill）；是 → 先找 API 或现成脚本。
 沙箱浏览器（Playwright / agent-browser / headless）在本机不作为选项，只有用户明确点名时才用。
 
-最小操作示例（选择本地或预览 URL，`state` 返回的输入框引用也可替代 CSS 选择器）：
+最小操作示例（登录态站点；`state` 返回的输入框引用也可替代 CSS 选择器）：
 
 ```bash
-opencli browser --session site-acceptance --window dedicated open http://localhost:3000
+opencli browser --session site-acceptance --window dedicated open https://example.com/dashboard
 opencli browser --session site-acceptance upload 'input[type="file"]' /path/to/file.png
 opencli browser --session site-acceptance click --role button --name '提交'
 opencli browser --session site-acceptance network --since 30s
