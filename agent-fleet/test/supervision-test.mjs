@@ -84,8 +84,8 @@ assert.equal(actionsTerminal({ headSha: 'old', status: 'completed', conclusion: 
 assert.equal(actionsTerminal({ headSha: 'new', status: 'in_progress' }, 'new'), null);
 assert.equal(actionsTerminal({ headSha: 'new', status: 'completed', conclusion: 'success' }, 'new').status, 'done');
 assert.equal(actionsTerminal({ headSha: 'new', status: 'completed', conclusion: 'cancelled' }, 'new').status, 'failed');
-const recovery = { enabled: true, safe: true, restarts: 0, terra: false, hits: ['repeat'] };
+const recovery = { enabled: true, safe: true, restarts: 0 };
 assert.equal(escalationAction(recovery), 'restart');
-for (const flags of [{ enabled: false }, { safe: false }, { restarts: 2 }, { terra: true, hits: ['stalled'] }])
+for (const flags of [{ enabled: false }, { safe: false }, { restarts: 2 }])
   assert.equal(escalationAction({ ...recovery, ...flags }), '交主会话');
 console.log('PASS - supervision signals, progress exclusions, steering dedupe, cadence and exact Actions terminal');

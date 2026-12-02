@@ -79,6 +79,10 @@ const { join } = await import('node:path');
 const temp = mkdtempSync(join(tmpdir(), 'fleet-model-family-'));
 try {
   const cachePath = join(temp, 'models_cache.json');
-  writeFileSync(cachePath, JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }] }));
+  writeFileSync(cachePath, JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }, { slug: 'gpt-6.1-terra' }, { slug: 'gpt-6-luna' }] }));
   assert.equal(resolveCodexModel('sol', { cachePath }), 'gpt-6.2-sol');
+  assert.equal(resolveCodexModel('terra', { cachePath, log: () => {} }), 'gpt-6.2-sol');
+  assert.equal(resolveCodexModel('luna', { cachePath, log: () => {} }), 'gpt-6.2-sol');
+  assert.equal(config['openai-gpt-terra'].model, 'sol');
+  assert.equal(config['openai-gpt-terra'].fallbackModel, 'gpt-6.2-sol');
 } finally { rmSync(temp, { recursive: true }); }

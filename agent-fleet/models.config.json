@@ -142,15 +142,15 @@
     "fallbackModel": "gpt-6.2-sol"
   },
   "openai-gpt-terra": {
-    "description": "OpenAI Terra 官方 Responses API，关联 ChatGPT 订阅的 API 组织额度；经本机协议适配复用 Claude Agent SDK 工具与会话，不走 Codex。须先激活组织 grant；额度不足可继续消耗已购买 API 余额，实际以平台账单为准。",
+    "description": "兼容别名（Terra 已停派，实际使用 OpenAI Sol 官方 Responses API），关联 ChatGPT 订阅的 API 组织额度；经本机协议适配复用 Claude Agent SDK 工具与会话，不走 Codex。须先激活组织 grant；额度不足可继续消耗已购买 API 余额，实际以平台账单为准。",
     "protocol": "openai-responses",
     "baseURL": "https://api.openai.com/v1",
-    "model": "terra",
+    "model": "sol",
     "apiKeyEnv": "OPENAI_CREDIT_API_KEY",
     "authHeader": "bearer-raw",
-    "subagentModel": "terra",
+    "subagentModel": "sol",
     "maxOutputTokens": 16000,
-    "fallbackModel": "gpt-6.1-terra"
+    "fallbackModel": "gpt-6.2-sol"
   },
   "$codexFallbacks": {
     "sol": "gpt-6.2-sol",

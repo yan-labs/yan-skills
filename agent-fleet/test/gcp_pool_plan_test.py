@@ -67,7 +67,7 @@ class RoutingTests(unittest.TestCase):
                 'workspace': 'gcp', 'object': {'repo': '/tmp/repo'}, 'gcpx_branch': 'test'}
         self.assertEqual(fleet['command'](meta), ['fleet', 'code', '/tmp/brief', '--name', 'sample',
                          '--report', '/tmp/report', '--cwd', '/tmp/repo', '--workspace', 'gcp',
-                         '--gcpx-branch', 'test', '--sol'])
+                         '--gcpx-branch', 'test', '--sol', '--no-fast'])
         with patch.dict('os.environ', {'FLEET_GCP_WORKSPACE_EXPERIMENTAL': '1'}):
             with self.assertRaisesRegex(ValueError, '禁止降级'):
                 fleet['launch']({**meta, 'to': 'gemini'})
