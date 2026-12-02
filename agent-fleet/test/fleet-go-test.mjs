@@ -124,10 +124,13 @@ try {
     const r=run(['new','--to','gpt','one','--goal','独有目标']);
     assert.equal(r.status,7,r.stderr);
     assert.notEqual(history().at(-1).pid,r.pid);
-    assert.deepEqual(history().at(-1).args,['code',path,'--name','one','--report',report,'--simple']);
+    assert.deepEqual(history().at(-1).args,['code',path,'--name','one','--report',report,'--sol','--fast']);
     assert.ok(existsSync(path));
     const metadata=JSON.parse(readFileSync(path.replace(/\.md$/,'.json'),'utf8'));
-    assert.equal(metadata.tier,'terra');
+    assert.equal(metadata.tier,'sol');
+    assert.equal(metadata.sol,true);
+    assert.equal(metadata.fast,true);
+    assert.equal(metadata['no-fast'],false);
     assert.deepEqual(metadata.auth,['local']);
     assert.deepEqual(metadata.actions,[]);
   });
@@ -859,32 +862,57 @@ except ValueError:
     const old=run(['new','old','--kind','code']); assert.equal(old.status,1); assert.match(old.stderr,/--to/); assert.match(old.stderr,/修改后重跑：fleet-go new/);
     assert.equal(run(['new','bad','--to','gpt','--tier','opus','--goal','任务','--dry-run']).status,1);
   });
-  test('simple 两档、组合限制及 relaunch/amend 保留档位', () => {
+  test('默认 Sol + fast、--terra/--simple/--no-fast、组合限制及 relaunch/amend 保留档位', () => {
     const normal = run(['new','normal-mode','--to','gpt','--goal','x','--dry-run']);
     assert.equal(normal.status, 0, normal.stderr);
-    assert(normal.stderr.includes('--simple'));
+    assert(normal.stderr.includes('--sol') && normal.stderr.includes('--fast'));
+    assert.match(normal.stderr, /模型：sol \/ .* \/ fast/);
+    assert.match(normal.stderr, /（Sol \/ fast）/);
+    const terraPreview = run(['new','terra-preview','--to','gpt','--terra','--goal','x','--dry-run']);
+    assert.equal(terraPreview.status, 0, terraPreview.stderr);
+    assert(terraPreview.stderr.includes('--terra') && terraPreview.stderr.includes('--fast'));
+    assert.match(terraPreview.stderr, /模型：terra \/ .* \/ fast/);
+    assert.match(terraPreview.stderr, /（Terra \/ fast）/);
+    const noFastPreview = run(['new','no-fast-preview','--to','gpt','--no-fast','--goal','x','--dry-run']);
+    assert.equal(noFastPreview.status, 0, noFastPreview.stderr);
+    assert(noFastPreview.stderr.includes('--sol') && noFastPreview.stderr.includes('--no-fast') && !noFastPreview.stderr.includes('--fast '));
+    assert.match(noFastPreview.stderr, /（Sol）/);
+    assert.equal(run(['new','fast-conflict','--to','gpt','--fast','--no-fast','--goal','x','--dry-run']).status, 1);
     const simple = run(['new','simple-mode','--to','gpt','--simple','--low','--goal','x','--no-launch']);
     assert.equal(simple.status, 0, simple.stderr);
     const simplePath = join(home,'.agent-fleet/reports', report.split('/').at(-2), 'simple-mode.brief.md');
     const simpleMetaPath = simplePath.replace(/\.md$/,'.json');
     const oldMeta = JSON.parse(readFileSync(simpleMetaPath,'utf8'));
     assert.equal(oldMeta.simple, true);
+    assert.equal(oldMeta.terra, true);
+    assert.equal(oldMeta.fast, true);
     delete oldMeta.fast;
     delete oldMeta['no-fast'];
     writeFileSync(simpleMetaPath, JSON.stringify(oldMeta));
     writeFileSync(states,'[]'); reset();
     assert.equal(run(['relaunch','simple-mode']).status, 7);
-    assert(history().at(-1).args.includes('--simple'));
+    assert(history().at(-1).args.includes('--terra'));
     assert(!history().at(-1).args.includes('--fast'));
+    assert(history().at(-1).args.includes('--no-fast'));
     assert(history().at(-1).args.includes('--low'));
     reset();
     assert.equal(run(['amend','simple-mode','继续','--say']).status, 7);
-    assert(history().at(-1).args.includes('--simple'));
-    const noFast = run(['new','no-fast-mode','--to','gpt','--simple','--no-fast','--goal','x','--no-launch']);
+    assert(history().at(-1).args.includes('--terra'));
+    assert(!history().at(-1).args.includes('--fast'));
+    const noFast = run(['new','no-fast-mode','--to','gpt','--terra','--no-fast','--goal','x','--no-launch']);
     assert.equal(noFast.status, 0, noFast.stderr);
     for (const args of [['relaunch','no-fast-mode'], ['amend','no-fast-mode','继续','--say']]) {
-      reset(); assert.equal(run(args).status, 7); assert(history().at(-1).args.includes('--no-fast'));
+      reset(); assert.equal(run(args).status, 7);
+      assert(history().at(-1).args.includes('--terra'));
+      assert(history().at(-1).args.includes('--no-fast'));
+      assert(!history().at(-1).args.includes('--fast'));
     }
+    reset(); assert.equal(run(['relaunch','no-fast-mode','--fast']).status, 7);
+    assert(history().at(-1).args.includes('--fast'));
+    assert(!history().at(-1).args.includes('--no-fast'));
+    reset(); assert.equal(run(['amend','no-fast-mode','关闭fast','--no-fast','--say']).status, 7);
+    assert(history().at(-1).args.includes('--no-fast'));
+    assert(!history().at(-1).args.includes('--fast'));
     const fast = run(['new','fast-mode','--to','gpt','--simple','--fast','--goal','x','--no-launch']);
     assert.equal(fast.status, 0, fast.stderr);
     for (const args of [['relaunch','fast-mode'], ['amend','fast-mode','继续','--say']]) {
@@ -894,40 +922,53 @@ except ValueError:
     assert.equal(solFast.status, 0);
     assert.equal(run(['new','compat','--to','gpt','--no-fast','--goal','x','--dry-run']).status, 0);
     for (const to of ['openai','claude','grok','gemini','jev']) {
-      const bad = run(['new','bad-simple','--to',to,'--simple','--goal','x','--dry-run']);
-      assert.equal(bad.status, 1); assert.match(bad.stderr, /--simple.*--to gpt/);
+      for (const flag of ['--simple','--terra','--no-fast']) {
+        const bad = run(['new','bad-simple','--to',to,flag,'--goal','x','--dry-run']);
+        assert.equal(bad.status, 1); assert.match(bad.stderr, new RegExp(`${flag}.*--to gpt`));
+      }
     }
-    const review = run(['new','bad-simple','--to','gpt','--simple','--review','--goal','x','--dry-run']);
+    const review = run(['new','review-default','--to','gpt','--review','--goal','x','--dry-run']);
     assert.equal(review.status, 0);
+    assert(review.stderr.includes('--sol') && review.stderr.includes('--review') && review.stderr.includes('--fast'));
+    const reviewTerra = run(['new','review-terra','--to','gpt','--terra','--review','--goal','x','--dry-run']);
+    assert.equal(reviewTerra.status, 0);
+    assert(reviewTerra.stderr.includes('--terra') && reviewTerra.stderr.includes('--review') && reviewTerra.stderr.includes('--fast'));
     assert.equal(run(['new','review-sol','--to','gpt','--sol','--review','--goal','x','--dry-run']).status, 0);
     reset();
     assert.equal(run(['relaunch','simple-mode','--to','claude']).status, 7);
-    assert(!history().at(-1).args.includes('--simple'));
+    assert(!history().at(-1).args.includes('--simple') && !history().at(-1).args.includes('--terra') && !history().at(-1).args.includes('--fast') && !history().at(-1).args.includes('--no-fast'));
+    reset();
+    assert.equal(run(['relaunch','simple-mode','--to','gpt']).status, 7);
+    assert(history().at(-1).args.includes('--sol') && history().at(-1).args.includes('--fast'));
   });
-  test('默认 Terra、显式 Sol、旧任务迁移及互斥', () => {
+  test('默认 Sol、显式 Terra/Sol、旧任务迁移及互斥', () => {
     const dir=path.slice(0,path.lastIndexOf('/'));
-    for (const [name,flags,tier] of [['default-tier',[],'terra'],['sol-tier',['--sol'],'sol'],['luna-tier',['--luna'],'luna'],['astra-tier',['--astra'],'astra']]) {
+    for (const [name,flags,tier,wantFast] of [['default-tier',[],'sol',true],['sol-tier',['--sol'],'sol',true],['terra-tier',['--terra'],'terra',true],['luna-tier',['--luna'],'luna',false],['astra-tier',['--astra'],'astra',true]]) {
       const preview=run(['new',name,'--to','gpt',...flags,'--goal','x','--dry-run']);
-      assert.equal(preview.status,0,preview.stderr); assert(preview.stderr.includes(tier==='terra'?'--simple':'--'+tier));
+      assert.equal(preview.status,0,preview.stderr);
+      assert(preview.stderr.includes('--'+tier));
+      assert.equal(preview.stderr.includes('--fast'), wantFast);
       assert.equal(run(['new',name,'--to','gpt',...flags,'--goal','x','--no-launch']).status,0);
-      assert.equal(JSON.parse(readFileSync(join(dir,name+'.brief.json'),'utf8')).tier,tier);
+      const saved = JSON.parse(readFileSync(join(dir,name+'.brief.json'),'utf8'));
+      assert.equal(saved.tier,tier);
+      assert.equal(saved.fast,wantFast);
     }
-    const legacy=join(dir,'default-tier.brief.json'); const old=JSON.parse(readFileSync(legacy,'utf8')); delete old.tier; old.simple=false; old.luna=false; writeFileSync(legacy,JSON.stringify(old));
+    const legacy=join(dir,'default-tier.brief.json'); const old=JSON.parse(readFileSync(legacy,'utf8')); delete old.tier; old.simple=false; old.terra=false; old.luna=false; writeFileSync(legacy,JSON.stringify(old));
     assert.equal(run(['amend','default-tier','保留旧档']).status,0); assert.equal(JSON.parse(readFileSync(legacy,'utf8')).tier,'sol');
     delete old.tier; writeFileSync(legacy,JSON.stringify(old));
     reset(); assert.equal(run(['relaunch','default-tier']).status,7); assert(history().at(-1).args.includes('--sol')); assert.equal(JSON.parse(readFileSync(legacy,'utf8')).tier,'sol');
     for (const action of ['relaunch','amend']) {
       const cmd=action==='relaunch'?[action,'default-tier']:[action,'default-tier','切换'];
-      for (const option of ['--simple','--luna']) assert.equal(run([...cmd,'--sol',option]).status,1);
+      for (const option of ['--terra','--simple','--luna']) assert.equal(run([...cmd,'--sol',option]).status,1);
       assert.equal(run([...cmd,'--sol']).status,action==='relaunch'?7:0);
       assert.equal(JSON.parse(readFileSync(legacy,'utf8')).tier,'sol');
     }
-    for (const option of ['--simple','--luna']) assert.equal(run(['new','bad-tier','--to','gpt','--sol',option,'--goal','x','--dry-run']).status,1);
+    for (const option of ['--terra','--simple','--luna']) assert.equal(run(['new','bad-tier','--to','gpt','--sol',option,'--goal','x','--dry-run']).status,1);
   });
   test('astra 新建、重派、修订与互斥', () => {
     const preview = run(['new','astra-preview','--to','gpt','--astra','--goal','x','--dry-run']);
     assert.equal(preview.status,0,preview.stderr); assert.match(preview.stderr,/gpt-6\.2-astra/); assert.ok(preview.stdout.includes(rule));
-    for (const option of ['--simple','--sol','--luna']) assert.equal(run(['new','astra-bad','--to','gpt','--astra',option,'--goal','x','--dry-run']).status,1);
+    for (const option of ['--terra','--simple','--sol','--luna']) assert.equal(run(['new','astra-bad','--to','gpt','--astra',option,'--goal','x','--dry-run']).status,1);
     for (const action of ['relaunch','amend']) {
       const cmd = action === 'relaunch' ? [action,'default-tier'] : [action,'default-tier','切换'];
       assert.equal(run([...cmd,'--astra','--sol']).status,1);
@@ -940,18 +981,19 @@ except ValueError:
     const metaPath = join(home,'.agent-fleet/reports', report.split('/').at(-2), 'luna-mode.brief.json');
     assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).luna, true);
     assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).low, true);
+    assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).fast, false);
     for (const args of [['relaunch','luna-mode'], ['amend','luna-mode','继续','--say']]) {
       reset(); assert.equal(run(args).status, 7); assert(history().at(-1).args.includes('--luna')); assert(history().at(-1).args.includes('--low')); assert(!history().at(-1).args.includes('--fast'));
     }
-    for (const option of ['--simple','--review']) {
+    for (const option of ['--terra','--simple','--review']) {
       const r = run(['new','bad-luna','--to','gpt','--luna',option,'--goal','x','--dry-run']);
       assert.equal(r.status,1); assert.match(r.stderr,/--luna/);
     }
     assert.equal(run(['new','luna-relaunch','--to','gpt','--goal','x','--no-launch']).status,0);
-    reset(); assert.equal(run(['relaunch','luna-relaunch','--luna']).status,7); assert(history().at(-1).args.includes('--luna'));
-    reset(); assert.equal(run(['relaunch','luna-relaunch']).status,7); assert(history().at(-1).args.includes('--luna'));
+    reset(); assert.equal(run(['relaunch','luna-relaunch','--luna']).status,7); assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--fast'));
+    reset(); assert.equal(run(['relaunch','luna-relaunch']).status,7); assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--fast'));
     assert.equal(run(['new','luna-amend','--to','gpt','--goal','x','--no-launch']).status,0);
-    reset(); assert.equal(run(['amend','luna-amend','改用','--luna','--say']).status,7); assert(history().at(-1).args.includes('--luna'));
+    reset(); assert.equal(run(['amend','luna-amend','改用','--luna','--say']).status,7); assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--fast'));
     assert.equal(run(['new','luna-high','--to','gpt','--luna','--high','--goal','x','--no-launch']).status,0);
     reset(); assert.equal(run(['relaunch','luna-high']).status,7); assert(history().at(-1).args.includes('--high'));
     assert.equal(run(['new','luna-low-upgrade','--to','gpt','--luna','--low','--goal','x','--no-launch']).status,0);
@@ -967,7 +1009,9 @@ except ValueError:
     assert.equal(run(['relaunch','luna-max','--low','--max']).status,1);
     assert.equal(run(['amend','luna-max','冲突','--low','--max','--say']).status,1);
     for (const opts of [['--max'], ['--luna','--low','--max'], ['--luna','--high','--max'], ['--luna','--xhigh','--max']]) assert.equal(run(['new','bad-max','--to','gpt',...opts,'--goal','x','--dry-run']).status,1);
-    assert.equal(run(['new','luna-fast','--to','gpt','--luna','--fast','--goal','x','--dry-run']).status,0);
+    const lunaFast = run(['new','luna-fast','--to','gpt','--luna','--fast','--goal','x','--dry-run']);
+    assert.equal(lunaFast.status,0);
+    assert(lunaFast.stderr.includes('--luna') && lunaFast.stderr.includes('--fast'));
   });
   test('显式模型和推理档位覆盖并保存旧值', () => {
     for (const action of ['relaunch', 'amend']) {
@@ -977,18 +1021,18 @@ except ValueError:
       assert.equal(run(['new',name,'--to','gpt','--simple','--low','--goal','x','--no-launch']).status,0);
       reset(); let r = invoke('--luna','--high'); assert.equal(r.status,7,r.stderr);
       let meta = JSON.parse(readFileSync(metaPath,'utf8'));
-      assert.equal(meta.luna,true); assert.equal(meta.simple,false); assert.equal(meta.high,true); assert.equal(meta.low,false);
-      assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--simple'));
+      assert.equal(meta.luna,true); assert.equal(meta.simple,false); assert.equal(meta.terra,false); assert.equal(meta.high,true); assert.equal(meta.low,false);
+      assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--terra'));
       reset(); r = invoke('--simple','--low'); assert.equal(r.status,7,r.stderr);
       meta = JSON.parse(readFileSync(metaPath,'utf8'));
-      assert.equal(meta.simple,true); assert.equal(meta.luna,false); assert.equal(meta.low,true); assert.equal(meta.high,false);
-      assert(history().at(-1).args.includes('--simple')); assert(!history().at(-1).args.includes('--luna'));
+      assert.equal(meta.simple,true); assert.equal(meta.terra,true); assert.equal(meta.luna,false); assert.equal(meta.low,true); assert.equal(meta.high,false);
+      assert(history().at(-1).args.includes('--terra')); assert(!history().at(-1).args.includes('--luna'));
       reset(); r = invoke('--luna','--max'); assert.equal(r.status,7,r.stderr);
-      reset(); r = invoke('--simple'); assert.equal(r.status,7,r.stderr);
+      reset(); r = invoke('--terra'); assert.equal(r.status,7,r.stderr);
       meta = JSON.parse(readFileSync(metaPath,'utf8'));
       assert.equal(meta.max,false); assert(!history().at(-1).args.includes('--max'));
-      reset(); assert.equal(run(['relaunch',name]).status,7); assert(history().at(-1).args.includes('--simple'));
-      assert.equal(invoke('--simple','--luna').status,1);
+      reset(); assert.equal(run(['relaunch',name]).status,7); assert(history().at(-1).args.includes('--terra'));
+      assert.equal(invoke('--terra','--luna').status,1);
       assert.equal(invoke('--low','--high').status,1);
     }
   });

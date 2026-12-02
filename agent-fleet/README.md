@@ -18,13 +18,13 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 
 | 让谁做 | 适合什么 | 命令示例 | 派用者顺位参考 |
 |---|---|---|---|
-| `gpt` | 正常开发默认 Terra；非常严谨开发才用 Sol；最简单且可机械验证的子任务用 Luna（`--luna`） | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 周用量 ≥ 95% 改 Gemini 4 |
-| `claude` | Claude 月度额度任务；默认 sonnet | `fleet-go new check --to claude --tier haiku --goal "复核报告" --body task.md` | 按额度规则选择 Terra 或 Gemini |
+| `gpt` | 默认 Sol + fast（medium）；显式选 Terra 用 `--terra`（`--simple` 兼容），关闭 fast 用 `--no-fast`；最简单且可机械验证的子任务用 Luna（`--luna`） | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 周用量 ≥ 95% 改 Gemini 4 |
+| `claude` | Claude 月度额度任务；默认 sonnet | `fleet-go new check --to claude --tier haiku --goal "复核报告" --body task.md` | 按额度规则选择 Sol/Terra 或 Gemini |
 | `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、编码、检索调研、成人题材 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | 按任务与额度选择 Gemini |
 | `gemini` | 文案、翻译、摘要、批量机械任务（`--bulk`），默认 xhigh 推理档 | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | — |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
 
-`--to` 指定产品；GPT 默认 Terra，`--sol` 选 Sol、`--simple` 是 Terra 兼容别名、`--luna` 选 Luna，Luna 与 Gemini 默认 xhigh（Luna 可选 `--max`，Gemini 可用 `--low`/`--high`/`--xhigh`），模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本；仅配置兜底保留具体型号。Terra/Sol 默认 medium；可选 `--low` 或 `--high`，`--low`、`--high`、`--xhigh` 与 `--max` 互斥；默认不开 fast，需要时显式 `--fast`。Luna 与 simple/review 不能同用。其他参数见 [Skill 命令速查](skill/SKILL.md#命令速查)。
+`--to` 指定产品；GPT 默认 Sol + fast（priority），`--sol` 等价默认、`--terra` 选 Terra（`--simple` 是 Terra 兼容别名）、`--luna` 选 Luna，`--no-fast` 关闭 fast（与 `--fast` 互斥）；Luna 仍默认不开 fast，Luna 与 Gemini 默认 xhigh（Luna 可选 `--max`，Gemini 可用 `--low`/`--high`/`--xhigh`），模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本；仅配置兜底保留具体型号。Sol/Terra 默认 medium；可选 `--low` 或 `--high`，`--low`、`--high`、`--xhigh` 与 `--max` 互斥。Luna 与 terra/simple/review 不能同用。其他参数见 [Skill 命令速查](skill/SKILL.md#命令速查)。
 
 `brief.md` 也可以直接写成任务文本；默认当前目录、不限轮数、安静模式。`--verbose` 显示进度。短命令和模型对应关系见 [skill](skill/SKILL.md)。
 
@@ -35,8 +35,8 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 失败上报给派用者：verdict 为 `fail`，结果文件和简报只记录执行者与档位、脱敏原始错误摘要（stderr 末尾、HTTP 状态、结构化错误）、已完成步骤、产物与 dirty 状态。fleet 不分类错误、不提供建议、不更换执行者。
 
 下面的顺位表只供派用者自行判断，代码不消费：
-- Claude 额度档：按任务和 Codex 额度规则选择 Claude、Terra 或 Gemini。
-- GPT 档：正常开发默认 Terra→ 非常严谨才用 Sol（medium、不开 fast，默认不派）→ 周用量 ≥ 95% 改 Gemini 4；最简单且可机械验证的子任务用 Luna（`--luna`）。
+- Claude 额度档：按任务和 Codex 额度规则选择 Claude、Sol/Terra 或 Gemini。
+- GPT 档：默认 Sol + fast（medium，优先 fast）→ 简单任务可显式 `--terra`，关闭 fast 用 `--no-fast` → 周用量 ≥ 95% 改 Gemini 4；最简单且可机械验证的子任务用 Luna（`--luna`，默认不开 fast）。
 
 Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`；≥ 95% 或用尽时停派 Codex，改 `fleet-go new --to gemini`，默认 Gemini 4 `gemini-4-hydrogen`（默认 xhigh 推理档），经 Claude Agent SDK，也可编码。非非常重要的编程交 Gemini，非常重要的交 Claude Sonnet，难的 Opus。模型额度和到期时间以账户当前状态为准；Codex 用尽可让 Kollab 派任务执行充值脚本，付款前须先向用户确认金额。严苛架构或成本收缩、清理每秒 1000 行等硬指标多轮未达标时，派 executor-fable 子代理调研方案，再派执行者。
 
@@ -188,11 +188,11 @@ node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-fi
 
 ### 任务类型 → 推荐模型(agent-fleet 自己调研 + 真实验证后得出,会持续校准)
 
-编程与 review 优先规则见 [Codex 编程与 review](skill/references/codex-coding.md)。正常编程派 Terra，非常严谨的开发才派 Sol；最简单且可机械验证的子任务派 Luna，带逻辑的改动用 Terra/Sol。Luna 默认 xhigh、可选 `--max`；Terra/Sol 默认 medium。
+编程与 review 优先规则见 [Codex 编程与 review](skill/references/codex-coding.md)。正常编程默认派 Sol + fast（medium），需要 Terra 时显式 `--terra`（关闭 fast 用 `--no-fast`）；最简单且可机械验证的子任务派 Luna（默认 xhigh、可选 `--max`、默认不开 fast），带逻辑的改动用 Sol/Terra。
 
 | 任务类型 | 推荐模型 / 友好名字 | 理由 |
 |---|---|---|
-| 写代码 / 修 bug / 补测试 | Codex Terra（默认），默认 medium；非常严谨时 Sol | Codex 周额度 ≥ 95% 改 Gemini 4 |
+| 写代码 / 修 bug / 补测试 | Codex Sol + fast（默认），默认 medium；按需 `--terra` / `--no-fast` | Codex 周额度 ≥ 95% 改 Gemini 4 |
 | 写作 / 翻译 / 调研 / 母语校对（写文档、写报告、核实资料） | `kollab-gateway-copy`(`gemini-4-hydrogen`) | 文案默认 Hydrogen；旧默认可选 `kollab-gateway-argon`。批量继续 `fleet bulk`。**注意：实测 `gemini-3.8-flash` 做多文件代码改动容易跑满轮数零产出，绝对不要派它写代码** |
 | 批量翻译 / 格式转换 | `deepseek-v4.1-flash`(需配 `DEEPSEEK_API_KEY`)或 `kollab-gateway-bulk`(`gemini-3.5-flash-lite`,即用免配置) | 官方 Flash 档更便宜;没有 DeepSeek key 时 `kollab-gateway-bulk` 是免第三方审批的平替 |
 | 简单调研摘要 | `kimi`(需配 `MOONSHOT_API_KEY`,自带联网搜索)或 `kollab-gateway-research`(`grok-4.7`,即用免配置) | Kimi 官方端点自带联网检索能力,适合真正需要查资料的调研;不想等 key 审批时用 `kollab-gateway-research` 顶上 |

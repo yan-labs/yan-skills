@@ -10,7 +10,7 @@
 | `task` | 截至当前 run 的任务级累计快照 `{taskId, firstOutcome, finalOutcome, runCount, totalDurationSec, totalContinues, executors, firstRunId, lastRunId, switched}`。账本保持单文件只追加，不改旧行。 |
 | `date` `startedAt` `finishedAt` `durationSec` | 本机日期、起止时间、秒数。僵尸记录的时长不可信，score 不用时长。 |
 | `executor` | 执行者族含 `astra` `sol` `terra`，另保留历史档位标签；主要通道还有  `grok` `gemini` `gemini-sub` `sonnet` `opus` `haiku` `fable` `jev`。官方 API、网关、Codex 通道统一归并（如 `openai-gpt-terra` 记为 `terra`）。 |
-| `model` `route` `effort` | 实际模型、真实执行路由（如 `agy`、`kollab-gateway-copy`、`gpt-6.1-terra`、`grok-cli:...`）、推理档位（Codex 的 medium/xhigh 等，读不到为空）。 |
+| `model` `route` `effort` `serviceTier` | 实际模型、真实执行路由（如 `agy`、`kollab-gateway-copy`、`gpt-6.1-sol`、`grok-cli:...`）、推理档位（Codex 的 medium/xhigh 等，读不到为空）、服务档位（Codex 开启 fast 时为 `priority`，否则为空）。 |
 | `level` | 难度档 `L1`–`L4`，由 `fleet-go new --level` 传入，缺省为空。L1 单文件/小脚本，L2 单模块，L3 跨模块或根因定位，L4 生产高风险或架构级（总管按 L4）。 |
 | `orderOverride` | 派单时用 `--override-order` 放行了被调遣令「停用」的执行者，这里记放行理由；平时为空。 |
 | `type` | `work`（默认）`review` `orchestrate` `media` 等。`--type` 显式传；`--review` / `--for` 或 `rv-*` / `*-review` 自动记 `review`，`--make` 记 `media`，名字含 orchestrat 记 `orchestrate`。 |
