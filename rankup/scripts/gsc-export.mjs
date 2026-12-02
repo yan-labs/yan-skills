@@ -4,14 +4,116 @@
  * 用法：node scripts/gsc-export.mjs --property sc-domain:example.com --out ./gsc [--sections performance,countries,compare,slices,indexing,sitemaps,inspect] [--range 90d] [--langs es,zh-hant] [--countries esp,mex] [--top 10] [--inspect-urls url1,url2] [--session name] [--dry-run]
  * 未指定 langs 时从 pages URL 首段识别 xx 或 xx-yyyy；未指定 countries 时按 countries 表点击、展示排序取前 top 个。单跑 slices 也会先读取所需表。
  * GSC 只公开页面级 UI 的部分行；脚本按页面报告总行数核对，不把截断写成完整。
- * 支持中英文界面。验证日期：2026-09-28。
+ * 支持中英文界面。兼容 OpenCLI 2.0 JSON 信封（{ok,data}）及旧版裸 JSON。验证日期：2026-12-02。
  */
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const ALL = ['performance', 'countries', 'compare', 'slices', 'indexing', 'sitemaps', 'inspect']
-const args = process.argv.slice(2)
+const MAX_EXTRACT_CHUNKS = 8
+
+// ISO 3166-1 alpha-2 → alpha-3；显示名由运行时 Intl 对照中文和英文 GSC 界面。
+const isoCodes = 'AW:abw AF:afg AO:ago AI:aia AX:ala AL:alb AD:and AE:are AR:arg AM:arm AS:asm AQ:ata TF:atf AG:atg AU:aus AT:aut AZ:aze BI:bdi BE:bel BJ:ben BF:bfa BD:bgd BG:bgr BH:bhr BS:bhs BA:bih BL:blm SH:shn BY:blr BZ:blz BM:bmu BO:bol BQ:bes BR:bra BB:brb BN:brn BT:btn BV:bvt BW:bwa CF:caf CA:can CC:cck CH:che CL:chl CN:chn CI:civ CM:cmr CD:cod CG:cog CK:cok CO:col KM:com CV:cpv CR:cri CU:cub CW:cuw CX:cxr KY:cym CY:cyp CZ:cze DE:deu DJ:dji DM:dma DK:dnk DO:dom DZ:dza EC:ecu EG:egy ER:eri EH:esh ES:esp EE:est ET:eth FI:fin FJ:fji FK:flk FR:fra FO:fro FM:fsm GA:gab GB:gbr GE:geo GG:ggy GH:gha GI:gib GN:gin GP:glp GM:gmb GW:gnb GQ:gnq GR:grc GD:grd GL:grl GT:gtm GF:guf GU:gum GY:guy HK:hkg HM:hmd HN:hnd HR:hrv HT:hti HU:hun ID:idn IM:imn IN:ind IO:iot IE:irl IR:irn IQ:irq IS:isl IL:isr IT:ita JM:jam JE:jey JO:jor JP:jpn KZ:kaz KE:ken KG:kgz KH:khm KI:kir KN:kna KR:kor XK:unk KW:kwt LA:lao LB:lbn LR:lbr LY:lby LC:lca LI:lie LK:lka LS:lso LT:ltu LU:lux LV:lva MO:mac MF:maf MA:mar MC:mco MD:mda MG:mdg MV:mdv MX:mex MH:mhl MK:mkd ML:mli MT:mlt MM:mmr ME:mne MN:mng MP:mnp MZ:moz MR:mrt MS:msr MQ:mtq MU:mus MW:mwi MY:mys YT:myt NA:nam NC:ncl NE:ner NF:nfk NG:nga NI:nic NU:niu NL:nld NO:nor NP:npl NR:nru NZ:nzl OM:omn PK:pak PA:pan PN:pcn PE:per PH:phl PW:plw PG:png PL:pol PR:pri KP:prk PT:prt PY:pry PS:pse PF:pyf QA:qat RE:reu RO:rou RU:rus RW:rwa SA:sau SD:sdn SN:sen SG:sgp GS:sgs SJ:sjm SB:slb SL:sle SV:slv SM:smr SO:som PM:spm RS:srb SS:ssd ST:stp SR:sur SK:svk SI:svn SE:swe SZ:swz SX:sxm SC:syc SY:syr TC:tca TD:tcd TG:tgo TH:tha TJ:tjk TK:tkl TM:tkm TL:tls TO:ton TT:tto TN:tun TR:tur TV:tuv TW:twn TZ:tza UG:uga UA:ukr UM:umi UY:ury US:usa UZ:uzb VA:vat VC:vct VE:ven VG:vgb VI:vir VN:vnm VU:vut WF:wlf WS:wsm YE:yem ZA:zaf ZM:zmb ZW:zwe'
+const countryNames = new Map()
+for (const pair of isoCodes.split(' ')) {
+  const [alpha2, alpha3] = pair.split(':')
+  for (const locale of ['zh-CN', 'en']) countryNames.set(new Intl.DisplayNames([locale], { type: 'region' }).of(alpha2).toLowerCase(), alpha3)
+}
+
+export function extractFirstJson(text) {
+  const source = String(text ?? '')
+  const start = [...source].findIndex(ch => ch === '{' || ch === '[')
+  if (start < 0) throw new Error('未找到 JSON 输出')
+  const stack = []
+  let quoted = false
+  let escaped = false
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i]
+    if (quoted) {
+      if (escaped) escaped = false
+      else if (ch === '\\') escaped = true
+      else if (ch === '"') quoted = false
+      continue
+    }
+    if (ch === '"') quoted = true
+    else if (ch === '{' || ch === '[') stack.push(ch)
+    else if (ch === '}' || ch === ']') {
+      stack.pop()
+      if (stack.length === 0) return JSON.parse(source.slice(start, i + 1))
+    }
+  }
+  throw new Error('JSON 输出不完整')
+}
+
+export function unwrapOpencliJson(raw, label = 'opencli') {
+  const text = String(raw ?? '').trim()
+  if (!text) throw new Error(`${label} 返回空输出`)
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    try { parsed = extractFirstJson(text) }
+    catch { throw new Error(`${label} 未返回合法 JSON：${text.slice(0, 200)}`) }
+  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.ok === 'boolean') {
+    if (!parsed.ok) throw new Error(parsed.error?.message || parsed.error?.code || `${label} 执行失败`)
+    return parsed.data
+  }
+  return parsed
+}
+
+export function normalizeSessions(payload) {
+  const list = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.sessions)
+        ? payload.sessions
+        : null
+  if (!list) return null
+  return list.map(item => ({
+    ...item,
+    session: String(item?.session ?? item?.name ?? ''),
+  }))
+}
+
+export function listOpencliSessions(exec = spawnSync) {
+  const primary = exec('opencli', ['browser', 'sessions'], { encoding: 'utf8', timeout: 10000 })
+  if (primary.error || primary.status !== 0) {
+    const detail = (primary.error?.message || primary.stderr || primary.stdout || `退出码 ${primary.status}`).trim().slice(0, 300)
+    throw new Error(`无法查询现有 opencli 会话，停止以免误用他人会话：${detail}`)
+  }
+  try {
+    const list = normalizeSessions(unwrapOpencliJson(primary.stdout, 'opencli sessions'))
+    if (list) return list
+  } catch {
+    // 兼容 OpenCLI 1.x：不带 -f json 时输出人类可读表格，回退一次 -f json。
+    const legacy = exec('opencli', ['browser', 'sessions', '-f', 'json'], { encoding: 'utf8', timeout: 10000 })
+    if (!legacy.error && legacy.status === 0) {
+      const list = normalizeSessions(unwrapOpencliJson(legacy.stdout, 'opencli sessions'))
+      if (list) return list
+    }
+  }
+  throw new Error('无法解析现有 opencli 会话列表，停止以免误用他人会话')
+}
+
+export function defaultSessionName(property, pid = process.pid) {
+  const slug = String(property || '').replace(/[^a-z0-9]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 22).replace(/-+$/, '') || 'site'
+  return `gsc-export-${slug}-p${pid}`
+}
+
+export function isTruthyEval(value) {
+  return value === true || value === 'true'
+}
+
+export function pagination(content) {
+  const m = [...String(content ?? '').matchAll(/(?:第\s*)?([\d,]+)\s*[-–]\s*([\d,]+)(?:\s*行)?\s*(?:[，,]\s*共|of)\s*([\d,]+)/gi)].at(-1)
+  return m ? { first: Number(m[1].replaceAll(',', '')), last: Number(m[2].replaceAll(',', '')), total: Number(m[3].replaceAll(',', '')) } : null
+}
+
+function main(args = process.argv.slice(2)) {
 const opt = {}
 for (let i = 0; i < args.length; i++) {
   const key = args[i]
@@ -34,7 +136,7 @@ if (langs && (langs.some(x => !/^[a-z]{2}(?:-[a-z]{4})?$/.test(x)) || !langs.len
 if (countries && (countries.some(x => !/^[a-z]{3}$/.test(x)) || !countries.length)) throw new Error('--countries 必须是逗号分隔的三字母 GSC 国家代码')
 const top = Number(opt.top || 10)
 if (!Number.isInteger(top) || top < 1 || (opt.top && !/^\d+$/.test(opt.top))) throw new Error('--top 必须是正整数')
-const session = opt.session || `gsc-export-${opt.property.replace(/[^a-z0-9]+/gi, '-').slice(0, 22)}-${process.pid}`
+const session = opt.session || defaultSessionName(opt.property)
 const root = 'https://search.google.com/search-console/'
 const resource = `resource_id=${encodeURIComponent(opt.property)}`
 const reportUrl = (path) => `${root}${path}?${resource}`
@@ -54,13 +156,6 @@ const urls = {
   indexing: [reportUrl('index')],
   sitemaps: [reportUrl('sitemaps')],
   inspect: [reportUrl('')]
-}
-// ISO 3166-1 alpha-2 → alpha-3；显示名由运行时 Intl 对照中文和英文 GSC 界面。
-const isoCodes = 'AW:abw AF:afg AO:ago AI:aia AX:ala AL:alb AD:and AE:are AR:arg AM:arm AS:asm AQ:ata TF:atf AG:atg AU:aus AT:aut AZ:aze BI:bdi BE:bel BJ:ben BF:bfa BD:bgd BG:bgr BH:bhr BS:bhs BA:bih BL:blm SH:shn BY:blr BZ:blz BM:bmu BO:bol BQ:bes BR:bra BB:brb BN:brn BT:btn BV:bvt BW:bwa CF:caf CA:can CC:cck CH:che CL:chl CN:chn CI:civ CM:cmr CD:cod CG:cog CK:cok CO:col KM:com CV:cpv CR:cri CU:cub CW:cuw CX:cxr KY:cym CY:cyp CZ:cze DE:deu DJ:dji DM:dma DK:dnk DO:dom DZ:dza EC:ecu EG:egy ER:eri EH:esh ES:esp EE:est ET:eth FI:fin FJ:fji FK:flk FR:fra FO:fro FM:fsm GA:gab GB:gbr GE:geo GG:ggy GH:gha GI:gib GN:gin GP:glp GM:gmb GW:gnb GQ:gnq GR:grc GD:grd GL:grl GT:gtm GF:guf GU:gum GY:guy HK:hkg HM:hmd HN:hnd HR:hrv HT:hti HU:hun ID:idn IM:imn IN:ind IO:iot IE:irl IR:irn IQ:irq IS:isl IL:isr IT:ita JM:jam JE:jey JO:jor JP:jpn KZ:kaz KE:ken KG:kgz KH:khm KI:kir KN:kna KR:kor XK:unk KW:kwt LA:lao LB:lbn LR:lbr LY:lby LC:lca LI:lie LK:lka LS:lso LT:ltu LU:lux LV:lva MO:mac MF:maf MA:mar MC:mco MD:mda MG:mdg MV:mdv MX:mex MH:mhl MK:mkd ML:mli MT:mlt MM:mmr ME:mne MN:mng MP:mnp MZ:moz MR:mrt MS:msr MQ:mtq MU:mus MW:mwi MY:mys YT:myt NA:nam NC:ncl NE:ner NF:nfk NG:nga NI:nic NU:niu NL:nld NO:nor NP:npl NR:nru NZ:nzl OM:omn PK:pak PA:pan PN:pcn PE:per PH:phl PW:plw PG:png PL:pol PR:pri KP:prk PT:prt PY:pry PS:pse PF:pyf QA:qat RE:reu RO:rou RU:rus RW:rwa SA:sau SD:sdn SN:sen SG:sgp GS:sgs SJ:sjm SB:slb SL:sle SV:slv SM:smr SO:som PM:spm RS:srb SS:ssd ST:stp SR:sur SK:svk SI:svn SE:swe SZ:swz SX:sxm SC:syc SY:syr TC:tca TD:tcd TG:tgo TH:tha TJ:tjk TK:tkl TM:tkm TL:tls TO:ton TT:tto TN:tun TR:tur TV:tuv TW:twn TZ:tza UG:uga UA:ukr UM:umi UY:ury US:usa UZ:uzb VA:vat VC:vct VE:ven VG:vgb VI:vir VN:vnm VU:vut WF:wlf WS:wsm YE:yem ZA:zaf ZM:zmb ZW:zwe'
-const countryNames = new Map()
-for (const pair of isoCodes.split(' ')) {
-  const [alpha2, alpha3] = pair.split(':')
-  for (const locale of ['zh-CN', 'en']) countryNames.set(new Intl.DisplayNames([locale], { type: 'region' }).of(alpha2).toLowerCase(), alpha3)
 }
 function inferredCountries(rows) {
   const ranked = [...rows].sort((a, b) => Number(b[1].replaceAll(',', '')) - Number(a[1].replaceAll(',', '')) || Number(b[2].replaceAll(',', '')) - Number(a[2].replaceAll(',', ''))).slice(0, top)
@@ -83,19 +178,39 @@ if (opt.dryRun) {
 const out = resolve(opt.out)
 mkdirSync(out, { recursive: true })
 function cli(...parts) {
-  const r = spawnSync('opencli', ['browser', "--session", session, '--window', 'dedicated', ...parts], { encoding: 'utf8', timeout: 45000, maxBuffer: 20 * 1024 * 1024 })
+  const r = spawnSync('opencli', ['browser', '--session', session, '--window', 'dedicated', ...parts], { encoding: 'utf8', timeout: 45000, maxBuffer: 20 * 1024 * 1024 })
   if (r.error || r.status !== 0) throw new Error(`opencli ${parts[0]} 失败：${(r.error?.message || r.stderr || r.stdout || `退出码 ${r.status}`).trim().slice(0, 400)}`)
   return r.stdout.trim()
 }
+function cliJson(...parts) {
+  return unwrapOpencliJson(cli(...parts), `opencli ${parts[0]}`)
+}
+function evalJs(expr) {
+  return cliJson('eval', expr)
+}
+function extractPage() {
+  const first = cliJson('extract')
+  if (!first || typeof first !== 'object') throw new Error('opencli extract 未返回页面对象')
+  let content = String(first.content ?? '')
+  let next = first.next_start_char
+  for (let i = 0; i < MAX_EXTRACT_CHUNKS && typeof next === 'number' && next > 0; i++) {
+    const chunk = cliJson('extract', '--start', String(next))
+    if (!chunk || typeof chunk !== 'object' || !chunk.content) break
+    content += chunk.content
+    if (chunk.next_start_char === next) break
+    next = chunk.next_start_char
+  }
+  return { ...first, content }
+}
 function pause(ms = 1000) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms) }
 function extract(url, marker, allowEmpty = false) {
-  try { cli('open', url) } catch (e) {
+  try { cliJson('open', url) } catch (e) {
     // opencli 偶发返回 Navigation rejected，但租约标签已经导航成功；以下读取再裁决。
     if (!e.message.includes('Navigation rejected')) throw e
   }
   for (let n = 0; n < 8; n++) {
     pause(n ? 700 : 1200)
-    const data = JSON.parse(cli('extract'))
+    const data = extractPage()
     if (data.url?.includes('accounts.google.com')) throw new Error('GSC 登录态不可用')
     if (data.url && !data.url.includes('search.google.com/search-console')) throw new Error(`页面跳转到非 GSC：${data.url}`)
     if ((marker instanceof RegExp ? marker.test(data.content || '') : data.content?.includes(marker)) || (allowEmpty && /(?:无数据|No data)/i.test(data.content || '') && data.url === url)) return data
@@ -110,12 +225,8 @@ function save(name, value, lines) {
 }
 function heading(title, source, status) { return [`# ${title}`, '', `- 数据来源：${source}`, `- 抓取时间：${time()}`, `- 完整性：${status}`, ''] }
 function table(cols, rows) { return [`| ${cols.join(' | ')} |`, `|${cols.map(() => '---').join('|')}|`, ...rows.map(r => `| ${r.map(esc).join(' | ')} |`), ''] }
-function pagination(content) {
-  const m = [...content.matchAll(/(?:第\s*)?([\d,]+)\s*[-–]\s*([\d,]+)(?:\s*行)?\s*(?:[，,]\s*共|of)\s*([\d,]+)/gi)].at(-1)
-  return m ? { first: Number(m[1].replaceAll(',', '')), last: Number(m[2].replaceAll(',', '')), total: Number(m[3].replaceAll(',', '')) } : null
-}
 function readTable(index = 0) {
-  return JSON.parse(cli('eval', `(()=>{const t=Array.from(document.querySelectorAll('table')).at(${index});if(!t)return null;let box=t;while(box&&!box.querySelector('[data-paginate]'))box=box.parentElement;return {headers:Array.from(t.querySelectorAll('th')).map(c=>c.getAttribute('data-label')||c.innerText.trim()),rows:Array.from(t.querySelectorAll('tbody tr')).map(r=>Array.from(r.cells).map(c=>c.querySelector('[title^="http"]')?.getAttribute('title')||c.innerText.trim())),footer:box?.innerText.slice(-150)||''}})()`))
+  return evalJs(`(()=>{const t=Array.from(document.querySelectorAll('table')).at(${index});if(!t)return null;let box=t;while(box&&!box.querySelector('[data-paginate]'))box=box.parentElement;return {headers:Array.from(t.querySelectorAll('th')).map(c=>c.getAttribute('data-label')||c.innerText.trim()),rows:Array.from(t.querySelectorAll('tbody tr')).map(r=>Array.from(r.cells).map(c=>c.querySelector('[title^="http"]')?.getAttribute('title')||c.innerText.trim())),footer:box?.innerText.slice(-150)||''}})()`)
 }
 function parsePerf(data, dimension, count) {
   const t = readTable()
@@ -170,8 +281,8 @@ function slices() {
 }
 function indexing() {
   const d = extract(urls.indexing[0], /(?:未编入索引|Not indexed)/i)
-  const counts = JSON.parse(cli('eval', `(()=>{const n={};for(const e of document.querySelectorAll('[title]'))if(['已编入索引','Indexed','未编入索引','Not indexed'].includes(e.title))n[e.title]=Number(e.nextElementSibling?.getAttribute('title')?.replaceAll(',',''));return n})()`))
-  const rows = JSON.parse(cli('eval', `(()=>Array.from(document.querySelectorAll('table tr')).map(r=>r.innerText.trim()))()`))
+  const counts = evalJs(`(()=>{const n={};for(const e of document.querySelectorAll('[title]'))if(['已编入索引','Indexed','未编入索引','Not indexed'].includes(e.title))n[e.title]=Number(e.nextElementSibling?.getAttribute('title')?.replaceAll(',',''));return n})()`) || {}
+  const rows = evalJs(`(()=>Array.from(document.querySelectorAll('table tr')).map(r=>r.innerText.trim()))()`) || []
   const reasons = []
   for (const row of rows) {
     const cells = row.split(/[\n\t]+/).map(x => x.trim()).filter(Boolean)
@@ -182,13 +293,13 @@ function indexing() {
       // GSC 的原因行可点击，但通常没有 <a href>；点该行只做页面导航。
       extract(urls.indexing[0], /(?:未编入索引|Not indexed)/i)
       const click = `(()=>{const r=Array.from(document.querySelectorAll('table tr')).find(r=>r.innerText.trim().startsWith(${JSON.stringify(cells[0])}));if(!r)return false;r.click();return true})()`
-      if (cli('eval', click) !== 'true') throw new Error(`无法打开索引原因：${cells[0]}`)
+      if (!isTruthyEval(evalJs(click))) throw new Error(`无法打开索引原因：${cells[0]}`)
       let detail = null
       // 2026-11-13：某站的「已抓取 - 尚未编入索引」明细 8×0.9s 内未加载完，放宽到 25×1.2s；
       // 仍未加载时只记这一条原因的总数、不丢掉整份汇总（已编入/未编入计数照常输出）。
       for (let n = 0; n < 25; n++) {
         pause(1200)
-        const next = JSON.parse(cli('extract'))
+        const next = extractPage()
         const table = readTable(-1)
         if (next.url?.includes('/index/drilldown') && table?.rows[0]?.[0]?.startsWith('http') && pagination(table.footer)) { detail = next; break }
       }
@@ -213,7 +324,7 @@ function indexing() {
 }
 function sitemaps() {
   const d = extract(urls.sitemaps[0], /(?:已提交的站点地图|Submitted sitemaps)/i)
-  const grid = JSON.parse(cli('eval', `(()=>Array.from(document.querySelectorAll('table tr')).map(r=>Array.from(r.querySelectorAll('td,th')).map(c=>c.innerText.trim())))()`))
+  const grid = evalJs(`(()=>Array.from(document.querySelectorAll('table tr')).map(r=>Array.from(r.querySelectorAll('td,th')).map(c=>c.innerText.trim())))()`) || []
   const headers = grid[0]?.filter(Boolean) || []
   const rows = grid.slice(1).map(r => r.slice(0, headers.length))
   if (!headers.length) throw new Error('未找到站点地图表格')
@@ -237,17 +348,17 @@ function inspect() {
     cli('type', '--nth', '0', box, url)
     pause(1000)
     const option = `(()=>{const u=${JSON.stringify(url)};const e=Array.from(document.querySelectorAll('[role=option]')).find(e=>e.offsetParent&&(e.innerText||'').includes(u));if(!e)return false;e.setAttribute('data-gsc-export-option','1');return true})()`
-    if (cli('eval', option) === 'true') cli('click', '[data-gsc-export-option="1"]')
+    if (isTruthyEval(evalJs(option))) cli('click', '[data-gsc-export-option="1"]')
     else {
       cli('keys', 'Enter')
       pause(900)
       const button = `(()=>{const e=Array.from(document.querySelectorAll('form[role=search] [aria-label]')).find(e=>e.offsetParent&&['搜索','Search'].includes(e.getAttribute('aria-label')));if(!e)return false;e.setAttribute('data-gsc-export-search','1');return true})()`
-      if (cli('eval', button) === 'true') cli('click', '[data-gsc-export-search="1"]')
+      if (isTruthyEval(evalJs(button))) cli('click', '[data-gsc-export-search="1"]')
     }
     let found = null
     for (let n = 0; n < 12; n++) {
       pause(1000)
-      const d = JSON.parse(cli('extract'))
+      const d = extractPage()
       if (d.url?.includes('/inspect?') && d.content.includes(url) && /规范网址|canonical/i.test(d.content)) { found = d; break }
     }
     if (found) {
@@ -272,9 +383,8 @@ const actions = {
   slices,
   indexing, sitemaps, inspect
 }
-const sessions = spawnSync('opencli', ['browser', 'sessions', '-f', 'json'], { encoding: 'utf8', timeout: 10000 })
-if (sessions.status !== 0) throw new Error('无法查询现有 opencli 会话，停止以免误用他人会话')
-if (JSON.parse(sessions.stdout).some(x => x.session === session)) throw new Error(`会话名已被占用：${session}`)
+const activeSessions = listOpencliSessions()
+if (activeSessions.some(x => x.session === session)) throw new Error(`会话名已被占用：${session}`)
 let opened = false
 const results = []
 try {
@@ -296,3 +406,6 @@ try {
 }
 console.log(`汇总：成功 ${results.filter(x => x.ok).length}，失败 ${results.filter(x => !x.ok).length}；行数 ${results.reduce((n,x) => n+x.rows,0)}`)
 if (results.some(x => !x.ok)) process.exitCode = 1
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
