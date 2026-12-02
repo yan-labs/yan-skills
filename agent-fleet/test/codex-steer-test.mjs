@@ -173,7 +173,7 @@ chmodSync(mock, 0o755);
 process.env.AGENT_FLEET_RUNS_DIR = scratch;
 
 let scenarioNumber = 0;
-async function scenario(mode, { backend, say, stop, resume, review = false, low = false, high = false, xhigh = false, max = false, simple = false, sol = false, luna = false, fast = false, grant = '', waitFor = 'turn/start' } = {}) {
+async function scenario(mode, { backend, say, stop, resume, review = false, low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, fast = undefined, noFast = false, grant = '', waitFor = 'turn/start' } = {}) {
   const runId = `codex-${++scenarioNumber}-${mode}-${review ? 'review' : 'code'}`;
   process.env.FLEET_DETACHED_RUN_ID = runId;
   process.env.FLEET_STEER_TEST_MODE = mode;
@@ -183,7 +183,7 @@ async function scenario(mode, { backend, say, stop, resume, review = false, low 
   process.env.FLEET_ROLLOVER_REPORT = join(scratch, `${runId}.report`);
   if (mode.startsWith('rollover')) writeFileSync(process.env.FLEET_ROLLOVER_REPORT, '## 结论\nV1｜未过｜未完成\n');
   const rolloverBrief = mode.startsWith('rollover') ? `\n## 验收\nV1 完成任务｜owner：本单\n` : '';
-  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mock, resume, review, low, high, xhigh, max, simple, sol, luna, fast });
+  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mock, resume, review, low, high, xhigh, max, simple, terra, sol, luna, fast, noFast });
   if (say || stop) {
     for (let attempt = 0; attempt < 500; attempt++) {
       if (existsSync(process.env.FLEET_STEER_TEST_TRACE) && readFileSync(process.env.FLEET_STEER_TEST_TRACE, 'utf8').includes(waitFor)) break;
@@ -268,13 +268,19 @@ try {
   assert.equal(normal.result.numTurns, 1);
   assert(readFileSync(normal.result.logPath, 'utf8').trim().split('\n').map(JSON.parse).length > 1, 'app 日志保持 JSONL 行边界');
   assert.equal(normal.result.usage.total.totalTokens, 17);
+  const expectedSol = resolveCodexModel('sol');
   const threadStart = normal.trace.find(entry => entry.method === 'thread/start');
-  assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, 'gpt-6.1-terra', 'danger-full-access', 'never']);
-  assert.equal('serviceTier' in threadStart.params, false);
+  assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedSol, 'danger-full-access', 'never']);
+  assert.equal(threadStart.params.serviceTier, 'priority');
   assert.equal(normal.record.simple, false);
-  assert.equal(normal.result.serviceTier, null);
+  assert.equal(normal.result.serviceTier, 'priority');
   const defaultExec = await scenario('normal', { backend: 'exec' });
-  assert(!defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.some(arg => arg.startsWith('service_tier=')));
+  assert(defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('service_tier="priority"'));
+  const noFastApp = await scenario('normal', { noFast: true });
+  assert.equal('serviceTier' in noFastApp.trace.find(entry => entry.method === 'thread/start').params, false);
+  assert.equal(noFastApp.result.serviceTier, null);
+  const noFastExec = await scenario('normal', { backend: 'exec', noFast: true });
+  assert(!noFastExec.trace.find(entry => entry.args?.[0] === 'exec').args.some(arg => arg.startsWith('service_tier=')));
   for (const run of [normal, defaultExec]) {
     const args = run.trace.find(entry => entry.args).args;
     assert(args.includes('mcp_servers.node_repl.enabled=false'));
@@ -306,7 +312,16 @@ try {
     }
   }
   for (const mode of ['normal', 'app-fail']) {
-    const run = await scenario(mode, { simple: true });
+    const run = await scenario(mode, { terra: true });
+    assert.equal(run.record.model, 'gpt-6.1-terra');
+    assert.equal(run.record.serviceTier, 'priority');
+    const start = run.trace.find(entry => entry.method === 'thread/start');
+    if (start) assert.equal(start.params.serviceTier, 'priority');
+    const exec = run.trace.find(entry => entry.args?.[0] === 'exec');
+    if (exec) assert(exec.args.includes('service_tier="priority"'));
+  }
+  for (const mode of ['normal', 'app-fail']) {
+    const run = await scenario(mode, { simple: true, noFast: true });
     assert.equal(run.record.model, 'gpt-6.1-terra');
     assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
@@ -333,6 +348,7 @@ try {
   assert.equal(lunaResume.record.serviceTier, null);
   await assert.rejects(runCode({ prompt: 'x', luna: true, review: true }), /--luna.*--review/);
   await assert.rejects(runCode({ prompt: 'x', luna: true, simple: true }), /--luna.*--simple/);
+  await assert.rejects(runCode({ prompt: 'x', luna: true, terra: true }), /--luna.*--terra/);
   const lunaHigh = await scenario('normal', { luna: true, high: true });
   assert.equal(lunaHigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'high');
   assert.equal(lunaHigh.record.high, true);
@@ -346,6 +362,8 @@ try {
   await assert.rejects(runCode({ prompt: 'x', xhigh: true }), /--xhigh.*--luna/);
   await assert.rejects(runCode({ prompt: 'x', max: true }), /--max.*--luna/);
   await assert.rejects(runCode({ prompt: 'x', simple: true, sol: true }), /--sol.*--simple/);
+  await assert.rejects(runCode({ prompt: 'x', terra: true, sol: true }), /--sol.*--terra/);
+  await assert.rejects(runCode({ prompt: 'x', fast: true, noFast: true }), /--fast.*--no-fast/);
   const initial = normal.trace.find(entry => entry.method === 'turn/start');
   assert.equal(initial.params.effort, 'low');
   assert.match(initial.params.input[0].text, /归类：\(a\) Codex 编码\nREPORT: \/tmp\/report\n原任务规则$/);
@@ -481,7 +499,8 @@ try {
 
   const review = await scenario('normal', { review: true });
   assert.equal(review.result.ok, true);
-  assert.equal(review.result.model, 'gpt-6.1-terra');
+  assert.equal(review.result.model, expectedSol);
+  assert.equal(review.result.serviceTier, 'priority');
   assert.equal(review.result.backend, 'codex-app-server');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.sandbox, 'danger-full-access');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.approvalPolicy, 'never');

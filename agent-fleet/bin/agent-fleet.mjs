@@ -56,7 +56,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
-  fleet code <brief文件或文本> [--low|--high|--xhigh|--max] [--simple|--sol|--luna|--astra] [--fast] [--review] [--no-continue] [--cwd dir]
+  fleet code <brief文件或文本> [--low|--high|--xhigh|--max] [--sol|--terra|--simple|--luna|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
@@ -91,7 +91,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json]；wait/tail 支持短名或 runId 前缀。
-code 的 --luna 使用 luna，默认 xhigh，可用 --max，且不开 fast；Terra/Sol 默认 medium；不能与 --simple 或 --review 同用。
+code 默认 Sol + fast（medium）；--terra/--simple 选 Terra，--no-fast 关闭 fast；--luna 默认 xhigh 且不开 fast（可用 --max，不能与 --terra/--simple/--review 同用）。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -453,11 +453,12 @@ async function cmdResume(argv) {
     const args = ['code', extra || '继续完成上次未完成的工作，给出最终结论。',
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
     if ((flags.xhigh || flags.max) && !rec.luna) throw new Error('--xhigh 和 --max 仅用于 --luna。');
-    if (rec.simple) args.push('--simple');
-    if (rec.sol || (familyOf(rec.model) === 'sol' && !rec.simple && !rec.luna)) args.push('--sol');
-    if (rec.luna) args.push('--luna');
-    if (rec.astra || familyOf(rec.model) === 'astra') args.push('--astra');
-    if (rec.serviceTier === 'priority') args.push('--fast');
+    const resumeFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
+      : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
+      : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
+      : 'sol';
+    args.push(resumeFamily === 'terra' ? '--terra' : '--' + resumeFamily);
+    args.push(rec.serviceTier === 'priority' ? '--fast' : '--no-fast');
     const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : flags.xhigh ? 'xhigh' : flags.max ? 'max' : rec.luna && (rec.max || rec.tier === 'max') ? 'max' : rec.luna && (rec.xhigh || rec.tier === 'xhigh') ? 'xhigh' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : null;
     if (selectedEffort) args.push('--' + selectedEffort);
     if (rec.review || flags.review) args.push('--review');
@@ -633,7 +634,7 @@ async function cmdCode(argv) {
           tempRoot: join(homedir(), '.agent-fleet/gcpx/bridge'), fleetBin: join(PKG_ROOT, 'bin/fleet') } });
       workspace.localRepoPath = sourceCwd;
     }
-    result = await runCode({ prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: Boolean(flags.fast), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+    result = await runCode({ prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   } finally { if (workspace) await workspace.close(); }
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
@@ -689,6 +690,8 @@ async function main() {
   try {
     const geminiEffortCommands = new Set(['copy', 'bulk', 'run', 'resume']);
     if (rest.includes('--fast') && !['code', 'gpt'].includes(command)) throw new Error('--fast 仅用于 fleet code。');
+    if (rest.includes('--no-fast') && !['code', 'gpt'].includes(command)) throw new Error('--no-fast 仅用于 fleet code。');
+    if (rest.includes('--fast') && rest.includes('--no-fast')) throw new Error('--fast 和 --no-fast 不能同用。');
     if (rest.includes('--low') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--high') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
     if (['--low', '--high', '--xhigh', '--max'].filter(flag => rest.includes(flag)).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
@@ -696,13 +699,16 @@ async function main() {
     if (rest.includes('--xhigh') && (!geminiEffortCommands.has(command) && (!['code', 'gpt'].includes(command) || !rest.includes('--luna')))) throw new Error('--xhigh 仅用于 --luna 或 Gemini（copy/bulk）。');
     if (rest.includes('--luna')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');
-      if (rest.includes('--simple') || rest.includes('--review')) throw new Error('--luna 不能与 --simple 或 --review 同用。');
+      if (rest.includes('--terra') || rest.includes('--simple') || rest.includes('--review')) throw new Error('--luna 不能与 --terra、--simple 或 --review 同用。');
+    }
+    if (rest.includes('--terra')) {
+      if (!['code', 'gpt'].includes(command)) throw new Error('--terra 仅用于 fleet code（fleet-go --to gpt）。');
     }
     if (rest.includes('--simple')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--simple 仅用于 fleet code（fleet-go --to gpt）。');
     }
-    if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--simple', '--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --simple、--sol 或 --luna 同用。');
-    if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--simple') || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --simple 或 --luna 同用。');
+    if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--terra', '--simple', '--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --terra、--simple、--sol 或 --luna 同用。');
+    if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--terra') || rest.includes('--simple') || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --terra、--simple 或 --luna 同用。');
     if (command === '__supervise') { await supervise(fileURLToPath(import.meta.url)); return; }
     if (['code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
       && !process.env.FLEET_DETACHED_RUN_ID && !rest.includes('--help')) launchArchiveSweep();
@@ -716,7 +722,7 @@ async function main() {
       const text = command === 'run-many' ? '' : resolveBrief(brief);
       const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
-      const selectedModel = ['code', 'gpt'].includes(command) ? resolveCodexModel(flags.astra ? 'astra' : flags.luna ? 'luna' : flags.sol ? 'sol' : 'terra', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
+      const selectedModel = ['code', 'gpt'].includes(command) ? resolveCodexModel(flags.astra ? 'astra' : flags.luna ? 'luna' : (flags.terra || flags.simple) ? 'terra' : 'sol', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,

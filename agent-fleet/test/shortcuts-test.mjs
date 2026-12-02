@@ -35,7 +35,7 @@ try {
   const custom = shortRunOptions('copy', ['--verbose', brief, '--model', 'custom', '--max-turns', '12', '--cwd', scratch, '--system-prompt', '额外']);
   assert(custom.model === 'custom' && custom.maxTurns === 12 && !custom.quiet && custom.cwd === scratch && custom.systemPrompt === '额外', '显式参数覆盖默认值');
   assert(splitShortArgs(['--review', brief]).positionals[0] === brief, '布尔选项在 brief 前也能解析');
-  assert(splitShortArgs(['--simple', '--fast', '--no-fast', brief]).positionals[0] === brief, 'no-fast 不吞掉正文');
+  assert(splitShortArgs(['--terra', '--simple', '--fast', '--no-fast', brief]).positionals[0] === brief, 'terra 与 no-fast 不吞掉正文');
   assert(DEFAULT_EXECUTOR_SYSTEM_PROMPT.includes('禁止调用 Agent/Task 工具，禁止转派任务'), '默认系统提示禁止转派');
   assert(reviewPrompt().includes('你是独立 reviewer'), 'review 模板来自唯一文档段落');
   const missing = await runCode({ prompt: '不发送', cwd: scratch, codexBin: join(scratch, 'missing-codex') });
@@ -59,23 +59,31 @@ printf 'mock codex log\n'
   process.env.FLEET_TEST_ARGS = capturedArgs;
   process.env.FLEET_CODEX_BACKEND = 'exec';
   const code = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, review: true });
-  assert(code.ok && familyOf(code.model) === 'terra' && code.result.trim() === '审查完成', '模拟 Codex 正常结束并读取 result');
+  assert(code.ok && familyOf(code.model) === 'sol' && code.serviceTier === 'priority' && code.result.trim() === '审查完成', '模拟 Codex review 默认 Sol + fast 正常结束并读取 result');
   assert(readFileSync(captured, 'utf8').startsWith(reviewPrompt()) && readFileSync(captured, 'utf8').endsWith('检查文件'), 'review 模板拼在 brief 前');
   assert(readFileSync(code.logPath, 'utf8').includes('mock codex log'), 'Codex stdout 写入同名 log');
   const args = readFileSync(capturedArgs, 'utf8');
-  assert(!args.includes('service_tier='), 'Codex 沿用本机 service_tier 配置，不强制 fast');
+  assert(args.includes('service_tier="priority"'), 'Codex 默认开启 fast (priority)');
   assert(args.includes('model_reasoning_effort=medium') && args.includes('danger-full-access') && args.includes(scratch), 'review 使用 medium、全权限 sandbox 和指定 cwd');
-  const terra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
-  assert(familyOf(terra.model) === 'terra', '普通任务默认 Terra');
+  const solDefault = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
+  assert(familyOf(solDefault.model) === 'sol' && solDefault.serviceTier === 'priority', '普通任务默认 Sol + fast');
+  const noFast = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, noFast: true });
+  assert(familyOf(noFast.model) === 'sol' && noFast.serviceTier === null, '--no-fast 关闭 fast');
+  assert(!readFileSync(capturedArgs, 'utf8').includes('service_tier='), '--no-fast 不传 service_tier');
+  const terra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, terra: true });
+  assert(familyOf(terra.model) === 'terra' && terra.serviceTier === 'priority', '--terra 选择 Terra 且默认 fast');
   const sol = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, sol: true });
   assert(familyOf(sol.model) === 'sol', '--sol 选择 Sol');
   const astra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, astra: true });
-  assert(astra.model === 'gpt-6.2-astra' && astra.family === 'astra', '--astra 选择 Astra');
-  for (const flag of ['simple', 'luna', 'astra']) {
+  assert(astra.model === 'gpt-6.2-astra' && astra.family === 'astra' && astra.serviceTier === 'priority', '--astra 选择 Astra 且默认 fast');
+  for (const flag of ['terra', 'simple', 'luna', 'astra']) {
     let rejected = false;
     try { await runCode({ prompt: 'x', sol: true, [flag]: true }); } catch (error) { rejected = /--sol/.test(error.message); }
     assert(rejected, '--sol 与 ' + flag + ' 互斥');
   }
+  let fastConflict = false;
+  try { await runCode({ prompt: 'x', fast: true, noFast: true }); } catch (error) { fastConflict = /--fast.*--no-fast/.test(error.message); }
+  assert(fastConflict, '--fast 与 --no-fast 互斥');
   delete process.env.FLEET_TEST_CAPTURE;
   delete process.env.FLEET_TEST_ARGS;
 } finally {

@@ -38,7 +38,7 @@ allowed-tools: Bash(fleet-go context*)
 
 | 任务 | 参数 |
 |---|---|
-| 编码、文档、取证、监督 | `--to gpt`（默认 Terra；开放/跨系统/总管加 `--sol`，复杂方案加 `--astra`） |
+| 编码、文档、取证、监督 | `--to gpt`（默认 Sol + fast；显式选 Terra 加 `--terra`，关闭 fast 加 `--no-fast`，复杂方案加 `--astra`） |
 | 只读代码复核 | `--to gpt --review`（或按路由 `--to gemini --auth review --action 只读`） |
 | 文案、翻译、编码、调研、规则重构 | `--to gemini`（批量文案 `--bulk`；非文案单在独立 worktree 用 `agy` 执行，按 brief 授权操作） |
 | 视觉设计、复杂编码、轻量核对 | `--to claude --tier sonnet` / `opus` / `haiku`（架构判断 `executor-fable`） |
