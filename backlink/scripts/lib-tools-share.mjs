@@ -247,7 +247,7 @@ export async function attemptToolSessionReuse({ evalPage, origin, windowMode, cl
     capture = assertToolsShareAvailable(await evalPage(REUSE_PROBE));
   } catch (error) {
     if (error?.code === 'TOOLS_SHARE_BLOCKED') throw error;
-    if (!/No active session|No tab with given id|session.+not found/i.test(String(error?.message || ''))) throw error;
+    if (!/No active session|No tab with given id|session_not_found|session.+not found/i.test(String(error?.message || ''))) throw error;
     return { reused: false, closed: false, reason: 'no-session', capture: null };
   }
   const decision = reuseDecision(capture, { origin, windowMode });

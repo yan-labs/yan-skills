@@ -115,6 +115,13 @@ test('no session at all: fall through to the full launch path unchanged', async 
   assert.equal(got.reason, 'no-session');
 });
 
+test('OpenCLI 2 session_not_found starts a fresh session', async () => {
+  const s = fakeSession({ throws: new Error('{"error":{"code":"session_not_found","message":"Browser session does not exist"}}') });
+  const got = await attemptToolSessionReuse({ ...s, origin: ORIGIN, windowMode: 'foreground' });
+  assert.equal(got.reason, 'no-session');
+  assert.equal(got.closed, false);
+});
+
 test('a blocked panel still throws instead of being read as "just relaunch"', async () => {
   const blocked = new Error('shared proxy blocked');
   blocked.code = 'TOOLS_SHARE_BLOCKED';
