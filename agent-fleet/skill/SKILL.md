@@ -64,7 +64,7 @@ printf '%s\n' "## 入口" "仓库: $PWD" "## 做到什么算完成" "1. 核对 R
 
 ## 参考目录
 
-- [派单纪律](references/dispatch-discipline.md) · 写五段式 brief、质疑机制、独立复核与派单复盘。
+- [派单纪律](references/dispatch-discipline.md) · 写五段式 brief、止损闸门、质疑机制、独立复核与派单复盘。
 - [fleet-go](references/fleet-go.md) · 参数、上下文指针（`--skill` / `context-map.json`）、场景、工作树与改派。
 - [巡检与换班](references/patrol-and-handoff.md) · 巡检、park、无进展监督、长单安全换会话与交班。
 - [评审团](references/review-panel.md) · 难单/久拖/反复返工时的多视角减法评审、触发条件与裁定模板。
