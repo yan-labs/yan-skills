@@ -12,18 +12,22 @@ export function latestModel(models, family) {
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
 }
 export function resolveCodexModel(family, { cachePath = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json'), log = console.error } = {}) {
+  const effectiveFamily = family === 'terra' || family === 'luna' ? 'sol' : family;
+  if (effectiveFamily !== family) log(`[model] ${family} retired; using sol`);
   let model;
-  try { if (family !== 'astra') model = latestModel(JSON.parse(readFileSync(cachePath, 'utf8')).models, family); } catch {}
+  try { if (effectiveFamily !== 'astra') model = latestModel(JSON.parse(readFileSync(cachePath, 'utf8')).models, effectiveFamily); } catch {}
   if (model) return model;
   const config = JSON.parse(readFileSync(new URL('../models.config.json', import.meta.url), 'utf8'));
-  const fallback = config.$codexFallbacks[family];
-  log(`[model] ${family}: cache unavailable; fallback ${fallback}`);
+  const fallback = config.$codexFallbacks[effectiveFamily];
+  log(`[model] ${effectiveFamily}: cache unavailable; fallback ${fallback}`);
   return fallback;
 }
 const catalogs = new Map();
 export async function resolveApiModel(resolved, { fetchModels = fetch, log = console.error } = {}) {
-  const family = familyOf(resolved.model);
+  const rawFamily = familyOf(resolved.model);
   if (resolved.protocol !== 'openai-responses' || !isCodexModel(resolved.model)) return resolved;
+  const family = rawFamily === 'terra' || rawFamily === 'luna' ? 'sol' : rawFamily;
+  if (family !== rawFamily) log(`[model] ${rawFamily} retired; using sol`);
   const key = `${resolved.baseURL}:${resolved.apiKey}`;
   let catalog = catalogs.get(key);
   if (!catalog || catalog.expires < Date.now()) {

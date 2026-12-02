@@ -154,16 +154,18 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   codexBin = process.env.FLEET_CODEX_BIN || 'codex', gcpWorkspace = null, gitTransport = remoteGit }) {
   const wantTerra = Boolean(simple || terra);
   if ([low, high, xhigh, max].filter(Boolean).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
-  if ((xhigh || max) && !luna) throw new Error('--xhigh 和 --max 仅用于 --luna。');
   if (fast && noFast) throw new Error('--fast 和 --no-fast 不能同用。');
   if (astra && (sol || wantTerra || luna)) throw new Error('--astra 不能与 --sol、--terra、--simple 或 --luna 同用。');
   if (sol && (wantTerra || luna)) throw new Error('--sol 不能与 --terra、--simple 或 --luna 同用。');
-  if (luna && (wantTerra || review)) throw new Error('--luna 不能与 --terra、--simple 或 --review 同用。');
-  const effort = max ? 'max' : xhigh ? 'xhigh' : high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || (luna ? 'xhigh' : 'medium');
-  const family = astra ? 'astra' : luna ? 'luna' : wantTerra ? 'terra' : 'sol';
+  if (luna && wantTerra) throw new Error('--luna 不能与 --terra 或 --simple 同用。');
+  if (xhigh || max) throw new Error('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
+  if (wantTerra) console.error('提示：已停派 Terra，改用 Sol。');
+  if (luna) console.error('提示：已停派 Luna，改用 Sol。');
+  const effort = high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || 'medium';
+  const family = astra ? 'astra' : 'sol';
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
-  const effectiveFast = noFast ? false : fast !== undefined ? Boolean(fast) : family !== 'luna';
+  const effectiveFast = noFast ? false : fast !== undefined ? Boolean(fast) : true;
   const serviceTier = effectiveFast ? 'priority' : null;
   const workdir = resolve(cwd);
   const remoteEnvironment = gcpWorkspace ? validateGcpEnvironment(gcpWorkspace.environment) : null;
@@ -184,8 +186,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const taskHeader = prompt.match(/^归类：[^\n]*/m)?.[0] || '';
   const taskGoal = prompt.match(/^## 目标\s*\n([^\n]+)/m)?.[1] || '';
   const documentTask = /文档|文案|写作|翻译|校对|review|复核|审查/i.test(taskHeader) || /^(?:写|撰写|编写|更新|修改|整理|翻译|校对|复核|审查)(?:文档|报告|文章|文案|资料|说明|代码)/.test(taskGoal);
-  const isTerra = family === 'terra';
-  const continueEnabled = (isTerra || (!review && !documentTask)) && !noContinue && process.env.FLEET_NO_CONTINUE !== '1';
+  const continueEnabled = !review && !documentTask && !noContinue && process.env.FLEET_NO_CONTINUE !== '1';
   const waitRule = '外部等待用 fleet park --until <条件> --say <醒后首动作>（长命令用 fleet bg），禁止自行 sleep 轮询；遇方案硬伤/需裁定/需资源发 fleet signal --kind challenge|decision|resource "<说明>"。';
   const basePrompt = review ? reviewPrompt() : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
   const fullPrompt = [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
@@ -255,7 +256,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const metadata = { ...identity, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
-    fallbacks: [], low, high, xhigh, max, simple: wantTerra, terra: wantTerra, sol: family === 'sol', luna, astra, family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
+    fallbacks: [], low, high, xhigh: false, max: false, simple: false, terra: false, sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
   const countedToolIds = new Set();
   let anonToolCalls = 0;
   const countToolCall = (id, isStart) => {
@@ -331,7 +332,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       return;
     }
     const decision = escalationAction({ enabled: process.env.FLEET_SUPERVISION_RESTART === '1',
-      safe, terra: isTerra, restarts: stateView.restarts, hits: stateView.hits });
+      safe, restarts: stateView.restarts });
     if (decision !== 'restart') {
       metadata.supervision.decision = decision;
       return;
@@ -1008,7 +1009,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           let missing = [], judgment;
           if (state.acceptance && !noContinue && process.env.FLEET_NO_CONTINUE !== '1') {
             missing = namedMissing(state);
-          } else if (continueEnabled && (reportPath || isTerra) && (isTerra || !state.conclusion.startsWith('失败'))) {
+          } else if (continueEnabled && reportPath && !state.conclusion.startsWith('失败')) {
             missing = reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages)])] : [];
             if (!missing.length && state.conclusion.startsWith('完成')) {
               judgment = await judgeContinuation({ brief: prompt, report: state.report,

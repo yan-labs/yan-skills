@@ -293,27 +293,31 @@ try {
   assert(denied.trace.find(entry => entry.args).args.includes('mcp_servers.node_repl.enabled=false'));
   const simpleApp = await scenario('normal', { simple: true, fast: true, low: true });
   const simpleStart = simpleApp.trace.find(entry => entry.method === 'thread/start').params;
-  assert.equal(simpleStart.model, 'gpt-6.1-terra');
+  assert.equal(familyOf(simpleStart.model), 'sol');
   assert.equal(simpleStart.serviceTier, 'priority');
   assert.equal(simpleApp.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
   const simpleExec = await scenario('app-fail', { simple: true, fast: true });
   const simpleResume = await scenario('normal', { simple: true, fast: true, resume: 'thread-one' });
   for (const run of [simpleApp, simpleExec, simpleResume]) {
     assert.equal(run.result.ok, true);
-    assert.equal(run.record.simple, true);
-    assert.equal(run.record.model, 'gpt-6.1-terra');
+    assert.equal(run.record.simple, false);
+    assert.equal(run.record.terra, false);
+    assert.equal(run.record.sol, true);
+    assert.equal(familyOf(run.record.model), 'sol');
     assert.equal(run.record.serviceTier, 'priority');
-    assert.match(readFileSync(run.result.resultPath, 'utf8'), /model: gpt-6.1-terra\nservice_tier: priority/);
+    assert.match(readFileSync(run.result.resultPath, 'utf8'), /model: gpt-[\d.]+-sol\nservice_tier: priority/);
     assert.match(formatBriefHuman(buildBrief(run.result)), /service_tier: priority/);
     const args = run.trace.find(entry => entry.args?.[0] === 'exec')?.args;
     if (args) {
-      assert.equal(args[args.indexOf('-m') + 1], 'gpt-6.1-terra');
+      assert.equal(familyOf(args[args.indexOf('-m') + 1]), 'sol');
       assert(args.includes('service_tier="priority"'));
     }
   }
   for (const mode of ['normal', 'app-fail']) {
     const run = await scenario(mode, { terra: true });
-    assert.equal(run.record.model, 'gpt-6.1-terra');
+    assert.equal(familyOf(run.record.model), 'sol');
+    assert.equal(run.record.terra, false);
+    assert.equal(run.record.sol, true);
     assert.equal(run.record.serviceTier, 'priority');
     const start = run.trace.find(entry => entry.method === 'thread/start');
     if (start) assert.equal(start.params.serviceTier, 'priority');
@@ -322,7 +326,7 @@ try {
   }
   for (const mode of ['normal', 'app-fail']) {
     const run = await scenario(mode, { simple: true, noFast: true });
-    assert.equal(run.record.model, 'gpt-6.1-terra');
+    assert.equal(familyOf(run.record.model), 'sol');
     assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
     if (start) assert.equal('serviceTier' in start.params, false);
@@ -331,36 +335,32 @@ try {
   }
   for (const mode of ['normal', 'app-fail']) {
     const run = await scenario(mode, { luna: true });
-    assert.equal(run.result.model, 'gpt-6-luna');
-    assert.equal(buildBrief({ ...run.result, ok: false }).failureReport.executor, 'gpt-6-luna');
-    assert.equal(run.result.serviceTier, null);
-    assert.equal(run.record.luna, true);
+    assert.equal(familyOf(run.result.model), 'sol');
+    assert.equal(familyOf(buildBrief({ ...run.result, ok: false }).failureReport.executor), 'sol');
+    assert.equal(run.result.serviceTier, 'priority');
+    assert.equal(run.record.luna, false);
+    assert.equal(run.record.sol, true);
     const start = run.trace.find(entry => entry.method === 'thread/start');
-    if (start) { assert.equal(start.params.model, 'gpt-6-luna'); assert.equal(start.params.serviceTier, undefined); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh'); }
+    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, 'priority'); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'medium'); }
     const exec = run.trace.find(entry => entry.args?.[0] === 'exec');
-    if (exec) { assert(exec.args.includes('gpt-6-luna')); assert(exec.args.includes('model_reasoning_effort=xhigh')); assert(!exec.args.some(arg => arg.startsWith('service_tier='))); }
+    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=medium')); assert(exec.args.includes('service_tier="priority"')); }
   }
-  const lunaFast = await scenario('normal', { luna: true, fast: true, low: true });
-  assert.equal(lunaFast.trace.find(entry => entry.method === 'thread/start').params.serviceTier, 'priority');
-  assert.equal(lunaFast.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
+  const lunaNoFast = await scenario('normal', { luna: true, noFast: true, low: true });
+  assert.equal('serviceTier' in lunaNoFast.trace.find(entry => entry.method === 'thread/start').params, false);
+  assert.equal(lunaNoFast.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
   const lunaResume = await scenario('normal', { luna: true, resume: 'thread-one' });
-  assert.equal(lunaResume.record.model, 'gpt-6-luna');
-  assert.equal(lunaResume.record.serviceTier, null);
-  await assert.rejects(runCode({ prompt: 'x', luna: true, review: true }), /--luna.*--review/);
+  assert.equal(familyOf(lunaResume.record.model), 'sol');
+  assert.equal(lunaResume.record.serviceTier, 'priority');
   await assert.rejects(runCode({ prompt: 'x', luna: true, simple: true }), /--luna.*--simple/);
   await assert.rejects(runCode({ prompt: 'x', luna: true, terra: true }), /--luna.*--terra/);
   const lunaHigh = await scenario('normal', { luna: true, high: true });
   assert.equal(lunaHigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'high');
   assert.equal(lunaHigh.record.high, true);
-  const lunaXhigh = await scenario('normal', { luna: true, xhigh: true });
-  assert.equal(lunaXhigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
-  assert.equal(lunaXhigh.record.xhigh, true);
-  const lunaMax = await scenario('normal', { luna: true, max: true });
-  assert.equal(lunaMax.trace.find(entry => entry.method === 'turn/start').params.effort, 'max');
-  assert.equal(lunaMax.record.max, true);
   for (const options of [{ low: true, high: true }, { luna: true, low: true, xhigh: true }, { luna: true, high: true, xhigh: true }, { luna: true, low: true, max: true }, { luna: true, high: true, max: true }, { luna: true, xhigh: true, max: true }]) await assert.rejects(runCode({ prompt: 'x', ...options }), /不能同用/);
-  await assert.rejects(runCode({ prompt: 'x', xhigh: true }), /--xhigh.*--luna/);
-  await assert.rejects(runCode({ prompt: 'x', max: true }), /--max.*--luna/);
+  await assert.rejects(runCode({ prompt: 'x', xhigh: true }), /Luna 已停派/);
+  await assert.rejects(runCode({ prompt: 'x', max: true }), /Luna 已停派/);
+  await assert.rejects(runCode({ prompt: 'x', luna: true, xhigh: true }), /Luna 已停派/);
+  await assert.rejects(runCode({ prompt: 'x', luna: true, max: true }), /Luna 已停派/);
   await assert.rejects(runCode({ prompt: 'x', simple: true, sol: true }), /--sol.*--simple/);
   await assert.rejects(runCode({ prompt: 'x', terra: true, sol: true }), /--sol.*--terra/);
   await assert.rejects(runCode({ prompt: 'x', fast: true, noFast: true }), /--fast.*--no-fast/);

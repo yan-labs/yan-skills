@@ -116,6 +116,6 @@ export function createSupervision(start, { production = false, previous = {} } =
   };
 }
 
-export function escalationAction({ enabled, safe, restarts, terra, hits }) {
-  return enabled && safe && restarts < 2 && !(terra && hits.includes('stalled')) ? 'restart' : '交主会话';
+export function escalationAction({ enabled, safe, restarts }) {
+  return enabled && safe && restarts < 2 ? 'restart' : '交主会话';
 }

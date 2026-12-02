@@ -56,7 +56,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
-  fleet code <brief文件或文本> [--low|--high|--xhigh|--max] [--sol|--terra|--simple|--luna|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
+  fleet code <brief文件或文本> [--low|--high] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
@@ -91,7 +91,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json]；wait/tail 支持短名或 runId 前缀。
-code 默认 Sol + fast（medium）；--terra/--simple 选 Terra，--no-fast 关闭 fast；--luna 默认 xhigh 且不开 fast（可用 --max，不能与 --terra/--simple/--review 同用）。
+code 默认 Sol + fast（medium），--no-fast 关闭 fast，复杂方案用 --astra；已停派 Terra（--terra/--simple）与 Luna（--luna），传入将提示并改用 Sol。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -452,14 +452,20 @@ async function cmdResume(argv) {
     const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
     const args = ['code', extra || '继续完成上次未完成的工作，给出最终结论。',
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
-    if ((flags.xhigh || flags.max) && !rec.luna) throw new Error('--xhigh 和 --max 仅用于 --luna。');
-    const resumeFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
+    if (flags.xhigh || flags.max) throw new Error('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
+    const rawFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
       : 'sol';
-    args.push(resumeFamily === 'terra' ? '--terra' : '--' + resumeFamily);
-    args.push(rec.serviceTier === 'priority' ? '--fast' : '--no-fast');
-    const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : flags.xhigh ? 'xhigh' : flags.max ? 'max' : rec.luna && (rec.max || rec.tier === 'max') ? 'max' : rec.luna && (rec.xhigh || rec.tier === 'xhigh') ? 'xhigh' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : null;
+    const upgradedRetired = rawFamily === 'terra' || rawFamily === 'luna';
+    if (rawFamily === 'terra') console.error('提示：原任务使用 Terra，已停派，续跑改用 Sol。');
+    if (rawFamily === 'luna') console.error('提示：原任务使用 Luna，已停派，续跑改用 Sol。');
+    const resumeFamily = rawFamily === 'astra' ? 'astra' : 'sol';
+    args.push('--' + resumeFamily);
+    // 已停派档位升 Sol 时按 Sol 默认开 fast，只有记录里显式 --no-fast 才保持关闭。
+    const resumeFast = rec.noFast ? false : (rec.serviceTier === 'priority' || upgradedRetired);
+    args.push(resumeFast ? '--fast' : '--no-fast');
+    const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : null;
     if (selectedEffort) args.push('--' + selectedEffort);
     if (rec.review || flags.review) args.push('--review');
     const name = flags.name ?? rec.name;
@@ -471,7 +477,8 @@ async function cmdResume(argv) {
       try { await cmdCode(args); } catch (err) { process.exitCode = 1; throw err; } finally { await finish(); }
       return;
     }
-    const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd, model: rec.model,
+    const resumedModel = resolveCodexModel(resumeFamily, { log: () => {} });
+    const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd, model: resumedModel,
       review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']) });
     if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
     return;
@@ -555,7 +562,7 @@ async function cmdTeam() {
   const key = name => process.env[name] ? '已配置' : '未配置';
   console.log('产品  | 擅长 | 派用者重派顺位 | 当前可用性');
   console.log(`gpt   | 编码、调研、只读复核 | 失败由派单方改派 | Codex ${available(codex)}`);
-  console.log(`openai| ChatGPT API组织额度，默认 GPT-6.1 Sol | 官方 Responses API + 原 Agent SDK | OPENAI_CREDIT_API_KEY ${key('OPENAI_CREDIT_API_KEY')}`);
+  console.log(`openai| ChatGPT API组织额度，默认 Sol | 官方 Responses API + 原 Agent SDK | OPENAI_CREDIT_API_KEY ${key('OPENAI_CREDIT_API_KEY')}`);
   console.log(`claude| 官方端点，每月 API 赠送额度 | ANTHROPIC_CREDIT_API_KEY ${key('ANTHROPIC_CREDIT_API_KEY')}`);
   console.log(`grok  | 视频与图片、X 平台、编码、检索调研、成人题材 | 由派用者决定 | grok models ${available(grok)}`);
   console.log('gemini| 文案、调研、编码及批量 | agy 订阅 CLI，失败由派单方改派');
@@ -695,11 +702,11 @@ async function main() {
     if (rest.includes('--low') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--high') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
     if (['--low', '--high', '--xhigh', '--max'].filter(flag => rest.includes(flag)).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
-    if (rest.includes('--max') && (command !== 'resume' && (!['code', 'gpt'].includes(command) || !rest.includes('--luna')))) throw new Error('--max 仅用于 --luna。');
-    if (rest.includes('--xhigh') && (!geminiEffortCommands.has(command) && (!['code', 'gpt'].includes(command) || !rest.includes('--luna')))) throw new Error('--xhigh 仅用于 --luna 或 Gemini（copy/bulk）。');
+    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
+    if (rest.includes('--xhigh') && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于原 Luna 或 Gemini（copy/bulk），Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
     if (rest.includes('--luna')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');
-      if (rest.includes('--terra') || rest.includes('--simple') || rest.includes('--review')) throw new Error('--luna 不能与 --terra、--simple 或 --review 同用。');
+      if (rest.includes('--terra') || rest.includes('--simple')) throw new Error('--luna 不能与 --terra 或 --simple 同用。');
     }
     if (rest.includes('--terra')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--terra 仅用于 fleet code（fleet-go --to gpt）。');
@@ -722,7 +729,16 @@ async function main() {
       const text = command === 'run-many' ? '' : resolveBrief(brief);
       const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
-      const selectedModel = ['code', 'gpt'].includes(command) ? resolveCodexModel(flags.astra ? 'astra' : flags.luna ? 'luna' : (flags.terra || flags.simple) ? 'terra' : 'sol', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
+      const isCodeCmd = ['code', 'gpt'].includes(command);
+      const retiredCodexFlag = isCodeCmd && (flags.terra || flags.simple || flags.luna);
+      if (retiredCodexFlag && !flags.attach) {
+        if (flags.terra || flags.simple) console.error('提示：已停派 Terra，改用 Sol。');
+        if (flags.luna) console.error('提示：已停派 Luna，改用 Sol。');
+      }
+      const launchArgs = retiredCodexFlag
+        ? [...args.filter(a => !['--terra', '--simple', '--luna'].includes(a)), '--sol']
+        : args;
+      const selectedModel = isCodeCmd ? resolveCodexModel(flags.astra ? 'astra' : 'sol', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,
@@ -736,7 +752,7 @@ async function main() {
       if (flags.attach) {
         finishAttached = await enterAttachedSlot(launchOptions);
       } else {
-        const runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...args], launchOptions);
+        const runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
         if (!flags['no-wait']) process.exitCode = await waitDetached(runId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
         return;
       }

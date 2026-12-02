@@ -177,6 +177,8 @@ try {
     r = preview();
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /已自动带场景 editor/);
+    assert.match(r.stderr, /场景默认档位 Terra 已停派，改用 Sol/);
+    assert.match(r.stderr, /模型：sol \/ .* \/ fast/);
     assert.match(r.stdout, /动作: 改代码/);
     r = preview('--goal', 'API TEST 发布');
     assert.equal(r.status, 1);
@@ -186,7 +188,8 @@ try {
     assert.match(r.stdout, /api 专用入口[\s\S]*editor 专用入口/);
     assert.match(r.stdout, /动作: 只读/);
     assert.doesNotMatch(r.stdout, /发布全流程|允许在本地分支提交/);
-    assert.match(r.stderr, /模型：terra/);
+    assert.match(r.stderr, /已停派 Terra，改用 Sol/);
+    assert.match(r.stderr, /模型：sol/);
     r = preview('--scene', 'none');
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /项目派单经验：/);
@@ -862,7 +865,7 @@ except ValueError:
     const old=run(['new','old','--kind','code']); assert.equal(old.status,1); assert.match(old.stderr,/--to/); assert.match(old.stderr,/修改后重跑：fleet-go new/);
     assert.equal(run(['new','bad','--to','gpt','--tier','opus','--goal','任务','--dry-run']).status,1);
   });
-  test('默认 Sol + fast、--terra/--simple/--no-fast、组合限制及 relaunch/amend 保留档位', () => {
+  test('GPT 最低 Sol + fast、停派 Terra/Luna 自动升 Sol、--no-fast 及 relaunch/amend 兼容', () => {
     const normal = run(['new','normal-mode','--to','gpt','--goal','x','--dry-run']);
     assert.equal(normal.status, 0, normal.stderr);
     assert(normal.stderr.includes('--sol') && normal.stderr.includes('--fast'));
@@ -870,9 +873,14 @@ except ValueError:
     assert.match(normal.stderr, /（Sol \/ fast）/);
     const terraPreview = run(['new','terra-preview','--to','gpt','--terra','--goal','x','--dry-run']);
     assert.equal(terraPreview.status, 0, terraPreview.stderr);
-    assert(terraPreview.stderr.includes('--terra') && terraPreview.stderr.includes('--fast'));
-    assert.match(terraPreview.stderr, /模型：terra \/ .* \/ fast/);
-    assert.match(terraPreview.stderr, /（Terra \/ fast）/);
+    assert.match(terraPreview.stderr, /已停派 Terra，改用 Sol/);
+    assert(terraPreview.stderr.includes('--sol') && terraPreview.stderr.includes('--fast') && !terraPreview.stderr.includes('--terra'));
+    assert.match(terraPreview.stderr, /模型：sol \/ .* \/ fast/);
+    assert.match(terraPreview.stderr, /（Sol \/ fast）/);
+    const patrolPreview = spawnSync(script, ['new','patrol-preview','--to','gpt','--on','local','--local-reason','test fixture','--scene','snapshot-patrol','--goal','巡检','--body','-','--dry-run'], { encoding: 'utf8', env, input: '## 入口\n仓库: /tmp\n时间窗: 10:00–10:30\n' });
+    assert.equal(patrolPreview.status, 0, patrolPreview.stderr);
+    assert(patrolPreview.stderr.includes('--sol') && patrolPreview.stderr.includes('--fast') && !patrolPreview.stderr.includes('--terra'));
+    assert.match(patrolPreview.stderr, /模型：sol \/ .* \/ fast/);
     const noFastPreview = run(['new','no-fast-preview','--to','gpt','--no-fast','--goal','x','--dry-run']);
     assert.equal(noFastPreview.status, 0, noFastPreview.stderr);
     assert(noFastPreview.stderr.includes('--sol') && noFastPreview.stderr.includes('--no-fast') && !noFastPreview.stderr.includes('--fast '));
@@ -880,30 +888,45 @@ except ValueError:
     assert.equal(run(['new','fast-conflict','--to','gpt','--fast','--no-fast','--goal','x','--dry-run']).status, 1);
     const simple = run(['new','simple-mode','--to','gpt','--simple','--low','--goal','x','--no-launch']);
     assert.equal(simple.status, 0, simple.stderr);
+    assert.match(simple.stderr, /已停派 Terra，改用 Sol/);
     const simplePath = join(home,'.agent-fleet/reports', report.split('/').at(-2), 'simple-mode.brief.md');
     const simpleMetaPath = simplePath.replace(/\.md$/,'.json');
-    const oldMeta = JSON.parse(readFileSync(simpleMetaPath,'utf8'));
-    assert.equal(oldMeta.simple, true);
-    assert.equal(oldMeta.terra, true);
-    assert.equal(oldMeta.fast, true);
-    delete oldMeta.fast;
-    delete oldMeta['no-fast'];
-    writeFileSync(simpleMetaPath, JSON.stringify(oldMeta));
+    const savedSimple = JSON.parse(readFileSync(simpleMetaPath,'utf8'));
+    assert.equal(savedSimple.tier, 'sol');
+    assert.equal(savedSimple.sol, true);
+    assert.equal(savedSimple.simple, false);
+    assert.equal(savedSimple.terra, false);
+    assert.equal(savedSimple.fast, true);
+    // 模拟旧 Terra brief（升级前保存的 tier=terra/simple=true 且未设 no-fast）：relaunch 自动升 Sol + fast
+    const legacyTerraMeta = { ...savedSimple, tier: 'terra', terra: true, simple: true, sol: false };
+    delete legacyTerraMeta.fast;
+    delete legacyTerraMeta['no-fast'];
+    writeFileSync(simpleMetaPath, JSON.stringify(legacyTerraMeta));
     writeFileSync(states,'[]'); reset();
-    assert.equal(run(['relaunch','simple-mode']).status, 7);
-    assert(history().at(-1).args.includes('--terra'));
-    assert(!history().at(-1).args.includes('--fast'));
-    assert(history().at(-1).args.includes('--no-fast'));
+    const upgradedRelaunch = run(['relaunch','simple-mode']);
+    assert.equal(upgradedRelaunch.status, 7, upgradedRelaunch.stderr);
+    assert.match(upgradedRelaunch.stderr, /旧单档位 Terra 已停派，自动升为 Sol/);
+    assert(history().at(-1).args.includes('--sol'));
+    assert(!history().at(-1).args.includes('--terra'));
+    assert(history().at(-1).args.includes('--fast'));
     assert(history().at(-1).args.includes('--low'));
+    assert.equal(JSON.parse(readFileSync(simpleMetaPath,'utf8')).tier, 'sol');
+    assert.equal(JSON.parse(readFileSync(simpleMetaPath,'utf8')).reroute_reason, 'relaunch:tier:terra->sol');
+    // 模拟旧 Terra brief 通过 amend --say 续做：同样自动升 Sol + fast
+    writeFileSync(simpleMetaPath, JSON.stringify(legacyTerraMeta));
     reset();
-    assert.equal(run(['amend','simple-mode','继续','--say']).status, 7);
-    assert(history().at(-1).args.includes('--terra'));
-    assert(!history().at(-1).args.includes('--fast'));
+    const upgradedAmend = run(['amend','simple-mode','继续','--say']);
+    assert.equal(upgradedAmend.status, 7, upgradedAmend.stderr);
+    assert.match(upgradedAmend.stderr, /旧单档位 Terra 已停派，自动升为 Sol/);
+    assert(history().at(-1).args.includes('--sol'));
+    assert(!history().at(-1).args.includes('--terra'));
+    assert(history().at(-1).args.includes('--fast'));
     const noFast = run(['new','no-fast-mode','--to','gpt','--terra','--no-fast','--goal','x','--no-launch']);
     assert.equal(noFast.status, 0, noFast.stderr);
     for (const args of [['relaunch','no-fast-mode'], ['amend','no-fast-mode','继续','--say']]) {
       reset(); assert.equal(run(args).status, 7);
-      assert(history().at(-1).args.includes('--terra'));
+      assert(history().at(-1).args.includes('--sol'));
+      assert(!history().at(-1).args.includes('--terra'));
       assert(history().at(-1).args.includes('--no-fast'));
       assert(!history().at(-1).args.includes('--fast'));
     }
@@ -916,7 +939,7 @@ except ValueError:
     const fast = run(['new','fast-mode','--to','gpt','--simple','--fast','--goal','x','--no-launch']);
     assert.equal(fast.status, 0, fast.stderr);
     for (const args of [['relaunch','fast-mode'], ['amend','fast-mode','继续','--say']]) {
-      reset(); assert.equal(run(args).status, 7); assert(history().at(-1).args.includes('--fast'));
+      reset(); assert.equal(run(args).status, 7); assert(history().at(-1).args.includes('--sol') && history().at(-1).args.includes('--fast'));
     }
     const solFast = run(['new','sol-fast','--to','gpt','--fast','--goal','x','--dry-run']);
     assert.equal(solFast.status, 0);
@@ -932,7 +955,8 @@ except ValueError:
     assert(review.stderr.includes('--sol') && review.stderr.includes('--review') && review.stderr.includes('--fast'));
     const reviewTerra = run(['new','review-terra','--to','gpt','--terra','--review','--goal','x','--dry-run']);
     assert.equal(reviewTerra.status, 0);
-    assert(reviewTerra.stderr.includes('--terra') && reviewTerra.stderr.includes('--review') && reviewTerra.stderr.includes('--fast'));
+    assert.match(reviewTerra.stderr, /已停派 Terra，改用 Sol/);
+    assert(reviewTerra.stderr.includes('--sol') && reviewTerra.stderr.includes('--review') && reviewTerra.stderr.includes('--fast') && !reviewTerra.stderr.includes('--terra'));
     assert.equal(run(['new','review-sol','--to','gpt','--sol','--review','--goal','x','--dry-run']).status, 0);
     reset();
     assert.equal(run(['relaunch','simple-mode','--to','claude']).status, 7);
@@ -941,9 +965,9 @@ except ValueError:
     assert.equal(run(['relaunch','simple-mode','--to','gpt']).status, 7);
     assert(history().at(-1).args.includes('--sol') && history().at(-1).args.includes('--fast'));
   });
-  test('默认 Sol、显式 Terra/Sol、旧任务迁移及互斥', () => {
+  test('默认 Sol、已停派 Terra/Luna 升 Sol、旧任务迁移及互斥', () => {
     const dir=path.slice(0,path.lastIndexOf('/'));
-    for (const [name,flags,tier,wantFast] of [['default-tier',[],'sol',true],['sol-tier',['--sol'],'sol',true],['terra-tier',['--terra'],'terra',true],['luna-tier',['--luna'],'luna',false],['astra-tier',['--astra'],'astra',true]]) {
+    for (const [name,flags,tier,wantFast] of [['default-tier',[],'sol',true],['sol-tier',['--sol'],'sol',true],['terra-tier',['--terra'],'sol',true],['luna-tier',['--luna'],'sol',true],['astra-tier',['--astra'],'astra',true]]) {
       const preview=run(['new',name,'--to','gpt',...flags,'--goal','x','--dry-run']);
       assert.equal(preview.status,0,preview.stderr);
       assert(preview.stderr.includes('--'+tier));
@@ -953,9 +977,9 @@ except ValueError:
       assert.equal(saved.tier,tier);
       assert.equal(saved.fast,wantFast);
     }
-    const legacy=join(dir,'default-tier.brief.json'); const old=JSON.parse(readFileSync(legacy,'utf8')); delete old.tier; old.simple=false; old.terra=false; old.luna=false; writeFileSync(legacy,JSON.stringify(old));
-    assert.equal(run(['amend','default-tier','保留旧档']).status,0); assert.equal(JSON.parse(readFileSync(legacy,'utf8')).tier,'sol');
-    delete old.tier; writeFileSync(legacy,JSON.stringify(old));
+    const legacy=join(dir,'default-tier.brief.json'); const old=JSON.parse(readFileSync(legacy,'utf8')); delete old.tier; old.simple=true; old.terra=true; old.luna=false; writeFileSync(legacy,JSON.stringify(old));
+    assert.equal(run(['amend','default-tier','升级旧档']).status,0); assert.equal(JSON.parse(readFileSync(legacy,'utf8')).tier,'sol');
+    delete old.tier; old.simple=true; old.terra=true; writeFileSync(legacy,JSON.stringify(old));
     reset(); assert.equal(run(['relaunch','default-tier']).status,7); assert(history().at(-1).args.includes('--sol')); assert.equal(JSON.parse(readFileSync(legacy,'utf8')).tier,'sol');
     for (const action of ['relaunch','amend']) {
       const cmd=action==='relaunch'?[action,'default-tier']:[action,'default-tier','切换'];
@@ -976,62 +1000,53 @@ except ValueError:
     }
     reset(); assert.equal(run(['relaunch','default-tier']).status,7); assert(history().at(-1).args.includes('--astra'));
   });
-  test('luna 新建、重派和修订保留模型及冲突限制', () => {
-    assert.equal(run(['new','luna-mode','--to','gpt','--luna','--low','--goal','x','--no-launch']).status, 0);
+  test('luna 停派：自动升 Sol + fast、拒绝 --xhigh/--max、旧 Luna 记录重派清掉 max', () => {
+    const lunaNew = run(['new','luna-mode','--to','gpt','--luna','--low','--goal','x','--no-launch']);
+    assert.equal(lunaNew.status, 0, lunaNew.stderr);
+    assert.match(lunaNew.stderr, /已停派 Luna，改用 Sol/);
     const metaPath = join(home,'.agent-fleet/reports', report.split('/').at(-2), 'luna-mode.brief.json');
-    assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).luna, true);
-    assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).low, true);
-    assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).fast, false);
+    const saved = JSON.parse(readFileSync(metaPath,'utf8'));
+    assert.equal(saved.tier, 'sol');
+    assert.equal(saved.luna, false);
+    assert.equal(saved.sol, true);
+    assert.equal(saved.low, true);
+    assert.equal(saved.fast, true);
     for (const args of [['relaunch','luna-mode'], ['amend','luna-mode','继续','--say']]) {
-      reset(); assert.equal(run(args).status, 7); assert(history().at(-1).args.includes('--luna')); assert(history().at(-1).args.includes('--low')); assert(!history().at(-1).args.includes('--fast'));
+      reset(); assert.equal(run(args).status, 7); assert(history().at(-1).args.includes('--sol')); assert(history().at(-1).args.includes('--low')); assert(history().at(-1).args.includes('--fast'));
     }
-    for (const option of ['--terra','--simple','--review']) {
+    for (const option of ['--terra','--simple']) {
       const r = run(['new','bad-luna','--to','gpt','--luna',option,'--goal','x','--dry-run']);
-      assert.equal(r.status,1); assert.match(r.stderr,/--luna/);
+      assert.equal(r.status,1); assert.match(r.stderr,/不能同用/);
     }
-    assert.equal(run(['new','luna-relaunch','--to','gpt','--goal','x','--no-launch']).status,0);
-    reset(); assert.equal(run(['relaunch','luna-relaunch','--luna']).status,7); assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--fast'));
-    reset(); assert.equal(run(['relaunch','luna-relaunch']).status,7); assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--fast'));
-    assert.equal(run(['new','luna-amend','--to','gpt','--goal','x','--no-launch']).status,0);
-    reset(); assert.equal(run(['amend','luna-amend','改用','--luna','--say']).status,7); assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--fast'));
-    assert.equal(run(['new','luna-high','--to','gpt','--luna','--high','--goal','x','--no-launch']).status,0);
-    reset(); assert.equal(run(['relaunch','luna-high']).status,7); assert(history().at(-1).args.includes('--high'));
-    assert.equal(run(['new','luna-low-upgrade','--to','gpt','--luna','--low','--goal','x','--no-launch']).status,0);
-    reset(); assert.equal(run(['relaunch','luna-low-upgrade','--high']).status,7); assert(history().at(-1).args.includes('--high')); assert(!history().at(-1).args.includes('--low'));
-    assert.equal(run(['new','luna-conflict','--to','gpt','--low','--high','--goal','x','--dry-run']).status,1);
-    assert.equal(run(['new','luna-xhigh','--to','gpt','--luna','--xhigh','--goal','x','--no-launch']).status,0);
-    for (const args of [['relaunch','luna-xhigh'], ['amend','luna-xhigh','继续','--say']]) { reset(); assert.equal(run(args).status,7); assert(history().at(-1).args.includes('--xhigh')); }
-    for (const opts of [['--xhigh'], ['--luna','--low','--xhigh'], ['--luna','--high','--xhigh']]) assert.equal(run(['new','bad-xhigh','--to','gpt',...opts,'--goal','x','--dry-run']).status,1);
-    assert.equal(run(['new','luna-max','--to','gpt','--luna','--max','--goal','x','--no-launch']).status,0);
-    for (const args of [['relaunch','luna-max'], ['amend','luna-max','继续','--say']]) { reset(); assert.equal(run(args).status,7); assert(history().at(-1).args.includes('--max')); }
-    reset(); assert.equal(run(['relaunch','luna-max','--low']).status,7); assert(history().at(-1).args.includes('--low')); assert(!history().at(-1).args.includes('--max'));
-    reset(); assert.equal(run(['amend','luna-max','切换','--max','--say']).status,7); assert(history().at(-1).args.includes('--max')); assert(!history().at(-1).args.includes('--low'));
-    assert.equal(run(['relaunch','luna-max','--low','--max']).status,1);
-    assert.equal(run(['amend','luna-max','冲突','--low','--max','--say']).status,1);
-    for (const opts of [['--max'], ['--luna','--low','--max'], ['--luna','--high','--max'], ['--luna','--xhigh','--max']]) assert.equal(run(['new','bad-max','--to','gpt',...opts,'--goal','x','--dry-run']).status,1);
-    const lunaFast = run(['new','luna-fast','--to','gpt','--luna','--fast','--goal','x','--dry-run']);
-    assert.equal(lunaFast.status,0);
-    assert(lunaFast.stderr.includes('--luna') && lunaFast.stderr.includes('--fast'));
+    for (const opts of [['--xhigh'], ['--max'], ['--luna','--xhigh'], ['--luna','--max'], ['--low','--high']]) {
+      assert.equal(run(['new','bad-effort','--to','gpt',...opts,'--goal','x','--dry-run']).status,1);
+    }
+    // 旧 Luna + max brief 通过 relaunch / amend 自动升 Sol + fast 并清掉 max/xhigh
+    writeFileSync(metaPath, JSON.stringify({ ...saved, tier: 'luna', luna: true, sol: false, max: true, xhigh: false, low: false, fast: false, 'no-fast': false }));
+    reset();
+    const legacyLunaRelaunch = run(['relaunch','luna-mode']);
+    assert.equal(legacyLunaRelaunch.status, 7, legacyLunaRelaunch.stderr);
+    assert.match(legacyLunaRelaunch.stderr, /旧单档位 Luna 已停派，自动升为 Sol/);
+    assert(history().at(-1).args.includes('--sol') && history().at(-1).args.includes('--fast'));
+    assert(!history().at(-1).args.includes('--luna') && !history().at(-1).args.includes('--max'));
+    assert.equal(JSON.parse(readFileSync(metaPath,'utf8')).max, false);
   });
-  test('显式模型和推理档位覆盖并保存旧值', () => {
+  test('显式模型和推理档位覆盖并保存旧值（已停派档位均落 Sol）', () => {
     for (const action of ['relaunch', 'amend']) {
       const name = 'switch-' + action;
       const metaPath = join(home,'.agent-fleet/reports', report.split('/').at(-2), name + '.brief.json');
       const invoke = (...flags) => action === 'relaunch' ? run([action,name,...flags]) : run([action,name,'切换档位',...flags,'--say']);
       assert.equal(run(['new',name,'--to','gpt','--simple','--low','--goal','x','--no-launch']).status,0);
-      reset(); let r = invoke('--luna','--high'); assert.equal(r.status,7,r.stderr);
+      reset(); let r = invoke('--astra','--high'); assert.equal(r.status,7,r.stderr);
       let meta = JSON.parse(readFileSync(metaPath,'utf8'));
-      assert.equal(meta.luna,true); assert.equal(meta.simple,false); assert.equal(meta.terra,false); assert.equal(meta.high,true); assert.equal(meta.low,false);
-      assert(history().at(-1).args.includes('--luna')); assert(!history().at(-1).args.includes('--terra'));
+      assert.equal(meta.astra,true); assert.equal(meta.sol,false); assert.equal(meta.simple,false); assert.equal(meta.terra,false); assert.equal(meta.high,true); assert.equal(meta.low,false);
+      assert(history().at(-1).args.includes('--astra')); assert(!history().at(-1).args.includes('--sol'));
       reset(); r = invoke('--simple','--low'); assert.equal(r.status,7,r.stderr);
+      assert.match(r.stderr, /已停派 Terra，改用 Sol/);
       meta = JSON.parse(readFileSync(metaPath,'utf8'));
-      assert.equal(meta.simple,true); assert.equal(meta.terra,true); assert.equal(meta.luna,false); assert.equal(meta.low,true); assert.equal(meta.high,false);
-      assert(history().at(-1).args.includes('--terra')); assert(!history().at(-1).args.includes('--luna'));
-      reset(); r = invoke('--luna','--max'); assert.equal(r.status,7,r.stderr);
-      reset(); r = invoke('--terra'); assert.equal(r.status,7,r.stderr);
-      meta = JSON.parse(readFileSync(metaPath,'utf8'));
-      assert.equal(meta.max,false); assert(!history().at(-1).args.includes('--max'));
-      reset(); assert.equal(run(['relaunch',name]).status,7); assert(history().at(-1).args.includes('--terra'));
+      assert.equal(meta.sol,true); assert.equal(meta.simple,false); assert.equal(meta.terra,false); assert.equal(meta.astra,false); assert.equal(meta.low,true); assert.equal(meta.high,false);
+      assert(history().at(-1).args.includes('--sol')); assert(!history().at(-1).args.includes('--terra'));
+      reset(); assert.equal(run(['relaunch',name]).status,7); assert(history().at(-1).args.includes('--sol'));
       assert.equal(invoke('--terra','--luna').status,1);
       assert.equal(invoke('--low','--high').status,1);
     }
@@ -1092,46 +1107,52 @@ except ValueError:
     reset(); writeFileSync(states,'[]'); assert.equal(run(['relaunch','decision']).status,7);
     assert.deepEqual(history().at(-1).args,['judge',jp,meta.questions,'--name','decision','--report',meta.report]);
   });
-  test('simple 跨仓库及跨服务路由，清楚的单仓任务不误拦', () => {
+  test('停派 Terra 后跨仓库及跨服务任务由 Sol 直接放行，不触发旧 Terra 拦截', () => {
     const repos=[join(temp,'repo-a'),join(temp,'repo-b')];
     for(const repo of repos) mkdirSync(join(repo,'.git'),{recursive:true});
     const invoke=(goal,entry,writes=[],simple=true)=>spawnSync(script,['new','route','--to','gpt','--on','local','--goal',goal,'--action','改代码','--dry-run',...(simple?['--simple']:['--sol']),...(writes.length?['--write',...writes]:[])],{encoding:'utf8',env,input:entry});
     const entry=`## 入口\n仓库: ${repos[0]}\n可写路径: ${repos[0]}/src\n`;
-    for(const [goal,body,writes,blocked] of [
-      ['修复按钮',entry,[repos[0]+'/src',repos[1]+'/src'],true],
-      ['修复按钮',entry,[repos[0]+'/src',repos[0]+'/test'],false],
-      ['打通登录',entry,[],true],
-      ['接入存储',entry,[],true],
-      ['跨服务同步',entry,[],true],
-      ['接入存储',entry+'具体文件: src/store.ts、src/index.ts\n',[],false],
-      ['接入存储',entry+'具体文件: src/store.ts、src/index.ts\n',[repos[0]+'/other'],true],
-      ['打通入口',entry+`可写路径: ${repos[0]}/other\n具体文件: src/index.ts\n`,[],true],
-      ['修复按钮',entry,[],false],
+    for(const [goal,body,writes] of [
+      ['修复按钮',entry,[repos[0]+'/src',repos[1]+'/src']],
+      ['打通登录',entry,[]],
+      ['接入存储',entry,[]],
+      ['跨服务同步',entry,[]],
+      ['修复按钮',entry,[]],
     ]) {
-      const r=invoke(goal,body,writes); assert.equal(r.status,blocked?1:0,r.stderr);
-      if(blocked) assert.match(r.stderr,/改用 Sol/);
+      const r=invoke(goal,body,writes); assert.equal(r.status,0,r.stderr);
+      assert.match(r.stderr,/已停派 Terra，改用 Sol/);
+      assert.match(r.stderr,/模型：sol \/ .* \/ fast/);
     }
     assert.equal(invoke('跨服务同步',entry,[repos[0],repos[1]],false).status,0);
   });
-  test('relaunch 按最终模型重查 simple 可写范围和未知入口', () => {
+  test('relaunch 旧 Terra/Luna 档位自动升 Sol，不再触发旧 Terra 拦截', () => {
     writeFileSync(states,'[]');
     const entry=`## 入口\n仓库: ${temp}/repo-a\n可写路径: ${temp}/repo-a/src\n未知入口\n`;
     const created=spawnSync(script,['new','route-relaunch','--to','gpt','--on','local','--goal','修复按钮','--action','改代码','--sol','--no-launch'],{encoding:'utf8',env,input:entry});
     assert.equal(created.status,0,created.stderr);
     reset();
-    const blocked=run(['relaunch','route-relaunch','--simple']);
-    assert.equal(blocked.status,7,blocked.stderr);assert.match(blocked.stderr,/先查 brief/);
-    assert.equal(run(['relaunch','route-relaunch']).status,7);
+    const withSimple=run(['relaunch','route-relaunch','--simple']);
+    assert.equal(withSimple.status,7,withSimple.stderr);
+    assert.match(withSimple.stderr,/已停派 Terra，改用 Sol/);
+    assert(history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--terra'));
     const metaPath=join(home,'.agent-fleet/reports',report.split('/').at(-2),'route-relaunch.brief.json');
     const meta=JSON.parse(readFileSync(metaPath,'utf8'));meta.simple=true;meta.tier='terra';writeFileSync(metaPath,JSON.stringify(meta));
-    assert.equal(run(['relaunch','route-relaunch']).status,7);
-    assert.equal(run(['relaunch','route-relaunch','--luna']).status,7);
+    reset();
+    const fromLegacyTerra = run(['relaunch','route-relaunch']);
+    assert.equal(fromLegacyTerra.status,7,fromLegacyTerra.stderr);
+    assert.match(fromLegacyTerra.stderr,/旧单档位 Terra 已停派，自动升为 Sol/);
+    assert(history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--terra'));
+    reset();
+    const withLuna = run(['relaunch','route-relaunch','--luna']);
+    assert.equal(withLuna.status,7,withLuna.stderr);
+    assert.match(withLuna.stderr,/已停派 Luna，改用 Sol/);
+    assert(history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--luna'));
     const cross=spawnSync(script,['new','route-cross','--to','gpt','--on','local','--goal','接入存储','--action','改代码','--write',temp+'/repo-a/other','--sol','--no-launch'],{encoding:'utf8',env,input:entry.replace('未知入口','具体文件: src/store.ts')});
     assert.equal(cross.status,0,cross.stderr);
-    const crossBlocked=run(['relaunch','route-cross','--simple']);
-    assert.equal(crossBlocked.status,1,crossBlocked.stderr);assert.match(crossBlocked.stderr,/入口未列全具体文件/);
-    assert.equal(run(['relaunch','route-cross']).status,7);
-
+    reset();
+    const crossSimple=run(['relaunch','route-cross','--simple']);
+    assert.equal(crossSimple.status,7,crossSimple.stderr);
+    assert(history().at(-1).args.includes('--sol'));
   });
   test('batch 先打印重叠矩阵，拒绝无 after 冲突、循环；允许串行及无重叠批次', () => {
     const body=join(temp,'batch-body.md');
