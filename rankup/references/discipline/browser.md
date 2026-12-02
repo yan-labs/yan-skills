@@ -4,7 +4,7 @@
 
 浏览器窗口默认只落副屏/虚拟屏并自动铺开（无副屏才回主屏），规则见 [opencli Skill](../../../opencli/SKILL.md#专用窗口与可见性)；不要因窗口池满就提前排队等槽位，实际收到 `dedicated-pool-exhausted` 后再等，也不要改用 Playwright 类沙箱浏览器。
 
-**浏览器动作默认用 OpenCLI 驱动用户本机的 Chrome（dedicated 窗口）；沙箱浏览器（Playwright / agent-browser / headless）仍禁止。**
+**要登录态的浏览器动作用 OpenCLI 驱动用户本机的 Chrome（dedicated 窗口）；自己项目的本地或预览页面验收用 ego lite（分工见 [opencli Skill「零」](../../../opencli/SKILL.md#零选入口与沉淀)）；沙箱浏览器（Playwright / agent-browser / headless）仍禁止。**
 唯一例外：Claude 桌面 app 内置浏览器（`mcp__Claude_Browser__*`）仅供 Claude 主线程只读查看公开页面（SERP、竞品首页、自己的站）；Codex 与脚本仍一律 opencli，涉及登录态 / 配额的站（Semrush、Similarweb、GSC、ChatGPT 探针等）也仍只用 opencli，SERP 顺序见 [取数路线](../seo-serp.md#serp-取数路线)。
 沙箱没有用户的 cookie：要登录的目标要么跳登录页，要么以匿名身份返回**看起来正常但内容不同**的结果
 （配额更低、字段更少、国家库不同）。这种失败会伪装成「这个工具没有这项数据」，真相是「你没登录」。
