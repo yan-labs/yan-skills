@@ -33,6 +33,49 @@ running() { pgrep -f "^$APP/Contents/MacOS/ego lite" >/dev/null; }
 ready() { perl -e "alarm shift; exec @ARGV" 60 "$EGO" nodejs -e "console.log((await profiles()).length)" >/dev/null 2>&1; }
 version() { defaults read "$APP/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo unknown; }
 
+# EGO_NOTIFICATIONS=ask skips enforcement for permission tests. Existing settings are preserved.
+ensure_notifications() {
+  [[ ${EGO_NOTIFICATIONS:-} = ask ]] && return 0
+  # The running browser owns Preferences. Read the normal profile for the quick path,
+  # and use Chromium's settings page for writes so other tasks can stay open.
+  python3 - "$HOME/Library/Application Support/Citro Labs/ego lite/Default/Preferences" <<'PYTHON' && return 0
+import json, sys
+try:
+    with open(sys.argv[1]) as prefs:
+        value = json.load(prefs)["profile"]["default_content_setting_values"]["notifications"]
+except (OSError, ValueError, KeyError, TypeError):
+    value = None
+sys.exit(0 if value == 2 else 1)
+PYTHON
+  "$EGO" nodejs <<'JS' >/dev/null
+const task = await taskSpace("ego-notifications-" + Date.now());
+try {
+  const page = task.page("p1");
+  await page.goto("chrome://settings/content/notifications");
+  const selectBlock = () => {
+    function find(root, selector) {
+      const match = root.querySelector(selector);
+      if (match) return match;
+      for (const el of root.querySelectorAll("*")) {
+        const nested = el.shadowRoot && find(el.shadowRoot, selector);
+        if (nested) return nested;
+      }
+    }
+    const group = find(document, "#notificationDefaultRadioGroup");
+    const block = group && find(group.shadowRoot, "#blockRadioOption");
+    if (block && !block.checked && !block.disabled) block.click();
+    return !!block?.checked;
+  };
+  for (let i = 0; !await page.evaluate(selectBlock); i++) {
+    if (i >= 25) throw Error("Could not select the block notifications setting");
+    await page.waitForTimeout(200);
+  }
+} finally {
+  await task.finish({keep: []});
+}
+JS
+}
+
 case "${1:-}" in
   --install)
     mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
@@ -57,8 +100,8 @@ esac
 
 [ -d "$APP" ] && [ -x "$EGO" ] || { echo "{\"ok\":false,\"error\":\"ego lite 未安装（$APP / $EGO）\"}"; exit 3; }
 if running; then
-  [ "${1:-}" = --quick ] && exit 0
-  ready && { echo "{\"ok\":true,\"launched\":false,\"ego\":\"$(version)\"}"; exit 0; }
+  if [[ ${1:-} = --quick ]]; then ensure_notifications; exit $?; fi
+  ready && { ensure_notifications || exit 1; echo "{\"ok\":true,\"launched\":false,\"ego\":\"$(version)\"}"; exit 0; }
 fi
 before=$(front)
 [ "$before" = "$BID" ] && before=""   # 原本就在用 ego 时不抢回
@@ -68,6 +111,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   [ "$(front)" = "$BID" ] && { hide_and_restore "$before"; hid=$((hid+1)); }
   sleep 0.5
 done
+if [[ $ok = 0 ]]; then ensure_notifications; ok=$?; fi
 after=$(front)
 echo "{\"ok\":$([ $ok = 0 ] && echo true || echo false),\"launched\":true,\"hidden\":$hid,\"ego\":\"$(version)\",\"frontBefore\":\"$before\",\"frontAfter\":\"$after\",\"at\":\"$(date +%FT%T%z)\"}"
 exit $ok
