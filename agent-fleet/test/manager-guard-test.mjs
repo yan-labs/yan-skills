@@ -139,8 +139,11 @@ const noJudge = async () => ({ ok: false });
 // 4. 新棒接管旧棒：旧棒子单的未答求助补投新棒，子单后续求助与给旧棒的答复改投新棒。
 {
   const old = 'mgr-old', fresh = 'mgr-new', child = 'child-adopt';
-  writeRecord(old, { status: 'failed', name: 'editor-mgr', startedAt: '2026-12-03T01:00:00.000Z' });
-  writeRecord(fresh, { status: 'running', name: 'editor-mgr', startedAt: '2026-12-03T02:00:00.000Z', ...self });
+  writeRecord(old, { status: 'failed', name: 'editor-mgr', cwd: '/repo/a', startedAt: '2026-12-03T01:00:00.000Z' });
+  writeRecord(fresh, { status: 'running', name: 'editor-mgr', cwd: '/repo/a', startedAt: '2026-12-03T02:00:00.000Z', ...self });
+  // 别的项目里同名、更晚的旧棒不能被认作上一棒。
+  writeRecord('mgr-other-project', { status: 'failed', name: 'editor-mgr', cwd: '/repo/b', startedAt: '2026-12-03T01:30:00.000Z' });
+  writeRecord('child-other', { status: 'running', parentRunId: 'mgr-other-project', ...self });
   writeRecord(child, { status: 'running', parentRunId: old, ...self });
   const ask = { type: 'ask', id: 'ask-1', runId: child, kind: 'resource', text: '要一个预览槽', at: new Date().toISOString() };
   writeFileSync(join(runs, `${child}.asks`), JSON.stringify(ask) + '\n');
@@ -163,6 +166,22 @@ const noJudge = async () => ({ ok: false });
   assert.equal(entry.until, 'any:["run:a","run:b"]');
   assert.equal(autoParkEntry({ children: [], childAsks: [], ownAsks: [{ id: 'x', kind: 'resource' }] }).until, 'reply');
   console.log('PASS - 新棒接管旧棒的在途子单，补投未答求助且不重复；旧棒指向新棒');
+}
+
+// 5. 复核必修回归：僵尸旧棒转投、旧棒自己的未答求助随接管链、普通单非阻塞求助不拦收尾。
+{
+  writeRecord('mgr-dead', { status: 'running', pid: 999999, command: 'gone', name: 'dead-mgr' });
+  writeRecord('mgr-heir', { status: 'running', ...self });
+  writeFileSync(join(runs, 'mgr-dead.asks'), JSON.stringify({ type: 'ask', id: 'ask-dead', runId: 'mgr-dead', kind: 'decision', text: '要裁定', at: new Date().toISOString() }) + '\n');
+  adopt('mgr-heir', ['mgr-dead']);
+  assert.equal(resolveSuccessor('mgr-dead'), 'mgr-heir', '状态写 running 但进程已死的旧棒也转投');
+  const hold = managerHold('mgr-heir');
+  assert(hold, '旧棒的未答 decision 让新棒不能收尾');
+  assert.deepEqual(hold.ownAsks.map(a => [a.id, a.runId]), [['ask-dead', 'mgr-dead']]);
+  writeRecord('plain', { status: 'running', ...self });
+  writeFileSync(join(runs, 'plain.asks'), JSON.stringify({ type: 'ask', id: 'ask-plain', runId: 'plain', kind: 'help', text: '问一下', at: new Date().toISOString() }) + '\n');
+  assert.equal(managerHold('plain'), null, '没派过子单的普通单不因自己的求助挂起');
+  console.log('PASS - 僵尸旧棒转投；旧棒未答求助随接管链；普通单求助不拦收尾；同名接管限同项目');
 }
 
 console.log('manager-guard-test: 全部通过');

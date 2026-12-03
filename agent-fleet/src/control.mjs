@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { detachedState, listDetached, readState, reconcileDetached, resolveDetached, stopDetached } from './detach.mjs';
 import { queueRecord } from './queue.mjs';
 import { appendInbox } from './inbox.mjs';
-import { LIVE_STATUSES, resolveSuccessor } from './manager-guard.mjs';
+import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
 import {
   assertSafeToSignal,
   finalizeDeadPidRecord,
@@ -106,7 +106,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   let rec = readPidRecord(runId);
   const detached = readState(runId);
   // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在旧棒记一笔，关闭旧信号。
-  const successor = detached?.successorRunId && !LIVE_STATUSES.includes(detached.status) ? resolveSuccessor(runId) : runId;
+  const successor = detached?.successorRunId && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
   if (successor !== runId) {
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     const forwarded = `（原发给已结束的旧棒 ${runId}${askId ? `，答复其信号 ${askId}` : ''}）\n${text}`;
