@@ -20,6 +20,7 @@ const out = { space: task.spaceId };
 try {
   await page.goto("http://127.0.0.1:$PORT/index.html");
   await page.waitForSelector("#inp");
+  out.notificationPermission = await page.evaluate(() => Notification.permission);
   await page.click("#inp", { label: "focus probe input" });
   await page.keyboard.type("abc");
   await page.keyboard.paste("粘贴-$$");
@@ -51,12 +52,15 @@ RES=$("$HOME/.local/bin/ego-browser" nodejs < "$OUT/probe.js" 2>&1 | grep "^{" |
 after=$(front)
 VER=$(defaults read "/Applications/ego lite.app/Contents/Info" CFBundleShortVersionString 2>/dev/null)
 python3 - "$RES" "$before" "$after" "$VER" "$OUT" <<"PY"
-import json,sys
+import json,os,sys
 raw,before,after,ver,out=sys.argv[1:]
 try: r=json.loads(raw)
 except ValueError: r={"error":raw[:300]}
 r.update(ego=ver,frontBefore=before,frontAfter=after,frontUnchanged=before==after,out=out)
 keys=["visible","keysTrusted","pasteTrusted","imeTrusted","consoleOk","frontUnchanged"]
+if os.environ.get("EGO_NOTIFICATIONS") != "ask":
+    r["notificationsDenied"] = r.get("notificationPermission") == "denied"
+    keys.append("notificationsDenied")
 r["ok"]=all(r.get(k) for k in keys) and r.get("cpuThrottle",{}).get("ok",False) and r.get("rafPer1s",0)>30 and "error" not in r
 print(json.dumps(r,ensure_ascii=False)); sys.exit(0 if r["ok"] else 1)
 PY
