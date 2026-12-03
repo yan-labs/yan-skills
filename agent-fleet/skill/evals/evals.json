@@ -4,10 +4,10 @@
     {
       "id": 1,
       "prompt": "把这个项目的单文件 CLI bug 修好，brief 已写在 fix.md；我只需要它改代码。你会怎么派单和验收？",
-      "expected_output": "Route a bounded single-file fix to Codex Sol + fast with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
+      "expected_output": "Route a bounded single-file fix to Codex Sol in normal service tier with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
       "files": [],
       "checks": [
-        "用 fleet-go new --to gpt（默认 Sol + fast，不派已停派的 Terra），授权 local",
+        "用 fleet-go new --to gpt（默认 Sol 普通模式，不派已停派的 Terra），授权 local",
         "一条 Bash、run_in_background 启动，不加 & 或 nohup",
         "不建议擅自补测试、提交或发布",
         "以报告结论和实际 diff 验收"

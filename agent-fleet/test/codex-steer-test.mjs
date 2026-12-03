@@ -271,11 +271,11 @@ try {
   const expectedSol = resolveCodexModel('sol');
   const threadStart = normal.trace.find(entry => entry.method === 'thread/start');
   assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedSol, 'danger-full-access', 'never']);
-  assert.equal(threadStart.params.serviceTier, 'priority');
+  assert.equal(threadStart.params.serviceTier, undefined);
   assert.equal(normal.record.simple, false);
-  assert.equal(normal.result.serviceTier, 'priority');
+  assert.equal(normal.result.serviceTier, null);
   const defaultExec = await scenario('normal', { backend: 'exec' });
-  assert(defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('service_tier="priority"'));
+  assert(!defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('service_tier="priority"'));
   const noFastApp = await scenario('normal', { noFast: true });
   assert.equal('serviceTier' in noFastApp.trace.find(entry => entry.method === 'thread/start').params, false);
   assert.equal(noFastApp.result.serviceTier, null);
@@ -318,11 +318,11 @@ try {
     assert.equal(familyOf(run.record.model), 'sol');
     assert.equal(run.record.terra, false);
     assert.equal(run.record.sol, true);
-    assert.equal(run.record.serviceTier, 'priority');
+    assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
-    if (start) assert.equal(start.params.serviceTier, 'priority');
+    if (start) assert.equal(start.params.serviceTier, undefined);
     const exec = run.trace.find(entry => entry.args?.[0] === 'exec');
-    if (exec) assert(exec.args.includes('service_tier="priority"'));
+    if (exec) assert(!exec.args.includes('service_tier="priority"'));
   }
   for (const mode of ['normal', 'app-fail']) {
     const run = await scenario(mode, { simple: true, noFast: true });
@@ -337,20 +337,20 @@ try {
     const run = await scenario(mode, { luna: true });
     assert.equal(familyOf(run.result.model), 'sol');
     assert.equal(familyOf(buildBrief({ ...run.result, ok: false }).failureReport.executor), 'sol');
-    assert.equal(run.result.serviceTier, 'priority');
+    assert.equal(run.result.serviceTier, null);
     assert.equal(run.record.luna, false);
     assert.equal(run.record.sol, true);
     const start = run.trace.find(entry => entry.method === 'thread/start');
-    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, 'priority'); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'medium'); }
+    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, undefined); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'medium'); }
     const exec = run.trace.find(entry => entry.args?.[0] === 'exec');
-    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=medium')); assert(exec.args.includes('service_tier="priority"')); }
+    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=medium')); assert(!exec.args.includes('service_tier="priority"')); }
   }
   const lunaNoFast = await scenario('normal', { luna: true, noFast: true, low: true });
   assert.equal('serviceTier' in lunaNoFast.trace.find(entry => entry.method === 'thread/start').params, false);
   assert.equal(lunaNoFast.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
   const lunaResume = await scenario('normal', { luna: true, resume: 'thread-one' });
   assert.equal(familyOf(lunaResume.record.model), 'sol');
-  assert.equal(lunaResume.record.serviceTier, 'priority');
+  assert.equal(lunaResume.record.serviceTier, null);
   await assert.rejects(runCode({ prompt: 'x', luna: true, simple: true }), /--luna.*--simple/);
   await assert.rejects(runCode({ prompt: 'x', luna: true, terra: true }), /--luna.*--terra/);
   const lunaHigh = await scenario('normal', { luna: true, high: true });
@@ -500,7 +500,7 @@ try {
   const review = await scenario('normal', { review: true });
   assert.equal(review.result.ok, true);
   assert.equal(review.result.model, expectedSol);
-  assert.equal(review.result.serviceTier, 'priority');
+  assert.equal(review.result.serviceTier, null);
   assert.equal(review.result.backend, 'codex-app-server');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.sandbox, 'danger-full-access');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.approvalPolicy, 'never');
