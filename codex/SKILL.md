@@ -8,7 +8,7 @@ description: >-
 
 用 Codex CLI 承接用户指定的代码分析、编辑、审查或并行代理任务。图片生成的当前流程见 [`imagegen/SKILL.md`](../imagegen/SKILL.md)；旧版操作与实验记录保存在 [`references/image-experiments.md`](references/image-experiments.md)。
 
-**路由前提**：按全局规则，编码、修 bug、调研与 review 默认走 [`agent-fleet`](../agent-fleet/skill/SKILL.md)（`fleet-go new --to gpt`，默认 Sol + fast；复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」），不手写 `codex exec`。本 Skill 只在用户明确要求直接操作 Codex CLI（自选 sandbox、`codex review`/`apply`/`resume` 等原生子命令、并行 worker 的 worktree 布置）时使用；简单派单不要先读本文件。
+**路由前提**：按全局规则，编码、修 bug、调研与 review 默认走 [`agent-fleet`](../agent-fleet/skill/SKILL.md)（`fleet-go new --to gpt`，默认 Sol 普通模式；复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」），不手写 `codex exec`。本 Skill 只在用户明确要求直接操作 Codex CLI（自选 sandbox、`codex review`/`apply`/`resume` 等原生子命令、并行 worker 的 worktree 布置）时使用；简单派单不要先读本文件。
 
 ## Core Principle
 

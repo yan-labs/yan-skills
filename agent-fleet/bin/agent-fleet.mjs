@@ -94,7 +94,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json]；wait/tail 支持短名或 runId 前缀。
-code 默认 Sol + fast（medium），--no-fast 关闭 fast，复杂方案用 --astra；已停派 Terra（--terra/--simple）与 Luna（--luna），传入将提示并改用 Sol。
+code 默认 Sol 普通模式（medium），--fast 开启 fast，--no-fast 保持普通模式，复杂方案用 --astra；已停派 Terra（--terra/--simple）与 Luna（--luna），传入将提示并改用 Sol。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -460,13 +460,12 @@ async function cmdResume(argv) {
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
       : 'sol';
-    const upgradedRetired = rawFamily === 'terra' || rawFamily === 'luna';
     if (rawFamily === 'terra') console.error('提示：原任务使用 Terra，已停派，续跑改用 Sol。');
     if (rawFamily === 'luna') console.error('提示：原任务使用 Luna，已停派，续跑改用 Sol。');
     const resumeFamily = rawFamily === 'astra' ? 'astra' : 'sol';
     args.push('--' + resumeFamily);
-    // 已停派档位升 Sol 时按 Sol 默认开 fast，只有记录里显式 --no-fast 才保持关闭。
-    const resumeFast = rec.noFast ? false : (rec.serviceTier === 'priority' || upgradedRetired);
+    // 续跑保持记录的实际服务档，不因模型升档改变。
+    const resumeFast = rec.serviceTier === 'priority';
     args.push(resumeFast ? '--fast' : '--no-fast');
     const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : null;
     if (selectedEffort) args.push('--' + selectedEffort);
