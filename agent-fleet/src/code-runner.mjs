@@ -491,8 +491,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const explicitIds = Array.isArray(briefMetaInit?.adopt_runs) ? briefMetaInit.adopt_runs : [];
   const implicitIds = [...new Set([resumedFrom, sameName].filter(id => id && id !== runId && !explicitIds.includes(id)))];
   // 自动续跑是独立的接管操作；显式 --adopt 列表则必须整批校验，且标记总管身份。
-  const adoptGroups = [...implicitIds.map(id => ({ ids: [id], manager: false })),
-    ...(explicitIds.length ? [{ ids: explicitIds, manager: true }] : [])];
+  const adoptGroups = [...(explicitIds.length ? [{ ids: explicitIds, manager: true }] : []),
+    ...implicitIds.map(id => ({ ids: [id], manager: false }))];
+  let adoptionError;
   for (const { ids, manager } of adoptGroups) {
     try {
       const summary = adopt(runId, ids, { manager });
@@ -501,6 +502,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       inbox.pump();
     } catch (error) {
       if (manager || ids[0] !== resumedFrom) log(`[codex] 接管旧棒 ${ids.join(',')} 未完成：${error.message}`);
+      if (manager) {
+        adoptionError = new Error(`显式接管旧棒未完成：${error.message}`, { cause: error });
+        break;
+      }
     }
   }
   let archived = false, archivePending, ownsAppThread = Boolean(resume);
@@ -836,6 +841,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
   };
   let outcome, wakePrompt;
   try {
+    // 显式接管不完整的新棒不能启动模型并自行宣告完成；走统一失败与清理路径。
+    if (adoptionError) throw adoptionError;
     if (!stopping && (remoteEnvironment || process.env.FLEET_CODEX_BACKEND !== 'exec')) {
       metadata.backend = 'codex-app-server';
       let finishTurn;
@@ -1385,7 +1392,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     outcome = { error };
   } finally {
     inbox.stop(); await drain.catch(error => { outcome = { error }; });
-    if (metadata.threadId && ownsAppThread) await archive();
+    if (metadata.threadId && ownsAppThread && !adoptionError) await archive();
     metadata.activeMs = Math.max(0, Date.now() - startedAt - (metadata.waitMs || 0));
     record({ finished: true, finishedAt: new Date().toISOString(), activeTurnId: null });
   }

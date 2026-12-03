@@ -237,4 +237,26 @@ const noJudge = async () => ({ ok: false });
   console.log('PASS - 僵尸旧棒转投；旧棒未答求助随接管链；普通单求助不拦收尾；同名接管限同项目');
 }
 
+// 6. 执行器启动的显式批量接管必须成功；拼错旧棒时不启动模型、不假报完成。
+{
+  const parent = 'invalid-adopt-new', old = 'invalid-adopt-old', child = 'invalid-adopt-child';
+  const briefPath = join(dir, 'invalid-adopt.brief.md');
+  Object.assign(process.env, { MODE: 'park-wait', FLEET_DETACHED_RUN_ID: parent, TRACE: join(dir, 'invalid-adopt.trace'), REPORT_FILE: join(dir, 'invalid-adopt.md') });
+  const prompt = `REPORT: ${process.env.REPORT_FILE}\n## 目标\n显式接管总管`;
+  writeFileSync(briefPath, prompt);
+  writeFileSync(briefPath.replace(/\.md$/, '.json'), JSON.stringify({ adopt_runs: [old, 'invalid-adopt-typo'] }));
+  writeRecord(parent, { status: 'running', ...self });
+  writeRecord(old, { status: 'failed' });
+  writeRecord(child, { status: 'running', parentRunId: old, ...self });
+  const result = await runCode({ prompt, briefPath, cwd: dir, codexBin: mock, continuationJudge: noJudge });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /显式接管旧棒未完成.*找不到旧棒/);
+  assert.equal(result.numTurns, 0);
+  assert.equal(existsSync(process.env.TRACE), false, '失败时 app-server 从未启动');
+  assert.equal(readRecord(old).successorRunId, undefined);
+  assert.equal(readRecord(child).status, 'running');
+  assert.equal(JSON.parse(readFileSync(join(runs, `${parent}.pid.json`), 'utf8')).finished, true);
+  console.log('PASS - 显式批量接管失败时执行器正常失败收尾，不启动模型');
+}
+
 console.log('manager-guard-test: 全部通过');
