@@ -19,7 +19,7 @@ allowed-tools: Bash(fleet-go context*)
 1. 对照调遣令与 `~/.agent-fleet/README.md` 选执行者与档位。
 2. 按[派单纪律](references/dispatch-discipline.md)写人话 brief：说清目标与背景、标明初步想法欢迎审视、给出入口与硬边界、列出完成标准；brief 和回复不写要用户动手的步骤（用户无法动手，规则在 executor-guide）。`fleet-go new` 会自动附加精简执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块与「开工前先看」上下文指针（含项目文档与 `--skill` / `context-map.json`）。
 3. 先跑 `fleet-go new ... --dry-run` 核对模型、路径、授权与样板占比，确认无误再去掉 `--dry-run` 启动。
-4. 一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`；按全局规则挂会话巡检。
+4. 一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`；按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
 5. 收到 `challenge` 异议信号时最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
 6. 终态回来后对照实际产物、提交和回读结果验收；按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核（`--review --for <名>`）。
 7. 收尾清理本单临时目录、进程与已合回的 worktree；发生返工或拦截时按[派单纪律](references/dispatch-discipline.md#派单复盘)与[记忆规范](references/memory.md)按需更新规则（无变化不写）。
@@ -56,7 +56,7 @@ printf '%s\n' "## 入口" "仓库: $PWD" "## 做到什么算完成" "1. 核对 R
 
 ## 监督、插话与清理
 
-- **巡检与异议**：运行 `fleet-go patrol --summary`，优先处理 `[CHALLENGE]` 异议与超时未答 ask，其次处理 `dead` / `no-progress` / `stale-wait` / `orphan`；详规见 [巡检与换班](references/patrol-and-handoff.md)。
+- **巡检与异议**：有在途单必须挂会话巡检；频率、全线路核查、现场处置与汇报详见 [巡检与换班](references/patrol-and-handoff.md)。
 - **评审团**：难单久拖或反复返工命中触发条件时，主线程按 [评审团](references/review-panel.md) 派多视角只读评委（`--scene review-panel`）做减法，汇总后用 `fleet say` / `fleet-go amend` 下发裁定。
 - **插话与修订**：在途任务用 `fleet say <runId> "..."`；同时更新 brief 用 `fleet-go amend <名> "<补充>" --say`（旧版本自动归档到 `.brief.history.md`）。Codex 优先同轮 steer，Grok 经 session 续跑，Claude 与 `agy` 经 inbox 投递。
 - **清理**：普通历史清理默认 7 天，`fleet-go clean --older-than 7d`；证据与备份按 [操作细则](references/operations.md#清理) 单独核实。

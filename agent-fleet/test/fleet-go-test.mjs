@@ -877,7 +877,7 @@ except ValueError:
     assert(terraPreview.stderr.includes('--sol') && terraPreview.stderr.includes('--fast') && !terraPreview.stderr.includes('--terra'));
     assert.match(terraPreview.stderr, /模型：sol \/ .* \/ fast/);
     assert.match(terraPreview.stderr, /（Sol \/ fast）/);
-    const patrolPreview = spawnSync(script, ['new','patrol-preview','--to','gpt','--on','local','--local-reason','test fixture','--scene','snapshot-patrol','--goal','巡检','--body','-','--dry-run'], { encoding: 'utf8', env, input: '## 入口\n仓库: /tmp\n时间窗: 10:00–10:30\n' });
+    const patrolPreview = spawnSync(script, ['new','patrol-preview','--to','gpt','--on','local','--local-reason','test fixture','--scene','snapshot-patrol','--goal','巡检','--body','-','--dry-run'], { encoding: 'utf8', env, input: '## 入口\n仓库: /tmp\n时间窗: 10:00–10:15\n' });
     assert.equal(patrolPreview.status, 0, patrolPreview.stderr);
     assert(patrolPreview.stderr.includes('--sol') && patrolPreview.stderr.includes('--fast') && !patrolPreview.stderr.includes('--terra'));
     assert.match(patrolPreview.stderr, /模型：sol \/ .* \/ fast/);
@@ -1378,10 +1378,10 @@ except ValueError:
     assert.deepEqual(rows.map(row=>row.stage),['order','lint','launch-hook','queue']);
     assert.equal(new Set(rows.map(row=>row.attemptId)).size,4);
     const cmd = name => ['new',name,'--to','gpt','--scene','snapshot-patrol','--goal','固定巡检'];
-    const one = invoke(cmd('snapshot-one'), base + '时间窗: 08:00–08:30\n');
-    const two = invoke(cmd('snapshot-two'), base + '时间窗: 08:30–09:00\n');
+    const one = invoke(cmd('snapshot-one'), base + '时间窗: 08:00–08:15\n');
+    const two = invoke(cmd('snapshot-two'), base + '时间窗: 08:15–08:30\n');
     assert.equal(one.status,0,one.stderr); assert.equal(two.status,0,two.stderr);
-    const same = invoke(cmd('snapshot-duplicate'),base+'时间窗: 08:30–09:00\n');
+    const same = invoke(cmd('snapshot-duplicate'),base+'时间窗: 08:15–08:30\n');
     assert.equal(same.status,1); assert.match(same.stderr,/fleet say/);
     const preview = invoke(['new','preview-worktree','--to','gpt','--worktree','--dry-run','--goal','x'],base);
     assert.equal(preview.status,0,preview.stderr);
