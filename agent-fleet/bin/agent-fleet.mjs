@@ -776,7 +776,7 @@ async function main() {
       }
       case 'adopt': {
         const { flags, positionals } = splitShortArgs(rest);
-        console.log(JSON.stringify(adopt(currentRun(flags), positionals)));
+        console.log(JSON.stringify(adopt(currentRun(flags), positionals, { manager: true })));
         break;
       }
       case 'asks': {

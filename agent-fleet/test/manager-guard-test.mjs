@@ -1,7 +1,7 @@
 // 总管守护：有在途子单时回合结束不收尾、零工具与拒绝换新会话不判失败、新棒接管旧棒与求助转投。
 // 用假 app-server，不调用真实 Codex 或付费服务。
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,6 +16,8 @@ const { runCode } = await import('../src/code-runner.mjs');
 const { processCommand } = await import('../src/pid.mjs');
 const { managerHold, liveChildren, adopt, resolveSuccessor, autoParkEntry, previousSameName } = await import('../src/manager-guard.mjs');
 const { readYield } = await import('../src/yield.mjs');
+const { deliverSay } = await import('../src/control.mjs');
+const { pendingFor } = await import('../src/requests.mjs');
 
 const self = { pid: process.pid, command: processCommand(process.pid) };
 const writeRecord = (runId, patch) => writeFileSync(join(runs, `${runId}.json`), JSON.stringify({ detach: true, runId, startedAt: new Date().toISOString(), ...patch }));
@@ -173,7 +175,10 @@ const noJudge = async () => ({ ok: false });
   writeRecord('mgr-dead', { status: 'running', pid: 999999, command: 'gone', name: 'dead-mgr' });
   writeRecord('mgr-heir', { status: 'running', ...self });
   writeFileSync(join(runs, 'mgr-dead.asks'), JSON.stringify({ type: 'ask', id: 'ask-dead', runId: 'mgr-dead', kind: 'decision', text: '要裁定', at: new Date().toISOString() }) + '\n');
-  adopt('mgr-heir', ['mgr-dead']);
+  assert.throws(() => adopt('mgr-heir', ['mgr-dead', 'no-such-run'], { manager: true }), /找不到旧棒/);
+  assert.equal(readRecord('mgr-dead').successorRunId, undefined, '整批校验失败时不改旧棒');
+  assert.equal(existsSync(join(runs, 'mgr-heir.adopted.json')), false, '整批校验失败时不写接管表');
+  adopt('mgr-heir', ['mgr-dead'], { manager: true });
   assert.equal(resolveSuccessor('mgr-dead'), 'mgr-heir', '状态写 running 但进程已死的旧棒也转投');
   const hold = managerHold('mgr-heir');
   assert(hold, '旧棒的未答 decision 让新棒不能收尾');
@@ -181,6 +186,54 @@ const noJudge = async () => ({ ok: false });
   writeRecord('plain', { status: 'running', ...self });
   writeFileSync(join(runs, 'plain.asks'), JSON.stringify({ type: 'ask', id: 'ask-plain', runId: 'plain', kind: 'help', text: '问一下', at: new Date().toISOString() }) + '\n');
   assert.equal(managerHold('plain'), null, '没派过子单的普通单不因自己的求助挂起');
+  // 普通单 fleet resume 续跑（隐式接管、链上从未派子单）仍是普通单。
+  writeRecord('plain-2', { status: 'running', ...self });
+  writeRecord('plain', { status: 'failed' });
+  adopt('plain-2', ['plain']);
+  assert.equal(managerHold('plain-2'), null, '普通续跑不因链长被当成总管');
+  // A 留 decision，B 明确接管 A 后结束，同名再派 C：C 自动认出 B（看整条链的未答求助）。
+  writeRecord('chain-a', { status: 'failed', name: 'chain', cwd: '/repo/c', startedAt: '2026-12-03T01:00:00.000Z' });
+  writeFileSync(join(runs, 'chain-a.asks'), JSON.stringify({ type: 'ask', id: 'ask-a', runId: 'chain-a', kind: 'decision', text: '裁定', at: new Date().toISOString() }) + '\n');
+  writeRecord('chain-b', { status: 'running', name: 'chain', cwd: '/repo/c', startedAt: '2026-12-03T02:00:00.000Z', ...self });
+  adopt('chain-b', ['chain-a'], { manager: true });
+  writeRecord('chain-b', { status: 'failed', name: 'chain', cwd: '/repo/c', startedAt: '2026-12-03T02:00:00.000Z' });
+  writeRecord('chain-c', { status: 'running', name: 'chain', cwd: '/repo/c', startedAt: '2026-12-03T03:00:00.000Z', ...self });
+  assert.equal(previousSameName('chain-c', 'chain'), 'chain-b');
+  adopt('chain-c', ['chain-b']);
+  assert.deepEqual(managerHold('chain-c').ownAsks.map(a => a.id), ['ask-a'], '继承链上的总管身份与未答求助');
+  assert.equal(resolveSuccessor('chain-a'), 'chain-c');
+  // 模拟新棒接管表已写、第二个旧棒状态写入失败：仍有接管归属，转投不丢，重试可补齐。
+  const recover = 'recover-new', old1 = 'recover-old1', old2 = 'recover-old2';
+  writeRecord(recover, { status: 'running', ...self, heartbeatAt: new Date().toISOString(), childPid: self.pid, childCommand: self.command, model: 'gpt-6.1-sol', backend: 'codex-app-server' });
+  for (const old of [old1, old2]) writeRecord(old, { status: 'failed' });
+  writeRecord('recover-child', { status: 'running', parentRunId: old2, ...self });
+  const blockedPath = join(runs, `${old2}.json.${process.pid}.tmp`);
+  mkdirSync(blockedPath);
+  try {
+    assert.throws(() => adopt(recover, [old1, old2], { manager: true }), /EISDIR/);
+    assert.equal(readRecord(old1).successorRunId, recover);
+    assert.equal(readRecord(old2).successorRunId, undefined);
+    assert.equal(resolveSuccessor(old2), recover, '旧棒指针未写时通过接管表恢复路由');
+    assert.deepEqual(managerHold(recover).children.map(r => r.runId), ['recover-child']);
+    writeFileSync(join(runs, `${old2}.asks`), JSON.stringify({ type: 'ask', id: 'recover-ask', runId: old2, kind: 'decision', text: '待答复', at: new Date().toISOString() }) + '\n');
+    assert.equal(deliverSay(old2, '已裁定', { askId: 'recover-ask' }).runId, recover);
+    assert.equal(pendingFor(old2).length, 0, '已实际转投并关闭旧棒求助');
+    writeRecord('recover-rival', { status: 'running', ...self });
+    assert.throws(() => adopt('recover-rival', [old2]), /已由在跑的/);
+  } finally { rmSync(blockedPath, { recursive: true }); }
+  adopt(recover, [old1, old2], { manager: true });
+  assert.equal(readRecord(old2).successorRunId, recover, '重跑接管补齐指针');
+  // 真实故障记录中总管一天换了 9 次以上，递归上限不能截掉第一棒。
+  let previous = 'chain-c';
+  for (let n = 0; n < 10; n++) {
+    const next = `chain-long-${n}`;
+    writeRecord(previous, { ...readRecord(previous), status: 'failed' });
+    writeRecord(next, { status: 'running', ...self });
+    adopt(next, [previous]);
+    previous = next;
+  }
+  assert.equal(resolveSuccessor('chain-a'), previous, '多次换棒后仍能转投');
+  assert.deepEqual(managerHold(previous).ownAsks.map(a => a.id), ['ask-a'], '多次换棒后不漏掉第一棒求助');
   console.log('PASS - 僵尸旧棒转投；旧棒未答求助随接管链；普通单求助不拦收尾；同名接管限同项目');
 }
 

@@ -8,7 +8,6 @@ import { appendInbox, inboxPath } from './inbox.mjs';
 import { isRecordedProcessAlive } from './pid.mjs';
 
 export const LIVE_STATUSES = ['running', 'queued', 'parked', 'waiting'];
-const MAX_DEPTH = 8;
 const validId = id => typeof id === 'string' && /^[\w.-]+$/.test(id) && id !== '.' && id !== '..';
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
 function json(path) { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
@@ -34,15 +33,21 @@ export function adoptedRuns(id) {
   return Array.isArray(runs) ? runs.filter(validId) : [];
 }
 
+/** 本单或接管链上任一棒是否明确以总管身份接管过（fleet adopt、--adopt）。 */
+function explicitManager(chain) {
+  return chain.some(id => json(pathFor(id, 'adopted.json'))?.manager === true);
+}
+
 /** 本单及其递归接管的旧棒。 */
 export function lineage(id) {
   const seen = new Set();
-  const walk = (current, depth) => {
-    if (!validId(current) || seen.has(current) || depth > MAX_DEPTH) return;
+  const remaining = [id];
+  while (remaining.length) {
+    const current = remaining.pop();
+    if (!validId(current) || seen.has(current)) continue;
     seen.add(current);
-    for (const old of adoptedRuns(current)) walk(old, depth + 1);
-  };
-  walk(id, 0);
+    remaining.push(...adoptedRuns(current).reverse());
+  }
   return [...seen];
 }
 
@@ -60,8 +65,8 @@ export function managerHold(id, { all = records(), isAlive } = {}) {
   if (!validId(id)) return null;
   const chain = lineage(id);
   const owners = new Set(chain);
-  // 只有派过子单或接管过旧棒的单才算总管；普通单的非阻塞求助不拦收尾，要等就用 ask --wait。
-  const manager = chain.length > 1 || all.some(r => r.runId !== id && owners.has(r.parentRunId));
+  // 只有接管链上派过子单、或明确以总管身份接管旧棒的单才算总管；普通单（含普通续跑）的非阻塞求助不拦收尾，要等就用 ask --wait。
+  const manager = all.some(r => r.runId !== id && owners.has(r.parentRunId)) || explicitManager(chain);
   if (!manager) return null;
   const children = liveChildren(id, { all, isAlive });
   const childAsks = children.flatMap(child => pendingFor(child.runId).filter(a => a.kind !== 'review'));
@@ -100,15 +105,22 @@ export function autoParkEntry(hold, timeout = process.env.FLEET_MANAGER_PARK_TIM
 }
 
 /** 从已结束的旧棒沿 successorRunId 找到仍在跑的新棒；找不到就返回原 id。 */
-export function resolveSuccessor(id, { isAlive } = {}) {
+export function resolveSuccessor(id, { isAlive, all } = {}) {
   let current = id;
-  for (let depth = 0; validId(current) && depth < MAX_DEPTH; depth++) {
+  const seen = new Set();
+  while (validId(current) && !seen.has(current)) {
+    seen.add(current);
     const rec = json(pathFor(current, 'json'));
+    if (!rec) return id;
     // 状态仍写 running 但进程已死的旧棒同样转投。
-    if (!rec?.successorRunId || !validId(rec.successorRunId) || isLiveRecord(rec, isAlive)) return current;
+    if (isLiveRecord(rec, isAlive)) return current;
+    if (!validId(rec.successorRunId)) break;
     current = rec.successorRunId;
   }
-  return validId(current) ? current : id;
+  // 接管表先落盘。若更新旧棒记录中断，仍可从在跑新棒的接管链找到真实归属；
+  // 只在旧棒指针无法找到活棒时补查，不影响正常在跑单的路由。
+  const candidate = (all || records()).filter(r => r.runId !== id && isLiveRecord(r, isAlive) && lineage(r.runId).includes(id));
+  return candidate.length === 1 ? candidate[0].runId : id;
 }
 
 /** 同名重派（relaunch、amend --restart）时，上一棒已结束且留有在途子单或未答求助，就自动接管它。 */
@@ -120,40 +132,46 @@ export function previousSameName(currentId, name, { all = records(), isAlive } =
   const prev = all.filter(r => r.name === name && r.runId !== currentId && !r.review && sameDir(r.cwd, current.cwd) && !isLiveRecord(r, isAlive) && String(r.startedAt) < String(current.startedAt || '\uffff'))
     .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
   if (!prev) return null;
-  const children = all.some(r => lineage(prev.runId).includes(r.parentRunId) && isLiveRecord(r, isAlive));
-  return children || pendingFor(prev.runId).length ? prev.runId : null;
+  const chain = lineage(prev.runId);
+  const children = all.some(r => chain.includes(r.parentRunId) && isLiveRecord(r, isAlive));
+  return children || chain.some(id => pendingFor(id).length) ? prev.runId : null;
 }
 
 /**
  * 新棒接管已结束的旧棒：旧棒记录写 successorRunId（子单之后的求助与派单方的答复都改投新棒），
  * 新棒记下接管关系（总管守护把旧棒的在途子单算作本单子单），旧棒子单还没答复的求助补投到新棒收件箱。
  */
-export function adopt(currentId, oldIds, { all = records(), isAlive } = {}) {
+export function adopt(currentId, oldIds, { all = records(), isAlive, manager = false } = {}) {
   if (!validId(currentId)) throw new Error('需要有效的当前 runId（在执行器内运行或指定 --run）。');
   const ids = [...new Set((Array.isArray(oldIds) ? oldIds : [oldIds]).flatMap(v => String(v || '').split(',')).map(v => v.trim()).filter(Boolean))];
   if (!ids.length) throw new Error('用法: fleet adopt <旧棒runId>[,<旧棒runId>...]');
   const adopted = new Set(adoptedRuns(currentId));
   const delivered = new Set(lines(inboxPath(currentId)).filter(e => e.type === 'ask' && e.id).map(e => e.id));
   const summary = { runId: currentId, adopted: [], children: [], redelivered: [], oldAsks: [] };
+  // 先校验整批引用，全部通过才写；先写新棒接管表再改旧棒，半途失败时重跑 adopt 可补齐。
+  const planned = [];
   for (const ref of ids) {
     // 可写完整 runId，也可写任务名（取同名最近一棒）。
     const here = all.find(r => r.runId === currentId)?.cwd;
     const named = all.filter(r => r.name === ref && r.runId !== currentId && !r.review && (!here || sameDir(r.cwd, here)));
-    const oldId = json(pathFor(ref, 'json'))?.runId ? ref
+    const oldId = validId(ref) && json(pathFor(ref, 'json'))?.runId ? ref
       : named.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0]?.runId || ref;
     if (!validId(oldId) || oldId === currentId) throw new Error(`无效旧棒 runId：${ref}`);
     if (lineage(oldId).includes(currentId)) throw new Error(`${oldId} 已由本单接管链覆盖，不能反向接管。`);
     const rec = json(pathFor(oldId, 'json'));
     if (!rec?.runId) throw new Error(`找不到旧棒 ${oldId} 的状态记录。`);
     if (isLiveRecord(rec, isAlive)) throw new Error(`旧棒 ${oldId} 仍在运行；先 fleet stop 或等它结束再接管。`);
-    const prior = rec.successorRunId && rec.successorRunId !== currentId ? json(pathFor(rec.successorRunId, 'json')) : null;
-    if (prior && isLiveRecord(prior, isAlive)) throw new Error(`旧棒 ${oldId} 已由在跑的 ${rec.successorRunId} 接管。`);
-    save(pathFor(oldId, 'json'), { ...rec, successorRunId: currentId, adoptedAt: new Date().toISOString() });
-    adopted.add(oldId);
-    summary.adopted.push(oldId);
+    const prior = resolveSuccessor(oldId, { all, isAlive });
+    if (prior !== oldId && prior !== currentId) throw new Error(`旧棒 ${oldId} 已由在跑的 ${prior} 接管。`);
+    if (!planned.some(item => item.oldId === oldId)) planned.push({ oldId, rec });
+  }
+  for (const { oldId } of planned) { adopted.add(oldId); summary.adopted.push(oldId); }
+  const previousTable = json(pathFor(currentId, 'adopted.json'));
+  save(pathFor(currentId, 'adopted.json'), { runs: [...adopted], manager: Boolean(manager || previousTable?.manager), at: new Date().toISOString() });
+  for (const { oldId, rec } of planned) {
+    save(pathFor(oldId, 'json'), { ...(json(pathFor(oldId, 'json')) || rec), successorRunId: currentId, adoptedAt: new Date().toISOString() });
     summary.oldAsks.push(...pendingFor(oldId).map(a => ({ id: a.id, kind: a.kind, at: a.at })));
   }
-  save(pathFor(currentId, 'adopted.json'), { runs: [...adopted], at: new Date().toISOString() });
   const owners = new Set(summary.adopted.flatMap(lineage));
   for (const child of all.filter(r => owners.has(r.parentRunId) && isLiveRecord(r, isAlive))) {
     summary.children.push(child.runId);

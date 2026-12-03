@@ -488,16 +488,19 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   if (guardEnabled && !review) {
     try { sameName = previousSameName(runId, readState(runId)?.name); } catch { sameName = null; }
   }
-  const adoptIds = [...new Set([...(resumedFrom && resumedFrom !== runId ? [resumedFrom] : []), ...(sameName ? [sameName] : []),
-    ...(Array.isArray(briefMetaInit?.adopt_runs) ? briefMetaInit.adopt_runs : [])])];
-  for (const oldId of adoptIds) {
+  const explicitIds = Array.isArray(briefMetaInit?.adopt_runs) ? briefMetaInit.adopt_runs : [];
+  const implicitIds = [...new Set([resumedFrom, sameName].filter(id => id && id !== runId && !explicitIds.includes(id)))];
+  // 自动续跑是独立的接管操作；显式 --adopt 列表则必须整批校验，且标记总管身份。
+  const adoptGroups = [...implicitIds.map(id => ({ ids: [id], manager: false })),
+    ...(explicitIds.length ? [{ ids: explicitIds, manager: true }] : [])];
+  for (const { ids, manager } of adoptGroups) {
     try {
-      const summary = adopt(runId, [oldId]);
-      metadata.adopted = [...(metadata.adopted || []), oldId];
-      log(`[codex] 接管旧棒 ${oldId}：在途子单 ${summary.children.length} 个，补投求助 ${summary.redelivered.length} 条`);
+      const summary = adopt(runId, ids, { manager });
+      metadata.adopted = [...(metadata.adopted || []), ...summary.adopted];
+      log(`[codex] 接管旧棒 ${summary.adopted.join(',')}：在途子单 ${summary.children.length} 个，补投求助 ${summary.redelivered.length} 条`);
       inbox.pump();
     } catch (error) {
-      if (oldId !== resumedFrom) log(`[codex] 接管旧棒 ${oldId} 未完成：${error.message}`);
+      if (manager || ids[0] !== resumedFrom) log(`[codex] 接管旧棒 ${ids.join(',')} 未完成：${error.message}`);
     }
   }
   let archived = false, archivePending, ownsAppThread = Boolean(resume);
