@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { detachedState, listDetached, readState, reconcileDetached, resolveDetached, stopDetached } from './detach.mjs';
 import { queueRecord } from './queue.mjs';
 import { appendInbox } from './inbox.mjs';
+import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
 import {
   assertSafeToSignal,
   finalizeDeadPidRecord,
@@ -104,6 +105,15 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   const runId = resolveRunId(selected && selected !== 'latest' ? resolveDetached(selected, cwd) : spec, cwd);
   let rec = readPidRecord(runId);
   const detached = readState(runId);
+  // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在旧棒记一笔，关闭旧信号。
+  const successor = detached && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
+  if (successor !== runId) {
+    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+    const forwarded = `（原发给已结束的旧棒 ${runId}${askId ? `，答复其信号 ${askId}` : ''}）\n${text}`;
+    const result = deliverSay(successor, forwarded, { cwd, urgent });
+    if (askId) appendInbox(runId, { type: 'say', text, askId });
+    return { ...result, redirectedFrom: runId };
+  }
   if (detached?.status === 'running') {
     if (!['running', 'parked', 'waiting'].includes(detachedState(detached))) throw new Error(`任务 ${runId} 的监督器已退出或心跳超时，无法确认插话通道可用。`);
     if (!isRecordedProcessAlive(detached.childPid, detached.childCommand)) throw new Error(`任务 ${runId} 的监督器仍在运行，但执行器尚未就绪或已退出，无法投递插话。`);
