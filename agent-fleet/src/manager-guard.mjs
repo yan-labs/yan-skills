@@ -1,7 +1,7 @@
 // 总管守护：本单（含它接管的旧棒）还有在途子单或未答求助时，回合结束不收尾、不判失败，
 // 改为自动挂起等子单；新棒用 adopt 接管旧棒的在途子单，子单之后的求助改投新棒。
 import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { records, pendingFor } from './requests.mjs';
 import { appendInbox, inboxPath } from './inbox.mjs';
@@ -56,15 +56,24 @@ export function liveChildren(id, { all = records(), isAlive } = {}) {
  * 本单此刻不能收尾的原因：在途子单、子单发来还没答复的求助、本单自己发出还没收到答复的求助。
  * 都没有时返回 null。
  */
-export function managerHold(id, options = {}) {
+export function managerHold(id, { all = records(), isAlive } = {}) {
   if (!validId(id)) return null;
-  const children = liveChildren(id, options);
+  const chain = lineage(id);
+  const owners = new Set(chain);
+  // 只有派过子单或接管过旧棒的单才算总管；普通单的非阻塞求助不拦收尾，要等就用 ask --wait。
+  const manager = chain.length > 1 || all.some(r => r.runId !== id && owners.has(r.parentRunId));
+  if (!manager) return null;
+  const children = liveChildren(id, { all, isAlive });
   const childAsks = children.flatMap(child => pendingFor(child.runId).filter(a => a.kind !== 'review'));
-  const ownAsks = pendingFor(id).filter(a => a.kind !== 'review');
+  // 接管链上旧棒发出、还没答复的求助也算本单待答复（保留原信号所有者 runId）。
+  const seen = new Set();
+  const ownAsks = chain.flatMap(owner => pendingFor(owner).filter(a => a.kind !== 'review'))
+    .filter(a => !seen.has(a.id) && seen.add(a.id));
   if (!children.length && !childAsks.length && !ownAsks.length) return null;
   return { children, childAsks, ownAsks };
 }
 
+const sameDir = (a, b) => Boolean(a && b) && resolve(a).replace(/\/+$/, '') === resolve(b).replace(/\/+$/, '');
 const label = rec => rec.name ? `${rec.name}（${rec.runId}）` : rec.runId;
 const listOf = (items, format, limit = 12) => items.slice(0, limit).map(format).join('、') + (items.length > limit ? ` 等 ${items.length} 个` : '');
 
@@ -91,11 +100,12 @@ export function autoParkEntry(hold, timeout = process.env.FLEET_MANAGER_PARK_TIM
 }
 
 /** 从已结束的旧棒沿 successorRunId 找到仍在跑的新棒；找不到就返回原 id。 */
-export function resolveSuccessor(id) {
+export function resolveSuccessor(id, { isAlive } = {}) {
   let current = id;
   for (let depth = 0; validId(current) && depth < MAX_DEPTH; depth++) {
     const rec = json(pathFor(current, 'json'));
-    if (!rec?.successorRunId || !validId(rec.successorRunId) || LIVE_STATUSES.includes(rec.status)) return current;
+    // 状态仍写 running 但进程已死的旧棒同样转投。
+    if (!rec?.successorRunId || !validId(rec.successorRunId) || isLiveRecord(rec, isAlive)) return current;
     current = rec.successorRunId;
   }
   return validId(current) ? current : id;
@@ -104,7 +114,10 @@ export function resolveSuccessor(id) {
 /** 同名重派（relaunch、amend --restart）时，上一棒已结束且留有在途子单或未答求助，就自动接管它。 */
 export function previousSameName(currentId, name, { all = records(), isAlive } = {}) {
   if (!name) return null;
-  const prev = all.filter(r => r.name === name && r.runId !== currentId && !isLiveRecord(r, isAlive) && String(r.startedAt) < String(all.find(x => x.runId === currentId)?.startedAt || '\uffff'))
+  const current = all.find(x => x.runId === currentId);
+  if (!current?.cwd) return null;
+  // 共享 runs 目录里不同项目可能重名：只认同一工作目录、非复核的上一棒。
+  const prev = all.filter(r => r.name === name && r.runId !== currentId && !r.review && sameDir(r.cwd, current.cwd) && !isLiveRecord(r, isAlive) && String(r.startedAt) < String(current.startedAt || '\uffff'))
     .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
   if (!prev) return null;
   const children = all.some(r => lineage(prev.runId).includes(r.parentRunId) && isLiveRecord(r, isAlive));
@@ -124,8 +137,10 @@ export function adopt(currentId, oldIds, { all = records(), isAlive } = {}) {
   const summary = { runId: currentId, adopted: [], children: [], redelivered: [], oldAsks: [] };
   for (const ref of ids) {
     // 可写完整 runId，也可写任务名（取同名最近一棒）。
+    const here = all.find(r => r.runId === currentId)?.cwd;
+    const named = all.filter(r => r.name === ref && r.runId !== currentId && !r.review && (!here || sameDir(r.cwd, here)));
     const oldId = json(pathFor(ref, 'json'))?.runId ? ref
-      : all.filter(r => r.name === ref && r.runId !== currentId).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0]?.runId || ref;
+      : named.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0]?.runId || ref;
     if (!validId(oldId) || oldId === currentId) throw new Error(`无效旧棒 runId：${ref}`);
     if (lineage(oldId).includes(currentId)) throw new Error(`${oldId} 已由本单接管链覆盖，不能反向接管。`);
     const rec = json(pathFor(oldId, 'json'));
