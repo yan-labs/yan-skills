@@ -623,7 +623,7 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
                         fast=False, no_fast=False, review=False, low=False, high=False,
                         xhigh=False, max=False, base_tier='sol', base_fast=None,
                         base_no_fast=False, notify=True):
-    """集中校验并规范化 GPT 档位与 fast 开关；GPT 最低 Sol（停派 Terra 与 Luna），未 --no-fast 默认 fast。"""
+    """集中校验并规范化 GPT 档位与 fast 开关；GPT 最低 Sol（停派 Terra 与 Luna），仅显式 --fast 开启 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
     want_terra = bool(terra or simple)
@@ -661,12 +661,9 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
     elif fast:
         eff_fast, eff_no_fast = True, False
     elif base_fast is not None:
-        if upgraded_from is not None and not base_no_fast:
-            eff_fast, eff_no_fast = True, False
-        else:
-            eff_fast, eff_no_fast = bool(base_fast), bool(base_no_fast)
+        eff_fast, eff_no_fast = bool(base_fast), bool(base_no_fast)
     else:
-        eff_fast, eff_no_fast = True, False
+        eff_fast, eff_no_fast = False, False
     return tier, eff_fast, eff_no_fast
 
 
@@ -695,8 +692,8 @@ def command(meta):
         if meta.get(option):
             args.append('--' + option)
     if to == 'gpt' and not meta.get('fast') and not meta.get('no-fast'):
-        # 旧单的已停派档位升为 Sol 时沿用 Sol 默认 fast；其余无开关的旧元数据保持原来的不开 fast。
-        args.append('--fast' if raw_gpt_tier(meta) in RETIRED_GPT_TIERS else '--no-fast')
+        # 无 fast 记录的旧单保持普通模式，不因升档改变服务档。
+        args.append('--no-fast')
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
     if meta.get('model'):
         args.extend(['--model', meta['model']])
@@ -2467,7 +2464,7 @@ def new(args, prepare=False):
             args.tier = tier
     if args.to == 'gpt':
         preview_tier = 'astra' if args.astra else (scene_tier or 'sol')
-        preview_fast = False if args.no_fast else True
+        preview_fast = bool(args.fast) and not args.no_fast
     else:
         preview_tier, preview_fast = 'sol', False
     original = ', '.join(
@@ -2947,7 +2944,7 @@ def build_parser():
     p.add_argument('--high', action='store_true', help='GPT/Gemini 任务使用 high 推理')
     p.add_argument('--xhigh', action='store_true', help='Gemini 使用 xhigh 推理（默认 xhigh；GPT 原 Luna 已停派）')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
-    p.add_argument('--fast', action='store_true', help='GPT 任务开启 fast（Sol/Astra 默认开启）')
+    p.add_argument('--fast', action='store_true', help='GPT 任务开启 fast（默认普通模式）')
     p.add_argument('--no-fast', action='store_true', help='GPT 任务关闭 fast')
     p = sub.add_parser('clean', help='按修改时间直接删除旧日志、报告与已合并 worktree（本机与 Mini）')
     p.add_argument('--older-than', default='7d')

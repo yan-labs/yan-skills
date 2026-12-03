@@ -59,25 +59,25 @@ printf 'mock codex log\n'
   process.env.FLEET_TEST_ARGS = capturedArgs;
   process.env.FLEET_CODEX_BACKEND = 'exec';
   const code = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, review: true });
-  assert(code.ok && familyOf(code.model) === 'sol' && code.serviceTier === 'priority' && code.result.trim() === '审查完成', '模拟 Codex review 默认 Sol + fast 正常结束并读取 result');
+  assert(code.ok && familyOf(code.model) === 'sol' && code.serviceTier === null && code.result.trim() === '审查完成', '模拟 Codex review 默认 Sol 普通模式 正常结束并读取 result');
   assert(readFileSync(captured, 'utf8').startsWith(reviewPrompt()) && readFileSync(captured, 'utf8').endsWith('检查文件'), 'review 模板拼在 brief 前');
   assert(readFileSync(code.logPath, 'utf8').includes('mock codex log'), 'Codex stdout 写入同名 log');
   const args = readFileSync(capturedArgs, 'utf8');
-  assert(args.includes('service_tier="priority"'), 'Codex 默认开启 fast (priority)');
+  assert(!args.includes('service_tier="priority"'), 'Codex 默认不开 fast (priority)');
   assert(args.includes('model_reasoning_effort=medium') && args.includes('danger-full-access') && args.includes(scratch), 'review 使用 medium、全权限 sandbox 和指定 cwd');
   const solDefault = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
-  assert(familyOf(solDefault.model) === 'sol' && solDefault.serviceTier === 'priority', '普通任务默认 Sol + fast');
+  assert(familyOf(solDefault.model) === 'sol' && solDefault.serviceTier === null, '普通任务默认 Sol 普通模式');
   const noFast = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, noFast: true });
   assert(familyOf(noFast.model) === 'sol' && noFast.serviceTier === null, '--no-fast 关闭 fast');
   assert(!readFileSync(capturedArgs, 'utf8').includes('service_tier='), '--no-fast 不传 service_tier');
   const terra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, terra: true });
-  assert(familyOf(terra.model) === 'sol' && terra.serviceTier === 'priority', '--terra 已停派，自动改用 Sol + fast');
+  assert(familyOf(terra.model) === 'sol' && terra.serviceTier === null, '--terra 已停派，自动改用 Sol 普通模式');
   const luna = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, luna: true });
-  assert(familyOf(luna.model) === 'sol' && luna.serviceTier === 'priority', '--luna 已停派，自动改用 Sol + fast');
+  assert(familyOf(luna.model) === 'sol' && luna.serviceTier === null, '--luna 已停派，自动改用 Sol 普通模式');
   const sol = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, sol: true });
   assert(familyOf(sol.model) === 'sol', '--sol 选择 Sol');
   const astra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, astra: true });
-  assert(astra.model === 'gpt-6.2-astra' && astra.family === 'astra' && astra.serviceTier === 'priority', '--astra 选择 Astra 且默认 fast');
+  assert(astra.model === 'gpt-6.2-astra' && astra.family === 'astra' && astra.serviceTier === null, '--astra 选择 Astra 且默认普通模式');
   for (const flag of ['terra', 'simple', 'luna', 'astra']) {
     let rejected = false;
     try { await runCode({ prompt: 'x', sol: true, [flag]: true }); } catch (error) { rejected = /--sol/.test(error.message); }
