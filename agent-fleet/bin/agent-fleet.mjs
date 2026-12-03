@@ -4,6 +4,7 @@ import { allPending, pendingFor, records as requestRecords } from '../src/reques
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
 import { currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
+import { adopt } from '../src/manager-guard.mjs';
 // agent-fleet CLI 入口。
 //
 // 定位:通用多模型子任务执行工具。给一个任务描述 + 一个模型友好名字,用 Claude Agent SDK
@@ -73,13 +74,15 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet blocked --need auth|input|access --what <缺口> --tried <查过哪里> --who <谁能给>
   fleet ask --kind help|shared|decision "问题" [--wait] [--timeout 30m]
   fleet plan --file <阶段计划>   每行范围与完成条件，提交后自动继续
+  fleet adopt <旧棒runId>[,...]   新棒接管已结束旧棒的在途子单与未答求助（总管换棒时用）
   fleet handoff --next <第一动作> --file <五项交接单，≤2KB>
   fleet bg -- <命令> [参数]
   本地条件：file:<路径> / run:<本机runId> / job:<jobId> / after:2m / at:<ISO时间> / reply / review
   all:/any: 后接条件 JSON 数组；cmd:<命令> 探测间隔至少 2 分钟。
   Actions 使用 gh-run:<GitHub Actions URL>@<完整 SHA>，runner 对同条件限频读取。
   远程条件由 watchd 写 runs/<runId>.wake.json：{condition,at(毫秒),status:done|failed,logPath?}。
-  plan/handoff/park/blocked/ask 在任务内定位本单，独立调用可用 --run <runId>。
+  plan/handoff/park/blocked/ask/adopt 在任务内定位本单，独立调用可用 --run <runId>。
+  有在途子单或未答求助时，Codex 回合结束不收尾，自动挂起等子单（FLEET_MANAGER_GUARD=0 关闭）。
   fleet say <id|latest> "消息" [--ask <信号ID>] | stop <id|latest> | resume <id|latest>
   fleet media list | run <tool> --model <id> --prompt "..." [--input-json '{}'] [--out dir]
   fleet media models [--source openrouter] [--search text]
@@ -361,10 +364,10 @@ function cmdSay(argv) {
   const spec = positionals[0];
   const text = positionals.slice(1).join(' ').trim();
   try {
-    const { runId, mode } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
+    const { runId, mode, redirectedFrom } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
     const note = mode === 'steer' ? '（优先同轮 steer；接受不等于立即执行，失败尝试续会话）'
       : mode === 'resume' ? '（已排队，当前轮结束后续会话）' : '';
-    console.log(`已投递到 ${runId}${note}`);
+    console.log(`已投递到 ${runId}${note}${redirectedFrom ? `（${redirectedFrom} 已结束并由该棒接管，已转投）` : ''}`);
   } catch (err) {
     console.error(err.message);
     process.exitCode = 1;
@@ -675,7 +678,7 @@ async function main() {
       delete process.env.FLEET_DETACHED_BATCH;
     }
   }
-  if (!['park', 'blocked', 'ask', 'bg', 'land'].includes(command)) {
+  if (!['park', 'blocked', 'ask', 'bg', 'land', 'adopt'].includes(command)) {
     loadRuntimeEnv(PKG_ROOT, homedir());
   }
 
@@ -769,6 +772,11 @@ async function main() {
           : writeYield(id, command === 'plan' ? { type: 'plan', text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'handoff' ? { type: 'handoff', next: flags.next, text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'park' ? { type: 'park', until: flags.until, timeout: flags.timeout, item: flags.item, say: flags.say }
             : { type: 'blocked', need: flags.need, what: flags.what, tried: flags.tried, who: flags.who });
         console.log(JSON.stringify(result));
+        break;
+      }
+      case 'adopt': {
+        const { flags, positionals } = splitShortArgs(rest);
+        console.log(JSON.stringify(adopt(currentRun(flags), positionals)));
         break;
       }
       case 'asks': {

@@ -19,6 +19,7 @@ import { snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brie
 import { runsDir } from './progress.mjs';
 import { readPidRecord, patchPidRecord, processCommand, collectDescendantPids, readPidPpidTable, isPidAlive } from './pid.mjs';
 import { watchInbox } from './inbox.mjs';
+import { managerHold, autoParkEntry, childAskPrompt, describeHold, adopt, previousSameName } from './manager-guard.mjs';
 import { readState } from './detach.mjs';
 import { createSupervision, commandObservation, escalationAction, sleepSeconds } from './supervision.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
@@ -187,6 +188,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const taskGoal = prompt.match(/^## 目标\s*\n([^\n]+)/m)?.[1] || '';
   const documentTask = /文档|文案|写作|翻译|校对|review|复核|审查/i.test(taskHeader) || /^(?:写|撰写|编写|更新|修改|整理|翻译|校对|复核|审查)(?:文档|报告|文章|文案|资料|说明|代码)/.test(taskGoal);
   const continueEnabled = !review && !documentTask && !noContinue && process.env.FLEET_NO_CONTINUE !== '1';
+  // 总管守护（manager-guard.mjs）：有在途子单或未答求助时不收尾；--no-continue 与 FLEET_MANAGER_GUARD=0 关闭。
+  const guardEnabled = !noContinue && process.env.FLEET_NO_CONTINUE !== '1' && process.env.FLEET_MANAGER_GUARD !== '0';
   const waitRule = '外部等待用 fleet park --until <条件> --say <醒后首动作>（长命令用 fleet bg），禁止自行 sleep 轮询；遇方案硬伤/需裁定/需资源发 fleet signal --kind challenge|decision|resource "<说明>"。';
   const basePrompt = review ? reviewPrompt() : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
   const fullPrompt = [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
@@ -480,6 +483,23 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       schedule();
     }
   });
+  // 续跑或换棒时接管旧棒：旧棒的在途子单算本单子单，子单未答求助补投到本单收件箱。
+  let sameName = null;
+  if (guardEnabled && !review) {
+    try { sameName = previousSameName(runId, readState(runId)?.name); } catch { sameName = null; }
+  }
+  const adoptIds = [...new Set([...(resumedFrom && resumedFrom !== runId ? [resumedFrom] : []), ...(sameName ? [sameName] : []),
+    ...(Array.isArray(briefMetaInit?.adopt_runs) ? briefMetaInit.adopt_runs : [])])];
+  for (const oldId of adoptIds) {
+    try {
+      const summary = adopt(runId, [oldId]);
+      metadata.adopted = [...(metadata.adopted || []), oldId];
+      log(`[codex] 接管旧棒 ${oldId}：在途子单 ${summary.children.length} 个，补投求助 ${summary.redelivered.length} 条`);
+      inbox.pump();
+    } catch (error) {
+      if (oldId !== resumedFrom) log(`[codex] 接管旧棒 ${oldId} 未完成：${error.message}`);
+    }
+  }
   let archived = false, archivePending, ownsAppThread = Boolean(resume);
   const archive = () => {
     if (!metadata.threadId || archived) return Promise.resolve();
@@ -610,7 +630,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (stopping) { resolveYield(runId, entry, { status: 'stopped' }); return { blocked: true }; }
     metadata.waitMs = waited + Date.now() - parkedAt;
     result ||= { status: 'timeout' };
-    if (result.status === 'timeout' && entry.timeouts >= 1) {
+    if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager') {
       resolveYield(runId, entry, result);
       writeYield(runId, { type: 'blocked', need: 'input', what: `同条件第二次超时：${entry.until}`, tried: '本地条件等待两次', who: '派单主会话' });
       const blocked = await handleYield();
@@ -649,6 +669,13 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
   // Zero-tool stalls are independent of shared worktree changes and stale wait text.
   let zeroToolStreak = 0, turnReport = '';
+  // 新开会话重试在任一回合真正用过工具后重新可用；总管（有在途子单或未答求助）不看自述原因，连续最多重试两次。
+  let zeroRetryArmed = true, managerZeroRetries = 0, idleNudged = false;
+  const TOOL_CLAIM = /(工具|shell|终端|命令执行|tools?|exec_command|执行环境|execution environment).{0,40}(不可用|无法|不能|缺失|未提供|无权限|not available|unavailable|disabled|not accessible)|(?:无法|不能|没有|缺少|无权).{0,30}(工具|shell|终端|执行命令|tools?|执行环境|execution environment)/i;
+  const currentHold = () => {
+    if (!guardEnabled || stopping) return null;
+    try { return managerHold(runId); } catch (error) { log(`[codex] 总管守护读取失败：${error.message}`); return null; }
+  };
   const resetTurn = () => {
     turnUsedTool = false;
     turnStderr = '';
@@ -658,13 +685,20 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     catch { turnReport = ''; }
   };
   const zeroToolStop = state => {
+    if (turnUsedTool) { zeroRetryArmed = true; managerZeroRetries = 0; idleNudged = false; }
     zeroToolStreak = (metadata.numTurns > 1 || initial.acceptance?.unmet.length) && !turnUsedTool && state.report === turnReport ? zeroToolStreak + 1 : 0;
     metadata.zeroToolStreak = zeroToolStreak;
     return zeroToolStreak >= 2;
   };
   const retryZeroTool = state => {
-    if (metadata.zeroToolRetry || zeroToolStreak < 2 || !/(工具|shell|终端|命令执行|tools?|exec_command|执行环境|execution environment).{0,40}(不可用|无法|不能|缺失|未提供|无权限|not available|unavailable|disabled|not accessible)|(?:无法|不能|没有|缺少|无权).{0,30}(工具|shell|终端|执行命令|tools?|执行环境|execution environment)/i.test(state.finalReply || '')) return false;
-    metadata.zeroToolRetry = 1;
+    if (zeroToolStreak < 2) return false;
+    const manager = Boolean(currentHold());
+    if (!manager && !TOOL_CLAIM.test(state.finalReply || '')) return false;
+    if (!zeroRetryArmed && !(manager && managerZeroRetries < 2)) return false;
+    zeroRetryArmed = false;
+    idleNudged = false;
+    if (manager) managerZeroRetries++;
+    metadata.zeroToolRetry = (metadata.zeroToolRetry || 0) + 1;
     metadata.zeroToolStreak = 0;
     metadata.zeroToolOldThread = metadata.threadId;
     delete metadata.continueStop;
@@ -674,9 +708,18 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     handoffBaseline = state.report;
     previousCommandEvidence = commandEvidence.size;
     reportRecoveryPrompt = null;
-    log('[codex] 零工具停机：保留原 brief，归档旧会话并新开一次');
+    log('[codex] 零工具停机：保留原 brief 与最新交接，归档旧会话并新开一次');
     record();
     return true;
+  };
+  const freshPrompt = () => {
+    const hold = currentHold();
+    return [fullPrompt,
+      stages.revisions?.length ? '派单方修订：\n' + stages.revisions.join('\n\n') : '',
+      stages.latest ? '最新交接单：\n' + stages.latest : '',
+      stageResumeNote(),
+      hold ? `本单按 brief 授权负责派单、等待和验收，当前${describeHold(hold)}。先执行 fleet status 核对这些子单，再按最新交接继续。` : '',
+      CONTINUE_ACTION].filter(Boolean).join('\n\n');
   };
   const settleZeroTool = state => {
     metadata.continueRequired = true;
@@ -718,6 +761,54 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
 每个具名验收项都在「## 结论」标题下、下一节之前单独写一行，格式为「Vn｜状态｜证据或原因」。Vn 用 brief 的实际编号，状态填已过、未过、等外部、待下游、已回滚或不适用。
 ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示扩大范围。' : '只可写此报告，不重跑任务，不派新单，不交班、挂起、提交、推送、发布或写入外部系统。'}证据不足的验收写明实际缺口，不报已过。`;
     return reportRecoveryPrompt;
+  };
+  let lastChildAskKey = '';
+  const resetStops = () => {
+    delete metadata.continueStop;
+    stagnant = acceptanceStagnant = zeroToolStreak = 0;
+    metadata.zeroToolStreak = 0;
+    managerZeroRetries = 0;
+    previous = undefined;
+    previousHandoff = undefined;
+  };
+  /**
+   * 总管守护：将要收尾（无缺项、无进展或零工具停机）时，若本单还有在途子单或未答求助，
+   * 先回原会话答复子单求助；否则自动挂起到任一子单出终态。返回下一轮提示，或 null 表示照常收尾。
+   */
+  const holdInstead = async () => {
+    const hold = currentHold();
+    if (!hold) return null;
+    // 本回合一个工具都没用就想收尾：先在原会话催一次动手；再空转由零工具换新会话处理，最后才挂起。
+    if (!turnUsedTool && !idleNudged && zeroToolStreak < 2 && managerZeroRetries < 2) {
+      idleNudged = true;
+      delete metadata.continueStop;
+      stagnant = acceptanceStagnant = 0;
+      metadata.managerHolds = (metadata.managerHolds || 0) + 1;
+      log(`[codex] 总管守护：${describeHold(hold)}；本回合未用工具，催动手`);
+      record();
+      return { prompt: `本单是实际执行任务，当前会话已提供 shell 工具。本单按 brief 授权负责派单、等待和验收，${describeHold(hold)}。直接调用工具执行 fleet status 核对子单终态，再验收、答复或继续派单；需要等待时用 fleet park，不要只回复文字结束回合。` };
+    }
+    const askKey = hold.childAsks.map(a => a.id).sort().join(',');
+    if (askKey && askKey !== lastChildAskKey) {
+      lastChildAskKey = askKey;
+      resetStops();
+      metadata.managerHolds = (metadata.managerHolds || 0) + 1;
+      log(`[codex] 总管守护：${describeHold(hold)}；先答复子单求助`);
+      record();
+      return { prompt: childAskPrompt(hold) };
+    }
+    try { writeYield(runId, autoParkEntry(hold)); }
+    catch (error) { log(`[codex] 总管守护挂起失败，照常收尾：${error.message}`); return null; }
+    metadata.managerHolds = (metadata.managerHolds || 0) + 1;
+    metadata.continueRequired = false;
+    log(`[codex] 总管守护：${describeHold(hold)}；不收尾，自动挂起`);
+    record();
+    const wake = await handleYield();
+    if (!wake || wake.blocked) return { stop: true };
+    resetStops();
+    lastChildAskKey = '';
+    idleNudged = false;
+    return wake;
   };
   const checkProgress = (state, handoff) => {
     if (state.externalWait?.waiting && !metadata.externalWait?.waiting) {
@@ -920,7 +1011,13 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           inbox.pump(); await drain;
           if (stopping) break;
           if (yielded?.handoff) {
-            if (checkHandoff(yielded)) break;
+            if (checkHandoff(yielded)) {
+              // 总管换棒无进展时不判失败：等子单后照常换新会话，交接单与醒来提示一起带过去。
+              const held = await holdInstead();
+              if (held?.stop || !held?.prompt) break;
+              yielded.prompt = [yielded.prompt, held.prompt].join('\n\n');
+              await reconnect();
+            }
             await rpc('thread/archive', { threadId: metadata.threadId });
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
@@ -990,16 +1087,24 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
               metadata.threadId = metadata.sessionId = fresh.thread.id;
               archived = false;
-              nextPrompt = fullPrompt + '\n' + CONTINUE_ACTION;
+              nextPrompt = freshPrompt();
               record();
               continue;
             }
-            break;
+            const held = await holdInstead();
+            if (held?.stop || !held?.prompt) break;
+            nextPrompt = held.prompt;
+            if (!activeChild) wakePrompt = nextPrompt;
+            continue;
           }
           if (nextPrompt === reportRecoveryPrompt) {
             metadata.continueRequired = false;
             record();
-            break;
+            const held = await holdInstead();
+            if (held?.stop || !held?.prompt) break;
+            nextPrompt = held.prompt;
+            if (!activeChild) wakePrompt = nextPrompt;
+            continue;
           }
           const reportPrompt = completed?.status === 'completed' && recoverEmptyReport(state);
           if (reportPrompt) {
@@ -1019,19 +1124,25 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             metadata.continuationChecks.push({ turn: metadata.numTurns, rules: missing, judge: judgment ?? null });
           }
           metadata.continueRequired = missing.length > 0;
-          if (metadata.continueRequired && stalled && settleZeroTool(state)) {
+          if ((metadata.continueRequired || currentHold()) && stalled && settleZeroTool(state)) {
             await archive();
             metadata.threadId = metadata.sessionId = null;
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false;
-            nextPrompt = fullPrompt + '\n' + CONTINUE_ACTION;
+            nextPrompt = freshPrompt();
             record();
             continue;
           }
           if (!state.acceptance && metadata.continueRequired && !metadata.continueStop && stagnant >= 2) metadata.continueStop = NO_PROGRESS_STOP;
           record();
-          if (!metadata.continueRequired || metadata.continueStop) break;
+          if (!metadata.continueRequired || metadata.continueStop) {
+            const held = (!metadata.continueStop || metadata.continueStop === NO_PROGRESS_STOP) ? await holdInstead() : null;
+            if (held?.stop || !held?.prompt) break;
+            nextPrompt = held.prompt;
+            if (!activeChild) wakePrompt = nextPrompt;
+            continue;
+          }
           if (thresholdSent && Date.now() >= handoffDeferUntil && completed?.status === 'completed') {
             checkpointPending = true; turnUsedTool = false;
             nextPrompt = HANDOFF_CHECKPOINT_PROMPT;
@@ -1184,7 +1295,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           zeroToolStreak = 0;
           if (yielded.parked) stagnant = 0;
           if (yielded.handoff) {
-            if (checkHandoff(yielded)) break;
+            if (checkHandoff(yielded)) {
+              const held = await holdInstead();
+              if (held?.stop || !held?.prompt) break;
+              yielded.prompt = [yielded.prompt, held.prompt].join('\n\n');
+            }
             await archive();
             inbox.pump(); await drain;
             if (stopping) break;
@@ -1209,16 +1324,24 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             await archive();
             session = null;
             metadata.threadId = metadata.sessionId = null;
-            nextPrompt = fullPrompt + '\n' + CONTINUE_ACTION;
+            nextPrompt = freshPrompt();
             record();
             continue;
           }
-          break;
+          const held = await holdInstead();
+          if (held?.stop || !held?.prompt) break;
+          session = metadata.threadId;
+          nextPrompt = held.prompt;
+          continue;
         }
         if (nextPrompt === reportRecoveryPrompt) {
           metadata.continueRequired = false;
           record();
-          break;
+          const held = await holdInstead();
+          if (held?.stop || !held?.prompt) break;
+          session = metadata.threadId;
+          nextPrompt = held.prompt;
+          continue;
         }
         const reportPrompt = recoverEmptyReport(state);
         if (reportPrompt) {
@@ -1229,17 +1352,23 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         const missing = state.acceptance ? (!noContinue && process.env.FLEET_NO_CONTINUE !== '1' ? namedMissing(state) : [])
           : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages)])] : [];
         metadata.continueRequired = missing.length > 0;
-        if (metadata.continueRequired && stalled && settleZeroTool(state)) {
+        if ((metadata.continueRequired || currentHold()) && stalled && settleZeroTool(state)) {
           await archive();
           session = null;
           metadata.threadId = metadata.sessionId = null;
-          nextPrompt = fullPrompt + '\n' + CONTINUE_ACTION;
+          nextPrompt = freshPrompt();
           record();
           continue;
         }
         metadata.continuationChecks.push({ turn: metadata.numTurns, rules: missing, judge: null });
         if (!state.acceptance && metadata.continueRequired && !metadata.continueStop && stagnant >= 2) metadata.continueStop = NO_PROGRESS_STOP;
-        if (!metadata.continueRequired || metadata.continueStop) break;
+        if (!metadata.continueRequired || metadata.continueStop) {
+          const held = (!metadata.continueStop || metadata.continueStop === NO_PROGRESS_STOP) ? await holdInstead() : null;
+          if (held?.stop || !held?.prompt) break;
+          session = metadata.threadId;
+          nextPrompt = held.prompt;
+          continue;
+        }
         if (!metadata.threadId) { metadata.continueStop = '缺少 threadId，无法续做'; break; }
         metadata.continueCount++;
         session = metadata.threadId;
