@@ -11,6 +11,7 @@ import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records } from './requests.mjs';
+import { resolveSuccessor } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
 const validId = id => {
@@ -66,6 +67,8 @@ export function writeYield(id, entry) {
       if (condition === 'review' && !readJSON(pathFor(id, 'json')) && !readPidRecord(id)) throw new Error('找不到当前作业，review 需要有效 --run <runId>。');
       if (!condition.startsWith('run:')) return condition;
       const name = condition.slice(4), seen = new Map();
+      // 完整 runId 直接命中状态文件时不扫全量记录（总管自动挂起可能一次等十几个子单）。
+      if (/^[\w.-]+$/.test(name) && readJSON(pathFor(name, 'json'))?.runId === name) return condition;
       for (const r of [...listAllPidRecords(), ...records()]) if (r.runId) seen.set(r.runId, r);
       const all = [...seen.values()], exact = all.find(r => r.runId === name);
       const candidates = all.filter(r => r.name === name || r.name?.match(new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '-[0-9]+$')))
@@ -147,7 +150,8 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
   }
   mkdirSync(runsDir(), { recursive: true });
   appendFileSync(pathFor(id, 'asks'), JSON.stringify(rec) + '\n', { mode: 0o600 });
-  const parent = binding.parent;
+  // 父单已结束并被新棒接管时，求助投给新棒。
+  const parent = binding.parent && resolveSuccessor(validId(binding.parent));
   if (parent) appendInbox(validId(parent), rec);
   appendFileSync(pathFor(id, 'log'), fleetEvent('ask') + '\n');
   return rec;

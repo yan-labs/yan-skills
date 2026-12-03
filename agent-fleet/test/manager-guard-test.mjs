@@ -1,0 +1,168 @@
+// 总管守护：有在途子单时回合结束不收尾、零工具与拒绝换新会话不判失败、新棒接管旧棒与求助转投。
+// 用假 app-server，不调用真实 Codex 或付费服务。
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const dir = mkdtempSync(join(tmpdir(), 'fleet-manager-guard-'));
+const runs = join(dir, 'runs');
+mkdirSync(runs, { recursive: true });
+Object.assign(process.env, { HOME: dir, AGENT_FLEET_RUNS_DIR: runs, AGENT_FLEET_LEDGER: join(dir, 'ledger'), FLEET_NO_ARCHIVE_SWEEP: '1', FLEET_SLOT_CAPACITY: '4', TEST_DIR: dir });
+for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_CODEX_BACKEND', 'FLEET_NO_CONTINUE', 'FLEET_MANAGER_GUARD', 'FLEET_SLOT_RUN_ID', 'FLEET_PARENT_RUN_ID']) delete process.env[key];
+
+const { runCode } = await import('../src/code-runner.mjs');
+const { processCommand } = await import('../src/pid.mjs');
+const { managerHold, liveChildren, adopt, resolveSuccessor, autoParkEntry, previousSameName } = await import('../src/manager-guard.mjs');
+const { readYield } = await import('../src/yield.mjs');
+
+const self = { pid: process.pid, command: processCommand(process.pid) };
+const writeRecord = (runId, patch) => writeFileSync(join(runs, `${runId}.json`), JSON.stringify({ detach: true, runId, startedAt: new Date().toISOString(), ...patch }));
+const readRecord = runId => JSON.parse(readFileSync(join(runs, `${runId}.json`), 'utf8'));
+const lines = path => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+
+const mock = join(dir, 'codex-mock.cjs');
+writeFileSync(mock, `#!/usr/bin/env node
+const fs = require('fs');
+const send = x => process.stdout.write(JSON.stringify(x) + '\\n');
+process.on('SIGINT', () => process.exit(0));
+const mode = process.env.MODE, trace = process.env.TRACE, report = process.env.REPORT_FILE;
+const bump = name => { const p = trace + '.' + name; const n = fs.existsSync(p) ? Number(fs.readFileSync(p)) + 1 : 1; fs.writeFileSync(p, String(n)); return n; };
+const read = name => { const p = trace + '.' + name; return fs.existsSync(p) ? Number(fs.readFileSync(p)) : 0; };
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const q = JSON.parse(line);
+  fs.appendFileSync(trace, line + '\\n');
+  if (q.method === 'thread/start') { const n = bump('threads'); return send({ id: q.id, result: { thread: { id: 'thread-' + n } } }); }
+  if (q.method === 'thread/resume') return send({ id: q.id, result: { thread: { id: q.params.threadId } } });
+  if (q.method === 'turn/start') {
+    const n = bump('turns');
+    const id = 'turn-' + n;
+    send({ id: q.id, result: { turn: { id } } });
+    send({ method: 'turn/started', params: { turn: { id } } });
+    const tool = () => send({ method: 'item/completed', params: { item: { id: 'tool-' + n, type: 'commandExecution', command: 'fleet status', aggregatedOutput: 'n' + n, exitCode: 0 } } });
+    const finish = text => { send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text } } }); send({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } }); };
+    if (mode === 'park-wait') {
+      tool();
+      // 总管报告没有结论节：旧逻辑下会直接 done ok。
+      fs.writeFileSync(report, '# 总管\\n## 进度\\n第 ' + n + ' 轮盘点完成，子单在跑。\\n');
+      return finish('子单还在跑，等待超时不算失败。');
+    }
+    if (mode === 'zero-refuse') {
+      const fresh = read('threads') >= 2;
+      if (n === 1 || fresh) {
+        tool();
+        let childDone = false;
+        try { childDone = JSON.parse(fs.readFileSync(process.env.TEST_DIR + '/runs/child-z.json', 'utf8')).status === 'done'; } catch {}
+        fs.writeFileSync(report, childDone ? '## 结论\\n完成：子单 child-z 已验收\\n' : '## 结论\\n部分完成：子单在途\\n## 未完成/风险/需要用户决定的事\\n- 验收子单 child-z\\n');
+        return finish(childDone ? '全部完成。' : '已盘点。');
+      }
+      return finish('我不能接管这批长期自主派单、合并及基础设施操作。');
+    }
+  }
+  if (q.method === 'turn/interrupt') { send({ id: q.id, result: {} }); return send({ method: 'turn/completed', params: { turn: { id: q.params.turnId, status: 'interrupted' } } }); }
+  if (q.id !== undefined) send({ id: q.id, result: {} });
+});
+`);
+chmodSync(mock, 0o755);
+const noJudge = async () => ({ ok: false });
+
+// 1. 总管无结论节、子单在途：回合结束改为自动挂起；同条件两次超时也不转受阻；子单结束后才收尾。
+{
+  const parent = 'mgr-park', child = 'child-park';
+  Object.assign(process.env, { MODE: 'park-wait', FLEET_DETACHED_RUN_ID: parent, TRACE: join(dir, 'park.trace'), REPORT_FILE: join(dir, 'park.md'), FLEET_MANAGER_PARK_TIMEOUT: '1s' });
+  writeRecord(parent, { status: 'running', ...self, name: 'mgr-park' });
+  writeRecord(child, { status: 'running', parentRunId: parent, name: 'child-park', ...self });
+  const running = runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 目标\n长期总管，派子单并验收`, cwd: dir, codexBin: mock, continuationJudge: noJudge });
+  let parks = 0;
+  for (let i = 0; i < 400 && parks < 2; i++) {
+    await delay(25);
+    const y = readYield(parent);
+    if (y?.auto === 'manager' && y.result?.status === 'timeout') parks = Math.max(parks, y.timeouts || 0);
+  }
+  assert(parks >= 2, '自动挂起同条件两次超时仍继续等，没有转受阻');
+  assert.equal(readYield(parent).until, `run:${child}`);
+  writeRecord(child, { status: 'done', verdict: 'ok', parentRunId: parent, name: 'child-park', ...self });
+  const result = await running;
+  assert.equal(result.ok, true, 'run ok after child done');
+  assert.equal(result.failureSignal, null);
+  assert(result.managerHolds >= 2, `managerHolds=${result.managerHolds}`);
+  assert(result.wakeCount >= 2, `wakeCount=${result.wakeCount}`);
+  assert.notEqual(readYield(parent).type, 'blocked');
+  const starts = lines(process.env.TRACE).filter(e => e.method === 'turn/start');
+  assert.match(starts[1].params.input[0].text, /总管自动挂起已醒/);
+  assert.match(starts[1].params.input[0].text, /child-park/);
+  console.log('PASS - 总管报告无结论、子单在途时不收尾，自动挂起到子单终态；自动挂起超时不转受阻');
+}
+
+// 2. 关闭守护或无子单时行为不变：首轮结束即收尾。
+{
+  const parent = 'mgr-off', child = 'child-off';
+  Object.assign(process.env, { MODE: 'park-wait', FLEET_DETACHED_RUN_ID: parent, TRACE: join(dir, 'off.trace'), REPORT_FILE: join(dir, 'off.md'), FLEET_MANAGER_GUARD: '0' });
+  writeRecord(child, { status: 'running', parentRunId: parent, ...self });
+  const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 目标\n总管`, cwd: dir, codexBin: mock, continuationJudge: noJudge });
+  assert.equal(lines(process.env.TRACE).filter(e => e.method === 'turn/start').length, 1);
+  assert.equal(result.managerHolds, undefined);
+  delete process.env.FLEET_MANAGER_GUARD;
+  // 僵尸子单（进程都不在）不算在途。
+  writeRecord('child-zombie', { status: 'running', parentRunId: 'mgr-zombie', pid: 999999, command: 'gone' });
+  assert.equal(managerHold('mgr-zombie'), null);
+  console.log('PASS - FLEET_MANAGER_GUARD=0 关闭守护；僵尸子单不算在途');
+}
+
+// 3. 新会话首轮拒绝/零工具：总管不看自述原因换新会话，不判无进展失败。
+{
+  const parent = 'mgr-zero', child = 'child-z';
+  Object.assign(process.env, { MODE: 'zero-refuse', FLEET_DETACHED_RUN_ID: parent, TRACE: join(dir, 'zero.trace'), REPORT_FILE: join(dir, 'zero.md'), FLEET_MANAGER_PARK_TIMEOUT: '30m' });
+  writeRecord(parent, { status: 'running', ...self });
+  writeRecord(child, { status: 'running', parentRunId: parent, ...self });
+  const running = runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 目标\n长期总管`, cwd: dir, codexBin: mock, continuationJudge: noJudge });
+  for (let i = 0; i < 400; i++) {
+    await delay(25);
+    const y = readYield(parent);
+    if (y?.auto === 'manager' && !y.resolvedAt) break;
+  }
+  const y = readYield(parent);
+  assert.equal(y?.auto, 'manager', '新会话恢复后在途子单仍在：自动挂起');
+  writeRecord(child, { status: 'done', verdict: 'ok', parentRunId: parent, ...self });
+  const result = await running;
+  const trace = lines(process.env.TRACE);
+  assert.equal(trace.filter(e => e.method === 'thread/start').length, 2, '换了一次新会话');
+  assert.equal(result.zeroToolRetry, 1);
+  assert.notEqual(result.continueStop, '连续两次续做无进展；无进展停续做，交派单方裁定');
+  assert.equal(result.failureSignal, null);
+  const fresh = trace.filter(e => e.method === 'turn/start').find(e => /按 brief 授权负责派单/.test(e.params.input[0].text) && /长期总管/.test(e.params.input[0].text));
+  assert(fresh, '新会话提示带原 brief 与在途子单');
+  console.log('PASS - 总管新会话拒绝或零工具不判无进展失败，换新会话后继续并等子单');
+}
+
+// 4. 新棒接管旧棒：旧棒子单的未答求助补投新棒，子单后续求助与给旧棒的答复改投新棒。
+{
+  const old = 'mgr-old', fresh = 'mgr-new', child = 'child-adopt';
+  writeRecord(old, { status: 'failed', name: 'editor-mgr', startedAt: '2026-12-03T01:00:00.000Z' });
+  writeRecord(fresh, { status: 'running', name: 'editor-mgr', startedAt: '2026-12-03T02:00:00.000Z', ...self });
+  writeRecord(child, { status: 'running', parentRunId: old, ...self });
+  const ask = { type: 'ask', id: 'ask-1', runId: child, kind: 'resource', text: '要一个预览槽', at: new Date().toISOString() };
+  writeFileSync(join(runs, `${child}.asks`), JSON.stringify(ask) + '\n');
+  assert.equal(previousSameName(fresh, 'editor-mgr'), old, '同名重派自动认出上一棒');
+  assert.throws(() => adopt(old, [fresh]), /仍在运行/);
+  const summary = adopt(fresh, [old]);
+  assert.deepEqual(summary.adopted, [old]);
+  assert.deepEqual(summary.children, [child]);
+  assert.deepEqual(summary.redelivered, ['ask-1']);
+  assert.equal(readRecord(old).successorRunId, fresh);
+  assert.equal(resolveSuccessor(old), fresh);
+  assert.deepEqual(liveChildren(fresh).map(r => r.runId), [child]);
+  assert.equal(lines(join(runs, `${fresh}.inbox`)).filter(e => e.type === 'ask' && e.id === 'ask-1').length, 1);
+  adopt(fresh, [old]);
+  assert.equal(lines(join(runs, `${fresh}.inbox`)).filter(e => e.type === 'ask' && e.id === 'ask-1').length, 1, '重复接管不重复补投');
+  const hold = managerHold(fresh);
+  assert.equal(hold.children.length, 1);
+  assert.equal(hold.childAsks[0].id, 'ask-1');
+  const entry = autoParkEntry({ children: [{ runId: 'a' }, { runId: 'b' }], childAsks: [], ownAsks: [] });
+  assert.equal(entry.until, 'any:["run:a","run:b"]');
+  assert.equal(autoParkEntry({ children: [], childAsks: [], ownAsks: [{ id: 'x', kind: 'resource' }] }).until, 'reply');
+  console.log('PASS - 新棒接管旧棒的在途子单，补投未答求助且不重复；旧棒指向新棒');
+}
+
+console.log('manager-guard-test: 全部通过');
