@@ -166,7 +166,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const family = astra ? 'astra' : 'sol';
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
-  const effectiveFast = noFast ? false : fast !== undefined ? Boolean(fast) : true;
+  const effectiveFast = noFast ? false : Boolean(fast);
   const serviceTier = effectiveFast ? 'priority' : null;
   const workdir = resolve(cwd);
   const remoteEnvironment = gcpWorkspace ? validateGcpEnvironment(gcpWorkspace.environment) : null;
