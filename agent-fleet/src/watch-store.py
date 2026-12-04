@@ -14,6 +14,7 @@ import time
 from urllib.parse import urlsplit
 
 import mini
+from query_guard import guarded_main, timeout_seconds
 
 FLEET = Path(__file__).resolve().parents[1]
 ACTIVE = ('starting', 'queued', 'running', 'parked', 'waiting', 'stalled', 'heartbeat')
@@ -402,4 +403,12 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # listen is intentionally persistent; all one-shot mailbox operations
+    # have an outer wall-clock limit beyond SQLite/SSH's individual limits.
+    if sys.argv[1:2] == ['listen'] and '--once' not in sys.argv[1:]:
+        sys.exit(main())
+    try:
+        limit = timeout_seconds('FLEET_WATCH_TIMEOUT_SECONDS', '95')
+        sys.exit(guarded_main(main, limit, 'fleet watch: mailbox query timed out or caller exited'))
+    except (OSError, ValueError) as error:
+        sys.exit(f'fleet watch: {error}')

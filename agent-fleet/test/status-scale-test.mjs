@@ -55,7 +55,7 @@ console.log(`fixture: ${HISTORY * 8 + RECENT * 8 + 700 + 6} files in ${((Date.no
 const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: runs };
 const status = (...args) => {
   const begin = performance.now();
-  const r = spawnSync(process.execPath, [cli, 'status', '--json', ...args], { encoding: 'utf8', env, maxBuffer: 1 << 28 });
+  const r = spawnSync(process.execPath, [cli, 'status', '--json', '--fresh', ...args], { encoding: 'utf8', env, maxBuffer: 1 << 28 });
   const ms = performance.now() - begin;
   assert.equal(r.status, 0, r.stderr);
   return { rows: JSON.parse(r.stdout), ms };
