@@ -53,6 +53,15 @@ if (process.argv[2] === '__supervise') {
       delete process.env.MOCK_GATE;
     }
     assert.equal(await waitDetached(first, { quiet: true, timeout: 30 }), 0);
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '.queue-lock'), '', {flag:'wx'});
+    const batch = await Promise.all(Array.from({length:20}, (_,i) =>
+      launchDetached(self,['execute'],{...options,name:'concurrent-'+i})));
+    assert.equal(new Set(batch).size,20);
+    for (const id of batch) assert(readState(id).readyAt);
+    const results = await Promise.all(batch.map(id => waitDetached(id,{quiet:true,timeout:120})));
+    assert(results.every(code => code === 0));
+    assert(batch.every(id => readState(id).status === 'done'));
+    console.log('PASS 20 concurrent detached launches, durable receipts and terminal results');
     console.log('PASS slow startup, lost IPC, durable ready and queue rejection');
   } finally {
     rmSync(root, { recursive: true, force: true });
