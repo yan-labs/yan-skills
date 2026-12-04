@@ -32,7 +32,13 @@ for (const condition of ['run:child','review','say']) {
   for(let i=0;i<200 && queueRecord('parent')?.state!=='parked';i++) await delay(25);
   assert.equal(queueRecord('parent')?.state,'parked');
   const notifiedAt=Date.now();
-  if(condition==='say') deliverSay('parent','continue now');
+  if(condition==='say') {
+    const path=join(runs,'parent.json'), parked=JSON.parse(readFileSync(path,'utf8'));
+    writeFileSync(path,JSON.stringify({...parked,pid:null,childPid:null}));
+    assert.throws(()=>deliverSay('parent','stale'),/监督器/);
+    writeFileSync(path,JSON.stringify({...parked,childPid:null}));
+    deliverSay('parent','continue now');
+  }
   else writeFileSync(join(runs,'child.json'),JSON.stringify({...child,status:'done',finishedAt:new Date().toISOString()}));
   await pending;
   const result=JSON.parse(readFileSync(join(runs,'parent.yield'),'utf8')).result;
