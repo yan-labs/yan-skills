@@ -1721,7 +1721,7 @@ def amend(args):
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
     remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
-        if args.say and mini.query(remote).get('status') not in ('running', 'waiting', 'abnormal'):
+        if args.say and mini.query(remote).get('status') not in ('running', 'parked', 'waiting', 'abnormal'):
             print('没有运行中的 run：按修订后的 brief 直接 relaunch。', flush=True)
             relaunch_amended(args.name, on=args.on, local_reason=args.local_reason)
             return
@@ -1738,7 +1738,7 @@ def amend(args):
         return
     if not args.say and not args.restart:
         return
-    matches = [r for r in running(name=args.name, brief=str(path)) if r.get('state', r.get('status')) in ('running', 'waiting')
+    matches = [r for r in running(name=args.name, brief=str(path)) if r.get('state', r.get('status')) in ('running', 'parked', 'waiting')
                and (r.get('briefPath') == str(path) or r.get('name') == args.name)]
     if not matches and args.say:
         # 上一轮已结束（常见：部分完成后交回）：修订已写入 brief，直接按修订后的 brief 续派，省掉单独 relaunch

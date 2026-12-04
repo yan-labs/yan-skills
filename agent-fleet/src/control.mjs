@@ -116,6 +116,11 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     if (askId) appendInbox(runId, { type: 'say', text, askId });
     return { ...result, redirectedFrom: runId };
   }
+  if (detached?.parkRelease && ['parked', 'running'].includes(detached.status)) {
+    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+    appendInbox(runId, { type: 'say', text, askId });
+    return { runId, delivered: true, mode: 'resume' };
+  }
   if (detached?.status === 'running') {
     if (!['running', 'parked', 'waiting'].includes(detachedState(detached))) throw new Error(`任务 ${runId} 的监督器已退出或心跳超时，无法确认插话通道可用。`);
     if (!isRecordedProcessAlive(detached.childPid, detached.childCommand)) throw new Error(`任务 ${runId} 的监督器仍在运行，但执行器尚未就绪或已退出，无法投递插话。`);
