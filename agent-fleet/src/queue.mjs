@@ -1,9 +1,10 @@
 // Machine-local admission state. Supervisors wait here without starting a model.
-import { existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, rmdirSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
+import { once } from 'node:events';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runsDir } from './progress.mjs';
 import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
@@ -19,27 +20,9 @@ function read(path) {
     throw err;
   }
 }
-class QueueLockLost extends Error {
-  constructor() { super('槽位锁在操作中丢失，重试未提交的操作。'); }
-}
-let held;
 function write(row) {
-  held.assert();
-  // The commit source belongs to this lock generation, not runsDir. An old
-  // recursive reaper must remove it before a successor mkdir can succeed.
-  // Either rename wins first (the successor sees the committed row), or the
-  // source disappears and rename cannot publish a stale row into runsDir.
-  const path = pathFor(row.runId);
-  const tmp = join(held.lock, `row-${held.token}-${randomUUID()}.tmp`);
-  try {
-    writeFileSync(tmp, JSON.stringify(row) + '\n', { flag: 'wx', mode: 0o600 });
-    held.assert();
-    renameSync(tmp, path);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch {}
-    if (err.code === 'ENOENT' && !held.owns()) throw new QueueLockLost();
-    throw err;
-  }
+  const path = pathFor(row.runId), tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(row) + '\n'); renameSync(tmp, path);
 }
 export function queueRecord(id) { return read(pathFor(id)); }
 export function canonicalPath(value) {
@@ -78,92 +61,53 @@ export function taskIdentity(rec) {
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-prod', 'paid'].includes(a))));
   return { auth: grants, actions: list, review: Boolean(rec.review || meta?.review), readonly: Boolean(readonly) };
 }
-let ownCommand;
 // Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
 export function slotRetryDelay(attempt) {
   return Math.min(4000, 250 * 2 ** Math.min(attempt, 4)) + Math.floor(Math.random() * 250);
 }
-// Older supervisors share this directory/owner.json protocol. Publish a complete
-// directory atomically, never inserting an owner into a competitor's empty mkdir.
-async function locked(fn) {
-  // Retry only a proven uncommitted transition. Earlier refreshedRows writes
-  // are independent, idempotent repairs; every operation's decisive write
-  // is last. A successful rename is never retried because of later lock loss.
-  for (let attempt = 0;; attempt++) {
-    try { return await lockedOnce(fn); }
-    catch (err) {
-      if (!(err instanceof QueueLockLost)) throw err;
-      await new Promise(r => setTimeout(r, Math.min(500, 40 * 2 ** Math.min(attempt, 4)) + Math.random() * 50));
-    }
-  }
+// The caller keeps this descriptor open across the callback. flock refers to
+// the open file description shared with the helper, and survives its exit.
+async function withFileLock(lock, fn) {
+  const fd = openSync(lock, 'r');
+  try {
+    const helper = spawn('python3', ['-c', 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX)'],
+      {stdio:['ignore','ignore','inherit',fd]});
+    const [code, signal] = await once(helper, 'exit');
+    if (code !== 0) throw new Error(`无法取得队列文件锁（${signal || code}）。`);
+    return await fn();
+  } finally { closeSync(fd); }
 }
-async function lockedOnce(fn) {
+
+async function locked(fn) {
   mkdirSync(runsDir(), { recursive: true });
   const lock = join(runsDir(), '.queue-lock');
-  const ownerPath = join(lock, 'owner.json');
-  const command = ownCommand ??= processCommand(process.pid);
-  const token = randomUUID();
-  const temp = join(runsDir(), `.queue-owner-${process.pid}-${token}.tmp`);
-  const identity = { pid: process.pid, command, token };
-  let generation, staged = false;
-  const sameGeneration = () => {
-    try { return statSync(lock, { bigint: true }).ino === generation; } catch { return false; }
-  };
-  const owns = () => sameGeneration() && read(ownerPath)?.token === token;
-  const retry = attempt => new Promise(r => setTimeout(r, Math.min(500, 40 * 2 ** Math.min(attempt, 4)) + Math.random() * 50));
-  const helper = name => fileURLToPath(new URL(name, import.meta.url));
-  try {
-    for (let attempt = 0;; attempt++) {
-      if (!existsSync(lock)) {
-        if (!staged) {
-          mkdirSync(temp, { mode: 0o700 });
-          staged = true;
-          writeFileSync(join(temp, 'owner.json'), JSON.stringify(identity), { mode: 0o600, flag: 'wx' });
-          generation = statSync(temp, { bigint: true }).ino;
-        }
-        const published = spawnSync('python3', [helper('./queue-lock-publish.py'), temp, lock],
-          { encoding: 'utf8', timeout: 30_000 });
-        // A timeout may follow a successful rename; verify the exact generation,
-        // never retry a callback once it has begun.
-        if (owns()) { staged = false; break; }
-        if (!existsSync(temp)) staged = false; // published then removed by an old reaper
-        if (published.error) throw published.error;
-        if (published.status !== 0 && published.status !== 1)
-          throw new Error(published.stderr?.trim() || '槽位锁排他发布失败。');
-      }
-      const owner = read(ownerPath);
-      let age;
-      try { age = Date.now() - statSync(lock).mtimeMs; } catch (err) { if (err.code === 'ENOENT') { await retry(attempt); continue; } throw err; }
-      if (!owner && age > 120000) throw new Error('槽位锁缺少持有者记录；请由协调者检查 .queue-lock 后重试。');
-      // Reap only an aged, definitely dead owner. A per-owner inode flock
-      // serializes new-runtime reapers; revalidate before unlinking.
-      if (owner && age > 5000 && !isRecordedProcessAlive(owner.pid, owner.command)) {
-        spawnSync('python3', [helper('./queue-reap.py'), lock],
-          { input: JSON.stringify(owner), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
-      }
-      await retry(attempt);
+  let notified = false;
+  for (;;) {
+    try { mkdirSync(lock); break; }
+    catch (err) { if (err.code !== 'EEXIST') throw err; }
+    // A permanent regular file at the *legacy* lock path enables flock.
+    // An old writer's mkdir fails, then its owner.json lookup fails ENOTDIR.
+    let state;
+    try { state = statSync(lock); }
+    catch (err) { if (err.code === 'ENOENT') continue; throw err; }
+    if (state.isFile()) return withFileLock(lock, fn);
+    const ownerPath = join(lock,'owner.json');
+    const owner = read(ownerPath);
+    if (!owner && Date.now() - state.mtimeMs > 15000 &&
+        statSync(lock,{throwIfNoEntry:false})?.ino === state.ino && !read(ownerPath))
+      throw new Error('槽位锁缺少持有者记录；请由协调者检查 .queue-lock 后重试。');
+    // Before cutover a new writer never makes a second path-based stale
+    // removal decision. Only legacy writers may recover a legacy directory.
+    if (owner && !notified && Date.now() - state.mtimeMs > 1000 && !isRecordedProcessAlive(owner.pid, owner.command)) {
+      console.error('旧队列锁持有者已退出；等待旧 writer 回收或排空切换。');
+      notified = true;
     }
-    // Every decisive write fences itself using the generation-local source.
-    // A post-commit ownership test is not a reason to reject a committed row.
-    held = { lock, token, owns, assert() { if (!owns()) throw new QueueLockLost(); } };
-    try {
-      held.assert();
-      return fn();
-    } finally { held = undefined; }
-  } finally {
-    if (owns()) {
-      // Release by directory fd, not by the mutable owner pathname after the
-      // generation check. The helper checks the unique expected owner again.
-      const released = spawnSync('python3', [helper('./queue-reap.py'), lock, '--release'],
-        { input: JSON.stringify(identity), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
-      if (released.error) throw released.error;
-      if (owns()) throw new Error('槽位锁释放失败，拒绝遗留活 owner。');
-    }
-    if (staged) {
-      try { unlinkSync(join(temp, 'owner.json')); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-      try { rmdirSync(temp); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-    }
+    await new Promise(r => setTimeout(r, 40 + Math.random() * 100));
   }
+  const ownerPath = join(lock, 'owner.json');
+  writeFileSync(ownerPath + '.tmp', JSON.stringify({ pid: process.pid, command: processCommand(process.pid) }));
+  renameSync(ownerPath + '.tmp', ownerPath);
+  try { return await fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
 }
 export function queueRows() {
   if (!existsSync(runsDir())) return [];
