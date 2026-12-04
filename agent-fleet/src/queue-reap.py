@@ -1,11 +1,11 @@
-"""Rare dead-owner cleanup, serialized on the actual owner inode (not a new lock generation)."""
+"""Release or dead-owner cleanup, serialized on the actual owner inode."""
 import fcntl
 import json
 import os
 import sys
 
 
-def reap(lock, expected):
+def reap(lock, expected, release=False):
     try:
         # Open the directory and owner by fd: even if an older supervisor
         # replaces the pathname, these operations cannot unlink its new owner.
@@ -14,7 +14,7 @@ def reap(lock, expected):
             fd = os.open('owner.json', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
             with os.fdopen(fd) as owner:
                 try:
-                    fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(owner, fcntl.LOCK_EX | (0 if release else fcntl.LOCK_NB))
                 except BlockingIOError:
                     return
                 if json.load(owner) != expected:
@@ -36,4 +36,4 @@ def reap(lock, expected):
 
 
 if __name__ == '__main__':
-    reap(sys.argv[1], json.load(sys.stdin))
+    reap(sys.argv[1], json.load(sys.stdin), release="--release" in sys.argv[2:])
