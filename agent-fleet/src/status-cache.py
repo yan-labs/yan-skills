@@ -1,4 +1,5 @@
-"""Share one status scan across fleet CLI processes."""
+"""Share one bounded status scan across fleet CLI processes."""
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -9,10 +10,37 @@ import sys
 import tempfile
 import time
 
+from query_guard import guarded_main, timeout_seconds
+
 ACTIVE = {'running', 'queued', 'parked', 'waiting', 'abnormal'}
-
-
 FILTERS = ('--name', '--brief-path')
+TTL = 15
+LOCK_WAIT = 2
+
+
+def cache_read(cache):
+    # Open once: the data and its timestamp must come from the same generation.
+    try:
+        with cache.open('rb') as f:
+            stamp = os.fstat(f.fileno()).st_mtime
+            rows = json.load(f)
+        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            return rows, stamp
+    except (FileNotFoundError, ValueError):
+        pass
+    return None
+
+
+def use_cache(snapshot):
+    rows, stamp = snapshot
+    at = datetime.fromtimestamp(stamp, timezone.utc).isoformat(timespec='seconds')
+    print(f'fleet status: 使用缓存（扫描完成时间 {at}，{max(0, time.time() - stamp):.1f} 秒前）',
+          file=sys.stderr)
+    return [{**row, 'statusCachedAt': at} for row in rows]
+
+
+def recent(snapshot):
+    return snapshot and 0 <= time.time() - snapshot[1] < TTL
 
 
 def status_rows(cli, fresh, running, filters=()):
@@ -21,25 +49,40 @@ def status_rows(cli, fresh, running, filters=()):
     key = hashlib.sha256(os.fsencode(str(cli) + '\0' + str(scope) + ('\0running' if running else '\0all') + ''.join('\0' + part for part in filters))).hexdigest()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     cache = root / ('status-' + key + '.json')
-    fd = os.open(cache.with_suffix('.lock'), os.O_CREAT | os.O_WRONLY, 0o600)
+    # One scan per runs directory, independent of filters and deployed version.
+    scope_key = hashlib.sha256(os.fsencode(str(scope))).hexdigest()
+    lock_path = root / ('status-scan-' + scope_key + '.lock')
+    snapshot = None if fresh else cache_read(cache)
+    if recent(snapshot):
+        return use_cache(snapshot)
+    fd = os.open(lock_path, os.O_CREAT | os.O_WRONLY, 0o600)
     with os.fdopen(fd, 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not fresh:
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
             try:
-                if 0 <= time.time() - cache.stat().st_mtime < 15:
-                    rows = json.loads(cache.read_bytes())
-                    if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
-                        return rows
-            except (FileNotFoundError, ValueError):
-                pass
-        limit = float(os.environ.get('FLEET_STATUS_TIMEOUT_SECONDS', '60'))
-        try:
-            raw = subprocess.check_output(
-                ['node', str(cli), 'status', '--json', *(['--running'] if running else []), *filters], timeout=limit, pass_fds=(lock.fileno(),)
-            )
-        except subprocess.TimeoutExpired:
-            raise TimeoutError(f'扫描 runs 超过 {limit:g} 秒未完成（机器负载高或历史过多）；可用 FLEET_STATUS_TIMEOUT_SECONDS 调大') from None
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    if not fresh:
+                        snapshot = cache_read(cache) or snapshot
+                        if snapshot is not None:
+                            return use_cache(snapshot)
+                    # --fresh is used by dispatch duplicate detection. Never
+                    # substitute stale/empty rows for an unavailable fresh scan.
+                    raise TimeoutError('另一个 status 正在扫描；短暂等待后仍无可用缓存，请稍后重试')
+                time.sleep(0.05)
+        if not fresh:
+            snapshot = cache_read(cache)
+            if recent(snapshot):
+                return use_cache(snapshot)
+        raw = subprocess.check_output(
+            [os.environ.get('FLEET_STATUS_NODE', 'node'), str(cli), 'status-scan', '--json',
+             *(['--running'] if running else []), *filters], pass_fds=(lock.fileno(),)
+        )
         rows = json.loads(raw)
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ValueError('status scan did not return a row array')
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
             try:
                 temp.write(raw)
@@ -57,16 +100,26 @@ def main():
     filters = tuple(part for flag in FILTERS if flag in args[:-1] for part in (flag, args[args.index(flag) + 1]))
     rows = status_rows(cli, '--fresh' in args, running, filters)
     if '--json' in args and set(args) <= {'--json', '--running', '--fresh', *filters}:
-        if '--running' in args:
+        if running:
             rows = [row for row in rows if row.get('state') in ACTIVE]
         print(json.dumps(rows, ensure_ascii=False, indent=2))
         return 0
-    return subprocess.run(['node', str(cli), 'status-render', *args],
+    return subprocess.run([os.environ.get('FLEET_STATUS_NODE', 'node'), str(cli), 'status-render', *args],
                           input=json.dumps(rows), text=True).returncode
+
+
+def run():
+    try:
+        return main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f'fleet status: {error}', file=sys.stderr)
+        return 1
 
 
 if __name__ == '__main__':
     try:
-        sys.exit(main())
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        limit = timeout_seconds('FLEET_STATUS_TIMEOUT_SECONDS', '60')
+        sys.exit(guarded_main(run, limit,
+                              f'fleet status: 查询超过 {limit:g} 秒或调用者退出；可用 FLEET_STATUS_TIMEOUT_SECONDS 调大上限'))
+    except (OSError, ValueError) as error:
         sys.exit(f'fleet status: {error}')

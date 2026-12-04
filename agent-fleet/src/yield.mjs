@@ -110,11 +110,16 @@ export function resolveYield(id, entry, result) {
 }
 export function watchRequest(action, data) {
   const store = fileURLToPath(new URL('./watch-store.py', import.meta.url));
+  const limit = Number(process.env.FLEET_WATCH_TIMEOUT_SECONDS ?? '95');
+  if (!Number.isFinite(limit) || limit <= 0) throw new Error('FLEET_WATCH_TIMEOUT_SECONDS must be positive');
   const result = spawnSync('python3', [store, '--request'], {
-    input: JSON.stringify([action, data]), encoding: 'utf8', timeout: 100_000,
+    input: JSON.stringify([action, data]), encoding: 'utf8', timeout: Math.min((limit + 5) * 1000, 2147483647), killSignal: 'SIGTERM',
   });
   if (result.error) throw result.error;
-  const reply = JSON.parse(result.stdout);
+  if (result.status === 124 || result.signal) throw new Error('Mini 信箱查询超时或被取消（FLEET_WATCH_TIMEOUT_SECONDS）');
+  let reply;
+  try { reply = JSON.parse(result.stdout); }
+  catch { throw new Error('Mini 信箱未返回有效结果'); }
   if (result.status !== 0) throw new Error(reply.error || 'Mini 信箱写入失败');
   return reply;
 }

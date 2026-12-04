@@ -351,7 +351,7 @@ function cmdStatus(argv, cachedRows) {
   const byName = typeof flags.name === 'string' ? flags.name : null;
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
-    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { const pending = pendingFor(r.runId, getReviewRecords); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
+    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingFor(r.runId, getReviewRecords); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
   process.stdout.write(flags.json ? `${JSON.stringify(selected, null, 2)}\n`
     : selected.length ? selected.map(r =>
       `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}  未答=${r.pendingAskCount} 最老=${r.oldestAskAgeMs === null ? '-' : Math.floor(r.oldestAskAgeMs / 1000) + 's'}\n`).join('')
@@ -668,6 +668,19 @@ async function cmdShortJudge(argv) {
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
+  // Direct Node callers use the same
+  // bounded single-flight path as the shell entry. Only status-scan is internal.
+  if (command === 'status') {
+    const limit = Number(process.env.FLEET_STATUS_TIMEOUT_SECONDS ?? '60');
+    if (!Number.isFinite(limit) || limit <= 0) throw new Error('FLEET_STATUS_TIMEOUT_SECONDS must be positive');
+    const result = spawnSync('python3', [join(PKG_ROOT, 'src/status-cache.py'), ...rest], {
+      stdio: 'inherit', env: { ...process.env, FLEET_STATUS_NODE: process.execPath },
+      timeout: Math.min((limit + 5) * 1000, 2147483647), killSignal: 'SIGTERM',
+    });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+    return;
+  }
   // 执行器身份只属于监督器直接启动的进程，嵌套 fleet 必须创建自己的 runId 和收件箱。
   if (process.env.FLEET_DETACHED_RUN_ID) {
     const owner = readState(process.env.FLEET_DETACHED_RUN_ID);
@@ -901,7 +914,7 @@ async function main() {
       case 'list-models':
         cmdListModels(rest);
         break;
-      case 'status':
+      case 'status-scan':
         cmdStatus(rest);
         break;
       case 'status-render':

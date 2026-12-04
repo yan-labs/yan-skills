@@ -88,7 +88,7 @@ delete env.FLEET_DETACHED_BATCH;
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 function cliRun(args, extra={}) {
   return new Promise((r,reject)=>{
-    const p=spawn(process.execPath,[cli,...args],{env:{...env,...extra},cwd:scratch});
+    const p=spawn(process.execPath,[cli,...args,...(args[0] === 'status' ? ['--fresh'] : [])],{env:{...env,...extra},cwd:scratch});
     let stdout='', stderr='';
     p.stdout.on('data',d=>stdout+=d);p.stderr.on('data',d=>stderr+=d);
     p.once('error',reject);p.once('close',code=>r({code,stdout,stderr}));

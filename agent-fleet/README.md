@@ -597,3 +597,7 @@ agent-fleet 会把 `CLAUDE_CONFIG_DIR` 指向自己专属的 `~/.agent-fleet/cla
 GPT 适配当前已验证普通文本、Bash/Read 工具往返和 SDK 原会话 resume。未知内容块、延迟工具注册、原生 web_search 或未支持选项会明确失败；不承诺所有 Claude 特殊工具完全等价。当前先等待 OpenAI 完整响应再转 SDK SSE，无实时首 token；报告保留 OpenAI 实际 token 用量，不用 SDK 的 Claude 估价冒充 GPT 实际账单。
 
 按时间清理：`fleet-go clean --older-than 7d [--dry-run]`，清理规则与默认行为见 [Skill](skill/SKILL.md)。
+
+### 状态查询保护
+
+`fleet status` 与直接调用 Node CLI 的 `status` 共用同一 runs 目录的扫描锁；查询条件不同也不会并行扫描。普通查询复用 15 秒内缓存，锁竞争最多等 2 秒，仍忙则返回同条件最近缓存（stderr 标注数据时间，JSON 仍为数组且缓存行含 `statusCachedAt`）；无缓存或 `--fresh` 必须取得新扫描，否则退出非零，避免派单判重误用旧状态。整个查询（锁等待、扫描和格式化）受 `FLEET_STATUS_TIMEOUT_SECONDS`（默认 60 秒）约束；一次性 watch 信箱查询由 `FLEET_WATCH_TIMEOUT_SECONDS`（默认 95 秒）限制，调用者消失或超时会回收查询专属进程组。
