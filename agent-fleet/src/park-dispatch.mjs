@@ -4,7 +4,7 @@ import { closeSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { parkResult, readState } from './detach.mjs';
+import { parkProfile, parkResult, readState, recoveryEnv } from './detach.mjs';
 import { runsDir } from './progress.mjs';
 
 const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
@@ -14,11 +14,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!/^[\w-]+$/.test(id) || launching.has(id)) continue;
     try {
       const rec = readState(id);
-      if (rec?.status !== 'parked' || !rec.parkRelease || !(await parkResult(rec))) continue;
+      if (rec?.status !== 'parked' || !rec.parkRelease) continue;
+      const env = recoveryEnv(rec.parkRelease);
+      if (parkProfile(env) === rec.parkRelease.profile && !(await parkResult(rec))) continue;
       const fd = openSync(join(runsDir(), id + '.log'), 'a');
       try {
         const worker = spawn(process.execPath, [cli, '__wake', id, String(rec.parkRelease.parkedAt)], {
-          detached: true, stdio: ['ignore', fd, fd]
+          env, detached: true, stdio: ['ignore', fd, fd]
         });
         launching.set(id, worker);
         worker.once('error', () => launching.delete(id));

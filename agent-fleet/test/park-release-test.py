@@ -31,6 +31,7 @@ for line in sys.stdin:
             continue
         path = root / (run + '.yield')
         if path.exists():
+            assert req['params']['effort'] == 'medium'
             assert 'resume-' + str(case) in str(req['params']['input'])
             with (root / (run + '.proof')).open('a') as proof:
                 proof.write(json.dumps(req['params']['input']) + '\\n')
@@ -75,7 +76,7 @@ def measure(roots):
     return len(owned), sum(rows[pid][1] for pid in owned if pid in rows)
 
 
-def benchmark(cli, home, baseline):
+def benchmark(cli, home, baseline, review=False):
     runs = home / 'runs'
     runs.mkdir()
     mock = home / 'mock-codex'
@@ -84,6 +85,8 @@ def benchmark(cli, home, baseline):
     env = dict(HOME=str(home), TMPDIR=str(home), PATH=os.environ['PATH'], FLEET_CODEX_BIN=str(mock),
                AGENT_FLEET_RUNS_DIR=str(runs), FLEET_SLOT_CAPACITY='28', FLEET_NO_ARCHIVE_SWEEP='1',
                FLEET_PARK_RELEASE='0' if baseline else '1', PYTHONDONTWRITEBYTECODE='1')
+    switch = runs / '.park-release-enabled'
+    switch.touch()
     name = 'fixture-park-' + uuid4().hex
 
     def command(*args):
@@ -100,7 +103,55 @@ def benchmark(cli, home, baseline):
     watch = start_watch()
     try:
         if not baseline:
-            wait_for(lambda: (runs / '.park-dispatch').exists())
+            wait_for(lambda: (runs / '.park-dispatch-v2').exists())
+        if review:
+            for case in range(5):
+                if case == 2:
+                    switch.unlink()
+                if case == 3:
+                    switch.touch()
+                    legacy = runs / 'legacy.queue.json'
+                    legacy.write_text(json.dumps(dict(runId='legacy', state='running', pid=os.getpid())))
+                if case == 4:
+                    legacy.unlink()
+                if case == 0:
+                    env['FLEET_PARENT_RUN_ID'] = 'legacy-manager'
+                elif case == 1:
+                    del env['FLEET_PARENT_RUN_ID']
+                brief = home / f'task-{case}.md'
+                brief.write_text('Isolated fixture.')
+                output = command('code', str(brief), '--cwd', str(home), '--name', f'{name}-{case}', '--no-wait', '--no-continue')
+                ids.append(output.split('runId: ')[1].splitlines()[0])
+                wait_for(lambda: read(ids[case], '.queue.json')['state'] == 'parked')
+                if case in (1, 4):
+                    wait_for(lambda: read(ids[case])['status'] == 'parked')
+                else:
+                    # Let the worker finish the release decision after parking the slot.
+                    time.sleep(1)
+                    assert read(ids[case])['pid']
+            switch.unlink()
+            wait_for(lambda: read(ids[0], '.queue.json')['state'] == 'parked')
+            parent_safe = bool(read(ids[0])['pid'])
+            watch.terminate()
+            watch.wait(timeout=10)
+            env['FLEET_CODEX_EFFORT'] = 'low'
+            watch = start_watch()
+            command('say', ids[1], 'resume-1')
+            try:
+                wait_for(lambda: read(ids[1])['status'] == 'done', timeout=40)
+                recovered = True
+            except AssertionError:
+                recovered = False
+            print('old parent retained PID:', parent_safe, 'changed effort resumed:', recovered, flush=True)
+            assert parent_safe and recovered
+            watch.terminate()
+            watch.wait(timeout=10)
+            env['GOOGLE_CLOUD_PROJECT'] = 'offline-incompatible-context'
+            watch = start_watch()
+            wait_for(lambda: read(ids[4])['status'] == 'failed', timeout=40)
+            assert '指纹' in read(ids[4])['error']
+            assert not (runs / (ids[4] + '.proof')).exists()
+            return
         for i in range(25):
             brief = home / f'task-{i}.md'
             brief.write_text('Isolated fixture.')
@@ -149,8 +200,9 @@ def benchmark(cli, home, baseline):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
+    parser.add_argument('--review', action='store_true')
     parser.add_argument('--baseline', action='store_true')
     parser.add_argument('--package', type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='fleet-release-test-') as temp:
-        benchmark(args.package.resolve() / 'bin/fleet', Path(temp), args.baseline)
+        benchmark(args.package.resolve() / 'bin/fleet', Path(temp), args.baseline, args.review)
