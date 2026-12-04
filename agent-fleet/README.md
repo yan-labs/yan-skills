@@ -10,7 +10,7 @@ detach 启动握手默认 120 秒，可用 `FLEET_DETACH_START_TIMEOUT_MS`（毫
 
 ### 槽位锁切换
 
-每个本机 runs 目录独立切换。`.queue-lock` 缺失或为目录时仍走旧协议，新 writer 遇到死 owner 等待旧 writer 回收；若没有旧 writer，等待会持续到排空切换。两个旧进程仍可能先后递归删除同一路径。保留原 runtime 服务在途单，切换安排在维护窗口。
+每个本机 runs 目录独立切换。`.queue-lock` 缺失或为目录时仍走旧协议，新旧 writer 都会主动回收死 owner。沿用旧协议期间，多个回收者仍可能先后递归删除同一路径。启用文件锁安排在维护窗口。
 
 1. 暂停该 runs 的新派单、定时启动、重派和自动拉起入口。保留 say、唤醒和完成通道，等 queued、running、parked、waiting 全部自然结束。
 2. 核对 runs 中的 queue、run 和 pid 记录，用 PID 和命令核实 supervisor、前台执行器及子进程均已退出。再查进程表中的 fleet 启动器、监督器、等待者、旧 runtime 及源码副本，覆盖尚未登记、已 park 和直接调用队列模块的进程。无记录的进程按启动入口核对；无法排除的 writer 继续等待。仅凭 status 空表或锁暂时不存在不足以切换。

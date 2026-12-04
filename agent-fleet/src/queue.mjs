@@ -81,28 +81,25 @@ async function withFileLock(lock, fn) {
 async function locked(fn) {
   mkdirSync(runsDir(), { recursive: true });
   const lock = join(runsDir(), '.queue-lock');
-  let notified = false;
   for (;;) {
     try { mkdirSync(lock); break; }
-    catch (err) { if (err.code !== 'EEXIST') throw err; }
-    // A permanent regular file at the *legacy* lock path enables flock.
-    // An old writer's mkdir fails, then its owner.json lookup fails ENOTDIR.
-    let state;
-    try { state = statSync(lock); }
-    catch (err) { if (err.code === 'ENOENT') continue; throw err; }
-    if (state.isFile()) return withFileLock(lock, fn);
-    const ownerPath = join(lock,'owner.json');
-    const owner = read(ownerPath);
-    if (!owner && Date.now() - state.mtimeMs > 15000 &&
-        statSync(lock,{throwIfNoEntry:false})?.ino === state.ino && !read(ownerPath))
-      throw new Error('槽位锁缺少持有者记录；请由协调者检查 .queue-lock 后重试。');
-    // Before cutover a new writer never makes a second path-based stale
-    // removal decision. Only legacy writers may recover a legacy directory.
-    if (owner && !notified && Date.now() - state.mtimeMs > 1000 && !isRecordedProcessAlive(owner.pid, owner.command)) {
-      console.error('旧队列锁持有者已退出；等待旧 writer 回收或排空切换。');
-      notified = true;
+    catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      let owner;
+      try { owner = read(join(lock, 'owner.json')); }
+      catch (err) {
+        // Only the regular file installed after draining selects flock.
+        if (err.code === 'ENOTDIR' && statSync(lock).isFile()) return withFileLock(lock, fn);
+        throw err;
+      }
+      if (!owner) {
+        let age;
+        try { age = Date.now() - statSync(lock).mtimeMs; } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
+        if (age > 15000) throw new Error('槽位锁缺少持有者记录；请由协调者清理 .queue-lock 后重试。');
+      }
+      if (owner && !isRecordedProcessAlive(owner.pid, owner.command)) { rmSync(lock, { recursive: true, force: true }); continue; }
+      await new Promise(r => setTimeout(r, 20));
     }
-    await new Promise(r => setTimeout(r, 40 + Math.random() * 100));
   }
   const ownerPath = join(lock, 'owner.json');
   writeFileSync(ownerPath + '.tmp', JSON.stringify({ pid: process.pid, command: processCommand(process.pid) }));
