@@ -2,8 +2,9 @@ import { pendingFor } from './requests.mjs';
 import { isCodexModel } from './model-family.mjs';
 // status / say / stop 的控制面。只按 pid.json 里的 pid 操作,绝不 pkill/killall。
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { detachedState, listDetached, readState, reconcileDetached, resolveDetached, stopDetached } from './detach.mjs';
+import { runsDir } from './progress.mjs';
 import { queueRecord } from './queue.mjs';
 import { appendInbox } from './inbox.mjs';
 import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
@@ -38,9 +39,10 @@ export function collectStatus({ cwd, onDetached, active = false, reconcile = tru
 
 function scanStatus({ cwd, onDetached, active, reconcile }) {
   const rows = [];
-  const detached = listDetached({ indexed: true });
+  const filenames = existsSync(runsDir()) ? readdirSync(runsDir()) : [];
+  const detached = listDetached({ indexed: true, active, filenames });
   onDetached?.(detached);
-  const pidRecords = listAllPidRecords({ indexed: true });
+  const pidRecords = listAllPidRecords({ indexed: true, active, filenames });
   // 仍显示运行中的记录,一次 ps 取齐它们的 command,避免逐个 ps(几十次进程启动)。
   prefetchProcessCommands([...detached.filter(r => r.status === 'running').flatMap(r => [r.pid, r.childPid]), ...pidRecords.filter(r => !r.finished).map(r => r.pid)]);
   for (const listed of detached) {

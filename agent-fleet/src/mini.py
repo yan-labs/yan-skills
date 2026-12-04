@@ -130,6 +130,18 @@ def records():
 def find(spec):
     remote = records()
     local_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', Path.home() / '.agent-fleet/runs'))
+    # Exact run IDs are the common wait/say path; don't parse every job/stage
+    # companion just to discover the already-known detached state file.
+    exact_remote = next((r for r in remote if r['id'] == spec), None)
+    if exact_remote:
+        return exact_remote
+    if re.fullmatch(r'[\w-]+', spec):
+        try:
+            row = json.loads((local_dir / (spec + '.json')).read_text())
+            if isinstance(row, dict) and row.get('runId') == spec:
+                return {'id': spec, 'name': row.get('name'), 'startedAt': row.get('startedAt', ''), 'local': True}
+        except (OSError, ValueError):
+            pass
     local = []
     if local_dir.exists():
         for path in local_dir.glob('*.json'):

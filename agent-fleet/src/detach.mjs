@@ -15,7 +15,7 @@ import { runsDir } from './progress.mjs';
 import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
-import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot } from './queue.mjs';
+import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
@@ -36,9 +36,13 @@ export function writeState(rec) {
 }
 export function readState(id) {
   const path = statePath(id);
-  if (!existsSync(path)) return null;
-  const rec = JSON.parse(readFileSync(path, 'utf8'));
-  return rec.detach ? rec : null;
+  try {
+    const rec = JSON.parse(readFileSync(path, 'utf8'));
+    return rec.detach ? rec : null;
+  } catch (err) {
+    if (err.code === 'ENOENT') return null; // archive/move during directory scan
+    throw err;
+  }
 }
 export function detachedState(rec) {
   if (rec.status !== 'running') return rec.status;
@@ -74,15 +78,16 @@ export function reconcileDetached(rec, { status = 'failed', reason } = {}) {
   writeState(next);
   return next;
 }
-export function listDetached({ indexed = false } = {}) {
+export function listDetached({ indexed = false, active = false, filenames } = {}) {
   if (!existsSync(runsDir())) return [];
   // A run state file is <runId>.json and runIds contain no dot; <runId>.queue/stages/job/pid.json are companions.
-  const names = readdirSync(runsDir()).filter(isRunStateFile);
+  const names = (filenames ?? readdirSync(runsDir())).filter(isRunStateFile);
   const read = n => readState(n.slice(0, -5));
-  return indexed ? indexedRecords(names, read, 'detached') : names.map(read).filter(Boolean);
+  return indexed ? indexedRecords(names, read, 'detached', { active }) : names.map(read).filter(Boolean);
 }
 export function resolveDetached(spec, cwd = process.cwd()) {
   if (spec !== 'latest') {
+    if (/^[\w-]+$/.test(spec) && readState(spec)?.runId === spec) return spec;
     const records = listDetached();
     if (records.some(r => r.runId === spec)) return spec;
     const matches = records.filter(r => r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
@@ -127,29 +132,60 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
       detached: true, stdio: ['ignore', fd, fd, 'ipc'],
     });
   } finally { closeSync(fd); }
-  try { await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('detach 监督进程启动超时，未退回前台。'));
-    }, 15000);
-    child.once('error', err => { clearTimeout(timer); reject(err); });
-    child.once('exit', code => { clearTimeout(timer); reject(new Error(`detach 监督进程启动失败 (${code})，见 ${rec.logPath}`)); });
-    child.once('message', msg => {
-      clearTimeout(timer);
-      if (!msg.ready) return reject(new Error(msg.error || 'detach 启动失败'));
-      for (const warning of msg.warnings ?? []) console.error(warning);
-      child.unref();
-      resolve();
+  try {
+    await new Promise((resolve, reject) => {
+      const configured = Number(process.env.FLEET_DETACH_START_TIMEOUT_MS);
+      const timeout = Number.isSafeInteger(configured) && configured > 0 && configured <= 2_147_483_647 ? configured : 120_000;
+      let timer, settled = false;
+      const finish = (error, warnings = []) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        child.off('exit', exited);
+        child.off('message', message);
+        // Retain the error listener until the IPC channel is closed.
+        if (error) reject(error);
+        else {
+          for (const warning of warnings) console.error(warning);
+          child.unref();
+          resolve();
+        }
+      };
+      const accepted = () => {
+        try {
+          const saved = readState(runId);
+          // An initial heartbeat is NOT an admission receipt: registration may reject.
+          return saved?.pid === child.pid && Boolean(saved.readyAt);
+        } catch { return false; }
+      };
+      const exited = code => accepted() ? finish() : finish(new Error(`detach 监督进程启动失败 (${code})，runId=${runId}，见 ${rec.logPath}`));
+      const message = msg => msg.ready ? finish(null, msg.warnings ?? []) : finish(new Error(msg.error || 'detach 启动失败'));
+      child.once('error', finish);
+      child.once('exit', exited);
+      child.once('message', message);
+      timer = setTimeout(() => {
+        if (accepted()) {
+          console.error(`[agent-fleet] ready IPC 超时，已回读启动回执 runId=${runId}`);
+          finish();
+        } else {
+          // A slow supervisor may still consume the IPC message. Never report a
+          // definitive failed launch or retry it while that process is alive.
+          console.error(`[agent-fleet] 启动握手尚未确认 runId=${runId}，继续等待监督器回执；请勿重复派单。`);
+          const check = () => {
+            if (accepted()) finish();
+            else timer = setTimeout(check, 1000);
+          };
+          timer = setTimeout(check, 1000);
+        }
+      }, timeout);
+      child.send({ rec, args }, err => { if (err) accepted() ? finish() : finish(err); });
     });
-    child.send({ rec, args }, err => {
-      if (err) { clearTimeout(timer); reject(err); }
-    });
-  });
   } catch (err) {
     if (child.connected) child.disconnect();
     child.unref();
     throw err;
   }
-  if (noWait || !claudeTool) child.disconnect();
+  if (noWait || !claudeTool) { if (child.connected) child.disconnect(); }
   else {
     const guard = setTimeout(() => {
       if (process.ppid === 1 || process.ppid !== launcherParent) {
@@ -291,12 +327,20 @@ export async function supervise(cli) {
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
     const warnings = [];
     await registerQueue(rec, warning => warnings.push(redactEvidence(warning)));
+    const acknowledge = () => {
+      rec.readyAt = new Date().toISOString();
+      beat();
+      if (process.connected) process.send({ ready: true, warnings });
+    };
     const admitted = await acquireSlot(rec.runId);
     if (!admitted) {
       appendFileSync(rec.logPath, queueEvent('queued'));
-      process.send?.({ ready: true, warnings });
+      acknowledge();
+      for (let attempt = 0; !stopping; attempt++) {
+        await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
+        if (!stopping && await acquireSlot(rec.runId)) break;
+      }
     }
-    while (!stopping && !(await acquireSlot(rec.runId))) await new Promise(r => setTimeout(r, 250));
     if (stopping) throw new Error('排队任务已停止。');
     if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
     child = spawn(process.execPath, [cli, ...payload.args], {
@@ -343,7 +387,7 @@ export async function supervise(cli) {
     rec.childPid = child.pid;
     rec.childCommand = processCommand(child.pid);
     beat();
-    if (admitted) process.send?.({ ready: true, warnings });
+    if (admitted) acknowledge();
     if (stopping) stop();
     const { code, signal } = await outcome;
     const fallbackSig = isFailureSignal(rec.failureSignal)
