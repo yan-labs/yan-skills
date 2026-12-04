@@ -37,6 +37,10 @@ for (const condition of ['run:child','review','say']) {
   assert.equal(queueRecord('parent')?.state,'parked');
   const notifiedAt=Date.now();
   if(condition==='say') {
+    const path=join(runs,'parent.json'), parked=JSON.parse(readFileSync(path,'utf8'));
+    writeFileSync(path,JSON.stringify({...parked,pid:null,childPid:null}));
+    assert.throws(()=>deliverSay('parent','stale'),/监督器/);
+    writeFileSync(path,JSON.stringify({...parked,childPid:null}));
     const fd = openSync(lock,'r');
     const original = childProcess.spawn;
     let contended = false;

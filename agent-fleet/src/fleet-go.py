@@ -1375,20 +1375,6 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     candidates = [r for r in running(False, name=name, brief=str(path)) if r.get('briefPath') == str(path) or r.get('name') == name]
     if any(r.get('status') in ('running', 'queued', 'parked', 'waiting', 'unreachable') for r in candidates):
         raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
-    if on == 'local' and (to or meta['to']) == 'gpt':
-        for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True)[:1]:
-            run_id = previous.get('runId')
-            runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
-            yielded = runs_root / (str(run_id) + '.yield')
-            if yielded.exists():
-                state = json.loads(yielded.read_text())
-                if state.get('type') == 'park' and not state.get('resolvedAt'):
-                    meta['on'], meta['local_reason'] = 'local', local_reason
-                    lines = path.read_text().splitlines(keepends=True)
-                    if '本机执行偏差：' + local_reason.strip() not in ''.join(lines):
-                        path.write_text(''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:]))
-                    path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-                    os.execvp('fleet', ['fleet', 'resume', run_id])
     prev_stages_run_id = None
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
     for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True):
@@ -1721,7 +1707,7 @@ def amend(args):
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
     remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
-        if args.say and mini.query(remote).get('status') not in ('running', 'waiting', 'abnormal'):
+        if args.say and mini.query(remote).get('status') not in ('running', 'parked', 'waiting', 'abnormal'):
             print('没有运行中的 run：按修订后的 brief 直接 relaunch。', flush=True)
             relaunch_amended(args.name, on=args.on, local_reason=args.local_reason)
             return
@@ -1738,7 +1724,8 @@ def amend(args):
         return
     if not args.say and not args.restart:
         return
-    matches = [r for r in running(name=args.name, brief=str(path)) if r.get('state', r.get('status')) in ('running', 'waiting')
+    eligible = ('running', 'parked', 'waiting') if args.say else ('running', 'waiting')
+    matches = [r for r in running(name=args.name, brief=str(path)) if r.get('state', r.get('status')) in eligible
                and (r.get('briefPath') == str(path) or r.get('name') == args.name)]
     if not matches and args.say:
         # 上一轮已结束（常见：部分完成后交回）：修订已写入 brief，直接按修订后的 brief 续派，省掉单独 relaunch
