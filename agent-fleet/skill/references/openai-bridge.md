@@ -14,3 +14,5 @@
 `src/openai-bridge.mjs` 把 Anthropic 消息、工具和调用 ID 映射到 Responses API，再将响应、停止原因与用量转为 SDK 需要的 JSON 或 SSE。每次运行使用独立 loopback 随机端口与本地 token，官方 key 由父进程持有。
 
 当前先取完整上游响应再转 SSE。未支持的工具及参数会明确报错。排查协议映射、工具循环和清理时运行 `node test/openai-bridge-test.mjs`。
+
+独占槽位的 OpenAI 任务在 `fleet park --until <条件> --say <醒后动作>` 成功后，应结束当前模型回合。执行器会释放槽位，等条件终态、超时或插话；重新取得槽位后消费 yield，在原 SDK 会话内送入醒后动作。停靠期间不发模型请求；同一条件连续两次超时会进入 `blocked`，不再自动重试。对于本次运行写出的、仍有可续做事项的「部分完成」报告，未登记 park 时最多补一轮提醒，不猜测外部条件。回归测试：`node --test test/openai-park-test.mjs`（本机假上游，不消耗额度）。
