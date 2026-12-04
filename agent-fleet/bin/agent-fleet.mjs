@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { heartbeatWaiter } from '../src/waiters.mjs';
-import { allPending, pendingFor, records as requestRecords } from '../src/requests.mjs';
+import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
 import { currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
@@ -25,7 +25,7 @@ import { adopt } from '../src/manager-guard.mjs';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir } from 'node:os';
-import { registerQueue, acquireSlot, setSlotState, releaseParentSlot } from '../src/queue.mjs';
+import { registerQueue, acquireSlot, slotRetryDelay, setSlotState, releaseParentSlot } from '../src/queue.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve as resolvePath } from 'node:path';
@@ -607,7 +607,7 @@ async function enterAttachedSlot(options) {
   const binding = watchBinding({ ...options, parentRunId: process.env.FLEET_SLOT_RUN_ID });
   const watchSeat = watchRequest('bind', { run: id, ...binding });
   await registerQueue({ ...options, runId: id, watchSeat, parentRunId: binding.parent });
-  while (!(await acquireSlot(id))) await new Promise(r => setTimeout(r, 250));
+  for (let attempt = 0; !(await acquireSlot(id)); attempt++) await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
   const previous = process.env.FLEET_SLOT_RUN_ID;
   process.env.FLEET_SLOT_RUN_ID = id;
   return async () => {

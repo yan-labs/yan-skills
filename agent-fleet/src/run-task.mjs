@@ -8,7 +8,6 @@ import { resolveApiModel, familyOf } from './model-family.mjs';
 // 里逐个调用——本文件不关心并发,一次调用只对应一个独立的 SDK 子进程/子任务,并发完全
 // 交给调用方(Promise.allSettled 或者操作系统层面的多进程)。
 
-import { query } from '@anthropic-ai/claude-agent-sdk';
 import { startOpenAIBridge } from './openai-bridge.mjs';
 import { resolveModel, ConfigError } from './config.mjs';
 import { buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
@@ -271,6 +270,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     for (const name of Object.keys(options.env)) if (name.startsWith('OPENAI_')) delete options.env[name];
   }
 
+  const { query } = await import('@anthropic-ai/claude-agent-sdk');
   const stream = createPromptStream(prompt);
   const q = query({ prompt: stream, options });
 
