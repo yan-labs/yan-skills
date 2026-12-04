@@ -175,6 +175,7 @@ function refreshedRows() {
   return rows.map(row => {
     if (!live.has(row.state)) return row;
     const rec = read(join(runsDir(), `${row.runId}.json`));
+    if (rec?.status === 'parked' && rec.parkRelease) return row;
     if ((rec && ['done', 'failed', 'stopped', 'blocked'].includes(rec.status)) ||
         (!isRecordedProcessAlive(row.pid, row.command) && !isRecordedProcessAlive(rec?.childPid, rec?.childCommand))) {
       row.state = rec?.status && rec.status !== 'running' ? rec.status : 'failed';
@@ -326,6 +327,18 @@ export async function setSlotState(id, state) {
     row.state = state;
     if (!live.has(state)) row.finishedAt = Date.now();
     write(row);
+  });
+}
+// A parked generation has no live PID. Serialize its stop/wake ownership with admission.
+export function claimReleasedPark(id, generation, transition) {
+  return locked(() => {
+    const rec = read(join(runsDir(), id + '.json'));
+    if (rec?.status !== 'parked' || rec.parkRelease?.parkedAt !== generation) return null;
+    const row = queueRecord(id);
+    if (!row) throw new Error('等待记录缺少队列行');
+    const owner = { pid: process.pid, command: processCommand(process.pid) };
+    write({ ...row, ...owner, state: 'queued' });
+    return transition(rec, owner);
   });
 }
 export function queueEvent(event) { return fleetEvent(event) + '\n'; }

@@ -38,6 +38,12 @@ export function actionsTerminal(run, sha) {
   if (run.headSha?.toLowerCase() !== sha.toLowerCase() || run.status !== 'completed') return null;
   return { status: run.conclusion === 'success' ? 'done' : 'failed', conclusion: run.conclusion, sha };
 }
+// Probes requiring a caller's shell or GitHub credentials stay in the original runner.
+export function sharedParkCondition(condition) {
+  if (condition.startsWith('any:') || condition.startsWith('all:'))
+    return JSON.parse(condition.slice(4)).every(sharedParkCondition);
+  return !condition.startsWith('cmd:') && !condition.startsWith('gh-run:');
+}
 export function validateCondition(condition) {
   if (condition === 'reply' || condition === 'review') return;
   const index = String(condition).indexOf(':');

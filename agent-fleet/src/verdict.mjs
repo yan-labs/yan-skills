@@ -118,7 +118,7 @@ export function reviewConclusion(report) {
   if (/^(?:可放行|可合并|无必修)/.test(line)) return { blockers: 0, verdict: 'pass' };
   return null;
 }
-const handoffMarker = report => conclusionText(report).trimStart().match(/^巡检换班[，,:：][^\r\n]*/)?.[0]?.trim();
+export const handoffMarker = report => conclusionText(report).trimStart().match(/^巡检换班[，,:：][^\r\n]*/)?.[0]?.trim();
 
 export function acceptanceResult(brief = '', report = '', yielded = null, priorReport) {
   const forbiddenOwner = /^(?:[ \t-]*受阻[：:][^\r\n]*(?:维护方|负责人|owner)|.*owner[：:]\s*外部[：:]).*$/im.test(report + '\n' + brief);

@@ -1,21 +1,22 @@
 import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
-import { appendInbox } from './inbox.mjs';
+import { appendInbox, inboxPath, readInboxSince } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { health } from './health.mjs';
 import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
 import { isCodexModel } from './model-family.mjs';
-import { dispatchSession, watchBinding, watchRequest } from './yield.mjs';
+import { localCondition, readYield, dispatchSession, watchBinding, watchRequest } from './yield.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
 import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
-import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { claimReleasedPark, registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
@@ -128,7 +129,8 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   const fd = openSync(rec.logPath, 'a');
   let child;
   try {
-    child = spawn(process.execPath, [cli, '__supervise', runId], {
+    const inline = ['code', 'gpt'].includes(args[0]) && !args.includes('gcp') && dispatcherReady();
+    child = spawn(process.execPath, [cli, inline ? '__code_worker' : '__supervise', runId], {
       detached: true, stdio: ['ignore', fd, fd, 'ipc'],
     });
   } finally { closeSync(fd); }
@@ -212,7 +214,39 @@ export function killGroup(pid, signal) {
   if (isPidAlive(pid)) signalProcessTree(pid, signal);
   try { process.kill(-pid, signal); } catch (err) { if (err.code === 'EPERM') console.error(`[agent-fleet] killGroup EPERM ${pid} ${signal}`); else if (err.code !== 'ESRCH') throw err; }
 }
-export async function supervise(cli) {
+// Only an equivalent daemon context may take over a local Codex session. Persist
+// a fingerprint, never the launcher's environment or authentication material.
+export function parkProfile(env = process.env) {
+  const keys = Object.keys(env).filter(key =>
+    /^(HOME|CODEX_HOME|FLEET_CODEX_(BIN|BACKEND|EFFORT)|AWS_PROFILE|GOOGLE_CLOUD_PROJECT)$/.test(key) ||
+    /(?:TOKEN|API_KEY|PASSWORD|SECRET|CREDENTIAL|BASE_URL|ENDPOINT)$/.test(key)).sort();
+  const executable = spawnSync('/usr/bin/which', [env.FLEET_CODEX_BIN || 'codex'], { env, encoding: 'utf8' });
+  return createHash('sha256').update(JSON.stringify(['fleet-park-v1',
+    executable.stdout?.trim(), keys.map(key => [key, env[key]])])).digest('hex');
+}
+function dispatcherReady() {
+  if (process.env.FLEET_PARK_RELEASE === '0') return false;
+  const marker = join(runsDir(), '.park-dispatch');
+  try {
+    return Date.now() - statSync(marker).mtimeMs < 60_000 &&
+      readFileSync(marker, 'utf8') === parkProfile();
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return false;
+  }
+}
+export async function parkResult(rec) {
+  const cp = rec.parkRelease;
+  if (existsSync(stopPath(rec.runId))) return { status: 'stopped' };
+  const { entries } = readInboxSince(inboxPath(rec.runId), cp.cursor);
+  if (entries.some(entry => entry.type === 'ask')) return { status: 'ask' };
+  if (entries.length) return { status: 'done', reason: 'say' };
+  const entry = readYield(rec.runId);
+  if (!entry || entry.at !== cp.entryAt || entry.resolvedAt) throw new Error('等待记录已变更');
+  const result = await localCondition(entry.until, { id: entry.sourceId || rec.runId, entry, cwd: rec.cwd });
+  return result || (Date.now() >= cp.deadline ? { status: 'timeout' } : null);
+}
+export async function supervise(cli, wakeId, executeCode) {
   process.on('SIGHUP', () => {});
   process.on('error', err => {
     if (err.code === 'EPIPE' || err.code === 'ERR_IPC_CHANNEL_CLOSED') console.error(`[agent-fleet] 父 IPC 已断开: ${err.code}`);
@@ -224,6 +258,7 @@ export async function supervise(cli) {
   let rec;
   let timer;
   let killTimer;
+  let release;
   let summary;
   let output;
   let stoppedDescendants = [];
@@ -237,7 +272,10 @@ export async function supervise(cli) {
   };
   const stop = () => {
     stopping = true;
-    if (!child) return;
+    if (!child) {
+      if (executeCode && rec) appendInbox(rec.runId, { type: 'stop' });
+      return;
+    }
     if (!stoppedDescendants.length) stoppedDescendants = collectDescendantPids(child.pid, readPidPpidTable())
       .map(pid => ({ pid, command: processCommand(pid) }));
     killGroup(child.pid, 'SIGTERM');
@@ -247,7 +285,38 @@ export async function supervise(cli) {
     if (existsSync(stopPath(process.argv[3]))) stop();
     else console.error(`[agent-fleet] 忽略外部信号 ${signal}`);
   });
-  const payload = await new Promise(resolve => process.once('message', resolve));
+  let payload;
+  if (wakeId) {
+    if (!/^[\w-]+$/.test(wakeId)) throw new Error('无效的等待任务 ID');
+    const parked = readState(wakeId);
+    if (parked?.status !== 'parked' || String(parked.parkRelease?.parkedAt) !== process.argv[4]) return;
+    const cp = parked.parkRelease;
+    if (cp.profile !== parkProfile()) return;
+    const result = await parkResult(parked);
+    if (!result) return;
+    const owned = await claimReleasedPark(wakeId, cp.parkedAt, (current, owner) => {
+      const next = { ...current, ...owner, childPid: null, status: 'running', heartbeatAt: new Date().toISOString(),
+        parkRelease: { ...cp, result } };
+      writeState(next);
+      return next;
+    });
+    if (!owned) return;
+    stopping = existsSync(stopPath(wakeId));
+    const args = ['code', owned.briefPath, '--cwd', owned.cwd, owned.astra ? '--astra' : '--sol'];
+    if (owned.reportPath) args.push('--report', owned.reportPath);
+    if (owned.tier === 'high' || owned.tier === 'low') args.push('--' + owned.tier);
+    if (owned.review) args.push('--review');
+    if (owned.serviceTier === 'priority') args.push('--fast');
+    if (cp.noContinue) args.push('--no-continue');
+    args.push(...(cp.outputFlags || []));
+    for (const [key, value] of Object.entries({ FLEET_SEAT: owned.watchSeat, FLEET_LINE: owned.watchLine,
+      FLEET_DISPATCH_SESSION: owned.dispatchSession })) {
+      if (value) process.env[key] = value;
+    }
+    payload = { rec: owned, args };
+  } else {
+    payload = await new Promise(resolve => process.once('message', resolve));
+  }
   if (process.env.FLEET_WATCH_TIMER_RUN) {
     const claimed = watchRequest('claim', { run: payload.rec.runId });
     delete process.env.FLEET_WATCH_TIMER_RUN;
@@ -256,7 +325,7 @@ export async function supervise(cli) {
       return;
     }
   }
-  rec = { ...payload.rec, pid: process.pid, command: processCommand(process.pid) };
+  rec = { ...payload.rec, sharedWatch: Boolean(executeCode), pid: process.pid, command: processCommand(process.pid) };
   process.env.FLEET_SLOT_RUN_ID = rec.runId;
   const beat = () => { rec.heartbeatAt = new Date().toISOString(); writeState(rec); };
   beat();
@@ -267,7 +336,7 @@ export async function supervise(cli) {
     writeFileSync(rec.logPath, `${detachedLaunchWarning(rec.runId)}\n${readFileSync(rec.logPath, 'utf8')}`);
     beat();
   });
-  if (existsSync('/usr/bin/caffeinate')) {
+  if (!executeCode && existsSync('/usr/bin/caffeinate')) {
     const caffeine = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' });
     caffeine.on('error', err => console.error(`caffeinate: ${err.message}`));
     caffeine.unref();
@@ -326,7 +395,7 @@ export async function supervise(cli) {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
     const warnings = [];
-    await registerQueue(rec, warning => warnings.push(redactEvidence(warning)));
+    if (!wakeId) await registerQueue(rec, warning => warnings.push(redactEvidence(warning)));
     const acknowledge = () => {
       rec.readyAt = new Date().toISOString();
       beat();
@@ -343,15 +412,8 @@ export async function supervise(cli) {
     }
     if (stopping) throw new Error('排队任务已停止。');
     if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
-    child = spawn(process.execPath, [cli, ...payload.args], {
-      detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      env: { ...process.env, FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '' },
-    });
-    child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
-    rec.stderr = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
-    child.on('message', msg => {
+    const receive = msg => {
+      if (msg.parkRelease) release = msg.parkRelease;
       if (msg.brief) {
         summary = msg.brief;
         if (!Array.isArray(summary)) {
@@ -379,17 +441,53 @@ export async function supervise(cli) {
       }
       if (msg.output !== undefined) output = msg.output;
       if (msg.resultText !== undefined) writeFileSync(rec.resultPath, msg.resultText);
-    });
-    const outcome = new Promise((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', (code, signal) => resolve({ code, signal }));
-    });
-    rec.childPid = child.pid;
-    rec.childCommand = processCommand(child.pid);
-    beat();
-    if (admitted) acknowledge();
-    if (stopping) stop();
-    const { code, signal } = await outcome;
+    };
+    let code, signal;
+    if (executeCode) {
+      rec.childPid = rec.pid;
+      rec.childCommand = rec.command;
+      Object.assign(process.env, { FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId,
+        FLEET_PARENT_RUN_ID: rec.parentRunId || '',
+        FLEET_WAKE_GENERATION: wakeId ? String(rec.parkRelease.parkedAt) : '' });
+      beat();
+      if (admitted) acknowledge();
+      const canRelease = () => Boolean(rec.briefPath) && !payload.args.includes('--brief-lines') &&
+        !payload.args.includes('--resumed-from') && dispatcherReady();
+      await executeCode(payload.args.slice(1), receive, canRelease);
+      code = process.exitCode || 0;
+    } else {
+      child = spawn(process.execPath, [cli, ...payload.args], {
+        detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        env: { ...process.env,
+          FLEET_WAKE_GENERATION: '', FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '' },
+      });
+      child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
+      rec.stderr = '';
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
+      child.on('message', receive);
+      const outcome = new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code, signal) => resolve({ code, signal }));
+      });
+      rec.childPid = child.pid;
+      rec.childCommand = processCommand(child.pid);
+      beat();
+      if (admitted) acknowledge();
+      if (stopping) stop();
+      ({ code, signal } = await outcome);
+    }
+    stopping ||= existsSync(stopPath(rec.runId));
+    if (release && code === 0 && !stopping) {
+      rec.status = 'parked';
+      rec.parkRelease = { ...release, profile: parkProfile(), outputFlags: payload.args.filter(arg =>
+        ['--json', '--full', '--expect-changes', '--judge', '--quiet', '--verbose'].includes(arg)) };
+      rec.pid = rec.childPid = rec.codexPid = null;
+      rec.command = rec.childCommand = rec.codexCommand = null;
+      beat();
+      return;
+    }
+    delete rec.parkRelease;
     const fallbackSig = isFailureSignal(rec.failureSignal)
       ? rec.failureSignal
       : makeFailureSignal({ code: stopping ? 'stopped' : 'unknown', raw: stopping ? '任务被停止' : `执行进程退出 ${code ?? signal}`, source: 'detach' });
@@ -435,20 +533,22 @@ export async function supervise(cli) {
   } finally {
     clearInterval(timer);
     clearTimeout(killTimer);
-    rec.finishedAt = new Date().toISOString();
-    if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
-    if (!summary && rec.brief?.failureReport) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
-    if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
-    beat();
-    try {
-      const notes = finishCleanup(rec, listDetached());
-      if (rec.status === 'done' && rec.verdict === 'ok' && rec.pending === 'none') {
-        appendFileSync(rec.logPath, `[agent-fleet] 自动收尾：${notes.join('；') || '无残留'}\n`);
-        if (notes.some(n => n.startsWith('跳过'))) appendResidual(rec, notes.filter(n => n.startsWith('跳过')));
-      }
-    } catch (err) { appendFileSync(rec.logPath, `[agent-fleet] 自动收尾失败：${err.message}\n`); appendResidual(rec, [`清理失败：${err.message}`]); }
-    await setSlotState(rec.runId, rec.status);
-    appendFileSync(rec.logPath, `[agent-fleet] done ${rec.status === 'done' ? 'ok' : 'error'}\n`);
+    if (rec.status !== 'parked') {
+      rec.finishedAt = new Date().toISOString();
+      if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
+      if (!summary && rec.brief?.failureReport) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
+      if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
+      beat();
+      try {
+        const notes = finishCleanup(rec, listDetached());
+        if (rec.status === 'done' && rec.verdict === 'ok' && rec.pending === 'none') {
+          appendFileSync(rec.logPath, `[agent-fleet] 自动收尾：${notes.join('；') || '无残留'}\n`);
+          if (notes.some(n => n.startsWith('跳过'))) appendResidual(rec, notes.filter(n => n.startsWith('跳过')));
+        }
+      } catch (err) { appendFileSync(rec.logPath, `[agent-fleet] 自动收尾失败：${err.message}\n`); appendResidual(rec, [`清理失败：${err.message}`]); }
+      await setSlotState(rec.runId, rec.status);
+      appendFileSync(rec.logPath, `[agent-fleet] done ${rec.status === 'done' ? 'ok' : 'error'}\n`);
+    }
     if (process.connected) process.disconnect();
   }
 }
@@ -526,7 +626,21 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
 }
 
 export async function stopDetached(rec) {
+  if (rec.status === 'parked' && rec.parkRelease) {
+    writeFileSync(stopPath(rec.runId), 'stop');
+    const stopped = await claimReleasedPark(rec.runId, rec.parkRelease.parkedAt, current => {
+      const next = { ...current, status: 'stopped', exitCode: 1, verdict: 'stopped', finishedAt: new Date().toISOString() };
+      delete next.parkRelease;
+      writeState(next);
+      return next;
+    });
+    if (!stopped) return stopDetached(readState(rec.runId));
+    await setSlotState(rec.runId, 'stopped');
+    return { runId: rec.runId, signaled: false, exited: true };
+  }
   if (!isRecordedProcessAlive(rec.pid, rec.command)) {
+    const latest = readState(rec.runId);
+    if (latest?.status === 'parked' && latest.parkRelease) return stopDetached(latest);
     if (rec.status !== 'running' || !isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
       reconcileDetached(rec, { status: 'stopped', reason: '收到停止请求时监督进程与执行进程均已不存在；按停止结束记录' });
       return { runId: rec.runId, signaled: false, exited: true };
@@ -567,7 +681,7 @@ export async function stopDetached(rec) {
   if (isPidAlive(rec.pid)) {
     const again = assertSafeToSignal(rec);
     if (!again.ok) throw new Error(again.reason);
-    killGroup(rec.childPid, 'SIGKILL');
+    if (!rec.sharedWatch) killGroup(rec.childPid, 'SIGKILL');
     process.kill(-rec.pid, 'SIGKILL');
   }
   return { runId: rec.runId, signaled: true, exited: !isPidAlive(rec.pid) };
