@@ -120,6 +120,10 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
   }
+  if (detached?.parkRelease && ['parked', 'running'].includes(detached.status)) {
+    enqueue();
+    return { runId, delivered: true, mode: 'resume' };
+  }
   if (detached?.status === 'running') {
     const state = detachedState(detached);
     if (!['running', 'parked', 'waiting'].includes(state)) throw new Error(`任务 ${runId} 的监督器已退出或心跳超时，无法确认插话通道可用。`);

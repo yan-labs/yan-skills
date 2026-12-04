@@ -24,6 +24,7 @@ function save(path, value) {
 /** 记录写着在途且监督进程或执行进程确实还活着；进程都不在的僵尸记录不算在途，免得总管永远等。 */
 export function isLiveRecord(rec, isAlive = isRecordedProcessAlive) {
   if (!LIVE_STATUSES.includes(rec?.status)) return false;
+  if (rec.status === 'parked' && rec.parkRelease) return true;
   return isAlive(rec.pid, rec.command) || Boolean(rec.childPid && isAlive(rec.childPid, rec.childCommand));
 }
 

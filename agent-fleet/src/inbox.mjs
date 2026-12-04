@@ -91,9 +91,9 @@ export function readInboxSince(path, offset = 0, leftover = '') {
  * 监听收件箱。返回 { stop, pump, hasBuffered }。
  * pump 可手动调用(result 到达时先排空再决定关不关输入流)。
  */
-export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
+export function watchInbox(runId, onEntry, { pollMs = 1000, startOffset = 0 } = {}) {
   const path = ensureInbox(runId);
-  let offset = 0;
+  let offset = startOffset;
   let leftover = '';
   let stopped = false;
 
@@ -123,6 +123,7 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
 
   return {
     pump,
+    cursor: () => offset - Buffer.byteLength(leftover),
     hasBuffered() {
       return leftover.includes('\n');
     },
