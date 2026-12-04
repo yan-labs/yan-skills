@@ -23,6 +23,16 @@ def reap(lock, expected, release=False):
                     return
                 if not os.path.samestat(os.fstat(directory), os.stat(lock)):
                     return
+                # A crashed writer may leave an uncommitted generation-local
+                # row. Only remove staging files belonging to this exact token.
+                token = expected.get('token')
+                if token:
+                    for name in os.listdir(directory):
+                        if name.startswith(f'row-{token}-') and name.endswith('.tmp'):
+                            try:
+                                os.unlink(name, dir_fd=directory)
+                            except FileNotFoundError:
+                                pass
                 os.unlink('owner.json', dir_fd=directory)
                 # An empty lock directory cannot be acquired by mkdir until
                 # rmdir completes; never recursively remove a successor.

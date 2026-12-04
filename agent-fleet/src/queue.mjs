@@ -19,13 +19,27 @@ function read(path) {
     throw err;
   }
 }
-let assertHeld;
+class QueueLockLost extends Error {
+  constructor() { super('槽位锁在操作中丢失，重试未提交的操作。'); }
+}
+let held;
 function write(row) {
-  assertHeld?.();
-  const path = pathFor(row.runId), tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(row) + '\n');
-  try { assertHeld?.(); renameSync(tmp, path); }
-  catch (err) { try { unlinkSync(tmp); } catch {} throw err; }
+  held.assert();
+  // The commit source belongs to this lock generation, not runsDir. An old
+  // recursive reaper must remove it before a successor mkdir can succeed.
+  // Either rename wins first (the successor sees the committed row), or the
+  // source disappears and rename cannot publish a stale row into runsDir.
+  const path = pathFor(row.runId);
+  const tmp = join(held.lock, `row-${held.token}-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, JSON.stringify(row) + '\n', { flag: 'wx', mode: 0o600 });
+    held.assert();
+    renameSync(tmp, path);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch {}
+    if (err.code === 'ENOENT' && !held.owns()) throw new QueueLockLost();
+    throw err;
+  }
 }
 export function queueRecord(id) { return read(pathFor(id)); }
 export function canonicalPath(value) {
@@ -72,6 +86,18 @@ export function slotRetryDelay(attempt) {
 // Older supervisors share this directory/owner.json protocol. Publish a complete
 // directory atomically, never inserting an owner into a competitor's empty mkdir.
 async function locked(fn) {
+  // Retry only a proven uncommitted transition. Earlier refreshedRows writes
+  // are independent, idempotent repairs; every operation's decisive write
+  // is last. A successful rename is never retried because of later lock loss.
+  for (let attempt = 0;; attempt++) {
+    try { return await lockedOnce(fn); }
+    catch (err) {
+      if (!(err instanceof QueueLockLost)) throw err;
+      await new Promise(r => setTimeout(r, Math.min(500, 40 * 2 ** Math.min(attempt, 4)) + Math.random() * 50));
+    }
+  }
+}
+async function lockedOnce(fn) {
   mkdirSync(runsDir(), { recursive: true });
   const lock = join(runsDir(), '.queue-lock');
   const ownerPath = join(lock, 'owner.json');
@@ -117,16 +143,13 @@ async function locked(fn) {
       }
       await retry(attempt);
     }
-    // All queue callbacks are synchronous. Never run one before owning the lock.
-    assertHeld = () => {
-      if (!owns()) throw new Error('槽位锁在操作中丢失，拒绝继续；请复核槽位记录。');
-    };
+    // Every decisive write fences itself using the generation-local source.
+    // A post-commit ownership test is not a reason to reject a committed row.
+    held = { lock, token, owns, assert() { if (!owns()) throw new QueueLockLost(); } };
     try {
-      assertHeld();
-      const result = fn();
-      assertHeld();
-      return result;
-    } finally { assertHeld = undefined; }
+      held.assert();
+      return fn();
+    } finally { held = undefined; }
   } finally {
     if (owns()) {
       // Release by directory fd, not by the mutable owner pathname after the
