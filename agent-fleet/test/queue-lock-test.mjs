@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerQueue, acquireSlot } from '../src/queue.mjs';
 
@@ -17,28 +18,75 @@ if (process.argv[2] === 'contender') {
   await new Promise(resolve => process.once('message', resolve));
   process.disconnect();
 } else {
-  // Reproduce the production ENOENT: after mkdir, an older runtime removes
-  // the lock before the new owner publishes it. Do not fail the dispatch.
-  const original = fs.linkSync;
-  let interrupted = false;
-  fs.linkSync = (src, dst) => {
-    if (!interrupted && dst === ownerPath) {
-      interrupted = true;
-      fs.rmSync(lock,{recursive:true});
+  // Exercise both sides of publication. A legacy mkdir owner may appear before
+  // the exclusive rename; a stale reaper may also remove our published generation
+  // and a competitor immediately rebuild it, before our readback.
+  for (const timing of ['before', 'after']) {
+    const original = childProcess.spawnSync;
+    let interrupted = false, checked = false, oldFd;
+    childProcess.spawnSync = (cmd, args, options) => {
+      if (!interrupted && args?.[0]?.endsWith('/queue-lock-publish.py')) {
+        interrupted = true;
+        let result;
+        if (timing === 'after') {
+          result = original(cmd,args,options);
+          assert.equal(result.status,0);
+          oldFd = fs.openSync(lock,'r'); // keep original inode distinct
+          fs.rmSync(lock,{recursive:true});
+        }
+        fs.mkdirSync(lock);
+        if (timing === 'before') {
+          result = original(cmd,args,options);
+          assert.equal(result.status,1,'exclusive publish must not replace even an empty lock');
+        }
+        setTimeout(() => {
+          assert.deepEqual(fs.readdirSync(lock), [], 'must never install our owner into successor mkdir');
+          checked = true;
+          fs.rmdirSync(lock);
+        }, 20);
+        return result;
+      }
+      return original(cmd,args,options);
+    };
+    syncBuiltinESMExports();
+    try {
+      await registerQueue(record('interrupted-'+timing));
+      assert(interrupted && checked);
+      assert(fs.existsSync(join(root,'interrupted-'+timing+'.queue.json')));
+      assert(!fs.existsSync(lock));
+    } finally {
+      childProcess.spawnSync = original;
+      syncBuiltinESMExports();
+      if (oldFd !== undefined) fs.closeSync(oldFd);
     }
-    return original(src,dst);
+    fs.unlinkSync(join(root,'interrupted-'+timing+'.queue.json'));
+  }
+
+  // An old reaper may replace the generation between our final owns() check
+  // and release. The release helper must not unlink the new owner's file.
+  const originalRelease = childProcess.spawnSync;
+  const replacement = {pid:process.pid,command:'other',token:'successor'};
+  let replaced = false;
+  childProcess.spawnSync = (cmd,args,options) => {
+    if (!replaced && args?.[0]?.endsWith('/queue-reap.py') && args.includes('--release')) {
+      replaced = true;
+      fs.rmSync(lock,{recursive:true});
+      fs.mkdirSync(lock);
+      fs.writeFileSync(ownerPath, JSON.stringify(replacement));
+    }
+    return originalRelease(cmd,args,options);
   };
   syncBuiltinESMExports();
   try {
-    await registerQueue(record('interrupted'));
-    assert(interrupted);
-    assert(fs.existsSync(join(root,'interrupted.queue.json')));
-    assert(!fs.existsSync(lock));
+    await registerQueue(record('released'));
+    assert(replaced);
+    assert.deepEqual(JSON.parse(fs.readFileSync(ownerPath,'utf8')),replacement);
   } finally {
-    fs.linkSync = original;
+    childProcess.spawnSync = originalRelease;
     syncBuiltinESMExports();
   }
-  fs.unlinkSync(join(root,'interrupted.queue.json'));
+  fs.unlinkSync(ownerPath); fs.rmdirSync(lock);
+  fs.unlinkSync(join(root,'released.queue.json'));
 
   // A dead owner gets reclaimed once even when several launchers race.
   const dead={pid:2_000_000_000,command:'dead worker'};

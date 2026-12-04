@@ -1,5 +1,5 @@
 // Machine-local admission state. Supervisors wait here without starting a model.
-import { existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, linkSync, unlinkSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, rmdirSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -70,7 +70,7 @@ export function slotRetryDelay(attempt) {
   return Math.min(4000, 250 * 2 ** Math.min(attempt, 4)) + Math.floor(Math.random() * 250);
 }
 // Older supervisors share this directory/owner.json protocol. Publish a complete
-// owner without overwriting a successor, even if an old reaper removed our mkdir.
+// directory atomically, never inserting an owner into a competitor's empty mkdir.
 async function locked(fn) {
   mkdirSync(runsDir(), { recursive: true });
   const lock = join(runsDir(), '.queue-lock');
@@ -79,38 +79,41 @@ async function locked(fn) {
   const token = randomUUID();
   const temp = join(runsDir(), `.queue-owner-${process.pid}-${token}.tmp`);
   const identity = { pid: process.pid, command, token };
-  writeFileSync(temp, JSON.stringify(identity), { mode: 0o600, flag: 'wx' });
-  let generation;
+  let generation, staged = false;
   const sameGeneration = () => {
     try { return statSync(lock, { bigint: true }).ino === generation; } catch { return false; }
   };
   const owns = () => sameGeneration() && read(ownerPath)?.token === token;
   const retry = attempt => new Promise(r => setTimeout(r, Math.min(500, 40 * 2 ** Math.min(attempt, 4)) + Math.random() * 50));
+  const helper = name => fileURLToPath(new URL(name, import.meta.url));
   try {
     for (let attempt = 0;; attempt++) {
-      try {
-        mkdirSync(lock);
-      } catch (err) {
-        if (err.code !== 'EEXIST') throw err;
-        const owner = read(ownerPath);
-        let age;
-        try { age = Date.now() - statSync(lock).mtimeMs; } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
-        if (!owner && age > 120000) throw new Error('槽位锁缺少持有者记录；请由协调者检查 .queue-lock 后重试。');
-        // Reap only an aged, definitely dead owner. A per-owner inode flock
-        // serializes new-runtime reapers; revalidate before unlinking.
-        if (owner && age > 5000 && !isRecordedProcessAlive(owner.pid, owner.command)) {
-          spawnSync('python3', [fileURLToPath(new URL('./queue-reap.py', import.meta.url)), lock],
-            { input: JSON.stringify(owner), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
+      if (!existsSync(lock)) {
+        if (!staged) {
+          mkdirSync(temp, { mode: 0o700 });
+          staged = true;
+          writeFileSync(join(temp, 'owner.json'), JSON.stringify(identity), { mode: 0o600, flag: 'wx' });
+          generation = statSync(temp, { bigint: true }).ino;
         }
-        await retry(attempt); continue;
+        const published = spawnSync('python3', [helper('./queue-lock-publish.py'), temp, lock],
+          { encoding: 'utf8', timeout: 30_000 });
+        // A timeout may follow a successful rename; verify the exact generation,
+        // never retry a callback once it has begun.
+        if (owns()) { staged = false; break; }
+        if (!existsSync(temp)) staged = false; // published then removed by an old reaper
+        if (published.error) throw published.error;
+        if (published.status !== 0 && published.status !== 1)
+          throw new Error(published.stderr?.trim() || '槽位锁排他发布失败。');
       }
-      try {
-        generation = statSync(lock, { bigint: true }).ino;
-        linkSync(temp, ownerPath); // atomic, no replacement of a concurrent owner's file
-        if (owns()) break;
-      } catch (err) {
-        // An old reaper may have removed the directory between mkdir and publish.
-        if (!['ENOENT', 'EEXIST'].includes(err.code)) throw err;
+      const owner = read(ownerPath);
+      let age;
+      try { age = Date.now() - statSync(lock).mtimeMs; } catch (err) { if (err.code === 'ENOENT') { await retry(attempt); continue; } throw err; }
+      if (!owner && age > 120000) throw new Error('槽位锁缺少持有者记录；请由协调者检查 .queue-lock 后重试。');
+      // Reap only an aged, definitely dead owner. A per-owner inode flock
+      // serializes new-runtime reapers; revalidate before unlinking.
+      if (owner && age > 5000 && !isRecordedProcessAlive(owner.pid, owner.command)) {
+        spawnSync('python3', [helper('./queue-reap.py'), lock],
+          { input: JSON.stringify(owner), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
       }
       await retry(attempt);
     }
@@ -126,11 +129,17 @@ async function locked(fn) {
     } finally { assertHeld = undefined; }
   } finally {
     if (owns()) {
-      try { unlinkSync(ownerPath); rmdirSync(lock); } catch (err) {
-        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) throw err;
-      }
+      // Release by directory fd, not by the mutable owner pathname after the
+      // generation check. The helper checks the unique expected owner again.
+      const released = spawnSync('python3', [helper('./queue-reap.py'), lock, '--release'],
+        { input: JSON.stringify(identity), stdio: ['pipe', 'ignore', 'ignore'], timeout: 30_000 });
+      if (released.error) throw released.error;
+      if (owns()) throw new Error('槽位锁释放失败，拒绝遗留活 owner。');
     }
-    try { unlinkSync(temp); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    if (staged) {
+      try { unlinkSync(join(temp, 'owner.json')); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+      try { rmdirSync(temp); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
   }
 }
 export function queueRows() {
