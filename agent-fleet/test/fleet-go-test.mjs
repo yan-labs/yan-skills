@@ -34,7 +34,7 @@ const fs = require('fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, JSON.stringify({args, pid:process.pid, cwd:process.cwd()})+'\\n');
 if(args[0]==='status' && process.env.STATUS_FAIL) { console.error('fleet status: '+process.env.STATUS_FAIL); process.exit(1); }
-if(args[0]==='status') { const rows=JSON.parse(fs.readFileSync(process.env.STATES,'utf8')); console.log(JSON.stringify(args.includes('--running')?rows.filter(r=>r.status==='running'):rows)); }
+if(args[0]==='status') { const rows=JSON.parse(fs.readFileSync(process.env.STATES,'utf8')); console.log(JSON.stringify(args.includes('--running')?rows.filter(r=>['running','parked'].includes(r.status)):rows)); }
 if(args[0]==='stop') fs.writeFileSync(process.env.STATES,JSON.stringify(JSON.parse(fs.readFileSync(process.env.STATES,'utf8')).map(r=>r.runId===args[1]?{...r,status:'stopped'}:r)));
 if(args[0]==='say' && process.env.SAY_FAIL) process.exit(1);
 if(args[0]==='code' && process.env.QUEUE_RESULT) {
@@ -427,7 +427,8 @@ try {
   });
   const state=()=>writeFileSync(states,JSON.stringify([{runId:'fake-run',name:'one',briefPath:path,status:'running',duration:'3m',launchDetached:true}]));
   test('say 发送给运行 run、不 stop 或重派', () => {
-    state(); reset(); assert.equal(run(['amend','one','插话','--say']).status,0);
+    writeFileSync(states,JSON.stringify([{runId:'fake-run',name:'one',status:'parked'}]));
+    reset(); assert.equal(run(['amend','one','插话','--say']).status,0);
     assert.deepEqual(history().map(c=>c.args[0]),['status','say']);
     assert.deepEqual(history().at(-1).args,['say','fake-run','插话']);
   });
@@ -440,14 +441,14 @@ try {
     state(); reset(); const r=run(['amend','one','重启','--restart']); assert.equal(r.status,7,r.stderr);
     assert.deepEqual(history().map(c=>c.args[0]),['status','stop','status','status','code']);
   });
-  test('dead parked relaunch routes through resume', () => {
+  test('relaunch starts a fresh run after a dead park', () => {
     writeFileSync(states,JSON.stringify([{runId:'dead-park',name:'one',status:'abnormal'}]));
     const isolatedRuns=join(temp,'park-runs'); mkdirSync(isolatedRuns);
     writeFileSync(join(isolatedRuns,'dead-park.yield'),JSON.stringify({type:'park',until:'reply'}));
     reset();
-    const result=run(['relaunch','one'],{AGENT_FLEET_RUNS_DIR:isolatedRuns});
-    assert.equal(result.status,0,result.stderr);
-    assert.deepEqual(history().at(-1).args,['resume','dead-park']);
+    const result=run(['relaunch','one','--keep-brief'],{AGENT_FLEET_RUNS_DIR:isolatedRuns});
+    assert.equal(result.status,7,result.stderr);
+    assert.equal(history().at(-1).args[0],'code');
     writeFileSync(states,'[]');
   });
   test('修订路径不参与必需路径，重派前置失败恢复文件', () => {

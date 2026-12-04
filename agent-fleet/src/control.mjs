@@ -116,8 +116,17 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     if (askId) appendInbox(runId, { type: 'say', text, askId });
     return { ...result, redirectedFrom: runId };
   }
+  function enqueue() {
+    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+    appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
+  }
   if (detached?.status === 'running') {
-    if (!['running', 'parked', 'waiting'].includes(detachedState(detached))) throw new Error(`任务 ${runId} 的监督器已退出或心跳超时，无法确认插话通道可用。`);
+    const state = detachedState(detached);
+    if (!['running', 'parked', 'waiting'].includes(state)) throw new Error(`任务 ${runId} 的监督器已退出或心跳超时，无法确认插话通道可用。`);
+    if (state === 'parked') {
+      enqueue();
+      return { runId, delivered: true };
+    }
     if (!isRecordedProcessAlive(detached.childPid, detached.childCommand)) throw new Error(`任务 ${runId} 的监督器仍在运行，但执行器尚未就绪或已退出，无法投递插话。`);
     // 嵌套 fleet 的历史记录可能覆盖 finished/pid；真正监听此收件箱的是监督器的执行子进程。
     rec = { ...rec, ...detached, pid: detached.childPid, command: detached.childCommand, finished: false };
@@ -131,8 +140,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   if (rec.finished || !isRecordedProcessAlive(rec.pid, rec.command)) {
     throw new Error(`任务 ${runId} 已不在运行,无法投递插话。`);
   }
-  if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
-  appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
+  enqueue();
   return { runId, delivered: true, mode: codex ? rec.backend === 'codex-app-server' && !rec.resumeBlocked ? 'steer' : 'resume' : undefined };
 }
 
