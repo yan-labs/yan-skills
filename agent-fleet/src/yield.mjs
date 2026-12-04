@@ -161,7 +161,8 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
   appendFileSync(pathFor(id, 'log'), fleetEvent('ask') + '\n');
   return rec;
 }
-export async function localCondition(condition, { id, entry, cwd, replies = [] }) {
+export async function localCondition(condition, { id, entry, cwd, replies = [], signal }) {
+  if (signal?.aborted) return null;
   if (condition === 'review') {
     const maker = readJSON(pathFor(id, 'json')) || readPidRecord(id);
     const associated = records().filter(r => {
@@ -176,7 +177,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [] }
   if (condition === 'reply') return replies.length ? { status: 'done', text: replies.join('\n\n') } : null;
   const index = condition.indexOf(':'), kind = condition.slice(0, index), value = condition.slice(index + 1);
   if (kind === 'all' || kind === 'any') {
-    const results = await Promise.all(JSON.parse(value).map(c => localCondition(c, { id, entry, cwd, replies })));
+    const results = await Promise.all(JSON.parse(value).map(c => localCondition(c, { id, entry, cwd, replies, signal })));
     if (kind === 'any') {
       if (results.some(r => r?.status === 'done')) return { status: 'done', results };
       return results.find(r => r?.status === 'failed') || null;
@@ -210,11 +211,13 @@ export async function localCondition(condition, { id, entry, cwd, replies = [] }
     if (previous && at - previous.at < 120_000) return null;
     save(probe, { at });
     try {
-      const { stdout } = await promisify(execFile)('gh', ['run', 'view', number, '--repo', repo, '--json', 'headSha,status,conclusion'], { cwd, timeout: 30_000 });
+      const { stdout } = await promisify(execFile)('gh', ['run', 'view', number, '--repo', repo, '--json', 'headSha,status,conclusion'], { cwd, timeout: 30_000, signal });
+      if (signal?.aborted) return null;
       const terminal = actionsTerminal(JSON.parse(stdout), sha);
       if (terminal) save(probe, { at, terminal });
       return terminal;
     } catch (error) {
+      if (signal?.aborted) return null;
       if (!error.code && !error.killed && !(error instanceof SyntaxError)) throw error;
       return null;
     }
@@ -227,10 +230,11 @@ export async function localCondition(condition, { id, entry, cwd, replies = [] }
     save(path, { at: Date.now() });
     const logPath = pathFor(id, key + '.log');
     try {
-      const output = await promisify(execFile)('/bin/sh', ['-c', value], { cwd, timeout: 30000 });
+      const output = await promisify(execFile)('/bin/sh', ['-c', value], { cwd, timeout: 30000, signal });
       writeFileSync(logPath, redactEvidence(output.stdout + output.stderr), { mode: 0o600 });
       return { status: 'done', logPath };
     } catch (error) {
+      if (signal?.aborted) return null;
       writeFileSync(logPath, redactEvidence((error.stdout || '') + (error.stderr || '')), { mode: 0o600 });
       return { status: 'failed', text: `cmd 退出 ${error.code}`, logPath };
     }

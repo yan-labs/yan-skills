@@ -12,7 +12,7 @@ import { startOpenAIBridge } from './openai-bridge.mjs';
 import { resolveModel, ConfigError } from './config.mjs';
 import { buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
 import { assertProjectSettingsTrusted, ProjectTrustError } from './project-trust.mjs';
-import { createProgress } from './progress.mjs';
+import { createProgress, runsDir } from './progress.mjs';
 import { snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
 import { createPromptStream, ensureInbox, watchInbox } from './inbox.mjs';
 import { patchPidRecord, processCommand, readPidRecord, runIdFromLogPath, writePidRecord } from './pid.mjs';
@@ -20,6 +20,13 @@ import { onProcessSignal } from './signals.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH } from './copy-voice.mjs';
 import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { readYield } from './yield.mjs';
+import { parkSdkTurn } from './sdk-park.mjs';
+import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
+import { acceptanceResult, conclusionLine } from './verdict.mjs';
+import { fleetEvent } from './timeline.mjs';
 
 /**
  * 默认追加给每个任务的执行者系统提示。
@@ -124,7 +131,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
  * @param {string} [params.resumedFrom]  被续跑的原 run-id,只进返回值/简报
  * @returns {Promise<object>} 见文件底部的返回形状说明
  */
-export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reroute = null, promptTemplate = null }) {
+export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null }) {
   const startedAt = Date.now();
   const effectiveEffort = resolveTaskEffort({ effort, friendlyModel, config });
   const effectiveTemplate = promptTemplate ?? ((copyVoice || ['copy', 'kollab-gateway-copy'].includes(friendlyModel)) ? (noVoice ? 'copy/no-voice' : 'copy/voice') : null);
@@ -168,6 +175,7 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
       startedAt,
       log: line => output.log(redactEvidence(line)),
       runId,
+      reportPath: reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim(),
     });
     const withMeta = { ...inner, route: friendlyModel, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), ...(resumedFrom ? { resumedFrom } : {}), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts(withMeta, output.logPath, inspectGit(cwd, gitBefore));
@@ -224,7 +232,7 @@ function markPidFinished(runId) {
   }
 }
 
-async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId }) {
+async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath }) {
   let resolved;
   let projectSettings;
   try {
@@ -263,7 +271,11 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const bridge = resolved.protocol === 'openai-responses' ? await startOpenAIBridge(resolved) : null;
   try {
   const sdkResolved = bridge ? { ...resolved, baseURL: bridge.baseURL, apiKey: bridge.apiKey, authHeader: 'x-api-key' } : resolved;
-  const options = buildQueryOptions({ resolved: sdkResolved, cwd, maxTurns, systemPrompt, resume, projectSettings, effort });
+  // Detached run-many shares its parent's slot; an individual task must not release it.
+  const fleetPark = Boolean(bridge && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
+  const waitRule = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，不再发起新工作或写最终部分完成；同一会话会在唤醒后继续。不要自行 sleep 轮询。';
+  const options = buildQueryOptions({ resolved: sdkResolved, cwd, maxTurns,
+    systemPrompt: fleetPark ? [systemPrompt, waitRule].filter(Boolean).join('\n\n') : systemPrompt, resume, projectSettings, effort });
   if (bridge) {
     options.env.ENABLE_TOOL_SEARCH = 'false';
     // The real provider credential belongs only to the parent-side bridge.
@@ -271,12 +283,53 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   }
 
   const { query } = await import('@anthropic-ai/claude-agent-sdk');
+  const readReport = () => {
+    if (!reportPath) return '';
+    try { return readFileSync(resolve(cwd, reportPath), 'utf8'); } catch { return ''; }
+  };
+  const nudgePartial = fleetPark && reportPath && process.env.FLEET_NO_CONTINUE !== '1';
+  const initialReport = nudgePartial ? readReport() : '';
   const stream = createPromptStream(prompt);
   const q = query({ prompt: stream, options });
 
   let pendingAfterResult = 0;
   let seenResult = false;
   let stopRequested = false;
+  let signalName = null;
+  let parked = false;
+  let wakeIdle;
+  let waitedMs = 0;
+  let wakeCount = 0;
+  let blockedYield;
+  let waitState;
+  let nudgedPartial = false;
+  const parkedMessages = [];
+  const stopping = () => stopRequested || Boolean(signalName);
+  const pendingYield = () => {
+    const entry = fleetPark ? readYield(runId) : null;
+    return entry && !entry.resolvedAt ? entry : null;
+  };
+  const setWaitState = (waiting, reason = null, extra = {}) => {
+    waitState = { waiting, reason };
+    const metadata = { externalWait: waitState, waitMs: waitedMs, wakeCount, ...extra };
+    patchPidRecord(runId, metadata);
+    if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send?.({ sdkMetadata: metadata });
+  };
+  const idle = async (ms, probe) => {
+    const controller = probe && new AbortController();
+    let timer;
+    const woken = new Promise(resolve => {
+      wakeIdle = () => resolve(null);
+      timer = setTimeout(wakeIdle, Math.min(ms, 2147483647));
+    });
+    try {
+      return await (probe ? Promise.race([woken, probe(controller.signal)]) : woken);
+    } finally {
+      clearTimeout(timer);
+      wakeIdle = null;
+      controller?.abort();
+    }
+  };
   let interruptTimer = null;
   let closeTimer = null;
   const cancelCloseTimer = () => {
@@ -308,13 +361,22 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
 
   const inbox = runId
     ? watchInbox(runId, (entry) => {
-        if (entry.type === 'say') {
-          if (seenResult) pendingAfterResult += 1;
-          cancelCloseTimer();
-          stream.push(entry.text);
-          log(`收到插话：${oneLine(entry.text, 160)}`);
+        if (entry.type === 'say' || (fleetPark && entry.type === 'ask')) {
+          const text = entry.type === 'ask'
+            ? `子任务 ${entry.runId} 请求帮助（${entry.kind}）：\n${entry.text}\n用 fleet say ${entry.runId} "<答复>" --ask ${entry.id} 回复。`
+            : entry.text;
+          if (!stopping() && (parked || pendingYield()?.type === 'park')) {
+            parkedMessages.push({ type: entry.type, text });
+            wakeIdle?.();
+          } else {
+            if (seenResult) pendingAfterResult += 1;
+            cancelCloseTimer();
+            stream.push(text);
+          }
+          log(`收到插话：${oneLine(text, 160)}`);
         } else if (entry.type === 'stop') {
           stopRequested = true;
+          if (parked) { wakeIdle?.(); return; }
           if (seenResult) pendingAfterResult += 1;
           cancelCloseTimer();
           stream.push(STOP_USER_MESSAGE);
@@ -329,12 +391,13 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       })
     : null;
 
-  let signalName = null;
   const onSignal = (name) => {
     if (signalName) return;
+    wakeIdle?.();
     const rec = runId ? readPidRecord(runId) : null;
     const fromOurStop = stopRequested || rec?.stopRequested || rec?.stopSignal;
     if (fromOurStop) {
+      stopRequested = true;
       stream.close();
       q.interrupt().catch(() => {});
       return;
@@ -366,6 +429,52 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       if (message.type === 'result') {
         finalResult = message;
         seenResult = true;
+        const entry = pendingYield();
+        if (entry?.type === 'park') {
+          cancelCloseTimer();
+          parked = true;
+          try {
+            setWaitState(true, parkWaitReason(entry.until));
+            const wake = await parkSdkTurn({ runId, entry, cwd, idle, pump: () => inbox?.pump(), messages: parkedMessages, stopping });
+            waitedMs += wake.waitedMs;
+            if (wake.blocked) {
+              blockedYield = wake.blocked;
+              setWaitState(true, 'park-timeout', { yield: { type: 'blocked', external: true } });
+              stream.close();
+            } else if (wake.prompt) {
+              wakeCount++;
+              setWaitState(false);
+              appendFileSync(join(runsDir(), `${runId}.log`), fleetEvent('wake') + '\n');
+              pendingAfterResult = 0;
+              finalResult = null;
+              stream.push(wake.prompt);
+            } else {
+              setWaitState(false);
+              stream.close();
+            }
+          } finally { parked = false; }
+          continue;
+        }
+        if (entry?.type === 'blocked' && !stopping()) {
+          blockedYield = entry;
+          setWaitState(false, null, { yield: { type: 'blocked' } });
+          stream.close();
+          continue;
+        }
+        if (!entry && nudgePartial && !nudgedPartial && !message.is_error && !stopping()) {
+          const report = readReport();
+          const missing = report !== initialReport ? reportContinuation({ report, conclusion: conclusionLine(report),
+            acceptance: acceptanceResult(prompt, report) }) : [];
+          if (missing.length) {
+            inbox?.pump();
+            if (!pendingAfterResult && !stopping()) {
+              nudgedPartial = true;
+              finalResult = null;
+              stream.push(`报告仍有未完成项：${missing.join('；')}。先完成 brief 授权范围内能做的事项；若需等外部终态，先用 fleet park 登记条件和醒后动作，再结束当前回合。确缺授权或必需输入则说明缺口。\n${CONTINUE_ACTION}`);
+              continue;
+            }
+          }
+        }
         maybeCloseAfterResult();
       }
     }
@@ -464,6 +573,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   } else if (wasStopped) {
     log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)} stopped`);
     failureSignal = makeFailureSignal({ code: 'stopped', raw: signalName ? `被外部信号 ${signalName} 终止` : '任务被停止', source: 'run-task' });
+  } else if (blockedYield) {
+    log('done error cost=? blocked');
   } else {
     log(`done ok cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}`);
   }
@@ -499,6 +610,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     stopped: wasStopped,
     signal: signalName,
     ...(resumedFrom ? { resumedFrom } : {}),
+    ...(waitState ? { externalWait: waitState } : {}),
+    ...(blockedYield ? { yield: blockedYield, reportConclusion: '受阻' } : {}),
   };
   } finally {
     await bridge?.close();

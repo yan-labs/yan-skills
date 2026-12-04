@@ -370,8 +370,9 @@ export async function supervise(cli) {
       if (msg.externalObservation && genericWatch) {
         genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
       }
-      if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata) {
-        const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata;
+      if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
+        const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
+        if (msg.sdkMetadata && meta.externalWait) genericWatch?.pause(Date.now());
         const prevSig = rec.failureSignal;
         Object.assign(rec, meta);
         if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;

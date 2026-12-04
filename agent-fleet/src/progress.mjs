@@ -24,10 +24,11 @@ const STILL_WAITING_MS = 60_000;
  *
  * @param {object} [options]
  * @param {boolean} [options.quiet]  true 时不写 stderr(含启动的日志路径行),文件照写
+ * @param {string} [options.attachedRunId] 当前独占前台槽位的 runId
  * @param {string}  [options.label]  日志文件名后缀;run 用模型名,run-many 用「#序号-模型名」
  * @returns {{ logPath: string, log: (line: string) => void, stop: () => void }}
  */
-export function createProgress({ quiet = false, label = 'run' } = {}) {
+export function createProgress({ quiet = false, label = 'run', attachedRunId } = {}) {
   const startedAt = Date.now();
   const dir = runsDir();
   mkdirSync(dir, { recursive: true });
@@ -36,7 +37,7 @@ export function createProgress({ quiet = false, label = 'run' } = {}) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   // label 只可能来自模型名/序号,但调用方传什么不归这里管,统一白名单净化一次。
   const safeLabel = String(label).replace(/[^\p{L}\p{N}#._-]+/gu, '-') || 'run';
-  const logPath = join(dir, `${(process.env.FLEET_DETACHED_RUN_ID ? `${process.env.FLEET_DETACHED_RUN_ID}${process.env.FLEET_DETACHED_BATCH ? `-task-${safeLabel}` : ''}` : `${stamp}-${safeLabel}`)}.log`);
+  const logPath = join(dir, `${(process.env.FLEET_DETACHED_RUN_ID ? `${process.env.FLEET_DETACHED_RUN_ID}${process.env.FLEET_DETACHED_BATCH ? `-task-${safeLabel}` : ''}` : attachedRunId || `${stamp}-${safeLabel}`)}.log`);
   // 先建出空文件:进度还没来时 tail 也能 stat 到这份日志,而不是"目录里什么都没有"。
   appendFileSync(logPath, '');
 

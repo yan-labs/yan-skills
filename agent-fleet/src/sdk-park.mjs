@@ -1,0 +1,58 @@
+import { acquireSlot, queueRecord, setSlotState } from './queue.mjs';
+import { duration, localCondition, resolveYield, writeYield } from './yield.mjs';
+
+// An SDK result is a safe turn boundary: keep its input open, but do not send
+// another message (including a say) before the Fleet slot is back in running.
+export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping }) {
+  const parkedAt = Date.now();
+  const deadline = entry.at + entry.timeoutMs;
+  const target = entry.until.startsWith('after:') ? entry.at + duration(entry.until.slice(6))
+    : entry.until.startsWith('at:') ? Date.parse(entry.until.slice(3)) : Infinity;
+  const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000;
+  const stopped = () => {
+    resolveYield(runId, entry, { status: 'stopped' });
+    return { waitedMs: Date.now() - parkedAt };
+  };
+  await setSlotState(runId, 'parked');
+  let result;
+  while (!stopping()) {
+    pump();
+    if (stopping()) break;
+    if (messages.length) {
+      result = messages.some(message => message.type === 'ask')
+        ? { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' }
+        : { status: 'done', reason: 'say' };
+      break;
+    }
+    const checkedAt = Date.now();
+    result = await idle(Math.max(0, deadline - checkedAt), signal =>
+      localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd, signal }));
+    pump();
+    if (stopping()) break;
+    if (messages.length) continue; // a reply during a probe takes precedence
+    if (result || Date.now() >= deadline) break;
+    await idle(Math.max(0, Math.min(checkedAt + interval, target, deadline) - Date.now()));
+  }
+  if (stopping()) return stopped();
+  result ??= { status: 'timeout' };
+  if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager') {
+    resolveYield(runId, entry, result);
+    const blocked = writeYield(runId, { type: 'blocked', need: 'input', what: `同条件第二次超时：${entry.until}`,
+      tried: '本地条件等待两次', who: '派单主会话', external: true });
+    return { blocked, waitedMs: Date.now() - parkedAt };
+  }
+  await setSlotState(runId, 'queued');
+  while (!stopping()) {
+    if (await acquireSlot(runId)) break;
+    if (queueRecord(runId)?.state !== 'queued') throw new Error('SDK park 唤醒时槽位已失效。');
+    await idle(1000 + Math.random() * 250);
+  }
+  if (stopping()) return stopped();
+  pump();
+  if (stopping()) return stopped();
+  const replies = messages.splice(0).map(message => message.text);
+  if (result.reason === 'say') result.text = replies.join('\n\n');
+  resolveYield(runId, entry, result); // allow the resumed turn to park again
+  return { waitedMs: Date.now() - parkedAt,
+    prompt: `${entry.say}\n条件：${entry.until}\n终态：${JSON.stringify(result)}${replies.length && result.reason !== 'say' ? '\n答复：' + replies.join('\n\n') : ''}` };
+}
