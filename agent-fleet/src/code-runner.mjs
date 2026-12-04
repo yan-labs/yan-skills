@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
-import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState } from './yield.mjs';
+import { sharedParkCondition, readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
-import { acceptanceResult } from './verdict.mjs';
+import { acceptanceResult, handoffMarker } from './verdict.mjs';
 import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
@@ -151,7 +151,7 @@ export function isCompleteHandoff(text) {
   });
 }
 
-export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
+export async function runCode({ receive = message => process.send?.(message), canRelease, prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
   codexBin = process.env.FLEET_CODEX_BIN || 'codex', gcpWorkspace = null, gitTransport = remoteGit }) {
   const wantTerra = Boolean(simple || terra);
   if ([low, high, xhigh, max].filter(Boolean).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
@@ -199,23 +199,31 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const base = join(runsDir(), runId);
   const logPath = `${base}.log`;
   const resultPath = `${base}.result.md`;
-  const before = snapshotGit(workdir, gitRunner);
+  const previousRun = process.env.FLEET_WAKE_GENERATION ? readState(runId) : null;
+  const checkpoint = previousRun?.parkRelease;
+  if (checkpoint && String(checkpoint.parkedAt) !== process.env.FLEET_WAKE_GENERATION)
+    throw new Error('唤醒代际不一致');
+  if (checkpoint) {
+    if (model !== previousRun.model) throw new Error('恢复模型与原任务不一致');
+    resume = checkpoint.threadId;
+  }
+  const before = checkpoint?.before ?? snapshotGit(workdir, gitRunner);
   const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner);
-  let handoffBaseline = initial.report;
-  const startedAt = Date.now();
+  let handoffBaseline = checkpoint?.handoffBaseline ?? initial.report;
+  const startedAt = checkpoint ? Date.parse(previousRun.startedAt) : Date.now();
   writeFileSync(resultPath, '');
   if (!process.env.FLEET_DETACHED_RUN_ID) writeFileSync(logPath, '');
   let stderr = '', turnStderr = '', activeChild, closed, rpc, turnId, completed, turnFinished, stopping = false;
   let lastCodexQuota = null, lastFatalError = null, lastReconnectError = null;
   const isReconnectNotice = msg => /^\s*(?:\[[^\]]+\]\s*)?reconnecting\b/i.test(String(msg || '').trim());
-  let yielding = false;
+  let yielding = false, suspended;
   const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
   briefPath ??= slot?.briefPath;
   const briefMetaInit = briefPath && readJSON(briefPath.replace(/\.md$/, '.json'));
   const sourceId = resumedFrom || runId;
   let inheritedStages = false;
   let stages;
-  if (resumedFrom) {
+  if (checkpoint || resumedFrom) {
     stages = stageState(sourceId, prompt);
   } else {
     const prevStagesId = briefMetaInit?.previous_stages_run_id;
@@ -260,8 +268,18 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
     fallbacks: [], low, high, xhigh: false, max: false, simple: false, terra: false, sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
+  if (checkpoint) {
+    for (const key of ['numTurns', 'continueCount', 'steerCount', 'continuation', 'continuationChecks', 'fallbacks', 'usage']) {
+      if (previousRun[key] != null) metadata[key] = previousRun[key];
+    }
+    metadata.yield = null;
+    metadata.toolCalls = previousRun.toolCalls || 0;
+    metadata.wakeCount = checkpoint.wakeCount + 1;
+    metadata.waitMs = checkpoint.waitMs + Date.now() - checkpoint.parkedAt;
+    metadata.resumeCount = checkpoint.resumeCount + 1;
+  }
   const countedToolIds = new Set();
-  let anonToolCalls = 0;
+  let anonToolCalls = metadata.toolCalls;
   const countToolCall = (id, isStart) => {
     if (id != null) {
       if (!countedToolIds.has(id)) {
@@ -348,7 +366,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       .finally(() => { intervention = null; });
   };
   const record = (patch = {}) => {
-    process.send?.({ codexMetadata: metadata });
+    receive({ codexMetadata: metadata });
     return patchPidRecord(runId, { pid: process.pid, command: processCommand(process.pid),
     model, cwd: workdir, startedAt: new Date(startedAt).toISOString(), logPath,
     ...metadata, ...patch });
@@ -384,7 +402,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       .map(pid => ({ pid, command: processCommand(pid) }));
     // Detached child runs own their process trees, even while their launcher waits.
     for (const child of current) {
-      const id = child.command.match(/(?:^|\s)__supervise\s+(\S+)(?:\s|$)/)?.[1];
+      const id = child.command.match(/(?:^|\s)(?:__supervise|__code_worker|__wake)\s+(\S+)(?:\s|$)/)?.[1];
       const rec = id && readState(id);
       if (!rec || rec.parentRunId !== runId || rec.status !== 'running' || rec.pid !== child.pid || rec.command !== child.command) continue;
       for (const pid of [child.pid, ...collectDescendantPids(child.pid, rows)]) {
@@ -482,7 +500,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       offsetQueue.push(text);
       schedule();
     }
-  });
+  }, { startOffset: checkpoint?.cursor || 0 });
   // 续跑或换棒时接管旧棒：旧棒的在途子单算本单子单，子单未答求助补投到本单收件箱。
   let sameName = null;
   if (guardEnabled && !review) {
@@ -602,6 +620,16 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     record();
     await setSlotState(slotId, 'parked');
     supervision.pause(parkedAt);
+    if (canRelease?.() && !remoteEnvironment && briefPath &&
+        metadata.backend === 'codex-app-server' && metadata.threadId && !metadata.resumeBlocked &&
+        sharedParkCondition(entry.until) && !(entry.timeouts >= 1 && entry.auto !== 'manager') && !offsetQueue.length && !stopping) {
+      suspended = { entryAt: entry.at, threadId: metadata.threadId, parkedAt, cursor: inbox.cursor(), before,
+        handoffBaseline: '## 结论\n' + (handoffMarker(handoffBaseline) || ''),
+        wakeCount: metadata.wakeCount, resumeCount: metadata.resumeCount, waitMs: waited, noContinue,
+        until: entry.until, deadline: entry.at + entry.timeoutMs };
+      inbox.stop();
+      return { suspended };
+    }
     let result;
     let nextConditionCheck = 0;
     let seenReplies = 0;
@@ -812,7 +840,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     log(`[codex] 总管守护：${describeHold(hold)}；不收尾，自动挂起`);
     record();
     const wake = await handleYield();
-    if (!wake || wake.blocked) return { stop: true };
+    if (!wake || wake.blocked || wake.suspended) return { stop: true };
     resetStops();
     lastChildAskKey = '';
     idleNudged = false;
@@ -843,7 +871,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
   try {
     // 显式接管不完整的新棒不能启动模型并自行宣告完成；走统一失败与清理路径。
     if (adoptionError) throw adoptionError;
-    if (!stopping && (remoteEnvironment || process.env.FLEET_CODEX_BACKEND !== 'exec')) {
+    if (!stopping && (checkpoint || remoteEnvironment || process.env.FLEET_CODEX_BACKEND !== 'exec')) {
       metadata.backend = 'codex-app-server';
       let finishTurn;
       const connect = async threadId => {
@@ -959,11 +987,20 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         await connect(resume);
         const initialStageHint = stageResumeNote();
         let nextPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint].filter(Boolean).join('\n\n');
-        if (resumedFrom) {
+        if (checkpoint) {
+          const entry = readYield(runId);
+          if (!entry || entry.at !== checkpoint.entryAt) throw new Error('等待记录已变更，无法恢复');
+          const result = checkpoint.result;
+          resolveYield(runId, entry, result);
+          nextPrompt = [entry.say, '条件：' + entry.until, '终态：' + JSON.stringify(result), ...offsetQueue.splice(0)].join('\n');
+          pendingAsks.clear();
+          log(fleetEvent(FLEET_EVENTS.WAKE));
+        } else if (resumedFrom) {
           const pendingYield = readYield(resumedFrom);
           if (pendingYield && !pendingYield.resolvedAt) {
             writeFileSync(base + '.yield', JSON.stringify({ ...pendingYield, sourceId: pendingYield.sourceId || resumedFrom }));
             const wake = await handleYield();
+            if (wake?.suspended) return wake;
             if (wake?.blocked) return metadata;
             if (wake?.prompt) nextPrompt = wakePrompt = wake.prompt;
             resolveYield(resumedFrom, pendingYield, { status: 'resumed', runId });
@@ -1018,6 +1055,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           const handoffInterrupted = interruptedForHandoff && completed?.status === 'interrupted';
           if (completed?.status !== 'completed' && !interruptedForPark && !handoffInterrupted) break;
           const yielded = await handleYield();
+          if (yielded?.suspended) return yielded;
           inbox.pump(); await drain;
           if (stopping) break;
           if (yielded?.handoff) {
@@ -1166,6 +1204,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         if (!outcome && (completed?.status === 'completed' || metadata.yield?.external)) outcome = { code: 0 };
         else if (!outcome) outcome = { error: new Error(completed?.error?.message || `Codex turn ${completed?.status || 'disconnected'}`) };
       } catch (error) {
+        if (checkpoint) throw error;
         if (remoteEnvironment) throw new Error(`GCP workspace execution unavailable: ${error.message}`, { cause: error });
         fallback(`app-server unavailable: ${error.message}; exec${metadata.threadId ? ' resume' : ''}`);
       } finally {
@@ -1299,6 +1338,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         }
         for (const text of replies) pendingAsks.delete(text);
         const yielded = await handleYield();
+        if (yielded?.suspended) return yielded;
         inbox.pump(); await drain;
         if (stopping || yielded?.blocked) break;
         if (yielded?.prompt) {
@@ -1392,10 +1432,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     outcome = { error };
   } finally {
     inbox.stop(); await drain.catch(error => { outcome = { error }; });
-    if (metadata.threadId && ownsAppThread && !adoptionError) await archive();
+    if (!suspended && metadata.threadId && ownsAppThread && !adoptionError) await archive();
     metadata.activeMs = Math.max(0, Date.now() - startedAt - (metadata.waitMs || 0));
-    record({ finished: true, finishedAt: new Date().toISOString(), activeTurnId: null });
+    if (!suspended) record({ finished: true, finishedAt: new Date().toISOString(), activeTurnId: null });
   }
+  if (suspended) return { suspended };
   outcome ||= { error: new Error('Codex stopped') };
   const result = existsSync(resultPath) ? readFileSync(resultPath, 'utf8') : '';
   if (!existsSync(resultPath)) writeFileSync(resultPath, '');
