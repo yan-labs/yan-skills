@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
 import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState } from './yield.mjs';
-import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot } from './queue.mjs';
+import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
 import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
@@ -648,9 +648,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       return blocked;
     }
     await setSlotState(slotId, 'queued');
-    while (queueRecord(slotId) && !(await acquireSlot(slotId))) {
+    for (let attempt = 0; queueRecord(slotId) && !(await acquireSlot(slotId)); attempt++) {
       if (stopping) return { blocked: true };
-      await new Promise(resolve => setTimeout(resolve, 250));
+      await new Promise(resolve => setTimeout(resolve, slotRetryDelay(attempt)));
     }
     metadata.waitMs = waited + Date.now() - parkedAt;
     resolveYield(runId, entry, result);

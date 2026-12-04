@@ -16,7 +16,7 @@ mkdirSync(home);
 mkdirSync(runs);
 
 const HISTORY = 4900;
-const RECENT = 20;
+const RECENT = 200;
 const now = Date.now();
 const runId = (t, n) => `${new Date(t).toISOString().replace(/[:.]/g, '-')}-detach-${n.toString(16).padStart(8, '0')}`;
 const put = (file, value) => writeFileSync(join(runs, file), typeof value === 'string' ? value : JSON.stringify(value));
@@ -42,7 +42,7 @@ const started = Date.now();
 for (let n = 0; n < HISTORY; n++) terminal(n, 2 * 86_400_000 + n * 30_000);
 for (let n = 0; n < 700; n++) put(`probe-${n.toString(16).padStart(64, '0')}.json`, { probe: true });
 const recent = Array.from({ length: RECENT }, (_, n) => terminal(HISTORY + n, 3_600_000 + n * 60_000));
-const active = [0, 1, 2].map(n => {
+const active = Array.from({ length: 40 }, (_, n) => {
   const id = runId(now - 120_000 - n, HISTORY + RECENT + n);
   put(`${id}.json`, { detach: true, runId: id, name: `active-${n}`, status: 'running', pid: process.pid, command, startedAt: new Date(now - 120_000).toISOString(), heartbeatAt: new Date(now + 600_000).toISOString(), finishedAt: null, cwd: '/tmp', model: 'gpt-test', briefPath: `/tmp/active-${n}.brief.md` });
   put(`${id}.queue.json`, { runId: id, state: 'running', model: 'gpt-test', pid: process.pid, command, createdAt: now });
@@ -50,7 +50,7 @@ const active = [0, 1, 2].map(n => {
 });
 const foreground = `${new Date(now - 90_000).toISOString().replace(/[:.]/g, '-')}-gpt-test`;
 put(`${foreground}.pid.json`, { pid: process.pid, command, startedAt: new Date(now - 90_000).toISOString(), heartbeatAt: new Date(now).toISOString(), cwd: '/tmp', model: 'gpt-test', name: 'foreground-1' });
-console.log(`fixture: ${HISTORY * 8 + RECENT * 8 + 700 + 6} files in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+console.log(`fixture: ${HISTORY * 8 + RECENT * 8 + 700 + 2 * active.length + 1} files in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 
 const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: runs };
 const status = (...args) => {
@@ -81,6 +81,19 @@ try {
   assert.deepEqual(status('--name', 'hist-7').rows, [], '24 小时外的历史不进状态');
   assert.deepEqual(status('--brief-path', '/tmp/active-2.brief.md').rows.map(r => r.name), ['active-2'], '--brief-path 只留同 brief 的行');
 
+  // Many historical review asks used to trigger one full records scan and
+  // repetitive brief reads per ask. They must remain visible unless matched.
+  for (const [n, id] of active.entries()) {
+    put(id + '.asks', JSON.stringify({id: 'review-' + n, runId: id, kind:'review', at: new Date(now - 86_400_000).toISOString(), text:'review requested'}) + '\n');
+  }
+  const askBegin = performance.now();
+  const asks = spawnSync(process.execPath, [cli, 'asks', '--pending'], {encoding:'utf8', env});
+  const askMs = performance.now() - askBegin;
+  assert.equal(asks.status,0,asks.stderr);
+  assert.equal(JSON.parse(asks.stdout).length,active.length);
+  console.log(`asks --pending ${askMs.toFixed(0)}ms`);
+  assert.ok(askMs <= maxMs, `asks --pending ${askMs.toFixed(0)}ms 超过 ${maxMs}ms`);
+
   // 读盘量:伴生记录(queue/stages/job/probe)和老终态不再被逐个读,warm 之后只读活跃与近期记录。
   const counted = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
@@ -95,7 +108,7 @@ try {
   const counts = JSON.parse(counted.stdout);
   console.log(`warm 读盘量 ${JSON.stringify(counts)}`);
   assert.ok(counts.readFileSync <= 400, `读了 ${counts.readFileSync} 个文件,历史记录仍在被逐个读`);
-  assert.ok(counts.statSync <= 2 * (HISTORY + RECENT + 800), `stat 了 ${counts.statSync} 次`);
+  assert.ok(counts.statSync <= 2 * (HISTORY + RECENT + 850), `stat 了 ${counts.statSync} 次`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
