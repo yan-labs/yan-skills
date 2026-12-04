@@ -222,14 +222,14 @@ export function runIdFromPidFilename(name) {
   return name.endsWith('.pid.json') ? name.slice(0, -'.pid.json'.length) : name;
 }
 
-export function listAllPidRecords({ indexed = false } = {}) {
-  const names = listPidFilenames();
+export function listAllPidRecords({ indexed = false, active = false, filenames } = {}) {
+  const names = filenames ? filenames.filter(n => n.endsWith('.pid.json')) : listPidFilenames();
   const read = name => {
     const runId = runIdFromPidFilename(name);
     const rec = readPidRecord(runId);
     return rec ? { runId, ...rec } : null;
   };
-  return indexed ? indexedRecords(names, read, 'pid') : names.map(read).filter(Boolean);
+  return indexed ? indexedRecords(names, read, 'pid', { active }) : names.map(read).filter(Boolean);
 }
 
 /** realpath 规范化 cwd,目录不存在时退回 resolve,保证同路径不同写法仍能比。 */

@@ -1,13 +1,13 @@
-// Cache only immutable-looking records. Old terminal runs and files that are not run records
-// (the cache stores a null record for them) are skipped by file identity; active and recent
-// runs are always read. Any change of inode, size or timestamps invalidates the entry.
+// Cache terminal projections and non-run files by file identity. Active records are
+// always read; full status also reads recent terminal records. Old-runtime writers
+// remain visible because inode, size and timestamps are checked every scan.
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runsDir } from './progress.mjs';
 
-export function indexedRecords(names, read, kind) {
+export function indexedRecords(names, read, kind, { active = false } = {}) {
   const root = runsDir();
   const dir = join(homedir(), '.agent-fleet');
   const key = createHash('sha256').update(resolve(root) + '\0' + kind).digest('hex');
@@ -31,12 +31,13 @@ export function indexedRecords(names, read, kind) {
     const cachedRecord = cached?.record;
     const cachedFinished = Date.parse(kind === 'detached' ? cachedRecord?.finishedAt : cachedRecord?.finishedAt ?? cachedRecord?.startedAt);
     const cachedTerminal = kind === 'detached' ? cachedRecord?.detach && !['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(cachedRecord.status) : cachedRecord?.finished === true;
-    if (before && cached?.signature === before && cachedTerminal && Number.isFinite(cachedFinished) && cachedFinished < cutoff) {
+    if (before && cached?.signature === before && cachedTerminal && Number.isFinite(cachedFinished) && (active || cachedFinished < cutoff)) {
       entries[name] = cached;
       out.push(cached.record);
       continue;
     }
     const record = read(name);
+    if (record === undefined) continue; // unreadable record: never cache as a non-run
     if (!record) {
       if (before && before === signature(name)) { entries[name] = { signature: before, record: null }; changed = true; }
       continue;
@@ -46,12 +47,12 @@ export function indexedRecords(names, read, kind) {
     const terminal = kind === 'detached'
       ? !['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(record.status)
       : !!record.finished;
-    if (terminal && Number.isFinite(finished) && finished < cutoff && before && before === signature(name)) {
+    if (terminal && Number.isFinite(finished) && before && before === signature(name)) {
       const fields = kind === 'detached'
         ? ['runId', 'detach', 'status', 'finishedAt', 'startedAt', 'briefPath']
         : ['runId', 'finished', 'finishedAt', 'startedAt'];
       entries[name] = { signature: before, record: Object.fromEntries(fields.filter(k => record[k] !== undefined).map(k => [k, record[k]])) };
-      changed = true;
+      changed ||= cached?.signature !== before || !cached.record;
     }
   }
   // Rewrite the index only when an entry was added, replaced or dropped.

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runsDir } from './progress.mjs';
-import { isRecordedProcessAlive, isRunStateFile, processCommand } from './pid.mjs';
+import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
 import { fleetEvent } from './timeline.mjs';
 
 const live = new Set(['queued', 'running', 'parked', 'waiting']);
@@ -60,6 +60,10 @@ export function taskIdentity(rec) {
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-prod', 'paid'].includes(a))));
   return { auth: grants, actions: list, review: Boolean(rec.review || meta?.review), readonly: Boolean(readonly) };
 }
+// Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
+export function slotRetryDelay(attempt) {
+  return Math.min(4000, 250 * 2 ** Math.min(attempt, 4)) + Math.floor(Math.random() * 250);
+}
 async function locked(fn) {
   mkdirSync(runsDir(), { recursive: true });
   const lock = join(runsDir(), '.queue-lock');
@@ -84,10 +88,12 @@ async function locked(fn) {
 }
 export function queueRows() {
   if (!existsSync(runsDir())) return [];
-  return readdirSync(runsDir()).filter(n => n.endsWith('.queue.json')).map(n => read(join(runsDir(), n)));
+  return readdirSync(runsDir()).filter(n => n.endsWith('.queue.json')).map(n => read(join(runsDir(), n))).filter(Boolean);
 }
 function refreshedRows() {
-  return queueRows().map(row => {
+  const rows = queueRows();
+  prefetchProcessCommands(rows.filter(row => live.has(row.state)).flatMap(row => [row.pid, ...(row.waiters || []).map(w => w.pid)]));
+  return rows.map(row => {
     if (!live.has(row.state)) return row;
     const rec = read(join(runsDir(), `${row.runId}.json`));
     if ((rec && ['done', 'failed', 'stopped', 'blocked'].includes(rec.status)) ||
@@ -96,9 +102,10 @@ function refreshedRows() {
       row.finishedAt = Date.now(); write(row);
     }
     if (row.state === 'waiting') {
+      const before = row.waiters?.length ?? 0;
       row.waiters = (row.waiters || []).filter(w => isRecordedProcessAlive(w.pid, w.command));
       if (!row.waiters.length) row.state = 'running';
-      write(row);
+      if (row.state !== 'waiting' || row.waiters.length !== before) write(row);
     }
     return row;
   });
@@ -125,7 +132,7 @@ export async function registerQueue(rec, warn = console.error) {
   const quote = s => "'" + String(s).replaceAll("'", "'\\''") + "'";
   let category = 'registration';
   try {
-    return await locked(() => {
+    return await locked(() => withProcessSnapshot(() => {
       const rows = refreshedRows();
       const object = taskObject(rec.briefPath);
       const identity = taskIdentity(rec);
@@ -172,7 +179,7 @@ export async function registerQueue(rec, warn = console.error) {
       }
       write(row);
       return row;
-    });
+    }));
   } catch (error) {
     let attempt;
     try { attempt = rec.briefPath && read(rec.briefPath.replace(/\.md$/, '.json'))?.attemptId; } catch {}
@@ -193,7 +200,7 @@ export function saveCodexQuota(rateLimits) {
   writeFileSync(tmp, JSON.stringify({ usedPercent, resetsAt, updatedAt: Date.now() })); renameSync(tmp, path);
 }
 export async function acquireSlot(id) {
-  return locked(() => {
+  return locked(() => withProcessSnapshot(() => {
     const rows = refreshedRows(), row = rows.find(r => r.runId === id);
     if (!row || row.state !== 'queued') return row?.state === 'running';
     const dep = row.after && dependency(rows, row.after);
@@ -209,11 +216,14 @@ export async function acquireSlot(id) {
     const samePool = r => totalOverride || slotPool(r.model) === pool;
     const capacity = totalOverride ? Number(totalOverride) : poolCapacity(pool);
     const active = rows.filter(r => r.state === 'running' && !r.readonly && samePool(r)).length;
+    if (active >= capacity) return false;
     // Older detached/foreground runs also occupy slots, without double-counting supervised children.
     const known = new Set(rows.map(r => r.runId));
     const legacy = new Set();
     const registeredPids = new Set(rows.filter(r => live.has(r.state)).map(r => r.pid));
     for (const name of readdirSync(runsDir()).filter(n => n.endsWith('.pid.json') || isRunStateFile(n))) {
+      const fileId = name.replace(/(?:\.pid)?\.json$/, '');
+      if (known.has(fileId)) continue;
       const rec = read(join(runsDir(), name));
       const runId = rec?.runId || name.replace(/\.pid\.json$/, '');
       if (!rec || known.has(runId) || known.has(rec?.slotRunId) || registeredPids.has(rec.pid) || (rec.detach ? rec.status !== 'running' : !name.endsWith('.pid.json') || rec.finished)) continue;
@@ -226,7 +236,7 @@ export async function acquireSlot(id) {
       !(/^gpt-/.test(r.model) && quotaLimited));
     if (earlier) return false;
     row.state = 'running'; row.startedAt = Date.now(); write(row); return true;
-  });
+  }));
 }
 // Step 4 calls this only after parking the executor, and reacquires before waking it.
 export async function setSlotState(id, state) {
@@ -261,9 +271,9 @@ export async function releaseParentSlot(id = process.env.FLEET_SLOT_RUN_ID || pr
       if (row.waiters.length) { write(row); return false; }
       row.state = 'queued'; write(row); return true;
     });
-    if (resume) while (!(await acquireSlot(id))) {
+    if (resume) for (let attempt = 0; !(await acquireSlot(id)); attempt++) {
       if (queueRecord(id)?.state !== 'queued') break;
-      await new Promise(r => setTimeout(r, 100));
+      await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
     }
   };
 }
