@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import childProcess, { spawnSync } from 'node:child_process';
+import { openSync, closeSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 const dir=mkdtempSync(join(tmpdir(),'fleet-park-integration-')), runs=join(dir,'runs'); mkdirSync(runs);
+const lock = join(runs,'.queue-lock');
+writeFileSync(lock,'',{flag:'wx'});
 Object.assign(process.env,{HOME:dir,AGENT_FLEET_RUNS_DIR:runs,AGENT_FLEET_LEDGER:join(dir,'ledger'),FLEET_NO_ARCHIVE_SWEEP:'1',FLEET_SLOT_CAPACITY:'4',FLEET_DETACHED_RUN_ID:'parent',FLEET_SLOT_RUN_ID:'parent',TEST_DIR:dir});
 for(const key of ['CLAUDECODE','CLAUDE_CODE_ENTRYPOINT','FLEET_CODEX_BACKEND']) delete process.env[key];
 const mock=join(dir,'mock.cjs'); writeFileSync(mock, `#!/usr/bin/env node
@@ -37,7 +41,27 @@ for (const condition of ['run:child','review','say']) {
     writeFileSync(path,JSON.stringify({...parked,pid:null,childPid:null}));
     assert.throws(()=>deliverSay('parent','stale'),/监督器/);
     writeFileSync(path,JSON.stringify({...parked,childPid:null}));
-    deliverSay('parent','continue now');
+    const fd = openSync(lock,'r');
+    const original = childProcess.spawn;
+    let contended = false;
+    try {
+      assert.equal(spawnSync('python3',['-c','import fcntl; fcntl.flock(3,fcntl.LOCK_EX)'],
+        {stdio:['ignore','ignore','inherit',fd]}).status,0);
+      childProcess.spawn = (cmd,args,opts) => {
+        const result = original(cmd,args,opts);
+        if (cmd === 'python3' && opts?.stdio?.[3] !== undefined) contended = true;
+        return result;
+      };
+      syncBuiltinESMExports();
+      deliverSay('parent','continue now');
+      for (let i=0; i<200 && !contended; i++) await delay(25);
+      assert(contended,'wake must contend for the held lock');
+      assert.equal(queueRecord('parent')?.state,'parked');
+    } finally {
+      closeSync(fd);
+      childProcess.spawn = original;
+      syncBuiltinESMExports();
+    }
   }
   else writeFileSync(join(runs,'child.json'),JSON.stringify({...child,status:'done',finishedAt:new Date().toISOString()}));
   await pending;

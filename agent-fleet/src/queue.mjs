@@ -1,9 +1,10 @@
 // Machine-local admission state. Supervisors wait here without starting a model.
-import { existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
+import { once } from 'node:events';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runsDir } from './progress.mjs';
 import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
@@ -64,6 +65,19 @@ export function taskIdentity(rec) {
 export function slotRetryDelay(attempt) {
   return Math.min(4000, 250 * 2 ** Math.min(attempt, 4)) + Math.floor(Math.random() * 250);
 }
+// The caller keeps this descriptor open across the callback. flock refers to
+// the open file description shared with the helper, and survives its exit.
+async function withFileLock(lock, fn) {
+  const fd = openSync(lock, 'r');
+  try {
+    const helper = spawn('python3', ['-c', 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX)'],
+      {stdio:['ignore','ignore','inherit',fd]});
+    const [code, signal] = await once(helper, 'exit');
+    if (code !== 0) throw new Error(`无法取得队列文件锁（${signal || code}）。`);
+    return await fn();
+  } finally { closeSync(fd); }
+}
+
 async function locked(fn) {
   mkdirSync(runsDir(), { recursive: true });
   const lock = join(runsDir(), '.queue-lock');
@@ -71,7 +85,13 @@ async function locked(fn) {
     try { mkdirSync(lock); break; }
     catch (err) {
       if (err.code !== 'EEXIST') throw err;
-      const owner = read(join(lock, 'owner.json'));
+      let owner;
+      try { owner = read(join(lock, 'owner.json')); }
+      catch (err) {
+        // Only the regular file installed after draining selects flock.
+        if (err.code === 'ENOTDIR' && statSync(lock).isFile()) return withFileLock(lock, fn);
+        throw err;
+      }
       if (!owner) {
         let age;
         try { age = Date.now() - statSync(lock).mtimeMs; } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
