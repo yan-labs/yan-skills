@@ -336,7 +336,8 @@ for(let i=0;i<100&&!existsSync(attachPids);i++)await sleep(50);
 const attachIds=readFileSync(attachPids,'utf8').trim().split(' ').map(Number);
 const attachPgids=execFileSync('ps',['-o','pgid=','-p',[attached.pid,...attachIds].join(',')],{encoding:'utf8'}).trim().split(/\s+/).map(Number);
 assert(attachPgids.every(id=>id===attached.pid));
-const attachClosed=new Promise(r=>attached.once('close',r));process.kill(-attached.pid,'SIGKILL');await attachClosed;await sleep(200);
+const attachClosed=new Promise(r=>attached.once('close',r));process.kill(-attached.pid,'SIGKILL');await attachClosed;
+for (let i=0; i<100 && attachIds.some(alive); i++) await sleep(50);
 assert(attachIds.every(pid=>!alive(pid)));console.log('attach group killed: '+psReceipt([attached.pid,...attachIds]));
 // 监督器stopped必须覆盖收尾竞争中残留的成功output。
 const stoppedOutput={...state(defaultId),runId:'stopped-output-check',status:'stopped',exitCode:1,
@@ -560,7 +561,9 @@ else {
       assert.equal(resumed.code,0,resumed.stderr);
       if(mode==='--no-wait')assert.equal((await cliRun(['wait',resumed.stdout.match(/runId: (.+)/)[1]],{AGENT_FLEET_RUNS_DIR:queueRuns})).code,0);
     }
-    release(full[0]);await until(()=>began(writingPatrol),'readonly does not block coding replacement');
+    release(full[0]);
+    await waitDetached(full[0]);
+    await until(()=>began(writingPatrol),'readonly does not block coding replacement');
     for(const id of [...full,...readers,writingPatrol])release(id);
     for(const id of [...full,...readers,writingPatrol])await waitDetached(id);
     assert.equal(taskIdentity({name:'prodwatch-write'}).readonly,false);
