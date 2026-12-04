@@ -14,6 +14,7 @@ assert.equal(launchTimeout('10000'), 10000);
 const launchTimeoutMs = launchTimeout(process.env.FLEET_TEST_LAUNCH_TIMEOUT_MS);
 
 execFileSync(process.execPath, [resolve('test/assert-helper.mjs'), '--isolated', process.execPath, resolve('test/detach-ipc-test.mjs')], {stdio:'inherit'});
+execFileSync(process.execPath, [resolve('test/assert-helper.mjs'), '--isolated', process.execPath, resolve('test/detach-start-test.mjs')], {stdio:'inherit'});
 const { killGroup } = await import('../src/detach.mjs');
 const realKill = process.kill;
 try { process.kill = () => { throw Object.assign(new Error('denied'), {code:'EPERM'}); }; assert.doesNotThrow(() => killGroup(99999999, 'SIGTERM')); } finally { process.kill = realKill; }

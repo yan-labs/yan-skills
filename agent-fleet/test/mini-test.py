@@ -153,6 +153,8 @@ with tempfile.TemporaryDirectory() as d:
         (local / 'local.json').write_text(json.dumps({'runId':'local-id','name':'unit','status':'running','startedAt':'2026-11-10T10:00:00.000Z'}))
         assert mini.find('unit')['id'] == 'run-123'
         assert mini.find('run-123')['id'] == 'run-123'
+        (local / 'exact-id.json').write_text(json.dumps({'runId':'exact-id','name':'exact','status':'running'}))
+        assert mini.find('exact-id') == {'id':'exact-id','name':'exact','startedAt':'','local':True}
     # fleet-go read 最新同名记录在本机且没有报告时，不向 Mini 查询旧任务。
     local_home = tmp / 'cli-home'
     mini_records = local_home / '.agent-fleet/mini-runs'; mini_records.mkdir(parents=True)
