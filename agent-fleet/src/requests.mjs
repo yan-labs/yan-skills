@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { redactEvidence } from './brief.mjs';
 import { isRunStateFile } from './pid.mjs';
+import { indexedRecords } from './status-index.mjs';
 
 function json(path) { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
 function lines(path) { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }); } catch { return []; } }
@@ -30,29 +31,49 @@ export function records() {
     } catch { recordCache.delete(path); return []; }
   });
 }
-export function linkedReview(ask, maker, reviewRecords = records()) {
+// Review matching only needs runId/start time/brief path, so reuse the persistent
+// status projection; full records() remains available to yield/manager callers.
+export function reviewRecords() {
+  const root = runsDir();
+  if (!existsSync(root)) return [];
+  return indexedRecords(readdirSync(root).filter(isRunStateFile), n => {
+    try {
+      const r = JSON.parse(readFileSync(join(root,n),'utf8'));
+      return r?.detach && r.runId ? r : null;
+    } catch { return undefined; } // don't mask a malformed run in the shared status index
+  }, 'detached', { active: true });
+}
+export function linkedReview(ask, maker, reviewRecords = records(), readMeta = json) {
   return reviewRecords.filter(r => {
     if (!(Date.parse(r.startedAt) >= Date.parse(ask.at))) return false;
-    const meta = r.briefPath && json(r.briefPath.replace(/\.md$/, '.json'));
+    const meta = r.briefPath && readMeta(r.briefPath.replace(/\.md$/, '.json'));
     return meta?.review && meta.for === maker?.name;
   }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
 }
-export function pendingFor(id, getReviewRecords = records) {
+export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json) {
   const root = runsDir();
   const asks = lines(join(root, `${id}.asks`));
   if (!asks.length) return [];
   const expired = new Set(lines(join(root, `${id}.asks-expired`)).map(x => x.id));
-  const maker = json(join(root, `${id}.json`));
-  const replies = lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say');
-  return asks.map(a => ({ ...a, text: redactEvidence(a.text || '') })).filter(a => {
+  let maker;
+  const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
+  let candidates;
+  return asks.filter(a => {
     if (!a.id || !a.at || expired.has(a.id)) return false;
-    if (a.kind === 'review') return !linkedReview(a, maker, getReviewRecords());
-    return !replies.some(r => r.askId === a.id);
-  });
+    if (a.kind === 'review') return !linkedReview(a, maker ??= json(join(root, `${id}.json`)), candidates ??= getReviewRecords(), readMeta);
+    return !replies.has(a.id);
+  }).map(a => ({ ...a, text: redactEvidence(a.text || '') }));
 }
 export function allPending() {
   if (!existsSync(runsDir())) return [];
-  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pendingFor(n.slice(0, -5)))
+  let candidates;
+  const meta = new Map();
+  const readMeta = path => {
+    if (!meta.has(path)) meta.set(path, json(path));
+    return meta.get(path);
+  };
+  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n =>
+    pendingFor(n.slice(0, -5), () => candidates ??= reviewRecords(), readMeta))
     .sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || String(a.at).localeCompare(String(b.at)));
 }
 
