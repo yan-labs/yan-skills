@@ -532,7 +532,7 @@ class ReleasedParks:
 
     def tick(self, db, root, now):
         root.mkdir(parents=True, exist_ok=True)
-        marker = root / '.park-dispatch'
+        marker = root / '.park-dispatch-v2'
         tmp = marker.with_suffix(f'.{os.getpid()}.tmp')
         if self.profile is None:
             self.profile = subprocess.check_output([str(FLEET / 'bin/fleet'), '__park_profile'], text=True, timeout=15).strip()
@@ -545,7 +545,7 @@ class ReleasedParks:
                 continue
             rec = record(root / (run + '.json'))
             active |= bool(rec.get('sharedWatch'))
-            if rec.get('status') == 'parked' and (rec.get('parkRelease') or {}).get('profile') == self.profile:
+            if rec.get('status') == 'parked' and rec.get('parkRelease'):
                 parked.append(run)
         if active and (not self.power or self.power.poll() is not None) and Path('/usr/bin/caffeinate').exists():
             self.power = subprocess.Popen(['/usr/bin/caffeinate', '-i', '-w', str(os.getpid())])

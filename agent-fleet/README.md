@@ -8,6 +8,14 @@ Mini 同步：在本仓将目标提交用 `git archive HEAD` 解包到临时目�
 
 detach 启动握手默认 120 秒，可用 `FLEET_DETACH_START_TIMEOUT_MS`（毫秒）调整回读阈值；超时后回读同 PID 的持久 ready 回执，尚未确认且监督器存活时继续等回执，不误报失败或重发。排队槽位探测采取带抖动的退避（最长约 4.25 秒），已有槽位满时不扫描旧执行记录。槽位锁仍兼容旧版 `.queue-lock/owner.json`；完整锁目录排他原子发布（macOS renamex_np/ Linux renameat2，不覆盖空目录），目录意外消失时只重试锁获取，释放与旧 owner 回收按 inode 串行并复核，丢锁后拒绝继续写入。槽位扫描所用的 PID 记录以临时文件原子替换，避免并发更新时读到空 JSON；损坏记录的错误包含文件路径。Mini 通道预检单次最多 60 秒（传输等待 75 秒），超时自动重试一次；两次超时报告「Mini 环境检查超时（负载高）」，不等同于通道不可用。
 
+## 等待单进程释放
+
+默认关闭。发布时先合入并验证 fleet-load-fix 锁修复，在关闭状态更新控制面和启动入口，排空所有旧队列 writer（包括旧 supervisor、前台任务和旧 watch 派出的唤醒进程），再启动新 watch。确认新 watch 持续刷新 runs 目录下的 `.park-dispatch-v2`。旧启动入口、旧 writer 或接管关系仍有疑问时保持关闭。此版只释放没有父单的本机 Codex 文件任务。
+
+- 开启：`touch "${AGENT_FLEET_RUNS_DIR:-$HOME/.agent-fleet/runs}/.park-release-enabled"`。
+- 关闭：`rm -f "${AGENT_FLEET_RUNS_DIR:-$HOME/.agent-fleet/runs}/.park-release-enabled"`。每次进入等待都会重新读取开关，环境变量 `FLEET_PARK_RELEASE=0` 仍可单独禁用。
+- 回滚：先关闭，保留当前 watch 和控制面，核对所有带 `parkRelease` 的在途记录，等已释放代际均有恢复、停止或失败交接结果后再切回旧 runtime。失败单的日志、结果和等待记录保留原 runId。切回旧入口前再检查一次在途记录，覆盖关开关时正在提交的交接。
+
 ## 快速开始
 
 ```bash

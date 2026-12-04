@@ -216,7 +216,7 @@ export async function registerQueue(rec, warn = console.error) {
       const rows = refreshedRows();
       const object = taskObject(rec.briefPath);
       const identity = taskIdentity(rec);
-      const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: processCommand(process.pid),
+      const row = { parkProtocol: 2, runId: rec.runId, name: rec.name, pid: process.pid, command: processCommand(process.pid),
         machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
         watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
         createdAt: Date.now(), state: 'queued' };
@@ -279,9 +279,27 @@ export function saveCodexQuota(rateLimits) {
   const path = join(runsDir(), 'codex-quota.json'), tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify({ usedPercent, resetsAt, updatedAt: Date.now() })); renameSync(tmp, path);
 }
-export async function acquireSlot(id) {
+export function compatibleParkWriters() {
+  const rows = queueRows();
+  if (rows.some(row => live.has(row.state) && row.parkProtocol !== 2)) return false;
+  const known = new Set(rows.filter(row => row.parkProtocol === 2).map(row => row.runId));
+  for (const name of readdirSync(runsDir())) {
+    if (!isRunStateFile(name) && !name.endsWith('.pid.json')) continue;
+    if (known.has(name.replace(/(?:\.pid)?\.json$/, ''))) continue;
+    const rec = read(join(runsDir(), name));
+    if (!rec || known.has(rec.slotRunId)) continue;
+    if (rec.detach && live.has(rec.status)) return false;
+    if (name.endsWith('.pid.json') && !rec.finished && isRecordedProcessAlive(rec.pid, rec.command)) return false;
+  }
+  return true;
+}
+export function ownsWake(row, generation) {
+  return row?.wakeGeneration === generation && row.pid === process.pid && row.command === processCommand(process.pid);
+}
+export async function acquireSlot(id, wakeGeneration) {
   return locked(() => withProcessSnapshot(() => {
     const rows = refreshedRows(), row = rows.find(r => r.runId === id);
+    if (wakeGeneration !== undefined && !ownsWake(row, wakeGeneration)) return false;
     if (!row || row.state !== 'queued') return row?.state === 'running';
     const dep = row.after && dependency(rows, row.after);
     if (dep && live.has(dep.state)) return false;
@@ -337,7 +355,10 @@ export function claimReleasedPark(id, generation, transition) {
     const row = queueRecord(id);
     if (!row) throw new Error('等待记录缺少队列行');
     const owner = { pid: process.pid, command: processCommand(process.pid) };
-    write({ ...row, ...owner, state: 'queued' });
+    // The fenced rename is the claim. Detach state is its projection. After
+    // a crash in this gap only a successor observing a dead owner may repair it.
+    if (row.wakeGeneration === generation && isRecordedProcessAlive(row.pid, row.command)) return null;
+    write({ ...row, ...owner, wakeGeneration: generation, state: 'queued' });
     return transition(rec, owner);
   });
 }

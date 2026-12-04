@@ -16,7 +16,7 @@ import { runsDir } from './progress.mjs';
 import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
-import { claimReleasedPark, registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { compatibleParkWriters, ownsWake, claimReleasedPark, registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
@@ -218,20 +218,29 @@ export function killGroup(pid, signal) {
 // a fingerprint, never the launcher's environment or authentication material.
 export function parkProfile(env = process.env) {
   const keys = Object.keys(env).filter(key =>
-    /^(HOME|CODEX_HOME|FLEET_CODEX_(BIN|BACKEND|EFFORT)|AWS_PROFILE|GOOGLE_CLOUD_PROJECT)$/.test(key) ||
+    /^(HOME|CODEX_HOME|FLEET_CODEX_(BIN|BACKEND|EFFORT)|FLEET_(NO_CONTINUE|MANAGER_GUARD|SUPERVISION_RESTART|HANDOFF_(ACTIVE_MS|REMIND_MS|TOKENS))|AWS_PROFILE|GOOGLE_CLOUD_PROJECT)$/.test(key) ||
     /(?:TOKEN|API_KEY|PASSWORD|SECRET|CREDENTIAL|BASE_URL|ENDPOINT)$/.test(key)).sort();
   const executable = spawnSync('/usr/bin/which', [env.FLEET_CODEX_BIN || 'codex'], { env, encoding: 'utf8' });
   return createHash('sha256').update(JSON.stringify(['fleet-park-v1',
     executable.stdout?.trim(), keys.map(key => [key, env[key]])])).digest('hex');
 }
-function dispatcherReady() {
+const efforts = new Set(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const executionFlags = new Set(['--low', '--high', '--xhigh', '--max', '--simple', '--terra', '--sol', '--luna', '--astra', '--fast', '--no-fast', '--review']);
+export function recoveryEnv(cp) {
+  const env = { ...process.env };
+  if (cp.execution?.effort === null) delete env.FLEET_CODEX_EFFORT;
+  else if (efforts.has(cp.execution?.effort)) env.FLEET_CODEX_EFFORT = cp.execution.effort;
+  return env;
+}
+function dispatcherReady(checkWriters = false) {
   if (process.env.FLEET_PARK_RELEASE === '0') return false;
-  const marker = join(runsDir(), '.park-dispatch');
+  if (!existsSync(join(runsDir(), '.park-release-enabled'))) return false;
+  const marker = join(runsDir(), '.park-dispatch-v2');
   try {
     return Date.now() - statSync(marker).mtimeMs < 60_000 &&
-      readFileSync(marker, 'utf8') === parkProfile();
+      readFileSync(marker, 'utf8') === parkProfile() && (!checkWriters || compatibleParkWriters());
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT') console.error('[park] 无法核验接管条件，本单保留等待进程');
     return false;
   }
 }
@@ -291,8 +300,8 @@ export async function supervise(cli, wakeId, executeCode) {
     const parked = readState(wakeId);
     if (parked?.status !== 'parked' || String(parked.parkRelease?.parkedAt) !== process.argv[4]) return;
     const cp = parked.parkRelease;
-    if (cp.profile !== parkProfile()) return;
-    const result = await parkResult(parked);
+    const matchingProfile = cp.profile === parkProfile();
+    const result = matchingProfile ? await parkResult(parked) : { status: 'profile-mismatch' };
     if (!result) return;
     const owned = await claimReleasedPark(wakeId, cp.parkedAt, (current, owner) => {
       const next = { ...current, ...owner, childPid: null, status: 'running', heartbeatAt: new Date().toISOString(),
@@ -302,11 +311,15 @@ export async function supervise(cli, wakeId, executeCode) {
     });
     if (!owned) return;
     stopping = existsSync(stopPath(wakeId));
-    const args = ['code', owned.briefPath, '--cwd', owned.cwd, owned.astra ? '--astra' : '--sol'];
+    const args = ['code', owned.briefPath, '--cwd', owned.cwd];
     if (owned.reportPath) args.push('--report', owned.reportPath);
-    if (owned.tier === 'high' || owned.tier === 'low') args.push('--' + owned.tier);
-    if (owned.review) args.push('--review');
-    if (owned.serviceTier === 'priority') args.push('--fast');
+    if (cp.execution) args.push(...cp.execution.flags.filter(flag => executionFlags.has(flag)));
+    else {
+      args.push(owned.astra ? '--astra' : '--sol');
+      if (owned.tier === 'high' || owned.tier === 'low') args.push('--' + owned.tier);
+      if (owned.review) args.push('--review');
+      if (owned.serviceTier === 'priority') args.push('--fast');
+    }
     if (cp.noContinue) args.push('--no-continue');
     args.push(...(cp.outputFlags || []));
     for (const [key, value] of Object.entries({ FLEET_SEAT: owned.watchSeat, FLEET_LINE: owned.watchLine,
@@ -394,6 +407,8 @@ export async function supervise(cli, wakeId, executeCode) {
   try {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
+    if (wakeId && rec.parkRelease.result.status === 'profile-mismatch')
+      throw new Error('等待恢复失败：watch 执行环境指纹已变化。保留原等待记录和线程，交回派单方核验运行环境。');
     const warnings = [];
     if (!wakeId) await registerQueue(rec, warning => warnings.push(redactEvidence(warning)));
     const acknowledge = () => {
@@ -401,13 +416,13 @@ export async function supervise(cli, wakeId, executeCode) {
       beat();
       if (process.connected) process.send({ ready: true, warnings });
     };
-    const admitted = await acquireSlot(rec.runId);
+    const admitted = await acquireSlot(rec.runId, wakeId ? rec.parkRelease.parkedAt : undefined);
     if (!admitted) {
       appendFileSync(rec.logPath, queueEvent('queued'));
       acknowledge();
       for (let attempt = 0; !stopping; attempt++) {
         await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
-        if (!stopping && await acquireSlot(rec.runId)) break;
+        if (!stopping && await acquireSlot(rec.runId, wakeId ? rec.parkRelease.parkedAt : undefined)) break;
       }
     }
     if (stopping) throw new Error('排队任务已停止。');
@@ -452,7 +467,10 @@ export async function supervise(cli, wakeId, executeCode) {
       beat();
       if (admitted) acknowledge();
       const canRelease = () => Boolean(rec.briefPath) && !payload.args.includes('--brief-lines') &&
-        !payload.args.includes('--resumed-from') && dispatcherReady();
+        !rec.parentRunId && !payload.args.includes('--resumed-from') &&
+        (!process.env.FLEET_CODEX_EFFORT || efforts.has(process.env.FLEET_CODEX_EFFORT)) &&
+        dispatcherReady(true);
+      if (wakeId && !ownsWake(queueRecord(rec.runId), rec.parkRelease.parkedAt)) throw new Error('等待代际执行权已失效');
       await executeCode(payload.args.slice(1), receive, canRelease);
       code = process.exitCode || 0;
     } else {
@@ -480,7 +498,9 @@ export async function supervise(cli, wakeId, executeCode) {
     stopping ||= existsSync(stopPath(rec.runId));
     if (release && code === 0 && !stopping) {
       rec.status = 'parked';
-      rec.parkRelease = { ...release, profile: parkProfile(), outputFlags: payload.args.filter(arg =>
+      rec.parkRelease = { ...release, profile: parkProfile(),
+        execution: { effort: process.env.FLEET_CODEX_EFFORT ?? null, flags: payload.args.filter(arg => executionFlags.has(arg)) },
+        outputFlags: payload.args.filter(arg =>
         ['--json', '--full', '--expect-changes', '--judge', '--quiet', '--verbose'].includes(arg)) };
       rec.pid = rec.childPid = rec.codexPid = null;
       rec.command = rec.childCommand = rec.codexCommand = null;
@@ -634,7 +654,11 @@ export async function stopDetached(rec) {
       writeState(next);
       return next;
     });
-    if (!stopped) return stopDetached(readState(rec.runId));
+    if (!stopped) {
+      const latest = readState(rec.runId);
+      if (latest?.status === 'parked') return { runId: rec.runId, signaled: false, exited: false };
+      return stopDetached(latest);
+    }
     await setSlotState(rec.runId, 'stopped');
     return { runId: rec.runId, signaled: false, exited: true };
   }
