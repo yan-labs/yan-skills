@@ -45,7 +45,7 @@ import { shortRunOptions, splitShortArgs, resolveBrief } from '../src/shortcuts.
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
-import { launchDetached, readState, resolveDetached, supervise, waitDetached, reconcileDetached, detachedState } from '../src/detach.mjs';
+import { parkProfile, launchDetached, readState, resolveDetached, supervise, waitDetached, reconcileDetached, detachedState } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { runAgy } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
@@ -145,7 +145,7 @@ function outputOptions(flags, config) {
 }
 
 let attachedReportPath;
-async function printRunResult(result, options) {
+async function printRunResult(result, options, send = message => process.send?.(message)) {
   if (!process.env.FLEET_DETACHED_RUN_ID && fillReport(attachedReportPath, result.resultPath)) result.reportBackfilled = true;
   let output = await renderRunOutput(result, {
     ...options,
@@ -162,7 +162,7 @@ async function printRunResult(result, options) {
       }
       const id = runIdFromLogPath(result.logPath);
       if (id && readPidRecord(id)) patchPidRecord(id, { model: brief.model, verdict: brief.verdict });
-      if (process.env.FLEET_DETACHED_RUN_ID) process.send?.({ brief });
+      if (process.env.FLEET_DETACHED_RUN_ID) send({ brief });
     },
   });
   if (options.full && !options.json && result.suspectNote) output = output.replace('状态: 成功', `状态: suspect（${result.suspectNote}）`);
@@ -170,7 +170,7 @@ async function printRunResult(result, options) {
   if (result.backend?.startsWith('codex-') && !options.json) {
     output += `Codex：steer ${result.steerCount ?? 0} 次，resume ${result.resumeCount ?? 0} 次，降级 ${result.fallbacks?.length ?? 0} 次\n`;
   }
-  process.send?.({ output });
+  send({ output });
   process.stdout.write(output);
 }
 
@@ -412,7 +412,8 @@ async function cmdResume(argv) {
     return;
   }
   const pidRec = readPidRecord(runId);
-  const rec = pidRec && { ...readState(runId), ...pidRec };
+  const detached = readState(runId);
+  const rec = pidRec && { ...detached, ...pidRec };
   if (!rec) {
     console.error(`找不到任务 ${runId} 的 pid.json`);
     process.exitCode = 1;
@@ -445,6 +446,8 @@ async function cmdResume(argv) {
     return;
   }
   if (isCodexModel(rec.model)) {
+    if (detached?.parkRelease && ['parked', 'running'].includes(detached.status))
+      throw new Error('等待任务已有恢复通道；请用 fleet say 唤醒原 runId。');
     if (rec.resumeBlocked) throw new Error('Codex 无法确认旧工具已结束，未启动续跑；改方向请用 --restart。');
     const sessionId = rec.threadId || rec.sessionId;
     if (!sessionId) throw new Error('Codex 任务没有 threadId/sessionId，无法 fleet resume；改方向请用 --restart。');
@@ -617,7 +620,7 @@ async function enterAttachedSlot(options) {
   };
 }
 
-async function cmdCode(argv) {
+async function cmdCode(argv, receive, canRelease) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
   if (flags.workspace && !['local', 'gcp'].includes(flags.workspace)) throw new Error('无效工作区。');
@@ -643,9 +646,14 @@ async function cmdCode(argv) {
           tempRoot: join(homedir(), '.agent-fleet/gcpx/bridge'), fleetBin: join(PKG_ROOT, 'bin/fleet') } });
       workspace.localRepoPath = sourceCwd;
     }
-    result = await runCode({ prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+    result = await runCode({ receive, canRelease, prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   } finally { if (workspace) await workspace.close(); }
-  await printRunResult(result, outputOptions(flags));
+  if (result?.suspended) {
+    if (receive) { receive({ parkRelease: result.suspended }); return; }
+    await new Promise((resolve, reject) => process.send({ parkRelease: result.suspended }, error => error ? reject(error) : resolve()));
+    return;
+  }
+  await printRunResult(result, outputOptions(flags), receive);
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
 }
 
@@ -731,6 +739,8 @@ async function main() {
     }
     if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--terra', '--simple', '--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --terra、--simple、--sol 或 --luna 同用。');
     if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--terra') || rest.includes('--simple') || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --terra、--simple 或 --luna 同用。');
+    if (command === '__park_profile') { console.log(parkProfile()); return; }
+    if (command === '__wake' || command === '__code_worker') { await supervise(fileURLToPath(import.meta.url), command === '__wake' ? rest[0] : null, cmdCode); return; }
     if (command === '__supervise') { await supervise(fileURLToPath(import.meta.url)); return; }
     if (['code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
       && !process.env.FLEET_DETACHED_RUN_ID && !rest.includes('--help')) launchArchiveSweep();

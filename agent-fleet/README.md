@@ -17,6 +17,14 @@ detach 启动握手默认 120 秒，可用 `FLEET_DETACH_START_TIMEOUT_MS`（毫
 3. 保持入口关闭，将所有入口指向新版本。若遗留锁目录，核实 owner 已死且无待执行的旧回收者后，将目录完整移到 runs 外留证。以独占创建方式在原路径创建权限 0600 的普通文件，如 `python3 -c 'import os,sys; os.close(os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))' "$runs/.queue-lock"`。目标已存在则停止核对。此文件即共享开关；新 writer 对它取内核 flock，进程退出后自动解锁。旧程序无法在普通文件下访问 owner.json。
 4. 恢复入口。运行期间必须保留同一文件和 inode，包括归档与清理期间。回退同样先冻结入口、排空所有新版 writer，再移走文件、切回旧入口。当前协议适用于支持 flock 的本机文件系统。
 
+## 等待单进程释放
+
+默认关闭。在释放关闭状态更新控制面和启动入口。启用释放前先按上节排空旧 writer 并切换到文件锁，再启动新 watch。目录锁模式保留原监督器与执行器，即使已放置释放开关。确认新 watch 持续刷新 runs 目录下的 `.park-dispatch-v2`。旧启动入口、旧 writer 或接管关系仍有疑问时保持关闭。此版只释放没有父单的本机 Codex 文件任务。
+
+- 开启：`touch "${AGENT_FLEET_RUNS_DIR:-$HOME/.agent-fleet/runs}/.park-release-enabled"`。
+- 关闭：`rm -f "${AGENT_FLEET_RUNS_DIR:-$HOME/.agent-fleet/runs}/.park-release-enabled"`。每次进入等待都会重新读取开关，环境变量 `FLEET_PARK_RELEASE=0` 仍可单独禁用。
+- 回滚：先关闭，保留当前 watch 和控制面，核对所有带 `parkRelease` 的在途记录，等已释放代际均有恢复、停止或失败交接结果后再切回旧 runtime 或回退文件锁。失败单的日志、结果和等待记录保留原 runId。切回旧入口前再检查一次在途记录，覆盖关开关时正在提交的交接。
+
 ## 快速开始
 
 ```bash

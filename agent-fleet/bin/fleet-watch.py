@@ -523,6 +523,52 @@ class GcpxIdleSupervisor:
             print(f'gcpx idle reconciliation: {type(error).__name__}', file=sys.stderr, flush=True)
 
 
+class ReleasedParks:
+    """One dispatcher for parked runs. Share condition checks and the power assertion across workers."""
+    def __init__(self):
+        self.dispatcher = None
+        self.power = None
+        self.profile = None
+
+    def tick(self, db, root, now):
+        root.mkdir(parents=True, exist_ok=True)
+        marker = root / '.park-dispatch-v2'
+        tmp = marker.with_suffix(f'.{os.getpid()}.tmp')
+        if self.profile is None:
+            self.profile = subprocess.check_output([str(FLEET / 'bin/fleet'), '__park_profile'], text=True, timeout=15).strip()
+        tmp.write_text(self.profile)
+        tmp.replace(marker)
+        parked = []
+        active = False
+        for (run,) in db.execute("SELECT id FROM runs WHERE state IN ('parked','running','queued','waiting','stalled','heartbeat')"):
+            if not re.fullmatch(r'[\w-]+', run):
+                continue
+            rec = record(root / (run + '.json'))
+            active |= bool(rec.get('sharedWatch'))
+            if rec.get('status') == 'parked' and rec.get('parkRelease'):
+                parked.append(run)
+        if active and (not self.power or self.power.poll() is not None) and Path('/usr/bin/caffeinate').exists():
+            self.power = subprocess.Popen(['/usr/bin/caffeinate', '-i', '-w', str(os.getpid())])
+        elif not active and self.power and self.power.poll() is None:
+            self.power.terminate()
+            self.power.wait()
+        if not parked:
+            if self.dispatcher:
+                self.dispatcher.stdin.close()
+                self.dispatcher = None
+            return
+        if not self.dispatcher or self.dispatcher.poll() is not None:
+            self.dispatcher = subprocess.Popen(['node', str(FLEET / 'src/park-dispatch.mjs')],
+                                               stdin=subprocess.PIPE, bufsize=0)
+            os.set_blocking(self.dispatcher.stdin.fileno(), False)
+        try:
+            # Keep each nonblocking pipe write within PIPE_BUF, so busy ticks can retry whole IDs.
+            for run in parked:
+                self.dispatcher.stdin.write((json.dumps([run]) + '\n').encode())
+        except (BlockingIOError, BrokenPipeError):
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
@@ -539,6 +585,7 @@ def main():
                                     capture_output=True, text=True, check=True, timeout=5)
             reviews[run] = {**review, 'verdict': result.stdout.strip()}
     root = store['runs_root']()
+    released = ReleasedParks()
     gcpx_idle = GcpxIdleSupervisor(os.environ.get('FLEET_GCPX_IDLE_CONFIG'))
     with closing(store['connect']()) as db:
         previous = None
@@ -564,6 +611,8 @@ def main():
                     action()
                 else:
                     bounded_busy(db, 'dispatch', action)
+                if not one_shot:
+                    bounded_busy(db, 'released parks', lambda: released.tick(db, root, time.time()))
                 gcpx_idle.tick(time.monotonic())
             if args.once:
                 return
