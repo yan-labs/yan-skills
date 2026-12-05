@@ -21,7 +21,7 @@ allowed-tools: Bash(fleet-go context*)
 3. 先跑 `fleet-go new ... --dry-run` 核对模型、路径、授权与样板占比，确认无误再去掉 `--dry-run` 启动。
 4. 一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`；按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
 5. 收到 `challenge` 异议信号时最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
-6. 终态回来后对照实际产物、提交和回读结果验收；按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核（`--review --for <名>`）。
+6. 终态回来后对照实际产物、提交和回读结果验收；按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核（参数按下方路由表选档，`--for <名>` 关联原单）。
 7. 收尾清理本单临时目录、进程与已合回的 worktree；发生返工或拦截时按[派单纪律](references/dispatch-discipline.md#派单复盘)与[记忆规范](references/memory.md)按需更新规则（无变化不写）。
 
 ## 结果判定与收尾
