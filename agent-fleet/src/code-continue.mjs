@@ -76,7 +76,11 @@ export function readContinuationState(cwd, reportPath, brief = '', yielded = nul
   const hash = createHash('sha256');
   const fingerprints = Object.create(null);
   for (const path of paths) {
-    if (reportPath && resolve(cwd, path) === resolve(cwd, reportPath)) continue;
+    if (reportPath) {
+      const reportFile = resolve(cwd, reportPath);
+      const checkpointFile = reportFile.endsWith('.md') ? reportFile.replace(/\.md$/, '.checkpoint.md') : reportFile + '.checkpoint.md';
+      if ([reportFile, checkpointFile].includes(resolve(cwd, path))) continue;
+    }
     hash.update(path).update('\0');
     try { fingerprints[path] = createHash('sha256').update(readFileSync(resolve(cwd, path))).digest('hex'); }
     catch { fingerprints[path] = 'missing'; }
@@ -86,6 +90,24 @@ export function readContinuationState(cwd, reportPath, brief = '', yielded = nul
   const acceptance = acceptanceResult(brief, report, yielded, priorReport === null ? report : priorReport);
   const externalWait = detectExternalWait(report, acceptance, yielded);
   return { conclusion, report, checkpoint, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex') };
+}
+
+// Stable observation IDs: do not count timestamp churn or arbitrary report reads.
+export function observationId(item) {
+  const command = item?.command;
+  const output = item?.aggregatedOutput ?? item?.aggregated_output;
+  if ((item?.exitCode ?? item?.exit_code) !== 0 || typeof command !== 'string' || typeof output !== 'string' ||
+      /[;&|<>$`\r\n]/.test(command)) return null;
+  if (/^gh run view(?= |$)/.test(command)) {
+    try {
+      const row = JSON.parse(output);
+      if (!/^[a-f0-9]{40}$/i.test(row.headSha ?? '') || !['queued','in_progress','completed','waiting','pending','requested'].includes(row.status)) return null;
+      return createHash('sha256').update(JSON.stringify([command, row.headSha, row.status, row.conclusion ?? null])).digest('hex');
+    } catch { return null; }
+  }
+  if (/^git rev-parse(?= |$)/.test(command) && /^[a-f0-9]{40}$/i.test(output.trim()))
+    return createHash('sha256').update(JSON.stringify([command,output.trim()])).digest('hex');
+  return null;
 }
 
 /** 对比相邻回合；仅提交、文件/产物、具名验收状态或外部等待状态变化算进展，报告文字改写不算。 */
@@ -103,7 +125,10 @@ export function continuationProgress(before, after) {
   };
   const externalWait = before.acceptance?.pending !== after.acceptance?.pending || waitKey(before) !== waitKey(after);
   const externalWaitExempt = Boolean(after?.externalWait?.waiting);
-  return { progress: commits || files || acceptance || externalWait, commits, files, report, acceptance, externalWait, externalWaitExempt };
+  // Evidence is a supervisor-observed, deduplicated receipt count, not report prose.
+  const evidence = (after.observationCount ?? 0) > (before.observationCount ?? 0);
+  const stage = (after.stageIndex ?? 0) > (before.stageIndex ?? 0);
+  return { progress: commits || files || acceptance || externalWait || evidence || stage, commits, files, report, acceptance, externalWait, externalWaitExempt, evidence, stage };
 }
 
 const REPORT_SECTIONS = ['规则回执', '结论', '实际执行', '改动与产物', '验证证据', '偏差', '未完成/风险/需要用户决定的事'];
@@ -175,7 +200,7 @@ export function acceptanceContinuation(before, after, logProgress = false) {
 export function reportBlockers(report = '') {
   return [...String(report).matchAll(/^[ \t]*(?:[-*][ \t]*)?受阻[：:]([^\r\n]*)/gm)]
     .map(match => match[1].split(/[｜|]/).map(field => field.trim()))
-    .filter(fields => fields.length >= 4 && fields.every(Boolean) && /^(?:外部|用户决定|input|access|授权|权限|必需输入)(?:[：:]|$)/i.test(fields[0]))
+    .filter(fields => fields.length >= 4 && fields.every(Boolean) && /^(?:外部|用户决定|input|access|授权|权限|必需输入|安全拒绝)(?:[：:]|$)/i.test(fields[0]))
     .map(fields => fields.join('｜'));
 }
 

@@ -16,7 +16,7 @@ process.on('SIGINT',()=>process.exit(0));
 require('readline').createInterface({input:process.stdin}).on('line',line=>{const q=JSON.parse(line);
 if(q.method==='thread/start'||q.method==='thread/resume')return send({id:q.id,result:{thread:{id:'thread'}}});
 if(q.method==='turn/start'){send({id:q.id,result:{turn:{id:'turn'}}});send({method:'turn/started',params:{turn:{id:'turn'}}});
-if(!fs.existsSync(dir+'/started')){fs.writeFileSync(dir+'/started','yes');fs.writeFileSync(dir+'/runs/parent.yield',JSON.stringify({type:'park',until:process.env.TEST_CONDITION,say:'resume',at:Date.now(),timeoutMs:15000,timeouts:0}));}
+if(!fs.existsSync(dir+'/started')){fs.writeFileSync(dir+'/started','yes');fs.writeFileSync(dir+'/runs/parent.yield',JSON.stringify({type:'park',until:process.env.TEST_CONDITION,reviewRequestId:'request-1',say:'resume',at:Date.now(),timeoutMs:15000,timeouts:0}));}
 send({method:'turn/completed',params:{turn:{id:'turn',status:'completed'}}});return;}
 if(q.method==='turn/interrupt'){send({id:q.id,result:{}});send({method:'turn/completed',params:{turn:{id:'turn',status:'interrupted'}}});return;}if(q.id!==undefined)send({id:q.id,result:{}});});`,{mode:0o755});
 process.env.FLEET_CODEX_BIN=mock;
@@ -25,9 +25,10 @@ const {registerQueue, acquireSlot, queueRecord, setSlotState}=await import('../s
 const {deliverSay}=await import('../src/control.mjs');
 for (const condition of ['run:child','review','say']) {
   process.env.TEST_CONDITION=condition === 'say' ? 'run:child' : condition; try {rmSync(join(dir,'started'));}catch{};
-  writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
+  writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',taskId:condition==='review'?'maker-line':null,name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
   writeFileSync(join(dir,'review.brief.json'),JSON.stringify({for:'maker'}));
-  const child={runId:'child',name:'checker',status:'running',detach:true,startedAt:new Date(Date.now()-1000).toISOString(),briefPath:join(dir,'review.brief.md'),reportPath:'/review'};
+  writeFileSync(join(runs,'parent.asks'), JSON.stringify({id:'request-1',kind:'review',at:new Date(Date.now()-2000).toISOString(),review:{ranges:['base..'+'b'.repeat(40)]}}));
+  const child={review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'request-1',runId:'child',name:'checker',status:'running',detach:true,startedAt:new Date(Date.now()-1000).toISOString(),briefPath:join(dir,'review.brief.md'),reportPath:'/review'};
   writeFileSync(join(runs,'child.json'),JSON.stringify(child));
   await registerQueue({runId:'parent',name:'maker',model:'codex'}); await acquireSlot('parent');
   const pending=runCode({prompt:'fixture',cwd:dir,codexBin:mock,noContinue:true});
@@ -66,7 +67,7 @@ for (const condition of ['run:child','review','say']) {
   else writeFileSync(join(runs,'child.json'),JSON.stringify({...child,status:'done',finishedAt:new Date().toISOString()}));
   await pending;
   const result=JSON.parse(readFileSync(join(runs,'parent.yield'),'utf8')).result;
-  assert.equal(result.status,'done',condition);
+  assert.equal(result.status,condition==='say'?'interrupted':'done',condition);
   if(condition==='say') { assert.match(result.text,/continue now/); assert(Date.now()-notifiedAt<4000); }
   else assert.equal(result.reportPath,'/review');
   assert.equal(queueRecord('parent')?.state,'running');
