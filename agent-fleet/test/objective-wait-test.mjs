@@ -24,3 +24,10 @@ for (const id of [2, 3, 4]) {
 assert.equal(replacementRun(current, pr(5), []), null);
 assert.equal(replacementRun(current, pr(5), [{ ...run(5), workflow_id: 10 }]), null);
 assert.equal(replacementRun(current, pr(5), [{ ...run(5), pull_requests: [{ number: 4 }] }]), null);
+
+import { observePr, prCondition } from '../src/pr-wait.mjs';
+const match = 'https://github.com/team/repo/pull/3'.match(prCondition);
+const changed = await observePr(match, 'old', async args => args[0] === 'api'
+  ? [{ type: 'PushEvent', payload: { head: 'new' }, actor: { login: 'other' } }]
+  : { state: 'OPEN', headRefOid: 'new' });
+assert.deepEqual(changed, { status: 'interrupted', reason: 'pr-head-changed', sha: 'new', pusher: 'other' });
