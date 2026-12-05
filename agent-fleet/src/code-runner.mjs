@@ -846,10 +846,6 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
   };
   let warnedNoRepo = false;
   const checkProgress = (state, handoff) => {
-    if (!taskTop && !warnedNoRepo) {
-      warnedNoRepo = true;
-      log(`[codex] 提示：任务目录 ${workdir} 不是 git 仓，这里看不到提交；进展按本单命令实际进过的仓库、推送回执和产物判断。`);
-    }
     state.observationCount = readOnlyEvidence.size;
     state.stageIndex = stages.stage;
     if (state.externalWait?.waiting && !metadata.externalWait?.waiting) {
@@ -860,6 +856,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       if (handoff !== undefined && previousHandoff !== undefined && handoff !== previousHandoff) progress.progress = true;
       metadata.continuation.push({ attempt: metadata.continueCount, ...progress });
       stagnant = progress.progress || progress.externalWaitExempt ? 0 : stagnant + 1;
+      // 只在真判了无进展时提示，平时不往日志里加行。
+      if (stagnant && !taskTop && !warnedNoRepo) {
+        warnedNoRepo = true;
+        log(`[codex] 提示：任务目录 ${workdir} 不是 git 仓，这里看不到提交；进展按本单命令实际进过的仓库、推送回执和产物判断。`);
+      }
     }
     previous = state;
     previousHandoff = handoff;
