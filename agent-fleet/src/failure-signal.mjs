@@ -154,6 +154,7 @@ export function extractFailureSignal(rec, brief = null) {
   return candidates.find(s => s.code !== 'unknown') ?? candidates[0];
 }
 
+const MACHINE_REFUSAL_CODES = new Set(['content_policy_violation', 'content_filter', 'safety_filter', 'refusal']);
 const MACHINE_QUOTA_CODES = new Set([
   'credit_balance_exhausted',
   'insufficient_quota',
@@ -195,6 +196,7 @@ export function classifyMachineError({ httpStatus, errorObject, errCode, errorIn
   ].filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
 
   const lowerCodes = codes.map(c => c.toLowerCase());
+  if (lowerCodes.some(c => MACHINE_REFUSAL_CODES.has(c))) return 'refusal';
   if (lowerCodes.some(c => MACHINE_QUOTA_CODES.has(c))) return 'quota';
   if (lowerCodes.some(c => MACHINE_CAPACITY_CODES.has(c))) return 'capacity';
   if (lowerCodes.some(c => MACHINE_AUTH_CODES.has(c))) return 'auth';

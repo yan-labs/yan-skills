@@ -23,9 +23,9 @@ const trace = value => fs.appendFileSync(process.env.FLEET_STEER_TEST_TRACE, JSO
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 trace({ args });
 trace({ nodeProxy: process.env.NODE_USE_ENV_PROXY, proxyInherited: process.env.HTTPS_PROXY === process.env.FLEET_EXPECTED_PROXY });
-process.on('SIGINT', () => { trace({ signal: 'SIGINT' }); process.exit(130); });
+process.on('SIGINT', () => { trace({ signal: 'SIGINT', backend: args[0] }); process.exit(130); });
 if (args[0] === 'app-server') {
-  if (mode === 'app-fail' || mode === 'app-fail-slow') { process.stderr.write('mock app-server unavailable\n'); process.exit(2); }
+  if (mode === 'silent-exit') process.exit(2);
   let starts = 0, threads = 0;
   let stopTicks = false;
   const complete = () => {
@@ -36,6 +36,12 @@ if (args[0] === 'app-server') {
   };
   readline.createInterface({ input: process.stdin }).on('line', line => {
     const req = JSON.parse(line); trace(req);
+    if (req.method === 'initialize' && mode.startsWith('app-fail')) return send({ id: req.id, error: { status: 429, message: 'mock capacity' } });
+    if (req.method === 'initialize' && mode.startsWith('init-')) {
+      const error = mode === 'init-refusal' ? { code: 'content_policy_violation', status: 429 } :
+        mode === 'init-capacity' ? { status: 429 } : { code: -32001 };
+      return send({ id: req.id, error: { ...error, message: 'fixture' } });
+    }
     if (req.method === 'initialize') send({ id: req.id, result: {} });
     if (req.method === 'thread/archive' || req.method === 'thread/unarchive') {
       if (mode === 'archive-fail' && req.method === 'thread/archive') send({ id: req.id, error: { code: -32000, message: 'mock archive failed' } });
@@ -130,6 +136,7 @@ if (args[0] === 'app-server') {
     }
     if (req.method === 'turn/steer') {
       if (mode === 'crash' || mode === 'crash-empty') process.exit(1);
+      if (mode === 'refused-steer') return send({ id: req.id, error: { code: 'content_policy_violation', message: 'fixture refusal' } });
       if (['reject', 'reject-missing', 'reject-active', 'reject-auth', 'reject-run-failed'].includes(mode)) send({ id: req.id, error: { code: -32000, message: 'mock steer rejected' } });
       else if (mode === 'reject-turn-failed') {
         send({ id: req.id, error: { code: -32000, message: 'mock steer rejected' } });
@@ -163,13 +170,24 @@ if (args[0] === 'app-server') {
         setTimeout(() => { process.stderr.write('mock genuine failure\n'); process.exit(7); }, 300);
       } else if (mode === 'reject-run-failed' && args.includes('resume')) {
         process.stderr.write('session not found during execution\n'); process.exit(7);
-      } else if (mode === 'app-fail-slow' || mode === 'exec-slow') setTimeout(complete, 300);
+      } else if (mode === 'app-fail-slow' || mode === 'exec-slow' || mode.startsWith('reject-')) setTimeout(complete, 300);
       else complete();
     }
   });
 }
 `);
 chmodSync(mock, 0o755);
+// Close the kernel pipe while the server stays alive so the next write fails.
+const pipeMock = join(scratch, 'pipe-mock');
+writeFileSync(pipeMock, `#!/bin/sh
+if [ "$1" = app-server ]; then
+  read -r request
+  exec 0<&-
+  echo '{"id":1,"result":{}}'
+  exec sleep 30
+fi
+exec "$(dirname "$0")/codex-mock" "$@"
+`, { mode: 0o755 });
 process.env.AGENT_FLEET_RUNS_DIR = scratch;
 
 let scenarioNumber = 0;
@@ -183,7 +201,7 @@ async function scenario(mode, { backend, say, stop, resume, review = false, low 
   process.env.FLEET_ROLLOVER_REPORT = join(scratch, `${runId}.report`);
   if (mode.startsWith('rollover')) writeFileSync(process.env.FLEET_ROLLOVER_REPORT, '## 结论\nV1｜未过｜未完成\n');
   const rolloverBrief = mode.startsWith('rollover') ? `\n## 验收\nV1 完成任务｜owner：本单\n` : '';
-  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mock, resume, review, low, high, xhigh, max, simple, terra, sol, luna, fast, noFast });
+  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mode === 'pipe-closed' ? pipeMock : mock, resume, review, low, high, xhigh, max, simple, terra, sol, luna, fast, noFast });
   if (say || stop) {
     for (let attempt = 0; attempt < 500; attempt++) {
       if (existsSync(process.env.FLEET_STEER_TEST_TRACE) && readFileSync(process.env.FLEET_STEER_TEST_TRACE, 'utf8').includes(waitFor)) break;
@@ -393,37 +411,34 @@ try {
   assert.equal(steered.result.resumeCount, 0);
   assert.equal(steered.result.ok, true);
 
-  const rejected = await scenario('reject', { say: '保持上下文续跑' });
-  const resumeArgs = rejected.trace.find(entry => entry.args?.[0] === 'exec').args;
-  assert.deepEqual(resumeArgs.slice(resumeArgs.indexOf('resume')), ['resume', 'thread-one', '-']);
-  assert.equal(rejected.trace.find(entry => entry.prompt).prompt, '保持上下文续跑');
-  assert(rejected.trace.findIndex(entry => entry.signal === 'SIGINT') < rejected.trace.findIndex(entry => entry.args?.[0] === 'exec'));
-  const orphanPid = rejected.trace.find(entry => entry.orphanPid).orphanPid;
-  assert(!processCommand(orphanPid).includes('codex-orphan-fixture'), '续跑前必须结束旧工具子进程');
-  assert.equal(rejected.result.resumeCount, 1);
-  assert(rejected.trace.findIndex(entry => entry.method === 'thread/unarchive') < rejected.trace.findIndex(entry => entry.args?.[0] === 'exec'));
-  assert.equal(rejected.trace.filter(entry => entry.method === 'thread/archive').length, 2);
-  assert.equal(rejected.result.backend, 'codex-exec');
-  assert.equal(rejected.result.ok, true);
-  assert.match(rejected.result.fallbacks.join('\n'), /turn\/steer rejected.*SIGINT \+ exec resume/);
-  assert.match(readFileSync(rejected.result.logPath, 'utf8'), /mock steer rejected/);
+  for (const mode of ['reject', 'refused-steer', 'reject-turn-failed', 'crash', 'crash-empty']) {
+    const run = await scenario(mode, { say: '保留原判' });
+    assert.equal(run.result.ok, false, mode);
+    assert.equal(run.trace.filter(entry => entry.method === 'turn/steer').length, 1, mode);
+    assert.equal(run.trace.filter(entry => entry.method === 'turn/start').length, 1, mode);
+    assert.equal(run.trace.filter(entry => entry.args?.[0] === 'exec').length, 0, mode);
+    if (mode === 'refused-steer') assert.equal(run.result.failureSignal.code, 'refusal');
+    if (mode === 'reject') assert.match(run.result.error, /mock steer rejected/);
+    const orphan = run.trace.find(entry => entry.orphanPid);
+    if (orphan) assert(!processCommand(orphan.orphanPid).includes('codex-orphan-fixture'));
+  }
 
   for (const mode of ['app-fail-slow', 'exec-slow', 'exec-starting']) {
     const deferred = await scenario(mode, { backend: mode === 'app-fail-slow' ? undefined : 'exec', say: '回合结束后收到我', waitFor: 'execReady' });
     assert.equal(deferred.result.ok, true);
     assert.equal(deferred.result.numTurns, 2);
     assert.equal(deferred.result.resumeCount, 1);
-    assert(!deferred.trace.some(entry => entry.signal === 'SIGINT'), 'exec 插话不杀进程');
+    assert(!deferred.trace.some(entry => entry.signal === 'SIGINT' && entry.backend === 'exec'), 'exec 插话不杀进程');
     assert.deepEqual(deferred.trace.filter(entry => entry.prompt).map(entry => entry.prompt).slice(1), ['回合结束后收到我']);
     assert.equal(buildBrief(deferred.result).verdict, 'ok');
   }
-  const missingResume = await scenario('reject-missing', { say: '旧线程不见也要执行这句' });
+  const missingResume = await scenario('reject-missing', { backend: 'exec', waitFor: 'execReady', say: '旧线程不见也要执行这句' });
   assert.equal(missingResume.result.ok, true);
   assert.equal(buildBrief(missingResume.result).verdict, 'ok');
   const missingPrompts = missingResume.trace.filter(entry => entry.prompt).map(entry => entry.prompt);
-  assert.equal(missingPrompts.length, 2);
-  assert.match(missingPrompts[1], /原任务规则/);
-  assert.match(missingPrompts[1], /旧线程不见也要执行这句/);
+  assert.equal(missingPrompts.length, 3);
+  assert.match(missingPrompts[2], /原任务规则/);
+  assert.match(missingPrompts[2], /旧线程不见也要执行这句/);
   assert(!missingResume.trace.filter(entry => entry.args?.[0] === 'exec').at(-1).args.includes('resume'));
 
   const genuineFailure = await scenario('exec-failed', { backend: 'exec', say: '不能覆盖真实失败', waitFor: 'execReady' });
@@ -434,37 +449,27 @@ try {
   assert(!genuineFailure.trace.some(entry => entry.signal === 'SIGINT'));
   assert.match(readFileSync(genuineFailure.result.logPath, 'utf8'), /未投递插话保留在 inbox/);
   for (const mode of ['reject-auth', 'reject-run-failed']) {
-    const failedResume = await scenario(mode, { say: '不能重放真实错误' });
+    const failedResume = await scenario(mode, { backend: 'exec', waitFor: 'execReady', say: '不能重放真实错误' });
     assert.equal(failedResume.result.ok, false);
     assert.equal(buildBrief(failedResume.result).verdict, 'fail');
-    assert.equal(failedResume.trace.filter(entry => entry.args?.[0] === 'exec').length, 1);
+    assert.equal(failedResume.trace.filter(entry => entry.args?.[0] === 'exec').length, 2);
   }
-  const failedApp = await scenario('reject-turn-failed', { say: 'app-server 真失败不可覆盖' });
-  assert.equal(failedApp.result.ok, false);
-  assert.equal(failedApp.trace.filter(entry => entry.args?.[0] === 'exec').length, 0);
-
   process.env.CODEX_HOME = join(scratch, 'codex-home');
-  const found = await scenario('reject-active', { say: '从活动 rollout 续接' });
+  const found = await scenario('reject-active', { backend: 'exec', resume: 'thread-one' });
   assert.equal(found.result.ok, true);
   assert.match(readFileSync(found.result.logPath, 'utf8'), /已在 sessions 找到 threadId/);
-  assert(!found.result.fallbacks.some(line => line.includes('unarchive failed')));
   const active = await scenario('exec-slow', { backend: 'exec', say: '活动 rollout 无需解归档', waitFor: 'execReady' });
   assert.equal(active.result.ok, true);
   assert(!active.trace.some(entry => entry.method === 'thread/unarchive'));
   if (saved.CODEX_HOME === undefined) delete process.env.CODEX_HOME;
   else process.env.CODEX_HOME = saved.CODEX_HOME;
 
-  const crashed = await scenario('crash', { say: '继续当前上下文' });
-  assert.equal(crashed.result.ok, true);
-  assert.equal(crashed.result.resumeCount, 1);
-  assert(!processCommand(crashed.trace.find(entry => entry.orphanPid).orphanPid).includes('codex-orphan-fixture'), '崩溃后也清理已记录旧工具');
-  const unknownCrash = await scenario('crash-empty', { say: '不能与未知旧工具并发' });
-  assert.equal(unknownCrash.result.ok, false);
-  assert(unknownCrash.trace.some(entry => entry.method === 'thread/archive'), '异常退出后用新服务归档本线程');
-  assert.equal(unknownCrash.result.resumeBlocked, true);
-  assert.equal(unknownCrash.trace.filter(entry => entry.args?.[0] === 'exec').length, 0);
-  assert.match(unknownCrash.result.fallbacks.join('\n'), /无法确认旧工具.*--restart/);
-
+  for (const [mode, retries] of [['silent-exit', 0], ['pipe-closed', 1], ['init-refusal', 0], ['init-unknown', 0], ['init-capacity', 1]]) {
+    const run = await scenario(mode);
+    assert.equal(run.trace.filter(entry => entry.args?.[0] === 'exec').length, retries, mode);
+    if (mode === 'silent-exit') assert.match(run.result.error, /exit 2/);
+    if (mode === 'init-refusal') assert.equal(run.result.failureSignal.code, 'refusal');
+  }
   const appFail = await scenario('app-fail');
   assert.equal(appFail.result.ok, true);
   assert.equal(appFail.result.backend, 'codex-exec');
@@ -477,7 +482,7 @@ try {
   assert.equal(exec.result.result, normal.result.result);
   assert.equal(exec.result.numTurns, 1);
   assert(exec.trace[0].args.includes('danger-full-access'));
-  for (const result of [normal.result, steered.result, rejected.result, appFail.result, exec.result]) {
+  for (const result of [normal.result, steered.result, appFail.result, exec.result]) {
     const brief = buildBrief(result);
     assert.equal(brief.ok, true);
     assert.equal(brief.verdict, 'ok');
@@ -493,8 +498,8 @@ try {
 
   const invalid = await scenario('normal', { resume: 'invalid-thread' });
   assert.equal(invalid.result.ok, false);
-  assert.match(invalid.result.stderr, /session not found/);
-  assert.match(invalid.result.fallbacks.join('\n'), /exec resume failed.*--restart/);
+  assert.match(invalid.result.error, /session not found/);
+  assert(!invalid.trace.some(entry => entry.args?.[0] === 'exec'));
   assert.equal(buildBrief(invalid.result).verdict, 'fail');
 
   const review = await scenario('normal', { review: true });
