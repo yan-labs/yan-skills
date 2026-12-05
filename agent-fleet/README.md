@@ -74,7 +74,7 @@ fleet stop latest
 
 默认由独立监督进程运行，launcher 继续阻塞到终态，打印原简报并按 verdict 退出；`--json` / `--full` 仍输出原格式。`--detach` 是默认行为的兼容别名，立即返回需用 `--no-wait`。关闭终端、退出 Claude 或杀 launcher 整组不影响任务；启动失败明确报错，不退回前台。命令不需要 `&` / nohup / disown。
 
-Claude Code 派单写法与误加 `&` 后的补救见 [Skill「派单流程」第 4 步](skill/SKILL.md#派单流程)。默认等待 launcher 在 Claude 工具环境下检测到父进程变化时会告警，并在 status 标出 `⚠ detached-launch`（JSON 字段 `launchDetached: true`）；任务继续执行，不要杀掉重派。
+Claude Code 派单写法与误加 `&` 后的补救见 [Skill「派单流程」第 5 步](skill/SKILL.md#派单流程)。默认等待 launcher 在 Claude 工具环境下检测到父进程变化时会告警，并在 status 标出 `⚠ detached-launch`（JSON 字段 `launchDetached: true`）；任务继续执行，不要杀掉重派。
 
 新会话先 `fleet status --running`，用 `fleet wait --any <id>...` 等任一终态或未答信号，不要重派；`fleet asks --pending` 列出未答信号。`status` 默认跨 cwd 列出全部非终态及最近24小时终态，`--running` 只列 running/abnormal，`--json` 返回数组；每行包含 runId、短名、模型、状态、时长、cwd、报告路径及最后心跳。`--name <短名>`、`--brief-path <brief>` 只留同名或同 brief 的行（派单判重只查这一个名字，不取全量）；扫描按文件身份复用终态索引，`--running` 也跳过近期终态正文；未答 review 信号共享一次记录扫描和 brief 元数据读取，仍兼容旧 runtime 写入及历史信号，上限由 `FLEET_STATUS_TIMEOUT_SECONDS`（默认 60）控制，超时会报这个变量名。`--name`、`--report` 可指定元数据，未传时从 brief 的“归类…”行及 `REPORT:` 行提取。
 
