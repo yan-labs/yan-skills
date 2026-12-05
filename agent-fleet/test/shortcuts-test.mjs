@@ -21,7 +21,8 @@ process.env.AGENT_FLEET_RUNS_DIR = scratch;
 try {
   assert(shortRunOptions('copy', ['复核代码并写临时测试脚本']).prompt.includes('临时测试'), 'Gemini 不按任务关键词限制工具用途');
   const models = JSON.parse(readFileSync(join(root, 'models.config.json'), 'utf8'));
-  assert(models['kollab-gateway-argon'].model === 'gemini-4-argon', '网关模型可显式选择');
+  assert(models['kollab-gateway-argon'].model === 'gemini-4-neon', '已弃用别名指向 Neon');
+  assert(models['kollab-gateway-neon'].model === 'gemini-4-neon', 'Neon 网关路由');
   const brief = join(scratch, 'brief.md');
   writeFileSync(brief, '来自文件的任务');
   for (const [alias, model] of Object.entries({
