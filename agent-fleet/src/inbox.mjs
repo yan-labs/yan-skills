@@ -84,7 +84,7 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   const scope = values => JSON.stringify([...(values || [])].sort());
   for (const row of pending) {
     const source = all.find(item => item.runId === row.runId);
-    const legacy = !row.taskId && source && !source.taskId && source.briefPath && source.briefPath === target.briefPath &&
+    const legacy = !row.taskId && source && !source.taskId &&
       source.successorRunId === runId && resolveSuccessor(source.runId) === runId;
     const oldScope = legacy ? frozenQueueScope(source.runId) : null;
     const scopeMatches = legacy ? oldScope !== undefined && oldScope === frozenQueueScope(runId)
@@ -93,7 +93,7 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
         source.cwd !== target.cwd || !scopeMatches ||
         Boolean(source.review) !== Boolean(target.review) ||
         (source.review && (!source.forTaskId || source.forTaskId !== target.forTaskId || !/^[a-f0-9]{40}$/.test(row.candidateSha || ''))) ||
-        (target.candidateSha || null) !== row.candidateSha ||
+        (source.candidateSha || null) !== row.candidateSha || (target.candidateSha || null) !== row.candidateSha ||
         scope(row.auth) !== scope(target.auth) || scope(row.actions) !== scope(target.actions)) continue;
     if (!mark(join(runsDir(), 'deferred-mail', row.id + '.claim'), runId)) continue;
     onEntry({type:'say', text: '旧棒 ' + row.runId + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
