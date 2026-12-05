@@ -627,8 +627,7 @@ async function cmdCode(argv) {
   if (flags.workspace === 'gcp' && process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1') throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
   const source = flags.prompt ?? positionals[0];
   const originalPrompt = resolveBrief(source);
-  const prompt = flags['no-ambition'] || originalPrompt.includes('## 许愿式高目标') ? originalPrompt :
-    withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'));
+  const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), flags['no-ambition']);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   let workspace;
   let result;

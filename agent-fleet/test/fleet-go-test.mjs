@@ -69,7 +69,7 @@ try {
       const r = run(['new', 'ambition-' + to, '--to', to, '--goal', '性能优化', '--dry-run']);
       assert.equal(r.status, 0, r.stderr);
       assert.equal((r.stdout.match(/## 许愿式高目标/g) || []).length, 1);
-      assert.match(r.stdout, /make this 100x faster/);
+      assert.match(r.stdout, /先测出当前基线/);
     }
     const r = run(['new', 'mechanical', '--to', 'gpt', '--goal', '机械操作', '--no-ambition', '--dry-run']);
     assert.equal(r.status, 0, r.stderr);

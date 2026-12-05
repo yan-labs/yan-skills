@@ -84,6 +84,38 @@ def block(name, values=None):
     return text
 
 
+AMBITION_FENCE = re.compile(r'^[ \t]*(```|~~~)')
+AMBITION_TOP_HEADING = re.compile(r'^#{1,2} ')
+
+
+def ambition_lines(text):
+    return [re.sub(r'[ \t]+$', '', line) for line in re.split(r'\r\n?|\n', text)]
+
+
+def has_ambition_module(text, template):
+    """完整的许愿块判定，与 src/shortcuts.mjs 的 hasAmbitionModule 同一定义（共用 test/fixtures/ambition-module-cases.json）：
+    以模板首行标题为锚，同一节（到下一个一、二级标题为止）含模板其余全部非空行；代码围栏内的引用、行内提到标题、残片都不算。"""
+    heading, *rest = [line for line in ambition_lines(template) if line]
+    required = set(rest)
+    fenced = inside = False
+    found = set()
+    for line in ambition_lines(text):
+        if AMBITION_FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if line == heading:
+            inside, found = True, set()
+        elif AMBITION_TOP_HEADING.match(line):
+            inside = False
+        elif inside and line in required:
+            found.add(line)
+        if inside and found == required:
+            return True
+    return False
+
+
 def normalize_auth_list(auth):
     ordered = list(dict.fromkeys(a for a in auth if a))
     if 'deploy-prod' in ordered:
@@ -2592,8 +2624,11 @@ def new(args, prepare=False):
                     + ('\n\n推送范围：仅允许动作行明确要求的代码分支推送，部署、环境分支合入和线上写入须另有授权。'
                        if not strict_dispatch() and 'local-commit' in auth and '推送' in action else ''))
     parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', guide_text, auth_section]
-    if not args.no_ambition:
-        parts.append(block('ambition', values))
+    ambition = block('ambition', values)
+    # 正文、目标等用户输入已带完整许愿块时不再拼入；--no-ambition 只管默认拼入，不改写任何用户输入。
+    user_text = '\n'.join(filter(None, [args.goal, args.task_action, args.budget, args.forbid, body]))
+    if not args.no_ambition and not has_ambition_module(user_text, ambition):
+        parts.append(ambition)
     if args.task_action:
         parts.append('动作: ' + args.task_action)
     if args.budget:
