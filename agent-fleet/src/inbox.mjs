@@ -8,7 +8,7 @@ import { redactEvidence } from './brief.mjs';
 import { join } from 'node:path';
 
 import { records } from './requests.mjs';
-import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
+import { isLiveRecord } from './manager-guard.mjs';
 import { runsDir } from './progress.mjs';
 
 export function inboxPath(runId) {
@@ -81,20 +81,30 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   if (!target?.taskId || !alive(target)) return;
   const line = all.filter(row => row.taskId === target.taskId && alive(row));
   if (line.length !== 1) return;
-  const scope = values => JSON.stringify([...(values || [])].sort());
+  const grants = values => JSON.stringify([...(values || [])].sort());
+  const matchesRecipient = (rec, row) => rec.cwd && rec.cwd === target.cwd &&
+    Boolean(rec.review) === Boolean(target.review) &&
+    (!rec.review || (rec.forTaskId && rec.forTaskId === target.forTaskId &&
+      rec.reviewRequestId && rec.reviewRequestId === target.reviewRequestId && /^[a-f0-9]{40}$/.test(row.candidateSha || ''))) &&
+    (rec.candidateSha || null) === row.candidateSha &&
+    grants(rec.auth) === grants(row.auth) && grants(rec.actions) === grants(row.actions);
   for (const row of pending) {
-    const source = all.find(item => item.runId === row.runId);
-    const legacy = !row.taskId && source && !source.taskId &&
-      source.successorRunId === runId && resolveSuccessor(source.runId) === runId;
-    const oldScope = legacy ? frozenQueueScope(source.runId) : null;
-    const scopeMatches = legacy ? oldScope !== undefined && oldScope === frozenQueueScope(runId)
-      : JSON.stringify(source?.scopeObject ?? null) === JSON.stringify(target.scopeObject ?? null);
-    if (!source || !source.cwd || alive(source) || (!legacy && (source.taskId !== target.taskId || row.taskId !== target.taskId)) ||
-        source.cwd !== target.cwd || !scopeMatches ||
-        Boolean(source.review) !== Boolean(target.review) ||
-        (source.review && (!source.forTaskId || source.forTaskId !== target.forTaskId || !/^[a-f0-9]{40}$/.test(row.candidateSha || ''))) ||
-        (source.candidateSha || null) !== row.candidateSha || (target.candidateSha || null) !== row.candidateSha ||
-        scope(row.auth) !== scope(target.auth) || scope(row.actions) !== scope(target.actions)) continue;
+    let source = all.find(item => item.runId === row.runId);
+    if (!source || alive(source) || !matchesRecipient(source,row) || !matchesRecipient(target,row)) continue;
+    if (!row.taskId) {
+      if (source.taskId) continue;
+      const scope = frozenQueueScope(runId);
+      if (scope === undefined) continue;
+      const seen = new Set();
+      while (source && source.runId !== runId) {
+        if (seen.has(source.runId) || alive(source) || (source.taskId && source.taskId !== target.taskId) ||
+            !matchesRecipient(source,row) || frozenQueueScope(source.runId) !== scope) break;
+        seen.add(source.runId);
+        source = all.find(item => item.runId === source.successorRunId);
+      }
+      if (source?.runId !== runId) continue;
+    } else if (source.taskId !== target.taskId ||
+        JSON.stringify(source.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null)) continue;
     if (!mark(join(runsDir(), 'deferred-mail', row.id + '.claim'), runId)) continue;
     onEntry({type:'say', text: '旧棒 ' + row.runId + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
       ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
