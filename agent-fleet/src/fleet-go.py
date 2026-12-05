@@ -2904,7 +2904,7 @@ def build_parser():
     p.add_argument('--auth', help='替换授权块，逗号分隔')
     p.add_argument('--action', dest='task_action', help='替换动作行')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
-    p.add_argument('--sol', action='store_true', help='后续重派使用 Sol（等价默认）')
+    p.add_argument('--sol', action='store_true', help='后续重派使用 Sol')
     p.add_argument('--terra', action='store_true', help='简单任务使用 Terra')
     p.add_argument('--simple', action='store_true', help='Terra 的兼容别名')
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
