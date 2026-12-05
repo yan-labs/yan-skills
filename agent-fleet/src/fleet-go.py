@@ -684,7 +684,7 @@ def command(meta):
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
-    options = ['review', 'low', 'high', 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
+    options = ['review', 'low', 'high', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
             args.append('--' + option)
@@ -2592,6 +2592,8 @@ def new(args, prepare=False):
                     + ('\n\n推送范围：仅允许动作行明确要求的代码分支推送，部署、环境分支合入和线上写入须另有授权。'
                        if not strict_dispatch() and 'local-commit' in auth and '推送' in action else ''))
     parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', guide_text, auth_section]
+    if not args.no_ambition:
+        parts.append(block('ambition', values))
     if args.task_action:
         parts.append('动作: ' + args.task_action)
     if args.budget:
@@ -2693,7 +2695,7 @@ def new(args, prepare=False):
             'auth': auth, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not (args.low or args.high)) else args.xhigh,
-            'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
+            'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
@@ -2854,6 +2856,7 @@ def build_parser():
     parser = DispatchParser(description='fleet-go：短参数组装标准 brief；前台执行 fleet。')
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new')
+    p.add_argument('--no-ambition', action='store_true', help='纯机械或单步发布单关闭许愿块')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
     p.add_argument('--to', choices=PRODUCTS, required=True)

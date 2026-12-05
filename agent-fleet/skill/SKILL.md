@@ -75,3 +75,5 @@ printf '%s\n' "## 入口" "仓库: $PWD" "## 做到什么算完成" "1. 核对 R
 - [Codex](references/codex-coding.md) · [Grok CLI](references/grok-cli.md) · [OpenAI API](references/openai-bridge.md) · [文案规范](references/copy-voice.md) · [多模态](references/media.md) · [JEV](references/judge.md)
 
 `copy` 和 `bulk` 默认走 `agy` 订阅 CLI（`FLEET_AGY_BIN`/`FLEET_AGY_MODEL`/`FLEET_AGY_MAX_PARALLEL` 可选）；订阅不可用直接报错由派单方改派，不静默切网关。
+
+派单统一用许愿式写法：写清想要的终局和高目标（追求数量级提升），由执行者自己找路径；保留授权、红线、TEST 先行、生产走流水线和独审等硬边界。默认附加许愿块；仅纯机械或单步发布单可用 `--no-ambition` 关闭，不造假数字、不删测试。

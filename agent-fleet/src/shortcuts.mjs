@@ -13,7 +13,7 @@ export const MODEL_ALIASES = Object.freeze({
   fable: 'claude-fable',
 });
 
-const BOOLEAN_FLAGS = new Set(['any', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'terra', 'simple', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-subagents', 'subagents', 'agent-mode', 'detach', 'attach', 'no-wait', 'wait', 'help']);
+const BOOLEAN_FLAGS = new Set(['any', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'terra', 'simple', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-ambition', 'no-subagents', 'subagents', 'agent-mode', 'detach', 'attach', 'no-wait', 'wait', 'help']);
 
 export function splitShortArgs(argv) {
   const positionals = [];
@@ -35,6 +35,10 @@ export function resolveBrief(value) {
   if (typeof value !== 'string' || !value) throw new Error('缺少 brief：传文件路径或任务文本。');
   if (existsSync(value) && statSync(value).isFile()) return readFileSync(value, 'utf8');
   return value;
+}
+
+export function withAmbition(prompt, block, disabled = false) {
+  return disabled || prompt.includes('## 许愿式高目标') ? prompt : `${prompt}\n\n${block}`;
 }
 
 export function shortRunOptions(command, argv) {
