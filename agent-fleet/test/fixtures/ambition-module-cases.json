@@ -1,0 +1,19 @@
+[
+  { "name": "无关正文", "text": "普通任务正文\n", "expected": false },
+  { "name": "末尾追加完整块", "text": "任务正文\n\n{{MODULE}}\n", "expected": true },
+  { "name": "CRLF 换行的完整块", "text": "{{CRLF_MODULE}}", "expected": true },
+  { "name": "每行带行尾空白的完整块", "text": "{{TRAILING_MODULE}}", "expected": true },
+  { "name": "完整块后接其他一级和二级节", "text": "# 前言\n{{MODULE}}\n\n## 目标\n别的内容\n", "expected": true },
+  { "name": "节内多一行用户文字且顺序不同", "text": "{{HEADING}}\n用户额外加的一行\n{{BODY_REVERSED}}\n", "expected": true },
+  { "name": "先有残片再有完整块", "text": "{{HEADING}}\n{{LINE:1}}\n\n正文\n\n{{MODULE}}\n", "expected": true },
+  { "name": "围栏之后的完整块", "text": "```\n示例代码\n```\n{{MODULE}}\n", "expected": true },
+  { "name": "只有标题", "text": "任务\n\n{{HEADING}}\n", "expected": false },
+  { "name": "标题加一行", "text": "{{HEADING}}\n{{LINE:1}}\n", "expected": false },
+  { "name": "行内引用标题", "text": "参考 {{HEADING}} 一节来写目标\n", "expected": false },
+  { "name": "引用块里的标题", "text": "> {{HEADING}}\n> {{LINE:1}}\n", "expected": false },
+  { "name": "没有标题只有内容行", "text": "{{BODY}}\n", "expected": false },
+  { "name": "内容行被其他二级标题隔开", "text": "{{HEADING}}\n{{LINE:1}}\n## 其他\n{{BODY_AFTER_FIRST}}\n", "expected": false },
+  { "name": "反引号围栏内的完整块", "text": "说明如下：\n```md\n{{MODULE}}\n```\n", "expected": false },
+  { "name": "波浪线围栏内的完整块", "text": "~~~\n{{MODULE}}\n~~~\n", "expected": false },
+  { "name": "围栏未闭合", "text": "```\n{{MODULE}}\n", "expected": false }
+]

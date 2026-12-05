@@ -23,6 +23,8 @@ try {
   assert(withAmbition('任务', ambition) === `任务\n\n${ambition}`, '直接派单默认附加许愿块');
   assert(withAmbition('任务', ambition, true) === '任务', '显式关闭许愿块');
   assert(withAmbition(ambition, ambition) === ambition, '已含许愿块不重复');
+  assert(withAmbition('引用 ## 许愿式高目标', ambition).endsWith(ambition), '仅引用标题仍注入');
+  assert(withAmbition(ambition, ambition, true) === ambition, '关闭不改写已有正文');
   assert(splitShortArgs(['--no-ambition', '任务']).positionals[0] === '任务', '关闭参数不吞掉正文');
   assert(shortRunOptions('copy', ['复核代码并写临时测试脚本']).prompt.includes('临时测试'), 'Gemini 不按任务关键词限制工具用途');
   const models = JSON.parse(readFileSync(join(root, 'models.config.json'), 'utf8'));
