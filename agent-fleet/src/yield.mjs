@@ -300,12 +300,13 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   if (actions) {
     const [, repo, number, sha] = actions;
     const probe = pathFor(id, probeKey() + '.json');
-    const previous = readJSON(probe);
+    const stored = readJSON(probe);
+    const previous = stored?.start === entry.at ? stored : null;
     if (previous?.terminal) return previous.terminal;
     const at = Date.now();
     if (previous && at - previous.at < 120_000) return null;
     const target = previous?.target || { number, sha };
-    const snapshot = { ...previous, at, target };
+    const snapshot = { ...previous, start: entry.at, at, target };
     save(probe, snapshot);
     const api = async path => {
       const { stdout } = await promisify(execFile)('gh', ['api', '--cache', '90s', `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
@@ -323,7 +324,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
           const list = await api(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=100`);
           const next = replacementRun(run, pr, list.workflow_runs);
           if (next) {
-            save(probe, { at, target: { number: next.id, sha: next.head_sha } });
+            save(probe, { start: entry.at, at, target: { number: next.id, sha: next.head_sha } });
             return null;
           }
           // Allow one observation window for asynchronous workflow registration.
@@ -334,7 +335,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
         }
       }
       const terminal = { ...result, runId: target.number, originalSha: sha };
-      save(probe, { at, target, terminal });
+      save(probe, { ...snapshot, terminal });
       return terminal;
     } catch (error) {
       if (signal?.aborted) return null;
