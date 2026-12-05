@@ -136,7 +136,7 @@ def auth_block(name, values=None):
     if name == 'local-commit':
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地分支提交（仅授权分支）；推送、合入环境分支、部署与线上写入未另授权则不做。'})
     if name == 'deploy-test':
-        return block('auth-deploy-test', vals)
+        return block('auth-deploy-test-merge' if vals.get('MERGE_BRANCH') else 'auth-deploy-test', vals)
     if name == 'deploy-prod':
         return block('auth-deploy', vals)
     if name == 'paid':
@@ -365,6 +365,25 @@ def infer_local_auth(text, auth):
     return auth
 
 
+# deploy-test 能合入的分支只有这几条内置的测试分支，写死在这里，不靠登记放行：
+# 登记项的 mergeBranch 只能从中选一条，登记成 master、example-product 等别的分支一律无效。
+TEST_MERGE_BRANCHES = ('test', 'test-oversea', 'ai-dev', 'ai-dev-oversea')
+# 正文里明确的合入动作：合入动词（或 PR 的 --base）后面紧跟一个分支名。带 / 的是功能分支，不算环境分支。
+MERGE_ACTION = re.compile(r'(?:合入|合并(?:到|进|入|至)|合到|合进|并入|merge[ \t]+(?:in)?to|--base(?:[ \t]+|=))[ \t]*(?:(?:测试|生产|环境|主|目标)?分支[ \t]*)?[`「"\']?([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._/-])', re.I)
+# 背景引用和否定不算动作：「已合入 master 的提交」「不要合入 master」。
+NOT_AN_ACTION = re.compile(r'(?:已经?|早已|曾经?|之前|此前|上次|刚刚?|不要?|别|勿|禁止|不得|不能|不许|严禁|未|没有?)[^，。；、,;\n]{0,6}$')
+
+
+def explicit_merge_targets(text):
+    """正文里明确要合入的环境分支名。背景引用（已合入…）和否定（不要合入…）不算。"""
+    found = []
+    for match in MERGE_ACTION.finditer(text or ''):
+        clause = re.split(r'[，。；、,;\n]', text[max(0, match.start() - 16):match.start()])[-1]
+        if not NOT_AN_ACTION.search(clause):
+            found.append(match.group(1).rstrip('.'))
+    return list(dict.fromkeys(found))
+
+
 TARGET_FIELD = re.compile(r'^[ \t]*(?:[-*][ \t]*)?(?:目标环境|部署目标|部署环境)[ \t]*[:：][ \t]*(.*?)[ \t]*$', re.M)
 
 
@@ -380,7 +399,20 @@ def deploy_registry(project=None):
     for key, value in targets.items():
         if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
             raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
+        if 'mergeBranch' in value and (value['tier'] != 'test' or value['mergeBranch'] not in TEST_MERGE_BRANCHES):
+            raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，且只能是内置的测试分支 ' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一。')
     return targets
+
+
+def deploy_merge_branch(target, project=None):
+    """登记目标声明的测试分支：deploy-test 指向它时，发布走「PR 合入这一条分支 + 团队流水线」。没有声明或登记无效返回 ''。"""
+    if not target:
+        return ''
+    try:
+        branch = (deploy_registry(project).get(target) or {}).get('mergeBranch') or ''
+    except (ValueError, OSError):
+        return ''
+    return branch if branch in TEST_MERGE_BRANCHES else ''
 
 
 def deploy_target_note(target, project=None):
@@ -394,7 +426,7 @@ def deploy_target_note(target, project=None):
     return f'\n\n部署目标: {target}\n（本单唯一的部署目标，项目登记 id' + (f'；{label}' if label else '') + '。正文别处提到的环境不构成授权）'
 
 
-def deploy_gate(text, auth=None, review=False, target=None, project=None):
+def deploy_gate(text, auth=None, review=False, target=None, project=None, author_text=None):
     """部署授权只认一个结构化字段：--deploy-target <登记 id>，必须与项目登记的 id 完全相等，一单一个。
     deploy-test 必须带它且登记档位是 test；登记为 prod 的目标要 deploy-prod。
     正文里的「目标环境」之类文字不参与授权，只核一致性：与登记 id 不一字不差就拒绝。"""
@@ -419,6 +451,14 @@ def deploy_gate(text, auth=None, review=False, target=None, project=None):
     def lack(key, why):
         target_auth = ','.join(normalize_auth_list([k for k in AUTH if k == key or k in auth_set]))
         raise ValueError(f'动作行缺少授权，请补 --auth {target_auth}（{why}）' + fix_hint(lambda argv: replace_option(argv, '--auth', target_auth)))
+    if 'deploy-test' in auth_set and target is not None:
+        # 派单方写的正文里明确要合入的分支，必须就是登记的那一条；背景引用不算。
+        allowed = registry[target].get('mergeBranch')
+        wrong = [name for name in explicit_merge_targets(author_text) if name != allowed]
+        if wrong:
+            raise ValueError('正文要求合入「' + '」「'.join(wrong) + '」，' + (f'而本单登记的测试分支是 {allowed}' if allowed else f'而部署目标 {target} 没有登记可合入的测试分支')
+                             + '。deploy-test 只放行合入登记的那一条内置测试分支（' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一）：合入别的分支用 --auth deploy-prod，或把这句从正文拿掉。'
+                             '背景说明（已合入…）和否定（不要合入…）不算。')
     if 'deploy-test' in auth_set:
         if target is None:
             raise ValueError('deploy-test 必须带 --deploy-target <登记 id>，没有登记目标不能部署。登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets。')
@@ -735,13 +775,13 @@ def blocker_report(blockers):
     return '\n'.join(lines)
 
 
-def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None):
+def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None, author_text=None):
     secrets = list(secret_findings(text))
     if secrets:
         raise ValueError('\n'.join(secrets))
     if not strict_dispatch():
         check_sensitive_actions(text, auth, sensitive_text, review)
-    deploy_gate(text, auth, review, deploy_target, project)
+    deploy_gate(text, auth, review, deploy_target, project, author_text)
     errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
     if errors and not strict_dispatch():
         blockers = brief_blockers(errors, review, free_action)
@@ -1790,6 +1830,38 @@ def strip_legacy_sections(text):
         moved += 1
 
 
+def merge_test_pr(args):
+    """deploy-test 单合并 PR 的唯一入口：合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
+    _, meta = locate(args.name)
+    if 'deploy-test' not in (meta.get('auth') or []):
+        raise ValueError(f'{args.name} 没有 deploy-test 授权，不能用这条命令合并。')
+    target = meta.get('deploy_target')
+    branch = deploy_merge_branch(target, meta.get('project'))
+    if not branch:
+        raise ValueError(f'{args.name} 的部署目标 {target} 没有登记可合入的测试分支（只能是 ' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一），不能合并。')
+    if not re.fullmatch(r'\d+', args.pr):
+        raise ValueError('PR 号要写数字。')
+    if not re.fullmatch(r'[0-9a-f]{40}', args.head):
+        raise ValueError('--head 要写候选提交的完整 40 位 SHA。')
+    repo = ['--repo', args.repo] if args.repo else []
+    view = subprocess.run(['gh', 'pr', 'view', args.pr, '--json', 'baseRefName,headRefOid,state', *repo], capture_output=True, text=True)
+    if view.returncode:
+        raise ValueError(f'读不到 PR #{args.pr}，未合并：' + (view.stderr or '').strip()[:300])
+    try:
+        info = json.loads(view.stdout)
+    except ValueError:
+        raise ValueError(f'PR #{args.pr} 的信息读不出来，未合并。')
+    if info.get('state') != 'OPEN':
+        raise ValueError(f'PR #{args.pr} 不是打开状态（{info.get("state")}），未合并。')
+    if info.get('baseRefName') != branch:
+        raise ValueError(f'PR #{args.pr} 的 base 是 {info.get("baseRefName")}，本单只放行合入 {branch}：未合并。把 PR 的 base 改成 {branch} 再来，或交回派单方。')
+    if info.get('headRefOid') != args.head:
+        raise ValueError(f'PR #{args.pr} 的头是 {info.get("headRefOid")}，和候选提交 {args.head} 不一致：未合并。')
+    merge = ['gh', 'pr', 'merge', args.pr, '--' + args.method, '--match-head-commit', args.head, *repo]
+    print(f'已核验：PR #{args.pr} 的 base 是 {branch}，头是候选提交。执行：' + ' '.join(merge), flush=True)
+    sys.exit(subprocess.run(merge).returncode)
+
+
 def amend(args):
     """保留修订正文，按需插话或停止本次 run 后通过 relaunch 重启。"""
     path, meta = locate(args.name)
@@ -1864,7 +1936,7 @@ def amend(args):
         if not {'deploy-test', 'deploy-prod'} & set(auth):
             target = None
         meta['deploy_target'] = target
-        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat()}
+        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat(), 'MERGE_BRANCH': deploy_merge_branch(target, meta.get('project'))}
         original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
     elif args.deploy_target is not None:
@@ -1915,9 +1987,9 @@ def amend(args):
             original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
-        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
+        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), author_text=args.message)
     else:
-        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
+        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), author_text=args.message)
     original = normalize_actions(original)
     if not already_same:
         with history_path.open('a') as hf:
@@ -2974,6 +3046,7 @@ def new(args, prepare=False):
         'COMMITS': commits_note, 'WORKTREE_NOTE': worktree_note, 'REVIEW_NOTE': review_note,
         'SHARED_TREE_NOTE': shared_note, 'ROLE_NOTE': role_note,
     }
+    values['MERGE_BRANCH'] = deploy_merge_branch(args.deploy_target, project)
     classification = PRODUCTS[args.to] + (' 只读复核' if args.review else '')
     if args.to == 'claude':
         classification += ' ' + (args.tier or 'sonnet')
@@ -3074,7 +3147,7 @@ def new(args, prepare=False):
     bad_tracked = [p for p in args.track_worktree if not p.startswith('/')]
     if bad_tracked:
         raise ValueError('--track-worktree 要写绝对路径：' + '、'.join(bad_tracked))
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target,
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target, author_text='\n'.join(filter(None, [args.goal, body])),
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
@@ -3335,6 +3408,12 @@ def build_parser():
     group = p.add_mutually_exclusive_group()
     group.add_argument('--say', action='store_true')
     group.add_argument('--restart', action='store_true')
+    p = sub.add_parser('merge-test-pr', help='deploy-test 单合并 PR：核验 PR 的 base 是本单登记的测试分支、头是候选提交后才合并')
+    p.add_argument('name', help='本单任务名')
+    p.add_argument('pr', help='PR 号')
+    p.add_argument('--head', required=True, help='候选提交的完整 SHA')
+    p.add_argument('--repo', help='owner/repo；不写按当前目录的仓库')
+    p.add_argument('--method', choices=['merge', 'squash', 'rebase'], default='merge')
     p = sub.add_parser('relaunch')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
@@ -3454,6 +3533,8 @@ def main():
         batch(args, parser)
     elif args.action == 'amend':
         amend(args)
+    elif args.action == 'merge-test-pr':
+        merge_test_pr(args)
     elif args.action == 'relaunch':
         relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra)
     elif args.action == 'order':
