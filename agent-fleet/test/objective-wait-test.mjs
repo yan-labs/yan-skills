@@ -72,7 +72,8 @@ tagged.spec.template.spec.containers[0].image = digest;
 assert.equal((await observeDeployment(spec, inspect)).sha, deployed);
 pod.status.containerStatuses[0].imageID = digest.replace(/0$/, '1');
 assert.equal(await observeDeployment(spec, inspect), null);
-assert.deepEqual(await observePr(match,desired,async args => args[0]==='api'?[]:prHead),{head:desired});
+assert.deepEqual(await observePr(match,desired,async args => args[0]==='api'?[]:prHead),
+  {status:'interrupted',reason:'pr-head-changed',sha:deployed,pusher:'未确认'});
 assert.deepEqual(await observePr(match,desired,async () => prHead,()=> 'pending'),{head:desired});
 
 pod.status.containerStatuses[0].imageID = digest;
