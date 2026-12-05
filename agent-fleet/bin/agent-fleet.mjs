@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
+import { briefAdvice } from '../src/brief-check.mjs';
+import { readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -627,6 +629,7 @@ async function cmdCode(argv) {
   if (flags.workspace === 'gcp' && process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1') throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
   const source = flags.prompt ?? positionals[0];
   const originalPrompt = resolveBrief(source);
+  if (!flags.force && !process.env.FLEET_BRIEF_CHECKED) for (const line of briefAdvice(originalPrompt)) console.error(`brief 体检提示：${line}`);
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), flags['no-ambition']);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   let workspace;
@@ -876,6 +879,15 @@ async function main() {
       case 'code':
         await cmdCode(rest);
         break;
+      case 'refusals': {
+        const { flags } = splitShortArgs(rest);
+        const date = flags.date || new Intl.DateTimeFormat('en-CA', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).format(new Date());
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('日期应为 YYYY-MM-DD');
+        const rows = readLedger().filter(row => row.date === date && row.failureReason === 'refusal');
+        console.log(`${date} 明确拒做 ${rows.length} 条（账本按启动日期；证据可能为脱敏摘要）：`);
+        for (const row of rows) console.log(`${redactLedgerText(row.name) || '未知'} | ${redactLedgerText(row.executor) || '未知'} | ${redactLedgerText(row.failureEvidence) || '原话未记录'}`);
+        break;
+      }
       case 'research':
       case 'analyze': {
         const flags = parseFlags(rest);
