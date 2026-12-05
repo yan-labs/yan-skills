@@ -103,7 +103,7 @@ try {
     const down = review('rv-down', 'mk-risky');
     assert.equal(down.status, 0, down.stderr);
     assert.match(down.stderr, /自动选 Gemini（agy）/);
-    assert.match(down.stdout, /- 降级：第一梯队当前都不可用，改由 Gemini（agy）承担。报告里注明这次是降级。/);
+    assert.match(down.stdout, /- 降级：第一梯队当前都不可用，改由 Gemini（agy） 承担。报告里注明这次是降级。/);
     setOrder([['claude-api', '停用'], ['codex', '停用'], ['gemini-sub', '停用'], ['grok', '停用']]);
     const none = review('rv-none', 'mk-risky');
     assert.equal(none.status, 1);

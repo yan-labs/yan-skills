@@ -22,7 +22,7 @@ allowed-tools: Bash(fleet-go context*)
 2. **许愿提炼**：按[许愿提炼](references/wish-distillation.md)头脑风暴，把意图抽象成 3–6 条许愿指令：写终局不写步骤，以 100 倍为参照量级，每条配量法和基线要求。编码、产品、设计、内容、调研、运维都这样做；指令从这一单的意图推出来，不套现成清单。纯机械或单步发布的小单跳过这一步，派发时加 `--no-ambition`。
 3. **选通道、档位与授权**：按[执行者与选人](references/executors.md)和调遣令选执行者（中间段默认 Terra，复杂或更重要的用 Sol，Gemini 类走 agy；常用参数见下方路由表），按任务实际动作选 `--auth`。
 4. **写 brief**：按[派单纪律](references/dispatch-discipline.md)写一页人话：意图与背景、许愿目标、初步想法（欢迎推翻）、入口与硬边界、做到什么算完成。brief 和回复不写要用户动手的步骤（用户无法动手，规则在 executor-guide）。`fleet-go new` 自动附加执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块、[许愿块](templates/blocks/ambition.md)与「开工前先看」指针（项目文档、`--skill`、`context-map.json`）。
-5. **预览并派发**：先跑 `fleet-go new ... --dry-run` 体检并核对模型、路径、授权与样板占比；缺仓库路径、动作不合法、要推送没写分支、续做节堆叠、许愿目标没有基线或量法会被直接拦下并给改法。通过后去掉 `--dry-run` 启动。一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`，按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
+5. **预览并派发**：先跑 `fleet-go new ... --dry-run` 体检并核对模型、路径、授权与样板占比；缺仓库路径、正文动作行不合法、要推送没写分支、续做节堆叠、许愿目标没有基线或量法会被直接拦下并给改法。通过后去掉 `--dry-run` 启动。一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`，按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
 6. **在途响应**：收到 `challenge` 异议信号最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
 7. **验收与收尾**：见下节。
 

@@ -637,7 +637,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
 
     for (const strict of [false, true]) {
       for (const [action, auth] of [['推送','local-commit'], ['部署','deploy-prod'], ['付费','paid']]) {
-        const r = preview('risk-declared', action, entry + `可写路径：${temp}/project\n`, strict);
+        const r = preview('risk-declared', action, entry + `分支：feat/risk\n可写路径：${temp}/project\n`, strict);
         assert.equal(r.status, 1, action + r.stderr);
         assert.match(r.stderr, new RegExp('--auth .*' + auth));
       }
