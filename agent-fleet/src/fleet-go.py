@@ -389,6 +389,74 @@ def deploy_targets(text):
     return targets
 
 
+TARGET_FIELD = re.compile(r'^[ \t]*(?:[-*][ \t]*)?(?:目标环境|部署目标|部署环境)[ \t]*[:：][ \t]*(.+?)[ \t]*$', re.M)
+PROD_VALUE = r'生产|线上|正式|预发|(?<![A-Za-z])(?:prod|production|alpha|staging|pre-?release)(?![A-Za-z])'
+# deploy-test 只覆盖这两类：指定的 GCP 测试机，和本项目的 TEST 环境。
+TEST_VALUE = r'GCP[ \t-]*测试机(?:[ \t-]*[0-9A-Za-z]+)?|(?:本?项目(?:的)?[ \t]*)?TEST(?:[ \t]*环境)?|本?项目(?:的)?测试环境'
+
+
+def deploy_target_values(text):
+    """本单声明的部署目标：整份 brief 里每一行「目标环境: …」，加上动作行里「部署（到 …）」的目标。
+    只读结构化字段，不从散文里猜；值取到第一个句号或分号为止。"""
+    values = [m.group(1) for m in TARGET_FIELD.finditer(text or '')]
+    action = declared_action(text or '')
+    values += re.findall(r'部署[（(][ \t]*(?:到|至)?[ \t]*([^）)]+)[）)]', action)
+    values += re.findall(r'部署(?:到|至)[ \t]*([^/、,，;；（(]+)', action)
+    return [v for v in (re.split(r'[。；;]', value)[0].strip().strip('`') for value in values) if v]
+
+
+def classify_target(value):
+    """test：全部是 deploy-test 覆盖的环境；prod：含生产或预发；unknown：认不出。大小写不敏感。"""
+    parts = [p.strip() for p in re.split(r'[、,，/和及与]|\s+and\s+', re.sub(r'[（(].*?[）)]', '', value), flags=re.I) if p.strip()]
+    kinds = {'prod' if re.search(PROD_VALUE, p, re.I) else 'test' if re.fullmatch(TEST_VALUE, p, re.I) else 'unknown' for p in parts}
+    return 'prod' if 'prod' in kinds else 'unknown' if 'unknown' in kinds or not kinds else 'test'
+
+
+def deploy_gate(text, auth=None, review=False, free_text=None):
+    """动作含部署时核对授权档与目标环境。new、amend、relaunch、lint 都走这里，判断只依据整份 brief 的结构化字段：
+    生产或预发一律要 deploy-prod；deploy-test 必须写明目标环境，且只能是 GCP 测试机或本项目 TEST；认不出的环境拒绝。"""
+    declared = set(parse_actions(declared_action(text)))
+    auth_set = set(auth) if auth is not None else set(granted_auth(text))
+    deploying = '部署' in declared
+    # 没有部署动作、也没有 deploy-test 授权的单不涉及；带着 deploy-test 的单即使动作行没写部署，目标也不能是生产。
+    if review or 'deploy-prod' in auth_set or not (deploying or 'deploy-test' in auth_set):
+        return
+    values = deploy_target_values(text)
+    kinds = {value: classify_target(value) for value in values}
+    prod = [v for v, k in kinds.items() if k == 'prod']
+    # 字段之外，正文里明说要往生产或预发部署的句子也算（只会更严，不会放宽）。
+    if not prod and 'prod' in deploy_targets(free_text or ''):
+        prod = ['正文提到往生产或预发部署']
+    def lack(key, why):
+        target_auth = ','.join(normalize_auth_list([k for k in AUTH if k == key or k in auth_set]))
+        raise ValueError(f'动作行缺少授权，请补 --auth {target_auth}（{why}）' + fix_hint(lambda argv: replace_option(argv, '--auth', target_auth)))
+    if prod:
+        lack('deploy-prod', '目标环境含生产或预发：' + '、'.join(prod) + '；deploy-test 不覆盖')
+    unknown = [v for v, k in kinds.items() if k == 'unknown']
+    if 'deploy-test' in auth_set:
+        if deploying and not values:
+            raise ValueError('deploy-test 需要写明目标环境，没写不能部署：在「## 入口」下加一行「目标环境: GCP 测试机 <编号>」或「目标环境: TEST」。')
+        if unknown:
+            raise ValueError('目标环境「' + '、'.join(unknown) + '」不在 deploy-test 范围内：它只覆盖已指定的 GCP 测试机和本项目 TEST。'
+                             '生产、预发用 --auth deploy-prod；其他环境不能用 deploy-test 部署。')
+        return
+    if values and not unknown:
+        lack('deploy-test', '目标环境是 ' + '、'.join(values))
+    lack('deploy-prod', '没写清目标环境，或环境不在 deploy-test 范围内；若是部署到 GCP 测试机或本项目 TEST，在入口写「目标环境: …」并用 --auth deploy-test')
+
+
+def granted_auth(text):
+    """从 brief 的授权节读出已有的授权档。"""
+    grants = '\n'.join(re.findall(r'^## 授权(?:覆盖|与边界)?[ \t]*\n(.*?)(?=^## |^动作[ \t]*[:：]|\Z)', text, re.M | re.S))
+    auth = []
+    for value in re.findall(r'^授权块[：:][ \t]*([a-z,-]+)[ \t]*$', grants, re.M):
+        auth.extend(value.split(','))
+    for key in AUTH:
+        if f'（`{key}`' in grants:
+            auth.append(key)
+    return auth
+
+
 def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     actions = text if action_text is None else action_text
     patterns = (
@@ -399,8 +467,6 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     for number, line in enumerate(actions.splitlines(), 1):
         for pattern, suggestion in patterns:
             for match in re.finditer(pattern, line, re.I):
-                if 'deploy-prod' in suggestion and deploy_targets(line) == {'test'}:
-                    suggestion = '--auth deploy-test（测试机与 TEST；生产、预发用 deploy-prod）'
                 print(f'警告：{"正文" if action_text is not None else ""}第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
 
     declared = set(parse_actions(declared_action(text)))
@@ -420,13 +486,6 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
         auth_set.update({'local', 'local-commit'})
     required = {'推送': 'local-commit', '付费': 'paid'}
     missing = {key for action, key in required.items() if action in declared and key not in auth_set}
-    if '部署' in declared:
-        # 按目标环境分档：测试机、TEST 用 deploy-test；提到生产或预发、或没写清环境又没有测试档授权时，要 deploy-prod。
-        targets = deploy_targets(action_text if action_text is not None else declared_action(text))
-        if 'prod' in targets or ('test' not in targets and 'deploy-test' not in auth_set):
-            if 'deploy-prod' not in auth_set: missing.add('deploy-prod')
-        elif not ({'deploy-test', 'deploy-prod'} & auth_set):
-            missing.add('deploy-test')
     if missing:
         target_auth = ','.join(normalize_auth_list([key for key in AUTH if key in missing or key in auth]))
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', target_auth))
@@ -706,6 +765,7 @@ def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=
         raise ValueError('\n'.join(secrets))
     if not strict_dispatch():
         check_sensitive_actions(text, auth, sensitive_text, review)
+    deploy_gate(text, auth, review, sensitive_text)
     errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
     if errors and not strict_dispatch():
         blockers = brief_blockers(errors, review, free_action)
@@ -1714,6 +1774,34 @@ def restart(run, path, name, on=None, local_reason=None, relaunch_fn=relaunch):
     relaunch_fn(name, on=on, local_reason=local_reason)
 
 
+LEGACY_SECTION = re.compile(r'^## (?:最新补充|【修订[ \t]*\d*|(?:主线)?续做|(?:补充)?裁定)[^\n]*$', re.M)
+KEEP_RECORD = re.compile(r'拒做|拒绝|不得|禁止|未授权|不许|严禁')
+
+
+def strip_legacy_sections(text):
+    """把旧格式的补充、修订、续做、裁定节整节移出正文，返回 (正文, 要保留的边界与拒做记录)。
+    这些节里的业务指令已经过期，只留在归档里；其中记录拒做和禁令的行原样带回，不因迁移丢失。
+    每节以下一个二级标题或样板首行为界；排在正文最后的节到文末为止。
+    旧节插在正文开头、后面又找不到任何边界时，分不清哪些是过期指令、哪些是原 brief，报错停下，不猜。"""
+    kept = []
+    boundary = re.compile(r'^(?:## |动手前先按工程共识|' + re.escape(rule()) + '|' + re.escape(EARLY_RULE[:12]) + '|' + re.escape(LEGACY_RULE[:12]) + ')', re.M)
+    while True:
+        head = LEGACY_SECTION.search(text)
+        if not head:
+            return text, list(dict.fromkeys(kept))
+        rest = text[head.end():]
+        edge = boundary.search(rest)
+        if edge:
+            end = head.end() + edge.start()
+        elif text[:head.start()].count('\n') > 5:
+            end = len(text)
+        else:
+            raise ValueError(f'旧格式的「{head.group(0)[3:]}」节找不到结尾，分不清哪些是过期指令、哪些是原 brief，未改动。'
+                             '请手工把过期指令移出 brief（需要保留的写进新口径），再重跑 amend。')
+        kept += [line.strip(' \t-') for line in text[head.end():end].splitlines() if KEEP_RECORD.search(line)]
+        text = text[:head.start()] + text[end:].lstrip('\n')
+
+
 def amend(args):
     """保留修订正文，按需插话或停止本次 run 后通过 relaunch 重启。"""
     path, meta = locate(args.name)
@@ -1809,25 +1897,20 @@ def amend(args):
     else:
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
         history_path = path.with_name(path.name.replace('.brief.md', '.brief.history.md'))
+        # 先把旧格式的补充、修订、续做、裁定节整节移出正文（分不清边界会在这里报错，什么都不改）。
+        cleaned, kept = strip_legacy_sections(original)
         with history_path.open('a') as hf:
             hf.write(f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n')
         section = (f'## 当前有效口径（{stamp}）\n{args.message}\n\n'
                    f'（本节是最新的业务口径，取代此前的补充与裁定。它只在本单原有授权之内调整要做的事：不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准。旧版本归档在 {history_path.name}）\n')
-        if latest_section:
-            print(f'已用新口径覆盖上一版（{latest_section.group(1)}），旧口径归档在 {history_path}。上一版里仍然有效的内容不会自动保留，需要的话写进新口径。上一版原文：\n{current_latest}', file=sys.stderr)
-            original = original[:latest_section.start()] + section + original[latest_section.end():]
-        elif legacy_section:
-            # 旧格式的补充是过期指令：整份旧 brief 已归档，正文里不再保留。旧补充节没有结尾标记，
-            # 以它后面的样板首行（执行共识、负责人规则句）或下一个二级标题为界；找不到界就不动正文，只把标题降为说明。
-            rest = original[legacy_section.end():]
-            edge = re.search(r'^(?=动手前先按工程共识|' + re.escape(rule()) + r'|' + re.escape(LEGACY_RULE) + r'|## )', rest, re.M)
-            if edge:
-                original = original[:legacy_section.start()] + section + '\n' + rest[edge.start():]
-            else:
-                original = (original[:legacy_section.start()] + section
-                            + f'\n（以下是 {legacy_section.group(1)} 及更早的旧格式补充，已被上面的「当前有效口径」取代，仅供追溯）\n' + rest)
+        if kept:
+            section += '\n（以下边界与拒做记录摘自已归档的旧补充，仍然有效）\n' + ''.join(f'- {line}\n' for line in kept)
+        current = re.search(r'^## 当前有效口径（([^\n]+)）\n(.*?)\n\n（本节是(?:唯一有效的最新口径|最新的业务口径)[^\n]*\n', cleaned, re.M | re.S)
+        if current:
+            print(f'已用新口径覆盖上一版（{current.group(1)}），旧口径归档在 {history_path}。上一版里仍然有效的内容不会自动保留，需要的话写进新口径。上一版原文：\n{current.group(2).strip()}', file=sys.stderr)
+            original = cleaned[:current.start()] + section + cleaned[current.end():]
         else:
-            lines = original.splitlines(keepends=True)
+            lines = cleaned.splitlines(keepends=True)
             original = ''.join(lines[:2]) + '\n' + section + '\n' + ''.join(lines[2:])
     if not strict_dispatch():
         previous_auth = meta.get('auth', [])
@@ -2587,6 +2670,11 @@ def resolve_stage(args):
     stage = args.stage or ('review' if args.for_name else 'patrol' if 'snapshot-patrol' in scene_names else None)
     if stage == 'review' and not args.for_name:
         raise ValueError('--stage review 需要 --for <原单名>。')
+    # 一张单只有一个阶段：--for 就是复审，不能再声明成别的阶段或巡检场景，否则复审约束会被绕开。
+    if args.for_name and args.stage not in (None, 'review'):
+        raise ValueError(f'--for 表示这是复审单，不能同时写 --stage {args.stage}。复审就去掉 --stage；要派前端单或巡检就去掉 --for。')
+    if 'snapshot-patrol' in scene_names and stage != 'patrol':
+        raise ValueError('快照巡检场景（--scene snapshot-patrol）不能和 --for 或 --stage ' + str(stage) + ' 同用：巡检单独派。')
     info = {'stage': stage, 'lines': [], 'maker_path': None, 'maker_meta': None, 'prior': [], 'risk': None, 'risk_reason': '', 'escalated': False}
     maker = front = None
     if args.for_name:
@@ -2645,20 +2733,21 @@ def resolve_stage(args):
             args.tier = candidate['tier']
         if candidate.get('flag'):
             setattr(args, candidate['flag'], True)
-    if stage == 'review':
-        # 复审单只读：不管复审者是自动选的还是显式指定的，都不带写授权。
+    # 最终候选定下来之后统一核验权限和动作：显式 --to 和自动选人走同一套，默认值也一样。
+    if stage:
+        label = {'review': '复审单只读：带 --for 的单', 'brief': '前端单只产出 brief：', 'patrol': '巡检单'}[stage]
         writes = [a for a in str(args.auth or '').split(',') if a and a not in ('review', 'readonly-web')]
-        if writes:
-            raise ValueError('复审单只读：带 --for 的单不能有写授权（' + ','.join(writes) + '）。去掉 --auth 或改成 review；要返修请另派执行单，不要让复审者动手。')
+        wanted = set(parse_actions(args.task_action)) if getattr(args, 'task_action', None) else {'只读'}
+        if stage in ('review', 'brief'):
+            if writes:
+                raise ValueError(label + '不能有写授权（' + ','.join(writes) + '）。去掉 --auth 或改成 review；要动手改请另派执行单。')
+            if wanted != {'只读'}:
+                raise ValueError(label + '动作只能是「只读」（现在是：' + '、'.join(sorted(wanted)) + '）。要动手改请另派执行单。')
         if not args.auth:
             args.auth = 'review'
-        if args.to in ('gpt', 'grok'):
+        args.stage_action = '只读'
+        if stage == 'review' and args.to in ('gpt', 'grok'):
             args.review = True
-        args.stage_action = '只读'
-    elif not explicit:
-        if args.auth is None:
-            args.auth = 'review'
-        args.stage_action = '只读'
     if explicit:
         return info
     info['lines'] = routing.explain(stage, name, skipped, maker=maker, risk=info['risk'], risk_reason=info['risk_reason'], escalated=info['escalated'], front=front)

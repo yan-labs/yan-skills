@@ -1,7 +1,7 @@
 // Codex app-server 的续做判断：读取任务报告和工作树，提供规则判断及可注入的 JEV 裁判。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { acceptanceResult } from './verdict.mjs';
 import { redactEvidence } from './brief.mjs';
@@ -49,33 +49,45 @@ export function detectExternalWait(report = '', acceptance = null, yielded = nul
 
 /** 任务目录之外、本单实际干活的 git 仓（独立 worktree、子仓）的状态：HEAD 加未提交内容。
  * 执行者常在任务目录以外的 worktree 里改、提交、推送；只看任务目录会把这些全判成无进展。 */
-/** 各工作仓的状态。每个仓一份指纹（HEAD、状态、已跟踪文件的差异、未跟踪文件的大小与修改时间），
- * 外加「本单开工以来这里有没有动过」：首次见到的仓没有上一份指纹可比，只凭这一项判断，
- * 只读进去看一眼的旧仓不算进展。 */
-export function workRootsState(roots = [], since = 0) {
+/** 仓库下所有 worktree 此刻的 HEAD（路径 → 提交）。开工时取一次，作为之后首次进入某个 worktree 时的基线。 */
+export function worktreeHeads(top) {
+  const heads = {};
+  if (!top) return heads;
+  let listing = '';
+  try { listing = execFileSync('git', ['-C', top, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 }); }
+  catch { return heads; }
+  let path = null;
+  for (const line of listing.split('\n')) {
+    if (line.startsWith('worktree ')) path = line.slice(9);
+    else if (line.startsWith('HEAD ') && path) heads[path] = line.slice(5).trim();
+  }
+  return heads;
+}
+
+/** 各工作仓的状态：每个仓一份指纹（HEAD、当前分支的远端跟踪分支、状态、已跟踪文件的差异、未跟踪文件的大小与修改时间）。
+ * 进展只认已验证的状态变化：同一个仓前后两次指纹不同；或者首次见到的仓，其 HEAD 与开工时记下的基线不同。
+ * 开工时没有基线的仓，首次见到只立基线，不算进展——不靠修改时间之类的迹象去猜「是不是本单动的」。 */
+export function workRootsState(roots = [], startHeads = {}) {
   const state = {};
   for (const root of [...new Set(roots)].filter(Boolean).sort()) {
     const git = args => {
       try { return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
       catch { return ''; }
     };
-    const stamp = file => { try { const s = statSync(resolve(root, file)); return { size: s.size, mtimeMs: s.mtimeMs }; } catch { return null; } };
-    const status = git(['status', '--porcelain=v1', '-z']);
-    const untracked = git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).slice(0, 2000);
-    const hash = createHash('sha256').update(git(['rev-parse', 'HEAD'])).update('\0').update(status).update('\0').update(git(['diff', 'HEAD'])).update('\0');
-    let active = false;
-    for (const file of untracked) {
-      const s = stamp(file);
-      hash.update(file).update('\0').update(s ? `${s.size}:${s.mtimeMs}` : 'gone').update('\0');
-      if (s && s.mtimeMs > since) active = true;
+    const head = git(['rev-parse', 'HEAD']).trim();
+    // 远端跟踪分支只看本工作区当前分支那一条：共享仓里别人的 fetch、push 不会被算成本单的变化。
+    const branch = git(['symbolic-ref', '--short', '-q', 'HEAD']).trim();
+    const pushed = branch ? git(['for-each-ref', '--format=%(refname) %(objectname)', `refs/remotes/*/${branch}`]) : '';
+    const hash = createHash('sha256').update(head).update('\0').update(pushed).update('\0')
+      .update(git(['status', '--porcelain=v1', '-z'])).update('\0').update(git(['diff', 'HEAD'])).update('\0');
+    for (const file of git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).slice(0, 2000)) {
+      let stamp = 'gone';
+      try { const s = statSync(resolve(root, file)); stamp = `${s.size}:${s.mtimeMs}`; } catch { /* 文件已不在 */ }
+      hash.update(file).update('\0').update(stamp).update('\0');
     }
-    if (!active) {
-      // 提交、切分支都会写 HEAD 的 reflog；已跟踪文件的改动看文件自己的修改时间。
-      const reflog = stamp(git(['rev-parse', '--git-path', 'logs/HEAD']).trim());
-      active = Boolean(reflog && reflog.mtimeMs > since) ||
-        status.split('\0').filter(Boolean).slice(0, 2000).some(entry => { const s = stamp(entry.slice(3)); return s && s.mtimeMs > since; });
-    }
-    state[root] = { fingerprint: hash.digest('hex'), active };
+    let real = root;
+    try { real = realpathSync(root); } catch { /* 用原路径 */ }
+    state[root] = { fingerprint: hash.digest('hex'), head, startHead: startHeads?.[real] ?? startHeads?.[root] ?? null };
   }
   return state;
 }
@@ -95,23 +107,8 @@ export function commandDirs(command) {
   return [...dirs].slice(0, 8);
 }
 
-const ACTION_COMMAND = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:git\s+(?:-[Cc]\s+\S+\s+)*push|fleet\s+push-head|gh\s+pr\s+(?:create|ready|edit|merge))(?=\s|$)/;
-
-/** 成功执行的推送与 PR 类命令是实打实的交付动作，按命令加输出去重后计为进展证据。
- * 只认真正被执行的命令：拆成一条条简单命令后，必须以 git push、fleet push-head、gh pr 开头；
- * `echo git push`、`grep "gh pr create"` 这类只是把字样打印或搜索出来的不算。 */
-export function actionId(item) {
-  const command = item?.command;
-  const output = item?.aggregatedOutput ?? item?.aggregated_output ?? '';
-  if ((item?.exitCode ?? item?.exit_code) !== 0 || typeof command !== 'string') return null;
-  const shell = command.trim().match(/^\S*sh\s+-l?c\s+(["'])([\s\S]*)\1$/);
-  const script = shell ? shell[2] : command;
-  if (!script.split(/\s*(?:;|&&|\|\||\||\n)\s*/).some(part => ACTION_COMMAND.test(part.trim()))) return null;
-  return createHash('sha256').update(JSON.stringify(['action', command, String(output)])).digest('hex');
-}
-
 /** 读取回合结束时的实际状态；文件内容指纹能识别同一脏文件再次修改。
- * extra.roots 是本单命令实际进过的其他 git 仓，extra.since 是本单开工时刻（毫秒），extra.runsDir 与 extra.runId 用来数推送回执。 */
+ * extra.roots 是本单命令实际进过的其他 git 仓，extra.startHeads 是开工时各 worktree 的 HEAD，extra.runsDir 与 extra.runId 用来数推送回执。 */
 export function readContinuationState(cwd, reportPath, brief = '', yielded = null, priorReport, gitRunner = null, extra = {}) {
   let report = '';
   let checkpoint = '';
@@ -154,7 +151,7 @@ export function readContinuationState(cwd, reportPath, brief = '', yielded = nul
   const acceptance = acceptanceResult(brief, report, yielded, priorReport === null ? report : priorReport);
   const externalWait = detectExternalWait(report, acceptance, yielded);
   return { conclusion, report, checkpoint, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex'),
-    roots: workRootsState(extra.roots, extra.since ?? 0), receipts: pushReceiptCount(extra.runsDir, extra.runId) };
+    roots: workRootsState(extra.roots, extra.startHeads), receipts: pushReceiptCount(extra.runsDir, extra.runId) };
 }
 
 // Stable observation IDs: do not count timestamp churn or arbitrary report reads.
@@ -193,10 +190,10 @@ export function continuationProgress(before, after) {
   // Evidence is a supervisor-observed, deduplicated receipt count, not report prose.
   const evidence = (after.observationCount ?? 0) > (before.observationCount ?? 0);
   const stage = (after.stageIndex ?? 0) > (before.stageIndex ?? 0);
-  // 两边都有的仓比指纹；这一轮才见到的仓没有基线可比，只看开工以来它有没有被动过。
+  // 两边都有的仓比指纹；这一轮才见到的仓，只有开工时记过它的 HEAD 且现在变了才算，否则只立基线。
   const rootsBefore = before.roots && typeof before.roots === 'object' ? before.roots : {};
   const rootsAfter = after.roots && typeof after.roots === 'object' ? after.roots : {};
-  const workRoots = Object.entries(rootsAfter).some(([root, now]) => root in rootsBefore ? rootsBefore[root].fingerprint !== now.fingerprint : now.active);
+  const workRoots = Object.entries(rootsAfter).some(([root, now]) => root in rootsBefore ? rootsBefore[root].fingerprint !== now.fingerprint : Boolean(now.startHead && now.head && now.head !== now.startHead));
   const pushes = (after.receipts ?? 0) > (before.receipts ?? 0);
   return { progress: commits || files || workRoots || pushes || acceptance || externalWait || evidence || stage, commits, files, workRoots, pushes, report, acceptance, externalWait, externalWaitExempt, evidence, stage };
 }

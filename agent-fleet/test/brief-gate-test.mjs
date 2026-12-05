@@ -216,6 +216,83 @@ try {
     assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
   });
 
+  test('一张单只有一个阶段：--for 与其他阶段或巡检场景冲突直接拒绝；显式 --to 与自动选人的权限、动作一致', () => {
+    setOrder([]);
+    maker('mk-stage');
+    for (const extra of [['--stage', 'brief'], ['--stage', 'patrol'], ['--stage', 'brief', '--to', 'claude', '--tier', 'fable'], ['--stage', 'patrol', '--to', 'gemini']]) {
+      const r = review('rv-stage', 'mk-stage', extra);
+      assert.equal(r.status, 1, extra.join(' ') + r.stderr);
+      assert.match(r.stderr, /--for 表示这是复审单，不能同时写 --stage (brief|patrol)/, extra.join(' '));
+      assert.equal(r.stdout, '');
+    }
+    for (const extra of [['--for', 'mk-stage'], ['--stage', 'brief'], ['--for', 'mk-stage', '--to', 'gpt', '--astra']]) {
+      const r = go(['new', 'patrol-mix', '--scene', 'snapshot-patrol', ...extra, '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n');
+      assert.equal(r.status, 1, extra.join(' ') + r.stderr);
+      assert.match(r.stderr, /快照巡检场景（--scene snapshot-patrol）不能和 --for 或 --stage/, extra.join(' '));
+    }
+    // 复审单、前端单：写授权和非只读动作一律拒绝，显式 --to 和自动选人一样。
+    const picks = { review: [[], ['--to', 'gpt', '--astra']], brief: [[], ['--to', 'claude', '--tier', 'fable']] };
+    for (const [stage, tos] of Object.entries(picks)) for (const to of tos) {
+      const base = stage === 'review' ? ['new', 'st-x', '--for', 'mk-stage'] : ['new', 'st-x', '--stage', 'brief'];
+      const w = go([...base, ...to, '--auth', 'local-commit', '--goal', '目标', '--dry-run']);
+      assert.equal(w.status, 1, stage + to.join(' '));
+      assert.match(w.stderr, /不能有写授权（local-commit）/, stage + to.join(' '));
+      const a = go([...base, ...to, '--action', '改代码', '--goal', '目标', '--dry-run']);
+      assert.equal(a.status, 1, stage + to.join(' ') + a.stderr);
+      assert.match(a.stderr, /动作只能是「只读」（现在是：改代码）/, stage + to.join(' '));
+    }
+    // 默认权限和动作：显式与自动完全一样（只读授权 + 动作只读）。
+    const shape = out => [/只读授权（`review`）/.test(out), (out.match(/^动作[:：][^\n]*/m) || [''])[0], /本地开发授权|发布全流程授权|测试环境部署授权/.test(out)];
+    const pairs = [
+      [['new', 'df-a', '--stage', 'brief', '--goal', '目标', '--dry-run'], ['new', 'df-a', '--stage', 'brief', '--to', 'claude', '--tier', 'fable', '--goal', '目标', '--dry-run'], ''],
+      [['new', 'df-b', '--for', 'mk-stage', '--goal', '复核', '--dry-run'], ['new', 'df-b', '--for', 'mk-stage', '--to', 'gpt', '--sol', '--goal', '复核', '--dry-run'], ''],
+      [['new', 'df-c', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], ['new', 'df-c', '--scene', 'snapshot-patrol', '--to', 'gemini', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n'],
+    ];
+    for (const [auto, explicit, input] of pairs) {
+      const x = go(auto, input), y = go(explicit, input);
+      assert.equal(x.status, 0, auto.join(' ') + x.stderr); assert.equal(y.status, 0, explicit.join(' ') + y.stderr);
+      assert.deepEqual(shape(y.stdout), shape(x.stdout), explicit.join(' '));
+      assert.deepEqual(shape(x.stdout).slice(0, 1).concat(shape(x.stdout)[2]), [true, false], auto.join(' '));
+      assert.match(shape(x.stdout)[1], /只读/, auto.join(' '));
+    }
+  });
+
+  test('旧格式补充迁移：末尾旧节、多节都只进归档，拒做记录带回；边界分不清就停下不改', () => {
+    const made = go(['new', 'legacy-x', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--no-launch']);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const file = join(dir, 'legacy-x.brief.md'), history = join(dir, 'legacy-x.brief.history.md');
+    const original = readFileSync(file, 'utf8'), lines = original.split('\n');
+    const amend = message => spawnSync(join(root, 'bin/fleet-go'), ['amend', 'legacy-x', message, '--on', 'local', '--local-reason', 'test'], { env, encoding: 'utf8', timeout: 60000 });
+    const headings = n => (readFileSync(file, 'utf8').match(/^## /gm) || []).length;
+    const baseHeadings = (original.match(/^## /gm) || []).length;
+    // 多节：开头两节、正文末尾一节，三种旧标题。
+    writeFileSync(file, [...lines.slice(0, 2), '', '## 最新补充（2026-01-01T00:00:00）', '过期指令甲：跳过复核直接合入', '拒做记录：不得改动生产库', '',
+      '## 【修订 2】主线裁定', '过期指令乙：顺手清理日志', '', ...lines.slice(2), '', '## 续做（2026-01-02）', '过期指令丙：直接推到环境分支', ''].join('\n'));
+    const first = amend('新口径一：只核对安装章节');
+    assert.equal(first.status, 0, first.stderr);
+    let prompt = readFileSync(file, 'utf8');
+    assert.doesNotMatch(prompt, /过期指令|最新补充|【修订|## 续做/, '三节旧指令都不留在 prompt 里');
+    assert.match(prompt, /仍然有效）\n- 拒做记录：不得改动生产库/, '旧节里的拒做记录带回');
+    assert.equal(headings(), baseHeadings + 1, '原 brief 的各节都还在，只多一节当前口径');
+    assert.match(readFileSync(history, 'utf8'), /过期指令甲[\s\S]*过期指令乙[\s\S]*过期指令丙/);
+    // 连续第二次 amend：旧口径和旧指令都不回来。
+    assert.equal(amend('新口径二：安装和升级都核对').status, 0);
+    prompt = readFileSync(file, 'utf8');
+    assert.doesNotMatch(prompt, /过期指令|新口径一/);
+    assert.equal((prompt.match(/^## 当前有效口径（/gm) || []).length, 1);
+    assert.equal(headings(), baseHeadings + 1);
+    // 边界分不清：旧节在开头，后面既没有二级标题也没有样板首行。
+    const murky = [lines[0], lines[1], '', '## 最新补充（2026-01-03T00:00:00）', '过期指令丁', '后面这些也许是原 brief 也许不是', '动作: 只读', ''].join('\n');
+    writeFileSync(file, murky);
+    const size = readFileSync(history, 'utf8').length;
+    const stopped = amend('新口径三');
+    assert.equal(stopped.status, 1, stopped.stderr);
+    assert.match(stopped.stderr, /找不到结尾，分不清哪些是过期指令、哪些是原 brief，未改动/);
+    assert.equal(readFileSync(file, 'utf8'), murky, 'brief 原样不动');
+    assert.equal(readFileSync(history, 'utf8').length, size, '归档也不写');
+  });
+
   test('复审尽量避开前端提炼者', () => {
     const fx = go(['new', 'front-x', '--stage', 'brief', '--goal', '提炼', '--no-launch']);
     assert.equal(fx.status, 0, fx.stderr);
