@@ -222,7 +222,7 @@ function commitInstructions(text) {
 function commitRequired(brief) {
   const authBlock = /## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/;
   const auth = commitInstructions(brief.match(authBlock)?.[1] || '');
-  if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-prod)\b|`(?:local-commit|deploy-prod)`/m.test(sentence))) return false;
+  if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-test|deploy-prod)\b|`(?:local-commit|deploy-test|deploy-prod)`/m.test(sentence))) return false;
   const instructions = commitInstructions(brief);
   // 实际全局禁令优先；仅限制目标分支或推送的句子不禁止本地提交。
   if (instructions.some(sentence => /(?:禁止|不得|不允许|本单不(?:做|进行)?)\s*(?:任何\s*)?(?:(?:git|本地|代码)\s*)?(?:在本地分支)?提交(?:\s*(?:代码|改动))?(?=\s*(?:$|[，,、]))/i.test(sentence))) return false;
@@ -644,7 +644,7 @@ export async function judgeContinuation({ brief, report, finalReply, judge, yiel
   if (yielded) return { decision: 'done', reason: '显式 yield，不自动续做' };
   const questions = { deliverable: {
     type: 'choice',
-    instructions: '提交哈希仅在授权含 local-commit 或 deploy-prod 且正文明确要求提交时适用。仅当明确缺少 brief 要求的文件、报告必需节、提交哈希或读回结果时选对应项；覆盖未穷尽、可补证、未确认或只是部分完成都选 done。无法确定也选 done。',
+    instructions: '提交哈希仅在授权含 local-commit、deploy-test 或 deploy-prod 且正文明确要求提交时适用。仅当明确缺少 brief 要求的文件、报告必需节、提交哈希或读回结果时选对应项；覆盖未穷尽、可补证、未确认或只是部分完成都选 done。无法确定也选 done。',
     criteria: { done: '没有明确缺失的硬性产物', file: '缺少 brief 要求的文件', section: '缺少报告必需节', ...(commitRequired(brief) ? { commit: '缺少已授权且明确要求的提交哈希' } : {}), readback: '缺少要求的读回结果' },
   } };
   try {
