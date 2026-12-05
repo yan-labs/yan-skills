@@ -64,6 +64,18 @@ const reset = () => writeFileSync(calls, '');
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log('PASS - '+name); }
 try {
+  test('许愿块默认拼入所有派单，可显式关闭且关闭参数传给 fleet code', () => {
+    for (const to of ['gpt', 'grok', 'gemini']) {
+      const r = run(['new', 'ambition-' + to, '--to', to, '--goal', '性能优化', '--dry-run']);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal((r.stdout.match(/## 许愿式高目标/g) || []).length, 1);
+      assert.match(r.stdout, /make this 100x faster/);
+    }
+    const r = run(['new', 'mechanical', '--to', 'gpt', '--goal', '机械操作', '--no-ambition', '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /## 许愿式高目标/);
+    assert.match(r.stderr, /--no-ambition/);
+  });
   test('status 忽略无 runId 和损坏的本地 JSON',()=> {
     const runs=join(temp,'status-local-runs'); mkdirSync(runs);
     writeFileSync(join(runs,'quota.json'),JSON.stringify({status:'done'}));
