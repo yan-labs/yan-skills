@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import base64
 from clean import report_roots
+import routing
 import json
 import os
 import re
@@ -254,6 +255,13 @@ else:
             if result.stdout.strip() == 'written': synced.append(str(item) + ('（覆盖）' if mode == 'overwrite' else ''))
     return synced
 
+def probe_kind(meta):
+    """远端就绪检查按通道探测：agy 订阅单探 agy；经 Kollab 网关的 Gemini 单只看网关凭据在不在，不要求远端装了 agy。"""
+    if meta.get('to') != 'gemini':
+        return meta.get('to')
+    return 'gemini-api' if routing.gateway_route('gemini', meta.get('model')) else 'gemini-sub'
+
+
 def preflight(meta, paths):
     if not REMOTE_HOME or not REMOTE_BIN: return 'Mini 路径未配置（FLEET_MINI_HOME、FLEET_MINI_BIN）'
     script = PATH_FIX + REMOTE_FLEET + """import base64,json,os,pathlib,shutil,subprocess,sys
@@ -276,10 +284,10 @@ for record in (pathlib.Path(p['home'])/'.agent-fleet/runs').glob('*.json'):
   finally: os.unlink(tmp)
  except (OSError,ValueError,TypeError): pass
 missing=[x for x in p['paths'] if not pathlib.Path(x).exists()]; tools=[t for t in p.get('commands',[]) if not shutil.which(t)]
-kind=p['kind']; binary=remote_fleet(p['bin']); root=binary.parent.parent; envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY'}
+kind=p['kind']; binary=remote_fleet(p['bin']); root=binary.parent.parent; envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY','gemini-api':'KOLLAB_PROD_API_KEY'}
 timed_out=False
 try:
- if kind in ('gemini','gemini-sub'):
+ if kind=='gemini-sub':
   cmd=[os.environ.get('FLEET_AGY_BIN','agy'),'--help']
  elif kind=='claude':
   cmd=['claude','auth','status']
@@ -307,7 +315,7 @@ print(json.dumps({'missing':missing,'ready':ready,'tools':tools,'timed_out':time
         text = Path(meta['brief']).read_text() if meta.get('brief') and Path(meta['brief']).is_file() else ''
     except OSError:
         text = ''
-    payload = {'paths': [remote_path(expand_path(p)) for p in inputs], 'kind': meta['to'], 'bin': REMOTE_BIN, 'home': REMOTE_HOME, 'commands': required_commands(text)}
+    payload = {'paths': [remote_path(expand_path(p)) for p in inputs], 'kind': probe_kind(meta), 'bin': REMOTE_BIN, 'home': REMOTE_HOME, 'commands': required_commands(text)}
     try:
         try:
             synced = sync_reports(meta, [*([meta['body']] if meta.get('body') else []), *inputs])

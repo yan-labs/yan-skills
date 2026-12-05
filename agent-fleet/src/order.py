@@ -20,7 +20,8 @@ ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub'
            'global': '全局'}
 STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
-TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'jev': 'jev'}
+# gemini 是 agy 订阅通道；gemini-api 是经 Kollab 网关的 Gemini（Neon 等），额度和停用状态各管各的。
+TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-api': 'gemini', 'jev': 'jev'}
 NO_LIMIT = '用户另说'
 HEADER = ('执行者', '状态', '有效至', '原因与用户原话')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
@@ -31,7 +32,7 @@ MIN_RESET_SECONDS = 600
 # order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
 ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
-                  (r'^agy', 'gemini-sub'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway-(?:copy|bulk)|gemini', 'gemini'), (r'^jev', 'jev')]
+                  (r'^agy', 'gemini-sub'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway(?:-(?:copy|bulk|neon|argon))?$|gemini', 'gemini'), (r'^jev', 'jev')]
 QUOTA_RULES = {
     'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
     'openai-api': {'reset': ['fields', 'try_again', 'none'], 'label': 'OpenAI API 额度'},
