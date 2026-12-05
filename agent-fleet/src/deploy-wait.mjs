@@ -12,6 +12,34 @@ export function deploymentSpec(text) {
   return s;
 }
 
+// Inspect immutable image identities reported by Ready pods of this Deployment.
+async function runningRevision(s, d, image, json) {
+  const get = (resource, object = []) => json('kubectl', [
+    '--context', s.context, '--namespace', s.namespace, 'get', resource, ...object, '-o', 'json'
+  ]);
+  if (!d.metadata.uid) return null;
+  const sets = await get('replicasets');
+  const owners = new Set(sets.items.filter(rs => rs.metadata.ownerReferences?.some(
+    ref => ref.controller && ref.uid === d.metadata.uid)).map(rs => rs.metadata.uid));
+  const pods = (await get('pods')).items.filter(p => !p.metadata.deletionTimestamp &&
+    p.metadata.ownerReferences?.some(ref => ref.controller && owners.has(ref.uid)));
+  if (pods.length !== (d.spec.replicas ?? 1)) return null;
+  const digests = new Set();
+  for (const pod of pods) {
+    const actual = pod.status?.containerStatuses?.find(c => c.name === s.container);
+    if (!actual?.ready || pod.spec.containers.find(c => c.name === s.container)?.image !== image) return null;
+    const ref = actual.imageID?.replace(/^docker-pullable:\/\//, '');
+    if (!ref?.startsWith(s.image + '@') || !/^sha256:[a-f0-9]{64}$/.test(ref.slice(s.image.length + 1))) return null;
+    digests.add(ref);
+  }
+  if (digests.size !== 1) return null;
+  const config = await json('crane', ['config', [...digests][0]]);
+  const revision = config.config?.Labels?.['org.opencontainers.image.revision'];
+  if (!sha.test(revision)) return null;
+  const final = await get('deployment', [s.deployment]);
+  return final.metadata.uid === d.metadata.uid && final.metadata.generation === d.metadata.generation ? revision : null;
+}
+
 export async function observeDeployment(s, json) {
   let revision;
   if (s.jenkins) {
@@ -31,7 +59,10 @@ export async function observeDeployment(s, json) {
     if (!n || st.observedGeneration !== d.metadata.generation ||
         [st.updatedReplicas,st.availableReplicas,st.replicas].some(v => v !== n)) return null;
     const image = d.spec.template.spec.containers.find(c => c.name === s.container)?.image;
-    if (image?.startsWith(s.image + ':')) revision = image.slice(s.image.length + 1);
+    if (image?.startsWith(s.image + ':')) {
+      revision = image.slice(s.image.length + 1);
+      if (!sha.test(revision)) revision = await runningRevision(s, d, image, json);
+    }
   }
   if (!sha.test(revision)) return null;
   const comparison = await json('gh', ['api', `repos/${s.repo}/compare/${s.sha}...${revision}`, '--jq', '.status | @json']);
