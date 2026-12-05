@@ -25,6 +25,7 @@ import {
   collectAssistantText,
   DEFAULT_EXECUTOR_SYSTEM_PROMPT,
   DEFAULT_GEMINI_EFFORT,
+  DEFAULT_NEON_EFFORT,
   resolveSuccessfulResult,
   resolveTaskEffort,
 } from '../src/run-task.mjs';
@@ -527,6 +528,11 @@ assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-copy' }) === 'xhigh', 
 assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-bulk', effort: 'low' }) === 'low', 'Gemini 友好模型支持 --low 覆盖默认 xhigh');
 assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-copy', effort: 'high' }) === 'high', 'Gemini 友好模型支持 --high 覆盖默认 xhigh');
 assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-copy', effort: 'xhigh' }) === 'xhigh', 'Gemini 友好模型支持 --xhigh 显式指定');
+assert(DEFAULT_NEON_EFFORT === 'high', 'Neon 默认思考档位为 high');
+assert(resolveTaskEffort({ resolvedModel: 'gemini-4-neon' }) === 'high', 'Neon 模型默认 high');
+assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-neon', config: { 'kollab-gateway-neon': { model: 'gemini-4-neon' } } }) === 'high', 'Neon 路由默认 high');
+assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway', config: { 'kollab-gateway': { model: 'gemini-4-neon' } } }) === 'high', '默认网关指向 Neon 时也是 high');
+assert(resolveTaskEffort({ resolvedModel: 'gemini-4-neon', effort: 'xhigh' }) === 'xhigh', 'Neon 可显式指定 xhigh');
 assert(resolveTaskEffort({ friendlyModel: 'claude-sonnet', resolvedModel: 'claude-sonnet-4-6' }) === undefined, '非 Gemini 模型未传 effort 时保持 undefined');
 
 finish();
