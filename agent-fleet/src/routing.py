@@ -31,6 +31,17 @@ HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|
 ESCALATE_AFTER = 2
 
 
+def gateway_route(to, model):
+    """--to gemini 的单最终走哪条 Kollab 网关路由：返回标准路由名；走 agy 订阅返回 None。
+    这是唯一的判定处，远端就绪探测、调遣令通道和最终派发命令都用它，避免探测与执行各判各的。
+    指向 Neon 的旧别名（裸的 kollab-gateway、kollab-gateway-argon）统一解析成 kollab-gateway-neon；
+    其余按 fleet copy 的规则：路由名以 kollab-gateway- 开头才走网关。"""
+    if to != 'gemini':
+        return None
+    route = 'kollab-gateway-neon' if model in NEON_ROUTES else str(model or '')
+    return route if route.startswith('kollab-gateway-') else None
+
+
 def identity(meta):
     """把任务元数据归到候选名；认不出的返回 None（不参与排除）。"""
     to = (meta or {}).get('to')

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import base64
 from clean import report_roots
+import routing
 import json
 import os
 import re
@@ -258,7 +259,7 @@ def probe_kind(meta):
     """远端就绪检查按通道探测：agy 订阅单探 agy；经 Kollab 网关的 Gemini 单只看网关凭据在不在，不要求远端装了 agy。"""
     if meta.get('to') != 'gemini':
         return meta.get('to')
-    return 'gemini-api' if str(meta.get('model') or '').startswith('kollab-gateway') else 'gemini-sub'
+    return 'gemini-api' if routing.gateway_route('gemini', meta.get('model')) else 'gemini-sub'
 
 
 def preflight(meta, paths):

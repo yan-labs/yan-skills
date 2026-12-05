@@ -48,6 +48,25 @@ with tempfile.TemporaryDirectory() as tmp:
     go = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(go)
     cmd = go.command({'to': 'gemini', 'name': 'research', 'brief': '/tmp/b', 'report': '/tmp/r', 'type': 'research'})
+    # 回归（rv-94b）：指向 Neon 的旧别名，探测结果和最终派发命令必须是同一个判定。
+    # 最终 runner（bin/agent-fleet.mjs 的 fleet copy）只把以 kollab-gateway- 开头的 --model 送进网关，其余落到 agy。
+    runner_source = (root / 'bin/agent-fleet.mjs').read_text()
+    assert "options.flags.model?.startsWith('kollab-gateway-')" in runner_source, 'fleet copy 的网关判定变了，这条回归要跟着改'
+    for alias in ('kollab-gateway', 'kollab-gateway-argon', 'kollab-gateway-neon'):
+        alias_meta = {'to': 'gemini', 'name': 'alias', 'brief': '/tmp/b', 'report': '/tmp/r', 'model': alias}
+        alias_cmd = go.command(alias_meta)
+        sent = alias_cmd[alias_cmd.index('--model') + 1]
+        assert sent == 'kollab-gateway-neon', (alias, sent)
+        assert sent.startswith('kollab-gateway-'), '派发命令里的路由名必须能进 runner 的网关分支'
+        assert alias_cmd[:2] == ['fleet', 'copy'] and '--type' not in alias_cmd and '--agent-mode' not in alias_cmd
+        assert mini.probe_kind(alias_meta) == 'gemini-api', alias
+        assert go.order_key('gemini', alias) == 'gemini-api', alias
+    # 反向：不带路由名、或路由名进不了 runner 网关分支的，探测和通道都按 agy 订阅。
+    for model in (None, '', 'gemini-4-neon', 'kollab-gatewayx'):
+        assert mini.probe_kind({'to': 'gemini', 'model': model}) == 'gemini-sub', model
+        assert go.order_key('gemini', model) == 'gemini', model
+        assert not go.via_gateway('gemini', model), model
+    assert go.via_gateway('gemini', 'kollab-gateway-copy') and mini.probe_kind({'to': 'gemini', 'model': 'kollab-gateway-copy'}) == 'gemini-api'
     assert cmd[cmd.index('--type') + 1] == 'research'
     out = io.StringIO()
     with patch.dict(os.environ, {'HOME': str(local), 'AGENT_FLEET_LEDGER': str(local / 'missing-ledger')}), \

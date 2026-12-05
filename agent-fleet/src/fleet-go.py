@@ -831,7 +831,7 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
 
 def via_gateway(to, model):
     """--to gemini 且指定了 Kollab 网关路由（Neon 等）：走网关而不是 agy 订阅。"""
-    return to == 'gemini' and str(model or '').startswith('kollab-gateway')
+    return bool(routing.gateway_route(to, model))
 
 
 def order_key(to, model=None):
@@ -871,7 +871,8 @@ def command(meta):
         args.append('--no-fast')
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
     if meta.get('model'):
-        args.extend(['--model', meta['model']])
+        # 网关单带标准路由名：旧别名（裸的 kollab-gateway 等）在这里换成 fleet copy 认得的 kollab-gateway-neon。
+        args.extend(['--model', routing.gateway_route(to, meta['model']) or meta['model']])
     return args
 
 
