@@ -1,11 +1,10 @@
 import { acquireSlot, queueRecord, setSlotState } from './queue.mjs';
-import { duration, localCondition, resolveYield, writeYield, parkDeadline, sayWakeStatus, parkTimeoutResult } from './yield.mjs';
+import { duration, localCondition, resolveYield, writeYield, parkDeadline, renewObjectiveWait, sayWakeStatus, parkTimeoutResult } from './yield.mjs';
 
 // At an SDK turn boundary, Fleet owns the wait. Don't start another query or
 // deliver a wake prompt until the slot is back in running.
 export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping }) {
   const parkedAt = Date.now();
-  const deadline = parkDeadline(entry);
   const target = entry.until.startsWith('after:') ? entry.at + duration(entry.until.slice(6))
     : entry.until.startsWith('at:') ? Date.parse(entry.until.slice(3)) : Infinity;
   const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000;
@@ -25,12 +24,14 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
       break;
     }
     const checkedAt = Date.now();
+    renewObjectiveWait(entry, checkedAt);
+    const deadline = parkDeadline(entry);
     result = await idle(Math.max(0, deadline - checkedAt), signal =>
       localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd, signal }));
     pump();
     if (stopping()) break;
     if (messages.length) continue; // a reply during a probe takes precedence
-    if (result || Date.now() >= deadline) break;
+    if (result || (Date.now() >= deadline && !renewObjectiveWait(entry))) break;
     await idle(Math.max(0, Math.min(checkedAt + interval, target, deadline) - Date.now()));
   }
   if (stopping()) return stopped();
