@@ -643,10 +643,15 @@ BRIEF_BLOCKERS = {
 }
 
 
-def brief_blockers(errors):
+def brief_blockers(errors, review=False, free_action=False):
     if os.environ.get('FLEET_BRIEF_GATE') == 'warn':
         return []
-    return [e for e in errors if e.startswith(tuple(BRIEF_BLOCKERS))]
+    # 复核单只读：不要求可写路径和推送分支。
+    skip = ('入口缺少可写路径', '入口缺少分支') if review else ()
+    # --action 允许用自然语言描述动作（宽松模式的既有约定）；只有新建时正文里自己写的动作行才要求合法词，
+    # amend、relaunch 不因旧 brief 里的自然语言动作被拦。
+    if free_action: skip += ('动作行含未知或空动作',)
+    return [e for e in errors if e.startswith(tuple(BRIEF_BLOCKERS)) and not e.startswith(skip or ('\0',))]
 
 
 def blocker_report(blockers):
@@ -658,7 +663,7 @@ def blocker_report(blockers):
     return '\n'.join(lines)
 
 
-def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False):
+def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True):
     secrets = list(secret_findings(text))
     if secrets:
         raise ValueError('\n'.join(secrets))
@@ -666,7 +671,7 @@ def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=
         check_sensitive_actions(text, auth, sensitive_text, review)
     errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
     if errors and not strict_dispatch():
-        blockers = brief_blockers(errors)
+        blockers = brief_blockers(errors, review, free_action)
         warnings = [e for e in errors if not e.startswith(('示例', '缺授权块')) and e not in blockers]
         if warnings:
             print('提示：' + '；'.join(warnings).replace('\n', ' '), file=sys.stderr)
@@ -2911,7 +2916,7 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review,
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry),
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
