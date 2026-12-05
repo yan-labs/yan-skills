@@ -198,7 +198,7 @@ async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
   const result = await runTask({ friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice']), copyVoice, reroute, effort, reportPath: flags.report, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
-    attachedRunId: flags.attach && ['openai-responses', 'gemini-generate'].includes(config[flags.model]?.protocol) ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
+    attachedRunId: flags.attach && config[flags.model]?.protocol === 'openai-responses' ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
   process.exitCode = buildBrief(result, outputOptions(flags, config)).verdict === 'ok' ? 0 : 1;
