@@ -308,7 +308,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const snapshot = { ...previous, at, target };
     save(probe, snapshot);
     const api = async path => {
-      const { stdout } = await promisify(execFile)('gh', ['api', `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
+      const { stdout } = await promisify(execFile)('gh', ['api', '--cache', '90s', `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
       return JSON.parse(stdout);
     };
     try {
