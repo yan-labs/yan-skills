@@ -1,11 +1,11 @@
 import { acquireSlot, queueRecord, setSlotState } from './queue.mjs';
-import { duration, localCondition, resolveYield, writeYield } from './yield.mjs';
+import { duration, localCondition, resolveYield, writeYield, parkDeadline, sayWakeStatus, parkTimeoutResult } from './yield.mjs';
 
 // At an SDK turn boundary, Fleet owns the wait. Don't start another query or
 // deliver a wake prompt until the slot is back in running.
 export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping }) {
   const parkedAt = Date.now();
-  const deadline = entry.at + entry.timeoutMs;
+  const deadline = parkDeadline(entry);
   const target = entry.until.startsWith('after:') ? entry.at + duration(entry.until.slice(6))
     : entry.until.startsWith('at:') ? Date.parse(entry.until.slice(3)) : Infinity;
   const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000;
@@ -21,7 +21,7 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
     if (messages.length) {
       result = messages.some(message => message.type === 'ask')
         ? { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' }
-        : { status: 'done', reason: 'say' };
+        : { status: sayWakeStatus(entry.until), reason: 'say' };
       break;
     }
     const checkedAt = Date.now();
@@ -34,7 +34,7 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
     await idle(Math.max(0, Math.min(checkedAt + interval, target, deadline) - Date.now()));
   }
   if (stopping()) return stopped();
-  result ??= { status: 'timeout' };
+  result ??= parkTimeoutResult(entry);
   if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager') {
     resolveYield(runId, entry, result);
     const blocked = writeYield(runId, { type: 'blocked', need: 'input', what: `同条件第二次超时：${entry.until}`,
