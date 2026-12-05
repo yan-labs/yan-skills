@@ -1,0 +1,96 @@
+"""Deployment smoke uses real CLIs without testing live dispatch policy."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+RELEASE = Path(__file__).resolve().parents[2]
+DEPLOY = runpy.run_path(str(RELEASE / 'agent-fleet/bin/fleet-deploy'))
+
+
+class DeployTest(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.runtime = self.root / 'runtime'
+        self.runtime.mkdir()
+        self.runs = self.root / 'runs'
+        self.runs.mkdir()
+        self.order = self.root / 'order.md'
+        self.rejects = self.root / 'rejections.jsonl'
+        stack.enter_context(patch.dict(os.environ, {
+            'HOME': str(self.root),
+            'AGENT_FLEET_RUNS_DIR': str(self.runs),
+            'AGENT_FLEET_ORDER_FILE': str(self.order),
+            'AGENT_FLEET_GATE_REJECTS': str(self.rejects),
+            'FLEET_NO_ARCHIVE_SWEEP': '1',
+        }))
+        stack.enter_context(patch.dict(DEPLOY['smoke'].__globals__, {'RUNTIME': self.runtime}))
+
+    def test_smoke_passes_but_real_dispatch_still_refuses(self):
+        quota = self.runs / 'codex-quota.json'
+        command = [RELEASE / 'agent-fleet/bin/fleet-go', 'new', 'quota-guard-test',
+                   '--scene', 'none', '--to', 'gpt', '--goal', '核对闸门。', '--action', '只读',
+                   '--on', 'local', '--local-reason', 'test fixture']
+        cases = [
+            ('quota only', '| codex | 正常 | — | |\n', 100, 'Codex 订阅额度已耗尽'),
+            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 'Codex 订阅额度已耗尽'),
+            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, 'codex 当前「停用」'),
+            ('global stop', '| 全局 | 停用 | — | 测试 |\n', 0, '全局 当前「停用」'),
+        ]
+        for case, order, percent, reason in cases:
+            with self.subTest(case=case):
+                self.order.write_text(order, encoding='utf-8')
+                quota.write_text(json.dumps({'usedPercent': percent, 'resetsAt': time.time() + 3600}))
+                self.rejects.unlink(missing_ok=True)
+                with contextlib.redirect_stdout(io.StringIO()) as shell:
+                    DEPLOY['smoke'](RELEASE)
+                self.assertIn('fleet-go new --dry-run OK', shell.getvalue())
+                self.assertFalse(self.rejects.exists(), 'smoke wrote to the live rejection log')
+                self.assertEqual(list(self.runtime.iterdir()), [], 'smoke fixture not cleaned up')
+                # --no-launch still takes the real new gate path, with no model
+                # call even if a regression accidentally lets it through.
+                for mode in (['--dry-run'], ['--no-launch']):
+                    result = subprocess.run(command + mode, capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr)
+                self.assertEqual(self.order.read_text(encoding='utf-8'), order)
+                self.assertEqual(set(self.runs.iterdir()), {quota})
+                self.assertFalse((self.root / '.agent-fleet/reports').exists())
+
+    def test_install_rejects_dependency_symlink(self):
+        active = self.runtime / 'current'
+        active.mkdir()
+        modules = active / 'node_modules'
+        modules.mkdir()
+        sentinel = modules / 'sentinel'
+        sentinel.write_text('unchanged')
+
+        def unpack(command, **kwargs):
+            if command[0] == 'git':
+                Path(command[-2]).touch()
+            elif command[0] == 'tar':
+                package = Path(command[-1]) / 'agent-fleet'
+                package.mkdir()
+                (package / 'pnpm-lock.yaml').touch()
+                (package / 'node_modules').symlink_to(modules)
+            else:
+                self.fail(f'unexpected command: {command[0]}')
+
+        with patch('subprocess.run', side_effect=unpack):
+            with self.assertRaisesRegex(ValueError, 'stage 已包含 node_modules'):
+                DEPLOY['prepare'](self.root, 'a' * 40)
+        self.assertEqual(sentinel.read_text(), 'unchanged')
+        self.assertEqual(list(self.runtime.iterdir()), [active])
+
+
+if __name__ == '__main__':
+    unittest.main()

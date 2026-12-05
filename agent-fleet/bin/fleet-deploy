@@ -50,9 +50,6 @@ def smoke(release):
         ([fleet, "--version"], "fleet --version"),
         ([fleet_go, "--help"], "fleet-go --help"),
         ([fleet, "status", "--json"], "fleet status --json"),
-        ([fleet_go, "new", "fleet-runtime-smoke", "--to", "gpt", "--scene", "none",
-          "--action", "只读", "--goal", "核对版本。", "--on", "local",
-          "--local-reason", "仅在本机预览 brief", "--dry-run"], "fleet-go new --dry-run"),
     ]
     for command, label in commands:
         result = subprocess.check_output(command, cwd=package, stdin=subprocess.DEVNULL, text=True)
@@ -61,13 +58,29 @@ def smoke(release):
             if not isinstance(rows, list):
                 raise ValueError("fleet status --json 应返回任务数组")
             summary = f"{len(rows)} 条记录"
-        elif label.endswith("--dry-run"):
-            if "REPORT:" not in result:
-                raise ValueError("dry-run 未生成 brief")
-            summary = next(line for line in result.splitlines() if line.startswith("归类"))
         else:
             summary = result.splitlines()[0]
         print(f"{label} OK  {summary}", flush=True)
+
+    # Test brief generation, not today's dispatch eligibility. Keep both the
+    # order and quota fixture private to the preview subprocess.
+    with tempfile.TemporaryDirectory(prefix=".smoke-", dir=RUNTIME) as home:
+        state = Path(home) / ".agent-fleet"
+        state.mkdir()
+        (state / "dispatch-order.md").write_text("| codex | 正常 | — | |\n", encoding="utf-8")
+        env = {"HOME": home, "PATH": os.pathsep.join((str(package / "bin"), os.environ.get("PATH", os.defpath)))}
+        result = subprocess.check_output(
+            [fleet_go, "new", "fleet-runtime-smoke", "--to", "gpt", "--scene", "none",
+             "--action", "只读", "--goal", "核对版本。", "--on", "local",
+             "--local-reason", "仅在本机预览 brief", "--dry-run"],
+            cwd=package, env=env, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+        )
+        if not any(line.startswith("REPORT:") for line in result.splitlines()):
+            raise ValueError("dry-run 未生成 brief")
+        summary = next((line for line in result.splitlines() if line.startswith("归类")), None)
+        if summary is None:
+            raise ValueError("dry-run 未生成路由归类")
+        print(f"fleet-go new --dry-run OK  {summary}", flush=True)
 
 
 def prepare(repo, commit):
@@ -87,9 +100,14 @@ def prepare(repo, commit):
         subprocess.run(["tar", "-xf", archive, "-C", stage], check=True)
         archive.unlink()
         package = stage / "agent-fleet"
-        if not (package / "pnpm-lock.yaml").is_file():
-            raise ValueError("该提交缺少 pnpm-lock.yaml")
-        subprocess.run(["pnpm", "install", "--frozen-lockfile"], cwd=package, check=True)
+        if package.is_symlink() or not (package / "pnpm-lock.yaml").is_file():
+            raise ValueError("发布包必须是 stage 内含 pnpm-lock.yaml 的实体目录")
+        # pnpm can follow a node_modules symlink or adopt a parent workspace.
+        # Start from an empty local dependency tree and install standalone.
+        modules = package / "node_modules"
+        if modules.exists() or modules.is_symlink():
+            raise ValueError("stage 已包含 node_modules；拒绝安装，以免改写其他版本的依赖")
+        subprocess.run(["pnpm", "install", "--frozen-lockfile", "--ignore-workspace"], cwd=package, check=True)
         settings = RUNTIME.parent / ".env"
         if settings.is_file():
             with settings.open("rb") as source, os.fdopen(
