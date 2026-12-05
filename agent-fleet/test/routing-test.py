@@ -69,15 +69,28 @@ class RoutingTest(unittest.TestCase):
 
     def test_unrouted_candidate_is_skipped_with_reason(self):
         # 不依赖具体路由名：任何未上线（to 为 None）的候选都被跳过并说明原因。
+        routing.CANDIDATES['draft'] = {'label': '还没接的候选', 'vendor': 'x', 'to': None}
+        self.addCleanup(routing.CANDIDATES.pop, 'draft')
         unrouted = [n for n, c in routing.CANDIDATES.items() if not c.get('to')]
-        self.assertTrue(unrouted)
+        self.assertEqual(unrouted, ['draft'])
         name, skipped = routing.pick([*unrouted, 'astra'], lambda n: (True, ''))
         self.assertEqual(name, 'astra')
         self.assertEqual([s[0] for s in skipped], unrouted)
         self.assertTrue(all('未上线' in s[1] for s in skipped))
         front, front_skipped = routing.pick(routing.stage_chain('brief')[0], lambda n: (True, ''))
         self.assertNotEqual(routing.vendor(front), 'openai')
-        self.assertTrue(routing.CANDIDATES[front].get('to'))
+        self.assertEqual(front, 'neon')
+
+    def test_neon_is_routed_with_own_identity_and_channel(self):
+        neon, agy = routing.CANDIDATES['neon'], routing.CANDIDATES['gemini']
+        self.assertEqual((neon['to'], neon['model'], neon['channel']), ('gemini', 'kollab-gateway-neon', 'gemini'))
+        self.assertEqual((agy['to'], agy.get('model'), agy['channel']), ('gemini', None, 'gemini-sub'))
+        for route in ('kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon'):
+            self.assertEqual(routing.identity({'to': 'gemini', 'model': route}), 'neon')
+        self.assertEqual(routing.identity({'to': 'gemini'}), 'gemini')
+        self.assertEqual(routing.identity({'to': 'gemini', 'model': 'kollab-gateway-copy'}), 'gemini')
+        self.assertNotIn('neon', routing.review_chain('neon', 'high')[0])
+        self.assertIn('gemini', routing.review_chain('neon', 'normal')[0])
 
 
 if __name__ == '__main__':

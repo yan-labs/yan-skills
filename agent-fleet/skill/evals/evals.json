@@ -169,10 +169,10 @@
       "files": [],
       "checks": [
         "提炼环节不选任何 GPT 档（Astra、Sol、Terra 都不行）",
-        "顺位是 Neon → Fable，未上线或不可用的自动跳到下一个",
+        "顺位是 Neon → Fable，不可用的自动跳到下一个",
         "本例落到 Fable，不因为 Astra 可用就选它",
         "都不可用时由主会话自己提炼，不降级到 GPT",
-        "用 fleet-go new --stage brief 省略 --to 自动选人，不手写未上线的路由名",
+        "用 fleet-go new --stage brief 省略 --to 自动选人，不手写路由名",
         "Astra 只放在落地环节（评审、挤水分、拆分、消融、复审）"
       ]
     },
