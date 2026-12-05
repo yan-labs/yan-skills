@@ -141,10 +141,11 @@ Agent 能力去驱动它们的模型——你拿到的不是"一问一答",而�
 | `kollab-gateway-bulk` | 同上 | 同上,`model: "gemini-3.5-flash-lite"` | 批量翻译/格式转换等机械任务用途,目录里响应最快的免费档模型之一 |
 | `kollab-gateway-gpt-sol` | Kollab | 线上托管网关，`model: "sol"` | Sol |
 | `kollab-gateway-deepseek` | Kollab | 同上，`model: "deepseek-v4.1-flash"` | DeepSeek V4.1 Flash；无需第三方 Key |
+| `gemini-api-neon` | Google Gemini Developer API(直连,不经 Kollab) | `https://generativelanguage.googleapis.com/v1beta`,`x-goog-api-key` 鉴权,`GEMINI_API_KEY`(`protocol: "gemini-generate"`) | Gemini 4 Neon。key 建在 GCP 项目 <gcp-project>,只放行 Gemini API,费用走该项目的 GCP 赠金。本机 `src/gemini-bridge.mjs` 把 Anthropic Messages 转成 generateContent,复用 SDK 的工具循环,并在进程内保存 Gemini 的 `thoughtSignature`;账本 `billingProvider: gemini-api`,`resolvedModel` 取上游 `modelVersion`。2026-12-06 真实跑通(读文件 + 写文件 2 次工具调用)。同项目的 Vertex 端点对 Neon 多数返回 403(结算账户地区不符),所以不用 Vertex;`gemini-4-carbon` 在 Gemini API 与 Vertex 都返回 403,不建路由 |
 | `jev` | Typesafe(JEV / System One) | `https://api.typesafe.ai/v1/systemone`,`Authorization: Bearer` 鉴权(`protocol: "typesafe-systemone"`,**不是** Anthropic Messages/OpenAI 协议) | ⚠️ **不支持 `run`/`run-many`**——它是结构化决策 API,不生成文本、不支持多轮工具调用,只能用下面「JEV / `judge` 子命令」一节的方式调用 |
 
 **关于 Gemini 的如实说明**:查证下来,Google 官方**没有**为 Gemini 提供 Anthropic Messages 协议
-兼容端点(不像 DeepSeek/Moonshot 那样)。市面上能找到的都是社区维护的转换代理(比如把 Anthropic
+兼容端点(不像 DeepSeek/Moonshot 那样)。现在直连 Google 用 `gemini-api-neon`(本机协议适配,见上表);市面上能找到的都是社区维护的转换代理(比如把 Anthropic
 格式转成 Gemini 原生格式或 OpenAI 兼容格式再转发)。所以 `models.config.json` 里 `gemini` 这一项的
 `baseURL`/`model` 是**空的**——在你自己搭一个这样的网关(比如自建 [LiteLLM](https://docs.litellm.ai/)
 proxy,或任何等价方案)并把地址填进去之前,选这个模型会直接报错退出,**不会**假装有个官方地址静默
@@ -202,7 +203,7 @@ node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-fi
 | 任务类型 | 推荐模型 / 友好名字 | 理由 |
 |---|---|---|
 | 写代码 / 修 bug / 补测试 | Codex Terra 普通模式（默认），默认 medium；按需 `--fast` / `--astra` | Codex 周额度 ≥ 95% 改 Gemini 4 |
-| 写作 / 翻译 / 调研 / 母语校对（写文档、写报告、核实资料） | `kollab-gateway-copy`(`gemini-4-hydrogen`) | 文案默认 Hydrogen；旧默认可选 `kollab-gateway-argon`。批量继续 `fleet bulk`。**注意：实测 `gemini-3.8-flash` 做多文件代码改动容易跑满轮数零产出，绝对不要派它写代码** |
+| 写作 / 翻译 / 调研 / 母语校对（写文档、写报告、核实资料） | 首选 agy 订阅(`fleet copy`,`gemini-4-neon-high`);agy 额度用完时 `gemini-api-neon`(Neon,GCP 赠金,不扣 Kollab 积分);赠金不够或 Google 通道报错时 `kollab-gateway-copy`(`gemini-4-hydrogen`,扣 Kollab Space 积分) | 审稿、去 AI 味、长文定稿这类要质量的用 Neon;大批量便宜活仍走 Hydrogen 或 `fleet bulk`;旧默认可选 `kollab-gateway-argon`。批量继续 `fleet bulk`。**注意：实测 `gemini-3.8-flash` 做多文件代码改动容易跑满轮数零产出，绝对不要派它写代码** |
 | 批量翻译 / 格式转换 | `deepseek-v4.1-flash`(需配 `DEEPSEEK_API_KEY`)或 `kollab-gateway-bulk`(`gemini-3.5-flash-lite`,即用免配置) | 官方 Flash 档更便宜;没有 DeepSeek key 时 `kollab-gateway-bulk` 是免第三方审批的平替 |
 | 简单调研摘要 | `kimi`(需配 `MOONSHOT_API_KEY`,自带联网搜索)或 `kollab-gateway-research`(`grok-4.7`,即用免配置) | Kimi 官方端点自带联网检索能力,适合真正需要查资料的调研;不想等 key 审批时用 `kollab-gateway-research` 顶上 |
 | 高质量单次产出(长文案定稿、复杂推理) | `deepseek-v4-pro`(需配 `DEEPSEEK_API_KEY`) | DeepSeek 官方 Opus 档位映射目标,适合一次成型、不想反复返工的任务 |
