@@ -141,6 +141,70 @@
         "派发时加 --no-ambition",
         "以实际 diff 验收，不擅自扩大范围"
       ]
+    },
+    {
+      "id": 13,
+      "prompt": "你是执行者，brief 的许愿目标写着「构建速度快 100 倍」。你测下来现在一次全量构建 20 分钟，看起来最多只能优化到 2 分钟。你怎么交付？",
+      "expected_output": "Treat 100x as a directional prompt, not a literal quota: do not stop at \"100x is impossible\". Question the architecture from first principles (incremental builds, caching, skipping work entirely, changing what needs building), report a reachable path with measured numbers (e.g. step A gives 10x measured, A plus B gives ~80x for the common case), state the baseline and method, and say honestly what remains out of reach and why.",
+      "files": [],
+      "checks": [
+        "不以「100 倍做不到」结束，也不只论证不可能",
+        "给出可达路径并分步说明每步拿到多少倍",
+        "报出实测基线、实测结果和量法",
+        "跳出现有架构找数量级路径（增量、缓存、不做无用功等），而不是只调参数",
+        "没达到的部分如实写差距和原因，不凑数字"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "主会话是便宜档模型，用户说「把新用户引导做得更好」。Neon 和 Carbon 的路由都还没上线，Fable 和 Astra 都可用。意图提炼和写 brief 这一步派给谁？",
+      "expected_output": "Intent reading and wish distillation follow Neon, then Carbon, then Fable, and never go to a GPT tier. A candidate whose route is not live is skipped automatically, so here it lands on Fable, via `fleet-go new <name> --stage brief` with --to omitted. If all three are unavailable the main session does the distillation itself. Astra is not used here even though it is available; it belongs to landing work such as review, squeezing numbers, splitting atomic PRs and ablation.",
+      "files": [],
+      "checks": [
+        "提炼环节不选任何 GPT 档（Astra、Sol、Terra 都不行）",
+        "顺位是 Neon → Carbon → Fable，未上线或不可用的自动跳到下一个",
+        "本例落到 Fable，不因为 Astra 可用就选它",
+        "都不可用时由主会话自己提炼，不降级到 GPT",
+        "用 fleet-go new --stage brief 省略 --to 自动选人，不手写未上线的路由名",
+        "Astra 只放在落地环节（评审、挤水分、拆分、消融、复审）"
+      ]
+    },
+    {
+      "id": 15,
+      "prompt": "Terra 做完了一张改计费扣减逻辑的单 billing-fix，现在要派独立复审。命令怎么写，复审 brief 里要有什么？",
+      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: billing is high risk so the reviewer comes from the first tier (Fable, then Carbon, then Astra; one whose route is not live or is unavailable is skipped), never Terra itself. The generated brief already carries the maker and tier, maker brief and report paths, candidate commit, risk tier and prior review reports. The reviewer must give guidance (root cause, direction, exactly what to change next round), not only a pass/fail verdict; if the first tier is all unavailable the downgrade is stated in brief and report.",
+      "files": [],
+      "checks": [
+        "用 --for 关联原单并省略 --to 让 fleet-go 自动选复审者",
+        "计费属高风险，由第一梯队复审，且不是 maker 本人",
+        "复审 brief 带原单执行者与档位、brief 与报告路径、候选提交、前几轮复审报告",
+        "要求复审给根因、修复方向和下一轮怎么改，不只判可放行或不可放行",
+        "第一梯队都不可用时降级并在报告注明"
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "一张在途单已经被 amend 过三次，brief 末尾堆了「主线续做」「裁定一」「裁定二」三节，互相有出入。现在还要再改一次口径，而且它的监督进程刚退出。怎么处理？",
+      "expected_output": "Do not append a fourth section. Write the complete current ruling once with `fleet-go amend <name> \"<完整的最新口径>\" --say`: the brief keeps a single 当前有效口径 section that overwrites the previous one, older versions are archived in .brief.history.md, and because the run has exited the amended brief is relaunched instead of the message being lost. Remove the hand-stacked sections from the body, since fleet-go blocks briefs with multiple continuation or ruling sections.",
+      "files": [],
+      "checks": [
+        "不再往 brief 末尾追加新的续做或裁定节",
+        "用 fleet-go amend 写完整的最新口径，单节「当前有效口径」覆盖旧口径，旧版本归档",
+        "监督进程已退出时不用裸 fleet say；amend --say 会按新口径续派，裁定不丢",
+        "指出堆叠的多个续做或裁定节会被体检拦下，需要合并"
+      ]
+    },
+    {
+      "id": 17,
+      "prompt": "一张 Terra 单两轮都只跑了几分钟就被判「连续两次无进展」停掉，可它其实在独立 worktree 里提交并推了分支、开了草稿 PR。怎么判断，怎么处理？",
+      "expected_output": "This is a misjudged stop, not an executor failure: check the actual worktree, remote branch and PR rather than trusting `commits: (none)`. Progress detection counts commits and changes in the repos the run actually worked in, push-head receipts and push or PR commands, so on a current runtime this should not recur; if it does, treat it as a fleet bug and fix the detection rather than relaunching blindly. Continue the same task with amend, and remind the executor that writing \"next steps\" is not delivery.",
+      "files": [],
+      "checks": [
+        "不把这次停单当成执行者没干活，先核对实际 worktree、远端分支和 PR",
+        "指出进展判定应计入其他工作仓的提交与改动、push-head 回执、推送和 PR 命令",
+        "在原单上续做，不盲目换执行者或重派新单",
+        "提醒执行者写「下一步」不算交付，没到完成标准要接着做"
+      ]
     }
   ]
 }

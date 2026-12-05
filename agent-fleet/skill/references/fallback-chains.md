@@ -1,6 +1,6 @@
 # 执行者不可用时的换手
 
-订阅 CLI 失败直接报错，由派单方决定改派（Gemini 例外，按下方「Gemini 顺位」）；只有显式指定 `kollab-gateway-*` 模型才使用 Kollab。先读调遣令和全局索引。新任务按当前顺位换手，用 `fleet-go relaunch` 保留原 brief 与验收（若另起新名改派，给 `fleet-go new` 传 `--task-id <原单 task_id>` 归并账本任务）。正在运行的任务继续到明确交接点。遇到网络抖动先查目标，确认可安全重试再同档试一次。
+谁接替谁按[执行者与选人](executors.md)的顺位；本页只讲换手时怎么做。订阅 CLI 失败直接报错，由派单方按顺位改派；只有显式指定 `kollab-gateway-*` 模型才使用 Kollab。先读调遣令和全局索引。新任务按当前顺位换手，用 `fleet-go relaunch` 保留原 brief 与验收（若另起新名改派，给 `fleet-go new` 传 `--task-id <原单 task_id>` 归并账本任务）。正在运行的任务继续到明确交接点。遇到网络抖动先查目标，确认可安全重试再同档试一次。
 
 | 信号 | 动作 |
 |---|---|
@@ -12,29 +12,6 @@
 
 `fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
 
-## Gemini 顺位
-
-1. Gemini 类任务（文案、翻译、编码、调研、复核等）优先用 `agy` 订阅 CLI。
-2. `agy` 不可用（未登录、额度用完、调遣令停用）时，走 Claude Agent SDK 链路上 GCP 直连的 Gemini：常规任务用 `gemini-4-neon`；难判断的活用 `gemini-4-carbon`。
-
-`gemini-4-carbon` 只能走 Vertex 欧盟端点（`locations/eu`），其他端点返回 403 或 404；遇到这两个错误先核对端点，不当成模型不可用。不走 Kollab 网关。Gemini 4 Argon 已下线，不再使用。报告和账本记实际走的通道与模型。具体的模型配置名和路由实现以 `models.config.json` 与源码仓 `README.md` 路由表为准，这里的文字与之不一致时以配置为准并回来改这一节。
-
 ## 应用内代理
 
 需要应用内工具、登录态或 MCP 时，才选择有相应能力的执行者。调用时显式指定模型，保持原授权边界。并发满先等通知或按全局顺位换手。回退后在报告记实际模型和保留的产物。普通执行者不继续派单；授权总管按 brief 分工。
-
-## 第一梯队
-
-第一梯队模型只用于最难、最重要的活：复杂编程、关键调研、架构方案、难判断的裁决。按顺位依次选，前一个不可用（调遣令停用或额度用完）才往下走：
-
-1. Fable（Claude，`executor-fable`）。
-2. Gemini 4 Carbon（`gemini-4-carbon`，Vertex 欧盟端点，路由名以 `models.config.json` 为准）。
-3. GPT Astra（`--to gpt --astra`）。
-
-和其他档位规则的关系：
-
-- 普通任务不属于第一梯队，按 Codex 档位走：默认 Terra，复杂或更重要的任务用 Sol，方案、调研、决策用 Astra。Astra 因此有两个位置：普通方案、调研和决策的常用档，以及第一梯队的第三顺位，两者不冲突。
-- 巡检时要当场裁定技术或方案决策，也按第一梯队顺位选。
-- 独立复核照旧换执行者：maker 用了第一梯队里的哪一个，复审就换梯队里的另一个。
-
-第一梯队的 brief 同样写清决定边界、可证伪的验收和后续维护责任；续做优先追加修订，以保留已验证的上下文。Fable 走 `executor-fable` 时可用应用内工具，换到 Carbon 或 Astra 前先确认任务不依赖这些工具。

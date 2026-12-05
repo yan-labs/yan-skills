@@ -59,9 +59,19 @@ def execute(p):
     if p['action'] == 'recreate' and os.path.lexists(p['path']):
         raise ValueError('worktree 路径已存在，保留原内容')
     if target.exists():
-        if git(target, 'rev-parse', '--show-toplevel') != str(target) or git(target, 'symbolic-ref', '--short', 'HEAD') != p['branch'] or git(target, 'rev-parse', '--path-format=absolute', '--git-common-dir') != git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'):
-            raise ValueError('已有路径不属于本任务 worktree')
-        p['base'] = p.get('base') or git(target, 'rev-parse', '--abbrev-ref', '@{upstream}')
+        if git(target, 'rev-parse', '--show-toplevel') != str(target) or git(target, 'rev-parse', '--path-format=absolute', '--git-common-dir') != git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'):
+            raise ValueError('已有路径不属于本任务 worktree：不是入口仓库的 worktree')
+        actual = git(target, 'symbolic-ref', '--short', 'HEAD')
+        if actual != p['branch']:
+            # 分支名带建单日期：隔天续派、或建过带序号的分支时名字对不上，但仍是本单的 worktree。
+            task = p.get('task')
+            if not task or not (actual.startswith('fleet/' + task + '-') or (p.get('adopt') and target.name == task)):
+                raise ValueError(f'已有路径不属于本任务 worktree：当前分支 {actual}，本单分支应以 fleet/{task or "<任务名>"}- 开头')
+            p = {**p, 'branch': actual}
+        if not p.get('base'):
+            # 还没推过的分支没有上游：接回时不因此失败，基点留空。
+            upstream = subprocess.run(['git', '-C', str(target), 'rev-parse', '--abbrev-ref', '@{upstream}'], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p['base'] = upstream.stdout.strip() if upstream.returncode == 0 else None
         return p
     git(repo, 'fetch', 'origin')
     if p['action'] == 'recreate':

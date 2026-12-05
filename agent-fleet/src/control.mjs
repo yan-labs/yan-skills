@@ -127,6 +127,12 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     if (askId && result.delivered) appendInbox(runId, { type: 'say', text, askId });
     return { ...result, redirectedFrom: runId };
   }
+  // 没有在跑的接收者时消息落盘保存，同一任务的下一棒启动时认领，不因监督器退出而丢失。
+  function keep(source) {
+    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+    const mail = deferMessage({ runId, taskId: source?.taskId, candidateSha: source?.candidateSha, auth: source?.auth, actions: source?.actions, baton: source?.baton, askId, text });
+    return { runId, delivered: false, deferred: true, messageId: mail.id };
+  }
   function enqueue() {
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
@@ -141,7 +147,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   }
   if (detached?.status === 'running') {
     const state = detachedState(detached);
-    if (!['running', 'parked', 'waiting'].includes(state)) throw new Error(`任务 ${runId} 的监督器已退出或心跳超时，无法确认插话通道可用。`);
+    if (!['running', 'parked', 'waiting'].includes(state)) return keep(detached);
     if (state === 'parked') {
       enqueue();
       return { runId, delivered: true };
@@ -157,7 +163,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     throw new Error('Codex 任务不支持 fleet say（当前没有可续跑的会话）；改方向请用 fleet-go amend --restart。');
   }
   if (rec.finished || !isRecordedProcessAlive(rec.pid, rec.command)) {
-    throw new Error(`任务 ${runId} 已不在运行,无法投递插话。`);
+    return keep(detached || rec);
   }
   enqueue();
   return { runId, delivered: true, mode: codex ? rec.backend === 'codex-app-server' && !rec.resumeBlocked ? 'steer' : 'resume' : undefined };

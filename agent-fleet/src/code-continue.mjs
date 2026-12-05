@@ -1,13 +1,13 @@
 // Codex app-server 的续做判断：读取任务报告和工作树，提供规则判断及可注入的 JEV 裁判。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { acceptanceResult } from './verdict.mjs';
 import { redactEvidence } from './brief.mjs';
 import { normalizeStageState } from './yield.mjs';
 
-export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』里授权范围内能做的步骤继续做完——包括等 runner 空闲、推送、发布、读回——外部等待登记终态后用 fleet park；只有真正缺授权或缺必需输入的那一步才可以停。做完更新报告及 brief 已授权且明确要求的交付凭据。';
+export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』里授权范围内能做的步骤继续做完——包括等 runner 空闲、推送、发布、读回——外部等待登记终态后用 fleet park；只有真正缺授权或缺必需输入的那一步才可以停。做完更新报告及 brief 已授权且明确要求的交付凭据。在报告里写「仍未完成」「下一步」不算交付：下一步在授权范围内就现在接着做，做到 brief 的完成标准为止，不要做一段就结束本轮。';
 export const CONTINUE_ACTION = '当前会话已提供执行工具。直接调用工具运行 brief 授权范围内的下一条命令，不要只回复文字结束回合；若需等待已启动的后台作业，使用 fleet park --until job:<id> 登记等待；不扩大授权。';
 export const NO_PROGRESS_STOP = '连续两次续做无进展；无进展停续做，交派单方裁定';
 
@@ -47,8 +47,48 @@ export function detectExternalWait(report = '', acceptance = null, yielded = nul
   return { waiting: false, reason: null, key: null };
 }
 
-/** 读取回合结束时的实际状态；文件内容指纹能识别同一脏文件再次修改。 */
-export function readContinuationState(cwd, reportPath, brief = '', yielded = null, priorReport, gitRunner = null) {
+/** 任务目录之外、本单实际干活的 git 仓（独立 worktree、子仓）的状态：HEAD 加未提交内容。
+ * 执行者常在任务目录以外的 worktree 里改、提交、推送；只看任务目录会把这些全判成无进展。 */
+export function workRootsState(roots = []) {
+  const hash = createHash('sha256');
+  for (const root of [...new Set(roots)].filter(Boolean).sort()) {
+    const git = args => {
+      try { return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
+      catch { return ''; }
+    };
+    hash.update(root).update('\0').update(git(['rev-parse', 'HEAD'])).update('\0')
+      .update(git(['status', '--porcelain=v1', '-z'])).update('\0').update(git(['diff', 'HEAD'])).update('\0');
+  }
+  return hash.digest('hex');
+}
+
+/** 本单经 fleet push-head 推送后留下的回执数（runs 目录下 <runId>.push-*.json）。 */
+export function pushReceiptCount(runsDirectory, runId) {
+  if (!runsDirectory || !runId) return 0;
+  try { return readdirSync(runsDirectory).filter(name => name.startsWith(runId + '.push-') && name.endsWith('.json')).length; }
+  catch { return 0; }
+}
+
+/** 命令文本里 `cd <绝对路径>` 与 `git -C <绝对路径>` 指向的目录：执行者常在任务目录下发命令、再 cd 进自己的 worktree 干活。 */
+export function commandDirs(command) {
+  if (typeof command !== 'string') return [];
+  const dirs = new Set();
+  for (const match of command.matchAll(/(?:^|[\s;&|("'])(?:cd|git\s+-C)\s+(["']?)(\/[^\s"';&|)\\]+)\1/g)) dirs.add(match[2]);
+  return [...dirs].slice(0, 8);
+}
+
+/** 成功执行的推送与 PR 类命令是实打实的交付动作，按命令加输出去重后计为进展证据。 */
+export function actionId(item) {
+  const command = item?.command;
+  const output = item?.aggregatedOutput ?? item?.aggregated_output ?? '';
+  if ((item?.exitCode ?? item?.exit_code) !== 0 || typeof command !== 'string') return null;
+  if (!/(?:^|[\s;&|("'])(?:git\s+(?:-C\s+\S+\s+)?push|fleet\s+push-head|gh\s+pr\s+(?:create|ready|edit|merge))(?=\s|$|["'])/.test(command)) return null;
+  return createHash('sha256').update(JSON.stringify(['action', command, String(output)])).digest('hex');
+}
+
+/** 读取回合结束时的实际状态；文件内容指纹能识别同一脏文件再次修改。
+ * extra.roots 是本单命令实际进过的其他 git 仓，extra.runsDir 与 extra.runId 用来数推送回执。 */
+export function readContinuationState(cwd, reportPath, brief = '', yielded = null, priorReport, gitRunner = null, extra = {}) {
   let report = '';
   let checkpoint = '';
   if (reportPath) {
@@ -89,7 +129,8 @@ export function readContinuationState(cwd, reportPath, brief = '', yielded = nul
   }
   const acceptance = acceptanceResult(brief, report, yielded, priorReport === null ? report : priorReport);
   const externalWait = detectExternalWait(report, acceptance, yielded);
-  return { conclusion, report, checkpoint, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex') };
+  return { conclusion, report, checkpoint, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex'),
+    roots: workRootsState(extra.roots), receipts: pushReceiptCount(extra.runsDir, extra.runId) };
 }
 
 // Stable observation IDs: do not count timestamp churn or arbitrary report reads.
@@ -110,7 +151,7 @@ export function observationId(item) {
   return null;
 }
 
-/** 对比相邻回合；仅提交、文件/产物、具名验收状态或外部等待状态变化算进展，报告文字改写不算。 */
+/** 对比相邻回合；提交、文件/产物、其他工作仓的提交与改动、推送回执、具名验收状态或外部等待状态变化算进展，报告文字改写不算。 */
 export function continuationProgress(before, after) {
   const commits = before.head !== after.head;
   const files = before.files !== after.files;
@@ -128,7 +169,9 @@ export function continuationProgress(before, after) {
   // Evidence is a supervisor-observed, deduplicated receipt count, not report prose.
   const evidence = (after.observationCount ?? 0) > (before.observationCount ?? 0);
   const stage = (after.stageIndex ?? 0) > (before.stageIndex ?? 0);
-  return { progress: commits || files || acceptance || externalWait || evidence || stage, commits, files, report, acceptance, externalWait, externalWaitExempt, evidence, stage };
+  const workRoots = (before.roots ?? '') !== (after.roots ?? before.roots ?? '');
+  const pushes = (after.receipts ?? 0) > (before.receipts ?? 0);
+  return { progress: commits || files || workRoots || pushes || acceptance || externalWait || evidence || stage, commits, files, workRoots, pushes, report, acceptance, externalWait, externalWaitExempt, evidence, stage };
 }
 
 const REPORT_SECTIONS = ['规则回执', '结论', '实际执行', '改动与产物', '验证证据', '偏差', '未完成/风险/需要用户决定的事'];
