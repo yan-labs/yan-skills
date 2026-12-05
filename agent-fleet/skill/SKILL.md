@@ -39,7 +39,7 @@ allowed-tools: Bash(fleet-go context*)
 | 任务 | 参数 |
 |---|---|
 | 编码、文档、取证、监督 | `--to gpt`（链路调研、规划和决策用 Astra（`--astra`），普通执行默认 Terra，复杂后端或重要执行用 Sol（`--sol`）。独审与 maker 换档：Terra 做、Sol 审，Sol 做、Astra 审。fast 默认关闭。Luna 停派） |
-| 只读代码复核 | `--to gpt --review`、`--to grok --review` 或 `--to gemini --auth review --action 只读`；选谁见全局 `~/.agent-fleet/README.md`「独立复核」 |
+| 只读代码复核 | Terra 做，用 `--to gpt --sol --review`；Sol 做，用 `--to gpt --astra --review`。其他执行者可选 `--to grok --review` 或 `--to gemini --auth review --action 只读`；选谁见全局 `~/.agent-fleet/README.md`「独立复核」 |
 | 文案、翻译、编码、调研、规则重构 | `--to gemini`（批量文案 `--bulk`；非文案单在独立 worktree 用 `agy` 执行，按 brief 授权操作） |
 | 视觉设计、复杂编码、轻量核对 | `--to claude --tier sonnet` / `opus` / `haiku`（架构判断 `executor-fable`） |
 | 视频、图片、社媒调研 | `--to grok`（媒体加 `--make image|video`） |

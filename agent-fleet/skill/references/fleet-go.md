@@ -2,7 +2,7 @@
 
 ## 执行者与档位
 
-`new` 要求 `--to gpt|openai|claude|grok|gemini|jev`。默认 Terra 普通模式，`--sol`与 `--astra` 互斥，`--no-fast` 关闭 fast（与 `--fast` 互斥）；简单、机械或只读轻量单可选 Terra（`--terra`/`--simple`）。已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 可用 `--low`、`--high`（默认 medium）；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。Claude 用 `--tier haiku|sonnet|opus|fable`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`），复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」。
+`new` 要求 `--to gpt|openai|claude|grok|gemini|jev`。默认 Terra 普通模式，`--sol`与 `--astra` 互斥，`--no-fast` 关闭 fast（与 `--fast` 互斥）；简单、机械或只读轻量单可选 Terra（`--terra`/`--simple`）。已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 可用 `--low`、`--high`（默认 medium）；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。Claude 用 `--tier haiku|sonnet|opus|fable`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`），GPT 独审按执行档位选参数：Terra 做，用 `--to gpt --sol --review`；Sol 做，用 `--to gpt --astra --review`。其他复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」。
 
 `--make image` 用 GPT 或 Grok，`--make video` 用 Grok。交付实际生成文件。授权和费用按任务范围执行。
 
