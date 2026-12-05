@@ -69,7 +69,7 @@ BLOCKS = Path(__file__).resolve().parents[1] / 'skill/templates/blocks'
 LEGACY_RULE = "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案"
 PRODUCTS = {'gpt': '(a) Codex 编码', 'claude': 'Claude 月度额度', 'openai': 'OpenAI 月度API额度',
             'grok': 'Grok Build CLI', 'gemini': 'Gemini 订阅 CLI', 'jev': 'JEV 判断'}
-AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-prod', 'paid', 'review']
+AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
 # 已弃用兼容列表：--pitfalls 块已精简不再渲染，仅保留 shared-tree 提示与参数兼容校验。
@@ -119,7 +119,8 @@ def has_ambition_module(text, template):
 
 def normalize_auth_list(auth):
     ordered = list(dict.fromkeys(a for a in auth if a))
-    if 'deploy-prod' in ordered:
+    if 'deploy-prod' in ordered or 'deploy-test' in ordered:
+        # 两档部署授权都已包含本地编辑与提交；不再叠 local 系的块，免得出现「部署未另授权则不做」的冲突句。
         ordered = [a for a in ordered if a not in ('local', 'local-commit')]
     elif 'local-commit' in ordered:
         ordered = [a for a in ordered if a != 'local']
@@ -134,6 +135,8 @@ def auth_block(name, values=None):
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local', 'GIT_NOTE': '不含 git 提交/推送、部署与线上写入；付费验证按付费授权执行。'})
     if name == 'local-commit':
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地分支提交（仅授权分支）；推送、合入环境分支、部署与线上写入未另授权则不做。'})
+    if name == 'deploy-test':
+        return block('auth-deploy-test', vals)
     if name == 'deploy-prod':
         return block('auth-deploy', vals)
     if name == 'paid':
@@ -300,6 +303,8 @@ VALID_ACTIONS = {'只读', '改代码', '本地提交', '推送', '部署', '付
 
 def parse_actions(value):
     value = re.sub(r'[（(].*?[）)]', '', value)
+    # 「部署到 GCP 测试机」「推送到 feat/x」：动作后面跟的目标不是动作词。
+    value = re.sub(r'(部署|推送)(?:到|至)[^/、,，;；]*', r'\1', value)
     parts = [part for part in re.split(r'[/、,，;；\s和]+', value.strip()) if part]
     return [action for part in parts for action in (
         [name for name, pattern in (('推送', r'推送|push'), ('部署', r'部署|deploy'),
@@ -311,7 +316,9 @@ def normalize_actions(text):
     def normalize(match):
         actions = parse_actions(match.group(1))
         if actions and set(actions) <= VALID_ACTIONS:
-            parts = [p for p in re.split(r'[/、,，;；\s和]+(?![^（(]*[）)])', match.group(1).strip()) if p]
+            # 动作后面跟的目标收进括号留在动作行里：「部署到 GCP 测试机」→「部署（到 GCP 测试机）」。
+            value = re.sub(r'(部署|推送)((?:到|至)[^/、,，;；]*)', lambda m: m.group(1) + '（' + m.group(2).strip() + '）', match.group(1).strip())
+            parts = [p for p in re.split(r'[/、,，;；\s和]+(?![^（(]*[）)])', value) if p]
             line = '动作: ' + ' / '.join(parts)
             if line != match.group(0):
                 print('提示：已规范动作行：' + line, file=sys.stderr)
@@ -362,6 +369,26 @@ def infer_local_auth(text, auth):
     return auth
 
 
+DEPLOY_WORD = r'部署|发布|上线|(?<![A-Za-z])deploy'
+TEST_ENV = r'测试机|测试环境|测试服|测试站|(?<![A-Za-z])TEST(?![A-Za-z])|(?<![A-Za-z-])test(?:-oversea)?[ \t]*(?:环境|机|分支)|GCP[ \t]*测试'
+PROD_ENV = r'生产|线上|正式环境|预发|(?<![A-Za-z])(?:prod|production|alpha|staging)(?![A-Za-z])'
+NEGATION = r'不|禁止|排除|勿|别|无需|严禁|未授权'
+
+
+def deploy_targets(text):
+    """正文里要部署到哪类环境：返回 {'test','prod'} 的子集。被否定的环境（「不动生产」）不算。"""
+    targets = set()
+    for line in (text or '').splitlines():
+        if not re.search(DEPLOY_WORD, line, re.I):
+            continue
+        for kind, pattern in (('test', TEST_ENV), ('prod', PROD_ENV)):
+            for match in re.finditer(pattern, line):
+                clause = re.split(r'[，,；;。]', line[:match.start()])[-1]
+                if not re.search(NEGATION, clause):
+                    targets.add(kind)
+    return targets
+
+
 def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     actions = text if action_text is None else action_text
     patterns = (
@@ -372,6 +399,8 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     for number, line in enumerate(actions.splitlines(), 1):
         for pattern, suggestion in patterns:
             for match in re.finditer(pattern, line, re.I):
+                if 'deploy-prod' in suggestion and deploy_targets(line) == {'test'}:
+                    suggestion = '--auth deploy-test（测试机与 TEST；生产、预发用 deploy-prod）'
                 print(f'警告：{"正文" if action_text is not None else ""}第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
 
     declared = set(parse_actions(declared_action(text)))
@@ -387,10 +416,17 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
             if f'（`{key}`' in grants or f'（`{key}`）' in grants:
                 auth.append(key)
     auth_set = set(auth)
-    if 'deploy-prod' in auth_set:
+    if 'deploy-prod' in auth_set or 'deploy-test' in auth_set:
         auth_set.update({'local', 'local-commit'})
-    required = {'推送': 'local-commit', '部署': 'deploy-prod', '付费': 'paid'}
+    required = {'推送': 'local-commit', '付费': 'paid'}
     missing = {key for action, key in required.items() if action in declared and key not in auth_set}
+    if '部署' in declared:
+        # 按目标环境分档：测试机、TEST 用 deploy-test；提到生产或预发、或没写清环境又没有测试档授权时，要 deploy-prod。
+        targets = deploy_targets(action_text if action_text is not None else declared_action(text))
+        if 'prod' in targets or ('test' not in targets and 'deploy-test' not in auth_set):
+            if 'deploy-prod' not in auth_set: missing.add('deploy-prod')
+        elif not ({'deploy-test', 'deploy-prod'} & auth_set):
+            missing.add('deploy-test')
     if missing:
         target_auth = ','.join(normalize_auth_list([key for key in AUTH if key in missing or key in auth]))
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', target_auth))
@@ -442,7 +478,8 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
             auth_match = re.search(r'^## 授权(?:覆盖|与边界)\s*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
             auth_text = auth_match.group(1) if auth_match else ''
             deploy = '发布全流程' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-prod\b', auth_text, re.M))
-            commit = deploy or '允许在本地授权分支提交' in auth_text or '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
+            deploy_test = '测试环境部署授权' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-test\b', auth_text, re.M))
+            commit = deploy or deploy_test or '允许在本地授权分支提交' in auth_text or '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
             local = commit or '本地开发授权' in auth_text or '本地文件修改、构建与预览' in auth_text or bool(re.search(r'^授权块：.*(?<![\w-])local(?![\w-])', auth_text, re.M))
             paid = '当前目标必需的付费' in auth_text or '当前目标必要的付费验证' in auth_text or bool(re.search(r'^授权块：.*\bpaid\b', auth_text, re.M))
             needed = set()
@@ -452,7 +489,7 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
                 why = [msg for want, msg in [('改代码' in actions and not (local or commit), '改代码需要 local 或 local-commit 授权'),
                                                ('本地提交' in actions and not commit, '本地提交需要 local-commit 授权'),
                                                (False, '')] if want]
-                current = {a for a, present in [('local', local), ('local-commit', commit), ('deploy-prod', deploy), ('paid', paid)] if present}
+                current = {a for a, present in [('local', local), ('local-commit', commit and not deploy_test), ('deploy-test', deploy_test), ('deploy-prod', deploy), ('paid', paid)] if present}
                 current.update(a for a in ('review', 'readonly-web') if f'（`{a}`' in auth_text or re.search(r'^授权块：.*(?<![\w-])' + re.escape(a) + r'(?![\w-])', auth_text, re.M))
                 current.update(needed)
                 current = set(normalize_auth_list([a for a in AUTH if a in current]))
@@ -2809,7 +2846,7 @@ def new(args, prepare=False):
     if args.subagents and not orchestrator:
         raise ValueError('--subagents 仅用于明确标明 --type orchestrate 的总管单。')
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
-    commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth) else '本单不做 git 提交'
+    commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth or 'deploy-test' in auth) else '本单不做 git 提交'
     worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
     review_note = '\n复核核完全部范围再下结论；每条必修项注明「现实会发生 / 仅极端条件」及能否靠 brief 预防。' if is_review else ''
     shared_note = '（当前为共享工作树，改前核对 git status）' if ('shared-tree' in pitfalls or (args.worktree is None and not is_review)) else ''
