@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
-import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState } from './yield.mjs';
+import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -231,6 +231,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         baton: prevNormalized.baton || 1,
         stage: prevNormalized.stage || 0,
         ...(prevNormalized.latest ? { latest: prevNormalized.latest } : {}),
+        ...(prevNormalized.waitReceipt ? { waitReceipt: prevNormalized.waitReceipt } : {}),
       };
     } else {
       stages = stageState(sourceId, prompt);
@@ -239,6 +240,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   syncStageProgress(stages, initial);
   saveStages(runId, stages);
   const persistStages = () => { saveStages(sourceId, stages); saveStages(runId, stages); };
+  const waitResumeNote = () => stages.waitReceipt ? '旧棒保留的等待凭据（历史状态，先只读核对当前终态，不据此重复提交或发布）：' + JSON.stringify(stages.waitReceipt) : '';
   const stageResumeNote = () => {
     if (!stages.stages.length || stages.stage <= 0) return '';
     if (stages.stage < stages.stages.length) {
@@ -551,6 +553,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       entry.text += '\n下一步第一动作：' + entry.next;
       const { aligned, completed: stageCompleted } = await alignStage(stages, entry.text, 'handoff', continuationJudge, { details: true });
       stages.latest = entry.text;
+      stages.waitReceipt = readWaitReceipt(runId) || stages.waitReceipt;
       stages.baton++;
       if (aligned && stageCompleted) stages.stage++;
       syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner));
@@ -563,7 +566,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         prompt: [
           stages.anchor,
           '最新交接单：\n' + stages.latest,
-          handoffStageHint,
+          handoffStageHint, waitResumeNote(),
           '先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。',
         ].filter(Boolean).join('\n\n'),
       };
@@ -616,7 +619,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         result = { status: 'done', reason: 'say', text: offsetQueue.join('\n\n') };
         break;
       }
-      if (Date.now() >= nextConditionCheck || Date.now() >= entry.at + entry.timeoutMs || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {
+      if (Date.now() >= nextConditionCheck || Date.now() >= parkDeadline(entry) || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {
         metadata.pollCount = (metadata.pollCount ?? 0) + 1;
         metadata.waitMs = waited + Date.now() - parkedAt;
         if (metadata.pollCount === 1 || metadata.pollCount % 20 === 0) record();
@@ -632,12 +635,12 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         // A reply may arrive while a condition probe is awaiting external I/O.
         if (offsetQueue.length !== seenReplies) { result = null; continue; }
       }
-      if (result || Date.now() >= entry.at + entry.timeoutMs) break;
-      await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(0, entry.at + entry.timeoutMs - Date.now()))));
+      if (result || Date.now() >= parkDeadline(entry)) break;
+      await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(0, parkDeadline(entry) - Date.now()))));
     }
     if (stopping) { resolveYield(runId, entry, { status: 'stopped' }); return { blocked: true }; }
     metadata.waitMs = waited + Date.now() - parkedAt;
-    result ||= { status: 'timeout' };
+    result ||= parkTimeoutResult(entry);
     if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager') {
       resolveYield(runId, entry, result);
       writeYield(runId, { type: 'blocked', need: 'input', what: `同条件第二次超时：${entry.until}`, tried: '本地条件等待两次', who: '派单主会话' });
@@ -667,12 +670,16 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   let previous, previousHandoff, stagnant = 0;
   let lastAcceptance = initial;
   const commandEvidence = new Set();
+  const readOnlyEvidence = new Set();
   const recordCommandEvidence = item => {
     if (item?.command) supervision.command(commandObservation(JSON.parse(redactEvidence(item)), Date.now()));
     const command = item?.command;
     const output = item?.aggregatedOutput ?? item?.aggregated_output;
     if (!command || !output) return;
-    commandEvidence.add(createHash('sha256').update(command).update('\0').update(output).digest('hex'));
+    const digest = createHash('sha256').update(command).update('\0').update(output).digest('hex');
+    commandEvidence.add(digest);
+    const observation = observationId(item);
+    if (observation) readOnlyEvidence.add(observation);
   };
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
   // Zero-tool stalls are independent of shared worktree changes and stale wait text.
@@ -725,7 +732,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     return [fullPrompt,
       stages.revisions?.length ? '派单方修订：\n' + stages.revisions.join('\n\n') : '',
       stages.latest ? '最新交接单：\n' + stages.latest : '',
-      stageResumeNote(),
+      stageResumeNote(), waitResumeNote(),
       hold ? `本单按 brief 授权负责派单、等待和验收，当前${describeHold(hold)}。先执行 fleet status 核对这些子单，再按最新交接继续。` : '',
       CONTINUE_ACTION].filter(Boolean).join('\n\n');
   };
@@ -767,7 +774,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     const emptyRun = metadata.numTurns === 1 && !firstTurnUsedTool;
     reportRecoveryPrompt = `上轮执行已正常结束，但具名验收报告为空或缺失。${emptyRun ? '首轮没有任何工具调用，请按 brief 的授权范围实际开始执行任务并逐项验证，完成后' : '只根据当前线程已有记录和现有证据，'}补交报告到 ${JSON.stringify(reportPath)} 并给出最终回复。
 每个具名验收项都在「## 结论」标题下、下一节之前单独写一行，格式为「Vn｜状态｜证据或原因」。Vn 用 brief 的实际编号，状态填已过、未过、等外部、待下游、已回滚或不适用。
-${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示扩大范围。' : '只可写此报告，不重跑任务，不派新单，不交班、挂起、提交、推送、发布或写入外部系统。'}证据不足的验收写明实际缺口，不报已过。`;
+${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示扩大范围。' : '只可写此报告，不重跑任务，不派新单，不交班、挂起、提交、推送、发布或写入外部系统。保存后监督器按原 brief 核对剩余验收项。任何后续执行前须核对已发生的外部动作和回执，未知则先只读取证；安全拒绝、权限缺口和未通过的发布门禁不得被续做绕过。明确安全拒绝按「受阻：安全拒绝｜Vn｜具体原因｜独立可做事项」保留。'}证据不足的验收写明实际缺口，不报已过。`;
     return reportRecoveryPrompt;
   };
   let lastChildAskKey = '';
@@ -819,6 +826,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     return wake;
   };
   const checkProgress = (state, handoff) => {
+    state.observationCount = readOnlyEvidence.size;
+    state.stageIndex = stages.stage;
     if (state.externalWait?.waiting && !metadata.externalWait?.waiting) {
       metadata.externalWait = { waiting: true, reason: state.externalWait.reason || 'external-wait' };
     }
@@ -958,7 +967,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       try {
         await connect(resume);
         const initialStageHint = stageResumeNote();
-        let nextPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint].filter(Boolean).join('\n\n');
+        let nextPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
         if (resumedFrom) {
           const pendingYield = readYield(resumedFrom);
           if (pendingYield && !pendingYield.resolvedAt) {
@@ -1107,7 +1116,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             if (!activeChild) wakePrompt = nextPrompt;
             continue;
           }
-          if (nextPrompt === reportRecoveryPrompt) {
+          if (nextPrompt === reportRecoveryPrompt && (!state.report.trim() || !state.acceptance?.unmet.length || /^(?:受阻|需裁定|失败)/.test(state.conclusion) || reportBlockers(state.report).some(line => line.startsWith('安全拒绝')))) {
             metadata.continueRequired = false;
             record();
             const held = await holdInstead();
@@ -1179,7 +1188,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       metadata.backend = 'codex-exec';
       let session = metadata.threadId;
       const execStageHint = stageResumeNote();
-      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : [fullPrompt, execStageHint].filter(Boolean).join('\n\n'));
+      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n'));
       do {
         resetTurn();
         writeFileSync(resultPath, '');
@@ -1344,7 +1353,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           nextPrompt = held.prompt;
           continue;
         }
-        if (nextPrompt === reportRecoveryPrompt) {
+        if (nextPrompt === reportRecoveryPrompt && (!state.report.trim() || !state.acceptance?.unmet.length || /^(?:受阻|需裁定|失败)/.test(state.conclusion) || reportBlockers(state.report).some(line => line.startsWith('安全拒绝')))) {
           metadata.continueRequired = false;
           record();
           const held = await holdInstead();
