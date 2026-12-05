@@ -33,10 +33,10 @@
     "requiresGateway": true
   },
   "kollab-gateway": {
-    "description": "Kollab 自己的公开 LLM 网关(POST /api/llm,Anthropic Messages 兼容协议),用账号自助生成的 kollab_live_* standalone API key 鉴权,费用从该 key 绑定的 Space 额度实时扣除。不要求申请第三方官方 Key,是 DeepSeek/Kimi 之外的第三个即用选项,模型范围由 Kollab 侧放开、不做白名单过滤。默认模型是 gemini-4-argon(Kollab 官方价输入 $4/百万、输出 $20/百万;2026-10-15 经 fleet copy 通道真实验证可用,verdict=ok,账本显示实际用的是 gemini-4-argon;需 fleet key 绑定空间余额高于其最坏预留约 845 积分):故意不用 claude-sonnet-4-6,否则账单虽然走 Kollab 自己的 Space 额度,但底层实际还是在消耗 Claude,起不到「用非 Claude 模型分担任务」的效果。当前使用线上环境 https://kollab.im/api/llm 和已有生产账号 key。下面 kollab-gateway-* 系列条目复用同一个 baseURL/apiKeyEnv,只是按任务用途换了 model,方便直接按名字调用而不用每次手改这个文件——具体推荐见 README「任务类型 → 推荐模型」一节,后续会随实际使用持续校准,不是写死的规则。",
+    "description": "Kollab 自己的公开 LLM 网关(POST /api/llm,Anthropic Messages 兼容协议),用账号自助生成的 kollab_live_* standalone API key 鉴权,费用从该 key 绑定的 Space 额度实时扣除。不要求申请第三方官方 Key,是 DeepSeek/Kimi 之外的第三个即用选项,模型范围由 Kollab 侧放开、不做白名单过滤。默认模型是 gemini-4-neon(2026-12-06 起，Argon 已下线;Neon 价格与说明见 kollab-gateway-neon):故意不用 claude-sonnet-4-6,否则账单虽然走 Kollab 自己的 Space 额度,但底层实际还是在消耗 Claude,起不到「用非 Claude 模型分担任务」的效果。当前使用线上环境 https://kollab.im/api/llm 和已有生产账号 key。下面 kollab-gateway-* 系列条目复用同一个 baseURL/apiKeyEnv,只是按任务用途换了 model,方便直接按名字调用而不用每次手改这个文件——具体推荐见 README「任务类型 → 推荐模型」一节,后续会随实际使用持续校准,不是写死的规则。",
     "baseURL": "https://kollab.im/api/llm",
     "maxOutputTokens": 16000,
-    "model": "gemini-4-argon",
+    "model": "gemini-4-neon",
     "apiKeyEnv": "KOLLAB_PROD_API_KEY",
     "authHeader": "x-api-key",
     "subagentModel": "deepseek-v4.1-flash"
@@ -100,7 +100,9 @@
     "model": "haiku",
     "apiKeyEnv": "ANTHROPIC_CREDIT_API_KEY",
     "authHeader": "x-api-key",
-    "headerEnvs": { "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID" },
+    "headerEnvs": {
+      "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
+    },
     "subagentModel": "haiku"
   },
   "claude-sonnet": {
@@ -109,7 +111,9 @@
     "model": "sonnet",
     "apiKeyEnv": "ANTHROPIC_CREDIT_API_KEY",
     "authHeader": "x-api-key",
-    "headerEnvs": { "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID" },
+    "headerEnvs": {
+      "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
+    },
     "subagentModel": "sonnet"
   },
   "claude-opus": {
@@ -118,7 +122,9 @@
     "model": "opus",
     "apiKeyEnv": "ANTHROPIC_CREDIT_API_KEY",
     "authHeader": "x-api-key",
-    "headerEnvs": { "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID" },
+    "headerEnvs": {
+      "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
+    },
     "subagentModel": "opus"
   },
   "claude-fable": {
@@ -127,7 +133,9 @@
     "model": "fable",
     "apiKeyEnv": "ANTHROPIC_CREDIT_API_KEY",
     "authHeader": "x-api-key",
-    "headerEnvs": { "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID" },
+    "headerEnvs": {
+      "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
+    },
     "subagentModel": "fable"
   },
   "openai-gpt-sol": {
@@ -168,10 +176,19 @@
     "subagentModel": "deepseek-v4.1-flash"
   },
   "kollab-gateway-argon": {
-    "description": "Kollab 网关，Gemini 4 Argon；原文案默认模型的显式别名。",
+    "description": "已弃用：Gemini 4 Argon 已在 Kollab 下线（2026-12-06），此名字只为兼容在途命令保留，实际走 gemini-4-neon。新派单用 kollab-gateway-neon。",
     "baseURL": "https://kollab.im/api/llm",
-    "maxOutputTokens": 16000,
-    "model": "gemini-4-argon",
+    "maxOutputTokens": 32000,
+    "model": "gemini-4-neon",
+    "apiKeyEnv": "KOLLAB_PROD_API_KEY",
+    "authHeader": "x-api-key",
+    "subagentModel": "deepseek-v4.1-flash"
+  },
+  "kollab-gateway-neon": {
+    "description": "Kollab 网关，Gemini 4 Neon（Google Gemini API 标准价输入 $3/百万、输出含思考 $15/百万、缓存读 $0.15/百万，Kollab 按常规毛利扣 Space 积分；2026-12-06 生产上线并经公共网关真调验证）。Gemini 4 里能力最强的可用型号：用于文案、审稿、翻译，也用于第一梯队里 Carbon 的位置（复杂编程、重要调研）。Carbon 因 Google 结算账户限制不可用，不接。",
+    "baseURL": "https://kollab.im/api/llm",
+    "maxOutputTokens": 32000,
+    "model": "gemini-4-neon",
     "apiKeyEnv": "KOLLAB_PROD_API_KEY",
     "authHeader": "x-api-key",
     "subagentModel": "deepseek-v4.1-flash"
