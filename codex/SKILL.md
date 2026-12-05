@@ -51,7 +51,7 @@ Codex sub-agents compose cleanly. To run an agent team:
 ### Team composition guidance
 - **Reviewer team:** multiple `read-only` workers, each with a different lens (security, perf, API design). Cheap and fully parallel.
 - **Builder + reviewer:** one `workspace-write` worker implements, then a `read-only` worker reviews the diff. Sequential, not parallel.
-- **Independent review:** maker and checker must be different executors. Have an independent read-only reviewer (chosen per the "独立复核" section of `~/.agent-fleet/README.md`, e.g. `fleet-go new --to gpt --review`) check the diff against the brief. Do not pair a Codex worker with a Claude sub-agent as the reviewer.
+- **Independent review:** maker and checker must be different executors. Have an independent read-only reviewer (chosen per the "独立复核" section of `~/.agent-fleet/README.md`, for a Terra maker use `--to gpt --sol --review`, and for a Sol maker use `--to gpt --astra --review`) check the diff against the brief. Do not pair a Codex worker with a Claude sub-agent as the reviewer.
 
 ## Model Selection
 
