@@ -37,10 +37,7 @@ const desired = 'a'.repeat(40), deployed = 'b'.repeat(40);
 const spec = { image:'example/app', sha:desired, repo:'team/app', container:'web' };
 const rollout = { metadata:{generation:2}, status:{observedGeneration:2,updatedReplicas:1,availableReplicas:1,replicas:1},
   spec:{replicas:1,template:{spec:{containers:[{name:'web',image:'example/app:'+deployed}]}}} };
-for (const relation of ['ahead','behind','diverged']) {
-  const result = await observeDeployment(spec, async cmd => cmd === 'kubectl' ? rollout : relation);
-  assert.equal(result?.sha ?? null, relation === 'ahead' ? deployed : null);
-}
+assert.equal(await observeDeployment(spec, async () => rollout), null);
 
 const tagged = structuredClone(rollout);
 tagged.metadata.uid = 'dep';
@@ -49,7 +46,7 @@ tagged.spec.template.spec.containers[0].image = image;
 const digest = 'example/app@sha256:' + '0'.repeat(64);
 const owned = uid => [{ controller:true, uid }];
 const pod = { metadata:{ ownerReferences:owned('rs') }, spec:{ containers:[{name:'web',image}] },
-  status:{ containerStatuses:[{name:'web',ready:true,imageID:digest}] } };
+  status:{ conditions:[{type:'Ready',status:'True'}], containerStatuses:[{name:'web',ready:true,imageID:digest}] } };
 const responses = { deployment:tagged, replicasets:{items:[{metadata:{uid:'rs',ownerReferences:owned('dep')}}]}, pods:{items:[pod]} };
 const inspect = async (cmd, args) => {
   if (cmd === 'kubectl') return responses[args[args.indexOf('get')+1]];
@@ -87,3 +84,11 @@ assert.equal((await observeDeployment(spec, (cmd,args) => {
   assert.notEqual(cmd,'crane');
   return inspect(cmd,args);
 })).sha,deployed);
+
+pod.spec.containers[0].image = tagged.spec.template.spec.containers[0].image = 'example/app:' + desired;
+for (const relation of ['ahead','behind','diverged']) {
+  const result = await observeDeployment(spec, (cmd,args) => cmd === 'gh' ? relation : inspect(cmd,args));
+  assert.equal(result?.sha ?? null, relation === 'ahead' ? deployed : null);
+}
+pod.status.conditions[0].status = 'False';
+assert.equal(await observeDeployment(spec, inspect), null);

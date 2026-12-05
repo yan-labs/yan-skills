@@ -27,6 +27,7 @@ async function runningRevision(s, d, image, json) {
   const digests = new Set();
   for (const pod of pods) {
     const actual = pod.status?.containerStatuses?.find(c => c.name === s.container);
+    if (!pod.status?.conditions?.some(condition => condition.type === 'Ready' && condition.status === 'True')) return null;
     if (!actual?.ready || pod.spec.containers.find(c => c.name === s.container)?.image !== image) return null;
     const ref = actual.imageID?.replace(/^docker-pullable:\/\//, '');
     if (!ref?.startsWith(s.image + '@') || !/^sha256:[a-f0-9]{64}$/.test(ref.slice(s.image.length + 1))) return null;
@@ -65,11 +66,8 @@ export async function observeDeployment(s, json) {
     if (!n || st.observedGeneration !== d.metadata.generation ||
         [st.updatedReplicas,st.availableReplicas,st.replicas].some(v => v !== n)) return null;
     const image = d.spec.template.spec.containers.find(c => c.name === s.container)?.image;
-    if (image?.startsWith(s.image + '@sha256:')) revision = await runningRevision(s, d, image, json);
-    else if (image?.startsWith(s.image + ':')) {
-      revision = image.slice(s.image.length + 1);
-      if (!sha.test(revision)) revision = await runningRevision(s, d, image, json);
-    }
+    if (image?.startsWith(s.image + '@sha256:') || image?.startsWith(s.image + ':'))
+      revision = await runningRevision(s, d, image, json);
   }
   if (!sha.test(revision)) return null;
   const comparison = await json('gh', ['api', `repos/${s.repo}/compare/${s.sha}...${revision}`, '--jq', '.status | @json']);
