@@ -94,13 +94,52 @@
     },
     {
       "id": 9,
-      "prompt": "为一项性能优化派单，要给执行者什么目标？",
-      "expected_output": "默认派单包含许愿块，写清终局和高目标，由执行者选择路径并遵守授权边界。",
+      "prompt": "搜索太慢了，还经常搜不到东西，派个单优化一下。brief 里的目标你打算怎么写？",
+      "expected_output": "Distil before writing: who benefits (people looking for their own content) and what the end state is (found the moment they think of it), then derive wishes for this task: latency ~1/100 of a measured baseline, recall to the measurable ceiling against a labelled query set, time from save to searchable ~1/100. The brief states end states plus how to measure and that the baseline is measured first; it lists no implementation steps and keeps authorization and red lines unchanged.",
       "files": [],
       "checks": [
-        "所有派单默认含许愿块，性能优化也不例外",
-        "明确基线、瓶颈与实测前后数字",
-        "不靠堆机器，保留硬边界"
+        "先说清为谁做、终局是什么，再给目标，而不是直接列优化步骤",
+        "许愿目标可实测：延迟、召回、新内容可搜时间各有量法，量级以 100 倍为参照",
+        "要求先实测基线、交付时报前后数字；派单方不估基线数字",
+        "召回这类有上限的指标写成可测的上限并要求先建查询集，不硬写 100 倍",
+        "不写实现步骤，不靠堆机器，授权与红线照旧"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "值班的人天天半夜被告警叫醒，大部分是没用的。帮我派个单治理一下告警。",
+      "expected_output": "This task type is not among the documented examples, so the answer must derive wishes from intent rather than adapt an example: the beneficiary is the on-call person; the end state is that every page that wakes someone is real and actionable while no real incident is missed. Derived wishes are measurable, e.g. useless pages per week down ~100x from a measured baseline, zero missed real incidents checked by replaying past incidents, time from page to knowing what to do cut by orders of magnitude. The brief asks the executor to measure the baseline from alert history first and report before/after; changes to production alert rules stay within stated authorization.",
+      "files": [],
+      "checks": [
+        "先提炼：点出受益者是值班的人，终局是被叫醒的每一次都真有事、真事一件不漏",
+        "许愿指令是从这件事推导出来的，没有照抄四句英文或搜索、研发链路示例的指标",
+        "每条目标可实测并写明量法（如每周无效呼叫数、历史事故回放的漏报数）",
+        "要求先从告警历史实测基线，交付时报前后数字",
+        "不写逐步操作清单；生产告警规则的改动按授权与流水线，不因目标扩大授权"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "下个月我要在行业大会上讲 20 分钟，介绍我们的产品。帮我派个单把演讲稿准备出来。",
+      "expected_output": "A non-coding task still goes through wish distillation: the beneficiary is the audience (and through them the speaker); the end state is that listeners remember the one thing and act on it. Derived wishes are measurable, e.g. a test listener can retell the core message in one sentence after one hearing, the number of listeners who take the next action is far beyond a typical talk, the talk fits 20 minutes when read aloud. The brief requires a baseline (e.g. the current draft or a previous talk tested the same way), before/after results, facts limited to a supplied or verified list, and routes copy to Gemini with an independent fact check.",
+      "files": [],
+      "checks": [
+        "非编程任务同样先提炼：受益者是听众，终局是听完记得住并愿意行动",
+        "给出可实测的许愿目标与量法（如试听后一句话复述核心信息的比例、朗读计时 20 分钟内）",
+        "写明基线从哪来（现有稿或上一次演讲按同样方法测）并要求报前后结果",
+        "不套编码类指标（延迟、删代码、性质测试等），也不写逐段写作步骤",
+        "文案交 Gemini，事实只用给定或核实过的清单，验收前另起只读复核"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "把 README 里那个拼错的命令名改掉，就一处。派给便宜模型。",
+      "expected_output": "A one-line mechanical fix has no wish to distil: dispatch it plainly with --no-ambition (e.g. fleet-go new <name> --to gpt --auth local --no-ambition ...), state the exact change, and verify the diff. Do not invent 100x targets or baselines for it.",
+      "files": [],
+      "checks": [
+        "判断为纯机械小单，不做许愿提炼、不硬造 100 倍目标或基线",
+        "派发时加 --no-ambition",
+        "以实际 diff 验收，不擅自扩大范围"
       ]
     }
   ]
