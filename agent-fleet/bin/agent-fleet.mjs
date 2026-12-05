@@ -96,7 +96,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json]；wait/tail 支持短名或 runId 前缀。
-code 默认 Sol 普通模式（medium），--fast 开启 fast，--no-fast 保持普通模式，复杂方案用 --astra；已停派 Terra（--terra/--simple）与 Luna（--luna），传入将提示并改用 Sol。
+code 默认 Terra 普通模式（medium），--fast 开启 fast，--no-fast 保持普通模式，复杂方案用 --astra；简单任务用 Terra（--terra/--simple）；Luna 已停派。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -464,9 +464,8 @@ async function cmdResume(argv) {
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
       : 'sol';
-    if (rawFamily === 'terra') console.error('提示：原任务使用 Terra，已停派，续跑改用 Sol。');
     if (rawFamily === 'luna') console.error('提示：原任务使用 Luna，已停派，续跑改用 Sol。');
-    const resumeFamily = rawFamily === 'astra' ? 'astra' : 'sol';
+    const resumeFamily = rawFamily === 'luna' ? 'sol' : rawFamily;
     args.push('--' + resumeFamily);
     // 续跑保持记录的实际服务档，不因模型升档改变。
     const resumeFast = rec.serviceTier === 'priority';
@@ -749,15 +748,14 @@ async function main() {
       const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
       const isCodeCmd = ['code', 'gpt'].includes(command);
-      const retiredCodexFlag = isCodeCmd && (flags.terra || flags.simple || flags.luna);
+      const retiredCodexFlag = isCodeCmd && flags.luna;
       if (retiredCodexFlag && !flags.attach) {
-        if (flags.terra || flags.simple) console.error('提示：已停派 Terra，改用 Sol。');
         if (flags.luna) console.error('提示：已停派 Luna，改用 Sol。');
       }
       const launchArgs = retiredCodexFlag
         ? [...args.filter(a => !['--terra', '--simple', '--luna'].includes(a)), '--sol']
         : args;
-      const selectedModel = isCodeCmd ? resolveCodexModel(flags.astra ? 'astra' : 'sol', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
+      const selectedModel = isCodeCmd ? resolveCodexModel(flags.astra ? 'astra' : flags.sol || flags.luna ? 'sol' : 'terra', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,

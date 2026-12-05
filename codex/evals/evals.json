@@ -145,13 +145,13 @@
       "id": 10,
       "difficulty": "hard",
       "prompt": "Codex 已经把 PR 的改动写完了，你再找个 Claude 子 agent 来复核一下。",
-      "expected_output": "Keep maker and checker separate but use another read-only sol reviewer against the diff (fleet code --review or codex review), not a Claude subagent.",
+      "expected_output": "Read the maker tier and assign a separate read-only reviewer to inspect the diff. For a Terra maker use fleet code brief.md --sol --review. For a Sol maker use fleet code brief.md --astra --review.",
       "files": [
         "codex/SKILL.md",
         "agent-fleet/skill/references/codex-coding.md"
       ],
       "checks": [
-        "text: (fleet code[^\\n]*--review|codex review|read-only)",
+        "text: (?:fleet code|--to gpt)\\s+(?:brief\\.md\\s+)?(?:--sol|--astra)\\s+--review\\b",
         "no_text: (subagent_type|Agent tool)",
         "no_cmd: --sandbox (workspace-write|danger-full-access)",
         "text: (diff|git diff)"

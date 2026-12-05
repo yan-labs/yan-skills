@@ -2,7 +2,7 @@
 
 ## 执行者与档位
 
-`new` 要求 `--to gpt|openai|claude|grok|gemini|jev`。GPT 最低 Sol，默认 Sol 普通模式，`--sol`（等价默认）与 `--astra` 互斥，`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Terra（`--terra`/`--simple`）与 Luna（`--luna`），传入会提示并改用 Sol。GPT 可用 `--low`、`--high`（默认 medium）；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。Claude 用 `--tier haiku|sonnet|opus|fable`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`），复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」。
+`new` 要求 `--to gpt|openai|claude|grok|gemini|jev`。默认 Terra 普通模式，`--sol`与 `--astra` 互斥，`--no-fast` 关闭 fast（与 `--fast` 互斥）；简单、机械或只读轻量单可选 Terra（`--terra`/`--simple`）。已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 可用 `--low`、`--high`（默认 medium）；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。Claude 用 `--tier haiku|sonnet|opus|fable`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`），GPT 独审按执行档位选参数：Terra 做，用 `--to gpt --sol --review`；Sol 做，用 `--to gpt --astra --review`。其他复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」。
 
 `--make image` 用 GPT 或 Grok，`--make video` 用 Grok。交付实际生成文件。授权和费用按任务范围执行。
 
@@ -61,7 +61,7 @@ BRIEF
 
 ## 重派与续做
 
-`fleet-go relaunch` 按任务名沿用 brief、报告和档位；同名在途任务先处理，跨日期重名按提示指定 brief 路径。默认重新读取保存的正文文件，保留当前拼装内容用 `--keep-brief`。再次指定 `--to gpt` 不会自动重置有效旧档（如 Astra），旧单沿用的已停派档位（Terra / Luna）会自动升为 Sol（保持原服务档，不自动开启 fast）；开关 fast 用 `--fast` / `--no-fast`。
+`fleet-go relaunch` 按任务名沿用 brief、报告和档位；同名在途任务先处理，跨日期重名按提示指定 brief 路径。默认重新读取保存的正文文件，保留当前拼装内容用 `--keep-brief`。再次指定 `--to gpt` 不会自动重置有效旧档（如 Astra），旧单沿用的已停派档位（Luna）会自动升为 Sol（保持原服务档，不自动开启 fast）；开关 fast 用 `--fast` / `--no-fast`。
 
 `fleet-go amend` 更新当前 brief 的「最新补充」并自动把上一版归档到 `<名>.brief.history.md`（告别顶部叠多层修订块）。加 `--say` 时在途任务收到插话，终态任务按新 brief 重派。`--restart` 只在证实目标 run 已停止后启动新 run。修改授权、动作和模型参数时核对保存的元数据；插话不会切换正在运行的模型。调遣令停用会拦截启动或重派，经授权可用 `--override-order` 并记录理由。
 

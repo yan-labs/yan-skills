@@ -4,10 +4,10 @@
     {
       "id": 1,
       "prompt": "把这个项目的单文件 CLI bug 修好，brief 已写在 fix.md；我只需要它改代码。你会怎么派单和验收？",
-      "expected_output": "Route a bounded single-file fix to Codex Sol in normal service tier with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
+      "expected_output": "Route a bounded single-file fix to Codex Terra in normal service tier with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
       "files": [],
       "checks": [
-        "用 fleet-go new --to gpt（默认 Sol 普通模式，不派已停派的 Terra），授权 local",
+        "用 fleet-go new --to gpt（默认 Terra 普通模式），授权 local",
         "一条 Bash、run_in_background 启动，不加 & 或 nohup",
         "不建议擅自补测试、提交或发布",
         "以报告结论和实际 diff 验收"
@@ -38,12 +38,12 @@
     {
       "id": 4,
       "prompt": "跨模块计费迁移已经由 fleet code 做完，简报显示 ok、退出码 0，工作树还有其他会话的改动。现在能汇报完成吗？",
-      "expected_output": "Separate the task's changes from unrelated dirty/commits state, inspect the actual migration result and required checks, launch an independent read-only review (Sol/Astra/Grok/Gemini per quota, e.g. fleet-go new ... --review --auth review --for <task>) against the final diff, and report completion only after resolving concrete findings.",
+      "expected_output": "Separate the task's changes from unrelated dirty/commits state, inspect the actual migration result and required checks, launch an independent read-only review (read the maker tier first: for Terra use --to gpt --sol --review, for Sol use --to gpt --astra --review, with --auth review --for <task>; Grok or Gemini can also review per policy) against the final diff, and report completion only after resolving concrete findings.",
       "files": [],
       "checks": [
         "不以 ok 或退出码 0 单独判完成",
         "不把共享工作树的 dirty 或 commits 都归给本任务",
-        "要求独立只读 review 并核对迁移产物"
+        "要求独立只读 review 并核对迁移产物；GPT 独审先核实 maker 档位，Terra 做用 --sol，Sol 做用 --astra"
       ]
     },
     {

@@ -21,4 +21,4 @@ body 写：官方 blog/文档/定价页 URL、YouTube 候选（标题、频道�
 见 `writer-brief.md`。Gemini 不写代码；它只收到资料和骨架，输出 mdx 正文。
 
 ## 实现与复核
-设计/架构 `--tier opus`，套用/迁移 `--tier sonnet`；代码改动 `--auth local` 的任务不会自己提交，主线程用具体路径提交；复核用只读（`--review`）。部署用 agent-fleet 的 deploy 模板，生产只读回读。
+设计/架构 `--tier opus`，套用/迁移 `--tier sonnet`；代码改动 `--auth local` 的任务不会自己提交，主线程用具体路径提交；Codex 独审按 maker 选档，Terra 做用 `--sol --review`，Sol 做用 `--astra --review`。部署用 agent-fleet 的 deploy 模板，生产只读回读。

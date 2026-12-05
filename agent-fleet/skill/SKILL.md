@@ -21,7 +21,7 @@ allowed-tools: Bash(fleet-go context*)
 3. 先跑 `fleet-go new ... --dry-run` 核对模型、路径、授权与样板占比，确认无误再去掉 `--dry-run` 启动。
 4. 一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`；按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
 5. 收到 `challenge` 异议信号时最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
-6. 终态回来后对照实际产物、提交和回读结果验收；按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核（`--review --for <名>`）。
+6. 终态回来后对照实际产物、提交和回读结果验收；按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核（参数按下方路由表选档，`--for <名>` 关联原单）。
 7. 收尾清理本单临时目录、进程与已合回的 worktree；发生返工或拦截时按[派单纪律](references/dispatch-discipline.md#派单复盘)与[记忆规范](references/memory.md)按需更新规则（无变化不写）。
 
 ## 结果判定与收尾
@@ -38,8 +38,8 @@ allowed-tools: Bash(fleet-go context*)
 
 | 任务 | 参数 |
 |---|---|
-| 编码、文档、取证、监督 | `--to gpt`（默认 Sol 普通模式；显式 `--fast` 开启 fast，复杂方案加 `--astra`；已停派 Terra 与 Luna） |
-| 只读代码复核 | `--to gpt --review`、`--to grok --review` 或 `--to gemini --auth review --action 只读`；选谁见全局 `~/.agent-fleet/README.md`「独立复核」 |
+| 编码、文档、取证、监督 | `--to gpt`（链路调研、规划和决策用 Astra（`--astra`），普通执行默认 Terra，复杂后端或重要执行用 Sol（`--sol`）。独审与 maker 换档：Terra 做、Sol 审，Sol 做、Astra 审。fast 默认关闭。Luna 停派） |
+| 只读代码复核 | Terra 做，用 `--to gpt --sol --review`；Sol 做，用 `--to gpt --astra --review`。其他执行者可选 `--to grok --review` 或 `--to gemini --auth review --action 只读`；选谁见全局 `~/.agent-fleet/README.md`「独立复核」 |
 | 文案、翻译、编码、调研、规则重构 | `--to gemini`（批量文案 `--bulk`；非文案单在独立 worktree 用 `agy` 执行，按 brief 授权操作） |
 | 视觉设计、复杂编码、轻量核对 | `--to claude --tier sonnet` / `opus` / `haiku`（架构判断 `executor-fable`） |
 | 视频、图片、社媒调研 | `--to grok`（媒体加 `--make image|video`） |
