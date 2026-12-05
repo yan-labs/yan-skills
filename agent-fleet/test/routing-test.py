@@ -61,7 +61,11 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(routing.risk_of({}, '给列表加一个排序按钮')[0], 'normal')
         self.assertEqual(routing.risk_of({}, '搜索 p95 降到 1/100，先实测线上基线')[0], 'normal')
         self.assertEqual(routing.risk_of({}, '修改生产数据的写入开关')[0], 'high')
-        self.assertEqual(routing.risk_of({'auth': ['deploy-prod']}, '', 'normal')[0], 'normal')
+        # --risk normal 只能覆盖正文关键词的推断，不能给含发布、付费的原单降档。
+        self.assertEqual(routing.risk_of({'auth': ['deploy-prod']}, '', 'normal')[0], 'high')
+        self.assertEqual(routing.risk_of({'actions': ['付费']}, '', 'normal')[0], 'high')
+        self.assertEqual(routing.risk_of({}, '把旧数据迁移到新表', 'normal')[0], 'normal')
+        self.assertEqual(routing.risk_of({'auth': ['deploy-test'], 'actions': ['部署']})[0], 'normal')
 
     def test_unrouted_candidate_is_skipped_with_reason(self):
         # 不依赖具体路由名：任何未上线（to 为 None）的候选都被跳过并说明原因。

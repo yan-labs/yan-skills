@@ -1,6 +1,7 @@
 """Worktree operations executed on the machine that runs the task."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
@@ -63,11 +64,15 @@ def execute(p):
             raise ValueError('已有路径不属于本任务 worktree：不是入口仓库的 worktree')
         actual = git(target, 'symbolic-ref', '--short', 'HEAD')
         if actual != p['branch']:
-            # 分支名带建单日期：隔天续派、或建过带序号的分支时名字对不上，但仍是本单的 worktree。
+            # 已登记的 worktree（没有 legacy_match）只认登记的分支：同一目录换了分支就不是原来那张单的现场。
+            # 未登记的旧数据才按名字认：分支必须完整等于 fleet/<任务名>-<8 位日期>[-<序号>]，
+            # 只比前缀会把 evchain-api 这类别的任务接回来。
             task = p.get('task')
-            if not task or not (actual.startswith('fleet/' + task + '-') or (p.get('adopt') and target.name == task)):
-                raise ValueError(f'已有路径不属于本任务 worktree：当前分支 {actual}，本单分支应以 fleet/{task or "<任务名>"}- 开头')
+            own = bool(p.get('legacy_match') and task and re.fullmatch(r'fleet/' + re.escape(task) + r'-\d{8}(?:-\d+)?', actual))
+            if not own:
+                raise ValueError(f'已有路径不属于本任务 worktree：当前分支 {actual}，本单登记的分支是 {p["branch"]}')
             p = {**p, 'branch': actual}
+        p = {k: v for k, v in p.items() if k not in ('legacy_match', 'adopt')}
         if not p.get('base'):
             # 还没推过的分支没有上游：接回时不因此失败，基点留空。
             upstream = subprocess.run(['git', '-C', str(target), 'rev-parse', '--abbrev-ref', '@{upstream}'], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

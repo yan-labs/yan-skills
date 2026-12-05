@@ -218,7 +218,7 @@ print(json.dumps({'roots':roots,'writes':rel}))
     if adopt:
         # --worktree <已有路径>：接回本单已有的 worktree，不当成基点。
         target, base = convert(base), None
-    data = {'action': 'create', 'repo': root, 'path': target, 'branch': 'fleet/' + name + '-' + datetime.date.today().strftime('%Y%m%d'), 'base': base or None, 'writes': found['writes'], 'task': name, 'adopt': adopt}
+    data = {'action': 'create', 'repo': root, 'path': target, 'branch': 'fleet/' + name + '-' + datetime.date.today().strftime('%Y%m%d'), 'base': base or None, 'writes': found['writes'], 'task': name, 'legacy_match': True}
     return worktree_call(data, location)
 
 
@@ -1795,7 +1795,7 @@ def amend(args):
     # 续做口径只保留一节「当前有效口径」：新口径整节覆盖旧口径，旧版本整份归档到 .brief.history.md。
     # 这样执行者只会读到一条最新口径，不会在叠加的补充和裁定之间猜哪条有效。
     # 节以固定的说明行收尾，覆盖时只换这一节，不碰后面的执行共识和授权正文。
-    latest_section = re.search(r'^## 当前有效口径（([^\n]+)）\n(.*?)\n\n（本节是唯一有效的最新口径[^\n]*\n', original, re.M | re.S)
+    latest_section = re.search(r'^## 当前有效口径（([^\n]+)）\n(.*?)\n\n（本节是(?:唯一有效的最新口径|最新的业务口径)[^\n]*\n', original, re.M | re.S)
     legacy_section = re.search(r'^## 最新补充（([^\n]+)）\n', original, re.M)
     latest_revision = re.search(r'^## 【修订 \d+（[^\n]+）】\n', original, re.M)
     current_latest = latest_section.group(2).strip() if latest_section else None
@@ -1812,14 +1812,20 @@ def amend(args):
         with history_path.open('a') as hf:
             hf.write(f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n')
         section = (f'## 当前有效口径（{stamp}）\n{args.message}\n\n'
-                   f'（本节是唯一有效的最新口径，覆盖此前所有补充与裁定；与正文其他部分冲突时以本节为准。旧版本归档在 {history_path.name}）\n')
+                   f'（本节是最新的业务口径，取代此前的补充与裁定。它只在本单原有授权之内调整要做的事：不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准。旧版本归档在 {history_path.name}）\n')
         if latest_section:
             print(f'已用新口径覆盖上一版（{latest_section.group(1)}），旧口径归档在 {history_path}。上一版里仍然有效的内容不会自动保留，需要的话写进新口径。上一版原文：\n{current_latest}', file=sys.stderr)
             original = original[:latest_section.start()] + section + original[latest_section.end():]
         elif legacy_section:
-            # 旧格式的补充节没有明确结尾，不删内容，只把标题降为一行说明，避免和新口径并列成两条口径。
-            original = (original[:legacy_section.start()] + section
-                        + f'\n（以下是 {legacy_section.group(1)} 及更早的旧格式补充，已被上面的「当前有效口径」取代，仅供追溯）\n' + original[legacy_section.end():])
+            # 旧格式的补充是过期指令：整份旧 brief 已归档，正文里不再保留。旧补充节没有结尾标记，
+            # 以它后面的样板首行（执行共识、负责人规则句）或下一个二级标题为界；找不到界就不动正文，只把标题降为说明。
+            rest = original[legacy_section.end():]
+            edge = re.search(r'^(?=动手前先按工程共识|' + re.escape(rule()) + r'|' + re.escape(LEGACY_RULE) + r'|## )', rest, re.M)
+            if edge:
+                original = original[:legacy_section.start()] + section + '\n' + rest[edge.start():]
+            else:
+                original = (original[:legacy_section.start()] + section
+                            + f'\n（以下是 {legacy_section.group(1)} 及更早的旧格式补充，已被上面的「当前有效口径」取代，仅供追溯）\n' + rest)
         else:
             lines = original.splitlines(keepends=True)
             original = ''.join(lines[:2]) + '\n' + section + '\n' + ''.join(lines[2:])
@@ -2607,35 +2613,54 @@ def resolve_stage(args):
                     front = None
     failed = sum(1 for _, verdict in info['prior'] if verdict.startswith('不可放行'))
     info['maker'] = maker
-    if args.to and stage == 'brief' and routing.vendor(routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol})) in routing.FRONT_VENDORS_EXCLUDED:
-        raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，未上线的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
-    if args.to:
+    if args.for_name and not info['maker_meta']:
+        raise ValueError(f'找不到原单 {args.for_name} 的 brief：复审单要核对原单的执行者、授权和风险档才能派。核对任务名是否写对，原单须是用 fleet-go 派出的。')
+    explicit = bool(args.to)
+    name, skipped = None, []
+    if explicit:
+        # 显式 --to 同样要过阶段核验：前端只能是前端候选，复审必须换人。
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
+        if stage == 'brief' and chosen not in routing.FRONT:
+            if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
+                raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，未上线的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
+            front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
+            raise ValueError(f'前端单（理解意图、许愿提炼、写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；都不可用时由主会话自己提炼。')
         if stage == 'review' and maker and chosen == maker:
             raise ValueError(f'复审者和原单是同一个执行者（{routing.CANDIDATES.get(maker, {}).get("label", maker)}）：独立复核必须换人。'
                              '省略 --to 让 fleet-go 自动选，或换一个档位或厂商。')
         info['escalated'] = failed >= routing.ESCALATE_AFTER
+    else:
+        if not stage:
+            raise ValueError('缺少 --to。只有前端单（--stage brief）、复审单（--for <原单名>）和快照巡检（--scene snapshot-patrol）可以省略 --to 自动选人。')
+        chain, info['escalated'] = routing.stage_chain(stage, maker, info['risk'] or 'normal', failed, front)
+        name, skipped = routing.pick(chain, executor_available)
+        if not name:
+            detail = '；'.join(f'{routing.CANDIDATES[n]["label"]}：{reason}' for n, reason in skipped)
+            if stage == 'brief':
+                raise ValueError(f'前端候选都不可用（{detail}）。理解意图和许愿提炼不降级到 GPT：由主会话自己提炼并写 brief，再派执行者。')
+            raise ValueError(f'自动选人失败，顺位里的候选都不可用（{detail}）。请用 --to 指定，必要时加 --override-order "理由"。')
+        candidate = routing.CANDIDATES[name]
+        args.to = candidate['to']
+        if candidate.get('tier'):
+            args.tier = candidate['tier']
+        if candidate.get('flag'):
+            setattr(args, candidate['flag'], True)
+    if stage == 'review':
+        # 复审单只读：不管复审者是自动选的还是显式指定的，都不带写授权。
+        writes = [a for a in str(args.auth or '').split(',') if a and a not in ('review', 'readonly-web')]
+        if writes:
+            raise ValueError('复审单只读：带 --for 的单不能有写授权（' + ','.join(writes) + '）。去掉 --auth 或改成 review；要返修请另派执行单，不要让复审者动手。')
+        if not args.auth:
+            args.auth = 'review'
+        if args.to in ('gpt', 'grok'):
+            args.review = True
+        args.stage_action = '只读'
+    elif not explicit:
+        if args.auth is None:
+            args.auth = 'review'
+        args.stage_action = '只读'
+    if explicit:
         return info
-    if not stage:
-        raise ValueError('缺少 --to。只有前端单（--stage brief）、复审单（--for <原单名>）和快照巡检（--scene snapshot-patrol）可以省略 --to 自动选人。')
-    chain, info['escalated'] = routing.stage_chain(stage, maker, info['risk'] or 'normal', failed, front)
-    name, skipped = routing.pick(chain, executor_available)
-    if not name:
-        detail = '；'.join(f'{routing.CANDIDATES[n]["label"]}：{reason}' for n, reason in skipped)
-        if stage == 'brief':
-            raise ValueError(f'前端候选都不可用（{detail}）。理解意图和许愿提炼不降级到 GPT：由主会话自己提炼并写 brief，再派执行者。')
-        raise ValueError(f'自动选人失败，顺位里的候选都不可用（{detail}）。请用 --to 指定，必要时加 --override-order "理由"。')
-    candidate = routing.CANDIDATES[name]
-    args.to = candidate['to']
-    if candidate.get('tier'):
-        args.tier = candidate['tier']
-    if candidate.get('flag'):
-        setattr(args, candidate['flag'], True)
-    if stage == 'review' and args.to in ('gpt', 'grok'):
-        args.review = True
-    if args.auth is None:
-        args.auth = 'review'
-    args.stage_action = '只读'
     info['lines'] = routing.explain(stage, name, skipped, maker=maker, risk=info['risk'], risk_reason=info['risk_reason'], escalated=info['escalated'], front=front)
     for line in info['lines']:
         print('选人：' + line, file=sys.stderr)

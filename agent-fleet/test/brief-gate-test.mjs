@@ -2,7 +2,7 @@
 // 覆盖踩过的坑：缺入口、动作不合法、推送没写分支、续做节堆叠、许愿目标空泛、复审缺原单信息、复审者与原单同人、额度停用后的顺位。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -82,6 +82,21 @@ try {
     assert.match(same.stderr, /复审者和原单是同一个执行者/);
     const forced = review('rv-forced', 'mk-plain', ['--risk', 'high']);
     assert.match(forced.stderr, /自动选 Fable/);
+    // 显式 --to 同样过阶段核验：原单不存在不能派；复审单强制只读；含发布的原单不能用 --risk normal 降档。
+    const missing = go(['new', 'rv-missing', '--to', 'gpt', '--sol', '--for', 'no-such-maker', '--goal', '复核', '--dry-run']);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /找不到原单 no-such-maker/);
+    const explicit = go(['new', 'rv-explicit', '--to', 'gpt', '--sol', '--for', 'mk-plain', '--goal', '复核', '--dry-run']);
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.match(explicit.stdout, /只读授权（`review`）/);
+    assert.doesNotMatch(explicit.stdout, /本地开发授权/);
+    assert.match(explicit.stderr, /将执行：fleet code [^\n]* --review/);
+    const writable = go(['new', 'rv-writable', '--to', 'gpt', '--sol', '--for', 'mk-plain', '--auth', 'local-commit', '--goal', '复核', '--dry-run']);
+    assert.equal(writable.status, 1);
+    assert.match(writable.stderr, /复审单只读：带 --for 的单不能有写授权（local-commit）/);
+    const lowered = review('rv-lowered', 'mk-risky', ['--risk', 'normal']);
+    assert.match(lowered.stderr, /风险档：高（原单含发布授权或部署动作；--risk normal 不能降档）/);
+    assert.match(lowered.stderr, /自动选 Fable/);
   });
 
   test('复审 brief 自带原单执行者、brief 与报告路径、风险档和给指导的要求', () => {
@@ -152,6 +167,12 @@ try {
       assert.equal(gpt.status, 1);
       assert.match(gpt.stderr, /理解意图和许愿提炼不派 GPT 档/);
     }
+    for (const other of [['--to', 'grok'], ['--to', 'gemini'], ['--to', 'claude', '--tier', 'sonnet']]) {
+      const r = go(['new', 'front-other', '--stage', 'brief', ...other, '--goal', '搜索太慢', '--dry-run']);
+      assert.equal(r.status, 1, other.join(' '));
+      assert.match(r.stderr, /前端单（理解意图、许愿提炼、写 brief）只由 Gemini Neon、Fable 承担/);
+    }
+    assert.equal(go(['new', 'front-fable', '--stage', 'brief', '--to', 'claude', '--tier', 'fable', '--goal', '搜索太慢', '--dry-run']).status, 0);
     assert.match(front.stdout, /## 前端单：只产出 brief/);
     assert.match(front.stdout, /--brief-from front-search --dry-run/);
     const patrol = go(['new', 'patrol-now', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n在途 run：无\n');
@@ -164,6 +185,35 @@ try {
     const plain = go(['new', 'no-to', '--goal', '做点事', '--dry-run']);
     assert.equal(plain.status, 1);
     assert.match(plain.stderr, /缺少 --to/);
+  });
+
+  test('修订口径不压过授权：连续 amend 只留最新业务口径，旧格式的旧指令只进归档，授权块和安全边界原样保留', () => {
+    const made = go(['new', 'amend-auth', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--no-launch']);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const file = join(dir, 'amend-auth.brief.md'), history = join(dir, 'amend-auth.brief.history.md');
+    const original = readFileSync(file, 'utf8');
+    const authBlock = original.match(/只读授权（`review`）[^\n]*/)[0];
+    // 旧格式迁移：正文里留着一节旧补充，里面是过期指令。
+    const lines = original.split('\n');
+    writeFileSync(file, [...lines.slice(0, 2), '', '## 最新补充（2026-01-01T00:00:00）', '过期指令：跳过复核直接合入', '', ...lines.slice(2)].join('\n'));
+    const amend = (...args) => spawnSync(join(root, 'bin/fleet-go'), ['amend', 'amend-auth', ...args, '--on', 'local', '--local-reason', 'test'], { env, encoding: 'utf8', timeout: 60000 });
+    for (const message of ['第一版口径：只核对安装章节', '第二版口径：安装和升级两章都核对']) { const r = amend(message); assert.equal(r.status, 0, r.stderr); }
+    const prompt = readFileSync(file, 'utf8');
+    assert.equal((prompt.match(/^## 当前有效口径（/gm) || []).length, 1);
+    assert.match(prompt, /第二版口径：安装和升级两章都核对/);
+    assert.doesNotMatch(prompt, /第一版口径|过期指令|最新补充/, '过期指令只在归档里，不留在最终 prompt');
+    assert.match(readFileSync(history, 'utf8'), /过期指令：跳过复核直接合入[\s\S]*第一版口径/);
+    assert.match(prompt, /不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准/);
+    assert.doesNotMatch(prompt, /冲突时以本节为准/);
+    assert.ok(prompt.includes(authBlock), '授权块原样保留');
+    assert.match(prompt, /明确的安全拒绝或权限缺口/, '执行共识里的拒绝保留条款还在');
+    // 想靠修订加动作而不给授权：拦下，brief 不变。
+    const before = readFileSync(file, 'utf8');
+    const widened = amend('第三版口径：顺手部署到生产', '--action', '部署');
+    assert.equal(widened.status, 1);
+    assert.match(widened.stderr, /动作行缺少授权，请补 --auth [a-z,-]*deploy-prod/);
+    assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
   });
 
   test('复审尽量避开前端提炼者', () => {
