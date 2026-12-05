@@ -33,7 +33,7 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 | `gemini` | 文案、翻译、摘要、批量机械任务（`--bulk`），默认 xhigh 推理档 | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | — |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
 
-`--to` 指定产品；GPT 默认 Terra 普通模式，`--sol` 选 Sol、`--astra` 选 Astra、`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 默认 medium，可选 `--low` 或 `--high`；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本，仅配置兜底保留具体型号。其他参数见 [Skill 命令速查](skill/SKILL.md#命令速查)。
+`--to` 指定产品；GPT 默认 Terra 普通模式，`--sol` 选 Sol、`--astra` 选 Astra、`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 默认 medium，可选 `--low` 或 `--high`；Gemini 默认 xhigh，Neon（`gemini-4-neon`）默认 high（xhigh 贵很多、收益小），都可用 `--low`/`--high`/`--xhigh` 覆盖。模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本，仅配置兜底保留具体型号。其他参数见 [Skill 命令速查](skill/SKILL.md#命令速查)。
 
 `brief.md` 也可以直接写成任务文本；默认当前目录、不限轮数、安静模式。`--verbose` 显示进度。短命令和模型对应关系见 [skill](skill/SKILL.md)。
 
