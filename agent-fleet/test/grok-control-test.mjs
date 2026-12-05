@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { deliverSay } from '../src/control.mjs';
 import { readState, resolveDetached, stopDetached, writeState } from '../src/detach.mjs';
-import { writePidRecord, readPidRecord } from '../src/pid.mjs';
+import { writePidRecord, readPidRecord, processCommand } from '../src/pid.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-grok-control-'));
 const previousRuns = process.env.AGENT_FLEET_RUNS_DIR;
@@ -50,7 +50,12 @@ async function until(check) {
 }
 try {
   writePidRecord('missing-session', { pid: process.pid, model: 'grok-cli:mock', finished: false });
-  writeState({ runId: 'missing-session', detach: true, name: 'no-session' });
+  const command = processCommand(process.pid);
+  writeState({
+    runId: 'missing-session', detach: true, name: 'no-session', status: 'running',
+    pid: process.pid, command, heartbeatAt: new Date().toISOString(),
+    childPid: process.pid, childCommand: command,
+  });
   assert.throws(() => deliverSay('no-session', 'continue'), /sessionId.*暂不支持/);
   assert.equal(readPidRecord('missing-session').finished, false);
   assert.equal(existsSync(join(scratch, 'missing-session.inbox')), false);
