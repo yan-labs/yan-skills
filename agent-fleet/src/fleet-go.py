@@ -136,7 +136,7 @@ def auth_block(name, values=None):
     if name == 'local-commit':
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地分支提交（仅授权分支）；推送、合入环境分支、部署与线上写入未另授权则不做。'})
     if name == 'deploy-test':
-        return block('auth-deploy-test-merge' if vals.get('MERGE_BRANCH') else 'auth-deploy-test', vals)
+        return block('auth-deploy-test', vals)
     if name == 'deploy-prod':
         return block('auth-deploy', vals)
     if name == 'paid':
@@ -380,20 +380,7 @@ def deploy_registry(project=None):
     for key, value in targets.items():
         if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
             raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
-        branch = value.get('mergeBranch')
-        if branch is not None and (value['tier'] != 'test' or not isinstance(branch, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._/-]*', branch)):
-            raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，值是一个分支名。')
     return targets
-
-
-def deploy_merge_branch(target, project=None):
-    """登记目标声明的测试分支（mergeBranch）：deploy-test 指向它时，发布走「PR 合入这一个分支 + 团队流水线」。没有声明返回 ''。"""
-    if not target:
-        return ''
-    try:
-        return (deploy_registry(project).get(target) or {}).get('mergeBranch') or ''
-    except (ValueError, OSError):
-        return ''
 
 
 def deploy_target_note(target, project=None):
@@ -1876,7 +1863,7 @@ def amend(args):
         if not {'deploy-test', 'deploy-prod'} & set(auth):
             target = None
         meta['deploy_target'] = target
-        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat(), 'MERGE_BRANCH': deploy_merge_branch(target, meta.get('project'))}
+        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat()}
         original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
     elif args.deploy_target is not None:
@@ -2986,7 +2973,6 @@ def new(args, prepare=False):
         'COMMITS': commits_note, 'WORKTREE_NOTE': worktree_note, 'REVIEW_NOTE': review_note,
         'SHARED_TREE_NOTE': shared_note, 'ROLE_NOTE': role_note,
     }
-    values['MERGE_BRANCH'] = deploy_merge_branch(args.deploy_target, project)
     classification = PRODUCTS[args.to] + (' 只读复核' if args.review else '')
     if args.to == 'claude':
         classification += ' ' + (args.tier or 'sonnet')

@@ -16,6 +16,14 @@ import mini
 
 os.environ.setdefault('FLEET_STRICT', '1')
 
+# 远端就绪检查按通道探测：agy 订阅单探 agy，网关 Neon 单只查网关凭据，不因远端缺 agy 被误拒。
+assert mini.probe_kind({'to': 'gemini'}) == 'gemini-sub'
+assert mini.probe_kind({'to': 'gemini', 'model': 'kollab-gateway-neon'}) == 'gemini-api'
+assert mini.probe_kind({'to': 'gpt', 'model': 'kollab-gateway-neon'}) == 'gpt'
+_mini_source = (root / 'src/mini.py').read_text()
+assert "if kind=='gemini-sub':" in _mini_source and "'gemini-api':'KOLLAB_PROD_API_KEY'" in _mini_source
+assert "kind in ('gemini','gemini-sub')" not in _mini_source
+
 # Run the exact doctor payload locally with a distinct execution-machine home and ledger.
 with tempfile.TemporaryDirectory() as tmp:
     local, remote = Path(tmp) / 'local', Path(tmp) / 'remote'
