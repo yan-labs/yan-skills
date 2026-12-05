@@ -9,7 +9,6 @@ import { resolveApiModel, familyOf } from './model-family.mjs';
 // 交给调用方(Promise.allSettled 或者操作系统层面的多进程)。
 
 import { startOpenAIBridge } from './openai-bridge.mjs';
-import { startGeminiBridge } from './gemini-bridge.mjs';
 import { resolveModel, ConfigError } from './config.mjs';
 import { buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
 import { assertProjectSettingsTrusted, ProjectTrustError } from './project-trust.mjs';
@@ -292,9 +291,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     throw err;
   }
 
-  const bridge = resolved.protocol === 'openai-responses' ? await startOpenAIBridge(resolved)
-    : resolved.protocol === 'gemini-generate' ? await startGeminiBridge(resolved) : null;
-  const billingProvider = resolved.protocol === 'gemini-generate' ? 'gemini-api' : 'openai-api';
+  const bridge = resolved.protocol === 'openai-responses' ? await startOpenAIBridge(resolved) : null;
   try {
   const sdkResolved = bridge ? { ...resolved, baseURL: bridge.baseURL, apiKey: bridge.apiKey, authHeader: 'x-api-key' } : resolved;
   // Detached run-many shares its parent's slot; an individual task must not release it.
@@ -305,7 +302,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   if (bridge) {
     options.env.ENABLE_TOOL_SEARCH = 'false';
     // The real provider credential belongs only to the parent-side bridge.
-    for (const name of Object.keys(options.env)) if (/^(OPENAI_|GEMINI_|GOOGLE_API_KEY)/.test(name)) delete options.env[name];
+    for (const name of Object.keys(options.env)) if (name.startsWith('OPENAI_')) delete options.env[name];
   }
 
   const { query } = await import('@anthropic-ai/claude-agent-sdk');
@@ -650,7 +647,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   }
 
   // 收尾行:done ok / done error + 成本。这是 tail --follow 的停止信号。
-  if (bridge) log(`${billingProvider === 'gemini-api' ? 'gemini' : 'openai'} usage ${JSON.stringify(bridge.getUsage())}; billed cost requires provider billing console`);
+  if (bridge) log(`openai usage ${JSON.stringify(bridge.getUsage())}; billed cost requires API Usage/Credit grants`);
   const joinedErrors = (finalResult.errors ?? []).join('; ');
   const errorText = joinedErrors || (typeof finalResult.result === 'string' ? finalResult.result : '');
   const wasStopped = stopRequested || Boolean(signalName);
@@ -681,7 +678,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   return {
     ok: !finalResult.is_error && !wasStopped,
     model: friendlyModel,
-    resolvedModel: bridge?.getModelVersion?.() || (resolved.actualModel ?? resolved.model),
+    resolvedModel: resolved.actualModel ?? resolved.model,
     family: familyOf(resolved.model),
     baseURL: resolved.baseURL,
     prompt,
@@ -701,7 +698,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     durationMs: wallClockDurationMs(startedAt),
     sdkDurationMs: finalResult.duration_ms,
     totalCostUsd: bridge ? null : finalResult.total_cost_usd,
-    ...(bridge ? { sdkReportedCostUsd: finalResult.total_cost_usd, providerUsage: bridge.getUsage?.(), billingProvider } : {}),
+    ...(bridge ? { sdkReportedCostUsd: finalResult.total_cost_usd, providerUsage: bridge.getUsage?.(), billingProvider: 'openai-api' } : {}),
     sessionId: finalResult.session_id,
     errors: finalResult.errors ?? [],
     ...(finalResult.is_error ? { error: errorText } : {}),
