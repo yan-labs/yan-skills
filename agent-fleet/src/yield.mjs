@@ -11,6 +11,7 @@ import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records, reviewAsk, linkedReview } from './requests.mjs';
+import { replacementRun } from './actions-relay.mjs';
 import { resolveSuccessor } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
@@ -256,15 +257,37 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     if (previous?.terminal) return previous.terminal;
     const at = Date.now();
     if (previous && at - previous.at < 120_000) return null;
-    save(probe, { at });
+    const target = previous?.target || { number, sha };
+    const snapshot = { ...previous, at, target };
+    save(probe, snapshot);
+    const api = async path => {
+      const { stdout } = await promisify(execFile)('gh', ['api', `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
+      return JSON.parse(stdout);
+    };
     try {
-      const { stdout } = await promisify(execFile)('gh', ['run', 'view', number, '--repo', repo, '--json', 'headSha,status,conclusion'], { cwd, timeout: 30_000, signal });
-      if (signal?.aborted) return null;
-      const run = JSON.parse(stdout);
-      if (run.headSha && run.headSha.toLowerCase() !== sha.toLowerCase())
-        return { status: 'failed', reason: 'run-sha-mismatch', sha: run.headSha };
-      const terminal = actionsTerminal(run, sha);
-      if (terminal) save(probe, { at, terminal });
+      const run = await api(`actions/runs/${target.number}`);
+      if (run.head_sha?.toLowerCase() !== target.sha.toLowerCase())
+        return { status: 'failed', reason: 'run-sha-mismatch', sha: run.head_sha };
+      const result = actionsTerminal({ ...run, headSha: run.head_sha }, target.sha);
+      if (!result) return null;
+      if (run.conclusion === 'cancelled' && run.event === 'pull_request' && run.pull_requests?.length === 1) {
+        const pr = await api(`pulls/${run.pull_requests[0].number}`);
+        if (pr.state === 'open') {
+          const list = await api(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=100`);
+          const next = replacementRun(run, pr, list.workflow_runs);
+          if (next) {
+            save(probe, { at, target: { number: next.id, sha: next.head_sha } });
+            return null;
+          }
+          // Allow one observation window for asynchronous workflow registration.
+          if (!previous?.cancelSeen) {
+            save(probe, { ...snapshot, cancelSeen: true });
+            return null;
+          }
+        }
+      }
+      const terminal = { ...result, runId: target.number, originalSha: sha };
+      save(probe, { at, target, terminal });
       return terminal;
     } catch (error) {
       if (signal?.aborted) return null;
