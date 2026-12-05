@@ -4,7 +4,7 @@ import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
-import { currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
+import { pushPrHead, currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
 // agent-fleet CLI 入口。
 //
@@ -788,6 +788,11 @@ async function main() {
           : writeYield(id, command === 'plan' ? { type: 'plan', text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'handoff' ? { type: 'handoff', next: flags.next, text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'park' ? { type: 'park', until: flags.until, timeout: flags.timeout, item: flags.item, say: flags.say }
             : { type: 'blocked', need: flags.need, what: flags.what, tried: flags.tried, who: flags.who });
         console.log(JSON.stringify(result));
+        break;
+      }
+      case 'push-head': {
+        const { positionals } = splitShortArgs(rest);
+        console.log(JSON.stringify(pushPrHead(currentRun(), ...positionals.slice(0, 2))));
         break;
       }
       case 'adopt': {
