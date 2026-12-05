@@ -32,7 +32,7 @@
 
 这些是踩过的坑，按任务需要选用，不必每单都贴：
 
-- **部署到测试机或 TEST 验证候选版本**：`--auth deploy-test --deploy-target <登记 id>`，正文写清哪个候选版本。部署目标先在本项目 `.agent-fleet/project.json` 登记（只认本项目的登记，用户级和别的项目的不算）：`{"deployTargets": {"<id>": {"tier": "test", "label": "说明"}}}`（生产、预发登记为 `"prod"`）。授权只认这个参数：id 须与登记完全相等，一单一个；`deploy-test` 没带它不放行，登记为 `prod` 的目标要 `deploy-prod`。正文里的「目标环境」不参与授权，写了又和登记 id 不一字不差就拒绝。跨仓干活的单用 `--track-worktree <绝对路径>` 登记工作树，登记过的才算本单进展，没登记的靠 `fleet push-head` 的推送回执。不要用 `local-commit` 加正文口头授权部署，自动附的授权块会和正文冲突，执行者容易拒做。
+- **部署到测试机或 TEST 验证候选版本**：`--auth deploy-test --deploy-target <登记 id>`，正文写清哪个候选版本。部署目标先在本项目 `.agent-fleet/project.json` 登记（只认本项目的登记，用户级和别的项目的不算）：`{"deployTargets": {"<id>": {"tier": "test", "label": "说明"}}}`（生产、预发登记为 `"prod"`）。测试环境只能经「PR 合入测试分支再走流水线」发布的，在登记项里加 `"mergeBranch": "<测试分支>"`：授权块就只放行经 PR 合入这一个分支并触发团队流水线，其他环境分支、直接推送、本地构建直发仍不做。授权只认这个参数：id 须与登记完全相等，一单一个；`deploy-test` 没带它不放行，登记为 `prod` 的目标要 `deploy-prod`。正文里的「目标环境」不参与授权，写了又和登记 id 不一字不差就拒绝。跨仓干活的单用 `--track-worktree <绝对路径>` 登记工作树，登记过的才算本单进展，没登记的靠 `fleet push-head` 的推送回执。不要用 `local-commit` 加正文口头授权部署，自动附的授权块会和正文冲突，执行者容易拒做。
 - **要推送、开 PR、合环境分支（哪怕只到 test）**：`--auth` 带 `deploy-prod` 并在正文写清只到哪个环境；`local-commit` 不含推送，执行者会停在本地提交。
 - **在用户本人第三方账号里写入**（加站、提交 sitemap、建项目）：`--auth deploy-prod`、`--action 部署`，正文写明「用户本人账号内可撤销写入，已授权」；不要写 `--action 只读`，只读单开不了写。
 - **调研要调付费数据接口或写项目产物**：`--auth local,paid` 加 `--write <产物目录>`，正文写积分上限；不要用 `review`（它不含付费与项目写入）。

@@ -110,16 +110,24 @@ try {
 
   test('第一梯队按调遣令顺位往下；全不可用时降级并写进 brief', () => {
     setOrder([['claude-api', '停用']]);
+    const neonReview = review('rv-neon', 'mk-risky');
+    assert.equal(neonReview.status, 0, neonReview.stderr);
+    assert.match(neonReview.stderr, /自动选 Gemini Neon/);
+    assert.match(neonReview.stderr, /跳过 Fable：调遣令停用 claude-api/);
+    assert.match(neonReview.stderr, /将执行：fleet copy [^\n]* --model kollab-gateway-neon/);
+    assert.match(neonReview.stdout, /只读授权（`review`）/);
+    setOrder([['claude-api', '停用'], ['gemini', '停用']]);
     const astra = review('rv-astra', 'mk-risky');
     assert.match(astra.stderr, /自动选 GPT Astra/);
     assert.match(astra.stderr, /跳过 Fable：调遣令停用 claude-api/);
+    assert.match(astra.stderr, /跳过 Gemini Neon：调遣令停用 gemini（/);
     assert.match(astra.stdout, /与原单同一厂商、不同档位/);
-    setOrder([['claude-api', '停用'], ['codex', '停用']]);
+    setOrder([['claude-api', '停用'], ['gemini', '停用'], ['codex', '停用']]);
     const down = review('rv-down', 'mk-risky');
     assert.equal(down.status, 0, down.stderr);
     assert.match(down.stderr, /自动选 Gemini（agy）/);
     assert.match(down.stdout, /- 降级：第一梯队当前都不可用，改由 Gemini（agy） 承担。报告里注明这次是降级。/);
-    setOrder([['claude-api', '停用'], ['codex', '停用'], ['gemini-sub', '停用'], ['grok', '停用']]);
+    setOrder([['claude-api', '停用'], ['gemini', '停用'], ['codex', '停用'], ['gemini-sub', '停用'], ['grok', '停用']]);
     const none = review('rv-none', 'mk-risky');
     assert.equal(none.status, 1);
     assert.match(none.stderr, /自动选人失败，顺位里的候选都不可用/);
@@ -149,15 +157,14 @@ try {
   test('前端单与巡检单省略 --to 时按角色选人；普通单省略 --to 被拒', () => {
     const front = go(['new', 'front-search', '--stage', 'brief', '--goal', '搜索太慢还搜不到', '--dry-run']);
     assert.equal(front.status, 0, front.stderr);
-    assert.match(front.stderr, /选人：前端（理解意图、提炼与写 brief）自动选 Fable/);
-    assert.match(front.stderr, /跳过 Gemini Neon：.*未上线/);
-    setOrder([['gemini-sub', '停用']]);
+    assert.match(front.stderr, /选人：前端（理解意图、提炼与写 brief）自动选 Gemini Neon/);
+    setOrder([['gemini', '停用']]);
     const neon = go(['new', 'front-neon', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']);
     assert.match(neon.stderr, /自动选 Fable/);
-    assert.match(neon.stderr, /跳过 Gemini Neon：/);
+    assert.match(neon.stderr, /跳过 Gemini Neon：调遣令停用 gemini（/);
     assert.doesNotMatch(neon.stderr, /自动选 Gemini/);
     assert.doesNotMatch(neon.stderr, /自动选 GPT/);
-    setOrder([['claude-api', '停用'], ['gemini-sub', '停用']]);
+    setOrder([['claude-api', '停用'], ['gemini', '停用']]);
     const nobody = go(['new', 'front-none', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']);
     assert.equal(nobody.status, 1);
     assert.match(nobody.stderr, /不降级到 GPT：由主会话自己提炼/);
@@ -214,6 +221,52 @@ try {
     assert.equal(widened.status, 1);
     assert.match(widened.stderr, /动作行缺少授权，请补 --auth [a-z,-]*deploy-prod/);
     assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
+  });
+
+  test('Neon 走 Kollab 网关：独立通道判断、单列身份、默认不带思考档参数（由 runner 默认 high），--xhigh 显式才加', () => {
+    setOrder([]);
+    const front = go(['new', 'neon-front', '--stage', 'brief', '--goal', '搜索太慢还搜不到', '--dry-run']);
+    assert.equal(front.status, 0, front.stderr);
+    const cmd = front.stderr.match(/将执行：(fleet [^\n]*)/)[1];
+    assert.match(cmd, /^fleet copy \S+neon-front\.brief\.md --name neon-front --report \S+ --model kollab-gateway-neon$/, '入口是 fleet copy + 网关路由，不带 agy 的 --type、--agent-mode，也不带思考档参数');
+    assert.match(front.stdout, /## 前端单：只产出 brief/);
+    const deep = go(['new', 'neon-deep', '--stage', 'brief', '--xhigh', '--goal', '搜索太慢', '--dry-run']);
+    assert.match(deep.stderr, /将执行：fleet copy [^\n]* --xhigh [^\n]*--model kollab-gateway-neon|将执行：fleet copy [^\n]*--model kollab-gateway-neon[^\n]* --xhigh/);
+    // 独立通道：agy 订阅（gemini-sub）停用不影响 Neon；网关通道（gemini）停用才跳过。
+    setOrder([['gemini-sub', '停用']]);
+    assert.match(go(['new', 'neon-sub-off', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']).stderr, /自动选 Gemini Neon/);
+    const explicitOn = go(['new', 'neon-explicit', '--stage', 'brief', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', '搜索太慢', '--dry-run']);
+    assert.equal(explicitOn.status, 0, 'agy 停用时显式派 Neon 不被调遣令拦：' + explicitOn.stderr);
+    setOrder([['gemini', '停用']]);
+    const explicitOff = go(['new', 'neon-explicit', '--stage', 'brief', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', '搜索太慢', '--dry-run']);
+    assert.equal(explicitOff.status, 1);
+    assert.match(explicitOff.stderr, /调遣令拒绝：gemini 当前「停用」/);
+    // 网关通道停用不影响 agy：巡检照常选到 Gemini（agy）。
+    assert.match(go(['new', 'neon-patrol', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n').stderr, /巡检自动选 Gemini（agy）/);
+    setOrder([]);
+    // 单列身份：Neon 做的单，复审不会再选到 Neon；同为 --to gemini 的 agy 与 Neon 互不算同一个人。
+    const made = go(['new', 'mk-neon', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--auth', 'local-commit,deploy-prod', '--body', '-', '--no-launch'], '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n');
+    assert.equal(made.status, 0, made.stderr);
+    const rv = review('rv-of-neon', 'mk-neon');
+    assert.equal(rv.status, 0, rv.stderr);
+    assert.match(rv.stderr, /原单执行者：Gemini Neon/);
+    assert.match(rv.stderr, /自动选 Fable/);
+    setOrder([['claude-api', '停用']]);
+    const rv2 = review('rv-of-neon-2', 'mk-neon');
+    assert.match(rv2.stderr, /自动选 GPT Astra/);
+    assert.doesNotMatch(rv2.stderr, /自动选 Gemini Neon/);
+    setOrder([]);
+    const self = go(['new', 'rv-self', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
+    assert.equal(self.status, 1);
+    assert.match(self.stderr, /复审者和原单是同一个执行者（Gemini Neon）/);
+    // --to gemini 的 --model 只收网关路由名。
+    const badModel = go(['new', 'neon-bad', '--to', 'gemini', '--model', 'gemini-4-neon', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--dry-run']);
+    assert.equal(badModel.status, 1);
+    assert.match(badModel.stderr, /--to gemini 的 --model 只接受 Kollab 网关路由名/);
+    // 写代码的 Neon 单：有工作树就进工作树，不走 agy 的 agent 模式。
+    const coding = go(['new', 'neon-code', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--body', '-', '--dry-run'], '动作: 改代码\n' + entry + goodWish);
+    assert.equal(coding.status, 0, coding.stderr);
+    assert.doesNotMatch(coding.stderr, /--agent-mode|--type/);
   });
 
   test('一张单只有一个阶段：--for 与其他阶段或巡检场景冲突直接拒绝；显式 --to 与自动选人的权限、动作一致', () => {
@@ -302,15 +355,16 @@ try {
     maker('mk-chain', { args: ['--brief-from', 'front-x', '--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry });
     const r = review('rv-chain', 'mk-chain');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /前端提炼者：Fable，复审尽量不用同一个/);
-    assert.match(r.stderr, /自动选 GPT Astra/);
-    setOrder([['gemini-sub', '停用']]);
+    assert.match(r.stderr, /前端提炼者：Gemini Neon，复审尽量不用同一个/);
+    assert.match(r.stderr, /自动选 Fable/);
+    // 网关通道停用时前端落到 Fable；它提炼的单，复审改由 Neon 承担。
+    setOrder([['gemini', '停用']]);
     assert.equal(go(['new', 'front-y', '--stage', 'brief', '--goal', '提炼', '--no-launch']).status, 0);
     setOrder([]);
     maker('mk-chain2', { args: ['--brief-from', 'front-y', '--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry });
     const r2 = review('rv-chain2', 'mk-chain2');
     assert.match(r2.stderr, /前端提炼者：Fable，复审尽量不用同一个/);
-    assert.match(r2.stderr, /自动选 GPT Astra/);
+    assert.match(r2.stderr, /自动选 Gemini Neon/);
   });
   console.log(`PASS - brief 体检硬拦与三段式自动选人，共 ${checks} 组`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }

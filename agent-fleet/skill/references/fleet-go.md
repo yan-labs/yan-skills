@@ -2,7 +2,7 @@
 
 ## 执行者与档位
 
-`new` 用 `--to gpt|openai|claude|grok|gemini|jev` 指定执行者。三种角色可以省略 `--to`，由 fleet-go 按[执行者与选人](executors.md)的顺位和调遣令自动选并在 stderr 说明选了谁、跳过了谁：前端单 `--stage brief`（Neon → Fable，未上线的自动跳过，不派 GPT）、复审单 `--for <原单名>`（按 maker 与风险档选，`--risk high|normal` 可改）、快照巡检 `--scene snapshot-patrol`（Gemini agy → Sol）。执行单用 `--brief-from <前端单名>` 记下 brief 出处，复审选人时会避开它。默认 Terra 普通模式，`--sol`与 `--astra` 互斥，`--no-fast` 关闭 fast（与 `--fast` 互斥）；简单、机械或只读轻量单可选 Terra（`--terra`/`--simple`）。已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 可用 `--low`、`--high`（默认 medium）；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。Claude 用 `--tier haiku|sonnet|opus|fable`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`），GPT 独审按执行档位选参数：Terra 做，用 `--to gpt --sol --review`；Sol 做，用 `--to gpt --astra --review`。其他复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」。
+`new` 用 `--to gpt|openai|claude|grok|gemini|jev` 指定执行者。三种角色可以省略 `--to`，由 fleet-go 按[执行者与选人](executors.md)的顺位和调遣令自动选并在 stderr 说明选了谁、跳过了谁：前端单 `--stage brief`（Neon → Fable，不可用的自动跳过，不派 GPT）、复审单 `--for <原单名>`（按 maker 与风险档选，`--risk high|normal` 可改）、快照巡检 `--scene snapshot-patrol`（Gemini agy → Sol）。执行单用 `--brief-from <前端单名>` 记下 brief 出处，复审选人时会避开它。默认 Terra 普通模式，`--sol`与 `--astra` 互斥，`--no-fast` 关闭 fast（与 `--fast` 互斥）；简单、机械或只读轻量单可选 Terra（`--terra`/`--simple`）。已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 可用 `--low`、`--high`（默认 medium）；Gemini 默认 xhigh，可用 `--low`/`--high`/`--xhigh`。Claude 用 `--tier haiku|sonnet|opus|fable`，Grok 可用 `--model`，仅获授权且显式标记 `--type orchestrate` 的总管可用 `--subagents`，Gemini 批量用 `--bulk`；文案标记 `--type copy`，非文案任务指定仓库并自动建独立 worktree，通过 `agy` 按 brief 授权执行。只读复核用 `--review`（适用于 GPT 和 Grok；Gemini 复核用 `--auth review --action 只读`），GPT 独审按执行档位选参数：Terra 做，用 `--to gpt --sol --review`；Sol 做，用 `--to gpt --astra --review`。其他复核者选法见全局 `~/.agent-fleet/README.md`「独立复核」。
 
 每单默认附加许愿块（`templates/blocks/ambition.md`，提炼方法见[许愿提炼](wish-distillation.md)）；纯机械或单步发布单用 `--no-ambition` 关闭，GPT 单会把该参数透传给 `fleet code`。关闭只是不附加默认块，不改写正文；正文已带完整许愿块时不重复附加。
 
@@ -14,7 +14,7 @@
 |---|---|
 | `local`（默认） | 本地修改、构建、预览及正文授权的远端修改（不含 git 提交） |
 | `local-commit` | 本地修改加授权分支本地提交 |
-| `deploy-test` | 把候选版本部署到 `--deploy-target <登记 id>` 指定的那一个目标，经受管配置用 TEST 身份连 TEST 数据，测试账号可编辑保存；已含本地编辑、提交与推送功能分支。`--deploy-target` 必填，须与项目 `.agent-fleet/project.json` 的 `deployTargets` 里登记的 id 完全相等且档位是 `test`，一单一个；不含生产、预发、其他机器、合入环境分支、覆盖共享 TEST 上别人在跑的版本 |
+| `deploy-test` | 把候选版本部署到 `--deploy-target <登记 id>` 指定的那一个目标，经受管配置用 TEST 身份连 TEST 数据，测试账号可编辑保存；已含本地编辑、提交与推送功能分支。`--deploy-target` 必填，须与项目 `.agent-fleet/project.json` 的 `deployTargets` 里登记的 id 完全相等且档位是 `test`，一单一个；不含生产、预发、其他机器、合入环境分支、覆盖共享 TEST 上别人在跑的版本。登记项声明了 `mergeBranch` 的目标按流程发：只放行「经 PR 用 `gh pr merge --match-head-commit` 合入这一个分支，再触发团队流水线部署该分支头」，其他环境分支、直接推送、本地构建直发仍不做 |
 | `deploy-prod` | 正文指定的发布全流程（自动蕴含本地编辑、提交与分支推送，无需叠加 `local`/`local-commit`） |
 | `readonly-web` | 只读联网 |
 | `paid` | 已授权的付费验证 |
