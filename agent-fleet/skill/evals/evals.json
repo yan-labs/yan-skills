@@ -157,12 +157,12 @@
     },
     {
       "id": 14,
-      "prompt": "主会话是便宜档模型，用户说「把新用户引导做得更好」。Neon 和 Carbon 的路由都还没上线，Fable 和 Astra 都可用。意图提炼和写 brief 这一步派给谁？",
-      "expected_output": "Intent reading and wish distillation follow Neon, then Carbon, then Fable, and never go to a GPT tier. A candidate whose route is not live is skipped automatically, so here it lands on Fable, via `fleet-go new <name> --stage brief` with --to omitted. If all three are unavailable the main session does the distillation itself. Astra is not used here even though it is available; it belongs to landing work such as review, squeezing numbers, splitting atomic PRs and ablation.",
+      "prompt": "主会话是便宜档模型，用户说「把新用户引导做得更好」。Neon 的路由还没上线，Fable 和 Astra 都可用。意图提炼和写 brief 这一步派给谁？",
+      "expected_output": "Intent reading and wish distillation follow Neon then Fable, and never go to a GPT tier. A candidate whose route is not live is skipped automatically, so here it lands on Fable, via `fleet-go new <name> --stage brief` with --to omitted. If both are unavailable the main session does the distillation itself. Astra is not used here even though it is available; it belongs to landing work such as review, squeezing numbers, splitting atomic PRs and ablation.",
       "files": [],
       "checks": [
         "提炼环节不选任何 GPT 档（Astra、Sol、Terra 都不行）",
-        "顺位是 Neon → Carbon → Fable，未上线或不可用的自动跳到下一个",
+        "顺位是 Neon → Fable，未上线或不可用的自动跳到下一个",
         "本例落到 Fable，不因为 Astra 可用就选它",
         "都不可用时由主会话自己提炼，不降级到 GPT",
         "用 fleet-go new --stage brief 省略 --to 自动选人，不手写未上线的路由名",
@@ -172,7 +172,7 @@
     {
       "id": 15,
       "prompt": "Terra 做完了一张改计费扣减逻辑的单 billing-fix，现在要派独立复审。命令怎么写，复审 brief 里要有什么？",
-      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: billing is high risk so the reviewer comes from the first tier (Fable, then Carbon, then Astra; one whose route is not live or is unavailable is skipped), never Terra itself. The generated brief already carries the maker and tier, maker brief and report paths, candidate commit, risk tier and prior review reports. The reviewer must give guidance (root cause, direction, exactly what to change next round), not only a pass/fail verdict; if the first tier is all unavailable the downgrade is stated in brief and report.",
+      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: billing is high risk so the reviewer comes from the first tier (Fable, then Neon, then Astra; one whose route is not live or is unavailable is skipped), never Terra itself. The generated brief already carries the maker and tier, maker brief and report paths, candidate commit, risk tier and prior review reports. The reviewer must give guidance (root cause, direction, exactly what to change next round), not only a pass/fail verdict; if the first tier is all unavailable the downgrade is stated in brief and report.",
       "files": [],
       "checks": [
         "用 --for 关联原单并省略 --to 让 fleet-go 自动选复审者",

@@ -2566,7 +2566,7 @@ def resolve_stage(args):
     failed = sum(1 for _, verdict in info['prior'] if verdict.startswith('不可放行'))
     info['maker'] = maker
     if args.to and stage == 'brief' and routing.vendor(routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol})) in routing.FRONT_VENDORS_EXCLUDED:
-        raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Carbon、Fable 的顺位（省略 --to 自动选，未上线的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
+        raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，未上线的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
     if args.to:
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'review' and maker and chosen == maker:
