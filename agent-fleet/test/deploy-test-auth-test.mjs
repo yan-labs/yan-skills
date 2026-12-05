@@ -15,8 +15,7 @@ try {
   const home = join(scratch, 'home'), repo = join(scratch, 'repo');
   mkdirSync(join(home, '.agents'), { recursive: true }); mkdirSync(join(repo, 'src'), { recursive: true }); mkdirSync(join(repo, '.agent-fleet'));
   writeFileSync(join(repo, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: {
-    'gcp-test-03': { tier: 'test', label: 'GCP 测试机 03' }, 'fu-test': { tier: 'test', label: '本项目 TEST' }, 'fu-prod': { tier: 'prod', label: '生产' },
-    'fu-test-flow': { tier: 'test', label: '本项目 TEST（按流程发）', mergeBranch: 'test' }, 'bin-test-flow': { tier: 'test', label: 'Bin TEST（按流程发）', mergeBranch: 'test-oversea' } } }));
+    'gcp-test-03': { tier: 'test', label: 'GCP 测试机 03' }, 'fu-test': { tier: 'test', label: '本项目 TEST' }, 'fu-prod': { tier: 'prod', label: '生产' } } }));
   const base = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: join(scratch, 'runs'), FLEET_DEFAULT_ON: 'local' };
   for (const key of ['FLEET_STRICT', 'FLEET_BRIEF_GATE', 'FLEET_RUN_ID', 'FLEET_PARENT']) delete base[key];
   const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n分支: feat/evchain\n`;
@@ -55,7 +54,7 @@ try {
     for (const env of modes) {
       refused(preview('dt-none', { auth: 'deploy-test', env }), /deploy-test 必须带 --deploy-target <登记 id>/, '没给目标');
       for (const target of ['GCP 测试机 03', 'gcp-test', 'gcp-test-03 ', 'GCP-TEST-03', 'gcp-test-03,fu-test', 'gcp-test-03、fu-prod', 'fu-test（顺便发生产）', '生产', ''])
-        refused(preview('dt-unreg', { auth: 'deploy-test', target, env }), /不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）、fu-test-flow（test）、bin-test-flow（test）/, JSON.stringify(target));
+        refused(preview('dt-unreg', { auth: 'deploy-test', target, env }), /不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）/, JSON.stringify(target));
       refused(preview('dt-prod-id', { auth: 'deploy-test', target: 'fu-prod', env }), /请补 --auth [a-z,-]*deploy-prod（部署目标 fu-prod 登记为生产或预发；deploy-test 不覆盖）/, '生产目标配测试授权');
       refused(preview('dt-prod-unreg', { auth: 'deploy-prod', target: 'nowhere', env }), /不是本项目登记的部署目标/, 'deploy-prod 给了目标也必须是登记的');
     }
@@ -92,40 +91,9 @@ try {
         }
         // 本项目登记过的目标不受用户级登记影响；用户级的 other-test 在本项目同样不认。
         assert.equal(preview('dt-own', { auth: 'deploy-test', target: 'gcp-test-03', env }).status, 0);
-        refused(preview('dt-own-other', { auth: 'deploy-test', target: 'other-test', env }), /不是本项目登记的部署目标[^\n]*已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）、fu-test-flow（test）、bin-test-flow（test）。/, '本项目不认用户级登记');
+        refused(preview('dt-own-other', { auth: 'deploy-test', target: 'other-test', env }), /不是本项目登记的部署目标[^\n]*已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）。/, '本项目不认用户级登记');
       }
     } finally { rmSync(join(home, '.agent-fleet/project.json'), { force: true }); }
-  });
-
-  test('登记了 mergeBranch 的测试目标：只放行「PR 合入这一个分支 + 团队流水线」；没登记的目标、别的分支、直推、本地直发仍禁止', () => {
-    for (const env of modes) {
-      // 正例：授权块写明唯一的发布路径和唯一的分支。
-      for (const [target, branch] of [['fu-test-flow', 'test'], ['bin-test-flow', 'test-oversea']]) {
-        const r = preview('dt-flow', { auth: 'deploy-test', target, env, body: '候选版本经 PR 合入测试分支后走流水线。\n' });
-        assert.equal(r.status, 0, target + r.stderr);
-        assert.ok(r.stdout.includes('用 `gh pr merge --match-head-commit <候选提交>` 合入分支 `' + branch + '`，再触发团队流水线部署该分支头'), target);
-        assert.ok(r.stdout.includes('合入 `' + branch + '` 之外的任何环境分支；直接推送任何环境分支（含 `' + branch + '`）；本地构建直发和其他不经团队流水线的部署'), target);
-        assert.match(r.stdout, new RegExp('\\n部署目标: ' + target + '\\n'));
-        assert.doesNotMatch(r.stdout, /\{MERGE_BRANCH\}|不含：[^\n]*；合入环境分支；/, '没有未替换的占位符，也不再同时写「不含合入环境分支」');
-        assert.equal((r.stdout.match(/gh pr merge --match-head-commit/g) || []).length, 1, '只放行一个分支');
-        const other = branch === 'test' ? 'test-oversea' : 'test';
-        assert.ok(!r.stdout.includes('合入分支 `' + other + '`'), '另一个测试分支不在授权里');
-      }
-      // 反例：没声明 mergeBranch 的目标，授权块照旧不含合入环境分支，也没有合并命令。
-      const plain = preview('dt-noflow', { auth: 'deploy-test', target: 'fu-test', env });
-      assert.equal(plain.status, 0, plain.stderr);
-      assert.match(plain.stdout, /3\. 不含：[^\n]*；合入环境分支；覆盖共享 TEST 上他人正在运行的版本/);
-      assert.doesNotMatch(plain.stdout, /gh pr merge|触发团队流水线/);
-    }
-    // 反例：mergeBranch 只能给测试目标声明；生产目标带它、或值不是分支名，登记本身就无效。
-    const strictReg = join(scratch, 'bad-reg');
-    for (const bad of [{ tier: 'prod', mergeBranch: 'master' }, { tier: 'test', mergeBranch: 'test; git push -f' }, { tier: 'test', mergeBranch: ['test', 'master'] }]) {
-      mkdirSync(join(strictReg, '.agent-fleet'), { recursive: true }); mkdirSync(join(strictReg, 'src'), { recursive: true });
-      writeFileSync(join(strictReg, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: { x: bad } }));
-      const r = go(['new', 'dt-badreg', '--to', 'gpt', '--goal', '验证候选版本', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', bad.tier === 'prod' ? 'deploy-prod' : 'deploy-test', '--deploy-target', 'x',
-        '--project', strictReg, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], `## 入口\n仓库: ${strictReg}\n可写路径: ${strictReg}/src\n分支: feat/x\n`);
-      refused(r, /部署目标「x」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，值是一个分支名/, JSON.stringify(bad));
-    }
   });
 
   test('amend 同一道闸：修订里写别的目标被拒且不落盘；换目标必须连授权一起给，仍按登记核对', () => {
