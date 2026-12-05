@@ -112,6 +112,15 @@ assert.equal(pendingFor('maker').length,0);
 assert.equal(await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root}),null);
 put('review.json',{detach:true,runId:'review',review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'b',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'done'});
 assert.equal((await localCondition('review',{id:'maker',entry:boundWait,cwd:root})).status,'done');
+resolveYield('maker',boundWait,{status:'done'});
+const nested = 'all:'+JSON.stringify(['any:'+JSON.stringify(['review'])]);
+const nestedWait = writeYield('maker',{type:'park',until:nested,say:'核实复核',timeout:'5s'});
+assert.equal(nestedWait.reviewRequestId,review.id);
+appendFileSync(join(root,'maker.asks'),JSON.stringify({...review,id:'newer-request'})+'\n');
+for (const entry of [boundWait,nestedWait]) {
+  assert.equal((await localCondition(entry.until,{id:'maker',entry,cwd:root})).status,'done');
+}
+resolveYield('maker',nestedWait,{status:'done'});
 put('other.json',{detach:true,runId:'other',name:'later',status:'done'});
 assert.equal((await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root})).status,'failed', 'ambiguous names remain rejected');
 rmSync(join(root,'other.json'));

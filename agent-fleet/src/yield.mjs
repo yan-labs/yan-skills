@@ -10,7 +10,7 @@ import { appendInbox } from './inbox.mjs';
 import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
-import { records, latestReviewAsk, linkedReview } from './requests.mjs';
+import { records, reviewAsk, linkedReview } from './requests.mjs';
 import { resolveSuccessor } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
@@ -56,6 +56,7 @@ export function validateCondition(condition) {
 }
 export function writeYield(id, entry) {
   validId(id);
+  let reviewRequestId;
   if (entry.type === 'park') {
     validateCondition(entry.until);
     const bind = condition => {
@@ -64,7 +65,10 @@ export function writeYield(id, entry) {
         return condition.slice(0, index + 1) + JSON.stringify(JSON.parse(condition.slice(index + 1)).map(bind));
       }
       if (condition.startsWith('job:') && !readJSON(pathFor(condition.slice(4), 'job.json'))) throw new Error('找不到等待目标；请使用 fleet bg 返回的 job:<id>。');
-      if (condition === 'review' && !readJSON(pathFor(id, 'json')) && !readPidRecord(id)) throw new Error('找不到当前作业，review 需要有效 --run <runId>。');
+      if (condition === 'review') {
+        if (!readJSON(pathFor(id, 'json')) && !readPidRecord(id)) throw new Error('找不到当前作业，review 需要有效 --run <runId>。');
+        if (reviewRequestId === undefined) reviewRequestId = reviewAsk(id)?.id || null;
+      }
       if (!condition.startsWith('run:')) return condition;
       const name = condition.slice(4), seen = new Map();
       // 完整 runId 直接命中状态文件时不扫全量记录（总管自动挂起可能一次等十几个子单）。
@@ -98,7 +102,7 @@ export function writeYield(id, entry) {
   const sameWait = previous?.type === 'park' && previous.until === entry.until;
   const at = Date.now();
   const timeoutMs = entry.type === 'park' ? duration(entry.timeout) : undefined;
-  const rec = { ...entry, ...(entry.until === 'review' ? {reviewRequestId: latestReviewAsk(id)?.id || null} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
+  const rec = { ...entry, ...(reviewRequestId !== undefined ? {reviewRequestId} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
     sourceId: sameWait ? previous.sourceId : undefined, at,
     timeoutMs, deadlineAt: timeoutMs === undefined ? undefined : at + timeoutMs,
     timeouts: sameWait ? previous.timeouts || 0 : 0 };
@@ -200,8 +204,9 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   if (signal?.aborted) return null;
   if (condition === 'review') {
     const maker = readJSON(pathFor(id, 'json')) || readPidRecord(id);
-    const request = latestReviewAsk(id);
-    if (!entry.reviewRequestId || request?.id !== entry.reviewRequestId) return null;
+    if (!entry.reviewRequestId) return null;
+    const request = reviewAsk(id, entry.reviewRequestId);
+    if (!request) return null;
     const associated = linkedReview(request, maker);
     if (associated && !['running','queued','parked','waiting'].includes(associated.status)) return { status: associated.status === 'done' ? 'done' : 'failed', runId: associated.runId, reportPath: associated.reportPath || associated.resultPath };
     if (associated) return null;

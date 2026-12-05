@@ -44,8 +44,9 @@ export function reviewRecords() {
     } catch { return undefined; } // don't mask a malformed run in the shared status index
   }, 'detached', { active: true });
 }
-export function latestReviewAsk(id) {
-  return lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review').at(-1);
+export function reviewAsk(id, requestId) {
+  const reviews = lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review');
+  return requestId === undefined ? reviews.at(-1) : reviews.find(a => a.id === requestId);
 }
 export function linkedReview(ask, maker, reviewRecords = records(), readMeta = json) {
   const heads = (ask.review?.ranges || []).map(range => range.split('..').at(-1)?.toLowerCase());
