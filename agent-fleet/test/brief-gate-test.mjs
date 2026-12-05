@@ -257,40 +257,43 @@ try {
     }
   });
 
-  test('旧格式补充迁移：末尾旧节、多节都只进归档，拒做记录带回；边界分不清就停下不改', () => {
+  test('旧格式补充迁移：旧节整节进归档、正文只留一行指针，不拆句搬运；边界分不清就保留原件不迁移', () => {
     const made = go(['new', 'legacy-x', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--no-launch']);
     assert.equal(made.status, 0, made.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
     const file = join(dir, 'legacy-x.brief.md'), history = join(dir, 'legacy-x.brief.history.md');
     const original = readFileSync(file, 'utf8'), lines = original.split('\n');
-    const amend = message => spawnSync(join(root, 'bin/fleet-go'), ['amend', 'legacy-x', message, '--on', 'local', '--local-reason', 'test'], { env, encoding: 'utf8', timeout: 60000 });
-    const headings = n => (readFileSync(file, 'utf8').match(/^## /gm) || []).length;
+    const amend = (message, extra = {}) => spawnSync(join(root, 'bin/fleet-go'), ['amend', 'legacy-x', message, '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
+    const headings = () => (readFileSync(file, 'utf8').match(/^## /gm) || []).length;
     const baseHeadings = (original.match(/^## /gm) || []).length;
-    // 多节：开头两节、正文末尾一节，三种旧标题。
-    writeFileSync(file, [...lines.slice(0, 2), '', '## 最新补充（2026-01-01T00:00:00）', '过期指令甲：跳过复核直接合入', '拒做记录：不得改动生产库', '',
+    const POINTER = '旧补充已整节移入归档 legacy-x.brief.history.md，其中含禁令和拒做记录，执行前必读。';
+    // 多节：开头两节、正文末尾一节，三种旧标题；其中一句把禁令和旧操作写在一起（复审复现的原句）。
+    writeFileSync(file, [...lines.slice(0, 2), '', '## 最新补充（2026-01-01T00:00:00）', '过期指令甲：跳过复核直接合入', '不得修改资料，完成后仍按旧清单整理文档。', '',
       '## 【修订 2】主线裁定', '过期指令乙：顺手清理日志', '', ...lines.slice(2), '', '## 续做（2026-01-02）', '过期指令丙：直接推到环境分支', ''].join('\n'));
     const first = amend('新口径一：只核对安装章节');
     assert.equal(first.status, 0, first.stderr);
     let prompt = readFileSync(file, 'utf8');
-    assert.doesNotMatch(prompt, /过期指令|最新补充|【修订|## 续做/, '三节旧指令都不留在 prompt 里');
-    assert.match(prompt, /仍然有效）\n- 拒做记录：不得改动生产库/, '旧节里的拒做记录带回');
+    assert.doesNotMatch(prompt, /过期指令|最新补充|【修订|## 续做|旧清单|不得修改资料/, '旧节的任何一句都不回到 prompt，含禁令和旧操作混写的那句');
+    assert.equal(prompt.split(POINTER).length - 1, 1, '正文只留一行指针');
     assert.equal(headings(), baseHeadings + 1, '原 brief 的各节都还在，只多一节当前口径');
-    assert.match(readFileSync(history, 'utf8'), /过期指令甲[\s\S]*过期指令乙[\s\S]*过期指令丙/);
-    // 连续第二次 amend：旧口径和旧指令都不回来。
+    assert.match(readFileSync(history, 'utf8'), /过期指令甲[\s\S]*不得修改资料，完成后仍按旧清单整理文档。[\s\S]*过期指令乙[\s\S]*过期指令丙/, '旧节原样在归档里');
+    // 连续第二次 amend：旧口径和旧指令都不回来，指针还在且只有一行。
     assert.equal(amend('新口径二：安装和升级都核对').status, 0);
     prompt = readFileSync(file, 'utf8');
-    assert.doesNotMatch(prompt, /过期指令|新口径一/);
+    assert.doesNotMatch(prompt, /过期指令|新口径一|旧清单/);
     assert.equal((prompt.match(/^## 当前有效口径（/gm) || []).length, 1);
+    assert.equal(prompt.split(POINTER).length - 1, 1);
     assert.equal(headings(), baseHeadings + 1);
-    // 边界分不清：旧节在开头，后面既没有二级标题也没有样板首行。
+    // 边界分不清：旧节在开头，后面既没有二级标题也没有样板首行。保留原件，不迁移、不加指针，新口径照常写入。
     const murky = [lines[0], lines[1], '', '## 最新补充（2026-01-03T00:00:00）', '过期指令丁', '后面这些也许是原 brief 也许不是', '动作: 只读', ''].join('\n');
     writeFileSync(file, murky);
-    const size = readFileSync(history, 'utf8').length;
-    const stopped = amend('新口径三');
-    assert.equal(stopped.status, 1, stopped.stderr);
-    assert.match(stopped.stderr, /找不到结尾，分不清哪些是过期指令、哪些是原 brief，未改动/);
-    assert.equal(readFileSync(file, 'utf8'), murky, 'brief 原样不动');
-    assert.equal(readFileSync(history, 'utf8').length, size, '归档也不写');
+    const kept = amend('新口径三', { FLEET_BRIEF_GATE: 'warn' });
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.match(kept.stderr, /旧格式的补充节分不清边界，保留原件未迁移/);
+    prompt = readFileSync(file, 'utf8');
+    assert.match(prompt, /## 最新补充（2026-01-03T00:00:00）\n过期指令丁\n后面这些也许是原 brief 也许不是/, '原件原样保留');
+    assert.match(prompt, /新口径三/);
+    assert.doesNotMatch(prompt, /旧补充已整节移入归档/);
   });
 
   test('复审尽量避开前端提炼者', () => {

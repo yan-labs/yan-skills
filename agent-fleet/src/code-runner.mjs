@@ -6,7 +6,7 @@ import { readJSON, readYield, resolveYield, writeYield, localCondition, stageSta
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, commandDirs, worktreeHeads } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -199,23 +199,15 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const base = join(runsDir(), runId);
   const logPath = `${base}.log`;
   const resultPath = `${base}.result.md`;
-  // 本单命令实际进过的其他 git 仓（独立 worktree、子仓）也纳入进展判定，另数 push-head 推送回执。
-  const workRoots = new Set();
-  const seenCommandCwds = new Map();
-  const topLevel = dir => {
-    try { return gitExec('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+  // 进展除了任务目录，只看本单登记的工作树（fleet 建的、派单时 --track-worktree 登记的）和本单的推送回执。
+  const metaPath = briefPath ?? (process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID)?.briefPath : null);
+  const registeredRoots = gitRunner ? [] : registeredWorkRoots(metaPath && readJSON(metaPath.replace(/\.md$/, '.json')), workdir);
+  const progressExtra = () => ({ roots: registeredRoots, runsDir: runsDir(), runId });
+  // 任务目录是不是 git 仓：不是的话停滞时提示一句进展是怎么判断的。
+  const taskTop = gitRunner ? workdir : (() => {
+    try { return gitExec('git', ['-C', workdir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
     catch { return ''; }
-  };
-  const taskTop = gitRunner ? workdir : topLevel(workdir);
-  const noteWorkRoot = dir => {
-    if (gitRunner || typeof dir !== 'string' || !dir || seenCommandCwds.has(dir) || seenCommandCwds.size >= 256) return;
-    const top = topLevel(dir);
-    seenCommandCwds.set(dir, top);
-    if (top && top !== taskTop && workRoots.size < 16) workRoots.add(top);
-  };
-  // 开工时记下任务仓所有 worktree 的 HEAD：之后首次进入其中某个 worktree 时，有基线可比。
-  const startHeads = gitRunner ? {} : worktreeHeads(taskTop);
-  const progressExtra = () => ({ roots: [...workRoots], runsDir: runsDir(), runId, startHeads });
+  })();
   const before = snapshotGit(workdir, gitRunner);
   const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner, progressExtra());
   let handoffBaseline = initial.report;
@@ -689,8 +681,6 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const commandEvidence = new Set();
   const readOnlyEvidence = new Set();
   const recordCommandEvidence = item => {
-    noteWorkRoot(item?.cwd);
-    for (const dir of commandDirs(item?.command)) noteWorkRoot(dir);
     if (item?.command) supervision.command(commandObservation(JSON.parse(redactEvidence(item)), Date.now()));
     const command = item?.command;
     const output = item?.aggregatedOutput ?? item?.aggregated_output;
@@ -859,7 +849,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       // 只在真判了无进展时提示，平时不往日志里加行。
       if (stagnant && !taskTop && !warnedNoRepo) {
         warnedNoRepo = true;
-        log(`[codex] 提示：任务目录 ${workdir} 不是 git 仓，这里看不到提交；进展按本单命令实际进过的仓库、推送回执和产物判断。`);
+        log(`[codex] 提示：任务目录 ${workdir} 不是 git 仓，这里看不到提交；进展按本单登记的工作树、推送回执和产物判断（在别处提交的用 fleet push-head 推送留回执，或派单时用 --track-worktree 登记）。`);
       }
     }
     previous = state;

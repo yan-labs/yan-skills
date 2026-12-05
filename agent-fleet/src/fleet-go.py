@@ -303,8 +303,6 @@ VALID_ACTIONS = {'只读', '改代码', '本地提交', '推送', '部署', '付
 
 def parse_actions(value):
     value = re.sub(r'[（(].*?[）)]', '', value)
-    # 「部署到 GCP 测试机」「推送到 feat/x」：动作后面跟的目标不是动作词。
-    value = re.sub(r'(部署|推送)(?:到|至)[^/、,，;；]*', r'\1', value)
     parts = [part for part in re.split(r'[/、,，;；\s和]+', value.strip()) if part]
     return [action for part in parts for action in (
         [name for name, pattern in (('推送', r'推送|push'), ('部署', r'部署|deploy'),
@@ -316,9 +314,7 @@ def normalize_actions(text):
     def normalize(match):
         actions = parse_actions(match.group(1))
         if actions and set(actions) <= VALID_ACTIONS:
-            # 动作后面跟的目标收进括号留在动作行里：「部署到 GCP 测试机」→「部署（到 GCP 测试机）」。
-            value = re.sub(r'(部署|推送)((?:到|至)[^/、,，;；]*)', lambda m: m.group(1) + '（' + m.group(2).strip() + '）', match.group(1).strip())
-            parts = [p for p in re.split(r'[/、,，;；\s和]+(?![^（(]*[）)])', value) if p]
+            parts = [p for p in re.split(r'[/、,，;；\s和]+(?![^（(]*[）)])', match.group(1).strip()) if p]
             line = '动作: ' + ' / '.join(parts)
             if line != match.group(0):
                 print('提示：已规范动作行：' + line, file=sys.stderr)
@@ -369,92 +365,73 @@ def infer_local_auth(text, auth):
     return auth
 
 
-DEPLOY_WORD = r'部署|发布|上线|(?<![A-Za-z])deploy'
-TEST_ENV = r'测试机|测试环境|测试服|测试站|(?<![A-Za-z])TEST(?![A-Za-z])|(?<![A-Za-z-])test(?:-oversea)?[ \t]*(?:环境|机|分支)|GCP[ \t]*测试'
-PROD_ENV = r'生产|线上|正式环境|预发|(?<![A-Za-z])(?:prod|production|alpha|staging)(?![A-Za-z])'
-NEGATION = r'不|禁止|排除|勿|别|无需|严禁|未授权'
+TARGET_FIELD = re.compile(r'^[ \t]*(?:[-*][ \t]*)?(?:目标环境|部署目标|部署环境)[ \t]*[:：][ \t]*(.*?)[ \t]*$', re.M)
 
 
-def deploy_targets(text):
-    """正文里要部署到哪类环境：返回 {'test','prod'} 的子集。被否定的环境（「不动生产」）不算。"""
-    targets = set()
-    for line in (text or '').splitlines():
-        if not re.search(DEPLOY_WORD, line, re.I):
+def deploy_registry(project=None):
+    """项目登记的部署目标：<项目根>/.agent-fleet/project.json 的 deployTargets（~/.agent-fleet/project.json 作补充，项目优先）。
+    格式：{"deployTargets": {"<id>": {"tier": "test" 或 "prod", "label": "说明"}}}。"""
+    targets = {}
+    root = Path(project) if project else project_root(Path.cwd())
+    for base in (Path.home(), root):
+        config = base / '.agent-fleet/project.json' if base else None
+        if not config or not config.is_file():
             continue
-        for kind, pattern in (('test', TEST_ENV), ('prod', PROD_ENV)):
-            for match in re.finditer(pattern, line):
-                clause = re.split(r'[，,；;。]', line[:match.start()])[-1]
-                if not re.search(NEGATION, clause):
-                    targets.add(kind)
+        for key, value in (json.loads(config.read_text()).get('deployTargets') or {}).items():
+            if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
+                raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
+            targets[key] = value
     return targets
 
 
-TARGET_FIELD = re.compile(r'^[ \t]*(?:[-*][ \t]*)?(?:目标环境|部署目标|部署环境)[ \t]*[:：][ \t]*(.+?)[ \t]*$', re.M)
-PROD_VALUE = r'生产|线上|正式|预发|(?<![A-Za-z])(?:prod|production|alpha|staging|pre-?release)(?![A-Za-z])'
-# deploy-test 只覆盖这两类：指定的 GCP 测试机，和本项目的 TEST 环境。
-TEST_VALUE = r'GCP[ \t-]*测试机(?:[ \t-]*[0-9A-Za-z]+)?|(?:本?项目(?:的)?[ \t]*)?TEST(?:[ \t]*环境)?|本?项目(?:的)?测试环境'
+def deploy_target_note(target, project=None):
+    """授权块下面那一行部署目标：由工具按登记写出，执行者只认这一行。"""
+    if not target:
+        return ''
+    try:
+        label = (deploy_registry(project).get(target) or {}).get('label') or ''
+    except (ValueError, OSError):
+        label = ''
+    return f'\n\n部署目标: {target}\n（本单唯一的部署目标，项目登记 id' + (f'；{label}' if label else '') + '。正文别处提到的环境不构成授权）'
 
 
-def deploy_target_values(text):
-    """本单声明的部署目标：整份 brief 里每一行「目标环境: …」，加上动作行里「部署（到 …）」的目标。
-    只读结构化字段，不从散文里猜；值取到第一个句号或分号为止。"""
-    values = [m.group(1) for m in TARGET_FIELD.finditer(text or '')]
-    action = declared_action(text or '')
-    values += re.findall(r'部署[（(][ \t]*(?:到|至)?[ \t]*([^）)]+)[）)]', action)
-    values += re.findall(r'部署(?:到|至)[ \t]*([^/、,，;；（(]+)', action)
-    return [v for v in (re.split(r'[。；;]', value)[0].strip().strip('`') for value in values) if v]
-
-
-def classify_target(value):
-    """test：全部是 deploy-test 覆盖的环境；prod：含生产或预发；unknown：认不出。大小写不敏感。"""
-    parts = [p.strip() for p in re.split(r'[、,，/和及与]|\s+and\s+', re.sub(r'[（(].*?[）)]', '', value), flags=re.I) if p.strip()]
-    kinds = {'prod' if re.search(PROD_VALUE, p, re.I) else 'test' if re.fullmatch(TEST_VALUE, p, re.I) else 'unknown' for p in parts}
-    return 'prod' if 'prod' in kinds else 'unknown' if 'unknown' in kinds or not kinds else 'test'
-
-
-def deploy_gate(text, auth=None, review=False, free_text=None):
-    """动作含部署时核对授权档与目标环境。new、amend、relaunch、lint 都走这里，判断只依据整份 brief 的结构化字段：
-    生产或预发一律要 deploy-prod；deploy-test 必须写明目标环境，且只能是 GCP 测试机或本项目 TEST；认不出的环境拒绝。"""
-    declared = set(parse_actions(declared_action(text)))
-    auth_set = set(auth) if auth is not None else set(granted_auth(text))
-    deploying = '部署' in declared
-    # 没有部署动作、也没有 deploy-test 授权的单不涉及；带着 deploy-test 的单即使动作行没写部署，目标也不能是生产。
-    if review or 'deploy-prod' in auth_set or not (deploying or 'deploy-test' in auth_set):
+def deploy_gate(text, auth=None, review=False, target=None, project=None):
+    """部署授权只认一个结构化字段：--deploy-target <登记 id>，必须与项目登记的 id 完全相等，一单一个。
+    deploy-test 必须带它且登记档位是 test；登记为 prod 的目标要 deploy-prod。
+    正文里的「目标环境」之类文字不参与授权，只核一致性：与登记 id 不一字不差就拒绝。"""
+    if auth is None and target is None:
         return
-    values = deploy_target_values(text)
-    kinds = {value: classify_target(value) for value in values}
-    prod = [v for v, k in kinds.items() if k == 'prod']
-    # 字段之外，正文里明说要往生产或预发部署的句子也算（只会更严，不会放宽）。
-    if not prod and 'prod' in deploy_targets(free_text or ''):
-        prod = ['正文提到往生产或预发部署']
+    auth_set = set(auth or ())
+    tier = None
+    if target is not None:
+        registry = deploy_registry(project)
+        if target not in registry:
+            known = '、'.join(f'{k}（{v["tier"]}）' for k, v in registry.items()) or '无'
+            raise ValueError(f'--deploy-target「{target}」不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：{known}。'
+                             '登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets，格式 {"<id>": {"tier": "test", "label": "说明"}}。')
+        tier = registry[target]['tier']
+    if target is not None or 'deploy-test' in auth_set:
+        stray = [value for value in (m.group(1) for m in TARGET_FIELD.finditer(text or '')) if value != target]
+        if stray:
+            raise ValueError('正文里的部署目标写的是「' + '」「'.join(stray) + '」，' + (f'和 --deploy-target {target} 不一致' if target else '但本单没有 --deploy-target')
+                             + '。正文文字不参与授权：部署目标只认 --deploy-target <登记 id>，正文要么不写，要么与它一字不差。')
+    if review:
+        return
     def lack(key, why):
         target_auth = ','.join(normalize_auth_list([k for k in AUTH if k == key or k in auth_set]))
         raise ValueError(f'动作行缺少授权，请补 --auth {target_auth}（{why}）' + fix_hint(lambda argv: replace_option(argv, '--auth', target_auth)))
-    if prod:
-        lack('deploy-prod', '目标环境含生产或预发：' + '、'.join(prod) + '；deploy-test 不覆盖')
-    unknown = [v for v, k in kinds.items() if k == 'unknown']
     if 'deploy-test' in auth_set:
-        if deploying and not values:
-            raise ValueError('deploy-test 需要写明目标环境，没写不能部署：在「## 入口」下加一行「目标环境: GCP 测试机 <编号>」或「目标环境: TEST」。')
-        if unknown:
-            raise ValueError('目标环境「' + '、'.join(unknown) + '」不在 deploy-test 范围内：它只覆盖已指定的 GCP 测试机和本项目 TEST。'
-                             '生产、预发用 --auth deploy-prod；其他环境不能用 deploy-test 部署。')
+        if target is None:
+            raise ValueError('deploy-test 必须带 --deploy-target <登记 id>，没有登记目标不能部署。登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets。')
+        if tier != 'test':
+            lack('deploy-prod', f'部署目标 {target} 登记为生产或预发；deploy-test 不覆盖')
         return
-    if values and not unknown:
-        lack('deploy-test', '目标环境是 ' + '、'.join(values))
-    lack('deploy-prod', '没写清目标环境，或环境不在 deploy-test 范围内；若是部署到 GCP 测试机或本项目 TEST，在入口写「目标环境: …」并用 --auth deploy-test')
-
-
-def granted_auth(text):
-    """从 brief 的授权节读出已有的授权档。"""
-    grants = '\n'.join(re.findall(r'^## 授权(?:覆盖|与边界)?[ \t]*\n(.*?)(?=^## |^动作[ \t]*[:：]|\Z)', text, re.M | re.S))
-    auth = []
-    for value in re.findall(r'^授权块[：:][ \t]*([a-z,-]+)[ \t]*$', grants, re.M):
-        auth.extend(value.split(','))
-    for key in AUTH:
-        if f'（`{key}`' in grants:
-            auth.append(key)
-    return auth
+    if 'deploy-prod' in auth_set:
+        return
+    if '部署' in set(parse_actions(declared_action(text))):
+        if tier == 'test':
+            lack('deploy-test', f'部署目标 {target} 登记为测试环境')
+        lack('deploy-prod', '没有登记为测试环境的 --deploy-target；部署到测试机或 TEST 用 --auth deploy-test --deploy-target <登记 id>')
 
 
 def check_sensitive_actions(text, auth=None, action_text=None, review=False):
@@ -759,13 +736,13 @@ def blocker_report(blockers):
     return '\n'.join(lines)
 
 
-def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True):
+def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None):
     secrets = list(secret_findings(text))
     if secrets:
         raise ValueError('\n'.join(secrets))
     if not strict_dispatch():
         check_sensitive_actions(text, auth, sensitive_text, review)
-    deploy_gate(text, auth, review, sensitive_text)
+    deploy_gate(text, auth, review, deploy_target, project)
     errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
     if errors and not strict_dispatch():
         blockers = brief_blockers(errors, review, free_action)
@@ -1649,7 +1626,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', meta.get('writes', [])), *entry_paths(text)]))
     text = normalize_brief(text, target, meta.get('report'))
     meta['auth'] = infer_local_auth(text, meta.get('auth', []))
-    dispatch_gate(attempt, 'lint', lambda: checked(text, target, False, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False)))
+    dispatch_gate(attempt, 'lint', lambda: checked(text, target, False, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False), deploy_target=meta.get('deploy_target')))
     path.write_text(text)
     if target != meta['to']:
         meta.pop('tier', None)
@@ -1775,31 +1752,29 @@ def restart(run, path, name, on=None, local_reason=None, relaunch_fn=relaunch):
 
 
 LEGACY_SECTION = re.compile(r'^## (?:最新补充|【修订[ \t]*\d*|(?:主线)?续做|(?:补充)?裁定)[^\n]*$', re.M)
-KEEP_RECORD = re.compile(r'拒做|拒绝|不得|禁止|未授权|不许|严禁')
+LEGACY_POINTER = '旧补充已整节移入归档 {name}，其中含禁令和拒做记录，执行前必读。'
 
 
 def strip_legacy_sections(text):
-    """把旧格式的补充、修订、续做、裁定节整节移出正文，返回 (正文, 要保留的边界与拒做记录)。
-    这些节里的业务指令已经过期，只留在归档里；其中记录拒做和禁令的行原样带回，不因迁移丢失。
-    每节以下一个二级标题或样板首行为界；排在正文最后的节到文末为止。
-    旧节插在正文开头、后面又找不到任何边界时，分不清哪些是过期指令、哪些是原 brief，报错停下，不猜。"""
-    kept = []
+    """把旧格式的补充、修订、续做、裁定节整节移出正文，返回 (正文, 移走的节数)。
+    不拆句、不挑内容搬回：旧节原样只留在归档里，正文另加一行指针。
+    每节以下一个二级标题或样板首行为界，排在正文最后的节到文末为止。
+    有任何一节分不清边界时整份不迁移，返回 (原文, None)。"""
+    original, moved = text, 0
     boundary = re.compile(r'^(?:## |动手前先按工程共识|' + re.escape(rule()) + '|' + re.escape(EARLY_RULE[:12]) + '|' + re.escape(LEGACY_RULE[:12]) + ')', re.M)
     while True:
         head = LEGACY_SECTION.search(text)
         if not head:
-            return text, list(dict.fromkeys(kept))
-        rest = text[head.end():]
-        edge = boundary.search(rest)
+            return text, moved
+        edge = boundary.search(text[head.end():])
         if edge:
             end = head.end() + edge.start()
         elif text[:head.start()].count('\n') > 5:
             end = len(text)
         else:
-            raise ValueError(f'旧格式的「{head.group(0)[3:]}」节找不到结尾，分不清哪些是过期指令、哪些是原 brief，未改动。'
-                             '请手工把过期指令移出 brief（需要保留的写进新口径），再重跑 amend。')
-        kept += [line.strip(' \t-') for line in text[head.end():end].splitlines() if KEEP_RECORD.search(line)]
+            return original, None
         text = text[:head.start()] + text[end:].lstrip('\n')
+        moved += 1
 
 
 def amend(args):
@@ -1872,9 +1847,15 @@ def amend(args):
             hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
             raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
         auth = normalize_auth_list(auth)
+        target = args.deploy_target if args.deploy_target is not None else meta.get('deploy_target')
+        if not {'deploy-test', 'deploy-prod'} & set(auth):
+            target = None
+        meta['deploy_target'] = target
         values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat()}
-        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + '\n', original, count=1, flags=re.S)
+        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
+    elif args.deploy_target is not None:
+        raise ValueError('改部署目标要同时给 --auth（如 --auth deploy-test --deploy-target <登记 id>），授权块和目标一起重写。')
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
@@ -1897,14 +1878,16 @@ def amend(args):
     else:
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
         history_path = path.with_name(path.name.replace('.brief.md', '.brief.history.md'))
-        # 先把旧格式的补充、修订、续做、裁定节整节移出正文（分不清边界会在这里报错，什么都不改）。
-        cleaned, kept = strip_legacy_sections(original)
-        with history_path.open('a') as hf:
-            hf.write(f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n')
+        # 旧格式的补充、修订、续做、裁定节整节移进归档，正文只留一行指针；分不清边界就原样保留、不迁移。
+        cleaned, moved = strip_legacy_sections(original)
+        if moved is None:
+            print('提示：旧格式的补充节分不清边界，保留原件未迁移；需要的话手工把过期指令移出 brief。', file=sys.stderr)
+        history_entry = f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n'
         section = (f'## 当前有效口径（{stamp}）\n{args.message}\n\n'
                    f'（本节是最新的业务口径，取代此前的补充与裁定。它只在本单原有授权之内调整要做的事：不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准。旧版本归档在 {history_path.name}）\n')
-        if kept:
-            section += '\n（以下边界与拒做记录摘自已归档的旧补充，仍然有效）\n' + ''.join(f'- {line}\n' for line in kept)
+        pointer = LEGACY_POINTER.format(name=history_path.name)
+        if moved and pointer not in cleaned:
+            section += '\n' + pointer + '\n'
         current = re.search(r'^## 当前有效口径（([^\n]+)）\n(.*?)\n\n（本节是(?:唯一有效的最新口径|最新的业务口径)[^\n]*\n', cleaned, re.M | re.S)
         if current:
             print(f'已用新口径覆盖上一版（{current.group(1)}），旧口径归档在 {history_path}。上一版里仍然有效的内容不会自动保留，需要的话写进新口径。上一版原文：\n{current.group(2).strip()}', file=sys.stderr)
@@ -1919,10 +1902,13 @@ def amend(args):
             original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
-        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
+        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
     else:
-        checked(original, meta['to'], no_lint=meta.get('no_lint', False), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
+        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
     original = normalize_actions(original)
+    if not already_same:
+        with history_path.open('a') as hf:
+            hf.write(history_entry)
     path.write_text(original)
     if not already_same:
         print(f'已修订：{path}', flush=True)
@@ -2978,7 +2964,7 @@ def new(args, prepare=False):
     guide_text = block('executor-guide', values)
     auth_rendered = [auth_block(a, values) for a in auth]
     auth_section = ('## 授权与边界\n' + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '')
-                    + '\n\n'.join(auth_rendered)
+                    + '\n\n'.join(auth_rendered) + deploy_target_note(args.deploy_target, project)
                     + ('\n\n推送范围：仅允许动作行明确要求的代码分支推送，部署、环境分支合入和线上写入须另有授权。'
                        if not strict_dispatch() and 'local-commit' in auth and '推送' in action else ''))
     parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', guide_text, auth_section]
@@ -3067,7 +3053,10 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry),
+    bad_tracked = [p for p in args.track_worktree if not p.startswith('/')]
+    if bad_tracked:
+        raise ValueError('--track-worktree 要写绝对路径：' + '、'.join(bad_tracked))
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target,
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
@@ -3092,7 +3081,7 @@ def new(args, prepare=False):
         except (ValueError, OSError):
             for_task_id = None
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
-            'auth': auth, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
+            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
@@ -3286,6 +3275,8 @@ def build_parser():
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')
     p.add_argument('--auth')
+    p.add_argument('--deploy-target', help='部署目标：项目 .agent-fleet/project.json 里 deployTargets 登记的 id，须完全相等，一单一个；deploy-test 必填')
+    p.add_argument('--track-worktree', action='append', default=[], help='本单还要在这个工作树（绝对路径）里干活：登记后它的提交和改动才算本单进展，可重复')
     p.add_argument('--scene', help='项目场景，逗号分隔；none 跳过自动匹配')
     p.add_argument('--project', help='场景所属项目根目录')
     p.add_argument('--skill', action='append', default=[], help='执行前要读的 Skill 名称，可重复')
@@ -3310,6 +3301,7 @@ def build_parser():
     p.add_argument('message')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--auth', help='替换授权块，逗号分隔')
+    p.add_argument('--deploy-target', help='替换部署目标（登记 id），须同时给 --auth')
     p.add_argument('--action', dest='task_action', help='替换动作行')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='后续重派使用 Sol')
