@@ -5,6 +5,7 @@
 | 信号 | 动作 |
 |---|---|
 | Codex 额度达到配置阈值或确认耗尽 | 查调遣令及 OpenAI API 入口是否可用，按实际授权换手 |
+| Gemini（agy）额度耗尽 | 文案、翻译、审稿类单子改用 `fleet run --model gemini-api-neon`（Google Gemini API 直连 Neon，费用走 GCP 赠金，不扣 Kollab 积分）；Google 通道报错再用 `kollab-gateway-copy`。编码与改仓库的单子仍按顺位换手，不派这两条 |
 | 容量不足或并发满 | 依全局路由排队，或用同能力的可用通道 |
 | 402 与限流 | 先区分账户额度、模型过载、请求预算和并发限制。额度更新写调遣令，短时限流按通道容量处理 |
 | 应用内代理后台失败 | 检查最后的证据和产物。原会话恢复后可用 `SendMessage` 接续 |
