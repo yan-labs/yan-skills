@@ -1,18 +1,21 @@
 export const prCondition = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:@([a-f0-9]{40}))?(?:#(.+))?$/i;
 
-export async function observePr(match, previous, gh) {
+export async function observePr(match, previous, gh, ownsPush = () => false) {
   const [, repo, number, pinned, check] = match;
-  const view = () => gh(['pr', 'view', number, '--repo', repo, '--json', 'state,headRefOid']);
+  const view = () => gh(['pr', 'view', number, '--repo', repo, '--json', 'state,headRefOid,headRefName,headRepository,headRepositoryOwner']);
   const pr = await view();
   const head = pr.headRefOid;
   if (pr.state !== 'OPEN') return { status: 'failed', reason: 'pr-closed', sha: head };
-  if ((previous || pinned) && head !== (previous || pinned)) {
+  const source = pr.headRepositoryOwner?.login && pr.headRepository?.name
+    ? pr.headRepositoryOwner.login + '/' + pr.headRepository.name : null;
+  if ((previous || pinned) && head !== (previous || pinned) &&
+      !(source && pr.headRefName && ownsPush(source, pr.headRefName, head))) {
     // The commit author is not the person who pushed the ref. Report only
     // an actor from a matching push event; shared credentials cannot prove run ownership.
     let pusher;
     try {
-      const events = await gh(['api', `repos/${repo}/events?per_page=100`]);
-      pusher = events.find(e => e.type === 'PushEvent' && e.payload?.head === head)?.actor?.login;
+      const events = await gh(['api', `repos/${source || repo}/events?per_page=100`]);
+      pusher = events.find(e => e.type === 'PushEvent' && e.payload?.head === head && (!pr.headRefName || e.payload.ref === 'refs/heads/' + pr.headRefName))?.actor?.login;
     } catch {}
     return { status: 'interrupted', reason: 'pr-head-changed', sha: head, pusher: pusher || '未确认' };
   }

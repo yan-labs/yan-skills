@@ -41,3 +41,31 @@ for (const relation of ['ahead','behind','diverged']) {
   const result = await observeDeployment(spec, async cmd => cmd === 'kubectl' ? rollout : relation);
   assert.equal(result?.sha ?? null, relation === 'ahead' ? deployed : null);
 }
+
+const tagged = structuredClone(rollout);
+tagged.metadata.uid = 'dep';
+const image = 'example/app:b-test';
+tagged.spec.template.spec.containers[0].image = image;
+const digest = 'example/app@sha256:' + '0'.repeat(64);
+const owned = uid => [{ controller:true, uid }];
+const pod = { metadata:{ ownerReferences:owned('rs') }, spec:{ containers:[{name:'web',image}] },
+  status:{ containerStatuses:[{name:'web',ready:true,imageID:digest}] } };
+const responses = { deployment:tagged, replicasets:{items:[{metadata:{uid:'rs',ownerReferences:owned('dep')}}]}, pods:{items:[pod]} };
+const inspect = async (cmd, args) => {
+  if (cmd === 'kubectl') return responses[args[args.indexOf('get')+1]];
+  if (cmd === 'crane') {
+    assert.deepEqual(args, ['config', digest]);
+    return {config:{Labels:{'org.opencontainers.image.revision':deployed}}};
+  }
+  return 'ahead';
+};
+assert.equal((await observeDeployment(spec, inspect)).sha, deployed);
+pod.metadata.ownerReferences = owned('foreign');
+assert.equal(await observeDeployment(spec, inspect), null);
+
+const prHead = {state:'OPEN',headRefOid:deployed,headRefName:'topic',headRepository:{name:'app'},headRepositoryOwner:{login:'fork'}};
+const ownedResult = await observePr(match, desired, async args =>
+  args[1] === 'view' ? prHead : [{name:'build',bucket:'pass'}],
+  (repo, branch, sha) => repo === 'fork/app' && branch === 'topic' && sha === deployed);
+assert.equal(ownedResult.status,'done');
+assert.equal(renewObjectiveWait({until:'all:["job:a","any:[\\"job:b\\",\\"job:c\\"]"]',at:0,timeoutMs:100},101),true);

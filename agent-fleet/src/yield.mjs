@@ -30,6 +30,29 @@ function save(path, value) {
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, JSON.stringify(value) + '\n', { mode: 0o600 }); renameSync(temp, path);
 }
+function pushReceipt(id, repo, branch, sha) {
+  const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), branch, sha])).digest('hex');
+  return pathFor(validId(id), 'push-' + key + '.json');
+}
+
+export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !branch ||
+      spawnSync('git', ['check-ref-format', 'refs/heads/' + branch], {cwd}).status !== 0)
+    throw Error('push-head 需要 GitHub owner/repo 和目标分支');
+  const head = spawnSync('git', ['rev-parse','--verify','HEAD^{commit}'], {cwd, encoding:'utf8'});
+  const sha = head.stdout?.trim();
+  if (head.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) throw Error('无法核实本地 HEAD');
+  const result = spawnSync('git', ['push','--porcelain','https://github.com/' + repo + '.git',
+    sha + ':refs/heads/' + branch], {cwd, encoding:'utf8'});
+  if (result.status !== 0) throw Error('分支推送未成功');
+  const changed = result.stdout.split('\n').some(line => {
+    const [flag, ref] = line.split('\t');
+    return [' ', '*'].includes(flag) && ref === sha + ':refs/heads/' + branch;
+  });
+  if (changed) save(pushReceipt(id, repo, branch, sha), {repo, branch, sha});
+  return {repo, branch, sha, changed};
+}
+
 export function readYield(id) { return readJSON(pathFor(validId(id), 'yield')); }
 export function duration(value = '2h') {
   const match = String(value).match(/^(\d+(?:\.\d+)?)(ms|s|m|h)?$/);
@@ -124,8 +147,13 @@ export function parkDeadline(entry) {
 // conditions whose probe distinguishes a missing target from a pending target.
 export function renewObjectiveWait(entry, now = Date.now()) {
   if (now < parkDeadline(entry)) return false;
-  if (!entry.until.startsWith('job:') && !entry.until.startsWith('deploy:') && !entry.until.startsWith('gh-pr:') &&
-      !(entry.until.startsWith('gh-run:') && exactActions.test(entry.until.slice(7)))) return false;
+  const objective = condition => {
+    if (/^(all|any):/.test(condition))
+      return JSON.parse(condition.slice(4)).every(objective);
+    return /^(job|deploy|gh-pr):/.test(condition) ||
+      (condition.startsWith('gh-run:') && exactActions.test(condition.slice(7)));
+  };
+  if (!objective(entry.until)) return false;
   entry.deadlineAt = now + entry.timeoutMs;
   return true;
 }
@@ -232,7 +260,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const results = await Promise.all(JSON.parse(value).map(c => localCondition(c, { id, entry, cwd, replies, signal })));
     if (kind === 'any') {
       if (results.some(r => r?.status === 'done')) return { status: 'done', results };
-      return results.find(r => r?.status === 'failed') || null;
+      return results.find(r => r && r.status !== 'done') || null;
     }
     const failed = results.find(r => r && r.status !== 'done');
     if (failed) return failed;
@@ -252,7 +280,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   const wake = readJSON(pathFor(id, 'wake.json'));
   const actions = kind === 'gh-run' && value.match(exactActions);
   if (wake?.condition === condition && ['done', 'failed'].includes(wake.status) &&
-      (actions ? wake.sha?.toLowerCase() === actions[3].toLowerCase() : wake.at >= entry.at)) return wake;
+      wake.at >= entry.at && (!actions || wake.sha?.toLowerCase() === actions[3].toLowerCase())) return wake;
   const probeKey = () => `probe-${createHash('sha256').update(condition).digest('hex')}`;
   if (kind === 'deploy') {
     const path = pathFor(id, probeKey() + '.json');
@@ -288,7 +316,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       }
     };
     try {
-      const result = await observePr(value.match(prCondition), state.head, gh);
+      const result = await observePr(value.match(prCondition), state.head, gh, (repo, branch, sha) => existsSync(pushReceipt(id, repo, branch, sha)));
       if (result.status) return result;
       save(path, { ...state, head: result.head });
     } catch (error) {
@@ -309,7 +337,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const snapshot = { ...previous, start: entry.at, at, target };
     save(probe, snapshot);
     const api = async path => {
-      const { stdout } = await promisify(execFile)('gh', ['api', '--cache', '90s', `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
+      const { stdout } = await promisify(execFile)('python3', [fileURLToPath(new URL('./gh-probe.py', import.meta.url)), runsDir(), `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
       return JSON.parse(stdout);
     };
     try {
