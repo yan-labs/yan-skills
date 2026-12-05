@@ -232,6 +232,29 @@ function markPidFinished(runId) {
   }
 }
 
+function readOptionalText(cwd, path) {
+  if (!path) return '';
+  try { return readFileSync(resolve(cwd, path), 'utf8'); } catch { return ''; }
+}
+
+const changedText = (current, initial) => current === initial ? '' : current;
+
+function buildParkCheckpoint({ assistant, checkpoint, report }) {
+  // Keep a bounded handoff, not a copy of prior prompts or tool outputs.
+  const excerpt = value => redactEvidence(value).trim().slice(-4000);
+  return [
+    assistant && `停靠前最后一回合回复：\n${excerpt(assistant)}`,
+    checkpoint && `本次运行更新过的交接单（需核对时效）：\n${excerpt(checkpoint)}`,
+    report && `本次运行更新过的报告（需核对时效）：\n${excerpt(report)}`,
+  ].filter(Boolean).join('\n\n') || '没有可用的进展摘要；从已有产物和外部状态查起，不从头重跑。';
+}
+
+function missingResume(text, session) {
+  if (!session) return false;
+  const detail = `No conversation found with session ID: ${session}`;
+  return String(text ?? '').split(/\r?\n/).some(line => [detail, `Error: ${detail}`].includes(line.trim()));
+}
+
 async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath }) {
   let resolved;
   let projectSettings;
@@ -273,7 +296,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const sdkResolved = bridge ? { ...resolved, baseURL: bridge.baseURL, apiKey: bridge.apiKey, authHeader: 'x-api-key' } : resolved;
   // Detached run-many shares its parent's slot; an individual task must not release it.
   const fleetPark = Boolean(bridge && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
-  const waitRule = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，不再发起新工作或写最终部分完成；同一会话会在唤醒后继续。不要自行 sleep 轮询。';
+  const waitRule = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
   const options = buildQueryOptions({ resolved: sdkResolved, cwd, maxTurns,
     systemPrompt: fleetPark ? [systemPrompt, waitRule].filter(Boolean).join('\n\n') : systemPrompt, resume, projectSettings, effort });
   if (bridge) {
@@ -283,17 +306,26 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   }
 
   const { query } = await import('@anthropic-ai/claude-agent-sdk');
-  const readReport = () => {
-    if (!reportPath) return '';
-    try { return readFileSync(resolve(cwd, reportPath), 'utf8'); } catch { return ''; }
-  };
+  const readReport = () => readOptionalText(cwd, reportPath);
+  const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';
+  const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
   const nudgePartial = fleetPark && reportPath && process.env.FLEET_NO_CONTINUE !== '1';
-  const initialReport = nudgePartial ? readReport() : '';
-  const stream = createPromptStream(prompt);
-  const q = query({ prompt: stream, options });
-
+  const initialReport = fleetPark ? readReport() : '';
+  let stream, q;
   let pendingAfterResult = 0;
   let seenResult = false;
+  let resumeMissing = false;
+  let wakeAttempt = null;
+  const startQuery = (input, session) => {
+    resumeMissing = false;
+    pendingAfterResult = 0;
+    seenResult = false;
+    stream = createPromptStream(input);
+    q = query({ prompt: stream, options: { ...options, resume: session,
+      // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
+      ...(wakeAttempt ? { stderr: text => { resumeMissing ||= missingResume(text, session); } } : {}) } });
+  };
+  startQuery(prompt, resume);
   let stopRequested = false;
   let signalName = null;
   let parked = false;
@@ -365,7 +397,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
           const text = entry.type === 'ask'
             ? `子任务 ${entry.runId} 请求帮助（${entry.kind}）：\n${entry.text}\n用 fleet say ${entry.runId} "<答复>" --ask ${entry.id} 回复。`
             : entry.text;
-          if (!stopping() && (parked || pendingYield()?.type === 'park')) {
+          if (!stopping() && (parked || pendingYield()?.type === 'park' || wakeAttempt)) {
             parkedMessages.push({ type: entry.type, text });
             wakeIdle?.();
           } else {
@@ -413,12 +445,25 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let finalResult = null;
   let assistantText = { messageId: null, text: '' };
   let toolCalls = 0;
-  try {
+  let parkEntry = null;
+  const flushWakeMessages = () => {
+    wakeAttempt = null;
+    if (pendingYield()?.type !== 'park' && !stopping()) {
+      for (const { text } of parkedMessages.splice(0)) {
+        if (stream.push(text) && seenResult) pendingAfterResult++;
+      }
+    }
+  };
+  const consumeQuery = async () => {
     for await (const message of q) {
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
-      if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.model) resolved.actualModel = message.message.model;
+      if (message.type === 'assistant' && !message.parent_tool_use_id) {
+        if (message.message?.model) resolved.actualModel = message.message.model;
+        // The provider was contacted; no checkpoint replay is safe past here.
+        if (wakeAttempt && bridge.getMessageRequests() > wakeAttempt.requestCount) flushWakeMessages();
+      }
       if (runId && message.session_id) {
         try {
           patchPidRecord(runId, { sessionId: message.session_id });
@@ -427,32 +472,25 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
         }
       }
       if (message.type === 'result') {
+        if (parkEntry) continue; // drain, but do not schedule work on the retiring query
         finalResult = message;
         seenResult = true;
+        if (wakeAttempt && message.is_error) {
+          resumeMissing ||= (message.errors ?? []).some(text => missingResume(text, wakeAttempt.sessionId));
+          if (resumeMissing) { stream.close(); continue; }
+        }
+        if (wakeAttempt) flushWakeMessages();
         const entry = pendingYield();
         if (entry?.type === 'park') {
+          // Messages the SDK already accepted before park must finish under the
+          // current slot. New inbox messages are buffered by pendingYield().
+          if (message.queued_turn_count > 0 && !stopping()) continue;
+          // A Fleet park outlives a particular SDK transport. Close input at the
+          // turn boundary and drain the old query before releasing the slot.
           cancelCloseTimer();
+          parkEntry = entry;
           parked = true;
-          try {
-            setWaitState(true, parkWaitReason(entry.until));
-            const wake = await parkSdkTurn({ runId, entry, cwd, idle, pump: () => inbox?.pump(), messages: parkedMessages, stopping });
-            waitedMs += wake.waitedMs;
-            if (wake.blocked) {
-              blockedYield = wake.blocked;
-              setWaitState(true, 'park-timeout', { yield: { type: 'blocked', external: true } });
-              stream.close();
-            } else if (wake.prompt) {
-              wakeCount++;
-              setWaitState(false);
-              appendFileSync(join(runsDir(), `${runId}.log`), fleetEvent('wake') + '\n');
-              pendingAfterResult = 0;
-              finalResult = null;
-              stream.push(wake.prompt);
-            } else {
-              setWaitState(false);
-              stream.close();
-            }
-          } finally { parked = false; }
+          stream.close();
           continue;
         }
         if (entry?.type === 'blocked' && !stopping()) {
@@ -477,6 +515,64 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
         }
         maybeCloseAfterResult();
       }
+    }
+  };
+  try {
+    for (;;) {
+      let sdkError;
+      try { await consumeQuery(); } catch (err) { sdkError = err; }
+      cancelCloseTimer();
+      stream.close();
+
+      if (parkEntry) {
+        // Until the old query has drained, neither release capacity nor open a new
+        // writer on that transcript. A transport failure after the result doesn't
+        // invalidate the completed turn or its park registration.
+        const entry = parkEntry;
+        parkEntry = null;
+        try {
+          const checkpoint = buildParkCheckpoint({ assistant: assistantText.text,
+            checkpoint: changedText(readOptionalText(cwd, checkpointPath), initialCheckpoint),
+            report: changedText(readReport(), initialReport) });
+          setWaitState(true, parkWaitReason(entry.until));
+          const wake = await parkSdkTurn({ runId, entry, cwd, idle, pump: () => inbox?.pump(), messages: parkedMessages, stopping });
+          waitedMs += wake.waitedMs;
+          if (wake.blocked) {
+            blockedYield = wake.blocked;
+            setWaitState(true, 'park-timeout', { yield: { type: 'blocked', external: true } });
+          } else {
+            if (wake.prompt) wakeCount++;
+            setWaitState(false);
+          }
+          if (!wake.prompt || stopping()) break;
+          appendFileSync(join(runsDir(), `${runId}.log`), fleetEvent('wake') + '\n');
+          wakeAttempt = { prompt: wake.prompt, sessionId: finalResult.session_id, checkpoint, requestCount: bridge.getMessageRequests() };
+        } finally { parked = false; }
+        log('OpenAI park: resuming SDK session');
+        finalResult = null;
+        assistantText = { messageId: null, text: '' };
+        startQuery(wakeAttempt.prompt, wakeAttempt.sessionId);
+        continue;
+      }
+
+      if (wakeAttempt && !stopping() && bridge.getMessageRequests() === wakeAttempt.requestCount &&
+          (resumeMissing || missingResume(sdkError?.message, wakeAttempt.sessionId))) {
+        // Retry only an explicit missing transcript, before any model request.
+        // Never replay a wake after model/tool work, or retry provider failures.
+        inbox?.pump();
+        if (stopping()) break;
+        const { checkpoint, prompt: wakePrompt } = wakeAttempt;
+        const laterReplies = parkedMessages.splice(0).map(({ text }) => text);
+        wakeAttempt = null;
+        log('OpenAI park: SDK session missing; starting from checkpoint');
+        finalResult = null;
+        assistantText = { messageId: null, text: '' };
+        const updates = laterReplies.length ? `\n\n随后插话：\n${laterReplies.join('\n\n')}` : '';
+        startQuery(`${prompt}\n\n会话记录不可用，以下是截至停靠回合的检查点。沿用原授权；先核对已有产物与外部操作状态，不要重做已完成或在途的操作。\n${checkpoint}\n\n本次唤醒：\n${wakePrompt}${updates}`);
+        continue;
+      }
+      if (sdkError) throw sdkError;
+      break;
     }
   } catch (err) {
     if (signalName) log(`被外部信号 ${signalName} 终止`);

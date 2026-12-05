@@ -15,13 +15,48 @@ const q = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 const textResponse = text => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] });
 const bash = (name, command) => ({ type: 'function_call', name: 'Bash', call_id: name, arguments: JSON.stringify({ command, description: name }) });
 
-async function fixture(t, respond) {
+async function fixture(t, respond, { controlSdk = false } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'openai-park-'));
   const runs = join(cwd, 'runs'), home = join(cwd, 'home');
   mkdirSync(home);
   const env = { PATH: process.env.PATH, HOME: home, TMPDIR: cwd, AGENT_FLEET_RUNS_DIR: runs,
     FLEET_WATCH_DIR: join(cwd, 'watch'), AGENT_FLEET_LEDGER: join(cwd, 'ledger'), FLEET_SLOT_CAPACITY: '1',
     FLEET_NO_ARCHIVE_SWEEP: '1', OPENAI_PARK_FIXTURE_KEY: 'not-a-real-credential' };
+  const sdkExited = join(cwd, 'sdk-exited');
+  const closeSdk = join(cwd, 'close-sdk-input');
+  const advanceClock = join(cwd, 'advance-clock');
+  if (controlSdk) {
+    const preload = join(cwd, 'park-control.cjs');
+    writeFileSync(preload, `
+const cp = require('node:child_process');
+const fs = require('node:fs');
+const { syncBuiltinESMExports } = require('node:module');
+const now = Date.now;
+if (process.env.FLEET_DETACHED_RUN_ID) {
+  Date.now = () => now() + (fs.existsSync(${JSON.stringify(advanceClock)}) ? 16 * 60 * 1000 : 0);
+}
+const spawn = cp.spawn;
+cp.spawn = function (command, args, options) {
+  const child = spawn.call(this, command, args, options);
+  if (args?.includes('--input-format') && !args?.includes('--resume')) {
+    const timer = setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(closeSdk)})) {
+        clearInterval(timer);
+        child.stdin.end();
+      }
+    }, 20);
+    timer.unref();
+    child.once('exit', () => {
+      clearInterval(timer);
+      fs.writeFileSync(${JSON.stringify(sdkExited)}, 'exited');
+    });
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`);
+    env.NODE_OPTIONS = `--require=${JSON.stringify(preload)}`;
+  }
   const cliRun = (args, options = {}) => call(process.execPath, [cli, ...args], { cwd, env, timeout: 18000, ...options });
   const failures = [], requests = [], ids = [];
   const server = createServer(async (req, res) => {
@@ -34,6 +69,10 @@ async function fixture(t, respond) {
       const step = requests.push(body);
       const output = await respond(step, body);
       res.setHeader('content-type', 'application/json');
+      if (output.httpStatus) {
+        res.writeHead(output.httpStatus);
+        return res.end(JSON.stringify({ error: { code: output.code } }));
+      }
       res.end(JSON.stringify({ status: 'completed', output, usage: { input_tokens: 100, output_tokens: 10 } }));
     } catch (error) {
       failures.push(error);
@@ -72,9 +111,25 @@ async function fixture(t, respond) {
     assert.fail(`timed out waiting for ${label}; requests=${requests.length}; states=${ids.map(id => read(id, 'json')?.status)}`);
   };
   const parked = id => until(() => read(id, 'queue.json')?.state === 'parked', 'parked');
-  const terminal = (id, state) => until(() => read(id, 'queue.json')?.state === state && read(id, 'json'), state);
+  const terminal = (id, expected) => until(() => {
+    const state = read(id, 'json');
+    const slot = read(id, 'queue.json')?.state;
+    if (slot === expected) return state;
+    if (state?.status === 'failed' && expected !== 'failed') {
+      const done = readFileSync(join(runs, `${id}.log`), 'utf8').split('\n').find(line => line.includes('done error'));
+      assert.fail(`expected ${expected}, got failed; requests=${requests.length}; ${done ?? 'no SDK terminal line'}`);
+    }
+    return undefined;
+  }, expected);
   const park = (when, say, timeout = '30s') => `${q(process.execPath)} ${q(cli)} park --until ${q(when)} --say ${q(say)} --timeout ${q(timeout)}`;
-  return { cwd, runs, read, start, attach, parked, terminal, cliRun, until, requests, park };
+  const transcript = session => {
+    const projects = join(home, '.agent-fleet', 'claude-config', 'projects');
+    const path = readdirSync(projects).map(name => join(projects, name, `${session}.jsonl`)).find(existsSync);
+    assert.ok(path, 'SDK session transcript exists');
+    return path;
+  };
+  return { cwd, runs, read, start, attach, parked, terminal, cliRun, until, requests, park, transcript,
+    sdkExited, closeSdk, advanceClock };
 }
 
 // The real SDK + bridge + supervisor are exercised; only the Responses server is fake.
@@ -115,6 +170,89 @@ test('OpenAI park wakes the same SDK session, consumes yield and can park again'
   assert.equal(state.externalWait.waiting, false);
   assert.equal(f.read(id, 'pid.json').sessionId, session);
   assert.ok(f.read(id, 'yield').resolvedAt);
+});
+
+test('after 16 minutes on the Fleet clock and SDK EOF, say resumes the original transcript', { timeout: 30000 }, async t => {
+  let f, id, session;
+  const initial = 'ORIGINAL_TASK_BEFORE_PARK';
+  f = await fixture(t, (step, body) => {
+    if (step === 1) return [bash('park_long', f.park('reply', 'LONG_WAKE', '30m'))];
+    if (step === 2) return [textResponse('PRE_PARK_CONTEXT')];
+    assert.equal(step, 3);
+    const input = JSON.stringify(body.input);
+    assert.match(input, /ORIGINAL_TASK_BEFORE_PARK.*PRE_PARK_CONTEXT.*LONG_WAKE.*LONG_REPLY/);
+    assert.equal(input.split('LONG_REPLY').length, 2, 'wake reply delivered exactly once');
+    assert.equal(f.read(id, 'pid.json').sessionId, session);
+    assert.equal(f.read(id, 'queue.json').state, 'running');
+    assert.ok(f.read(id, 'yield').resolvedAt - f.read(id, 'yield').at >= 15 * 60 * 1000);
+    return [textResponse('RESUMED_ORIGINAL')];
+  }, { controlSdk: true });
+  id = await f.start(initial);
+  await f.parked(id);
+  session = f.read(id, 'pid.json').sessionId;
+  assert.ok(session);
+  writeFileSync(f.advanceClock, 'advance');
+  writeFileSync(f.closeSdk, 'end input');
+  await f.until(() => existsSync(f.sdkExited), 'old SDK subprocess exited');
+  assert.equal(f.requests.length, 2);
+  await f.cliRun(['say', id, 'LONG_REPLY']);
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 1);
+  assert.ok(state.waitMs >= 15 * 60 * 1000);
+  assert.equal(f.read(id, 'pid.json').sessionId, session);
+});
+
+test('a condition wake with no transcript continues once from the checkpoint', { timeout: 30000 }, async t => {
+  let f, id, session;
+  f = await fixture(t, (step, body) => {
+    if (step === 1) {
+      writeFileSync(join(f.cwd, 'report.checkpoint.md'), 'CURRENT_CHECKPOINT: verified artifact; do not repeat writes');
+      return [bash('park_missing', f.park('file:ready', 'CONDITION_WAKE', '30m'))];
+    }
+    if (step === 2) return [textResponse('LAST_TURN_CHECKPOINT')];
+    assert.equal(step, 3);
+    const input = JSON.stringify(body.input);
+    assert.match(input, /ORIGINAL_AUTHORIZATION.*LAST_TURN_CHECKPOINT.*CURRENT_CHECKPOINT.*CONDITION_WAKE/);
+    assert.doesNotMatch(input, /STALE_REPORT/);
+    assert.equal(input.split('CONDITION_WAKE').length, 2);
+    assert.doesNotMatch(input, /function_call_output/, 'fresh session must not replay old tool conversation');
+    assert.notEqual(f.read(id, 'pid.json').sessionId, session);
+    assert.equal(f.read(id, 'queue.json').state, 'running');
+    return [textResponse('RECOVERED_FROM_CHECKPOINT')];
+  }, { controlSdk: true });
+  const report = join(f.cwd, 'report.md');
+  writeFileSync(report, 'STALE_REPORT');
+  id = await f.start('ORIGINAL_AUTHORIZATION', ['--report', report]);
+  await f.parked(id);
+  session = f.read(id, 'pid.json').sessionId;
+  writeFileSync(f.closeSdk, 'end input');
+  await f.until(() => existsSync(f.sdkExited), 'old SDK subprocess exited');
+  rmSync(f.transcript(session));
+  writeFileSync(f.advanceClock, 'advance');
+  writeFileSync(join(f.cwd, 'ready'), 'done');
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 1);
+  assert.notEqual(f.read(id, 'pid.json').sessionId, session);
+  assert.equal(f.requests.length, 3);
+});
+
+test('provider rejection after wake is not treated as an expired session', { timeout: 30000 }, async t => {
+  let f, id, session;
+  f = await fixture(t, (step, body) => {
+    if (step === 1) return [bash('park_provider_error', f.park('reply', 'AUTH_WAKE'))];
+    if (step === 2) return [textResponse('Waiting')];
+    assert.match(JSON.stringify(body.input), /AUTH_WAKE.*AUTH_REPLY/);
+    assert.equal(f.read(id, 'pid.json').sessionId, session);
+    return { httpStatus: 400, code: 'invalid_request_error' };
+  });
+  id = await f.start('Provider rejection fixture');
+  await f.parked(id);
+  session = f.read(id, 'pid.json').sessionId;
+  await f.cliRun(['say', id, 'AUTH_REPLY']);
+  const state = await f.terminal(id, 'failed');
+  assert.equal(state.wakeCount, 1);
+  assert.equal(f.read(id, 'pid.json').sessionId, session);
+  assert.doesNotMatch(readFileSync(join(f.runs, `${id}.log`), 'utf8'), /starting from checkpoint/);
 });
 
 test('a fresh partial report gets one chance to park; repeated timeout becomes blocked', { timeout: 30000 }, async t => {

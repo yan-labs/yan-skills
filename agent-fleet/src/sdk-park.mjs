@@ -1,8 +1,8 @@
 import { acquireSlot, queueRecord, setSlotState } from './queue.mjs';
 import { duration, localCondition, resolveYield, writeYield } from './yield.mjs';
 
-// An SDK result is a safe turn boundary: keep its input open, but do not send
-// another message (including a say) before the Fleet slot is back in running.
+// At an SDK turn boundary, Fleet owns the wait. Don't start another query or
+// deliver a wake prompt until the slot is back in running.
 export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping }) {
   const parkedAt = Date.now();
   const deadline = entry.at + entry.timeoutMs;

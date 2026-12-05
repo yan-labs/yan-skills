@@ -144,6 +144,7 @@ export async function startOpenAIBridge(resolved, { fetch: fetchImpl = globalThi
   const apiKey = randomBytes(32).toString('hex');
   const upstreamURL = `${resolved.baseURL.replace(/\/+$/, '')}/responses`;
   const controllers = new Set();
+  let messageRequests = 0;
   const usage = { requestCount: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningOutputTokens: 0 };
   const server = createServer(async (req, res) => {
     const supplied = req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer /, '');
@@ -164,6 +165,7 @@ export async function startOpenAIBridge(resolved, { fetch: fetchImpl = globalThi
       const request = convertRequest(body, resolved);
       const counting = path.endsWith('/count_tokens');
       const payload = counting ? Object.fromEntries(Object.entries(request).filter(([key]) => !['store', 'stream', 'max_output_tokens'].includes(key))) : request;
+      if (!counting) messageRequests++;
       const upstream = await fetchImpl(counting ? `${upstreamURL}/input_tokens` : upstreamURL, { method: 'POST', headers: { ...resolved.headers, authorization: `Bearer ${resolved.apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: controller.signal, redirect: 'error' });
       if (!upstream.ok) {
         // Only allowlisted machine codes may cross the local boundary. Provider
@@ -197,6 +199,7 @@ export async function startOpenAIBridge(resolved, { fetch: fetchImpl = globalThi
   server.requestTimeout = 300000;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   let closing;
-  return { getUsage: () => ({ ...usage }), baseURL: `http://127.0.0.1:${server.address().port}`, apiKey,
+  return { getUsage: () => ({ ...usage }), getMessageRequests: () => messageRequests,
+    baseURL: `http://127.0.0.1:${server.address().port}`, apiKey,
     close() { return closing ??= new Promise(resolve => { for (const controller of controllers) controller.abort(); server.close(resolve); server.closeAllConnections(); }); } };
 }
