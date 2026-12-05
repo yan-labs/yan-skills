@@ -268,9 +268,9 @@ try {
   assert.equal(normal.result.numTurns, 1);
   assert(readFileSync(normal.result.logPath, 'utf8').trim().split('\n').map(JSON.parse).length > 1, 'app 日志保持 JSONL 行边界');
   assert.equal(normal.result.usage.total.totalTokens, 17);
-  const expectedSol = resolveCodexModel('sol');
+  const expectedDefault = resolveCodexModel('terra');
   const threadStart = normal.trace.find(entry => entry.method === 'thread/start');
-  assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedSol, 'danger-full-access', 'never']);
+  assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedDefault, 'danger-full-access', 'never']);
   assert.equal(threadStart.params.serviceTier, undefined);
   assert.equal(normal.record.simple, false);
   assert.equal(normal.result.serviceTier, null);
@@ -293,7 +293,7 @@ try {
   assert(denied.trace.find(entry => entry.args).args.includes('mcp_servers.node_repl.enabled=false'));
   const simpleApp = await scenario('normal', { simple: true, fast: true, low: true });
   const simpleStart = simpleApp.trace.find(entry => entry.method === 'thread/start').params;
-  assert.equal(familyOf(simpleStart.model), 'sol');
+  assert.equal(familyOf(simpleStart.model), 'terra');
   assert.equal(simpleStart.serviceTier, 'priority');
   assert.equal(simpleApp.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
   const simpleExec = await scenario('app-fail', { simple: true, fast: true });
@@ -301,23 +301,23 @@ try {
   for (const run of [simpleApp, simpleExec, simpleResume]) {
     assert.equal(run.result.ok, true);
     assert.equal(run.record.simple, false);
-    assert.equal(run.record.terra, false);
-    assert.equal(run.record.sol, true);
-    assert.equal(familyOf(run.record.model), 'sol');
+    assert.equal(run.record.terra, true);
+    assert.equal(run.record.sol, false);
+    assert.equal(familyOf(run.record.model), 'terra');
     assert.equal(run.record.serviceTier, 'priority');
-    assert.match(readFileSync(run.result.resultPath, 'utf8'), /model: gpt-[\d.]+-sol\nservice_tier: priority/);
+    assert.match(readFileSync(run.result.resultPath, 'utf8'), /model: gpt-[\d.]+-terra\nservice_tier: priority/);
     assert.match(formatBriefHuman(buildBrief(run.result)), /service_tier: priority/);
     const args = run.trace.find(entry => entry.args?.[0] === 'exec')?.args;
     if (args) {
-      assert.equal(familyOf(args[args.indexOf('-m') + 1]), 'sol');
+      assert.equal(familyOf(args[args.indexOf('-m') + 1]), 'terra');
       assert(args.includes('service_tier="priority"'));
     }
   }
   for (const mode of ['normal', 'app-fail']) {
     const run = await scenario(mode, { terra: true });
-    assert.equal(familyOf(run.record.model), 'sol');
-    assert.equal(run.record.terra, false);
-    assert.equal(run.record.sol, true);
+    assert.equal(familyOf(run.record.model), 'terra');
+    assert.equal(run.record.terra, true);
+    assert.equal(run.record.sol, false);
     assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
     if (start) assert.equal(start.params.serviceTier, undefined);
@@ -326,7 +326,7 @@ try {
   }
   for (const mode of ['normal', 'app-fail']) {
     const run = await scenario(mode, { simple: true, noFast: true });
-    assert.equal(familyOf(run.record.model), 'sol');
+    assert.equal(familyOf(run.record.model), 'terra');
     assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
     if (start) assert.equal('serviceTier' in start.params, false);
@@ -499,7 +499,7 @@ try {
 
   const review = await scenario('normal', { review: true });
   assert.equal(review.result.ok, true);
-  assert.equal(review.result.model, expectedSol);
+  assert.equal(review.result.model, expectedDefault);
   assert.equal(review.result.serviceTier, null);
   assert.equal(review.result.backend, 'codex-app-server');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.sandbox, 'danger-full-access');

@@ -603,7 +603,7 @@ def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=
         check_sensitive_actions(text, auth, sensitive_text, review)
 
 
-RETIRED_GPT_TIERS = {'terra': 'Terra', 'luna': 'Luna'}
+RETIRED_GPT_TIERS = {'luna': 'Luna'}
 
 
 def raw_gpt_tier(meta):
@@ -621,9 +621,9 @@ def gpt_tier(meta):
 
 def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, astra=False,
                         fast=False, no_fast=False, review=False, low=False, high=False,
-                        xhigh=False, max=False, base_tier='sol', base_fast=None,
+                        xhigh=False, max=False, base_tier='terra', base_fast=None,
                         base_no_fast=False, notify=True):
-    """集中校验并规范化 GPT 档位与 fast 开关；GPT 最低 Sol（停派 Terra 与 Luna），仅显式 --fast 开启 fast。"""
+    """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Terra（停派 Luna），仅显式 --fast 开启 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
     want_terra = bool(terra or simple)
@@ -637,10 +637,7 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
     if astra:
         tier = 'astra'
     elif want_terra:
-        tier = 'sol'
-        upgraded_from = 'terra'
-        if notify:
-            print('提示：已停派 Terra，改用 Sol。', file=sys.stderr)
+        tier = 'terra'
     elif luna:
         tier = 'sol'
         upgraded_from = 'luna'
@@ -648,8 +645,8 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
             print('提示：已停派 Luna，改用 Sol。', file=sys.stderr)
     elif sol:
         tier = 'sol'
-    elif base_tier == 'astra':
-        tier = 'astra'
+    elif base_tier in ('astra', 'terra'):
+        tier = base_tier
     else:
         tier = 'sol'
         if base_tier in RETIRED_GPT_TIERS:
@@ -686,7 +683,7 @@ def command(meta):
         args.extend(['--workspace', meta['workspace']])
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
-        args.append({'sol': '--sol', 'astra': '--astra'}[gpt_tier(meta)])
+        args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
     options = ['review', 'low', 'high', 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
@@ -1491,7 +1488,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target == 'gpt':
         meta['tier'] = selected
         meta['terra'], meta['simple'], meta['sol'], meta['luna'], meta['astra'] = (
-            False, False, selected == 'sol', False, selected == 'astra'
+            selected == 'terra', False, selected == 'sol', False, selected == 'astra'
         )
         meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
         meta['xhigh'] = meta['max'] = False
@@ -1616,7 +1613,7 @@ def amend(args):
             )
             meta['tier'] = selected
             meta['terra'], meta['simple'], meta['sol'], meta['luna'], meta['astra'] = (
-                False, False, selected == 'sol', False, selected == 'astra'
+                selected == 'terra', False, selected == 'sol', False, selected == 'astra'
             )
             meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
             meta['xhigh'] = meta['max'] = False
@@ -2443,14 +2440,18 @@ def new(args, prepare=False):
         if tier in RETIRED_GPT_TIERS:
             print(f'提示：场景默认档位 {RETIRED_GPT_TIERS[tier]} 已停派，改用 Sol。', file=sys.stderr)
             scene_tier = 'sol'
-        elif tier in ('sol', 'astra'):
+        elif tier in ('terra', 'sol', 'astra'):
             scene_tier = tier
     if args.to == 'claude' and args.tier is None:
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
     if args.to == 'gpt':
-        preview_tier = 'astra' if args.astra else (scene_tier or 'sol')
+        preview_tier = scene_tier or 'terra'
+        if args.astra:
+            preview_tier = 'astra'
+        elif args.sol or args.luna:
+            preview_tier = 'sol'
         preview_fast = bool(args.fast) and not args.no_fast
     else:
         preview_tier, preview_fast = 'sol', False
@@ -2478,10 +2479,10 @@ def new(args, prepare=False):
             terra=args.terra, simple=args.simple, sol=args.sol, luna=args.luna, astra=args.astra,
             fast=args.fast, no_fast=args.no_fast, review=args.review,
             low=args.low, high=args.high, xhigh=args.xhigh, max=args.max,
-            base_tier=scene_tier or 'sol',
+            base_tier=scene_tier or 'terra',
         )
         args.sol = gpt_selected == 'sol'
-        args.terra = False
+        args.terra = gpt_selected == 'terra'
         args.simple = False
         args.luna = False
         args.astra = gpt_selected == 'astra'
@@ -2904,8 +2905,8 @@ def build_parser():
     p.add_argument('--action', dest='task_action', help='替换动作行')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='后续重派使用 Sol（等价默认）')
-    p.add_argument('--terra', action='store_true', help='已停派 Terra，传入将提示并改用 Sol')
-    p.add_argument('--simple', action='store_true', help='已停派 Terra（兼容别名），传入将提示并改用 Sol')
+    p.add_argument('--terra', action='store_true', help='简单任务使用 Terra')
+    p.add_argument('--simple', action='store_true', help='Terra 的兼容别名')
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
     p.add_argument('--fast', action='store_true', help='后续重派开启 fast')
     p.add_argument('--no-fast', action='store_true', help='后续重派关闭 fast')
@@ -2929,9 +2930,9 @@ def build_parser():
     p.add_argument('--to', choices=PRODUCTS)
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
-    p.add_argument('--sol', action='store_true', help='GPT 任务改用 Sol（等价默认）')
-    p.add_argument('--terra', action='store_true', help='已停派 Terra，传入将提示并改用 Sol')
-    p.add_argument('--simple', action='store_true', help='已停派 Terra（兼容别名），传入将提示并改用 Sol')
+    p.add_argument('--sol', action='store_true', help='GPT 任务使用 Sol')
+    p.add_argument('--terra', action='store_true', help='简单任务使用 Terra')
+    p.add_argument('--simple', action='store_true', help='Terra 的兼容别名')
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
     p.add_argument('--low', action='store_true', help='GPT/Gemini 任务使用 low 推理')
     p.add_argument('--high', action='store_true', help='GPT/Gemini 任务使用 high 推理')
@@ -3100,8 +3101,6 @@ def main():
         if secrets:
             raise ValueError('\n'.join(secrets))
         normalized = normalize_brief(original, args.to, str(brief_path.resolve().with_suffix('.report.md')))
-        if args.to == 'gpt' and (args.terra or args.simple):
-            print('提示：已停派 Terra，改用 Sol。', file=sys.stderr)
         checked(normalized, args.to, False, args.on, True, args.to == 'gpt', args.no_lint, args.project)
         if normalized != original:
             brief_path.write_text(normalized)

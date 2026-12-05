@@ -2,7 +2,7 @@
 
 ## 执行
 
-用 `fleet-go new` 派单，入口与档位见 [CLI 参考](fleet-go.md#执行者与档位)。底层使用 `fleet code`，可用 `--cwd` 指定仓库，`--review` 采用 brief 中约定的只读范围。保存的档位用于重派与接续。
+用 `fleet-go new` 派单，入口与档位见 [CLI 参考](fleet-go.md#执行者与档位)。底层使用 `fleet code`，可用 `--cwd` 指定仓库，`--review` 采用 brief 中约定的只读范围。默认 Terra，简单、机械或只读轻量单使用 Terra，可显式选 Sol 或 Astra。保存的档位用于重派与接续。
 
 Codex 不可用或并发满时，编码按[工具链](fallback-chains.md)换手。
 
