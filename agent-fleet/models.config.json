@@ -175,5 +175,14 @@
     "apiKeyEnv": "KOLLAB_PROD_API_KEY",
     "authHeader": "x-api-key",
     "subagentModel": "deepseek-v4.1-flash"
+  },
+  "gemini-api-neon": {
+    "description": "Google Gemini Developer API 直连 Gemini 4 Neon,不经 Kollab。key 是 GCP 项目 buildin-480604 里建的 GEMINI_API_KEY(只放行 generativelanguage.googleapis.com),费用记在该项目上、走 GCP 赠金。经本机 gemini-bridge 协议适配复用 Claude Agent SDK 的工具与会话;账本 billingProvider=gemini-api,resolvedModel 取上游 modelVersion。同项目的 Vertex 端点对 Neon 多数返回 403(结算账户地区不符),所以不走 Vertex。gemini-4-carbon 在两条 Google 通道都被拒,没有对应路由。",
+    "protocol": "gemini-generate",
+    "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+    "maxOutputTokens": 32768,
+    "model": "gemini-4-neon",
+    "apiKeyEnv": "GEMINI_API_KEY",
+    "authHeader": "x-goog-api-key"
   }
 }
