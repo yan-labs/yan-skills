@@ -18,10 +18,15 @@ async function runningRevision(s, d, image, json) {
     '--context', s.context, '--namespace', s.namespace, 'get', resource, ...object, '-o', 'json'
   ]);
   if (!d.metadata.uid) return null;
-  const sets = await get('replicasets');
+  const labels = Object.entries(d.spec.selector?.matchLabels || {});
+  // Restrict namespace-wide lists before fetching: large clusters exceed the
+  // child process buffer and may include unrelated workload configuration.
+  if (!labels.length || labels.some(([k, v]) => !/^[\w./-]+$/.test(k) || !/^[\w.-]*$/.test(v))) return null;
+  const selector = labels.map(([k, v]) => `${k}=${v}`).join(',');
+  const sets = await get('replicasets', ['-l', selector]);
   const owners = new Set(sets.items.filter(rs => rs.metadata.ownerReferences?.some(
     ref => ref.controller && ref.uid === d.metadata.uid)).map(rs => rs.metadata.uid));
-  const pods = (await get('pods')).items.filter(p => !p.metadata.deletionTimestamp &&
+  const pods = (await get('pods', ['-l', selector])).items.filter(p => !p.metadata.deletionTimestamp &&
     p.metadata.ownerReferences?.some(ref => ref.controller && owners.has(ref.uid)));
   if (pods.length !== (d.spec.replicas ?? 1)) return null;
   const digests = new Set();

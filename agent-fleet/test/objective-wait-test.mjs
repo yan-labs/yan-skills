@@ -41,6 +41,7 @@ assert.equal(await observeDeployment(spec, async () => rollout), null);
 
 const tagged = structuredClone(rollout);
 tagged.metadata.uid = 'dep';
+tagged.spec.selector = {matchLabels:{app:'web'}};
 const image = 'example/app:b-test';
 tagged.spec.template.spec.containers[0].image = image;
 const digest = 'example/app@sha256:' + '0'.repeat(64);
@@ -49,7 +50,11 @@ const pod = { metadata:{ ownerReferences:owned('rs') }, spec:{ containers:[{name
   status:{ conditions:[{type:'Ready',status:'True'}], containerStatuses:[{name:'web',ready:true,imageID:digest}] } };
 const responses = { deployment:tagged, replicasets:{items:[{metadata:{uid:'rs',ownerReferences:owned('dep')}}]}, pods:{items:[pod]} };
 const inspect = async (cmd, args) => {
-  if (cmd === 'kubectl') return responses[args[args.indexOf('get')+1]];
+  if (cmd === 'kubectl') {
+    const resource = args[args.indexOf('get')+1];
+    if (['replicasets','pods'].includes(resource)) assert.deepEqual(args.slice(-4), ['-l','app=web','-o','json']);
+    return responses[resource];
+  }
   if (cmd === 'crane') {
     assert.deepEqual(args, ['config', digest]);
     return {config:{Labels:{'org.opencontainers.image.revision':deployed}}};
