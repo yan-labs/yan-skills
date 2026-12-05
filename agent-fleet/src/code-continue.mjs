@@ -17,7 +17,7 @@ export function parkWaitReason(until) {
   if (!raw) return 'park';
   if (raw === 'reply') return 'park:reply';
   const kind = raw.split(':', 1)[0].toLowerCase();
-  if (['file', 'run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'land', 'lock', 'all', 'any'].includes(kind)) {
+  if (['file', 'run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'deploy', 'land', 'lock', 'all', 'any'].includes(kind)) {
     return `park:${kind}`;
   }
   return 'park:other';
