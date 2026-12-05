@@ -69,3 +69,11 @@ const ownedResult = await observePr(match, desired, async args =>
   (repo, branch, sha) => repo === 'fork/app' && branch === 'topic' && sha === deployed);
 assert.equal(ownedResult.status,'done');
 assert.equal(renewObjectiveWait({until:'all:["job:a","any:[\\"job:b\\",\\"job:c\\"]"]',at:0,timeoutMs:100},101),true);
+pod.metadata.ownerReferences = owned('rs');
+pod.spec.containers[0].image = digest;
+tagged.spec.template.spec.containers[0].image = digest;
+assert.equal((await observeDeployment(spec, inspect)).sha, deployed);
+pod.status.containerStatuses[0].imageID = digest.replace(/0$/, '1');
+assert.equal(await observeDeployment(spec, inspect), null);
+assert.deepEqual(await observePr(match,desired,async args => args[0]==='api'?[]:prHead),{head:desired});
+assert.deepEqual(await observePr(match,desired,async () => prHead,()=> 'pending'),{head:desired});

@@ -4,5 +4,5 @@
 
 外部 CI、部署或后台作业预计等待超过 2 分钟时，先完成独立事项，再交给 fleet park；禁止在会话内自建轮询、sleep 循环或反复刷新。等待已登记的本地作业用 `fleet park --until job:<id> --say "醒来核对作业终态"`；等待固定 GitHub Actions 运行用 `fleet park --until gh-run:<运行URL>@<完整提交SHA> --say "醒来核对运行及提交"`。当前默认超时 2h，长作业按已知排队窗口设置 --timeout；超时不是失败或成功证据。当前固定运行取消也不是替代运行成功证据，醒来须核对真实结果；未实现的条件不得当成可用条件。
 
-观察 PR 用 `gh-pr:https://github.com/组织/仓库/pull/编号@完整SHA#检查名`；省略检查名等待必需检查。已授权推送的 PR 功能分支用 `fleet push-head owner/repo branch` 推本地 HEAD；仅实际更新远端分支才记录本单收据。换头且无法核实本单推送时会唤醒。取消接力以实际返回的 runId、sha 为准。
+观察 PR 用 `gh-pr:https://github.com/组织/仓库/pull/编号@完整SHA#检查名`；省略检查名等待必需检查。已授权推送的 PR 功能分支用 `fleet push-head owner/repo branch` 推本地 HEAD；仅实际更新远端分支才记录本单收据。换头时等收据或推送事件；确认外部推送后唤醒。取消接力以实际返回的 runId、sha 为准。
 部署条件用 `deploy:{"repo":"组织/源码仓","sha":"完整SHA","jenkins":"HTTPS作业URL"}`，作业必须是成功即完成部署的单环境作业；或将 jenkins 换成 context、namespace、deployment、container、image（镜像仓名），支持不可变完整源码 SHA 标签；时间标签需 Ready Pod 的仓库 digest 一致，探测主机装有 crane 且能只读该镜像的 org.opencontainers.image.revision。等待更新版本包含目标提交时放行。
