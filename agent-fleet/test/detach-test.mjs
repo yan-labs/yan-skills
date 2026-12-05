@@ -396,7 +396,7 @@ for (const [label, marker, warned] of [
   for (let i=0; i<100 && !/verdict: ok/.test(readFileSync(outPath,'utf8')); i++) await sleep(50);
   assert.match(readFileSync(outPath,'utf8'),/verdict: ok/,'launcher still prints original summary');
 }
-const normalGuard=await cliRun(['code','fixture','--cwd',scratch,'--name','normal-guard'],{CLAUDECODE:'1',FLEET_TEST_SLEEP:'3'});
+const normalGuard=await cliRun(['code','fixture','--cwd',scratch,'--name','normal-guard','--force'],{CLAUDECODE:'1',FLEET_TEST_SLEEP:'3'});
 assert.equal(normalGuard.code,0);assert.equal(normalGuard.stderr,'','normal parent has no added output');
 const normalRow=JSON.parse((await cliRun(['status','--json'])).stdout).find(r=>r.name==='normal-guard');
 assert(!Object.hasOwn(normalRow,'launchDetached'));assert(!readFileSync(normalRow.logPath,'utf8').includes('检测到脱离启动'));

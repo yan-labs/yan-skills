@@ -688,7 +688,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (observation) readOnlyEvidence.add(observation);
   };
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
-  // Zero-tool stalls are independent of shared worktree changes and stale wait text.
+  // Zero-tool stalls are independent of shared worktree changes and stale wait text. A manager with live children is not exempt:
+  // a turn that used no tool and left the report unchanged may be a refusal, so it stops for the dispatcher instead of being nudged.
   let zeroToolStreak = 0, turnReport = '';
   let idleNudged = false;
   const currentHold = () => {
@@ -706,7 +707,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const zeroToolReason = '本轮未用工具且报告未更新，无进展停续做，交派单方裁定';
   const zeroToolStop = state => {
     if (turnUsedTool) idleNudged = false;
-    zeroToolStreak = !turnUsedTool && !currentHold() && !state.externalWait?.waiting &&
+    zeroToolStreak = !turnUsedTool && !state.externalWait?.waiting &&
       state.report === turnReport ? zeroToolStreak + 1 : 0;
     metadata.zeroToolStreak = zeroToolStreak;
     return zeroToolStreak > 0;
