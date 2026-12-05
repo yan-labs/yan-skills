@@ -10,7 +10,7 @@ const { deliverSay } = await import('../src/control.mjs');
 const { deferMessage, deferredMessages, claimMail, acknowledgeMail } = await import('../src/inbox.mjs');
 const { localCondition, writeYield, parkDeadline, parkTimeoutResult, actionsTerminal, readWaitReceipt, resolveYield } = await import('../src/yield.mjs');
 const put = (name, obj) => writeFileSync(join(root, name), JSON.stringify(obj));
-const maker = {detach:true,runId:'maker',name:'work',status:'running'};
+const maker = {detach:true,runId:'maker',taskId:'maker-line',name:'work',status:'running'};
 const mail = deferMessage({runId:'maker',taskId:'task-1',text:'fixture'});
 assert.equal(deferMessage({runId:'maker',taskId:'task-1',text:'fixture'}).id,mail.id);
 assert.equal(deferredMessages().length,1);
@@ -88,13 +88,15 @@ appendFileSync(join(root,'maker.asks'),JSON.stringify({...ask,id:'c',kind:'chall
 appendFileSync(join(root,'maker.asks'),JSON.stringify({...ask,id:'d',at:'2026-01-01T00:00:01.000Z'})+'\n');
 assert.deepEqual(allPending().map(a => a.id), ['c','d'], 'challenge 优先于更早的普通信号');
 appendFileSync(join(root,'maker.inbox'),['c','d'].map(askId => JSON.stringify({type:'say',askId})).join('\n')+'\n');
-const review = {...ask,id:'b',kind:'review'};
+const review = {...ask,id:'b',kind:'review',review:{ranges:['base..'+'b'.repeat(40)]}};
 appendFileSync(join(root,'maker.asks'),JSON.stringify(review)+'\n');
 assert.equal(pendingFor('maker').length,1);
 assert.equal(await localCondition('review',{id:'maker',entry:{at:Date.now()},cwd:root}),null);
 assert.equal(await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root}),null);
-put('review.brief.json',{review:true,for:'work'});
-put('review.json',{detach:true,runId:'review',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'running'});
+put('review.brief.json',{review:true,for:'work',for_task_id:'maker-line',candidate_sha:'b'.repeat(40),review_request_id:'b'});
+put('review.json',{detach:true,runId:'review',review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'b',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'running'});
+assert.equal(linkedReview({...review,id:'another'},maker),null);
+assert.equal(linkedReview({...review,review:{ranges:['base..'+'a'.repeat(40)]}},maker),null);
 assert.equal(linkedReview(review,maker).runId,'review');
 assert.equal(linkedReview(review, {...maker, taskId:'different-task'}), null, 'modern line must not match another project by name');
 assert.equal(linkedReview(review, {...maker, candidateSha:'a'.repeat(40)}), null, 'unbound review cannot satisfy a frozen candidate');
@@ -102,8 +104,8 @@ assert.equal(linkedReview(review, {...maker, candidateSha:'a'.repeat(40)}), null
 
 assert.equal(pendingFor('maker').length,0);
 assert.equal(await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root}),null);
-put('review.json',{detach:true,runId:'review',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'done'});
-assert.equal((await localCondition('review',{id:'maker',entry:{at:Date.parse('2026-01-01T00:00:00Z')},cwd:root})).status,'done');
+put('review.json',{detach:true,runId:'review',review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'b',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'done'});
+assert.equal((await localCondition('review',{id:'maker',entry:{reviewRequestId:'b',at:Date.parse('2026-01-01T00:00:00Z')},cwd:root})).status,'done');
 put('other.json',{detach:true,runId:'other',name:'later',status:'done'});
 assert.equal((await localCondition('run:later',{id:'maker',entry:{at:Date.now()},cwd:root})).status,'failed', 'ambiguous names remain rejected');
 rmSync(join(root,'other.json'));
@@ -118,6 +120,30 @@ assert.equal(deferred.deferred,true);
 assert.equal(deliverSay('terminal','fixture receipt').messageId,deferred.messageId);
 assert.equal(deferredMessages().filter(r=>r.runId==='terminal').length,1);
 assert.equal(deferredMessages().find(r=>r.runId==='terminal').candidateSha,'b'.repeat(40));
+
+for (const until of ['job:pending','gh-run:https://github.com/org/repo/actions/runs/123@'+'b'.repeat(40)]) {
+  const receipt = (await import('../src/yield.mjs')).waitReceipt({type:'park',until,at:1,timeoutMs:5},{status:'done',reason:'say'});
+  assert.equal(receipt?.status,'interrupted');
+  assert.equal(receipt.reason,'say');
+}
+const broken = 'e'.repeat(64);
+writeFileSync(join(root,'deferred-mail',broken+'.json'),'{');
+assert.equal(deferredMessages().find(r=>r.id===broken).state,'corrupt');
+const legacy = {...old,taskId:null,runId:'legacy',briefPath:join(root,'fixture.md'),successorRunId:'next'};
+const modern = {...next,briefPath:legacy.briefPath,pid:process.pid};
+put('legacy.json',legacy);
+for (const id of ['legacy','next']) put(id+'.queue.json',{object:{repo:root,writes:[root]}});
+put('next.json',modern);
+put('legacy.asks',{id:'upgrade',at:new Date().toISOString(),kind:'decision'});
+const reply = deliverSay('legacy','upgrade receipt',{askId:'upgrade'});
+let received = 0;
+watchInbox('next',entry=>{assert(entry.text.includes(reply.messageId));received++;}).stop();
+assert.equal(received,1);
+acknowledgeMail(reply.messageId,'next');
+assert.equal(pendingFor('legacy').length,0);
+const rvSource = {...old,review:true,forTaskId:'makerA'};
+deferMessage({...rvSource,text:'bound review'});
+consume([rvSource,{...next,review:true,forTaskId:'makerB'}],unexpected);
 
 rmSync(root,{recursive:true,force:true});
 console.log('requests tests passed');

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
-import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
+import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, sayWakeStatus, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
@@ -616,7 +616,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         break;
       }
       if (offsetQueue.length) {
-        result = { status: 'done', reason: 'say', text: offsetQueue.join('\n\n') };
+        result = { status: sayWakeStatus(entry.until), reason: 'say', text: offsetQueue.join('\n\n') };
         break;
       }
       if (Date.now() >= nextConditionCheck || Date.now() >= parkDeadline(entry) || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {

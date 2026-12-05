@@ -1,5 +1,5 @@
 import { acquireSlot, queueRecord, setSlotState } from './queue.mjs';
-import { duration, localCondition, resolveYield, writeYield, parkDeadline, parkTimeoutResult } from './yield.mjs';
+import { duration, localCondition, resolveYield, writeYield, parkDeadline, sayWakeStatus, parkTimeoutResult } from './yield.mjs';
 
 // At an SDK turn boundary, Fleet owns the wait. Don't start another query or
 // deliver a wake prompt until the slot is back in running.
@@ -21,7 +21,7 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
     if (messages.length) {
       result = messages.some(message => message.type === 'ask')
         ? { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' }
-        : { status: 'done', reason: 'say' };
+        : { status: sayWakeStatus(entry.until), reason: 'say' };
       break;
     }
     const checkedAt = Date.now();

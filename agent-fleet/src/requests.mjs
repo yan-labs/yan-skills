@@ -44,12 +44,17 @@ export function reviewRecords() {
     } catch { return undefined; } // don't mask a malformed run in the shared status index
   }, 'detached', { active: true });
 }
+export function latestReviewAsk(id) {
+  return lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review').at(-1);
+}
 export function linkedReview(ask, maker, reviewRecords = records(), readMeta = json) {
+  const heads = (ask.review?.ranges || []).map(range => range.split('..').at(-1)?.toLowerCase());
+  const sha = heads[0] || maker?.candidateSha;
+  if (!ask.id || !maker?.taskId || !/^[a-f0-9]{40}$/.test(sha || '') ||
+      heads.some(head => head !== sha) || (maker.candidateSha && maker.candidateSha !== sha)) return null;
   return reviewRecords.filter(r => {
     if (!(Date.parse(r.startedAt) >= Date.parse(ask.at))) return false;
-    const meta = r.briefPath && readMeta(r.briefPath.replace(/\.md$/, '.json'));
-    return meta?.review && (maker?.taskId ? (r.forTaskId || meta.for_task_id) === maker.taskId : meta.for === maker?.name) &&
-      (!maker?.candidateSha || (r.candidateSha || meta.candidate_sha) === maker.candidateSha);
+    return r.review && r.forTaskId === maker.taskId && r.reviewRequestId === ask.id && r.candidateSha === sha;
   }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
 }
 export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json) {

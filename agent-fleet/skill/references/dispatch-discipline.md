@@ -29,7 +29,7 @@
 - **调研要调付费数据接口或写项目产物**：`--auth local,paid` 加 `--write <产物目录>`，正文写积分上限；不要用 `review`（它不含付费与项目写入）。
 - **能预见的环境缺口**：正文直接写「缺 X 时怎么办，不算受阻」（依赖装在 worktree 内、验证机缺工具就装、调用来源未知先开日志），否则执行者容易把能自己解决的缺口标成受阻。
 - **只读进生产容器**：只用 cat、ls、读 /proc 这类不落盘的命令，不启动 jshell、jcmd、REPL 或调试器（它们会在容器里写文件）。
-- **等独立复核**：执行者在报告写清复核范围（仓库、起止 SHA）后 `fleet review-request` 再 `fleet park --until run:rv-<单名>`；复核单名带后缀时派单方用 `fleet say` 告知。不要用 `--until review`，复核结束不会唤醒它。
+- **等独立复核**：执行者在报告写清复核范围（仓库、起止 SHA）后 `fleet review-request` 再 `fleet park --until run:rv-<单名>`；派单方用 --review-request-id <请求ID> --candidate-sha <完整头> --for <原单> 绑定请求。复核单名带后缀时派单方用 `fleet say` 告知。不要用 `--until review`，复核结束不会唤醒它。
 - **已结束的单续做**：`fleet-go amend <名> --restart "<补充>"` 存进 brief（核对 brief 文件确含补充），再 `fleet-go relaunch <名> --keep-brief` 开新会话；不要对已结束的单用 `amend --say` 续接旧会话。
 
 ## 发布、灰度与开关止损闸门

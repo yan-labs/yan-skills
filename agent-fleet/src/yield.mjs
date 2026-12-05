@@ -10,7 +10,7 @@ import { appendInbox } from './inbox.mjs';
 import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
-import { records } from './requests.mjs';
+import { records, latestReviewAsk, linkedReview } from './requests.mjs';
 import { resolveSuccessor } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
@@ -98,7 +98,7 @@ export function writeYield(id, entry) {
   const sameWait = previous?.type === 'park' && previous.until === entry.until;
   const at = Date.now();
   const timeoutMs = entry.type === 'park' ? duration(entry.timeout) : undefined;
-  const rec = { ...entry, ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
+  const rec = { ...entry, ...(entry.until === 'review' ? {reviewRequestId: latestReviewAsk(id)?.id || null} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
     sourceId: sameWait ? previous.sourceId : undefined, at,
     timeoutMs, deadlineAt: timeoutMs === undefined ? undefined : at + timeoutMs,
     timeouts: sameWait ? previous.timeouts || 0 : 0 };
@@ -111,6 +111,14 @@ export function writeYield(id, entry) {
 export function parkDeadline(entry) {
   return Number.isFinite(entry.deadlineAt) ? entry.deadlineAt : entry.at + entry.timeoutMs;
 }
+export function sayWakeStatus(condition) {
+  if (condition === 'reply') return 'done';
+  if (condition?.startsWith('any:')) {
+    const branches = JSON.parse(condition.slice(4));
+    if (branches.some(branch => sayWakeStatus(branch) === 'done')) return 'done';
+  }
+  return 'interrupted';
+}
 export function parkTimeoutResult(entry) {
   return { status: 'timeout', ...(entry.until === 'reply' ? { reason: 'reply-not-received', text: '观察窗已届满且未收到回复；核对真实依赖，不视为授权或验收通过。' } : {}) };
 }
@@ -122,7 +130,8 @@ export function waitReceipt(entry, result = null) {
   if (!(typeof condition === 'string' && (/^job:[\w.-]+$/.test(condition) ||
       (condition.startsWith('gh-run:') && exactActions.test(condition.slice(7))) || condition === 'reply'))) return null;
   return { condition, deadlineAt: parkDeadline(entry), sourceId: entry.sourceId ?? null,
-    status: result?.status ?? 'pending', ...(result?.sha ? { sha:result.sha } : {}) };
+    status: result?.reason === 'say' && condition !== 'reply' ? 'interrupted' : result?.status ?? 'pending',
+    ...(result?.reason ? { reason: result.reason } : {}), ...(result?.sha ? { sha:result.sha } : {}) };
 }
 export function readWaitReceipt(id) { return readJSON(pathFor(validId(id), 'wait-receipt.json')); }
 function saveWaitReceipt(id, entry, result) {
@@ -191,13 +200,9 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   if (signal?.aborted) return null;
   if (condition === 'review') {
     const maker = readJSON(pathFor(id, 'json')) || readPidRecord(id);
-    const associated = records().filter(r => {
-      const meta = r.briefPath && readJSON(r.briefPath.replace(/\.md$/, '.json'));
-      const live = ['running','queued','parked','waiting'].includes(r.status);
-      const sameLine = maker?.taskId ? (r.forTaskId || meta?.for_task_id) === maker.taskId : meta?.for === maker?.name;
-      const sameCandidate = !maker?.candidateSha || (r.candidateSha || meta?.candidate_sha) === maker.candidateSha;
-      return (r.review || meta?.review) && sameLine && sameCandidate && (live || Date.parse(r.finishedAt) >= entry.at || Date.parse(r.startedAt) >= entry.at);
-    }).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0];
+    const request = latestReviewAsk(id);
+    if (!entry.reviewRequestId || request?.id !== entry.reviewRequestId) return null;
+    const associated = linkedReview(request, maker);
     if (associated && !['running','queued','parked','waiting'].includes(associated.status)) return { status: associated.status === 'done' ? 'done' : 'failed', runId: associated.runId, reportPath: associated.reportPath || associated.resultPath };
     if (associated) return null;
     return null;
