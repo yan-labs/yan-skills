@@ -368,7 +368,7 @@ function cmdSay(argv) {
   const text = positionals.slice(1).join(' ').trim();
   try {
     const { runId, mode, redirectedFrom, deferred, messageId } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
-    if (deferred) { console.log(`已保存待核对消息 ${messageId}（${runId} 无已核实接收者，尚未投递）`); process.exitCode = 2; return; }
+    if (deferred) { console.log(`已保存待投递消息 ${messageId}：${runId} 当前没有在跑的接收者，消息已落盘，同一任务的下一棒启动时会收到。要立刻生效，用 fleet-go amend <任务名> "<最新口径>" --say 写进 brief 并按新口径续派。`); process.exitCode = 2; return; }
     const note = mode === 'steer' ? '（优先同轮 steer；接受不等于立即执行，失败尝试续会话）'
       : mode === 'resume' ? '（已排队，当前轮结束后续会话）' : '';
     console.log(`已投递到 ${runId}${note}${redirectedFrom ? `（${redirectedFrom} 已结束并由该棒接管，已转投）` : ''}`);
