@@ -115,6 +115,15 @@ export function writeYield(id, entry) {
 export function parkDeadline(entry) {
   return Number.isFinite(entry.deadlineAt) ? entry.deadlineAt : entry.at + entry.timeoutMs;
 }
+// A quiet observation window is expected for queued external work. Extend only
+// conditions whose probe distinguishes a missing target from a pending target.
+export function renewObjectiveWait(entry, now = Date.now()) {
+  if (now < parkDeadline(entry)) return false;
+  if (!entry.until.startsWith('job:') &&
+      !(entry.until.startsWith('gh-run:') && exactActions.test(entry.until.slice(7)))) return false;
+  entry.deadlineAt = now + entry.timeoutMs;
+  return true;
+}
 export function sayWakeStatus(condition) {
   if (condition === 'reply') return 'done';
   if (condition?.startsWith('any:')) {
@@ -251,11 +260,16 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     try {
       const { stdout } = await promisify(execFile)('gh', ['run', 'view', number, '--repo', repo, '--json', 'headSha,status,conclusion'], { cwd, timeout: 30_000, signal });
       if (signal?.aborted) return null;
-      const terminal = actionsTerminal(JSON.parse(stdout), sha);
+      const run = JSON.parse(stdout);
+      if (run.headSha && run.headSha.toLowerCase() !== sha.toLowerCase())
+        return { status: 'failed', reason: 'run-sha-mismatch', sha: run.headSha };
+      const terminal = actionsTerminal(run, sha);
       if (terminal) save(probe, { at, terminal });
       return terminal;
     } catch (error) {
       if (signal?.aborted) return null;
+      if (/HTTP 404\b/.test(error.stderr || ''))
+        return { status: 'failed', reason: 'run-unavailable', text: 'GitHub 返回 404，运行已删除或不可见。' };
       if (!error.code && !error.killed && !(error instanceof SyntaxError)) throw error;
       return null;
     }

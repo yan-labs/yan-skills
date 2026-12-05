@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
-import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, sayWakeStatus, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
+import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, renewObjectiveWait, sayWakeStatus, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
@@ -635,7 +635,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         // A reply may arrive while a condition probe is awaiting external I/O.
         if (offsetQueue.length !== seenReplies) { result = null; continue; }
       }
-      if (result || Date.now() >= parkDeadline(entry)) break;
+      if (result || (Date.now() >= parkDeadline(entry) && !renewObjectiveWait(entry))) break;
       await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(0, parkDeadline(entry) - Date.now()))));
     }
     if (stopping) { resolveYield(runId, entry, { status: 'stopped' }); return { blocked: true }; }
