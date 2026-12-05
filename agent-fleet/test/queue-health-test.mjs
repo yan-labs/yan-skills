@@ -18,7 +18,7 @@ put('two.json',{detach:true,runId:'two',name:'child-2',status:'done',reportPath:
 assert.equal((await localCondition(y.until,{id:'maker',entry:y,cwd:dir})).reportPath,'/report');
 put('review.brief.json',{for:'maker'});
 put('review.json',{detach:true,runId:'review',name:'review',status:'done',startedAt:new Date(at+1000).toISOString(),briefPath:join(dir,'review.brief.md'),reportPath:'/review'});
-assert.equal((await localCondition('review',{id:'maker',entry:{at},cwd:dir})).reportPath,'/review');
+assert.equal(await localCondition('review',{id:'maker',entry:{at},cwd:dir}),null,'unbound legacy review waits for reconciliation');
 const a={id:'a',runId:'maker',kind:'help',text:'help',at:new Date(at-10000).toISOString()}; writeFileSync(join(dir,'maker.asks'),JSON.stringify(a)+'\n');
 assert.equal((await health({runId:'maker',status:'running',pid:process.pid,startedAt:new Date(at).toISOString()},{now:at,overdueMs:1})).overdue,true);
 assert.equal(expireAsks(1,at).length,0); put('maker.json',{detach:true,runId:'maker',status:'done'}); assert.equal(expireAsks(1,at).length,1); assert.equal(pendingFor('maker').length,0);

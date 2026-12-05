@@ -8,7 +8,7 @@ import { redactEvidence } from './brief.mjs';
 import { join } from 'node:path';
 
 import { records } from './requests.mjs';
-import { isLiveRecord } from './manager-guard.mjs';
+import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
 import { runsDir } from './progress.mjs';
 
 export function inboxPath(runId) {
@@ -58,6 +58,15 @@ export function acknowledgeMail(id, runId) {
   mark(base + '.ack', runId);
 }
 
+function frozenQueueScope(runId) {
+  try {
+    const rec = JSON.parse(readFileSync(join(runsDir(), runId + '.queue.json'), 'utf8'));
+    if (!Object.hasOwn(rec, 'object')) return undefined;
+    const obj = rec.object;
+    return JSON.stringify(obj ? [obj.repo, [...obj.writes].sort(), obj.environment || '', obj.window || ''] : null);
+  } catch { return undefined; }
+}
+
 export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord) {
   if (!existsSync(join(runsDir(), 'deferred-mail'))) return;
   const targetPath = join(runsDir(), runId + '.json');
@@ -65,7 +74,7 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   try { identity = JSON.parse(readFileSync(targetPath, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   if (!identity.taskId) return;
-  const pending = deferredMessages().filter(row => row.taskId === identity.taskId && row.state === 'unclaimed');
+  const pending = deferredMessages().filter(row => (row.taskId === identity.taskId || !row.taskId) && row.state === 'unclaimed');
   if (!pending.length) return;
   const all = getRecords();
   const target = all.find(row => row.runId === runId);
@@ -75,9 +84,15 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   const scope = values => JSON.stringify([...(values || [])].sort());
   for (const row of pending) {
     const source = all.find(item => item.runId === row.runId);
-    if (!source || !source.cwd || alive(source) || source.taskId !== target.taskId || row.taskId !== target.taskId ||
-        source.cwd !== target.cwd || JSON.stringify(source.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null) ||
+    const legacy = !row.taskId && source && !source.taskId && source.briefPath && source.briefPath === target.briefPath &&
+      source.successorRunId === runId && resolveSuccessor(source.runId) === runId;
+    const oldScope = legacy ? frozenQueueScope(source.runId) : null;
+    const scopeMatches = legacy ? oldScope !== undefined && oldScope === frozenQueueScope(runId)
+      : JSON.stringify(source?.scopeObject ?? null) === JSON.stringify(target.scopeObject ?? null);
+    if (!source || !source.cwd || alive(source) || (!legacy && (source.taskId !== target.taskId || row.taskId !== target.taskId)) ||
+        source.cwd !== target.cwd || !scopeMatches ||
         Boolean(source.review) !== Boolean(target.review) ||
+        (source.review && (!source.forTaskId || source.forTaskId !== target.forTaskId || !/^[a-f0-9]{40}$/.test(row.candidateSha || ''))) ||
         (target.candidateSha || null) !== row.candidateSha ||
         scope(row.auth) !== scope(target.auth) || scope(row.actions) !== scope(target.actions)) continue;
     if (!mark(join(runsDir(), 'deferred-mail', row.id + '.claim'), runId)) continue;
@@ -90,12 +105,18 @@ export function deferredMessages(now = Date.now()) {
   const dir = join(runsDir(), 'deferred-mail');
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => {
-    const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
-    const ageMs = Math.max(0, now - Date.parse(row.at));
-    const base = join(dir, row.id);
-    const claimedBy = owner(base + '.claim');
-    const state = owner(base + '.ack') ? 'acknowledged' : claimedBy ? 'awaiting-receipt' : 'unclaimed';
-    return { ...row, claimedBy, state, ageMs, overdue: state !== 'acknowledged' && ageMs >= 900000 };
+    try {
+      const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      if (row.id + '.json' !== name || typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) || typeof row.text !== 'string' ||
+          !Array.isArray(row.auth) || !Array.isArray(row.actions)) throw new Error('invalid record');
+      const ageMs = Math.max(0, now - Date.parse(row.at));
+      const base = join(dir, row.id);
+      const claimedBy = owner(base + '.claim');
+      const state = owner(base + '.ack') ? 'acknowledged' : claimedBy ? 'awaiting-receipt' : 'unclaimed';
+      return { ...row, claimedBy, state, ageMs, overdue: state !== 'acknowledged' && ageMs >= 900000 };
+    } catch {
+      return {id:name.slice(0,-5), state:'corrupt', overdue:true, at:'', warning:'信箱记录损坏，已保留原件'};
+    }
   }).sort((a,b) => a.at.localeCompare(b.at));
 }
 
