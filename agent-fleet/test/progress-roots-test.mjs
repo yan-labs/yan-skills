@@ -1,11 +1,12 @@
-// 误判无进展的回归：任务目录不动，执行者在另一个 worktree 里提交、经 push-head 推送、开 PR，都必须算进展。
+// 误判无进展的回归：任务目录不动，执行者在本单登记的另一个工作树里提交、或经 push-head 推送，都必须算进展；
+// 没登记的工作树（别的单的、顺路看过的）不参与判定。
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as progressApi from '../src/code-continue.mjs';
-import { commandDirs, continuationProgress, CONTINUE_PROMPT, pushReceiptCount, readContinuationState, worktreeHeads } from '../src/code-continue.mjs';
+import { continuationProgress, CONTINUE_PROMPT, pushReceiptCount, readContinuationState, registeredWorkRoots } from '../src/code-continue.mjs';
 import { deliverSay } from '../src/control.mjs';
 import { deferredMessages } from '../src/inbox.mjs';
 
@@ -50,25 +51,25 @@ try {
   progress = continuationProgress(committed, read());
   assert.equal(progress.pushes, true); assert.equal(progress.progress, true);
 
-  // 4. 这一轮才进去的仓先立基线：没有开工基线的旧仓，首次见到不算进展（哪怕里面最近刚有人动过）；
-  //    开工时记过它的 HEAD、现在变了，才是已验证的变化。
-  const unseen = read(task, { runsDir: runs, runId });
-  assert.equal(continuationProgress(unseen, read()).workRoots, false, '只读进入没有基线的旧目录不算进展');
-  const heads = worktreeHeads(work);
-  assert.equal(heads[work], git(work, 'rev-parse', 'HEAD').trim());
-  assert.equal(continuationProgress(unseen, read(task, { ...extra, startHeads: heads })).workRoots, false, '首次进入、HEAD 与开工时相同：只立基线');
-  const stale = { [work]: git(work, 'rev-parse', 'HEAD~1').trim() };
-  assert.equal(continuationProgress(unseen, read(task, { ...extra, startHeads: stale })).workRoots, true, '首次进入、HEAD 已不是开工时那个：算进展');
-  assert.equal(continuationProgress(read(), read()).progress, false, '立了基线之后没变化仍不算');
+  // 4. 登记表：fleet 为本单建的工作树加派单时 --track-worktree 登记的；任务目录本身、相对路径、非字符串不收。
+  assert.deepEqual(registeredWorkRoots({ worktree: { path: task }, tracked_worktrees: [work, 'rel/path', work, 42] }, task), [work]);
+  assert.deepEqual(registeredWorkRoots({ worktree: { path: work } }, task), [work]);
+  assert.deepEqual(registeredWorkRoots(null, task), []);
 
-  // 4b. 任务仓自己的 worktree：开工时一次列出所有 worktree 的 HEAD，执行者进去提交后有基线可比。
-  const linked = join(scratch, 'task-wt');
-  git(task, 'worktree', 'add', '-q', '-b', 'fleet/x-20261206', linked);
-  const atStart = worktreeHeads(task);
-  assert.ok(atStart[linked] && atStart[task], 'worktree list 给出主仓和各 worktree 的 HEAD');
-  const beforeWork = read(task, { runsDir: runs, runId, startHeads: atStart });
-  writeFileSync(join(linked, 'n.txt'), 'n\n'); git(linked, 'add', '.'); git(linked, 'commit', '-qm', 'in linked worktree');
-  assert.equal(continuationProgress(beforeWork, read(task, { roots: [linked], runsDir: runs, runId, startHeads: atStart })).progress, true, 'worktree 里提交后首次纳入即算进展');
+  // 4b. 没登记的工作树不参与（复审复现的现场）：兄弟单在共享仓的另一个 worktree 里提交，本单不管有没有进去看过，都不算本单进展。
+  const sibling = join(scratch, 'sibling-wt');
+  git(task, 'worktree', 'add', '-q', '-b', 'fleet/other-20261206', sibling);
+  const mine = { roots: registeredWorkRoots({ worktree: { path: work } }, task), runsDir: runs, runId };
+  const quietBefore = read(task, mine);
+  writeFileSync(join(sibling, 'n.txt'), 'n\n'); git(sibling, 'add', '.'); git(sibling, 'commit', '-qm', 'by another task');
+  assert.equal(continuationProgress(quietBefore, read(task, mine)).progress, false, '别的单在兄弟 worktree 里的提交不算本单进展');
+  // 中途才冒出来的仓没有登记基线，同样不算。
+  assert.equal(continuationProgress(quietBefore, read(task, { ...mine, roots: [work, sibling] })).workRoots, false, '没在开工时登记的工作树不算');
+  // 派单时登记了它（合法的跨仓单），里面的提交才算。
+  const both = { ...mine, roots: [work, sibling] };
+  const bothBefore = read(task, both);
+  writeFileSync(join(sibling, 'm.txt'), 'm\n'); git(sibling, 'add', '.'); git(sibling, 'commit', '-qm', 'registered');
+  assert.equal(continuationProgress(bothBefore, read(task, both)).workRoots, true, '登记过的工作树里的提交算进展');
 
   // 4c. 真推送会更新远端跟踪分支：这是已验证的状态变化，不需要去解析命令文本。
   const remote = join(scratch, 'remote.git');
@@ -79,36 +80,22 @@ try {
   git(work, 'push', '-q', 'origin', 'HEAD:refs/heads/someone-else');
   git(work, 'fetch', '-q', 'origin');
   assert.equal(continuationProgress(prePush, read()).workRoots, false, '别的分支的远端变化不算本单进展');
-  const mine = git(work, 'symbolic-ref', '--short', 'HEAD').trim();
-  git(work, 'push', '-q', 'origin', mine);
+  git(work, 'push', '-q', 'origin', git(work, 'symbolic-ref', '--short', 'HEAD').trim());
   assert.equal(continuationProgress(prePush, read()).workRoots, true, '当前分支推送后远端跟踪分支变化算进展');
 
-  // 5. 任务目录不是 git 仓时不报错，照样靠工作仓判断。
+  // 5. 任务目录不是 git 仓时不报错，照样靠登记的工作树判断。
   const before = read(plain);
   writeFileSync(join(work, 'c.txt'), 'c\n');
   assert.equal(continuationProgress(before, read(plain)).progress, true);
 
-  // 5b. 执行者在任务目录下发命令、cd 进 worktree 提交并推送（run 294c3ffb 的现场）：命令里的目录被纳入，判定为有进展。
-  assert.deepEqual(commandDirs(`/bin/zsh -lc 'cd ${work}; git commit -qm x; fleet push-head o/r fleet/x'`), [work]);
-  assert.deepEqual(commandDirs(`git -C ${work} push origin HEAD`), [work]);
-  assert.deepEqual(commandDirs('cd src && ls; echo cd /tmp'), ['/tmp']);
-  assert.deepEqual(commandDirs('git status'), []);
-  const noRoots = { runsDir: runs, runId: 'run-cd' };
-  const start = read(task, noRoots);
-  const headsAtStart = worktreeHeads(work);
-  git(work, 'add', '.'); git(work, 'commit', '-qm', 'in worktree');
-  assert.equal(continuationProgress(start, read(task, noRoots)).progress, false, '不知道 worktree 时看不到提交（旧行为）');
-  const found = { ...noRoots, roots: commandDirs(`cd ${work}; git commit -qm x`), startHeads: headsAtStart };
-  assert.equal(continuationProgress(start, read(task, found)).progress, true, '从命令里认出 worktree 后，对照开工基线的提交算进展');
-
-  // 6. 不再靠解析命令文本认「推送动作」：`true || git push`、`echo git push` 这类没有真正执行的命令拿不到任何进展证据。
-  assert.equal(progressApi.actionId, undefined, '按命令文本判定动作的入口已移除');
+  // 6. 不靠命令文本和访问记录猜：按命令认动作、从命令里认目录、开工时列全部 worktree 这三个入口都已移除。
+  for (const gone of ['actionId', 'commandDirs', 'worktreeHeads']) assert.equal(progressApi[gone], undefined, gone + ' 已移除');
   const quiet = read();
   assert.equal(continuationProgress(quiet, read()).progress, false);
 
   // 7. 续做提示明确「写下一步不算交付」。
   assert.match(CONTINUE_PROMPT, /「仍未完成」「下一步」不算交付/);
-  console.log('PASS - 其他 worktree 的改动与提交、push-head 回执、当前分支的真实推送算进展；命令文本、别人的改动和无变化不算');
+  console.log('PASS - 登记工作树的改动与提交、push-head 回执、当前分支的真实推送算进展；没登记的工作树、命令文本和无变化不算');
 
   // 8. 裁定发给已经退出的 run：落盘保存而不是报错丢失。
   process.env.AGENT_FLEET_RUNS_DIR = runs;

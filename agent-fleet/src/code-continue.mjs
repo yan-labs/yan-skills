@@ -1,7 +1,7 @@
 // Codex app-server 的续做判断：读取任务报告和工作树，提供规则判断及可注入的 JEV 裁判。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { acceptanceResult } from './verdict.mjs';
 import { redactEvidence } from './brief.mjs';
@@ -49,47 +49,34 @@ export function detectExternalWait(report = '', acceptance = null, yielded = nul
 
 /** 任务目录之外、本单实际干活的 git 仓（独立 worktree、子仓）的状态：HEAD 加未提交内容。
  * 执行者常在任务目录以外的 worktree 里改、提交、推送；只看任务目录会把这些全判成无进展。 */
-/** 仓库下所有 worktree 此刻的 HEAD（路径 → 提交）。开工时取一次，作为之后首次进入某个 worktree 时的基线。 */
-export function worktreeHeads(top) {
-  const heads = {};
-  if (!top) return heads;
-  let listing = '';
-  try { listing = execFileSync('git', ['-C', top, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 16 * 1024 * 1024 }); }
-  catch { return heads; }
-  let path = null;
-  for (const line of listing.split('\n')) {
-    if (line.startsWith('worktree ')) path = line.slice(9);
-    else if (line.startsWith('HEAD ') && path) heads[path] = line.slice(5).trim();
-  }
-  return heads;
-}
-
-/** 各工作仓的状态：每个仓一份指纹（HEAD、当前分支的远端跟踪分支、状态、已跟踪文件的差异、未跟踪文件的大小与修改时间）。
- * 进展只认已验证的状态变化：同一个仓前后两次指纹不同；或者首次见到的仓，其 HEAD 与开工时记下的基线不同。
- * 开工时没有基线的仓，首次见到只立基线，不算进展——不靠修改时间之类的迹象去猜「是不是本单动的」。 */
-export function workRootsState(roots = [], startHeads = {}) {
+/** 本单登记的工作树各自的指纹（分支、HEAD、当前分支的远端跟踪分支、状态、已跟踪文件的差异、未跟踪文件的大小与修改时间）。
+ * 只比较登记过的：fleet 为本单建的工作树，和派单时用 --track-worktree 显式登记的。
+ * 执行者顺路进过的其他仓不在其列，别的单在共享仓里的改动不会被算成本单进展；在别处干的活靠本单的推送回执体现。 */
+export function workRootsState(roots = []) {
   const state = {};
   for (const root of [...new Set(roots)].filter(Boolean).sort()) {
     const git = args => {
       try { return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024 }); }
       catch { return ''; }
     };
-    const head = git(['rev-parse', 'HEAD']).trim();
-    // 远端跟踪分支只看本工作区当前分支那一条：共享仓里别人的 fetch、push 不会被算成本单的变化。
     const branch = git(['symbolic-ref', '--short', '-q', 'HEAD']).trim();
     const pushed = branch ? git(['for-each-ref', '--format=%(refname) %(objectname)', `refs/remotes/*/${branch}`]) : '';
-    const hash = createHash('sha256').update(head).update('\0').update(pushed).update('\0')
+    const hash = createHash('sha256').update(branch).update('\0').update(git(['rev-parse', 'HEAD']).trim()).update('\0').update(pushed).update('\0')
       .update(git(['status', '--porcelain=v1', '-z'])).update('\0').update(git(['diff', 'HEAD'])).update('\0');
     for (const file of git(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).slice(0, 2000)) {
       let stamp = 'gone';
       try { const s = statSync(resolve(root, file)); stamp = `${s.size}:${s.mtimeMs}`; } catch { /* 文件已不在 */ }
       hash.update(file).update('\0').update(stamp).update('\0');
     }
-    let real = root;
-    try { real = realpathSync(root); } catch { /* 用原路径 */ }
-    state[root] = { fingerprint: hash.digest('hex'), head, startHead: startHeads?.[real] ?? startHeads?.[root] ?? null };
+    state[root] = { fingerprint: hash.digest('hex') };
   }
   return state;
+}
+
+/** 从 brief 的侧车元数据里读出本单登记的工作树（任务目录本身已单独比较，不重复）。 */
+export function registeredWorkRoots(meta, taskDir) {
+  const listed = [meta?.worktree?.path, ...(Array.isArray(meta?.tracked_worktrees) ? meta.tracked_worktrees : [])];
+  return [...new Set(listed.filter(path => typeof path === 'string' && path.startsWith('/') && path !== taskDir))].slice(0, 16);
 }
 
 /** 本单经 fleet push-head 推送后留下的回执数（runs 目录下 <runId>.push-*.json）。 */
@@ -99,16 +86,8 @@ export function pushReceiptCount(runsDirectory, runId) {
   catch { return 0; }
 }
 
-/** 命令文本里 `cd <绝对路径>` 与 `git -C <绝对路径>` 指向的目录：执行者常在任务目录下发命令、再 cd 进自己的 worktree 干活。 */
-export function commandDirs(command) {
-  if (typeof command !== 'string') return [];
-  const dirs = new Set();
-  for (const match of command.matchAll(/(?:^|[\s;&|("'])(?:cd|git\s+-C)\s+(["']?)(\/[^\s"';&|)\\]+)\1/g)) dirs.add(match[2]);
-  return [...dirs].slice(0, 8);
-}
-
 /** 读取回合结束时的实际状态；文件内容指纹能识别同一脏文件再次修改。
- * extra.roots 是本单命令实际进过的其他 git 仓，extra.startHeads 是开工时各 worktree 的 HEAD，extra.runsDir 与 extra.runId 用来数推送回执。 */
+ * extra.roots 是本单登记的其他工作树，extra.runsDir 与 extra.runId 用来数推送回执。 */
 export function readContinuationState(cwd, reportPath, brief = '', yielded = null, priorReport, gitRunner = null, extra = {}) {
   let report = '';
   let checkpoint = '';
@@ -151,7 +130,7 @@ export function readContinuationState(cwd, reportPath, brief = '', yielded = nul
   const acceptance = acceptanceResult(brief, report, yielded, priorReport === null ? report : priorReport);
   const externalWait = detectExternalWait(report, acceptance, yielded);
   return { conclusion, report, checkpoint, acceptance, externalWait, head: git(['rev-parse', 'HEAD']).trim(), fingerprints, files: hash.digest('hex'),
-    roots: workRootsState(extra.roots, extra.startHeads), receipts: pushReceiptCount(extra.runsDir, extra.runId) };
+    roots: workRootsState(extra.roots), receipts: pushReceiptCount(extra.runsDir, extra.runId) };
 }
 
 // Stable observation IDs: do not count timestamp churn or arbitrary report reads.
@@ -190,10 +169,10 @@ export function continuationProgress(before, after) {
   // Evidence is a supervisor-observed, deduplicated receipt count, not report prose.
   const evidence = (after.observationCount ?? 0) > (before.observationCount ?? 0);
   const stage = (after.stageIndex ?? 0) > (before.stageIndex ?? 0);
-  // 两边都有的仓比指纹；这一轮才见到的仓，只有开工时记过它的 HEAD 且现在变了才算，否则只立基线。
+  // 只比较登记的工作树：前后都有记录且指纹变了才算。
   const rootsBefore = before.roots && typeof before.roots === 'object' ? before.roots : {};
   const rootsAfter = after.roots && typeof after.roots === 'object' ? after.roots : {};
-  const workRoots = Object.entries(rootsAfter).some(([root, now]) => root in rootsBefore ? rootsBefore[root].fingerprint !== now.fingerprint : Boolean(now.startHead && now.head && now.head !== now.startHead));
+  const workRoots = Object.entries(rootsAfter).some(([root, now]) => root in rootsBefore && rootsBefore[root].fingerprint !== now.fingerprint);
   const pushes = (after.receipts ?? 0) > (before.receipts ?? 0);
   return { progress: commits || files || workRoots || pushes || acceptance || externalWait || evidence || stage, commits, files, workRoots, pushes, report, acceptance, externalWait, externalWaitExempt, evidence, stage };
 }
