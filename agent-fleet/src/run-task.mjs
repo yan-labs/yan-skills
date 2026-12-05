@@ -62,6 +62,8 @@ export const DEFAULT_EXECUTOR_SYSTEM_PROMPT =
  * @returns {object} 传给 query() 的 options
  */
 export const DEFAULT_GEMINI_EFFORT = 'xhigh';
+// Neon 的 xhigh 比 high 贵很多、收益小，用户 2026-12-06 定默认 high；要更深时显式传 effort。
+export const DEFAULT_NEON_EFFORT = 'high';
 
 export function isGeminiTaskModel(friendlyModel = '', config = null) {
   const configured = config?.[friendlyModel]?.model ?? '';
@@ -70,6 +72,8 @@ export function isGeminiTaskModel(friendlyModel = '', config = null) {
 
 export function resolveTaskEffort({ effort, friendlyModel = '', resolvedModel = '', config = null } = {}) {
   if (effort) return effort;
+  const model = String(resolvedModel || config?.[friendlyModel]?.model || '');
+  if (/^gemini-4-neon$/i.test(model)) return DEFAULT_NEON_EFFORT;
   if (/^gemini-/i.test(String(resolvedModel)) || isGeminiTaskModel(friendlyModel, config)) {
     return DEFAULT_GEMINI_EFFORT;
   }
