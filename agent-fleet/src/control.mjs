@@ -108,7 +108,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   let rec = readPidRecord(runId);
   const detached = readState(runId);
   // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在旧棒记一笔，关闭旧信号。
-  const successor = detached && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
+  const successor = detached && !detached.taskId && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
   if (successor !== runId) {
     const target = readState(successor);
     // New records have a stable task identity. Legacy explicit adoption retains
@@ -131,7 +131,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
   }
-  if (detached && detached.status !== 'running' && !isLiveRecord(detached)) {
+  if (detached && (detached.taskId || detached.status !== 'running') && !isLiveRecord(detached)) {
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     // No verified live successor: persist the request, but do not claim delivery
     // or close the source ask. An operator can reconcile the target and SHA.

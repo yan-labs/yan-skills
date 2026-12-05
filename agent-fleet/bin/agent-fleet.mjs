@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { deferredMessages } from '../src/inbox.mjs';
+import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -796,7 +796,10 @@ async function main() {
         break;
       }
       case 'mailbox': {
-        console.log(JSON.stringify(deferredMessages(), null, 2));
+        if (rest[0] === 'ack') {
+          acknowledgeMail(rest[1], currentRun({}));
+          console.log('已登记收件');
+        } else console.log(JSON.stringify(deferredMessages(), null, 2));
         break;
       }
       case 'asks': {
