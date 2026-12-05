@@ -65,8 +65,8 @@ assert(parseInboxLine(JSON.stringify({ type: 'ping' })) === null, '未知 type �
     try { deliverSay('codex-legacy', '继续'); } catch (err) { failure = err.message; }
     assert(failure.includes('--restart'), '没有会话的 Codex 旧记录提示 restart');
     writePidRecord('codex-done', { ...base, backend: 'codex-app-server', finished: true });
-    try { deliverSay('codex-done', '继续'); } catch (err) { failure = err.message; }
-    assert(failure.includes('已不在运行'), 'Codex 终态禁止插话');
+    const kept = deliverSay('codex-done', '继续');
+    assert(kept.delivered === false && kept.deferred === true && kept.messageId, 'Codex 终态的插话落盘保存，等下一棒领取，不丢');
   } finally {
     if (previous === undefined) delete process.env.AGENT_FLEET_RUNS_DIR;
     else process.env.AGENT_FLEET_RUNS_DIR = previous;

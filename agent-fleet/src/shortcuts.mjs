@@ -13,7 +13,7 @@ export const MODEL_ALIASES = Object.freeze({
   fable: 'claude-fable',
 });
 
-const BOOLEAN_FLAGS = new Set(['any', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'terra', 'simple', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-subagents', 'subagents', 'agent-mode', 'detach', 'attach', 'no-wait', 'wait', 'help']);
+const BOOLEAN_FLAGS = new Set(['any', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'terra', 'simple', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-ambition', 'no-subagents', 'subagents', 'agent-mode', 'detach', 'attach', 'no-wait', 'wait', 'help']);
 
 export function splitShortArgs(argv) {
   const positionals = [];
@@ -35,6 +35,33 @@ export function resolveBrief(value) {
   if (typeof value !== 'string' || !value) throw new Error('缺少 brief：传文件路径或任务文本。');
   if (existsSync(value) && statSync(value).isFile()) return readFileSync(value, 'utf8');
   return value;
+}
+
+// 「完整的许愿块」的唯一定义（src/fleet-go.py 的 has_ambition_module 逐条对应，两边共用 test/fixtures/ambition-module-cases.json 校验）：
+// 以块首行标题为锚，同一节（到下一个一、二级标题为止）含块内其余全部非空行，行尾空白与换行风格不计。
+// 代码围栏内的引用、行内提到标题、只有标题或缺行的残片都不算已有模块。
+function ambitionLines(text) {
+  return String(text).split(/\r\n?|\n/).map(line => line.replace(/[ \t]+$/, ''));
+}
+
+export function hasAmbitionModule(text, block) {
+  const [heading, ...rest] = ambitionLines(block).filter(Boolean);
+  const required = new Set(rest);
+  let fenced = false, inside = false, found = new Set();
+  for (const line of ambitionLines(text)) {
+    if (/^[ \t]*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    if (line === heading) { inside = true; found = new Set(); }
+    else if (/^#{1,2} /.test(line)) inside = false;
+    else if (inside && required.has(line)) found.add(line);
+    if (inside && found.size === required.size) return true;
+  }
+  return false;
+}
+
+// 关闭时原样返回；已带完整模块时不再拼入；其余情况在末尾追加，用户正文从不被改写。
+export function withAmbition(prompt, block, disabled = false) {
+  return disabled || hasAmbitionModule(prompt, block) ? prompt : `${prompt}\n\n${block.trim()}`;
 }
 
 export function shortRunOptions(command, argv) {

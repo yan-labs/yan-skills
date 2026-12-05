@@ -702,7 +702,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   process.env.MODE = 'missing-sections';
   process.env.TRACE = join(scratch, 'document.trace');
   const documentRunTerra = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock, terra: true });
-  assert.equal(documentRunTerra.family, 'sol');
+  assert.equal(documentRunTerra.family, 'terra');
   assert.equal(documentRunTerra.continueCount, 0);
   const documentRunSol = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock });
   assert.equal(documentRunSol.continueCount, 0);

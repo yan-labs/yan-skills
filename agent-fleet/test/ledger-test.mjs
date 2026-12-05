@@ -203,7 +203,10 @@ try {
   assert(missing.status === 1 && /账本不存在/.test(missing.stderr), '账本缺失给出提示');
   const plain = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-plain', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gpt', '--simple', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
   assert(plain.status === 0 && !plain.stdout.includes('LEDGER:'), '普通 new --dry-run 不受影响、不带尾注说明');
-  const review = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-chk', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gemini', '--type', 'copy', '--for', 'alpha', '--level', '3', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
+  // 复审单的原单必须存在：先建原单 alpha。用隔离的 HOME，不写真实报告目录，也不受本机调遣令影响。
+  const isolated = { ...process.env, HOME: join(scratch, 'review-home') };
+  spawnSync(join(root, 'bin/fleet-go'), ['new', 'alpha', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gpt', '--goal', '原单', '--no-launch', '--no-lint'], { encoding: 'utf8', env: isolated, input: '' });
+  const review = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-chk', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gemini', '--type', 'copy', '--for', 'alpha', '--level', '3', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: isolated, input: '' });
   assert(review.status === 0 && review.stdout.includes('只读复核写 可放行 / 不可放行') && review.stdout.includes('复核核完全部范围再下结论') && !review.stdout.includes('LEDGER: blockers=<n>'), '--for 的 brief 带自然复核提示且不强加 LEDGER 尾注');
   const badLevel = spawnSync(join(root, 'bin/fleet-go'), ['new', 'x', '--to', 'gpt', '--level', '7', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
   assert(badLevel.status !== 0 && /L1.L4/.test(badLevel.stderr), '难度档非法时报错');
@@ -582,7 +585,7 @@ exit 1
   const autoMeta3 = JSON.parse(readFileSync(autoBrief3.replace(/\.md$/, '.json'), 'utf8'));
   assert(autoMeta3.name === 'maker-x-3' && autoMeta3.task_id && autoMeta3.task_id !== 'task-custom-maker-x', `已完成同名自动改名 ${autoMeta3.name} 生成新 task_id`);
   // --for 记录 maker for_task_id
-  const mkRev = spawnSync(join(root, 'bin/fleet-go'), ['new', 'rv-maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--review', '--for', 'maker-x', '--goal', '复核', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkRev = spawnSync(join(root, 'bin/fleet-go'), ['new', 'rv-maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--sol', '--review', '--for', 'maker-x', '--goal', '复核', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkRev.status === 0, `fleet-go new --for --no-launch 成功 (${mkRev.stderr.trim()})`);
   const revBriefPath = mkRev.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const revMeta = JSON.parse(readFileSync(revBriefPath.replace(/\.md$/, '.json'), 'utf8'));

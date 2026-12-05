@@ -1,3 +1,4 @@
+import { execFileSync as gitExec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
@@ -5,7 +6,7 @@ import { readJSON, readYield, resolveYield, writeYield, localCondition, stageSta
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -198,8 +199,17 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const base = join(runsDir(), runId);
   const logPath = `${base}.log`;
   const resultPath = `${base}.result.md`;
+  // 进展除了任务目录，只看本单登记的工作树（fleet 建的、派单时 --track-worktree 登记的）和本单的推送回执。
+  const metaPath = briefPath ?? (process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID)?.briefPath : null);
+  const registeredRoots = gitRunner ? [] : registeredWorkRoots(metaPath && readJSON(metaPath.replace(/\.md$/, '.json')), workdir);
+  const progressExtra = () => ({ roots: registeredRoots, runsDir: runsDir(), runId });
+  // 任务目录是不是 git 仓：不是的话停滞时提示一句进展是怎么判断的。
+  const taskTop = gitRunner ? workdir : (() => {
+    try { return gitExec('git', ['-C', workdir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+    catch { return ''; }
+  })();
   const before = snapshotGit(workdir, gitRunner);
-  const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner);
+  const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner, progressExtra());
   let handoffBaseline = initial.report;
   const startedAt = Date.now();
   writeFileSync(resultPath, '');
@@ -283,7 +293,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const sample = at => {
     if (at - lastSample < 15_000) return;
     lastSample = at;
-    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner);
+    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra());
     if (state.head !== sampled.head || state.acceptance?.table !== sampled.acceptance?.table)
       supervision.progress(at, '提交或验收变化');
     for (const path of new Set([...Object.keys(state.fingerprints), ...Object.keys(sampled.fingerprints)])) {
@@ -534,7 +544,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       stages.stages = parsed;
       stages.stage = 0;
       stages.baton = 1;
-      const planProgress = syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner));
+      const planProgress = syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()));
       persistStages();
       if (entry.type === 'plan') {
         resolveYield(runId, entry, { status: 'accepted' });
@@ -555,7 +565,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       stages.waitReceipt = readWaitReceipt(runId) || stages.waitReceipt;
       stages.baton++;
       if (aligned && stageCompleted) stages.stage++;
-      syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner));
+      syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()));
       persistStages();
       log(`[codex] 交接自动接力（aligned=${aligned}）：\n${entry.text}`);
       log(fleetEvent('handoff'));
@@ -824,6 +834,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     idleNudged = false;
     return wake;
   };
+  let warnedNoRepo = false;
   const checkProgress = (state, handoff) => {
     state.observationCount = readOnlyEvidence.size;
     state.stageIndex = stages.stage;
@@ -835,12 +846,17 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       if (handoff !== undefined && previousHandoff !== undefined && handoff !== previousHandoff) progress.progress = true;
       metadata.continuation.push({ attempt: metadata.continueCount, ...progress });
       stagnant = progress.progress || progress.externalWaitExempt ? 0 : stagnant + 1;
+      // 只在真判了无进展时提示，平时不往日志里加行。
+      if (stagnant && !taskTop && !warnedNoRepo) {
+        warnedNoRepo = true;
+        log(`[codex] 提示：任务目录 ${workdir} 不是 git 仓，这里看不到提交；进展按本单登记的工作树、推送回执和产物判断（在别处提交的用 fleet push-head 推送留回执，或派单时用 --track-worktree 登记）。`);
+      }
     }
     previous = state;
     previousHandoff = handoff;
   };
   const checkHandoff = yielded => {
-    checkProgress(readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner), stages.latest);
+    checkProgress(readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner, progressExtra()), stages.latest);
     metadata.continueRequired = true;
     if (stagnant >= 2) metadata.continueStop = NO_PROGRESS_STOP;
     else metadata.continueCount++;
@@ -1066,7 +1082,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               continue;
             }
             stages.latest = checkpoint; stages.baton++;
-            syncStageProgress(stages, { ...readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner), checkpoint });
+            syncStageProgress(stages, { ...readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()), checkpoint });
             persistStages();
             await rpc('thread/archive', { threadId: metadata.threadId });
             const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
@@ -1091,7 +1107,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             continue;
           }
           if (offsetQueue.length) break;
-          const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner);
+          const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner, progressExtra());
           state.finalReply = readFileSync(resultPath, 'utf8');
           metadata.reportConclusion = state.conclusion;
           if (syncStageProgress(stages, state).changed) persistStages();
@@ -1331,7 +1347,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           nextPrompt = session && review ? reviewPrompt() : '';
           continue;
         }
-        const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner);
+        const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner, progressExtra());
         state.finalReply = readFileSync(resultPath, 'utf8');
         metadata.reportConclusion = state.conclusion;
         if (syncStageProgress(stages, state).changed) persistStages();

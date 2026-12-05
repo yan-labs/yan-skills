@@ -22,6 +22,7 @@ import mini
 import order
 import worktree
 import clean
+import routing
 from gcp_pool_plan import choose_workspace
 from types import SimpleNamespace
 
@@ -68,7 +69,7 @@ BLOCKS = Path(__file__).resolve().parents[1] / 'skill/templates/blocks'
 LEGACY_RULE = "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案"
 PRODUCTS = {'gpt': '(a) Codex 编码', 'claude': 'Claude 月度额度', 'openai': 'OpenAI 月度API额度',
             'grok': 'Grok Build CLI', 'gemini': 'Gemini 订阅 CLI', 'jev': 'JEV 判断'}
-AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-prod', 'paid', 'review']
+AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
 # 已弃用兼容列表：--pitfalls 块已精简不再渲染，仅保留 shared-tree 提示与参数兼容校验。
@@ -84,9 +85,42 @@ def block(name, values=None):
     return text
 
 
+AMBITION_FENCE = re.compile(r'^[ \t]*(```|~~~)')
+AMBITION_TOP_HEADING = re.compile(r'^#{1,2} ')
+
+
+def ambition_lines(text):
+    return [re.sub(r'[ \t]+$', '', line) for line in re.split(r'\r\n?|\n', text)]
+
+
+def has_ambition_module(text, template):
+    """完整的许愿块判定，与 src/shortcuts.mjs 的 hasAmbitionModule 同一定义（共用 test/fixtures/ambition-module-cases.json）：
+    以模板首行标题为锚，同一节（到下一个一、二级标题为止）含模板其余全部非空行；代码围栏内的引用、行内提到标题、残片都不算。"""
+    heading, *rest = [line for line in ambition_lines(template) if line]
+    required = set(rest)
+    fenced = inside = False
+    found = set()
+    for line in ambition_lines(text):
+        if AMBITION_FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        if line == heading:
+            inside, found = True, set()
+        elif AMBITION_TOP_HEADING.match(line):
+            inside = False
+        elif inside and line in required:
+            found.add(line)
+        if inside and found == required:
+            return True
+    return False
+
+
 def normalize_auth_list(auth):
     ordered = list(dict.fromkeys(a for a in auth if a))
-    if 'deploy-prod' in ordered:
+    if 'deploy-prod' in ordered or 'deploy-test' in ordered:
+        # 两档部署授权都已包含本地编辑与提交；不再叠 local 系的块，免得出现「部署未另授权则不做」的冲突句。
         ordered = [a for a in ordered if a not in ('local', 'local-commit')]
     elif 'local-commit' in ordered:
         ordered = [a for a in ordered if a != 'local']
@@ -101,6 +135,8 @@ def auth_block(name, values=None):
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local', 'GIT_NOTE': '不含 git 提交/推送、部署与线上写入；付费验证按付费授权执行。'})
     if name == 'local-commit':
         return block('auth-local', {**vals, 'AUTH_LABEL': 'local-commit', 'GIT_NOTE': '允许在本地分支提交（仅授权分支）；推送、合入环境分支、部署与线上写入未另授权则不做。'})
+    if name == 'deploy-test':
+        return block('auth-deploy-test', vals)
     if name == 'deploy-prod':
         return block('auth-deploy', vals)
     if name == 'paid':
@@ -178,7 +214,11 @@ print(json.dumps({'roots':roots,'writes':rel}))
     if len(roots) != 1: raise ValueError('--worktree 的 --write 必须属于同一个仓库；或在入口写「仓库: <绝对路径>」指定。')
     root = roots[0]
     target = str(Path(root).parent / (Path(root).name + '-wt') / name)
-    data = {'action': 'create', 'repo': root, 'path': target, 'branch': 'fleet/' + name + '-' + datetime.date.today().strftime('%Y%m%d'), 'base': base or None, 'writes': found['writes']}
+    adopt = bool(base) and str(base).startswith(('/', '~'))
+    if adopt:
+        # --worktree <已有路径>：接回本单已有的 worktree，不当成基点。
+        target, base = convert(base), None
+    data = {'action': 'create', 'repo': root, 'path': target, 'branch': 'fleet/' + name + '-' + datetime.date.today().strftime('%Y%m%d'), 'base': base or None, 'writes': found['writes'], 'task': name, 'legacy_match': True}
     return worktree_call(data, location)
 
 
@@ -325,6 +365,74 @@ def infer_local_auth(text, auth):
     return auth
 
 
+TARGET_FIELD = re.compile(r'^[ \t]*(?:[-*][ \t]*)?(?:目标环境|部署目标|部署环境)[ \t]*[:：][ \t]*(.*?)[ \t]*$', re.M)
+
+
+def deploy_registry(project=None):
+    """本项目登记的部署目标：只读 <项目根>/.agent-fleet/project.json 的 deployTargets。
+    用户级或别的项目的登记不参与授权：项目自己没登记的目标，在这个项目里就是没登记。
+    格式：{"deployTargets": {"<id>": {"tier": "test" 或 "prod", "label": "说明"}}}。"""
+    root = Path(project) if project else project_root(Path.cwd())
+    config = root / '.agent-fleet/project.json' if root else None
+    if not config or not config.is_file():
+        return {}
+    targets = json.loads(config.read_text()).get('deployTargets') or {}
+    for key, value in targets.items():
+        if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
+            raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
+    return targets
+
+
+def deploy_target_note(target, project=None):
+    """授权块下面那一行部署目标：由工具按登记写出，执行者只认这一行。"""
+    if not target:
+        return ''
+    try:
+        label = (deploy_registry(project).get(target) or {}).get('label') or ''
+    except (ValueError, OSError):
+        label = ''
+    return f'\n\n部署目标: {target}\n（本单唯一的部署目标，项目登记 id' + (f'；{label}' if label else '') + '。正文别处提到的环境不构成授权）'
+
+
+def deploy_gate(text, auth=None, review=False, target=None, project=None):
+    """部署授权只认一个结构化字段：--deploy-target <登记 id>，必须与项目登记的 id 完全相等，一单一个。
+    deploy-test 必须带它且登记档位是 test；登记为 prod 的目标要 deploy-prod。
+    正文里的「目标环境」之类文字不参与授权，只核一致性：与登记 id 不一字不差就拒绝。"""
+    if auth is None and target is None:
+        return
+    auth_set = set(auth or ())
+    tier = None
+    if target is not None:
+        registry = deploy_registry(project)
+        if target not in registry:
+            known = '、'.join(f'{k}（{v["tier"]}）' for k, v in registry.items()) or '无'
+            raise ValueError(f'--deploy-target「{target}」不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：{known}。'
+                             '登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets，格式 {"<id>": {"tier": "test", "label": "说明"}}。')
+        tier = registry[target]['tier']
+    if target is not None or 'deploy-test' in auth_set:
+        stray = [value for value in (m.group(1) for m in TARGET_FIELD.finditer(text or '')) if value != target]
+        if stray:
+            raise ValueError('正文里的部署目标写的是「' + '」「'.join(stray) + '」，' + (f'和 --deploy-target {target} 不一致' if target else '但本单没有 --deploy-target')
+                             + '。正文文字不参与授权：部署目标只认 --deploy-target <登记 id>，正文要么不写，要么与它一字不差。')
+    if review:
+        return
+    def lack(key, why):
+        target_auth = ','.join(normalize_auth_list([k for k in AUTH if k == key or k in auth_set]))
+        raise ValueError(f'动作行缺少授权，请补 --auth {target_auth}（{why}）' + fix_hint(lambda argv: replace_option(argv, '--auth', target_auth)))
+    if 'deploy-test' in auth_set:
+        if target is None:
+            raise ValueError('deploy-test 必须带 --deploy-target <登记 id>，没有登记目标不能部署。登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets。')
+        if tier != 'test':
+            lack('deploy-prod', f'部署目标 {target} 登记为生产或预发；deploy-test 不覆盖')
+        return
+    if 'deploy-prod' in auth_set:
+        return
+    if '部署' in set(parse_actions(declared_action(text))):
+        if tier == 'test':
+            lack('deploy-test', f'部署目标 {target} 登记为测试环境')
+        lack('deploy-prod', '没有登记为测试环境的 --deploy-target；部署到测试机或 TEST 用 --auth deploy-test --deploy-target <登记 id>')
+
+
 def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     actions = text if action_text is None else action_text
     patterns = (
@@ -350,9 +458,9 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
             if f'（`{key}`' in grants or f'（`{key}`）' in grants:
                 auth.append(key)
     auth_set = set(auth)
-    if 'deploy-prod' in auth_set:
+    if 'deploy-prod' in auth_set or 'deploy-test' in auth_set:
         auth_set.update({'local', 'local-commit'})
-    required = {'推送': 'local-commit', '部署': 'deploy-prod', '付费': 'paid'}
+    required = {'推送': 'local-commit', '付费': 'paid'}
     missing = {key for action, key in required.items() if action in declared and key not in auth_set}
     if missing:
         target_auth = ','.join(normalize_auth_list([key for key in AUTH if key in missing or key in auth]))
@@ -360,7 +468,7 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
         raise ValueError('动作行缺少授权，请补 --auth ' + target_auth + hint)
 
 
-def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lint=False, project=None):
+def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lint=False, project=None, branch_check=False):
     errors = []
     first = text.splitlines()[0] if text else ''
     if not no_lint and (not first.startswith('归类：') or '理由：' not in first):
@@ -405,7 +513,8 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
             auth_match = re.search(r'^## 授权(?:覆盖|与边界)\s*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
             auth_text = auth_match.group(1) if auth_match else ''
             deploy = '发布全流程' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-prod\b', auth_text, re.M))
-            commit = deploy or '允许在本地授权分支提交' in auth_text or '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
+            deploy_test = '测试环境部署授权' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-test\b', auth_text, re.M))
+            commit = deploy or deploy_test or '允许在本地授权分支提交' in auth_text or '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
             local = commit or '本地开发授权' in auth_text or '本地文件修改、构建与预览' in auth_text or bool(re.search(r'^授权块：.*(?<![\w-])local(?![\w-])', auth_text, re.M))
             paid = '当前目标必需的付费' in auth_text or '当前目标必要的付费验证' in auth_text or bool(re.search(r'^授权块：.*\bpaid\b', auth_text, re.M))
             needed = set()
@@ -415,7 +524,7 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
                 why = [msg for want, msg in [('改代码' in actions and not (local or commit), '改代码需要 local 或 local-commit 授权'),
                                                ('本地提交' in actions and not commit, '本地提交需要 local-commit 授权'),
                                                (False, '')] if want]
-                current = {a for a, present in [('local', local), ('local-commit', commit), ('deploy-prod', deploy), ('paid', paid)] if present}
+                current = {a for a, present in [('local', local), ('local-commit', commit and not deploy_test), ('deploy-test', deploy_test), ('deploy-prod', deploy), ('paid', paid)] if present}
                 current.update(a for a in ('review', 'readonly-web') if f'（`{a}`' in auth_text or re.search(r'^授权块：.*(?<![\w-])' + re.escape(a) + r'(?![\w-])', auth_text, re.M))
                 current.update(needed)
                 current = set(normalize_auth_list([a for a in AUTH if a in current]))
@@ -441,8 +550,21 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
                 elif not Path(repo_path).is_dir(): errors.append('执行机器上的入口仓库不存在。')
             if actions - {'只读'} and not entry_writes:
                 errors.append('入口缺少可写路径。')
+            if branch_check and actions & {'本地提交', '推送'} and not re.search(r'分支|branch', entry, re.I):
+                if '推送' in actions:
+                    errors.append('入口缺少分支：本单要推送，却没写推到哪个分支。')
+                else:
+                    print('提示：本单要本地提交，入口没写分支；不写就是在仓库当前分支上提交，请确认这是你要的。', file=sys.stderr)
             root = resolve_project(project, entry_repo(text))
             errors.extend(brief_gate_errors(root, actions, text))
+        stacked = re.findall(STACKED_SECTION, text, re.M)
+        if len(stacked) > 1:
+            errors.append('正文有多个续做或裁定节（' + '、'.join(stacked[:4]) + '）：执行者分不清哪条是最新口径。')
+        wish = re.search(r'^## 许愿目标[^\n]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
+        if wish:
+            lacking = [label for label, pattern in WISH_NEEDS if not re.search(pattern, wish.group(1))]
+            if lacking:
+                errors.append('许愿目标缺' + '和'.join(lacking) + '：只有口号，执行者没法知道量什么、从哪起步。')
         if to == 'gpt' and not sol and re.search(r'未知|自己找', entry):
             hit = re.search(r'未知|自己找', entry)
             number = text.count('\n', 0, entry_match.start(1) + hit.start()) + 1
@@ -577,23 +699,66 @@ def retry_command():
     return sanitize_command(sys.argv[1:])
 
 
-def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False):
+# 结构性缺口：不是措辞问题，缺了执行者一定会走错或直接失败，所以拦下并给改法。其余仍只提示。
+STACKED_SECTION = r'^## ((?:【修订|(?:主线)?(?:续做|裁定|补充裁定|最新补充|当前有效口径))[^\n]*)$'
+WISH_NEEDS = (('基线要求', r'基线|先测|先实测|实测现在|(?:现在|当前|目前).{0,8}(?:多久|多少|是|为|约)'),
+              ('量法', r'实测|测量|量法|测法|怎么量|口径|计时|用时|统计|p\d{2}|\d'))
+BRIEF_BLOCKERS = {
+    '入口缺少仓库绝对路径': '在正文加一节：\n## 入口\n仓库: /绝对/路径',
+    '入口仓库需要绝对路径': '把「仓库:」后面改成以 / 开头的绝对路径',
+    '执行机器上的入口仓库不存在': '核对路径是否写错；确实没有就先在执行机器上建好 worktree 或同步目录',
+    '入口缺少可写路径': '在「## 入口」下加一行：可写路径: /绝对/路径（或用 --write 传入）',
+    '入口缺少分支': '在「## 入口」下加一行：分支: <分支名>；或加 --worktree 让 fleet-go 建独立分支',
+    '动作行含未知或空动作': '动作行只写合法动作，具体要做的事写进正文',
+    '正文有多个续做或裁定节': '合并成一个「## 当前有效口径」节，只留最新口径，旧的移出正文；已派的单用 fleet-go amend <名> "<完整的最新口径>"，旧版本自动归档',
+    '许愿目标缺': '每条写清量什么、怎么量、现在是多少；不知道基线就写「先实测基线」。例：搜索 p95 延迟降到现在的 1/100，先测线上基线',
+}
+
+
+def brief_blockers(errors, review=False, free_action=False):
+    if os.environ.get('FLEET_BRIEF_GATE') == 'warn':
+        return []
+    # 复核单只读：不要求可写路径和推送分支。
+    skip = ('入口缺少可写路径', '入口缺少分支') if review else ()
+    # --action 允许用自然语言描述动作（宽松模式的既有约定）；只有新建时正文里自己写的动作行才要求合法词，
+    # amend、relaunch 不因旧 brief 里的自然语言动作被拦。
+    if free_action: skip += ('动作行含未知或空动作',)
+    return [e for e in errors if e.startswith(tuple(BRIEF_BLOCKERS)) and not e.startswith(skip or ('\0',))]
+
+
+def blocker_report(blockers):
+    lines = ['brief 体检未过，未派发：']
+    for number, error in enumerate(blockers, 1):
+        advice = next(v for k, v in BRIEF_BLOCKERS.items() if error.startswith(k))
+        lines.append(f'{number}. {error}\n   改法：{advice}')
+    lines.append('改完重跑同一条命令。确需带着缺口派发：FLEET_BRIEF_GATE=warn（降为提示，自担后果）。')
+    return '\n'.join(lines)
+
+
+def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None):
     secrets = list(secret_findings(text))
     if secrets:
         raise ValueError('\n'.join(secrets))
     if not strict_dispatch():
         check_sensitive_actions(text, auth, sensitive_text, review)
-    errors = lint(text, to, simple, on, extra, sol, no_lint, project)
+    deploy_gate(text, auth, review, deploy_target, project)
+    errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
     if errors and not strict_dispatch():
-        warnings = [e for e in errors if not e.startswith(('示例', '缺授权块'))]
+        blockers = brief_blockers(errors, review, free_action)
+        warnings = [e for e in errors if not e.startswith(('示例', '缺授权块')) and e not in blockers]
         if warnings:
             print('提示：' + '；'.join(warnings).replace('\n', ' '), file=sys.stderr)
+        if blockers:
+            raise ValueError(blocker_report(blockers))
         return
     if errors:
         retry = retry_command()
         lines = []
         for error in errors:
             lines.append(error)
+            advice = next((v for k, v in BRIEF_BLOCKERS.items() if error.startswith(k)), None)
+            if advice:
+                lines.append('改法：' + advice)
             if '逐字规则' in error:
                 lines.append('补充：' + rule())
             elif retry:
@@ -684,7 +849,7 @@ def command(meta):
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
-    options = ['review', 'low', 'high', 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
+    options = ['review', 'low', 'high', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
             args.append('--' + option)
@@ -1428,7 +1593,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    if target == 'gemini' and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk'):
+    text_front = meta.get('stage') == 'brief' and not (meta.get('object') or {}).get('repo')
+    if target == 'gemini' and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
         meta['gemini_agent'] = True
         if worktree_base is None: worktree_base = ''
     else:
@@ -1459,7 +1625,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', meta.get('writes', [])), *entry_paths(text)]))
     text = normalize_brief(text, target, meta.get('report'))
     meta['auth'] = infer_local_auth(text, meta.get('auth', []))
-    dispatch_gate(attempt, 'lint', lambda: checked(text, target, False, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False)))
+    dispatch_gate(attempt, 'lint', lambda: checked(text, target, False, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False), deploy_target=meta.get('deploy_target')))
     path.write_text(text)
     if target != meta['to']:
         meta.pop('tier', None)
@@ -1584,6 +1750,32 @@ def restart(run, path, name, on=None, local_reason=None, relaunch_fn=relaunch):
     relaunch_fn(name, on=on, local_reason=local_reason)
 
 
+LEGACY_SECTION = re.compile(r'^## (?:最新补充|【修订[ \t]*\d*|(?:主线)?续做|(?:补充)?裁定)[^\n]*$', re.M)
+LEGACY_POINTER = '旧补充已整节移入归档 {name}，其中含禁令和拒做记录，执行前必读。'
+
+
+def strip_legacy_sections(text):
+    """把旧格式的补充、修订、续做、裁定节整节移出正文，返回 (正文, 移走的节数)。
+    不拆句、不挑内容搬回：旧节原样只留在归档里，正文另加一行指针。
+    每节以下一个二级标题或样板首行为界，排在正文最后的节到文末为止。
+    有任何一节分不清边界时整份不迁移，返回 (原文, None)。"""
+    original, moved = text, 0
+    boundary = re.compile(r'^(?:## |动手前先按工程共识|' + re.escape(rule()) + '|' + re.escape(EARLY_RULE[:12]) + '|' + re.escape(LEGACY_RULE[:12]) + ')', re.M)
+    while True:
+        head = LEGACY_SECTION.search(text)
+        if not head:
+            return text, moved
+        edge = boundary.search(text[head.end():])
+        if edge:
+            end = head.end() + edge.start()
+        elif text[:head.start()].count('\n') > 5:
+            end = len(text)
+        else:
+            return original, None
+        text = text[:head.start()] + text[end:].lstrip('\n')
+        moved += 1
+
+
 def amend(args):
     """保留修订正文，按需插话或停止本次 run 后通过 relaunch 重启。"""
     path, meta = locate(args.name)
@@ -1654,20 +1846,30 @@ def amend(args):
             hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
             raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
         auth = normalize_auth_list(auth)
+        target = args.deploy_target if args.deploy_target is not None else meta.get('deploy_target')
+        if not {'deploy-test', 'deploy-prod'} & set(auth):
+            target = None
+        meta['deploy_target'] = target
         values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat()}
-        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + '\n', original, count=1, flags=re.S)
+        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
+    elif args.deploy_target is not None:
+        raise ValueError('改部署目标要同时给 --auth（如 --auth deploy-test --deploy-target <登记 id>），授权块和目标一起重写。')
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
         else:
             original = re.sub(r'(^## 授权(?:覆盖|与边界))', r'动作: ' + args.task_action + r'\n\n\1', original, count=1, flags=re.M)
-    # 补充集中在首部一个「最新补充」节：最新一条在前，较早的原样保留在后面（不丢、不叠多层修订块）。
-    latest_section = re.search(r'^## 最新补充（([^\n]+)）\n(.*?)(?=\n## |\Z)', original, re.M | re.S)
+    # 续做口径只保留一节「当前有效口径」：新口径整节覆盖旧口径，旧版本整份归档到 .brief.history.md。
+    # 这样执行者只会读到一条最新口径，不会在叠加的补充和裁定之间猜哪条有效。
+    # 节以固定的说明行收尾，覆盖时只换这一节，不碰后面的执行共识和授权正文。
+    latest_section = re.search(r'^## 当前有效口径（([^\n]+)）\n(.*?)\n\n（本节是(?:唯一有效的最新口径|最新的业务口径)[^\n]*\n', original, re.M | re.S)
+    legacy_section = re.search(r'^## 最新补充（([^\n]+)）\n', original, re.M)
     latest_revision = re.search(r'^## 【修订 \d+（[^\n]+）】\n', original, re.M)
-    current_latest = latest_section.group(2).split('\n\n（较早补充 ', 1)[0].strip() if latest_section else None
+    current_latest = latest_section.group(2).strip() if latest_section else None
     already_same = bool(
         (latest_section and current_latest == args.message.strip())
+        or (not latest_section and legacy_section and original[legacy_section.end():].startswith(args.message + '\n\n'))
         or (latest_revision and original[latest_revision.end():].startswith(args.message + '\n\n'))
     )
     if already_same:
@@ -1675,14 +1877,23 @@ def amend(args):
     else:
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
         history_path = path.with_name(path.name.replace('.brief.md', '.brief.history.md'))
-        with history_path.open('a') as hf:
-            hf.write(f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n')
-        if latest_section:
-            merged = f'{args.message}\n\n（较早补充 {latest_section.group(1)}）{latest_section.group(2).strip()}\n'
-            original = original[:latest_section.start()] + f'## 最新补充（{stamp}）\n{merged}' + original[latest_section.end():]
+        # 旧格式的补充、修订、续做、裁定节整节移进归档，正文只留一行指针；分不清边界就原样保留、不迁移。
+        cleaned, moved = strip_legacy_sections(original)
+        if moved is None:
+            print('提示：旧格式的补充节分不清边界，保留原件未迁移；需要的话手工把过期指令移出 brief。', file=sys.stderr)
+        history_entry = f'<!-- archived {stamp} -->\n{original.rstrip()}\n\n---\n\n'
+        section = (f'## 当前有效口径（{stamp}）\n{args.message}\n\n'
+                   f'（本节是最新的业务口径，取代此前的补充与裁定。它只在本单原有授权之内调整要做的事：不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准。旧版本归档在 {history_path.name}）\n')
+        pointer = LEGACY_POINTER.format(name=history_path.name)
+        if moved and pointer not in cleaned:
+            section += '\n' + pointer + '\n'
+        current = re.search(r'^## 当前有效口径（([^\n]+)）\n(.*?)\n\n（本节是(?:唯一有效的最新口径|最新的业务口径)[^\n]*\n', cleaned, re.M | re.S)
+        if current:
+            print(f'已用新口径覆盖上一版（{current.group(1)}），旧口径归档在 {history_path}。上一版里仍然有效的内容不会自动保留，需要的话写进新口径。上一版原文：\n{current.group(2).strip()}', file=sys.stderr)
+            original = cleaned[:current.start()] + section + cleaned[current.end():]
         else:
-            lines = original.splitlines(keepends=True)
-            original = ''.join(lines[:2]) + f'\n## 最新补充（{stamp}）\n{args.message}\n\n' + ''.join(lines[2:])
+            lines = cleaned.splitlines(keepends=True)
+            original = ''.join(lines[:2]) + '\n' + section + '\n' + ''.join(lines[2:])
     if not strict_dispatch():
         previous_auth = meta.get('auth', [])
         meta['auth'] = infer_local_auth(original, previous_auth)
@@ -1690,10 +1901,13 @@ def amend(args):
             original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
-        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
+        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
     else:
-        checked(original, meta['to'], no_lint=meta.get('no_lint', False), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False))
+        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
     original = normalize_actions(original)
+    if not already_same:
+        with history_path.open('a') as hf:
+            hf.write(history_entry)
     path.write_text(original)
     if not already_same:
         print(f'已修订：{path}', flush=True)
@@ -2391,6 +2605,166 @@ def retry_metadata(path):
     return None
 
 
+def executor_available(name):
+    """调遣令是否允许用这个候选。读不到调遣令时按可用处理（与 order.gate 一致）。"""
+    to = routing.CANDIDATES[name]['to']
+    now = order.now_local()
+    try:
+        orders, _ = order.load(order.order_path(), now)
+    except (OSError, order.OrderError, UnicodeDecodeError):
+        return True, ''
+    channels = [order.TO_EXECUTOR[to], *({'claude': ['claude-api'], 'gemini': ['gemini']}.get(to, [])), '全局']
+    for channel in channels:
+        o = orders.get(channel)
+        if o and o.active(now) and o.state == '停用':
+            return False, f'调遣令停用 {o.executor}（有效至 {o.until_raw or order.NO_LIMIT}）'
+    return True, ''
+
+
+def report_verdict(report):
+    try:
+        text = Path(report).expanduser().read_text()
+    except (OSError, TypeError, UnicodeDecodeError):
+        return ''
+    match = re.search(r'^## 结论[ \t]*\n+([^\n]+)', text, re.M)
+    return match.group(1).strip() if match else ''
+
+
+def prior_reviews(name, exclude=None):
+    """同一原单已有的复审：[(报告路径, 结论首行)]，按时间先后。"""
+    rows = []
+    for root in clean.report_roots():
+        for meta_path in root.glob('*/*.brief.json'):
+            try:
+                meta = json.loads(meta_path.read_text())
+            except (OSError, ValueError):
+                continue
+            if meta.get('for') != name or meta.get('name') == exclude or not meta.get('report'):
+                continue
+            rows.append((str(meta_path.parent.name), meta['report'], report_verdict(meta['report'])))
+    return [(report, verdict) for _, report, verdict in sorted(set(rows))]
+
+
+def resolve_stage(args):
+    """三段式选人：前端（--stage brief）与后端（--for 复审）用第一梯队，巡检用便宜档。
+    省略 --to 时按顺位和调遣令自动选；显式 --to 时只做核对并补复核对象信息。"""
+    for key in ('stage', 'risk', 'brief_from', 'scene', 'candidate_sha'):
+        if not hasattr(args, key):
+            setattr(args, key, None)
+    scene_names = [s.strip() for s in str(args.scene or '').split(',')]
+    stage = args.stage or ('review' if args.for_name else 'patrol' if 'snapshot-patrol' in scene_names else None)
+    if stage == 'review' and not args.for_name:
+        raise ValueError('--stage review 需要 --for <原单名>。')
+    # 一张单只有一个阶段：--for 就是复审，不能再声明成别的阶段或巡检场景，否则复审约束会被绕开。
+    if args.for_name and args.stage not in (None, 'review'):
+        raise ValueError(f'--for 表示这是复审单，不能同时写 --stage {args.stage}。复审就去掉 --stage；要派前端单或巡检就去掉 --for。')
+    if 'snapshot-patrol' in scene_names and stage != 'patrol':
+        raise ValueError('快照巡检场景（--scene snapshot-patrol）不能和 --for 或 --stage ' + str(stage) + ' 同用：巡检单独派。')
+    info = {'stage': stage, 'lines': [], 'maker_path': None, 'maker_meta': None, 'prior': [], 'risk': None, 'risk_reason': '', 'escalated': False}
+    maker = front = None
+    if args.for_name:
+        try:
+            info['maker_path'], info['maker_meta'] = locate(args.for_name)
+        except (ValueError, OSError):
+            if not args.to:
+                raise ValueError(f'找不到原单 {args.for_name} 的 brief，无法自动选复审者；请用 --to 指定复审者。')
+        if info['maker_meta']:
+            maker = routing.identity(info['maker_meta'])
+            # 只看派单方写的正文和目标；样板里的授权、红线文字不参与风险判定。
+            try:
+                goal = re.search(r'^## 目标\n(.*?)(?=^## |\Z)', info['maker_path'].read_text(), re.M | re.S)
+            except OSError:
+                goal = None
+            maker_text = (info['maker_meta'].get('body_text') or '') + '\n' + (goal.group(1) if goal else '')
+            info['risk'], info['risk_reason'] = routing.risk_of(info['maker_meta'], maker_text, args.risk)
+            info['prior'] = prior_reviews(args.for_name, exclude=args.name)
+            front_name = info['maker_meta'].get('brief_from')
+            if front_name:
+                try:
+                    front = routing.identity(locate(front_name)[1])
+                except (ValueError, OSError):
+                    front = None
+    failed = sum(1 for _, verdict in info['prior'] if verdict.startswith('不可放行'))
+    info['maker'] = maker
+    if args.for_name and not info['maker_meta']:
+        raise ValueError(f'找不到原单 {args.for_name} 的 brief：复审单要核对原单的执行者、授权和风险档才能派。核对任务名是否写对，原单须是用 fleet-go 派出的。')
+    explicit = bool(args.to)
+    name, skipped = None, []
+    if explicit:
+        # 显式 --to 同样要过阶段核验：前端只能是前端候选，复审必须换人。
+        chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
+        if stage == 'brief' and chosen not in routing.FRONT:
+            if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
+                raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，未上线的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
+            front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
+            raise ValueError(f'前端单（理解意图、许愿提炼、写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；都不可用时由主会话自己提炼。')
+        if stage == 'review' and maker and chosen == maker:
+            raise ValueError(f'复审者和原单是同一个执行者（{routing.CANDIDATES.get(maker, {}).get("label", maker)}）：独立复核必须换人。'
+                             '省略 --to 让 fleet-go 自动选，或换一个档位或厂商。')
+        info['escalated'] = failed >= routing.ESCALATE_AFTER
+    else:
+        if not stage:
+            raise ValueError('缺少 --to。只有前端单（--stage brief）、复审单（--for <原单名>）和快照巡检（--scene snapshot-patrol）可以省略 --to 自动选人。')
+        chain, info['escalated'] = routing.stage_chain(stage, maker, info['risk'] or 'normal', failed, front)
+        name, skipped = routing.pick(chain, executor_available)
+        if not name:
+            detail = '；'.join(f'{routing.CANDIDATES[n]["label"]}：{reason}' for n, reason in skipped)
+            if stage == 'brief':
+                raise ValueError(f'前端候选都不可用（{detail}）。理解意图和许愿提炼不降级到 GPT：由主会话自己提炼并写 brief，再派执行者。')
+            raise ValueError(f'自动选人失败，顺位里的候选都不可用（{detail}）。请用 --to 指定，必要时加 --override-order "理由"。')
+        candidate = routing.CANDIDATES[name]
+        args.to = candidate['to']
+        if candidate.get('tier'):
+            args.tier = candidate['tier']
+        if candidate.get('flag'):
+            setattr(args, candidate['flag'], True)
+    # 最终候选定下来之后统一核验权限和动作：显式 --to 和自动选人走同一套，默认值也一样。
+    if stage:
+        label = {'review': '复审单只读：带 --for 的单', 'brief': '前端单只产出 brief：', 'patrol': '巡检单'}[stage]
+        writes = [a for a in str(args.auth or '').split(',') if a and a not in ('review', 'readonly-web')]
+        wanted = set(parse_actions(args.task_action)) if getattr(args, 'task_action', None) else {'只读'}
+        if stage in ('review', 'brief'):
+            if writes:
+                raise ValueError(label + '不能有写授权（' + ','.join(writes) + '）。去掉 --auth 或改成 review；要动手改请另派执行单。')
+            if wanted != {'只读'}:
+                raise ValueError(label + '动作只能是「只读」（现在是：' + '、'.join(sorted(wanted)) + '）。要动手改请另派执行单。')
+        if not args.auth:
+            args.auth = 'review'
+        args.stage_action = '只读'
+        if stage == 'review' and args.to in ('gpt', 'grok'):
+            args.review = True
+    if explicit:
+        return info
+    info['lines'] = routing.explain(stage, name, skipped, maker=maker, risk=info['risk'], risk_reason=info['risk_reason'], escalated=info['escalated'], front=front)
+    for line in info['lines']:
+        print('选人：' + line, file=sys.stderr)
+    return info
+
+
+def review_context(args, info):
+    """复审 brief 自带原单信息：执行者与档位、brief 和报告路径、候选提交、风险档、前几轮复审，以及复审要给指导的要求。"""
+    meta = info['maker_meta']
+    if not meta:
+        return ''
+    maker = info['maker']
+    label = routing.CANDIDATES.get(maker, {}).get('label') or (str(meta.get('to')) + (' ' + str(meta.get('tier')) if meta.get('tier') else ''))
+    lines = ['## 复核对象与要求',
+             f'- 原单：{meta.get("name") or args.for_name}，执行者 {label}。brief：{info["maker_path"]}；报告：{meta.get("report")}',
+             f'- 候选提交：{args.candidate_sha or meta.get("candidate_sha") or "未冻结，开工先从原单报告核对要审的提交"}',
+             f'- 风险档：{"高" if info["risk"] == "high" else "普通"}（{info["risk_reason"]}）']
+    if info['prior']:
+        lines.append('- 前几轮复审（先读；已核过且没变的部分不重复审，只审新差异）：')
+        lines.extend(f'  - {report}（{verdict or "未读到结论"}）' for report, verdict in info['prior'])
+    else:
+        lines.append('- 前几轮复审：无，这是第一轮。')
+    lines.extend('- ' + line for line in info['lines'] if line.startswith(('降级', '与原单同一厂商')))
+    lines.append('')
+    lines.append('复审不只判可放行或不可放行，还要给指导：每条必修项写清根因、修复方向和下一轮具体怎么改（改哪里、改成什么样、怎么验证），让执行者一次修对，不用再来回试。')
+    if info['escalated']:
+        lines.append(f'这张单已经返修 {routing.ESCALATE_AFTER} 轮以上还没过：不要再只列问题，直接给出完整的修复方案，写到执行者照着做就能过的程度。')
+    return '\n'.join(lines)
+
+
 def new(args, prepare=False):
     """组装标准 brief；预览不写盘，正文文件与 stdin 使用明确输入规则。"""
     args.attempt_id = str(uuid.uuid4())
@@ -2398,6 +2772,7 @@ def new(args, prepare=False):
     if not getattr(args, '_mini_resolved', False):
         resolve_on_mini_location(args)
         args._mini_resolved = True
+    stage_info = resolve_stage(args)
     if args.on == 'local' and not (args.local_reason or '').strip():
         hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
         raise ValueError('--on local 必须同时提供 --local-reason 理由。' + hint)
@@ -2433,7 +2808,7 @@ def new(args, prepare=False):
     if args.auth is None:
         args.auth = scene_default(scenes, 'auth') or 'local'
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
-        args.task_action = scene_default(scenes, 'action')
+        args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
     scene_tier = None
     if args.to == 'gpt' and not (args.terra or args.simple or args.sol or args.astra or args.luna or args.xhigh or args.max):
         tier = scene_default(scenes, 'tier')
@@ -2570,7 +2945,7 @@ def new(args, prepare=False):
     if args.subagents and not orchestrator:
         raise ValueError('--subagents 仅用于明确标明 --type orchestrate 的总管单。')
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
-    commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth) else '本单不做 git 提交'
+    commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth or 'deploy-test' in auth) else '本单不做 git 提交'
     worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
     review_note = '\n复核核完全部范围再下结论；每条必修项注明「现实会发生 / 仅极端条件」及能否靠 brief 预防。' if is_review else ''
     shared_note = '（当前为共享工作树，改前核对 git status）' if ('shared-tree' in pitfalls or (args.worktree is None and not is_review)) else ''
@@ -2588,10 +2963,22 @@ def new(args, prepare=False):
     guide_text = block('executor-guide', values)
     auth_rendered = [auth_block(a, values) for a in auth]
     auth_section = ('## 授权与边界\n' + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '')
-                    + '\n\n'.join(auth_rendered)
+                    + '\n\n'.join(auth_rendered) + deploy_target_note(args.deploy_target, project)
                     + ('\n\n推送范围：仅允许动作行明确要求的代码分支推送，部署、环境分支合入和线上写入须另有授权。'
                        if not strict_dispatch() and 'local-commit' in auth and '推送' in action else ''))
     parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', guide_text, auth_section]
+    ambition = block('ambition', values)
+    # 正文、目标等用户输入已带完整许愿块时不再拼入；--no-ambition 只管默认拼入，不改写任何用户输入。
+    user_text = '\n'.join(filter(None, [args.goal, args.task_action, args.budget, args.forbid, body]))
+    if not args.no_ambition and not has_ambition_module(user_text, ambition):
+        parts.append(ambition)
+    review_part = review_context(args, stage_info)
+    if review_part:
+        parts.append(review_part)
+    if stage_info['stage'] == 'brief':
+        parts.append(block('stage-brief', values))
+    if args.brief_from:
+        parts.append(f'本单 brief 由前端单 {args.brief_from} 提炼，许愿目标以正文为准。')
     if args.task_action:
         parts.append('动作: ' + args.task_action)
     if args.budget:
@@ -2665,7 +3052,10 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review,
+    bad_tracked = [p for p in args.track_worktree if not p.startswith('/')]
+    if bad_tracked:
+        raise ValueError('--track-worktree 要写绝对路径：' + '、'.join(bad_tracked))
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target,
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
@@ -2690,10 +3080,10 @@ def new(args, prepare=False):
         except (ValueError, OSError):
             for_task_id = None
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
-            'auth': auth, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
+            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not (args.low or args.high)) else args.xhigh,
-            'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
+            'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
@@ -2702,7 +3092,7 @@ def new(args, prepare=False):
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
-            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     if getattr(args, 'adopt', None):
         adopt_runs = [item.strip() for item in args.adopt.split(',') if item.strip()]
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
@@ -2712,7 +3102,9 @@ def new(args, prepare=False):
         meta['project'] = str(project)
     if scenes:
         meta['scenes'] = [name for name, _, _ in scenes]
-    if args.to == 'gemini' and args.type not in ('copy', 'translation') and not args.bulk:
+    # 前端单只产出 brief 文本：没有入口仓库时按文本单跑，不为它建 worktree。
+    text_front = meta.get('stage') == 'brief' and not repo
+    if args.to == 'gemini' and args.type not in ('copy', 'translation') and not args.bulk and not text_front:
         if not repo and not (args.dry_run or args.no_launch or prepare):
             raise ValueError('Gemini 非文案任务需要指定仓库以建立独立 worktree。')
         meta['gemini_agent'] = True
@@ -2854,9 +3246,13 @@ def build_parser():
     parser = DispatchParser(description='fleet-go：短参数组装标准 brief；前台执行 fleet。')
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new')
+    p.add_argument('--no-ambition', action='store_true', help='纯机械或单步发布单关闭许愿块')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
-    p.add_argument('--to', choices=PRODUCTS, required=True)
+    p.add_argument('--to', choices=PRODUCTS, help='执行者；前端单（--stage brief）、复审单（--for）和快照巡检可省略，按顺位与调遣令自动选')
+    p.add_argument('--stage', choices=routing.STAGES, help='三段式里的角色：brief 前端提炼与写 brief、review 后端复审、patrol 巡检；省略 --to 时据此自动选人')
+    p.add_argument('--risk', choices=['high', 'normal'], help='复审风险档；不传则按原单的授权、动作和正文判断')
+    p.add_argument('--brief-from', dest='brief_from', help='本单 brief 出自哪张前端单；复审自动选人时会尽量避开它')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--local-reason')
     p.add_argument('--pull', action='store_true')
@@ -2878,6 +3274,8 @@ def build_parser():
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')
     p.add_argument('--auth')
+    p.add_argument('--deploy-target', help='部署目标：项目 .agent-fleet/project.json 里 deployTargets 登记的 id，须完全相等，一单一个；deploy-test 必填')
+    p.add_argument('--track-worktree', action='append', default=[], help='本单还要在这个工作树（绝对路径）里干活：登记后它的提交和改动才算本单进展，可重复')
     p.add_argument('--scene', help='项目场景，逗号分隔；none 跳过自动匹配')
     p.add_argument('--project', help='场景所属项目根目录')
     p.add_argument('--skill', action='append', default=[], help='执行前要读的 Skill 名称，可重复')
@@ -2902,6 +3300,7 @@ def build_parser():
     p.add_argument('message')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--auth', help='替换授权块，逗号分隔')
+    p.add_argument('--deploy-target', help='替换部署目标（登记 id），须同时给 --auth')
     p.add_argument('--action', dest='task_action', help='替换动作行')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='后续重派使用 Sol')

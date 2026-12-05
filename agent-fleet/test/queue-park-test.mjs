@@ -40,7 +40,8 @@ for (const condition of ['run:child','review','say']) {
   if(condition==='say') {
     const path=join(runs,'parent.json'), parked=JSON.parse(readFileSync(path,'utf8'));
     writeFileSync(path,JSON.stringify({...parked,pid:null,childPid:null}));
-    assert.throws(()=>deliverSay('parent','stale'),/监督器/);
+    // 监督器已退出：消息不丢，落盘等同一任务的下一棒领取。
+    const stale=deliverSay('parent','stale'); assert.equal(stale.delivered,false); assert.equal(stale.deferred,true);
     writeFileSync(path,JSON.stringify({...parked,childPid:null}));
     const fd = openSync(lock,'r');
     const original = childProcess.spawn;
