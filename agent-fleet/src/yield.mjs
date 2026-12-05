@@ -11,6 +11,7 @@ import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records, reviewAsk, linkedReview } from './requests.mjs';
+import { deploymentSpec, observeDeployment } from './deploy-wait.mjs';
 import { observePr, prCondition } from './pr-wait.mjs';
 import { replacementRun } from './actions-relay.mjs';
 import { resolveSuccessor } from './manager-guard.mjs';
@@ -50,7 +51,8 @@ export function validateCondition(condition) {
     if (!Array.isArray(children) || !children.length) throw new Error('all:/any: 后须为非空条件 JSON 数组。');
     children.forEach(validateCondition); return;
   }
-  if (!['file', 'run', 'compat-run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'land', 'lock'].includes(kind)) throw new Error(`不支持条件 ${kind}`);
+  if (!['file', 'run', 'compat-run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'deploy', 'land', 'lock'].includes(kind)) throw new Error(`不支持条件 ${kind}`);
+  if (kind === 'deploy') deploymentSpec(value);
   if (kind === 'gh-pr' && !prCondition.test(value)) throw new Error('gh-pr 需要 PR URL，可附 @SHA 和 #检查名。');
   if (kind === 'after') duration(value);
   if (kind === 'at' && !Number.isFinite(Date.parse(value))) throw new Error('at: 需要有效时间。');
@@ -122,7 +124,7 @@ export function parkDeadline(entry) {
 // conditions whose probe distinguishes a missing target from a pending target.
 export function renewObjectiveWait(entry, now = Date.now()) {
   if (now < parkDeadline(entry)) return false;
-  if (!entry.until.startsWith('job:') && !entry.until.startsWith('gh-pr:') &&
+  if (!entry.until.startsWith('job:') && !entry.until.startsWith('deploy:') && !entry.until.startsWith('gh-pr:') &&
       !(entry.until.startsWith('gh-run:') && exactActions.test(entry.until.slice(7)))) return false;
   entry.deadlineAt = now + entry.timeoutMs;
   return true;
@@ -252,6 +254,21 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   if (wake?.condition === condition && ['done', 'failed'].includes(wake.status) &&
       (actions ? wake.sha?.toLowerCase() === actions[3].toLowerCase() : wake.at >= entry.at)) return wake;
   const probeKey = () => `probe-${createHash('sha256').update(condition).digest('hex')}`;
+  if (kind === 'deploy') {
+    const path = pathFor(id, probeKey() + '.json');
+    const at = Date.now();
+    if (at - (readJSON(path)?.at ?? 0) < 120_000) return null;
+    save(path, { at });
+    try {
+      return await observeDeployment(deploymentSpec(value), async (cmd, args) => {
+        const { stdout } = await promisify(execFile)(cmd, args, { cwd, timeout: 30_000, signal });
+        return JSON.parse(stdout);
+      });
+    } catch (error) {
+      if (/NotFound|returned error: 404/.test(error.stderr || '')) return { status:'failed', reason:'deploy-target-unavailable' };
+      return null;
+    }
+  }
   if (kind === 'gh-pr' && prCondition.test(value)) {
     const path = pathFor(id, probeKey() + '.json');
     const previous = readJSON(path);

@@ -31,3 +31,13 @@ const changed = await observePr(match, 'old', async args => args[0] === 'api'
   ? [{ type: 'PushEvent', payload: { head: 'new' }, actor: { login: 'other' } }]
   : { state: 'OPEN', headRefOid: 'new' });
 assert.deepEqual(changed, { status: 'interrupted', reason: 'pr-head-changed', sha: 'new', pusher: 'other' });
+
+import { observeDeployment } from '../src/deploy-wait.mjs';
+const desired = 'a'.repeat(40), deployed = 'b'.repeat(40);
+const spec = { image:'example/app', sha:desired, repo:'team/app', container:'web' };
+const rollout = { metadata:{generation:2}, status:{observedGeneration:2,updatedReplicas:1,availableReplicas:1,replicas:1},
+  spec:{replicas:1,template:{spec:{containers:[{name:'web',image:'example/app:'+deployed}]}}} };
+for (const relation of ['ahead','behind','diverged']) {
+  const result = await observeDeployment(spec, async cmd => cmd === 'kubectl' ? rollout : relation);
+  assert.equal(result?.sha ?? null, relation === 'ahead' ? deployed : null);
+}
