@@ -135,7 +135,7 @@ try {
   });
 
   test('正文明确要合入的分支与登记不一致：new 和 amend 都拒；背景引用、否定、功能分支不算', () => {
-    const wrong = /正文要求合入「(master|buildin|test|main)」，(而本单登记的测试分支是 (test|test-oversea)|而部署目标 \S+ 没有登记可合入的测试分支)。deploy-test 只放行合入登记的那一条内置测试分支/;
+    const wrong = /brief 要求合入「(master|buildin|test|main)」，(而本单登记的测试分支是 (test|test-oversea)|而部署目标 \S+ 没有登记可合入的测试分支)。deploy-test 只放行合入登记的那一条内置测试分支/;
     for (const env of modes) {
       // 登记的是 test，正文却要合入别的分支。
       for (const line of ['验证后把 PR 合入 master。', '开 PR：gh pr create --base buildin', '合并到 `master` 分支再发', '最后 merge into main', '合入生产分支 buildin'])
@@ -167,6 +167,22 @@ try {
       assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
     }
     assert.equal(amend('背景补充：master 上已合入的 #89 不用再管，照旧合入 test').status, 0);
+    // amend 换目标：检查的是写入前的最终 brief。原正文还写着「合入 test」，新目标登记的是 test-oversea，两个目的分支打架，拒且不落盘。
+    const meta = file.replace(/\.md$/, '.json'), kept = readFileSync(file, 'utf8'), keptMeta = readFileSync(meta, 'utf8');
+    const retarget = (name, target, message = '更新测试环境') => go(['amend', name, message, '--auth', 'deploy-test', '--deploy-target', target, '--on', 'local', '--local-reason', 'test']);
+    for (const target of ['bin-test-flow', 'fu-test']) {
+      const r = retarget('dt-merge-amend', target);
+      assert.equal(r.status, 1, target + r.stderr);
+      assert.match(r.stderr, /brief 要求合入「test」，(而本单登记的测试分支是 test-oversea|而部署目标 fu-test 没有登记可合入的测试分支)。[^\n]*开新单重写正文/, target);
+      assert.equal(readFileSync(file, 'utf8'), kept, target + '：brief 不变'); assert.equal(readFileSync(meta, 'utf8'), keptMeta, target + '：元数据不变');
+    }
+    // 原正文没写合入哪条分支的，换目标照常：授权块跟着换成新目标的分支，brief 里只剩一个目的分支。
+    assert.equal(preview('dt-merge-move', { auth: 'deploy-test', target: 'fu-test-flow', body: '发布候选版本并冒烟。\n', mode: '--no-launch' }).status, 0);
+    const moved = retarget('dt-merge-move', 'bin-test-flow');
+    assert.equal(moved.status, 0, moved.stderr);
+    const movedText = readFileSync(join(dir, 'dt-merge-move.brief.md'), 'utf8');
+    assert.ok(movedText.includes('（base 是 `test-oversea`）') && movedText.includes('\n部署目标: bin-test-flow\n'));
+    assert.doesNotMatch(movedText, /`test`|fu-test-flow/, '旧目标和旧分支不留在 brief 里');
   });
 
   test('执行前核验 PR base：merge-test-pr 只在 PR 的 base 是登记的测试分支、头是候选提交时才合并', () => {
@@ -175,6 +191,9 @@ try {
     writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${calls}"\nif [ "$2" = "view" ]; then [ -n "$FAKE_VIEW_FAIL" ] && { echo "not found" >&2; exit 1; }; printf '{"baseRefName":"%s","headRefOid":"%s","state":"%s"}' "$FAKE_BASE" "$FAKE_HEAD" "\${FAKE_STATE:-OPEN}"; exit 0; fi\nexit 0\n`);
     chmodSync(join(bin, 'gh'), 0o755);
     const sha = 'a'.repeat(40), other = 'b'.repeat(40);
+    // 仓库只从本单登记的仓库 origin 定：这里登记的入口仓库 origin 是 acme/app。
+    const git = (...args) => assert.equal(spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
+    git('init', '-q'); git('remote', 'add', 'origin', 'git@github.com:Acme/App.git');
     for (const [name, target] of [['mt-flow', 'fu-test-flow'], ['mt-plain', 'fu-test']])
       assert.equal(preview(name, { auth: 'deploy-test', target, body: '发布候选版本。\n', mode: '--no-launch' }).status, 0);
     assert.equal(preview('mt-prod', { auth: 'deploy-prod', target: 'fu-prod', body: '回滚条件：冒烟失败\n', mode: '--no-launch' }).status, 0);
@@ -183,8 +202,21 @@ try {
     // 正例：base 是登记的 test，头是候选提交。
     const ok = merge('mt-flow', {});
     assert.equal(ok.status, 0, ok.stderr);
-    assert.deepEqual(merged(), [`pr merge 12 --merge --match-head-commit ${sha}`]);
-    assert.match(ok.stdout, /已核验：PR #12 的 base 是 test，头是候选提交/);
+    assert.deepEqual(merged(), [`pr merge 12 --merge --match-head-commit ${sha} -R acme/app`]);
+    assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), [`pr view 12 --json baseRefName,headRefOid,state -R acme/app`, `pr merge 12 --merge --match-head-commit ${sha} -R acme/app`], '读和合并两次调用都固定同一个仓库');
+    for (const same of ['acme/app', 'https://github.com/Acme/App.git']) assert.equal(merge('mt-flow', {}, ['12', '--head', sha, '--repo', same]).status, 0, same);
+    // 反例：调用方给的 --repo 和登记仓库不一致（别的项目也有 test 分支）；登记仓库读不出 origin：都不调用 gh。
+    for (const wrongRepo of ['acme/other', 'evil/app', 'https://github.com/acme/app-fork']) {
+      const r = merge('mt-flow', {}, ['12', '--head', sha, '--repo', wrongRepo]);
+      assert.equal(r.status, 1, wrongRepo + r.stderr); assert.match(r.stderr, /和本单登记的仓库 acme\/app（[^）]+ 的 origin）不一致，未合并/, wrongRepo);
+      assert.equal(readFileSync(calls, 'utf8'), '', wrongRepo + '：没有调用 gh');
+    }
+    git('remote', 'remove', 'origin');
+    const noOrigin = merge('mt-flow', {});
+    assert.equal(noOrigin.status, 1, noOrigin.stderr); assert.match(noOrigin.stderr, /读不出 mt-flow 登记的仓库（[^）]+）的 GitHub origin，未合并/);
+    assert.equal(readFileSync(calls, 'utf8'), '', '读不出 origin：没有调用 gh');
+    git('remote', 'add', 'origin', 'https://github.com/acme/app');
+    assert.match(ok.stdout, /已核验：acme\/app 的 PR #12 的 base 是 test，头是候选提交/);
     // 反例：base 不是登记的那条（哪怕是另一条内置测试分支）、头不一致、PR 已关、读不到 PR：都不合并。
     for (const [fake, pattern] of [[{ FAKE_BASE: 'master' }, /PR #12 的 base 是 master，本单只放行合入 test：未合并/], [{ FAKE_BASE: 'test-oversea' }, /base 是 test-oversea，本单只放行合入 test：未合并/],
       [{ FAKE_HEAD: other }, /和候选提交 a{40} 不一致：未合并/], [{ FAKE_STATE: 'MERGED' }, /不是打开状态（MERGED），未合并/], [{ FAKE_VIEW_FAIL: '1' }, /读不到 PR #12，未合并/]]) {

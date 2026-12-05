@@ -426,7 +426,7 @@ def deploy_target_note(target, project=None):
     return f'\n\n部署目标: {target}\n（本单唯一的部署目标，项目登记 id' + (f'；{label}' if label else '') + '。正文别处提到的环境不构成授权）'
 
 
-def deploy_gate(text, auth=None, review=False, target=None, project=None, author_text=None):
+def deploy_gate(text, auth=None, review=False, target=None, project=None):
     """部署授权只认一个结构化字段：--deploy-target <登记 id>，必须与项目登记的 id 完全相等，一单一个。
     deploy-test 必须带它且登记档位是 test；登记为 prod 的目标要 deploy-prod。
     正文里的「目标环境」之类文字不参与授权，只核一致性：与登记 id 不一字不差就拒绝。"""
@@ -452,12 +452,13 @@ def deploy_gate(text, auth=None, review=False, target=None, project=None, author
         target_auth = ','.join(normalize_auth_list([k for k in AUTH if k == key or k in auth_set]))
         raise ValueError(f'动作行缺少授权，请补 --auth {target_auth}（{why}）' + fix_hint(lambda argv: replace_option(argv, '--auth', target_auth)))
     if 'deploy-test' in auth_set and target is not None:
-        # 派单方写的正文里明确要合入的分支，必须就是登记的那一条；背景引用不算。
+        # new、amend、relaunch 都走这里，看的是写入前的最终有效 brief：目标、正文、当前口径和授权块一起核，
+        # 明确要合入的分支必须就是登记的那一条。已归档的旧口径不在 brief 里；背景引用和否定不算。
         allowed = registry[target].get('mergeBranch')
-        wrong = [name for name in explicit_merge_targets(author_text) if name != allowed]
+        wrong = [name for name in explicit_merge_targets(text) if name != allowed]
         if wrong:
-            raise ValueError('正文要求合入「' + '」「'.join(wrong) + '」，' + (f'而本单登记的测试分支是 {allowed}' if allowed else f'而部署目标 {target} 没有登记可合入的测试分支')
-                             + '。deploy-test 只放行合入登记的那一条内置测试分支（' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一）：合入别的分支用 --auth deploy-prod，或把这句从正文拿掉。'
+            raise ValueError('brief 要求合入「' + '」「'.join(wrong) + '」，' + (f'而本单登记的测试分支是 {allowed}' if allowed else f'而部署目标 {target} 没有登记可合入的测试分支')
+                             + '。deploy-test 只放行合入登记的那一条内置测试分支（' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一）：合入别的分支用 --auth deploy-prod，或把这句拿掉。这句在原正文里、修订改不到的，开新单重写正文（fleet-go new），不在旧单上换目标。'
                              '背景说明（已合入…）和否定（不要合入…）不算。')
     if 'deploy-test' in auth_set:
         if target is None:
@@ -775,13 +776,13 @@ def blocker_report(blockers):
     return '\n'.join(lines)
 
 
-def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None, author_text=None):
+def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None):
     secrets = list(secret_findings(text))
     if secrets:
         raise ValueError('\n'.join(secrets))
     if not strict_dispatch():
         check_sensitive_actions(text, auth, sensitive_text, review)
-    deploy_gate(text, auth, review, deploy_target, project, author_text)
+    deploy_gate(text, auth, review, deploy_target, project)
     errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
     if errors and not strict_dispatch():
         blockers = brief_blockers(errors, review, free_action)
@@ -1830,8 +1831,24 @@ def strip_legacy_sections(text):
         moved += 1
 
 
+def repo_slug(value):
+    """把 owner/repo、https 或 ssh 形式的 GitHub 地址规范成小写 owner/repo；认不出返回空。"""
+    match = re.fullmatch(r'(?:(?:https://|ssh://git@|git@)?github\.com[:/])?([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+?)(?:\.git)?/?', (value or '').strip())
+    return match.group(1).lower() if match else ''
+
+
+def task_origin_repo(meta):
+    """本单登记的仓库的 origin（owner/repo）。只取最具体的那一个登记：本单 worktree，没有就取入口仓库，再没有才是项目根；
+    取到的那个读不出 origin 就返回空，不往下一个猜。"""
+    path = (meta.get('worktree') or {}).get('path') or (meta.get('object') or {}).get('repo') or meta.get('project')
+    if not path or not Path(path).is_dir():
+        return '', path
+    result = subprocess.run(['git', '-C', str(path), 'remote', 'get-url', 'origin'], capture_output=True, text=True)
+    return (repo_slug(result.stdout) if result.returncode == 0 else ''), path
+
+
 def merge_test_pr(args):
-    """deploy-test 单合并 PR 的唯一入口：合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
+    """deploy-test 单合并 PR 的唯一入口：仓库固定为本单登记仓库的 origin；合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
     _, meta = locate(args.name)
     if 'deploy-test' not in (meta.get('auth') or []):
         raise ValueError(f'{args.name} 没有 deploy-test 授权，不能用这条命令合并。')
@@ -1843,7 +1860,12 @@ def merge_test_pr(args):
         raise ValueError('PR 号要写数字。')
     if not re.fullmatch(r'[0-9a-f]{40}', args.head):
         raise ValueError('--head 要写候选提交的完整 40 位 SHA。')
-    repo = ['--repo', args.repo] if args.repo else []
+    slug, where = task_origin_repo(meta)
+    if not slug:
+        raise ValueError(f'读不出 {args.name} 登记的仓库（{where or "未登记"}）的 GitHub origin，未合并。在本单仓库所在的机器上运行；仓库只从本单登记定，不按当前目录猜。')
+    if args.repo and repo_slug(args.repo) != slug:
+        raise ValueError(f'--repo {args.repo} 和本单登记的仓库 {slug}（{where} 的 origin）不一致，未合并。这条命令只合本单仓库里的 PR。')
+    repo = ['-R', slug]
     view = subprocess.run(['gh', 'pr', 'view', args.pr, '--json', 'baseRefName,headRefOid,state', *repo], capture_output=True, text=True)
     if view.returncode:
         raise ValueError(f'读不到 PR #{args.pr}，未合并：' + (view.stderr or '').strip()[:300])
@@ -1858,7 +1880,7 @@ def merge_test_pr(args):
     if info.get('headRefOid') != args.head:
         raise ValueError(f'PR #{args.pr} 的头是 {info.get("headRefOid")}，和候选提交 {args.head} 不一致：未合并。')
     merge = ['gh', 'pr', 'merge', args.pr, '--' + args.method, '--match-head-commit', args.head, *repo]
-    print(f'已核验：PR #{args.pr} 的 base 是 {branch}，头是候选提交。执行：' + ' '.join(merge), flush=True)
+    print(f'已核验：{slug} 的 PR #{args.pr} 的 base 是 {branch}，头是候选提交。执行：' + ' '.join(merge), flush=True)
     sys.exit(subprocess.run(merge).returncode)
 
 
@@ -1987,9 +2009,9 @@ def amend(args):
             original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
-        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), author_text=args.message)
+        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
     else:
-        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), author_text=args.message)
+        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
     original = normalize_actions(original)
     if not already_same:
         with history_path.open('a') as hf:
@@ -3147,7 +3169,7 @@ def new(args, prepare=False):
     bad_tracked = [p for p in args.track_worktree if not p.startswith('/')]
     if bad_tracked:
         raise ValueError('--track-worktree 要写绝对路径：' + '、'.join(bad_tracked))
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target, author_text='\n'.join(filter(None, [args.goal, body])),
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target,
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
@@ -3412,7 +3434,7 @@ def build_parser():
     p.add_argument('name', help='本单任务名')
     p.add_argument('pr', help='PR 号')
     p.add_argument('--head', required=True, help='候选提交的完整 SHA')
-    p.add_argument('--repo', help='owner/repo；不写按当前目录的仓库')
+    p.add_argument('--repo', help='可不写：仓库固定取本单登记的仓库 origin；写了必须与它一致')
     p.add_argument('--method', choices=['merge', 'squash', 'rebase'], default='merge')
     p = sub.add_parser('relaunch')
     p.add_argument('--quiet', action='store_true')
