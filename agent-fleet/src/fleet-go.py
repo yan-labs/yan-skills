@@ -934,6 +934,8 @@ def command(meta):
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
+        if meta.get('brief_check_force'):
+            args.append('--force')
     options = ['review', 'low', 'high', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
@@ -3448,6 +3450,9 @@ def new(args, prepare=False):
                        for name, data, content in scenes]
         parts[2:2] = scene_parts
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
+    if args.to == 'gpt' and not args.force:
+        script = "import {briefAdvice} from './brief-check.mjs'; let s=''; for await (const c of process.stdin) s+=c; for (const x of briefAdvice(s)) console.error('brief 体检提示：'+x);"
+        subprocess.run(['node', '--input-type=module', '-e', script], input='\n'.join(filter(None, [args.goal, args.task_action, body])), text=True, cwd=Path(__file__).resolve().parent, check=True)
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
         hint = fix_hint(
@@ -3483,7 +3488,7 @@ def new(args, prepare=False):
         except (ValueError, OSError):
             for_task_id = None
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
-            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
+            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
@@ -3686,6 +3691,7 @@ def build_parser():
     p.add_argument('--project', help='场景所属项目根目录')
     p.add_argument('--skill', action='append', default=[], help='执行前要读的 Skill 名称，可重复')
     p.add_argument('--no-lint', action='store_true', help='仅豁免样板 lint，仍检查入口与授权')
+    p.add_argument('--force', action='store_true', help='跳过 brief 体检提示；不影响授权检查')
     p.add_argument('--worktree', nargs='?', const='')
     p.add_argument('--workspace', choices=['gcp', 'local'], help='工作区位置；实验开关开启时编码单默认 gcp，否则默认 local')
     for option in ['write', 'read']:
