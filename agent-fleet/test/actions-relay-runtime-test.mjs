@@ -41,6 +41,9 @@ try {
   for (const id of [1,2,3]) {
     assert.equal(await probe('relay', routes(id, id+1)), null);
   }
+  writeFileSync(join(cwd, 'relay.wake.json'), JSON.stringify({
+    condition, at: now, status:'failed', sha:sha(1), runId:1
+  }));
   const result = await probe('relay', routes(4,4,'success'));
   assert.equal(result.status, 'done');
   assert.equal(result.sha, sha(4));

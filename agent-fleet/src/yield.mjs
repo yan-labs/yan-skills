@@ -1,5 +1,5 @@
 // Durable local yield protocol. Remote watchers publish <runId>.wake.json.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync } from 'node:fs';
+import { readdirSync, appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -42,15 +42,22 @@ export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
   const head = spawnSync('git', ['rev-parse','--verify','HEAD^{commit}'], {cwd, encoding:'utf8'});
   const sha = head.stdout?.trim();
   if (head.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) throw Error('无法核实本地 HEAD');
-  const result = spawnSync('git', ['push','--porcelain','https://github.com/' + repo + '.git',
-    sha + ':refs/heads/' + branch], {cwd, encoding:'utf8'});
-  if (result.status !== 0) throw Error('分支推送未成功');
-  const changed = result.stdout.split('\n').some(line => {
-    const [flag, ref] = line.split('\t');
-    return [' ', '*'].includes(flag) && ref === sha + ':refs/heads/' + branch;
-  });
-  if (changed) save(pushReceipt(id, repo, branch, sha), {repo, branch, sha});
-  return {repo, branch, sha, changed};
+  const receipt = pushReceipt(id, repo, branch, sha);
+  const pending = receipt + '.' + process.pid + '.pending';
+  save(pending, {repo, branch, sha});
+  try {
+    const result = spawnSync('git', ['push','--porcelain','https://github.com/' + repo + '.git',
+      sha + ':refs/heads/' + branch], {cwd, encoding:'utf8'});
+    if (result.status !== 0) throw Error('分支推送未成功');
+    const changed = result.stdout.split('\n').some(line => {
+      const [flag, ref] = line.split('\t');
+      return [' ', '*'].includes(flag) && ref === sha + ':refs/heads/' + branch;
+    });
+    if (changed) save(pushReceipt(id, repo, branch, sha), {repo, branch, sha});
+    return {repo, branch, sha, changed};
+  } finally {
+    rmSync(pending, {force:true});
+  }
 }
 
 export function readYield(id) { return readJSON(pathFor(validId(id), 'yield')); }
@@ -280,7 +287,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   const wake = readJSON(pathFor(id, 'wake.json'));
   const actions = kind === 'gh-run' && value.match(exactActions);
   if (wake?.condition === condition && ['done', 'failed'].includes(wake.status) &&
-      wake.at >= entry.at && (!actions || wake.sha?.toLowerCase() === actions[3].toLowerCase())) return wake;
+      wake.at >= entry.at && !actions) return wake;
   const probeKey = () => `probe-${createHash('sha256').update(condition).digest('hex')}`;
   if (kind === 'deploy') {
     const path = pathFor(id, probeKey() + '.json');
@@ -302,7 +309,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const previous = readJSON(path);
     const at = Date.now();
     if (previous?.start === entry.at && at - previous.at < 120_000) return null;
-    const state = { start: entry.at, at, head: previous?.start === entry.at ? previous.head : undefined };
+    const state = { start: entry.at, at, head: previous?.start === entry.at ? previous.head : value.match(prCondition)[3] };
     save(path, state);
     const gh = async args => {
       try {
@@ -316,7 +323,12 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       }
     };
     try {
-      const result = await observePr(value.match(prCondition), state.head, gh, (repo, branch, sha) => existsSync(pushReceipt(id, repo, branch, sha)));
+      const result = await observePr(value.match(prCondition), state.head, gh, (repo, branch, sha) => {
+        const receipt = pushReceipt(id, repo, branch, sha);
+        if (existsSync(receipt)) return true;
+        const prefix = receipt.slice(runsDir().length + 1) + '.';
+        return readdirSync(runsDir()).some(name => name.startsWith(prefix) && name.endsWith('.pending')) ? 'pending' : false;
+      });
       if (result.status) return result;
       save(path, { ...state, head: result.head });
     } catch (error) {
