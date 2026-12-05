@@ -136,7 +136,6 @@ try {
     assert.equal(front.status, 0, front.stderr);
     assert.match(front.stderr, /选人：前端（理解意图、提炼与写 brief）自动选 Fable/);
     assert.match(front.stderr, /跳过 Gemini Neon：.*未上线/);
-    assert.match(front.stderr, /跳过 Gemini Carbon：.*未上线/);
     setOrder([['gemini-sub', '停用']]);
     const neon = go(['new', 'front-neon', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']);
     assert.match(neon.stderr, /自动选 Fable/);

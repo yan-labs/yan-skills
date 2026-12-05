@@ -18,7 +18,7 @@ allowed-tools: Bash(fleet-go context*)
 
 ## 派单流程
 
-1. **理解意图**：用户说的常是手段。先弄清这件事为谁做、他最后要得到什么；能查到的自己查，不反问用户。第 1、2、4 步是前端，按 Neon → Carbon → Fable 取第一个可用的（Neon、Carbon 的路由以 `models.config.json` 为准，未上线时自动跳到下一个）（`fleet-go new <名> --stage brief`，自动按顺位选人）；主会话自己正好是取到的那个就直接做，都不可用也由主会话自己做，不派任何 GPT 档。
+1. **理解意图**：用户说的常是手段。先弄清这件事为谁做、他最后要得到什么；能查到的自己查，不反问用户。第 1、2、4 步是前端，按 Neon → Fable 取第一个可用的（Neon 走 `kollab-gateway-neon`，上线验收前不可用，自动跳到下一个）（`fleet-go new <名> --stage brief`，自动按顺位选人）；主会话自己正好是取到的那个就直接做，都不可用也由主会话自己做，不派任何 GPT 档。
 2. **许愿提炼**：按[许愿提炼](references/wish-distillation.md)头脑风暴，把意图抽象成 3–6 条许愿指令：写终局不写步骤，以 100 倍为参照量级，每条配量法和基线要求。编码、产品、设计、内容、调研、运维都这样做；指令从这一单的意图推出来，不套现成清单。纯机械或单步发布的小单跳过这一步，派发时加 `--no-ambition`。
 3. **选通道、档位与授权**：按[执行者与选人](references/executors.md)和调遣令选执行者（中间段默认 Terra，复杂或更重要的用 Sol，Gemini 类走 agy；常用参数见下方路由表），按任务实际动作选 `--auth`。
 4. **写 brief**：按[派单纪律](references/dispatch-discipline.md)写一页人话：意图与背景、许愿目标、初步想法（欢迎推翻）、入口与硬边界、做到什么算完成。brief 和回复不写要用户动手的步骤（用户无法动手，规则在 executor-guide）。`fleet-go new` 自动附加执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块、[许愿块](templates/blocks/ambition.md)与「开工前先看」指针（项目文档、`--skill`、`context-map.json`）。
@@ -50,7 +50,7 @@ allowed-tools: Bash(fleet-go context*)
 | 视频、图片、社媒调研 | `--to grok`（媒体加 `--make image|video`） |
 | 结构化判断 / OpenAI API | `--to jev`（`fleet judge`）/ `--to openai` |
 
-最难、最重要的活走第一梯队（Fable → Carbon → Astra），探索、性能、重构类先交 Neon 探索再交 GPT 落地评审；顺位、能力表和复审者配对见[执行者与选人](references/executors.md)。
+最难、最重要的活走第一梯队（Fable → Neon → Astra），探索、性能、重构类先交 Neon 探索再交 GPT 落地评审；顺位、能力表和复审者配对见[执行者与选人](references/executors.md)。
 
 ## 快速派单
 

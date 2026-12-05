@@ -582,7 +582,7 @@ exit 1
   const autoMeta3 = JSON.parse(readFileSync(autoBrief3.replace(/\.md$/, '.json'), 'utf8'));
   assert(autoMeta3.name === 'maker-x-3' && autoMeta3.task_id && autoMeta3.task_id !== 'task-custom-maker-x', `已完成同名自动改名 ${autoMeta3.name} 生成新 task_id`);
   // --for 记录 maker for_task_id
-  const mkRev = spawnSync(join(root, 'bin/fleet-go'), ['new', 'rv-maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--review', '--for', 'maker-x', '--goal', '复核', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkRev = spawnSync(join(root, 'bin/fleet-go'), ['new', 'rv-maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--sol', '--review', '--for', 'maker-x', '--goal', '复核', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkRev.status === 0, `fleet-go new --for --no-launch 成功 (${mkRev.stderr.trim()})`);
   const revBriefPath = mkRev.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const revMeta = JSON.parse(readFileSync(revBriefPath.replace(/\.md$/, '.json'), 'utf8'));

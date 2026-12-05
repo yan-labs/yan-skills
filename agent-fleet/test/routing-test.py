@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 import routing  # noqa: E402
 
-MAKERS = ['terra', 'sol', 'astra', 'gemini', 'neon', 'carbon', 'grok', 'fable', 'claude-sonnet', None]
+MAKERS = ['terra', 'sol', 'astra', 'gemini', 'neon', 'grok', 'fable', 'claude-sonnet', None]
 ROUTABLE = [name for name, c in routing.CANDIDATES.items() if c.get('to')]
 
 
@@ -40,12 +40,12 @@ class RoutingTest(unittest.TestCase):
             self.assertIn(chain[0], routing.SPOT_CHECK)
 
     def test_cross_vendor_and_front_preferences(self):
-        self.assertEqual(routing.review_chain('terra', 'high')[0][:3], ['fable', 'carbon', 'astra'])
-        self.assertEqual(routing.review_chain('gemini', 'high')[0][:3], ['fable', 'astra', 'carbon'])
-        self.assertEqual(routing.review_chain('fable', 'high')[0][:2], ['carbon', 'astra'])
-        self.assertEqual(routing.review_chain('terra', 'high', front='fable')[0][:3], ['carbon', 'astra', 'fable'])
+        self.assertEqual(routing.review_chain('terra', 'high')[0][:3], ['fable', 'neon', 'astra'])
+        self.assertEqual(routing.review_chain('gemini', 'high')[0][:3], ['fable', 'astra', 'neon'])
+        self.assertEqual(routing.review_chain('fable', 'high')[0][:2], ['neon', 'astra'])
+        self.assertEqual(routing.review_chain('terra', 'high', front='fable')[0][:3], ['neon', 'astra', 'fable'])
         self.assertEqual(routing.review_chain('sol', 'normal')[0][0], 'gemini')
-        self.assertEqual(routing.stage_chain('brief')[0], ['neon', 'carbon', 'fable'])
+        self.assertEqual(routing.stage_chain('brief')[0], ['neon', 'fable'])
         self.assertFalse([n for n in routing.stage_chain('brief')[0] if routing.vendor(n) == 'openai'], '提炼环节不得出现 GPT 档')
         self.assertEqual(routing.stage_chain('patrol')[0], ['gemini', 'sol'])
 

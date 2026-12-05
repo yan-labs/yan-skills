@@ -1,5 +1,5 @@
-"""三段式选人：前端（理解意图、提炼、写 brief）按 Neon、Carbon、Fable 的顺位，不用任何 GPT 档；
-后端（复审加指导）用第一梯队 Fable、Carbon、Astra；中间（执行、巡检）用便宜档。
+"""三段式选人：前端（理解意图、提炼、写 brief）按 Neon、Fable 的顺位，不用任何 GPT 档；
+后端（复审加指导）用第一梯队 Fable、Neon、Astra；中间（执行、巡检）用便宜档。
 
 这里只放顺位和判定规则；谁此刻可用由调遣令决定（调用方传入 available），
 模型接入参数以 models.config.json 为准。新增或调整候选只改 CANDIDATES。
@@ -7,20 +7,19 @@
 import re
 
 # to 为 None 表示这条路由还没上线：照常排在顺位里，选人时跳过并说明原因。
-# Neon、Carbon 只走 Kollab 中转，上线验收后在这里填派发参数；'gemini' 是 agy 订阅通道。
+# Neon 只走 Kollab 中转（kollab-gateway-neon），上线验收后在这里填派发参数；'gemini' 是 agy 订阅通道。
 CANDIDATES = {
     'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
     'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': None, 'missing': 'Neon 路由未上线（以 models.config.json 为准），自动跳到下一个'},
-    'carbon': {'label': 'Gemini Carbon', 'vendor': 'google', 'to': None, 'missing': 'Carbon 路由未上线（以 models.config.json 为准），自动跳到下一个'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
-FIRST_TIER = ('fable', 'carbon', 'astra')
+FIRST_TIER = ('fable', 'neon', 'astra')
 # 理解意图与许愿提炼：Neon 最会读意图、敢放卫星，排第一；不派 GPT：它偏防御，容易把许愿读成字面硬指标，或先论证做不到。
-FRONT = ('neon', 'carbon', 'fable')
+FRONT = ('neon', 'fable')
 FRONT_VENDORS_EXCLUDED = ('openai',)
 REVIEW_FALLBACK = ('sol', 'gemini', 'grok')
 SPOT_CHECK = ('sol', 'gemini')

@@ -4,7 +4,7 @@
 
 核心原则：**执行者是任务线负责人，不是按清单改代码的编辑器：给终局目标、背景、理由和硬边界，不替专家写微操，欢迎指出方案问题。**执行者默认可自主调研、想查什么都行（授权范围与红线不变，executor-guide 已写给执行者），brief 不写成步骤清单，也不把要查的东西列成封闭清单。调研、方案、咨询单写明「实地核查并附证据，不凭 brief 里的数字推算」：只列问题时，执行者曾只看文件开头就拿 brief 数字推出结论而返工。
 
-理解意图、许愿提炼和写 brief 是三段式的前端，按 Neon → Carbon → Fable 的顺位，不派 GPT 档（见[执行者与选人](executors.md)）。动笔前先做[许愿提炼](wish-distillation.md)：brief 的质量取决于有没有先想清这件事为谁做、做到极致是什么样、怎么量。没想清就写，写出来的只会是步骤。
+理解意图、许愿提炼和写 brief 是三段式的前端，按 Neon → Fable 的顺位，不派 GPT 档（见[执行者与选人](executors.md)）。动笔前先做[许愿提炼](wish-distillation.md)：brief 的质量取决于有没有先想清这件事为谁做、做到极致是什么样、怎么量。没想清就写，写出来的只会是步骤。
 
 `fleet-go new` 自动提供 2 行抬头（归类 + `REPORT`）、精简执行共识（[executor-guide](../templates/blocks/executor-guide.md)）、授权与边界、许愿块（[ambition](../templates/blocks/ambition.md)）、自动「开工前先看」指针（仓库/项目文档 + Skill 路径）与报告要求；元数据存在 `brief.json`，不污染正文。
 
