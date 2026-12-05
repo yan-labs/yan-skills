@@ -14,7 +14,7 @@
 |---|---|
 | `local`（默认） | 本地修改、构建、预览及正文授权的远端修改（不含 git 提交） |
 | `local-commit` | 本地修改加授权分支本地提交 |
-| `deploy-test` | 把候选版本部署到 `--deploy-target <登记 id>` 指定的那一个目标，经受管配置用 TEST 身份连 TEST 数据，测试账号可编辑保存；已含本地编辑、提交与推送功能分支。`--deploy-target` 必填，须与项目 `.agent-fleet/project.json` 的 `deployTargets` 里登记的 id 完全相等且档位是 `test`，一单一个；不含生产、预发、其他机器、合入环境分支、覆盖共享 TEST 上别人在跑的版本 |
+| `deploy-test` | 把候选版本部署到 `--deploy-target <登记 id>` 指定的那一个目标，经受管配置用 TEST 身份连 TEST 数据，测试账号可编辑保存；已含本地编辑、提交与推送功能分支。`--deploy-target` 必填，须与项目 `.agent-fleet/project.json` 的 `deployTargets` 里登记的 id 完全相等且档位是 `test`，一单一个；不含生产、预发、其他机器、合入环境分支、覆盖共享 TEST 上别人在跑的版本。登记项声明了 `mergeBranch`（只能是内置测试分支 `test`、`test-oversea`、`ai-dev`、`ai-dev-oversea` 之一）的目标按流程发：只放行经 PR 合入这一条分支再走团队流水线，合并只用 `fleet-go merge-test-pr <本单名> <PR 号> --head <候选提交>`（仓库固定为本单登记仓库的 origin，先核验 PR 的 base 和头） |
 | `deploy-prod` | 正文指定的发布全流程（自动蕴含本地编辑、提交与分支推送，无需叠加 `local`/`local-commit`） |
 | `readonly-web` | 只读联网 |
 | `paid` | 已授权的付费验证 |
