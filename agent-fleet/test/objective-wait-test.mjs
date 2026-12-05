@@ -32,8 +32,11 @@ const changed = await observePr(match, 'old', async args => args[0] === 'api'
   : { state: 'OPEN', headRefOid: 'new' });
 assert.deepEqual(changed, { status: 'interrupted', reason: 'pr-head-changed', sha: 'new', pusher: 'other' });
 
-import { observeDeployment } from '../src/deploy-wait.mjs';
+import { observeDeployment, deploymentSpec } from '../src/deploy-wait.mjs';
 const desired = 'a'.repeat(40), deployed = 'b'.repeat(40);
+const kubeSpec = {context:'arn:aws:eks:us-west-1:123456789012:cluster/example',namespace:'test',deployment:'web',container:'web',image:'example/app',sha:desired,repo:'team/app'};
+assert.equal(deploymentSpec(JSON.stringify(kubeSpec)).context, kubeSpec.context);
+assert.throws(() => deploymentSpec(JSON.stringify({...kubeSpec,context:'--namespace=prod'})));
 const spec = { image:'example/app', sha:desired, repo:'team/app', container:'web' };
 const rollout = { metadata:{generation:2}, status:{observedGeneration:2,updatedReplicas:1,availableReplicas:1,replicas:1},
   spec:{replicas:1,template:{spec:{containers:[{name:'web',image:'example/app:'+deployed}]}}} };
