@@ -19,7 +19,6 @@ export async function observePr(match, previous, gh, ownsPush = () => false) {
       const events = await gh(['api', `repos/${source || repo}/events?per_page=100`]);
       pusher = events.find(e => e.type === 'PushEvent' && e.payload?.head === head && (!pr.headRefName || e.payload.ref === 'refs/heads/' + pr.headRefName))?.actor?.login;
     } catch {}
-    if (!pusher) return {head: previous || pinned};
     return { status: 'interrupted', reason: 'pr-head-changed', sha: head, pusher: pusher || '未确认' };
   }
   const args = ['pr', 'checks', number, '--repo', repo, '--json', 'name,bucket'];
