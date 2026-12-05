@@ -6,7 +6,7 @@ import { readJSON, readYield, resolveYield, writeYield, localCondition, stageSta
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, actionId, commandDirs } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, commandDirs, worktreeHeads } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -213,8 +213,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     seenCommandCwds.set(dir, top);
     if (top && top !== taskTop && workRoots.size < 16) workRoots.add(top);
   };
-  const progressSince = Date.now();
-  const progressExtra = () => ({ roots: [...workRoots], runsDir: runsDir(), runId, since: progressSince });
+  // 开工时记下任务仓所有 worktree 的 HEAD：之后首次进入其中某个 worktree 时，有基线可比。
+  const startHeads = gitRunner ? {} : worktreeHeads(taskTop);
+  const progressExtra = () => ({ roots: [...workRoots], runsDir: runsDir(), runId, startHeads });
   const before = snapshotGit(workdir, gitRunner);
   const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner, progressExtra());
   let handoffBaseline = initial.report;
@@ -698,8 +699,6 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     commandEvidence.add(digest);
     const observation = observationId(item);
     if (observation) readOnlyEvidence.add(observation);
-    const action = actionId(item);
-    if (action) readOnlyEvidence.add(action);
   };
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
   // Zero-tool stalls are independent of shared worktree changes and stale wait text.
