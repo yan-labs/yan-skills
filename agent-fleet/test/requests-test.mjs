@@ -47,6 +47,22 @@ assert.equal(pendingFor('old').length,0);
 assert.equal(deferredMessages().find(r=>r.id===durable.id).state,'acknowledged');
 consume([old,next],unexpected);
 
+const queued = deliverSay('old','verify exact remote state');
+assert.equal(queued.deferred,true);
+put('next.json',{...next,pid:process.pid});
+const crashingReader = spawnSync(process.execPath,['--input-type=module','-e',
+  `import { watchInbox } from ${JSON.stringify(new URL('../src/inbox.mjs', import.meta.url).href)};
+  watchInbox('next',entry=>{if(entry.text.includes('${queued.messageId}')) process.exit(23)});`],
+  {env:process.env,timeout:5000});
+assert.equal(crashingReader.status,23);
+const { watchInbox } = await import('../src/inbox.mjs');
+watchInbox('next',unexpected).stop();
+assert.equal(deferredMessages().find(r=>r.id===queued.messageId).state,'awaiting-receipt');
+const ack = spawnSync(process.execPath,[new URL('../bin/agent-fleet.mjs',import.meta.url).pathname,
+  'mailbox','ack',queued.messageId],{env:{...process.env,FLEET_SLOT_RUN_ID:'next'}});
+assert.equal(ack.status,0);
+watchInbox('next',unexpected).stop();
+
 put('maker.json',maker);
 const parked = writeYield('maker', {type:'park',until:'reply',say:'检查依赖',timeout:'5s'});
 assert.equal(parkDeadline(parked), parked.at + 5000);
