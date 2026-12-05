@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
-export class BridgeError extends Error {
+class BridgeError extends Error {
   constructor(code, status = 400) { super(code); this.code = code; this.status = status; }
 }
 const fail = (code = 'unsupported_request') => { throw new BridgeError(code); };
@@ -113,7 +113,7 @@ function convertResponse(response, model) {
     usage: { input_tokens: Math.max(0, (response.usage?.input_tokens ?? 0) - cached), output_tokens: response.usage?.output_tokens ?? 0,
       cache_read_input_tokens: cached, cache_creation_input_tokens: 0 } };
 }
-export function sendSSE(res, message) {
+function sendSSE(res, message) {
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const event = (type, value) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
   event('message_start', { message: { ...message, content: [], stop_reason: null, usage: { ...message.usage, output_tokens: 0 } } });
@@ -127,7 +127,7 @@ export function sendSSE(res, message) {
   res.end();
 }
 const SAFE_UPSTREAM_CODES = new Set(['credit_balance_exhausted', 'insufficient_quota', 'rate_limit_exceeded', 'invalid_api_key', 'model_not_found', 'unsupported_parameter', 'context_length_exceeded']);
-export function errorType(status) {
+function errorType(status) {
   if (status === 400 || status === 422) return 'invalid_request_error';
   if (status === 401) return 'authentication_error';
   if (status === 403) return 'permission_error';
@@ -137,7 +137,7 @@ export function errorType(status) {
   if (status === 529) return 'overloaded_error';
   return 'api_error';
 }
-export function json(res, status, value) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
+function json(res, status, value) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); }
 
 /** fetch injection is only for isolated tests; resolved settings are trusted run configuration. */
 export async function startOpenAIBridge(resolved, { fetch: fetchImpl = globalThis.fetch } = {}) {
