@@ -11,6 +11,7 @@ import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records, reviewAsk, linkedReview } from './requests.mjs';
+import { observePr, prCondition } from './pr-wait.mjs';
 import { replacementRun } from './actions-relay.mjs';
 import { resolveSuccessor } from './manager-guard.mjs';
 
@@ -50,6 +51,7 @@ export function validateCondition(condition) {
     children.forEach(validateCondition); return;
   }
   if (!['file', 'run', 'compat-run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'land', 'lock'].includes(kind)) throw new Error(`不支持条件 ${kind}`);
+  if (kind === 'gh-pr' && !prCondition.test(value)) throw new Error('gh-pr 需要 PR URL，可附 @SHA 和 #检查名。');
   if (kind === 'after') duration(value);
   if (kind === 'at' && !Number.isFinite(Date.parse(value))) throw new Error('at: 需要有效时间。');
   if (kind === 'run' || kind === 'compat-run' || kind === 'job') validId(value);
@@ -120,7 +122,7 @@ export function parkDeadline(entry) {
 // conditions whose probe distinguishes a missing target from a pending target.
 export function renewObjectiveWait(entry, now = Date.now()) {
   if (now < parkDeadline(entry)) return false;
-  if (!entry.until.startsWith('job:') &&
+  if (!entry.until.startsWith('job:') && !entry.until.startsWith('gh-pr:') &&
       !(entry.until.startsWith('gh-run:') && exactActions.test(entry.until.slice(7)))) return false;
   entry.deadlineAt = now + entry.timeoutMs;
   return true;
@@ -250,6 +252,34 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   if (wake?.condition === condition && ['done', 'failed'].includes(wake.status) &&
       (actions ? wake.sha?.toLowerCase() === actions[3].toLowerCase() : wake.at >= entry.at)) return wake;
   const probeKey = () => `probe-${createHash('sha256').update(condition).digest('hex')}`;
+  if (kind === 'gh-pr' && prCondition.test(value)) {
+    const path = pathFor(id, probeKey() + '.json');
+    const previous = readJSON(path);
+    const at = Date.now();
+    if (previous?.start === entry.at && at - previous.at < 120_000) return null;
+    const state = { start: entry.at, at, head: previous?.start === entry.at ? previous.head : undefined };
+    save(path, state);
+    const gh = async args => {
+      try {
+        const { stdout } = await promisify(execFile)('gh', args, { cwd, timeout: 30_000, signal });
+        const data = JSON.parse(stdout);
+        if (data.headRefOid && !state.head) { state.head = data.headRefOid; save(path, state); }
+        return data;
+      } catch (error) {
+        if ([1, 8].includes(error.code) && error.stdout?.trim().startsWith('[')) return JSON.parse(error.stdout);
+        throw error;
+      }
+    };
+    try {
+      const result = await observePr(value.match(prCondition), state.head, gh);
+      if (result.status) return result;
+      save(path, { ...state, head: result.head });
+    } catch (error) {
+      if (/HTTP 404|Could not resolve to a PullRequest/.test(error.stderr || ''))
+        return { status: 'failed', reason: 'pr-unavailable' };
+    }
+    return null;
+  }
   if (actions) {
     const [, repo, number, sha] = actions;
     const probe = pathFor(id, probeKey() + '.json');
