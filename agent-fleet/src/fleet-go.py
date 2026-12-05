@@ -829,6 +829,16 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
     return tier, eff_fast, eff_no_fast
 
 
+def via_gateway(to, model):
+    """--to gemini 且指定了 Kollab 网关路由（Neon 等）：走网关而不是 agy 订阅。"""
+    return bool(routing.gateway_route(to, model))
+
+
+def order_key(to, model=None):
+    """调遣令按通道管：经网关的 Gemini 查 gemini，agy 订阅查 gemini-sub。"""
+    return 'gemini-api' if via_gateway(to, model) else to
+
+
 def command(meta):
     to = meta['to']
     entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
@@ -836,8 +846,11 @@ def command(meta):
     args = ['fleet', entry, meta['brief']]
     if to == 'jev':
         args.append(meta['questions'])
-    if to == 'gemini' and meta.get('type'):
+    gateway = via_gateway(to, meta.get('model'))
+    if to == 'gemini' and meta.get('type') and not gateway:
         args.extend(['--type', meta['type']])
+    if gateway and meta.get('worktree'):
+        args.extend(['--cwd', meta['worktree']['path']])
     if to == 'gemini' and meta.get('gemini_agent') and meta.get('worktree'):
         args.extend(['--agent-mode', '--cwd', meta['worktree']['path']])
     args.extend(['--name', meta['name'], '--report', meta['report']])
@@ -858,7 +871,8 @@ def command(meta):
         args.append('--no-fast')
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
     if meta.get('model'):
-        args.extend(['--model', meta['model']])
+        # 网关单带标准路由名：旧别名（裸的 kollab-gateway 等）在这里换成 fleet copy 认得的 kollab-gateway-neon。
+        args.extend(['--model', routing.gateway_route(to, meta['model']) or meta['model']])
     return args
 
 
@@ -1519,7 +1533,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         to = 'openai'
         terra = simple = fast = no_fast = luna = high = xhigh = max = low = sol = astra = False
         meta['fallback_deviation'] = fallback
-    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(to or meta['to'], override))
+    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], None if to and to != meta['to'] else meta.get('model')), override))
     text = path.read_text()
     if not keep_brief:
         text = refresh_body(path, meta, text)
@@ -1594,7 +1608,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     text_front = meta.get('stage') == 'brief' and not (meta.get('object') or {}).get('repo')
-    if target == 'gemini' and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
+    if target == 'gemini' and not via_gateway(target, meta.get('model')) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
         meta['gemini_agent'] = True
         if worktree_base is None: worktree_base = ''
     else:
@@ -2607,13 +2621,14 @@ def retry_metadata(path):
 
 def executor_available(name):
     """调遣令是否允许用这个候选。读不到调遣令时按可用处理（与 order.gate 一致）。"""
-    to = routing.CANDIDATES[name]['to']
+    candidate = routing.CANDIDATES[name]
+    to = candidate['to']
     now = order.now_local()
     try:
         orders, _ = order.load(order.order_path(), now)
     except (OSError, order.OrderError, UnicodeDecodeError):
         return True, ''
-    channels = [order.TO_EXECUTOR[to], *({'claude': ['claude-api'], 'gemini': ['gemini']}.get(to, [])), '全局']
+    channels = [candidate.get('channel') or order.TO_EXECUTOR[to], *({'claude': ['claude-api']}.get(to, [])), '全局']
     for channel in channels:
         o = orders.get(channel)
         if o and o.active(now) and o.state == '停用':
@@ -2695,7 +2710,7 @@ def resolve_stage(args):
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'brief' and chosen not in routing.FRONT:
             if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
-                raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，未上线的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
+                raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，不可用的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
             raise ValueError(f'前端单（理解意图、许愿提炼、写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；都不可用时由主会话自己提炼。')
         if stage == 'review' and maker and chosen == maker:
@@ -2718,6 +2733,8 @@ def resolve_stage(args):
             args.tier = candidate['tier']
         if candidate.get('flag'):
             setattr(args, candidate['flag'], True)
+        if candidate.get('model'):
+            args.model = candidate['model']
     # 最终候选定下来之后统一核验权限和动作：显式 --to 和自动选人走同一套，默认值也一样。
     if stage:
         label = {'review': '复审单只读：带 --for 的单', 'brief': '前端单只产出 brief：', 'patrol': '巡检单'}[stage]
@@ -2840,12 +2857,12 @@ def new(args, prepare=False):
         args.to = 'openai'
         for key in ('terra', 'simple', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'low', 'high', 'xhigh', 'max'):
             setattr(args, key, False)
-    deviation = dispatch_gate(args, 'order', lambda: order.gate(args.to, args.override_order))
+    deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order))
     for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
                              ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
                              ('fast', ['gpt']), ('no_fast', ['gpt']),
-                             ('model', ['grok']), ('subagents', ['grok']),
+                             ('model', ['grok', 'gemini']), ('subagents', ['grok']),
                              ('bulk', ['gemini'])]:
         if getattr(args, option) and args.to not in products:
             raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
@@ -2867,6 +2884,8 @@ def new(args, prepare=False):
         gpt_selected = None
         if sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
+    if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model):
+        raise ValueError('--to gemini 的 --model 只接受 Kollab 网关路由名（如 kollab-gateway-neon）；不带 --model 走 agy 订阅。')
     if args.make == 'video' and args.to != 'grok':
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):
@@ -3082,7 +3101,7 @@ def new(args, prepare=False):
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
-            'xhigh': True if (args.to == 'gemini' and not (args.low or args.high)) else args.xhigh,
+            'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID；relaunch/amend 沿用 meta，不另存。
@@ -3104,7 +3123,7 @@ def new(args, prepare=False):
         meta['scenes'] = [name for name, _, _ in scenes]
     # 前端单只产出 brief 文本：没有入口仓库时按文本单跑，不为它建 worktree。
     text_front = meta.get('stage') == 'brief' and not repo
-    if args.to == 'gemini' and args.type not in ('copy', 'translation') and not args.bulk and not text_front:
+    if args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk and not text_front:
         if not repo and not (args.dry_run or args.no_launch or prepare):
             raise ValueError('Gemini 非文案任务需要指定仓库以建立独立 worktree。')
         meta['gemini_agent'] = True
