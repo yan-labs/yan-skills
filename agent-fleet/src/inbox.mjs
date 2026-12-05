@@ -2,11 +2,13 @@
 // 每行 {type:"say"|"stop", text, at, grace?}。
 // 按字节偏移读新行; fs.watch + 1 秒轮询兜底,避免漏事件。
 
-import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync, mkdirSync, readdirSync, readFileSync, linkSync, unlinkSync, fsyncSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync, mkdirSync, readdirSync, readFileSync, linkSync, unlinkSync, fsyncSync, symlinkSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { redactEvidence } from './brief.mjs';
 import { join } from 'node:path';
 
+import { records } from './requests.mjs';
+import { isLiveRecord } from './manager-guard.mjs';
 import { runsDir } from './progress.mjs';
 
 export function inboxPath(runId) {
@@ -36,13 +38,64 @@ export function deferMessage({ runId, taskId, baton, askId, candidateSha, auth, 
   } finally { unlinkSync(temp); }
   return JSON.parse(readFileSync(target, 'utf8'));
 }
+function owner(path) {
+  try { return readlinkSync(path); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+}
+
+function mark(path, runId) {
+  try { symlinkSync(runId, path); }
+  catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+  const fd = openSync(join(path, '..'), 'r');
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+  return true;
+}
+
+export function acknowledgeMail(id, runId) {
+  if (!/^[a-f0-9]{64}$/.test(id) || !runId) throw new Error('需要消息 ID 和当前棒');
+  const base = join(runsDir(), 'deferred-mail', id);
+  if (owner(base + '.claim') !== runId) throw new Error('当前棒未认领该消息');
+  mark(base + '.ack', runId);
+}
+
+export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord) {
+  if (!existsSync(join(runsDir(), 'deferred-mail'))) return;
+  const targetPath = join(runsDir(), runId + '.json');
+  let identity;
+  try { identity = JSON.parse(readFileSync(targetPath, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (!identity.taskId) return;
+  const pending = deferredMessages().filter(row => row.taskId === identity.taskId && row.state === 'unclaimed');
+  if (!pending.length) return;
+  const all = getRecords();
+  const target = all.find(row => row.runId === runId);
+  if (!target?.taskId || !alive(target)) return;
+  const line = all.filter(row => row.taskId === target.taskId && alive(row));
+  if (line.length !== 1) return;
+  const scope = values => JSON.stringify([...(values || [])].sort());
+  for (const row of pending) {
+    const source = all.find(item => item.runId === row.runId);
+    if (!source || !source.cwd || alive(source) || source.taskId !== target.taskId || row.taskId !== target.taskId ||
+        source.cwd !== target.cwd || JSON.stringify(source.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null) ||
+        Boolean(source.review) !== Boolean(target.review) ||
+        (target.candidateSha || null) !== row.candidateSha ||
+        scope(row.auth) !== scope(target.auth) || scope(row.actions) !== scope(target.actions)) continue;
+    if (!mark(join(runsDir(), 'deferred-mail', row.id + '.claim'), runId)) continue;
+    onEntry({type:'say', text: '旧棒 ' + row.runId + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
+      ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
+  }
+}
+
 export function deferredMessages(now = Date.now()) {
   const dir = join(runsDir(), 'deferred-mail');
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => {
     const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
     const ageMs = Math.max(0, now - Date.parse(row.at));
-    return { ...row, ageMs, overdue: ageMs >= 900000 };
+    const base = join(dir, row.id);
+    const claimedBy = owner(base + '.claim');
+    const state = owner(base + '.ack') ? 'acknowledged' : claimedBy ? 'awaiting-receipt' : 'unclaimed';
+    return { ...row, claimedBy, state, ageMs, overdue: state !== 'acknowledged' && ageMs >= 900000 };
   }).sort((a,b) => a.at.localeCompare(b.at));
 }
 
@@ -70,7 +123,7 @@ export function parseInboxLine(line) {
 
 export function ensureInbox(runId) {
   const path = inboxPath(runId);
-  if (!existsSync(path)) writeFileSync(path, '');
+  closeSync(openSync(path, 'a', 0o600));
   return path;
 }
 
@@ -132,8 +185,13 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
   let leftover = '';
   let stopped = false;
 
+  let lastMailCheck = -Infinity;
   const pump = () => {
     if (stopped) return [];
+    if (Date.now() - lastMailCheck >= 15000) {
+      lastMailCheck = Date.now();
+      claimMail(runId, onEntry);
+    }
     const result = readInboxSince(path, offset, leftover);
     offset = result.offset;
     leftover = result.leftover;

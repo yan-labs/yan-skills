@@ -1,3 +1,4 @@
+import { deferredMessages } from './inbox.mjs';
 import { isOrphan } from './waiters.mjs';
 import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -58,6 +59,11 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
   const expired = new Set(lines(join(root, `${id}.asks-expired`)).map(x => x.id));
   let maker;
   const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
+  if (asks.some(a => a.kind !== 'review' && !replies.has(a.id))) {
+    for (const mail of deferredMessages()) {
+      if (mail.runId === id && mail.state === 'acknowledged') replies.add(mail.askId);
+    }
+  }
   let candidates;
   return asks.filter(a => {
     if (!a.id || !a.at || expired.has(a.id)) return false;

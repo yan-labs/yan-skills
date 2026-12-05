@@ -196,7 +196,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       const live = ['running','queued','parked','waiting'].includes(r.status);
       const sameLine = maker?.taskId ? (r.forTaskId || meta?.for_task_id) === maker.taskId : meta?.for === maker?.name;
       const sameCandidate = !maker?.candidateSha || (r.candidateSha || meta?.candidate_sha) === maker.candidateSha;
-      return sameLine && sameCandidate && (live || Date.parse(r.finishedAt) >= entry.at || Date.parse(r.startedAt) >= entry.at);
+      return (r.review || meta?.review) && sameLine && sameCandidate && (live || Date.parse(r.finishedAt) >= entry.at || Date.parse(r.startedAt) >= entry.at);
     }).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0];
     if (associated && !['running','queued','parked','waiting'].includes(associated.status)) return { status: associated.status === 'done' ? 'done' : 'failed', runId: associated.runId, reportPath: associated.reportPath || associated.resultPath };
     if (associated) return null;

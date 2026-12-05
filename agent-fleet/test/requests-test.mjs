@@ -7,7 +7,7 @@ const root = mkdtempSync(join(tmpdir(), 'fleet-requests-'));
 process.env.AGENT_FLEET_RUNS_DIR = root;
 const { pendingFor, linkedReview, records, allPending } = await import('../src/requests.mjs');
 const { deliverSay } = await import('../src/control.mjs');
-const { deferMessage, deferredMessages } = await import('../src/inbox.mjs');
+const { deferMessage, deferredMessages, claimMail, acknowledgeMail } = await import('../src/inbox.mjs');
 const { localCondition, writeYield, parkDeadline, parkTimeoutResult, actionsTerminal, readWaitReceipt, resolveYield } = await import('../src/yield.mjs');
 const put = (name, obj) => writeFileSync(join(root, name), JSON.stringify(obj));
 const maker = {detach:true,runId:'maker',name:'work',status:'running'};
@@ -23,6 +23,29 @@ assert.equal(deferredMessages().filter(r=>r.id===recoveredMail.id).length,1,'per
 assert.equal(actionsTerminal({headSha:'a'.repeat(40),status:'completed',conclusion:'success'},'b'.repeat(40)),null,'different candidate is not passed');
 assert.equal(actionsTerminal({headSha:'a'.repeat(40),status:'completed',conclusion:'failure'},'a'.repeat(40)).status,'failed','failed CI cannot pass');
 
+
+const old = {detach:true,runId:'old',taskId:'line',cwd:root,candidateSha:'a'.repeat(40),status:'done'};
+const next = {...old,runId:'next',status:'running'};
+put('old.json',old);
+put('next.json',next);
+const durable = deferMessage({...old,askId:'decision',text:'read back receipt'});
+const consume = (all, cb) => claimMail('next',cb,()=>all,r=>r.status==='running');
+const unexpected = () => assert.fail('unsafe or duplicate delivery');
+consume([old,{...next,candidateSha:'b'.repeat(40)}],unexpected);
+consume([old,next,{...next,runId:'other'}],unexpected);
+consume([old,{...next,scopeObject:{repo:'different'}}],unexpected);
+let messages = 0;
+consume([old,next],entry=>{assert(entry.text.includes(durable.id)); messages++;});
+assert.equal(messages,1);
+consume([old,next],unexpected);
+assert.equal(deferredMessages().find(r=>r.id===durable.id).state,'awaiting-receipt');
+assert.throws(()=>acknowledgeMail(durable.id,'other'));
+acknowledgeMail(durable.id,'next');
+acknowledgeMail(durable.id,'next');
+put('old.asks',{id:'decision',at:old.startedAt || new Date().toISOString(),kind:'decision'});
+assert.equal(pendingFor('old').length,0);
+assert.equal(deferredMessages().find(r=>r.id===durable.id).state,'acknowledged');
+consume([old,next],unexpected);
 
 put('maker.json',maker);
 const parked = writeYield('maker', {type:'park',until:'reply',say:'检查依赖',timeout:'5s'});
