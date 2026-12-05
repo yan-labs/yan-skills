@@ -2,7 +2,7 @@
 // 正文里的「目标环境」文字不参与授权，只核一致性。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +15,8 @@ try {
   const home = join(scratch, 'home'), repo = join(scratch, 'repo');
   mkdirSync(join(home, '.agents'), { recursive: true }); mkdirSync(join(repo, 'src'), { recursive: true }); mkdirSync(join(repo, '.agent-fleet'));
   writeFileSync(join(repo, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: {
-    'gcp-test-03': { tier: 'test', label: 'GCP 测试机 03' }, 'fu-test': { tier: 'test', label: '本项目 TEST' }, 'fu-prod': { tier: 'prod', label: '生产' } } }));
+    'gcp-test-03': { tier: 'test', label: 'GCP 测试机 03' }, 'fu-test': { tier: 'test', label: '本项目 TEST' }, 'fu-prod': { tier: 'prod', label: '生产' },
+    'fu-test-flow': { tier: 'test', label: '本项目 TEST（按流程发）', mergeBranch: 'test' }, 'bin-test-flow': { tier: 'test', label: 'Bin TEST（按流程发）', mergeBranch: 'test-oversea' } } }));
   const base = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: join(scratch, 'runs'), FLEET_DEFAULT_ON: 'local' };
   for (const key of ['FLEET_STRICT', 'FLEET_BRIEF_GATE', 'FLEET_RUN_ID', 'FLEET_PARENT']) delete base[key];
   const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n分支: feat/evchain\n`;
@@ -54,7 +55,7 @@ try {
     for (const env of modes) {
       refused(preview('dt-none', { auth: 'deploy-test', env }), /deploy-test 必须带 --deploy-target <登记 id>/, '没给目标');
       for (const target of ['GCP 测试机 03', 'gcp-test', 'gcp-test-03 ', 'GCP-TEST-03', 'gcp-test-03,fu-test', 'gcp-test-03、fu-prod', 'fu-test（顺便发生产）', '生产', ''])
-        refused(preview('dt-unreg', { auth: 'deploy-test', target, env }), /不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）/, JSON.stringify(target));
+        refused(preview('dt-unreg', { auth: 'deploy-test', target, env }), /不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）、fu-test-flow（test）、bin-test-flow（test）/, JSON.stringify(target));
       refused(preview('dt-prod-id', { auth: 'deploy-test', target: 'fu-prod', env }), /请补 --auth [a-z,-]*deploy-prod（部署目标 fu-prod 登记为生产或预发；deploy-test 不覆盖）/, '生产目标配测试授权');
       refused(preview('dt-prod-unreg', { auth: 'deploy-prod', target: 'nowhere', env }), /不是本项目登记的部署目标/, 'deploy-prod 给了目标也必须是登记的');
     }
@@ -91,9 +92,112 @@ try {
         }
         // 本项目登记过的目标不受用户级登记影响；用户级的 other-test 在本项目同样不认。
         assert.equal(preview('dt-own', { auth: 'deploy-test', target: 'gcp-test-03', env }).status, 0);
-        refused(preview('dt-own-other', { auth: 'deploy-test', target: 'other-test', env }), /不是本项目登记的部署目标[^\n]*已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）。/, '本项目不认用户级登记');
+        refused(preview('dt-own-other', { auth: 'deploy-test', target: 'other-test', env }), /不是本项目登记的部署目标[^\n]*已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）、fu-test-flow（test）、bin-test-flow（test）。/, '本项目不认用户级登记');
       }
     } finally { rmSync(join(home, '.agent-fleet/project.json'), { force: true }); }
+  });
+
+  test('登记了 mergeBranch 的测试目标：只放行「PR 合入这一条内置测试分支 + 团队流水线」，合并走会核验的命令；没登记的目标照旧不含合入', () => {
+    for (const env of modes) {
+      for (const [target, branch] of [['fu-test-flow', 'test'], ['bin-test-flow', 'test-oversea']]) {
+        const r = preview('dt-flow', { auth: 'deploy-test', target, env, body: `候选版本经 PR 合入 ${branch} 后走流水线。\n` });
+        assert.equal(r.status, 0, target + r.stderr);
+        assert.ok(r.stdout.includes('功能分支开 PR（base 是 `' + branch + '`），用 `fleet-go merge-test-pr dt-flow <PR 号> --head <候选提交完整 SHA>` 合并，再触发团队流水线部署 `' + branch + '` 的分支头'), target);
+        assert.ok(r.stdout.includes('不直接运行 `gh pr merge`'), target);
+        assert.ok(r.stdout.includes('合入 `' + branch + '` 之外的任何环境分支；直接推送任何环境分支（含 `' + branch + '`）；本地构建直发和其他不经团队流水线的部署'), target);
+        assert.match(r.stdout, new RegExp('\\n部署目标: ' + target + '\\n'));
+        assert.doesNotMatch(r.stdout, /\{MERGE_BRANCH\}|\{NAME\}|不含：[^\n]*；合入环境分支；/, '没有未替换的占位符，也不再同时写「不含合入环境分支」');
+      }
+      const plain = preview('dt-noflow', { auth: 'deploy-test', target: 'fu-test', env });
+      assert.equal(plain.status, 0, plain.stderr);
+      assert.match(plain.stdout, /3\. 不含：[^\n]*；合入环境分支；覆盖共享 TEST 上他人正在运行的版本/);
+      assert.doesNotMatch(plain.stdout, /merge-test-pr|触发团队流水线/);
+    }
+  });
+
+  test('mergeBranch 只能是代码里写死的测试分支：登记成 master、buildin 或别的名字、给生产目标声明，登记本身无效', () => {
+    const reg = join(scratch, 'bad-reg');
+    mkdirSync(join(reg, '.agent-fleet'), { recursive: true }); mkdirSync(join(reg, 'src'), { recursive: true });
+    const tryReg = (entry, auth) => {
+      writeFileSync(join(reg, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: { x: entry } }));
+      return go(['new', 'dt-reg', '--to', 'gpt', '--goal', '验证候选版本', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', auth, '--deploy-target', 'x',
+        '--project', reg, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], `## 入口\n仓库: ${reg}\n可写路径: ${reg}/src\n分支: feat/x\n`);
+    };
+    const invalid = /部署目标「x」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，且只能是内置的测试分支 test、test-oversea、ai-dev、ai-dev-oversea 之一/;
+    for (const branch of ['master', 'buildin', 'main', 'buildin-oversea', 'test2', 'Test', 'test ', 'feat/x', '', null, ['test'], 'test; git push -f'])
+      refused(tryReg({ tier: 'test', mergeBranch: branch }, 'deploy-test'), invalid, JSON.stringify(branch));
+    refused(tryReg({ tier: 'prod', mergeBranch: 'test' }, 'deploy-prod'), invalid, '生产目标不能声明');
+    for (const branch of ['test', 'test-oversea', 'ai-dev', 'ai-dev-oversea']) {
+      const ok = tryReg({ tier: 'test', mergeBranch: branch }, 'deploy-test');
+      assert.equal(ok.status, 0, branch + ok.stderr);
+      assert.ok(ok.stdout.includes('（base 是 `' + branch + '`）'), branch);
+    }
+  });
+
+  test('正文明确要合入的分支与登记不一致：new 和 amend 都拒；背景引用、否定、功能分支不算', () => {
+    const wrong = /正文要求合入「(master|buildin|test|main)」，(而本单登记的测试分支是 (test|test-oversea)|而部署目标 \S+ 没有登记可合入的测试分支)。deploy-test 只放行合入登记的那一条内置测试分支/;
+    for (const env of modes) {
+      // 登记的是 test，正文却要合入别的分支。
+      for (const line of ['验证后把 PR 合入 master。', '开 PR：gh pr create --base buildin', '合并到 `master` 分支再发', '最后 merge into main', '合入生产分支 buildin'])
+        refused(preview('dt-merge-wrong', { auth: 'deploy-test', target: 'fu-test-flow', env, body: line + '\n' }), wrong, line);
+      // 登记的是 test-oversea，正文要合入 test：也不一致。
+      refused(preview('dt-merge-cross', { auth: 'deploy-test', target: 'bin-test-flow', env, body: '合入 test 后走流水线。\n' }), wrong, '另一条测试分支');
+      // 目标没登记 mergeBranch，正文却要合入环境分支。
+      refused(preview('dt-merge-noreg', { auth: 'deploy-test', target: 'fu-test', env, body: '把候选合入 test，再走流水线。\n' }), wrong, '没登记却要合入');
+      // 目标写在 --goal 里一样拦。
+      const viaGoal = go(['new', 'dt-merge-goal', '--to', 'gpt', '--goal', '修好后合入 master', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', 'deploy-test', '--deploy-target', 'fu-test-flow',
+        '--project', repo, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], entry, env);
+      refused(viaGoal, wrong, '--goal');
+      // 不算动作的：背景引用、否定、功能分支、与登记一致的合入。
+      for (const line of ['基线是已合入 master 的 #89。', '不要合入 master，也不要直接推送。', '之前已经把它合进 buildin 了，这次只发 TEST。', '先把改动合并到 feat/search 分支。', '候选版本经 PR 合入 test 后走流水线。', '禁止直接合入 master 或 buildin。']) {
+        const ok = preview('dt-merge-ok', { auth: 'deploy-test', target: 'fu-test-flow', env, body: line + '\n' });
+        assert.equal(ok.status, 0, line + ok.stderr);
+      }
+    }
+    // amend：修订里要求合入别的分支，被拒且不落盘。
+    const made = preview('dt-merge-amend', { auth: 'deploy-test', target: 'fu-test-flow', body: '候选版本经 PR 合入 test 后走流水线。\n', mode: '--no-launch' });
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const file = join(dir, 'dt-merge-amend.brief.md'), before = readFileSync(file, 'utf8');
+    const amend = message => go(['amend', 'dt-merge-amend', message, '--on', 'local', '--local-reason', 'test']);
+    for (const message of ['改一下：验证后合入 master', '顺便把 PR 的 base 换掉：--base buildin']) {
+      const r = amend(message);
+      assert.equal(r.status, 1, message + r.stderr);
+      assert.match(r.stderr, wrong, message);
+      assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
+    }
+    assert.equal(amend('背景补充：master 上已合入的 #89 不用再管，照旧合入 test').status, 0);
+  });
+
+  test('执行前核验 PR base：merge-test-pr 只在 PR 的 base 是登记的测试分支、头是候选提交时才合并', () => {
+    const bin = join(scratch, 'fake-bin'), calls = join(scratch, 'gh-calls.log');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$@" >> "${calls}"\nif [ "$2" = "view" ]; then [ -n "$FAKE_VIEW_FAIL" ] && { echo "not found" >&2; exit 1; }; printf '{"baseRefName":"%s","headRefOid":"%s","state":"%s"}' "$FAKE_BASE" "$FAKE_HEAD" "\${FAKE_STATE:-OPEN}"; exit 0; fi\nexit 0\n`);
+    chmodSync(join(bin, 'gh'), 0o755);
+    const sha = 'a'.repeat(40), other = 'b'.repeat(40);
+    for (const [name, target] of [['mt-flow', 'fu-test-flow'], ['mt-plain', 'fu-test']])
+      assert.equal(preview(name, { auth: 'deploy-test', target, body: '发布候选版本。\n', mode: '--no-launch' }).status, 0);
+    assert.equal(preview('mt-prod', { auth: 'deploy-prod', target: 'fu-prod', body: '回滚条件：冒烟失败\n', mode: '--no-launch' }).status, 0);
+    const merge = (name, fake, args = ['12', '--head', sha]) => { writeFileSync(calls, ''); return go(['merge-test-pr', name, ...args], '', { PATH: bin + ':' + process.env.PATH, FAKE_BASE: 'test', FAKE_HEAD: sha, ...fake }); };
+    const merged = () => readFileSync(calls, 'utf8').split('\n').filter(line => line.startsWith('pr merge'));
+    // 正例：base 是登记的 test，头是候选提交。
+    const ok = merge('mt-flow', {});
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(merged(), [`pr merge 12 --merge --match-head-commit ${sha}`]);
+    assert.match(ok.stdout, /已核验：PR #12 的 base 是 test，头是候选提交/);
+    // 反例：base 不是登记的那条（哪怕是另一条内置测试分支）、头不一致、PR 已关、读不到 PR：都不合并。
+    for (const [fake, pattern] of [[{ FAKE_BASE: 'master' }, /PR #12 的 base 是 master，本单只放行合入 test：未合并/], [{ FAKE_BASE: 'test-oversea' }, /base 是 test-oversea，本单只放行合入 test：未合并/],
+      [{ FAKE_HEAD: other }, /和候选提交 a{40} 不一致：未合并/], [{ FAKE_STATE: 'MERGED' }, /不是打开状态（MERGED），未合并/], [{ FAKE_VIEW_FAIL: '1' }, /读不到 PR #12，未合并/]]) {
+      const r = merge('mt-flow', fake);
+      assert.equal(r.status, 1, JSON.stringify(fake) + r.stderr); assert.match(r.stderr, pattern, JSON.stringify(fake));
+      assert.deepEqual(merged(), [], JSON.stringify(fake) + '：没有执行合并');
+    }
+    // 反例：目标没登记 mergeBranch、不是 deploy-test 单、SHA 不完整：连 PR 都不去读。
+    for (const [name, args, pattern] of [['mt-plain', undefined, /部署目标 fu-test 没有登记可合入的测试分支/], ['mt-prod', undefined, /没有 deploy-test 授权，不能用这条命令合并/], ['mt-flow', ['12', '--head', 'abc123'], /--head 要写候选提交的完整 40 位 SHA/]]) {
+      const r = merge(name, {}, args);
+      assert.equal(r.status, 1, name + r.stderr); assert.match(r.stderr, pattern, name);
+      assert.equal(readFileSync(calls, 'utf8'), '', name + '：没有调用 gh');
+    }
   });
 
   test('amend 同一道闸：修订里写别的目标被拒且不落盘；换目标必须连授权一起给，仍按登记核对', () => {
