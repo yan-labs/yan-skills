@@ -2677,6 +2677,10 @@ def new(args, prepare=False):
     if temporary_cwd:
         print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
     task_id = getattr(args, 'task_id', None) or (retry or {}).get('task_id') or inherited_task_id or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
+    candidate_sha = getattr(args, 'candidate_sha', None) or (retry or {}).get('candidate_sha')
+    if candidate_sha and not re.fullmatch(r'[a-fA-F0-9]{40}', candidate_sha):
+        raise ValueError('--candidate-sha 必须是完整 40 位提交 SHA')
+    candidate_sha = candidate_sha.lower() if candidate_sha else None
     for_task_id = None
     if args.for_name:
         try:
@@ -2697,7 +2701,7 @@ def new(args, prepare=False):
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
-            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id}
+            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'candidate_sha': candidate_sha}
     if getattr(args, 'adopt', None):
         adopt_runs = [item.strip() for item in args.adopt.split(',') if item.strip()]
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
@@ -2867,6 +2871,7 @@ def build_parser():
     p.add_argument('--type', type=str.lower, help='任务类型，记入账本：work|review|research|copy|media|orchestrate|judge|ops 等')
     p.add_argument('--for', dest='for_name', help='本单复核的任务名，记入账本做 maker/checker 配对')
     p.add_argument('--adopt', help='总管换棒：接管已结束旧棒（runId 或任务名，逗号分隔）的在途子单与未答求助')
+    p.add_argument('--candidate-sha', help='冻结候选的完整提交 SHA；复核须与 maker 候选一致')
     p.add_argument('--task-id', dest='task_id', help='显式指定任务 ID，用于改名重派或换班归并到同一任务')
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')

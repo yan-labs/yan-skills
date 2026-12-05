@@ -47,7 +47,8 @@ export function linkedReview(ask, maker, reviewRecords = records(), readMeta = j
   return reviewRecords.filter(r => {
     if (!(Date.parse(r.startedAt) >= Date.parse(ask.at))) return false;
     const meta = r.briefPath && readMeta(r.briefPath.replace(/\.md$/, '.json'));
-    return meta?.review && meta.for === maker?.name;
+    return meta?.review && (maker?.taskId ? (r.forTaskId || meta.for_task_id) === maker.taskId : meta.for === maker?.name) &&
+      (!maker?.candidateSha || (r.candidateSha || meta.candidate_sha) === maker.candidateSha);
   }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
 }
 export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json) {

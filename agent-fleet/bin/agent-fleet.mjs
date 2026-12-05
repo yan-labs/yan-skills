@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deferredMessages } from '../src/inbox.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -66,6 +67,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回
+  fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列全部未答信号及年龄
   fleet signal --kind resource|decision|challenge "说明"
   fleet review-request --repo owner/repo --range base..head [--range base..head] --focus "重点"
@@ -365,7 +367,8 @@ function cmdSay(argv) {
   const spec = positionals[0];
   const text = positionals.slice(1).join(' ').trim();
   try {
-    const { runId, mode, redirectedFrom } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
+    const { runId, mode, redirectedFrom, deferred, messageId } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
+    if (deferred) { console.log(`已保存待核对消息 ${messageId}（${runId} 无已核实接收者，尚未投递）`); process.exitCode = 2; return; }
     const note = mode === 'steer' ? '（优先同轮 steer；接受不等于立即执行，失败尝试续会话）'
       : mode === 'resume' ? '（已排队，当前轮结束后续会话）' : '';
     console.log(`已投递到 ${runId}${note}${redirectedFrom ? `（${redirectedFrom} 已结束并由该棒接管，已转投）` : ''}`);
@@ -790,6 +793,10 @@ async function main() {
       case 'adopt': {
         const { flags, positionals } = splitShortArgs(rest);
         console.log(JSON.stringify(adopt(currentRun(flags), positionals, { manager: true })));
+        break;
+      }
+      case 'mailbox': {
+        console.log(JSON.stringify(deferredMessages(), null, 2));
         break;
       }
       case 'asks': {

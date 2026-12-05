@@ -11,7 +11,7 @@ import { appendInbox } from '../src/inbox.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceResult } from '../src/verdict.mjs';
 import { runCode } from '../src/code-runner.mjs';
-import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, completedStageIndices, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation } from '../src/code-continue.mjs';
+import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, completedStageIndices, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, observationId } from '../src/code-continue.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence } from '../src/brief.mjs';
 import { splitShortArgs } from '../src/shortcuts.mjs';
 
@@ -604,7 +604,7 @@ try {
   for (const [mode, owner, options, turns, verdict] of [
     ['named-empty-zero', '本单', {}, 2, 'ok'],
     ['named-empty-missing', '本单', {}, 2, 'ok'],
-    ['named-empty-unmet', '本单', {}, 2, 'partial'],
+    ['named-empty-unmet', '本单', {}, 4, 'partial'],
     ['named-empty-stuck', '本单', {}, 2, 'needs-review'],
     ['named-empty-disabled', '本单', { noContinue: true }, 1, 'needs-review'],
     ['named-empty-external', '派单方', {}, 1, 'ok'],
@@ -621,9 +621,10 @@ try {
     assert.equal(trace.filter(event => event.method === 'thread/start').length, 1, mode);
     assert(starts.every(event => event.params.threadId === 'same-thread'), mode);
     assert.equal(result.continueCount, turns - 1, mode);
-    assert.equal(result.continueRequired, false, mode);
+    assert.equal(result.continueRequired, mode === 'named-empty-unmet', mode);
     assert.equal(result.acceptance.verdict, verdict, mode);
-    if (turns === 2) {
+    if (mode === 'named-empty-unmet') assert.notEqual(buildBrief(result).verdict, 'ok', mode);
+    if (turns >= 2) {
       const recovery = starts[1].params.input[0].text;
       assert.match(recovery, /「## 结论」标题下、下一节之前单独写一行，格式为「Vn｜状态｜证据或原因」/);
       if (mode === 'named-empty-zero') {
@@ -839,6 +840,14 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   }
   const reportBefore = { head: 'same', files: 'same', report: 'old' };
   assert.equal(continuationProgress(reportBefore, { ...reportBefore, report: 'new' }).progress, false);
+  assert.equal(continuationProgress({ ...reportBefore, observationCount: 1 }, { ...reportBefore, observationCount: 2 }).evidence, true);
+  assert.equal(continuationProgress({ ...reportBefore, observationCount: 2 }, { ...reportBefore, observationCount: 2, report: 'rewritten' }).progress, false);
+  const ci = { command:'gh run view 123 --json headSha,status,conclusion',exitCode:0 };
+  const ciObs = (status, noise) => observationId({...ci,aggregatedOutput:JSON.stringify({headSha:'a'.repeat(40),status,conclusion:null,noise})});
+  assert.equal(ciObs('queued',1),ciObs('queued',2),'irrelevant output churn is not evidence');
+  assert.notEqual(ciObs('queued',1),ciObs('in_progress',1),'CI status change is observable');
+
+
   const style = readFileSync(new URL('../skill/templates/blocks/executor-guide.md', import.meta.url), 'utf8');
   assert.deepEqual(continuationRules(completeReport, style + '\n验收：本地测试通过。不提交、不部署。'), []);
   assert.deepEqual(continuationRules({ conclusion: '完成', report: '## 结论与判断\n完成。\n## 改动与证据\n测试通过。', head: 'same', files: 'same' }, style + '\n验收：本地测试通过。'), []);

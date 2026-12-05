@@ -2,13 +2,48 @@
 // 每行 {type:"say"|"stop", text, at, grace?}。
 // 按字节偏移读新行; fs.watch + 1 秒轮询兜底,避免漏事件。
 
-import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync, mkdirSync, readdirSync, readFileSync, linkSync, unlinkSync, fsyncSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { redactEvidence } from './brief.mjs';
 import { join } from 'node:path';
 
 import { runsDir } from './progress.mjs';
 
 export function inboxPath(runId) {
   return join(runsDir(), `${runId}.inbox`);
+}
+
+// Terminal deliveries without a live, verified recipient are retained, never
+// automatically injected as execution instructions. A separate directory keeps
+// these receipts out of the old run inbox and its implicit reply semantics.
+export function deferMessage({ runId, taskId, baton, askId, candidateSha, auth, actions, text }) {
+  const dir = join(runsDir(), 'deferred-mail');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const safe = redactEvidence(text);
+  const id = createHash('sha256').update(JSON.stringify([runId, taskId ?? null, askId ?? null, candidateSha ?? null, safe])).digest('hex');
+  const target = join(dir, id + '.json');
+  const temp = join(dir, randomUUID() + '.tmp');
+  const record = { id, runId, taskId: taskId ?? null, baton: baton ?? null, askId: askId ?? null,
+    candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed' };
+  const fd = openSync(temp, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, JSON.stringify(record) + '\n'); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    try { linkSync(temp, target); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const dirFd = openSync(dir, 'r');
+    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+  } finally { unlinkSync(temp); }
+  return JSON.parse(readFileSync(target, 'utf8'));
+}
+export function deferredMessages(now = Date.now()) {
+  const dir = join(runsDir(), 'deferred-mail');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => {
+    const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+    const ageMs = Math.max(0, now - Date.parse(row.at));
+    return { ...row, ageMs, overdue: ageMs >= 900000 };
+  }).sort((a,b) => a.at.localeCompare(b.at));
 }
 
 /** 解析一行 JSONL。空行、非法 JSON、未知 type 都返回 null。 */
