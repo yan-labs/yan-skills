@@ -64,6 +64,18 @@ const reset = () => writeFileSync(calls, '');
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log('PASS - '+name); }
 try {
+  test('许愿块默认拼入所有派单，可显式关闭且关闭参数传给 fleet code', () => {
+    for (const to of ['gpt', 'grok', 'gemini']) {
+      const r = run(['new', 'ambition-' + to, '--to', to, '--goal', '性能优化', '--dry-run']);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal((r.stdout.match(/## 许愿式高目标/g) || []).length, 1);
+      assert.match(r.stdout, /先实测当前基线/);
+    }
+    const r = run(['new', 'mechanical', '--to', 'gpt', '--goal', '机械操作', '--no-ambition', '--dry-run']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /## 许愿式高目标/);
+    assert.match(r.stderr, /--no-ambition/);
+  });
   test('status 忽略无 runId 和损坏的本地 JSON',()=> {
     const runs=join(temp,'status-local-runs'); mkdirSync(runs);
     writeFileSync(join(runs,'quota.json'),JSON.stringify({status:'done'}));
@@ -402,7 +414,7 @@ try {
       assert.equal(next.row.readonly,readonly);
       assert.equal(next.row.state,readonly?'running':'queued');
     }
-    { const amended=readFileSync(briefPath,'utf8'); assert.equal((amended.match(/## 最新补充（/g)||[]).length,1); assert.match(amended,/现在执行写代码任务[\s\S]*（较早补充 [^）]+）[\s\S]*现在只做复核/,'多次补充都保留，最新在前'); }
+    { const amended=readFileSync(briefPath,'utf8'); assert.equal((amended.match(/## 当前有效口径（/g)||[]).length,1,'续做口径只有一节'); assert.doesNotMatch(amended,/较早补充|## 最新补充/,'旧口径不留在正文'); }
     writeFileSync(states,'[]');
     const metadata=JSON.parse(readFileSync(briefPath.replace(/\.md$/,'.json'),'utf8'));
     metadata.actions=['只读'];writeFileSync(briefPath.replace(/\.md$/,'.json'),JSON.stringify(metadata));
@@ -414,15 +426,17 @@ try {
     const r=run(['new','--to','gpt','one','--goal','覆盖']); assert.equal(r.status,1); assert.match(r.stderr,/amend/); assert.equal(readFileSync(path,'utf8'),original);
     assert.match(r.stderr,/fleet-go relaunch one\n/); assert.match(r.stderr,/one-2/);
   });
-  test('amend 干净覆写最新补充、历史归档、不重复', () => {
+  test('amend 用单节「当前有效口径」覆盖旧口径、历史归档、不重复、不吞后面的正文', () => {
     for(const message of ['第一处要求','第二处要求','第二处要求']) assert.equal(run(['amend','one',message]).status,0);
     const revised=readFileSync(path,'utf8');
     const historyFile = path.replace(/\.brief\.md$/, '.brief.history.md');
     assert.ok(existsSync(historyFile), 'amend 生成 history 归档');
     assert.match(readFileSync(historyFile,'utf8'), /第一处要求/);
-    assert.match(revised,/## 最新补充（[^\n]+）\n第二处要求\n\n（较早补充 [^）]+）第一处要求\n/);
-    assert.equal((revised.match(/## 最新补充（/g)||[]).length, 1);
-    assert.equal(revised.replace(/\n## 最新补充（[^\n]+）\n[\s\S]*?第一处要求\n\n/,''),original);
+    assert.match(revised,/## 当前有效口径（[^\n]+）\n第二处要求\n\n（本节是最新的业务口径[^\n]+不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝[^\n]+\.brief\.history\.md）\n/);
+    assert.doesNotMatch(revised, /冲突时以本节为准/, '修订口径不能声称压过授权');
+    assert.doesNotMatch(revised,/第一处要求/,'被覆盖的旧口径只在归档里');
+    assert.equal((revised.match(/## 当前有效口径（/g)||[]).length, 1);
+    assert.equal(revised.replace(/\n## 当前有效口径（[^\n]+）\n[\s\S]*?\.brief\.history\.md）\n\n/,''),original,'覆盖只换口径节，其余正文一字不动');
     assert.equal(run(['lint',path]).status,0);
   });
   const state=()=>writeFileSync(states,JSON.stringify([{runId:'fake-run',name:'one',briefPath:path,status:'running',duration:'3m',launchDetached:true}]));
@@ -570,7 +584,8 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const annotated = strict('部署（生产数据删除）、只读', '## 入口\n仓库：/tmp（说明）\n可写路径：/tmp/example(说明)\n', ['--auth','local-commit,deploy-prod']);
     assert.equal(annotated.status,0); assert.match(annotated.stderr,/命中「删除」/);
     assert.equal(strict('本地提交',entry,['--auth','local-commit']).status,0);
-    assert.equal(strict('推送 / 部署',entry,['--auth','local-commit,deploy-prod']).status,0);
+    assert.equal(strict('推送 / 部署',entry+'分支：release\n',['--auth','local-commit,deploy-prod']).status,0);
+    assert.match(strict('推送 / 部署',entry,['--auth','local-commit,deploy-prod']).stderr,/入口缺少分支/);
     assert.equal(strict('付费',entry,['--auth','paid']).status,0);
     for (const [action, body, opts, expected] of [
       ['只读','## 入口\n仓库：relative',[],/绝对路径/],
@@ -623,7 +638,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
 
     for (const strict of [false, true]) {
       for (const [action, auth] of [['推送','local-commit'], ['部署','deploy-prod'], ['付费','paid']]) {
-        const r = preview('risk-declared', action, entry + `可写路径：${temp}/project\n`, strict);
+        const r = preview('risk-declared', action, entry + `分支：feat/risk\n可写路径：${temp}/project\n`, strict);
         assert.equal(r.status, 1, action + r.stderr);
         assert.match(r.stderr, new RegExp('--auth .*' + auth));
       }
@@ -744,7 +759,7 @@ except ValueError:
     assert.equal(r.status,0,r.stderr);
     r=run(['amend',name,'删除测试数据','--say']);
     assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/命中「删除」/);
-    assert.match(readFileSync(file,'utf8'), /## 最新补充（[^\n]*\n删除测试数据/);
+    assert.match(readFileSync(file,'utf8'), /## 当前有效口径（[^\n]*\n删除测试数据/);
     r=run(['amend',name,'继续','--say','--action','部署']);
     assert.equal(r.status,1,r.stderr); assert.match(r.stderr,/--auth .*deploy-prod/);
     writeFileSync(states,'[]');
@@ -1290,7 +1305,7 @@ except ValueError:
     assert.equal(run(['amend','refresh','修订甲']).status,0);
     writeFileSync(bodyFile,'新正文 B\n仓库: /tmp\n');
     reset(); r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.match(r.stdout,/已按 .*refresh\.body\.md 更新 brief 正文/);
-    const text=readFileSync(bp,'utf8'); assert.match(text,/新正文 B/); assert.doesNotMatch(text,/旧正文 A/); assert.match(text,/最新补充（[^\n]+）\n修订甲/); assert.equal(JSON.parse(readFileSync(bp.replace(/\.md$/,'.json'),'utf8')).object.repo, '/tmp');
+    const text=readFileSync(bp,'utf8'); assert.match(text,/新正文 B/); assert.doesNotMatch(text,/旧正文 A/); assert.match(text,/当前有效口径（[^\n]+）\n修订甲/); assert.equal(JSON.parse(readFileSync(bp.replace(/\.md$/,'.json'),'utf8')).object.repo, '/tmp');
     assert.equal(history().at(-1).args[0],'code');
     r=run(['relaunch','refresh']); assert.equal(r.status,7); assert.doesNotMatch(r.stdout,/更新 brief 正文/);
     // 换班重派：缺执行共识的旧 brief 自动补上，已有的不重复。

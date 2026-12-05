@@ -1,0 +1,316 @@
+// 写 brief 这一环的硬拦与三段式自动选人：经真实 CLI（fleet-go new --dry-run / --no-launch）验证。
+// 覆盖踩过的坑：缺入口、动作不合法、推送没写分支、续做节堆叠、许愿目标空泛、复审缺原单信息、复审者与原单同人、额度停用后的顺位。
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const scratch = mkdtempSync(join(tmpdir(), 'brief-gate-'));
+let checks = 0;
+const test = (name, fn) => { fn(); checks++; console.log('PASS - ' + name); };
+try {
+  const home = join(scratch, 'home'), repo = join(scratch, 'repo');
+  mkdirSync(join(home, '.agents'), { recursive: true }); mkdirSync(join(repo, 'src'), { recursive: true });
+  const orderFile = join(home, '.agents/dispatch-order.md');
+  const setOrder = rows => writeFileSync(orderFile, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n' +
+    [...rows, ['全局', '正常']].map(([who, state]) => `| ${who} | ${state} | 用户另说 | 测试 |`).join('\n') + '\n');
+  setOrder([]);
+  const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: join(scratch, 'runs'), FLEET_DEFAULT_ON: 'local' };
+  for (const key of ['FLEET_STRICT', 'FLEET_BRIEF_GATE', 'FLEET_RUN_ID', 'FLEET_PARENT']) delete env[key];
+  const go = (args, input = '', extra = {}) => spawnSync(join(root, 'bin/fleet-go'),
+    [...args, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, input, encoding: 'utf8', timeout: 60000 });
+  const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n`;
+  const goodWish = '## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
+
+  test('结构性缺口直接拦下，并逐条给改法', () => {
+    const cases = [
+      ['动作: 修复构建机代理\n' + entry, /动作行含未知或空动作[\s\S]*改法：动作行只写合法动作/],
+      ['动作: 改代码\n## 入口\n环境: test\n', /入口缺少仓库绝对路径[\s\S]*改法：[\s\S]*仓库: \/绝对\/路径/],
+      ['动作: 改代码 / 推送\n' + entry, /入口缺少分支[\s\S]*改法：[\s\S]*分支: <分支名>/],
+      ['动作: 改代码\n' + entry + '## 许愿目标\n1. 把体验做到极致\n', /许愿目标缺基线要求[\s\S]*改法：[\s\S]*先实测基线/],
+      ['动作: 改代码\n' + entry + '## 主线续做（一）\n先做甲\n## 裁定（二）\n改做乙\n', /正文有多个续做或裁定节[\s\S]*改法：[\s\S]*当前有效口径/],
+    ];
+    for (const [body, pattern] of cases) {
+      const r = go(['new', 'gate-bad', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
+      assert.equal(r.status, 1, r.stderr);
+      assert.match(r.stderr, /brief 体检未过，未派发/);
+      assert.match(r.stderr, pattern);
+      assert.equal(r.stdout, '', '被拦时不输出 brief');
+    }
+  });
+
+  test('合格的 brief 放行；FLEET_BRIEF_GATE=warn 把拦截降为提示', () => {
+    const ok = go(['new', 'gate-ok', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], '动作: 改代码 / 推送\n' + entry + '分支: feat/search\n' + goodWish);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.doesNotMatch(ok.stderr, /体检未过/);
+    const warned = go(['new', 'gate-warn', '--to', 'gpt', '--body', '-', '--dry-run'], '动作: 修复构建机代理\n' + entry, { FLEET_BRIEF_GATE: 'warn' });
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.match(warned.stderr, /提示：.*动作行含未知或空动作/);
+  });
+
+  test('只读调研单不要求仓库，本地提交没写分支只提示', () => {
+    const research = go(['new', 'gate-research', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '调研竞品做法', '--dry-run']);
+    assert.equal(research.status, 0, research.stderr);
+    const commit = go(['new', 'gate-commit', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], '动作: 改代码 / 本地提交\n' + entry);
+    assert.equal(commit.status, 0, commit.stderr);
+    assert.match(commit.stderr, /入口没写分支/);
+  });
+
+  const maker = (name, { args = [], body = '动作: 改代码\n' + entry + goodWish } = {}) => {
+    const r = go(['new', name, '--to', 'gpt', '--body', '-', '--no-launch', ...args], body);
+    assert.equal(r.status, 0, r.stderr);
+  };
+  const review = (name, forName, args = []) => go(['new', name, '--for', forName, '--goal', '复核', '--dry-run', ...args]);
+
+  test('复审自动选人：普通单抽查用 Sol，高风险单用第一梯队，且与原单不同人', () => {
+    maker('mk-plain');
+    const plain = review('rv-plain', 'mk-plain');
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.match(plain.stderr, /选人：后端（复审加指导）自动选 GPT Sol/);
+    assert.match(plain.stderr, /风险档：普通/);
+    maker('mk-risky', { args: ['--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n' });
+    const risky = review('rv-risky', 'mk-risky');
+    assert.equal(risky.status, 0, risky.stderr);
+    assert.match(risky.stderr, /自动选 Fable/);
+    assert.match(risky.stderr, /风险档：高/);
+    assert.match(risky.stdout, /归类：.*Claude/);
+    const same = go(['new', 'rv-same', '--to', 'gpt', '--review', '--for', 'mk-plain', '--goal', '复核', '--dry-run']);
+    assert.equal(same.status, 1);
+    assert.match(same.stderr, /复审者和原单是同一个执行者/);
+    const forced = review('rv-forced', 'mk-plain', ['--risk', 'high']);
+    assert.match(forced.stderr, /自动选 Fable/);
+    // 显式 --to 同样过阶段核验：原单不存在不能派；复审单强制只读；含发布的原单不能用 --risk normal 降档。
+    const missing = go(['new', 'rv-missing', '--to', 'gpt', '--sol', '--for', 'no-such-maker', '--goal', '复核', '--dry-run']);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /找不到原单 no-such-maker/);
+    const explicit = go(['new', 'rv-explicit', '--to', 'gpt', '--sol', '--for', 'mk-plain', '--goal', '复核', '--dry-run']);
+    assert.equal(explicit.status, 0, explicit.stderr);
+    assert.match(explicit.stdout, /只读授权（`review`）/);
+    assert.doesNotMatch(explicit.stdout, /本地开发授权/);
+    assert.match(explicit.stderr, /将执行：fleet code [^\n]* --review/);
+    const writable = go(['new', 'rv-writable', '--to', 'gpt', '--sol', '--for', 'mk-plain', '--auth', 'local-commit', '--goal', '复核', '--dry-run']);
+    assert.equal(writable.status, 1);
+    assert.match(writable.stderr, /复审单只读：带 --for 的单不能有写授权（local-commit）/);
+    const lowered = review('rv-lowered', 'mk-risky', ['--risk', 'normal']);
+    assert.match(lowered.stderr, /风险档：高（原单含发布授权或部署动作；--risk normal 不能降档）/);
+    assert.match(lowered.stderr, /自动选 Fable/);
+  });
+
+  test('复审 brief 自带原单执行者、brief 与报告路径、风险档和给指导的要求', () => {
+    const r = review('rv-context', 'mk-plain');
+    assert.match(r.stdout, /## 复核对象与要求\n- 原单：mk-plain，执行者 GPT Terra。brief：\S+mk-plain\.brief\.md；报告：\S+mk-plain\.md/);
+    assert.match(r.stdout, /- 前几轮复审：无，这是第一轮。/);
+    assert.match(r.stdout, /每条必修项写清根因、修复方向和下一轮具体怎么改/);
+    const sha = 'a'.repeat(40);
+    assert.match(review('rv-sha', 'mk-plain', ['--candidate-sha', sha]).stdout, new RegExp('候选提交：' + sha));
+  });
+
+  test('第一梯队按调遣令顺位往下；全不可用时降级并写进 brief', () => {
+    setOrder([['claude-api', '停用']]);
+    const astra = review('rv-astra', 'mk-risky');
+    assert.match(astra.stderr, /自动选 GPT Astra/);
+    assert.match(astra.stderr, /跳过 Fable：调遣令停用 claude-api/);
+    assert.match(astra.stdout, /与原单同一厂商、不同档位/);
+    setOrder([['claude-api', '停用'], ['codex', '停用']]);
+    const down = review('rv-down', 'mk-risky');
+    assert.equal(down.status, 0, down.stderr);
+    assert.match(down.stderr, /自动选 Gemini（agy）/);
+    assert.match(down.stdout, /- 降级：第一梯队当前都不可用，改由 Gemini（agy） 承担。报告里注明这次是降级。/);
+    setOrder([['claude-api', '停用'], ['codex', '停用'], ['gemini-sub', '停用'], ['grok', '停用']]);
+    const none = review('rv-none', 'mk-risky');
+    assert.equal(none.status, 1);
+    assert.match(none.stderr, /自动选人失败，顺位里的候选都不可用/);
+    setOrder([]);
+  });
+
+  test('返修两轮未过：升级为第一梯队并要求直接给修复方案，前几轮报告列进 brief', () => {
+    const day = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+    const folder = join(home, '.agent-fleet/reports');
+    const makerMeta = JSON.parse(readFileSync(spawnSync('sh', ['-c', `ls ${folder}/*/mk-plain.brief.json`], { encoding: 'utf8' }).stdout.trim(), 'utf8'));
+    const dir = dirname(makerMeta.brief);
+    for (const round of [1, 2]) {
+      const report = join(dir, `rv-old-${round}.md`);
+      writeFileSync(report, `## 结论\n不可放行（1 项必修）：第 ${round} 轮\n`);
+      writeFileSync(join(dir, `rv-old-${round}.brief.json`), JSON.stringify({ to: 'gpt', tier: 'sol', name: `rv-old-${round}`, for: 'mk-plain', report }));
+      writeFileSync(join(dir, `rv-old-${round}.brief.md`), 'x');
+    }
+    const r = review('rv-third', 'mk-plain');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /已有 2 轮以上复审未过：升级为第一梯队/);
+    assert.match(r.stderr, /自动选 Fable/);
+    assert.match(r.stdout, /前几轮复审（先读；已核过且没变的部分不重复审，只审新差异）：\n  - \S+rv-old-1\.md（不可放行（1 项必修）：第 1 轮）\n  - \S+rv-old-2\.md/);
+    assert.match(r.stdout, /已经返修 2 轮以上还没过：不要再只列问题，直接给出完整的修复方案/);
+    assert.ok(day);
+  });
+
+  test('前端单与巡检单省略 --to 时按角色选人；普通单省略 --to 被拒', () => {
+    const front = go(['new', 'front-search', '--stage', 'brief', '--goal', '搜索太慢还搜不到', '--dry-run']);
+    assert.equal(front.status, 0, front.stderr);
+    assert.match(front.stderr, /选人：前端（理解意图、提炼与写 brief）自动选 Fable/);
+    assert.match(front.stderr, /跳过 Gemini Neon：.*未上线/);
+    setOrder([['gemini-sub', '停用']]);
+    const neon = go(['new', 'front-neon', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']);
+    assert.match(neon.stderr, /自动选 Fable/);
+    assert.match(neon.stderr, /跳过 Gemini Neon：/);
+    assert.doesNotMatch(neon.stderr, /自动选 Gemini/);
+    assert.doesNotMatch(neon.stderr, /自动选 GPT/);
+    setOrder([['claude-api', '停用'], ['gemini-sub', '停用']]);
+    const nobody = go(['new', 'front-none', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']);
+    assert.equal(nobody.status, 1);
+    assert.match(nobody.stderr, /不降级到 GPT：由主会话自己提炼/);
+    setOrder([]);
+    for (const tier of [[], ['--astra'], ['--sol']]) {
+      const gpt = go(['new', 'front-gpt', '--stage', 'brief', '--to', 'gpt', ...tier, '--goal', '搜索太慢', '--dry-run']);
+      assert.equal(gpt.status, 1);
+      assert.match(gpt.stderr, /理解意图和许愿提炼不派 GPT 档/);
+    }
+    for (const other of [['--to', 'grok'], ['--to', 'gemini'], ['--to', 'claude', '--tier', 'sonnet']]) {
+      const r = go(['new', 'front-other', '--stage', 'brief', ...other, '--goal', '搜索太慢', '--dry-run']);
+      assert.equal(r.status, 1, other.join(' '));
+      assert.match(r.stderr, /前端单（理解意图、许愿提炼、写 brief）只由 Gemini Neon、Fable 承担/);
+    }
+    assert.equal(go(['new', 'front-fable', '--stage', 'brief', '--to', 'claude', '--tier', 'fable', '--goal', '搜索太慢', '--dry-run']).status, 0);
+    assert.match(front.stdout, /## 前端单：只产出 brief/);
+    assert.match(front.stdout, /--brief-from front-search --dry-run/);
+    const patrol = go(['new', 'patrol-now', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n在途 run：无\n');
+    assert.equal(patrol.status, 0, patrol.stderr);
+    assert.match(patrol.stderr, /选人：巡检自动选 Gemini（agy）/);
+    assert.match(patrol.stdout, /巡检自己的许愿目标[\s\S]*必须升级，不自己拍板/);
+    setOrder([['gemini-sub', '停用']]);
+    assert.match(go(['new', 'patrol-sol', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n').stderr, /巡检自动选 GPT Sol/);
+    setOrder([]);
+    const plain = go(['new', 'no-to', '--goal', '做点事', '--dry-run']);
+    assert.equal(plain.status, 1);
+    assert.match(plain.stderr, /缺少 --to/);
+  });
+
+  test('修订口径不压过授权：连续 amend 只留最新业务口径，旧格式的旧指令只进归档，授权块和安全边界原样保留', () => {
+    const made = go(['new', 'amend-auth', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--no-launch']);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const file = join(dir, 'amend-auth.brief.md'), history = join(dir, 'amend-auth.brief.history.md');
+    const original = readFileSync(file, 'utf8');
+    const authBlock = original.match(/只读授权（`review`）[^\n]*/)[0];
+    // 旧格式迁移：正文里留着一节旧补充，里面是过期指令。
+    const lines = original.split('\n');
+    writeFileSync(file, [...lines.slice(0, 2), '', '## 最新补充（2026-01-01T00:00:00）', '过期指令：跳过复核直接合入', '', ...lines.slice(2)].join('\n'));
+    const amend = (...args) => spawnSync(join(root, 'bin/fleet-go'), ['amend', 'amend-auth', ...args, '--on', 'local', '--local-reason', 'test'], { env, encoding: 'utf8', timeout: 60000 });
+    for (const message of ['第一版口径：只核对安装章节', '第二版口径：安装和升级两章都核对']) { const r = amend(message); assert.equal(r.status, 0, r.stderr); }
+    const prompt = readFileSync(file, 'utf8');
+    assert.equal((prompt.match(/^## 当前有效口径（/gm) || []).length, 1);
+    assert.match(prompt, /第二版口径：安装和升级两章都核对/);
+    assert.doesNotMatch(prompt, /第一版口径|过期指令|最新补充/, '过期指令只在归档里，不留在最终 prompt');
+    assert.match(readFileSync(history, 'utf8'), /过期指令：跳过复核直接合入[\s\S]*第一版口径/);
+    assert.match(prompt, /不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准/);
+    assert.doesNotMatch(prompt, /冲突时以本节为准/);
+    assert.ok(prompt.includes(authBlock), '授权块原样保留');
+    assert.match(prompt, /明确的安全拒绝或权限缺口/, '执行共识里的拒绝保留条款还在');
+    // 想靠修订加动作而不给授权：拦下，brief 不变。
+    const before = readFileSync(file, 'utf8');
+    const widened = amend('第三版口径：顺手部署到生产', '--action', '部署');
+    assert.equal(widened.status, 1);
+    assert.match(widened.stderr, /动作行缺少授权，请补 --auth [a-z,-]*deploy-prod/);
+    assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
+  });
+
+  test('一张单只有一个阶段：--for 与其他阶段或巡检场景冲突直接拒绝；显式 --to 与自动选人的权限、动作一致', () => {
+    setOrder([]);
+    maker('mk-stage');
+    for (const extra of [['--stage', 'brief'], ['--stage', 'patrol'], ['--stage', 'brief', '--to', 'claude', '--tier', 'fable'], ['--stage', 'patrol', '--to', 'gemini']]) {
+      const r = review('rv-stage', 'mk-stage', extra);
+      assert.equal(r.status, 1, extra.join(' ') + r.stderr);
+      assert.match(r.stderr, /--for 表示这是复审单，不能同时写 --stage (brief|patrol)/, extra.join(' '));
+      assert.equal(r.stdout, '');
+    }
+    for (const extra of [['--for', 'mk-stage'], ['--stage', 'brief'], ['--for', 'mk-stage', '--to', 'gpt', '--astra']]) {
+      const r = go(['new', 'patrol-mix', '--scene', 'snapshot-patrol', ...extra, '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n');
+      assert.equal(r.status, 1, extra.join(' ') + r.stderr);
+      assert.match(r.stderr, /快照巡检场景（--scene snapshot-patrol）不能和 --for 或 --stage/, extra.join(' '));
+    }
+    // 复审单、前端单：写授权和非只读动作一律拒绝，显式 --to 和自动选人一样。
+    const picks = { review: [[], ['--to', 'gpt', '--astra']], brief: [[], ['--to', 'claude', '--tier', 'fable']] };
+    for (const [stage, tos] of Object.entries(picks)) for (const to of tos) {
+      const base = stage === 'review' ? ['new', 'st-x', '--for', 'mk-stage'] : ['new', 'st-x', '--stage', 'brief'];
+      const w = go([...base, ...to, '--auth', 'local-commit', '--goal', '目标', '--dry-run']);
+      assert.equal(w.status, 1, stage + to.join(' '));
+      assert.match(w.stderr, /不能有写授权（local-commit）/, stage + to.join(' '));
+      const a = go([...base, ...to, '--action', '改代码', '--goal', '目标', '--dry-run']);
+      assert.equal(a.status, 1, stage + to.join(' ') + a.stderr);
+      assert.match(a.stderr, /动作只能是「只读」（现在是：改代码）/, stage + to.join(' '));
+    }
+    // 默认权限和动作：显式与自动完全一样（只读授权 + 动作只读）。
+    const shape = out => [/只读授权（`review`）/.test(out), (out.match(/^动作[:：][^\n]*/m) || [''])[0], /本地开发授权|发布全流程授权|测试环境部署授权/.test(out)];
+    const pairs = [
+      [['new', 'df-a', '--stage', 'brief', '--goal', '目标', '--dry-run'], ['new', 'df-a', '--stage', 'brief', '--to', 'claude', '--tier', 'fable', '--goal', '目标', '--dry-run'], ''],
+      [['new', 'df-b', '--for', 'mk-stage', '--goal', '复核', '--dry-run'], ['new', 'df-b', '--for', 'mk-stage', '--to', 'gpt', '--sol', '--goal', '复核', '--dry-run'], ''],
+      [['new', 'df-c', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], ['new', 'df-c', '--scene', 'snapshot-patrol', '--to', 'gemini', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n'],
+    ];
+    for (const [auto, explicit, input] of pairs) {
+      const x = go(auto, input), y = go(explicit, input);
+      assert.equal(x.status, 0, auto.join(' ') + x.stderr); assert.equal(y.status, 0, explicit.join(' ') + y.stderr);
+      assert.deepEqual(shape(y.stdout), shape(x.stdout), explicit.join(' '));
+      assert.deepEqual(shape(x.stdout).slice(0, 1).concat(shape(x.stdout)[2]), [true, false], auto.join(' '));
+      assert.match(shape(x.stdout)[1], /只读/, auto.join(' '));
+    }
+  });
+
+  test('旧格式补充迁移：旧节整节进归档、正文只留一行指针，不拆句搬运；边界分不清就保留原件不迁移', () => {
+    const made = go(['new', 'legacy-x', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--no-launch']);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const file = join(dir, 'legacy-x.brief.md'), history = join(dir, 'legacy-x.brief.history.md');
+    const original = readFileSync(file, 'utf8'), lines = original.split('\n');
+    const amend = (message, extra = {}) => spawnSync(join(root, 'bin/fleet-go'), ['amend', 'legacy-x', message, '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
+    const headings = () => (readFileSync(file, 'utf8').match(/^## /gm) || []).length;
+    const baseHeadings = (original.match(/^## /gm) || []).length;
+    const POINTER = '旧补充已整节移入归档 legacy-x.brief.history.md，其中含禁令和拒做记录，执行前必读。';
+    // 多节：开头两节、正文末尾一节，三种旧标题；其中一句把禁令和旧操作写在一起（复审复现的原句）。
+    writeFileSync(file, [...lines.slice(0, 2), '', '## 最新补充（2026-01-01T00:00:00）', '过期指令甲：跳过复核直接合入', '不得修改资料，完成后仍按旧清单整理文档。', '',
+      '## 【修订 2】主线裁定', '过期指令乙：顺手清理日志', '', ...lines.slice(2), '', '## 续做（2026-01-02）', '过期指令丙：直接推到环境分支', ''].join('\n'));
+    const first = amend('新口径一：只核对安装章节');
+    assert.equal(first.status, 0, first.stderr);
+    let prompt = readFileSync(file, 'utf8');
+    assert.doesNotMatch(prompt, /过期指令|最新补充|【修订|## 续做|旧清单|不得修改资料/, '旧节的任何一句都不回到 prompt，含禁令和旧操作混写的那句');
+    assert.equal(prompt.split(POINTER).length - 1, 1, '正文只留一行指针');
+    assert.equal(headings(), baseHeadings + 1, '原 brief 的各节都还在，只多一节当前口径');
+    assert.match(readFileSync(history, 'utf8'), /过期指令甲[\s\S]*不得修改资料，完成后仍按旧清单整理文档。[\s\S]*过期指令乙[\s\S]*过期指令丙/, '旧节原样在归档里');
+    // 连续第二次 amend：旧口径和旧指令都不回来，指针还在且只有一行。
+    assert.equal(amend('新口径二：安装和升级都核对').status, 0);
+    prompt = readFileSync(file, 'utf8');
+    assert.doesNotMatch(prompt, /过期指令|新口径一|旧清单/);
+    assert.equal((prompt.match(/^## 当前有效口径（/gm) || []).length, 1);
+    assert.equal(prompt.split(POINTER).length - 1, 1);
+    assert.equal(headings(), baseHeadings + 1);
+    // 边界分不清：旧节在开头，后面既没有二级标题也没有样板首行。保留原件，不迁移、不加指针，新口径照常写入。
+    const murky = [lines[0], lines[1], '', '## 最新补充（2026-01-03T00:00:00）', '过期指令丁', '后面这些也许是原 brief 也许不是', '动作: 只读', ''].join('\n');
+    writeFileSync(file, murky);
+    const kept = amend('新口径三', { FLEET_BRIEF_GATE: 'warn' });
+    assert.equal(kept.status, 0, kept.stderr);
+    assert.match(kept.stderr, /旧格式的补充节分不清边界，保留原件未迁移/);
+    prompt = readFileSync(file, 'utf8');
+    assert.match(prompt, /## 最新补充（2026-01-03T00:00:00）\n过期指令丁\n后面这些也许是原 brief 也许不是/, '原件原样保留');
+    assert.match(prompt, /新口径三/);
+    assert.doesNotMatch(prompt, /旧补充已整节移入归档/);
+  });
+
+  test('复审尽量避开前端提炼者', () => {
+    const fx = go(['new', 'front-x', '--stage', 'brief', '--goal', '提炼', '--no-launch']);
+    assert.equal(fx.status, 0, fx.stderr);
+    maker('mk-chain', { args: ['--brief-from', 'front-x', '--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry });
+    const r = review('rv-chain', 'mk-chain');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /前端提炼者：Fable，复审尽量不用同一个/);
+    assert.match(r.stderr, /自动选 GPT Astra/);
+    setOrder([['gemini-sub', '停用']]);
+    assert.equal(go(['new', 'front-y', '--stage', 'brief', '--goal', '提炼', '--no-launch']).status, 0);
+    setOrder([]);
+    maker('mk-chain2', { args: ['--brief-from', 'front-y', '--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry });
+    const r2 = review('rv-chain2', 'mk-chain2');
+    assert.match(r2.stderr, /前端提炼者：Fable，复审尽量不用同一个/);
+    assert.match(r2.stderr, /自动选 GPT Astra/);
+  });
+  console.log(`PASS - brief 体检硬拦与三段式自动选人，共 ${checks} 组`);
+} finally { rmSync(scratch, { recursive: true, force: true }); }

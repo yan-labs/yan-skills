@@ -1,6 +1,7 @@
 """Worktree operations executed on the machine that runs the task."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 
@@ -59,9 +60,23 @@ def execute(p):
     if p['action'] == 'recreate' and os.path.lexists(p['path']):
         raise ValueError('worktree 路径已存在，保留原内容')
     if target.exists():
-        if git(target, 'rev-parse', '--show-toplevel') != str(target) or git(target, 'symbolic-ref', '--short', 'HEAD') != p['branch'] or git(target, 'rev-parse', '--path-format=absolute', '--git-common-dir') != git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'):
-            raise ValueError('已有路径不属于本任务 worktree')
-        p['base'] = p.get('base') or git(target, 'rev-parse', '--abbrev-ref', '@{upstream}')
+        if git(target, 'rev-parse', '--show-toplevel') != str(target) or git(target, 'rev-parse', '--path-format=absolute', '--git-common-dir') != git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'):
+            raise ValueError('已有路径不属于本任务 worktree：不是入口仓库的 worktree')
+        actual = git(target, 'symbolic-ref', '--short', 'HEAD')
+        if actual != p['branch']:
+            # 已登记的 worktree（没有 legacy_match）只认登记的分支：同一目录换了分支就不是原来那张单的现场。
+            # 未登记的旧数据才按名字认：分支必须完整等于 fleet/<任务名>-<8 位日期>[-<序号>]，
+            # 只比前缀会把 evchain-api 这类别的任务接回来。
+            task = p.get('task')
+            own = bool(p.get('legacy_match') and task and re.fullmatch(r'fleet/' + re.escape(task) + r'-\d{8}(?:-\d+)?', actual))
+            if not own:
+                raise ValueError(f'已有路径不属于本任务 worktree：当前分支 {actual}，本单登记的分支是 {p["branch"]}')
+            p = {**p, 'branch': actual}
+        p = {k: v for k, v in p.items() if k not in ('legacy_match', 'adopt')}
+        if not p.get('base'):
+            # 还没推过的分支没有上游：接回时不因此失败，基点留空。
+            upstream = subprocess.run(['git', '-C', str(target), 'rev-parse', '--abbrev-ref', '@{upstream}'], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p['base'] = upstream.stdout.strip() if upstream.returncode == 0 else None
         return p
     git(repo, 'fetch', 'origin')
     if p['action'] == 'recreate':

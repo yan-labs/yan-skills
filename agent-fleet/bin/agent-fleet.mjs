@@ -42,7 +42,7 @@ import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
 import { collectStatus, deliverSay, formatStatusHuman, requestStop } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd } from '../src/pid.mjs';
-import { shortRunOptions, splitShortArgs, resolveBrief } from '../src/shortcuts.mjs';
+import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
@@ -58,7 +58,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
-  fleet code <brief文件或文本> [--low|--high] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
+  fleet code <brief文件或文本> [--no-ambition] [--low|--high] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
@@ -368,7 +368,7 @@ function cmdSay(argv) {
   const text = positionals.slice(1).join(' ').trim();
   try {
     const { runId, mode, redirectedFrom, deferred, messageId } = deliverSay(spec, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
-    if (deferred) { console.log(`已保存待核对消息 ${messageId}（${runId} 无已核实接收者，尚未投递）`); process.exitCode = 2; return; }
+    if (deferred) { console.log(`已保存待投递消息 ${messageId}：${runId} 当前没有在跑的接收者，消息已落盘，同一任务的下一棒启动时会收到。要立刻生效，用 fleet-go amend <任务名> "<最新口径>" --say 写进 brief 并按新口径续派。`); process.exitCode = 2; return; }
     const note = mode === 'steer' ? '（优先同轮 steer；接受不等于立即执行，失败尝试续会话）'
       : mode === 'resume' ? '（已排队，当前轮结束后续会话）' : '';
     console.log(`已投递到 ${runId}${note}${redirectedFrom ? `（${redirectedFrom} 已结束并由该棒接管，已转投）` : ''}`);
@@ -626,7 +626,8 @@ async function cmdCode(argv) {
   if (flags.workspace && !['local', 'gcp'].includes(flags.workspace)) throw new Error('无效工作区。');
   if (flags.workspace === 'gcp' && process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1') throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
   const source = flags.prompt ?? positionals[0];
-  const prompt = resolveBrief(source);
+  const originalPrompt = resolveBrief(source);
+  const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), flags['no-ambition']);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   let workspace;
   let result;
