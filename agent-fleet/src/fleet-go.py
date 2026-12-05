@@ -369,18 +369,17 @@ TARGET_FIELD = re.compile(r'^[ \t]*(?:[-*][ \t]*)?(?:目标环境|部署目标|�
 
 
 def deploy_registry(project=None):
-    """项目登记的部署目标：<项目根>/.agent-fleet/project.json 的 deployTargets（~/.agent-fleet/project.json 作补充，项目优先）。
+    """本项目登记的部署目标：只读 <项目根>/.agent-fleet/project.json 的 deployTargets。
+    用户级或别的项目的登记不参与授权：项目自己没登记的目标，在这个项目里就是没登记。
     格式：{"deployTargets": {"<id>": {"tier": "test" 或 "prod", "label": "说明"}}}。"""
-    targets = {}
     root = Path(project) if project else project_root(Path.cwd())
-    for base in (Path.home(), root):
-        config = base / '.agent-fleet/project.json' if base else None
-        if not config or not config.is_file():
-            continue
-        for key, value in (json.loads(config.read_text()).get('deployTargets') or {}).items():
-            if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
-                raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
-            targets[key] = value
+    config = root / '.agent-fleet/project.json' if root else None
+    if not config or not config.is_file():
+        return {}
+    targets = json.loads(config.read_text()).get('deployTargets') or {}
+    for key, value in targets.items():
+        if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
+            raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
     return targets
 
 

@@ -75,6 +75,27 @@ try {
     }
   });
 
+  test('部署授权只查本项目的登记：用户级登记里有、项目没登记的目标，严格与宽松模式都拒绝', () => {
+    // 隔离的 HOME 里登记 other-test；一个项目登记为空，另一个项目根本没有登记文件。
+    mkdirSync(join(home, '.agent-fleet'), { recursive: true });
+    writeFileSync(join(home, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: { 'other-test': { tier: 'test', label: '别的项目的测试机' } } }));
+    const empty = join(scratch, 'empty-project'), bare = join(scratch, 'bare-project');
+    mkdirSync(join(empty, '.agent-fleet'), { recursive: true }); mkdirSync(join(empty, 'src')); mkdirSync(join(bare, '.rankup'), { recursive: true }); mkdirSync(join(bare, 'src'));
+    writeFileSync(join(empty, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: {} }));
+    try {
+      for (const env of modes) {
+        for (const project of [empty, bare]) {
+          const r = go(['new', 'dt-cross', '--to', 'gpt', '--goal', '验证候选版本', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', 'deploy-test', '--deploy-target', 'other-test',
+            '--project', project, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], `## 入口\n仓库: ${project}\n可写路径: ${project}/src\n分支: feat/x\n`, env);
+          refused(r, /--deploy-target「other-test」不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：无。/, project + JSON.stringify(env));
+        }
+        // 本项目登记过的目标不受用户级登记影响；用户级的 other-test 在本项目同样不认。
+        assert.equal(preview('dt-own', { auth: 'deploy-test', target: 'gcp-test-03', env }).status, 0);
+        refused(preview('dt-own-other', { auth: 'deploy-test', target: 'other-test', env }), /不是本项目登记的部署目标[^\n]*已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）。/, '本项目不认用户级登记');
+      }
+    } finally { rmSync(join(home, '.agent-fleet/project.json'), { force: true }); }
+  });
+
   test('amend 同一道闸：修订里写别的目标被拒且不落盘；换目标必须连授权一起给，仍按登记核对', () => {
     const made = preview('dt-amend', { auth: 'deploy-test', target: 'gcp-test-03', body: '部署候选版本。\n', mode: '--no-launch' });
     assert.equal(made.status, 0, made.stderr);
