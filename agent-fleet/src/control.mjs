@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { detachedState, listDetached, readState, reconcileDetached, resolveDetached, stopDetached } from './detach.mjs';
 import { runsDir } from './progress.mjs';
 import { queueRecord } from './queue.mjs';
-import { appendInbox } from './inbox.mjs';
+import { appendInbox, deferMessage } from './inbox.mjs';
 import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
 import {
   assertSafeToSignal,
@@ -108,17 +108,36 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   let rec = readPidRecord(runId);
   const detached = readState(runId);
   // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在旧棒记一笔，关闭旧信号。
-  const successor = detached && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
+  const successor = detached && !detached.taskId && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
   if (successor !== runId) {
+    const target = readState(successor);
+    // New records have a stable task identity. Legacy explicit adoption retains
+    // its prior routing, but a known identity mismatch must never be forwarded.
+    const scope = rec => JSON.stringify([...(rec?.auth || [])].sort()) + ':' + JSON.stringify([...(rec?.actions || [])].sort());
+    const scopeMismatch = Boolean(detached.taskId && target?.taskId && scope(detached) !== scope(target));
+    if (scopeMismatch || ((detached.taskId || target?.taskId) && (!detached.taskId || detached.taskId !== target?.taskId)) ||
+        ((detached.candidateSha || target?.candidateSha) && (!detached.candidateSha || detached.candidateSha !== target?.candidateSha))) {
+      if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+      const mail = deferMessage({ runId, taskId: detached.taskId, candidateSha: detached.candidateSha, auth: detached.auth, actions: detached.actions, askId, text });
+      return { runId, delivered: false, deferred: true, messageId: mail.id };
+    }
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     const forwarded = `（原发给已结束的旧棒 ${runId}${askId ? `，答复其信号 ${askId}` : ''}）\n${text}`;
     const result = deliverSay(successor, forwarded, { cwd, urgent });
-    if (askId) appendInbox(runId, { type: 'say', text, askId });
+    if (askId && result.delivered) appendInbox(runId, { type: 'say', text, askId });
     return { ...result, redirectedFrom: runId };
   }
   function enqueue() {
     if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
     appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
+  }
+  if (detached && (detached.taskId || detached.status !== 'running') && !isLiveRecord(detached)) {
+    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+    // No verified live successor: persist the request, but do not claim delivery
+    // or close the source ask. An operator can reconcile the target and SHA.
+    const mail = deferMessage({ runId, taskId: detached.taskId, candidateSha: detached.candidateSha, auth: detached.auth, actions: detached.actions, baton: detached.baton,
+      askId, text });
+    return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
   if (detached?.status === 'running') {
     const state = detachedState(detached);

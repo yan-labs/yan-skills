@@ -49,7 +49,7 @@ export function indexedRecords(names, read, kind, { active = false } = {}) {
       : !!record.finished;
     if (terminal && Number.isFinite(finished) && before && before === signature(name)) {
       const fields = kind === 'detached'
-        ? ['runId', 'detach', 'status', 'finishedAt', 'startedAt', 'briefPath']
+        ? ['runId', 'detach', 'status', 'finishedAt', 'startedAt', 'briefPath', 'review', 'reviewRequestId', 'forTaskId', 'candidateSha']
         : ['runId', 'finished', 'finishedAt', 'startedAt'];
       entries[name] = { signature: before, record: Object.fromEntries(fields.filter(k => record[k] !== undefined).map(k => [k, record[k]])) };
       changed ||= cached?.signature !== before || !cached.record;

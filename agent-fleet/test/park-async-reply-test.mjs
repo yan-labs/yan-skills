@@ -26,7 +26,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   send({id:q.id,result:{turn:{id:'turn'}}}); send({method:'turn/started',params:{turn:{id:'turn'}}});
   if(!fs.existsSync(dir+'/started')){
    fs.writeFileSync(dir+'/started','yes');
-   fs.writeFileSync(dir+'/runs/parent.yield',JSON.stringify({type:'park',until:'any:'+JSON.stringify(['reply','gh-run:https://github.com/fixture/repo/actions/runs/1@${'a'.repeat(40)}']),say:'resume',at:Date.now(),timeoutMs:1000,timeouts:0}));
+   fs.writeFileSync(dir+'/runs/parent.yield',JSON.stringify({type:'park',until:'gh-run:https://github.com/fixture/repo/actions/runs/1@${'a'.repeat(40)}',say:'resume',at:Date.now(),timeoutMs:1000,timeouts:0}));
   }
   send({method:'turn/completed',params:{turn:{id:'turn',status:'completed'}}});return;
  }
@@ -46,6 +46,9 @@ appendInbox('parent', {type:'say',text:'answer while probing'});
 await pending;
 assert(Date.now() - replyAt < 4000, 'reply wakes the parked run before the slow probe finishes');
 const result = JSON.parse(readFileSync(join(runs,'parent.yield'),'utf8')).result;
-assert.equal(result.status, 'done', 'reply received during async probe wins over timeout');
+assert.equal(result.status, 'interrupted', 'say wakes the run while CI remains unverified');
+const receipt = JSON.parse(readFileSync(join(runs,'parent.wait-receipt.json'),'utf8'));
+assert.equal(receipt.status,'interrupted');
+assert.equal(receipt.reason,'say');
 assert(result.text.includes('answer while probing'));
 console.log('PASS - reply during async probe is processed before timeout');

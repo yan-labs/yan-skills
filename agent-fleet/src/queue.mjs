@@ -59,7 +59,7 @@ export function taskIdentity(rec) {
   const grants = Array.isArray(auth) ? auth : String(auth).split(',');
   const readonly = !writing && (list.length > 0 || rec.review || meta?.review ||
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-prod', 'paid'].includes(a))));
-  return { auth: grants, actions: list, review: Boolean(rec.review || meta?.review), readonly: Boolean(readonly) };
+  return { reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.task_id ? { taskId: meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: Boolean(rec.review || meta?.review), readonly: Boolean(readonly) };
 }
 // Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
 export function slotRetryDelay(attempt) {

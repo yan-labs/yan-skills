@@ -2,13 +2,122 @@
 // 每行 {type:"say"|"stop", text, at, grace?}。
 // 按字节偏移读新行; fs.watch + 1 秒轮询兜底,避免漏事件。
 
-import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync, mkdirSync, readdirSync, readFileSync, linkSync, unlinkSync, fsyncSync, symlinkSync, readlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { redactEvidence } from './brief.mjs';
 import { join } from 'node:path';
 
+import { records } from './requests.mjs';
+import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
 import { runsDir } from './progress.mjs';
 
 export function inboxPath(runId) {
   return join(runsDir(), `${runId}.inbox`);
+}
+
+// Terminal deliveries without a live, verified recipient are retained, never
+// automatically injected as execution instructions. A separate directory keeps
+// these receipts out of the old run inbox and its implicit reply semantics.
+export function deferMessage({ runId, taskId, baton, askId, candidateSha, auth, actions, text }) {
+  const dir = join(runsDir(), 'deferred-mail');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const safe = redactEvidence(text);
+  const id = createHash('sha256').update(JSON.stringify([runId, taskId ?? null, askId ?? null, candidateSha ?? null, safe])).digest('hex');
+  const target = join(dir, id + '.json');
+  const temp = join(dir, randomUUID() + '.tmp');
+  const record = { id, runId, taskId: taskId ?? null, baton: baton ?? null, askId: askId ?? null,
+    candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed' };
+  const fd = openSync(temp, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, JSON.stringify(record) + '\n'); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    try { linkSync(temp, target); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const dirFd = openSync(dir, 'r');
+    try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+  } finally { unlinkSync(temp); }
+  return JSON.parse(readFileSync(target, 'utf8'));
+}
+function owner(path) {
+  try { return readlinkSync(path); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+}
+
+function mark(path, runId) {
+  try { symlinkSync(runId, path); }
+  catch (error) { if (error.code === 'EEXIST') return false; throw error; }
+  const fd = openSync(join(path, '..'), 'r');
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+  return true;
+}
+
+export function acknowledgeMail(id, runId) {
+  if (!/^[a-f0-9]{64}$/.test(id) || !runId) throw new Error('需要消息 ID 和当前棒');
+  const base = join(runsDir(), 'deferred-mail', id);
+  if (owner(base + '.claim') !== runId) throw new Error('当前棒未认领该消息');
+  mark(base + '.ack', runId);
+}
+
+function frozenQueueScope(runId) {
+  try {
+    const rec = JSON.parse(readFileSync(join(runsDir(), runId + '.queue.json'), 'utf8'));
+    if (!Object.hasOwn(rec, 'object')) return undefined;
+    const obj = rec.object;
+    return JSON.stringify(obj ? [obj.repo, [...obj.writes].sort(), obj.environment || '', obj.window || ''] : null);
+  } catch { return undefined; }
+}
+
+export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord) {
+  if (!existsSync(join(runsDir(), 'deferred-mail'))) return;
+  const targetPath = join(runsDir(), runId + '.json');
+  let identity;
+  try { identity = JSON.parse(readFileSync(targetPath, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (!identity.taskId) return;
+  const pending = deferredMessages().filter(row => (row.taskId === identity.taskId || !row.taskId) && row.state === 'unclaimed');
+  if (!pending.length) return;
+  const all = getRecords();
+  const target = all.find(row => row.runId === runId);
+  if (!target?.taskId || !alive(target)) return;
+  const line = all.filter(row => row.taskId === target.taskId && alive(row));
+  if (line.length !== 1) return;
+  const scope = values => JSON.stringify([...(values || [])].sort());
+  for (const row of pending) {
+    const source = all.find(item => item.runId === row.runId);
+    const legacy = !row.taskId && source && !source.taskId && source.briefPath && source.briefPath === target.briefPath &&
+      source.successorRunId === runId && resolveSuccessor(source.runId) === runId;
+    const oldScope = legacy ? frozenQueueScope(source.runId) : null;
+    const scopeMatches = legacy ? oldScope !== undefined && oldScope === frozenQueueScope(runId)
+      : JSON.stringify(source?.scopeObject ?? null) === JSON.stringify(target.scopeObject ?? null);
+    if (!source || !source.cwd || alive(source) || (!legacy && (source.taskId !== target.taskId || row.taskId !== target.taskId)) ||
+        source.cwd !== target.cwd || !scopeMatches ||
+        Boolean(source.review) !== Boolean(target.review) ||
+        (source.review && (!source.forTaskId || source.forTaskId !== target.forTaskId || !/^[a-f0-9]{40}$/.test(row.candidateSha || ''))) ||
+        (target.candidateSha || null) !== row.candidateSha ||
+        scope(row.auth) !== scope(target.auth) || scope(row.actions) !== scope(target.actions)) continue;
+    if (!mark(join(runsDir(), 'deferred-mail', row.id + '.claim'), runId)) continue;
+    onEntry({type:'say', text: '旧棒 ' + row.runId + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
+      ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
+  }
+}
+
+export function deferredMessages(now = Date.now()) {
+  const dir = join(runsDir(), 'deferred-mail');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => {
+    try {
+      const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
+      if (row.id + '.json' !== name || typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) || typeof row.text !== 'string' ||
+          !Array.isArray(row.auth) || !Array.isArray(row.actions)) throw new Error('invalid record');
+      const ageMs = Math.max(0, now - Date.parse(row.at));
+      const base = join(dir, row.id);
+      const claimedBy = owner(base + '.claim');
+      const state = owner(base + '.ack') ? 'acknowledged' : claimedBy ? 'awaiting-receipt' : 'unclaimed';
+      return { ...row, claimedBy, state, ageMs, overdue: state !== 'acknowledged' && ageMs >= 900000 };
+    } catch {
+      return {id:name.slice(0,-5), state:'corrupt', overdue:true, at:'', warning:'信箱记录损坏，已保留原件'};
+    }
+  }).sort((a,b) => a.at.localeCompare(b.at));
 }
 
 /** 解析一行 JSONL。空行、非法 JSON、未知 type 都返回 null。 */
@@ -35,7 +144,7 @@ export function parseInboxLine(line) {
 
 export function ensureInbox(runId) {
   const path = inboxPath(runId);
-  if (!existsSync(path)) writeFileSync(path, '');
+  closeSync(openSync(path, 'a', 0o600));
   return path;
 }
 
@@ -97,8 +206,13 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
   let leftover = '';
   let stopped = false;
 
+  let lastMailCheck = -Infinity;
   const pump = () => {
     if (stopped) return [];
+    if (Date.now() - lastMailCheck >= 15000) {
+      lastMailCheck = Date.now();
+      claimMail(runId, onEntry);
+    }
     const result = readInboxSince(path, offset, leftover);
     offset = result.offset;
     leftover = result.leftover;

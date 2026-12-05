@@ -10,7 +10,7 @@ import { appendInbox } from './inbox.mjs';
 import { readPidRecord, listAllPidRecords } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
-import { records } from './requests.mjs';
+import { records, latestReviewAsk, linkedReview } from './requests.mjs';
 import { resolveSuccessor } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
@@ -96,15 +96,50 @@ export function writeYield(id, entry) {
   const pendingPlan = previous?.type === 'plan' && !previous.resolvedAt && entry.type === 'park' ? previous : null;
   if (previous && !previous.resolvedAt && !pendingPlan) throw new Error('已有未处理的 yield。');
   const sameWait = previous?.type === 'park' && previous.until === entry.until;
-  const rec = { ...entry, ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
-    sourceId: sameWait ? previous.sourceId : undefined, at: Date.now(),
-    timeoutMs: entry.type === 'park' ? duration(entry.timeout) : undefined,
+  const at = Date.now();
+  const timeoutMs = entry.type === 'park' ? duration(entry.timeout) : undefined;
+  const rec = { ...entry, ...(entry.until === 'review' ? {reviewRequestId: latestReviewAsk(id)?.id || null} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
+    sourceId: sameWait ? previous.sourceId : undefined, at,
+    timeoutMs, deadlineAt: timeoutMs === undefined ? undefined : at + timeoutMs,
     timeouts: sameWait ? previous.timeouts || 0 : 0 };
   save(pathFor(id, 'yield'), rec);
+  saveWaitReceipt(id, rec, null);
   appendFileSync(pathFor(id, 'log'), fleetEvent(entry.type) + '\n');
   return rec;
 }
+// Old parked workers have no deadlineAt; preserve their original observation window.
+export function parkDeadline(entry) {
+  return Number.isFinite(entry.deadlineAt) ? entry.deadlineAt : entry.at + entry.timeoutMs;
+}
+export function sayWakeStatus(condition) {
+  if (condition === 'reply') return 'done';
+  if (condition?.startsWith('any:')) {
+    const branches = JSON.parse(condition.slice(4));
+    if (branches.some(branch => sayWakeStatus(branch) === 'done')) return 'done';
+  }
+  return 'interrupted';
+}
+export function parkTimeoutResult(entry) {
+  return { status: 'timeout', ...(entry.until === 'reply' ? { reason: 'reply-not-received', text: '观察窗已届满且未收到回复；核对真实依赖，不视为授权或验收通过。' } : {}) };
+}
+// Keep the last exact wait for handoff even after .yield is overwritten by
+// another stage/park. Never serialize shell probe commands or credentials here.
+export function waitReceipt(entry, result = null) {
+  if (entry?.type !== 'park') return null;
+  const condition = entry.until;
+  if (!(typeof condition === 'string' && (/^job:[\w.-]+$/.test(condition) ||
+      (condition.startsWith('gh-run:') && exactActions.test(condition.slice(7))) || condition === 'reply'))) return null;
+  return { condition, deadlineAt: parkDeadline(entry), sourceId: entry.sourceId ?? null,
+    status: result?.reason === 'say' && condition !== 'reply' ? 'interrupted' : result?.status ?? 'pending',
+    ...(result?.reason ? { reason: result.reason } : {}), ...(result?.sha ? { sha:result.sha } : {}) };
+}
+export function readWaitReceipt(id) { return readJSON(pathFor(validId(id), 'wait-receipt.json')); }
+function saveWaitReceipt(id, entry, result) {
+  const receipt = waitReceipt(entry, result);
+  if (receipt) save(pathFor(id, 'wait-receipt.json'), { ...receipt, sourceId: receipt.sourceId || id });
+}
 export function resolveYield(id, entry, result) {
+  saveWaitReceipt(id, entry, result);
   save(pathFor(id, 'yield'), { ...entry, resolvedAt: Date.now(), result,
     timeouts: (entry.timeouts || 0) + (result.status === 'timeout' ? 1 : 0) });
 }
@@ -165,11 +200,9 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   if (signal?.aborted) return null;
   if (condition === 'review') {
     const maker = readJSON(pathFor(id, 'json')) || readPidRecord(id);
-    const associated = records().filter(r => {
-      const meta = r.briefPath && readJSON(r.briefPath.replace(/\.md$/, '.json'));
-      const live = ['running','queued','parked','waiting'].includes(r.status);
-      return meta?.for === maker?.name && (live || Date.parse(r.finishedAt) >= entry.at || Date.parse(r.startedAt) >= entry.at);
-    }).sort((a, b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0];
+    const request = latestReviewAsk(id);
+    if (!entry.reviewRequestId || request?.id !== entry.reviewRequestId) return null;
+    const associated = linkedReview(request, maker);
     if (associated && !['running','queued','parked','waiting'].includes(associated.status)) return { status: associated.status === 'done' ? 'done' : 'failed', runId: associated.runId, reportPath: associated.reportPath || associated.resultPath };
     if (associated) return null;
     return null;

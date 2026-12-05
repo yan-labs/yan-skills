@@ -1,3 +1,4 @@
+import { deferredMessages } from './inbox.mjs';
 import { isOrphan } from './waiters.mjs';
 import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -43,11 +44,17 @@ export function reviewRecords() {
     } catch { return undefined; } // don't mask a malformed run in the shared status index
   }, 'detached', { active: true });
 }
+export function latestReviewAsk(id) {
+  return lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review').at(-1);
+}
 export function linkedReview(ask, maker, reviewRecords = records(), readMeta = json) {
+  const heads = (ask.review?.ranges || []).map(range => range.split('..').at(-1)?.toLowerCase());
+  const sha = heads[0] || maker?.candidateSha;
+  if (!ask.id || !maker?.taskId || !/^[a-f0-9]{40}$/.test(sha || '') ||
+      heads.some(head => head !== sha) || (maker.candidateSha && maker.candidateSha !== sha)) return null;
   return reviewRecords.filter(r => {
     if (!(Date.parse(r.startedAt) >= Date.parse(ask.at))) return false;
-    const meta = r.briefPath && readMeta(r.briefPath.replace(/\.md$/, '.json'));
-    return meta?.review && meta.for === maker?.name;
+    return r.review && r.forTaskId === maker.taskId && r.reviewRequestId === ask.id && r.candidateSha === sha;
   }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
 }
 export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json) {
@@ -57,6 +64,11 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
   const expired = new Set(lines(join(root, `${id}.asks-expired`)).map(x => x.id));
   let maker;
   const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
+  if (asks.some(a => a.kind !== 'review' && !replies.has(a.id))) {
+    for (const mail of deferredMessages()) {
+      if (mail.runId === id && mail.state === 'acknowledged') replies.add(mail.askId);
+    }
+  }
   let candidates;
   return asks.filter(a => {
     if (!a.id || !a.at || expired.has(a.id)) return false;
