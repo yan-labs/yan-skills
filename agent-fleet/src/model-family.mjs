@@ -12,7 +12,7 @@ export function latestModel(models, family) {
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
 }
 export function resolveCodexModel(family, { cachePath = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json'), log = console.error } = {}) {
-  const effectiveFamily = family === 'terra' || family === 'luna' ? 'sol' : family;
+  const effectiveFamily = family === 'luna' ? 'sol' : family;
   if (effectiveFamily !== family) log(`[model] ${family} retired; using sol`);
   let model;
   try { if (effectiveFamily !== 'astra') model = latestModel(JSON.parse(readFileSync(cachePath, 'utf8')).models, effectiveFamily); } catch {}
