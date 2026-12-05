@@ -213,7 +213,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     seenCommandCwds.set(dir, top);
     if (top && top !== taskTop && workRoots.size < 16) workRoots.add(top);
   };
-  const progressExtra = () => ({ roots: [...workRoots], runsDir: runsDir(), runId });
+  const progressSince = Date.now();
+  const progressExtra = () => ({ roots: [...workRoots], runsDir: runsDir(), runId, since: progressSince });
   const before = snapshotGit(workdir, gitRunner);
   const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner, progressExtra());
   let handoffBaseline = initial.report;

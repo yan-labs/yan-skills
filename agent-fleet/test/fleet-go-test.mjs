@@ -432,7 +432,8 @@ try {
     const historyFile = path.replace(/\.brief\.md$/, '.brief.history.md');
     assert.ok(existsSync(historyFile), 'amend 生成 history 归档');
     assert.match(readFileSync(historyFile,'utf8'), /第一处要求/);
-    assert.match(revised,/## 当前有效口径（[^\n]+）\n第二处要求\n\n（本节是唯一有效的最新口径[^\n]+\.brief\.history\.md）\n/);
+    assert.match(revised,/## 当前有效口径（[^\n]+）\n第二处要求\n\n（本节是最新的业务口径[^\n]+不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝[^\n]+\.brief\.history\.md）\n/);
+    assert.doesNotMatch(revised, /冲突时以本节为准/, '修订口径不能声称压过授权');
     assert.doesNotMatch(revised,/第一处要求/,'被覆盖的旧口径只在归档里');
     assert.equal((revised.match(/## 当前有效口径（/g)||[]).length, 1);
     assert.equal(revised.replace(/\n## 当前有效口径（[^\n]+）\n[\s\S]*?\.brief\.history\.md）\n\n/,''),original,'覆盖只换口径节，其余正文一字不动');

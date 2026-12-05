@@ -52,15 +52,20 @@ def vendor(name):
 
 def risk_of(meta, text='', explicit=None):
     """返回 (档位, 理由)。高风险：删除、生产、权限、计费、迁移、发布脚本。"""
-    if explicit in ('high', 'normal'):
-        return explicit, '派单方用 --risk 指定'
     meta = meta or {}
     auth = set(meta.get('auth') or [])
     actions = set(meta.get('actions') or [])
-    if 'deploy-prod' in auth or '部署' in actions:
-        return 'high', '原单含发布授权或部署动作'
-    if 'paid' in auth or '付费' in actions:
-        return 'high', '原单含付费'
+    # 原单的授权和动作是硬事实：含发布或付费就必须由第一梯队审，--risk normal 不能把它降档。
+    # 只部署到测试机（deploy-test）不算发布。
+    forced = ''
+    if 'deploy-prod' in auth or ('部署' in actions and 'deploy-test' not in auth):
+        forced = '原单含发布授权或部署动作'
+    elif 'paid' in auth or '付费' in actions:
+        forced = '原单含付费'
+    if forced:
+        return 'high', forced + ('；--risk normal 不能降档' if explicit == 'normal' else '')
+    if explicit in ('high', 'normal'):
+        return explicit, '派单方用 --risk 指定'
     hit = HIGH_RISK.search(text or '')
     if hit:
         return 'high', f'原单正文提到「{hit.group()}」'

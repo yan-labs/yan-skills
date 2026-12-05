@@ -15,7 +15,8 @@ try {
   for (const dir of [task, work, runs, plain]) mkdirSync(dir);
   for (const dir of [task, work]) { git(dir, 'init', '-q'); writeFileSync(join(dir, 'a.txt'), 'a\n'); git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'init'); }
   const runId = 'run-under-test';
-  const extra = { roots: [work], runsDir: runs, runId };
+  const NEVER = Date.now() + 3600e3, ALWAYS = 0;   // since：开工时刻。NEVER 表示开工以来没人动过，ALWAYS 表示都算开工后动的。
+  const extra = { roots: [work], runsDir: runs, runId, since: NEVER };
   const read = (cwd = task, more = extra) => readContinuationState(cwd, null, '', null, null, null, more);
 
   // 1. 什么都没变：不算进展。
@@ -29,9 +30,16 @@ try {
   assert.equal(progress.commits, false); assert.equal(progress.files, false);
   assert.equal(progress.workRoots, true, '其他工作仓的未提交改动算进展');
   assert.equal(progress.progress, true);
+
+  // 2b. 连续编辑同一个未跟踪文件：文件名和 git diff HEAD 都不变，仍然算进展。
+  writeFileSync(join(work, 'b.txt'), 'b 第二次编辑，内容更长\n');
+  const edited = read();
+  assert.equal(continuationProgress(dirty, edited).workRoots, true, '同一未跟踪文件的后续编辑算进展');
+  assert.equal(continuationProgress(edited, read()).progress, false, '没再动就不算');
+
   git(work, 'add', '.'); git(work, 'commit', '-qm', 'work');
   const committed = read();
-  assert.equal(continuationProgress(dirty, committed).workRoots, true, '其他工作仓的新提交算进展');
+  assert.equal(continuationProgress(edited, committed).workRoots, true, '其他工作仓的新提交算进展');
   assert.equal(continuationProgress(committed, read()).progress, false);
 
   // 3. push-head 推送回执算进展；别的 run 的回执不算。
@@ -42,9 +50,12 @@ try {
   progress = continuationProgress(committed, read());
   assert.equal(progress.pushes, true); assert.equal(progress.progress, true);
 
-  // 4. 开工后才发现的工作仓：第一次纳入就算进展（确实是新开始干活的地方）。
-  const late = continuationProgress(read(task, { runsDir: runs, runId }), read());
-  assert.equal(late.workRoots, true);
+  // 4. 这一轮才进去的仓先立基线：只读看一眼开工前就有的旧仓不算进展；开工后在里面动过才算。
+  const unseen = read(task, { runsDir: runs, runId });
+  assert.equal(continuationProgress(unseen, read(task, { ...extra, since: NEVER })).workRoots, false, '只读进入旧目录不算进展');
+  assert.equal(continuationProgress(unseen, read(task, { ...extra, since: ALWAYS })).workRoots, true, '开工后在新发现的仓里提交过算进展');
+  const baseline = read(task, { ...extra, since: NEVER });
+  assert.equal(continuationProgress(baseline, read(task, { ...extra, since: NEVER })).progress, false, '立了基线之后没变化仍不算');
 
   // 5. 任务目录不是 git 仓时不报错，照样靠工作仓判断。
   const before = read(plain);
@@ -56,12 +67,13 @@ try {
   assert.deepEqual(commandDirs(`git -C ${work} push origin HEAD`), [work]);
   assert.deepEqual(commandDirs('cd src && ls; echo cd /tmp'), ['/tmp']);
   assert.deepEqual(commandDirs('git status'), []);
+  const opened = Date.now() - 1;
   const noRoots = { runsDir: runs, runId: 'run-cd' };
   const start = read(task, noRoots);
   git(work, 'add', '.'); git(work, 'commit', '-qm', 'in worktree');
   assert.equal(continuationProgress(start, read(task, noRoots)).progress, false, '不知道 worktree 时看不到提交（旧行为）');
-  const found = { ...noRoots, roots: commandDirs(`cd ${work}; git commit -qm x`) };
-  assert.equal(continuationProgress(start, read(task, found)).progress, true, '从命令里认出 worktree 后，提交算进展');
+  const found = { ...noRoots, roots: commandDirs(`cd ${work}; git commit -qm x`), since: opened };
+  assert.equal(continuationProgress(start, read(task, found)).progress, true, '从命令里认出 worktree 后，开工以来的提交算进展');
 
   // 6. 成功的推送与 PR 命令是进展证据；失败的、只是提到这些词的不算。
   const ok = (command, output = 'done') => actionId({ command, aggregatedOutput: output, exitCode: 0 });
@@ -70,6 +82,9 @@ try {
   }
   assert.equal(actionId({ command: 'git push origin feat/x', aggregatedOutput: 'rejected', exitCode: 1 }), null, '失败的推送不算');
   for (const command of ['git status', 'gh pr view 360', 'echo 稍后再 git pushes', 'cat notes-about-gh-pr-create.md']) assert.equal(ok(command), null, command);
+  // 纯打印、搜索这些字样的命令成功退出也不是推送：
+  for (const command of ['echo git push origin main', "/bin/zsh -lc 'echo git push origin main'", 'printf "%s\\n" "fleet push-head o/r x"', 'grep -rn "gh pr create" docs', 'echo done # git push origin main', 'cat plan.md | grep "git push"']) assert.equal(ok(command), null, command);
+  for (const command of ["/bin/zsh -lc 'cd /tmp/wt; git add -A && git commit -qm x && git push origin HEAD'", 'GIT_SSH_COMMAND=ssh git push origin HEAD', 'make build && fleet push-head o/r feat/x']) assert.ok(ok(command), command);
   assert.notEqual(ok('git push origin a'), ok('git push origin b'));
   assert.equal(ok('git push origin a'), ok('git push origin a'), '同一命令同一输出只算一次');
 
