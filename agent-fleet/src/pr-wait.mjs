@@ -18,7 +18,9 @@ export async function observePr(match, previous, gh) {
   }
   const args = ['pr', 'checks', number, '--repo', repo, '--json', 'name,bucket'];
   const rows = await gh(check ? args : [...args, '--required']);
-  if ((await view()).headRefOid !== head) return { head };
+  const final = await view();
+  if (final.state !== 'OPEN') return { status: 'failed', reason: 'pr-closed', sha: final.headRefOid };
+  if (final.headRefOid !== head) return { head };
   const checks = check ? rows.filter(row => row.name === check) : rows;
   if (!checks.length || checks.some(row => row.bucket === 'pending')) return { head };
   return { status: checks.every(row => ['pass','skipping'].includes(row.bucket)) ? 'done' : 'failed', sha: head };
