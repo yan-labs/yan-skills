@@ -7,7 +7,8 @@ export function deploymentSpec(text) {
     const url = new URL(s.jenkins);
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
         !url.pathname.includes('/job/')) throw Error('jenkins 需要不含凭据的 HTTPS job URL');
-  } else if (![s.context,s.namespace,s.deployment,s.container].every(v => typeof v === 'string' && name.test(v)) ||
+  } else if (typeof s.context !== 'string' || !/^[a-z0-9][a-z0-9._:/@-]{0,511}$/i.test(s.context) ||
+      ![s.namespace,s.deployment,s.container].every(v => typeof v === 'string' && name.test(v)) ||
       typeof s.image !== 'string' || !s.image.length) throw Error('k8s 需要 context、namespace、deployment、container 和 image');
   return s;
 }
