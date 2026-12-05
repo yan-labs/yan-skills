@@ -259,6 +259,13 @@ try {
     const self = go(['new', 'rv-self', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
     assert.equal(self.status, 1);
     assert.match(self.stderr, /复审者和原单是同一个执行者（Gemini Neon）/);
+    // 旧别名（裸的 kollab-gateway）：统一解析成标准 Neon 路由再派发，不会落到 agy 订阅。
+    for (const alias of ['kollab-gateway', 'kollab-gateway-argon']) {
+      const viaAlias = go(['new', 'neon-alias', '--stage', 'brief', '--to', 'gemini', '--model', alias, '--goal', '搜索太慢', '--dry-run']);
+      assert.equal(viaAlias.status, 0, alias + viaAlias.stderr);
+      assert.match(viaAlias.stderr, /将执行：fleet copy [^\n]* --model kollab-gateway-neon$/m, alias);
+      assert.doesNotMatch(viaAlias.stderr, /--xhigh|--agent-mode|--type/, alias);
+    }
     // --to gemini 的 --model 只收网关路由名。
     const badModel = go(['new', 'neon-bad', '--to', 'gemini', '--model', 'gemini-4-neon', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--dry-run']);
     assert.equal(badModel.status, 1);
