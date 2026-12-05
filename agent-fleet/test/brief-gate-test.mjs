@@ -21,7 +21,7 @@ try {
   const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: join(scratch, 'runs'), FLEET_DEFAULT_ON: 'local' };
   for (const key of ['FLEET_STRICT', 'FLEET_BRIEF_GATE', 'FLEET_RUN_ID', 'FLEET_PARENT']) delete env[key];
   const go = (args, input = '', extra = {}) => spawnSync(join(root, 'bin/fleet-go'),
-    [...args, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, input, encoding: 'utf8', timeout: 60000 });
+    [...args, ...(args[0] === 'new' ? ['--workspace', 'local'] : []), '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, input, encoding: 'utf8', timeout: 60000 });
   const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n`;
   const goodWish = '## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
 
@@ -372,6 +372,167 @@ try {
     const r2 = review('rv-chain2', 'mk-chain2');
     assert.match(r2.stderr, /前端提炼者：Fable，复审尽量不用同一个/);
     assert.match(r2.stderr, /自动选 Gemini Neon/);
+  });
+
+  test('复审防扩范围：影响与频率、罕见记录不修、同块两轮简化或砍掉、高风险窄复审及返修链继承复审记录', () => {
+    setOrder([]);
+    maker('mk-scope', { args: ['--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry + '把生产清理开关接到删除接口。\n' });
+    const r1 = review('rv-scope-1', 'mk-scope');
+    assert.equal(r1.status, 0, r1.stderr);
+    assert.match(r1.stdout, /每条必修写影响 \+ 发生频率/);
+    assert.match(r1.stdout, /仅罕见条件才出现的问题另列「记录不修」/);
+    assert.match(r1.stdout, /没有新的现实会发生的问题就放行/);
+    // 落盘第 1 轮复审结果，再通过 --rework-of 开返修新单 mk-scope-r2，复审 mk-scope-r2 须继承第 1 轮记录。
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const rv1Report = join(dir, 'rv-scope-1.md');
+    writeFileSync(rv1Report, '## 结论\n不可放行（1 项必修）：解析分支边界遗漏\n');
+    writeFileSync(join(dir, 'rv-scope-1.brief.json'), JSON.stringify({ to: 'claude', tier: 'fable', name: 'rv-scope-1', for: 'mk-scope', report: rv1Report }));
+    writeFileSync(join(dir, 'rv-scope-1.brief.md'), 'x');
+    const rw2 = go(['new', 'mk-scope-r2', '--rework-of', 'mk-scope', '--goal', '修复第 1 轮必修项', '--no-launch']);
+    assert.equal(rw2.status, 0, rw2.stderr);
+    const r2 = review('rv-scope-2', 'mk-scope-r2');
+    assert.equal(r2.status, 0, r2.stderr);
+    assert.match(r2.stdout, /rv-scope-1\.md（不可放行（1 项必修）：解析分支边界遗漏）/);
+    assert.match(r2.stdout, /同一块前几轮已经被挑过、这轮又出问题的：不再给补丁式修法，直接建议把这块简化或砍掉/);
+    assert.match(r2.stdout, /本单是删除、保护或生产类改动：每次返修后仍要复审，但只审返修的差异（窄复审）/);
+    // 再经历第 2 轮不放行 + 返修单 mk-scope-r3：第 3 轮复审看到前两轮并自动升级。
+    const rv2Report = join(dir, 'rv-scope-2.md');
+    writeFileSync(rv2Report, '## 结论与判断\n**不可放行**（1 项必修）：同一块又出错\n');
+    writeFileSync(join(dir, 'rv-scope-2.brief.json'), JSON.stringify({ to: 'claude', tier: 'fable', name: 'rv-scope-2', for: 'mk-scope-r2', report: rv2Report }));
+    writeFileSync(join(dir, 'rv-scope-2.brief.md'), 'x');
+    const rw3 = go(['new', 'mk-scope-r3', '--rework-of', 'mk-scope-r2', '--goal', '直接简化该解析逻辑', '--no-launch']);
+    assert.equal(rw3.status, 0, rw3.stderr);
+    assert.equal((readFileSync(join(dir, 'mk-scope-r3.brief.md'), 'utf8').match(/^## 原单正文（/gm) || []).length, 1, '多轮返修不嵌套重复原单正文标题');
+    const r3 = review('rv-scope-3', 'mk-scope-r3');
+    assert.equal(r3.status, 0, r3.stderr);
+    assert.match(r3.stderr, /已有 2 轮以上复审未过：升级为第一梯队/);
+    assert.match(r3.stdout, /rv-scope-1\.md[\s\S]*rv-scope-2\.md/);
+  });
+
+  test('已出最终报告的单：amend --restart/--say 与 relaunch 拦下并提示 --rework-of 新单；部分完成仍可续做', () => {
+    const made = go(['new', 'fin-task', '--to', 'gpt', '--sol', '--auth', 'local-commit', '--goal', '实现初版功能', '--body', '-', '--no-launch'], '动作: 改代码 / 本地提交\n' + entry + '分支: feat/fin\n' + goodWish);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const briefPath = join(dir, 'fin-task.brief.md');
+    const reportPath = join(dir, 'fin-task.md');
+    const beforeBrief = readFileSync(briefPath, 'utf8');
+    writeFileSync(reportPath, '## 结论与判断\n**完成**：已实现并通过单测\n');
+    // amend --restart、amend --say、relaunch 均被拦下且不改原 brief。
+    for (const argv of [
+      ['amend', 'fin-task', '修两条必修', '--restart'],
+      ['amend', 'fin-task', '修两条必修', '--say'],
+      ['relaunch', 'fin-task'],
+    ]) {
+      const r = go(argv);
+      assert.equal(r.status, 1, argv.join(' ') + r.stderr);
+      assert.match(r.stderr, /已出最终报告/);
+      assert.match(r.stderr, /fleet-go new fin-task-r2 --rework-of fin-task --goal/);
+    }
+    assert.equal(readFileSync(briefPath, 'utf8'), beforeBrief, '被拦时不改写原 brief');
+    // --rework-of 开全新 brief 新单：沿用执行者/Sol 档/授权，自带原单目标要点、正文和返修说明。
+    const rw = go(['new', 'fin-task-r2', '--rework-of', 'fin-task', '--goal', '修两条复审必修项', '--dry-run']);
+    assert.equal(rw.status, 0, rw.stderr);
+    assert.match(rw.stderr, /将执行：fleet code [^\n]* --sol/);
+    assert.match(rw.stdout, /## 返修说明[\s\S]*全新 brief、全新会话[\s\S]*原单目标要点：实现初版功能/);
+    assert.match(rw.stdout, /## 原单正文（背景与入口；要做的事以上面的目标为准）/);
+    // 参数冲突与缺返修目标被拒。
+    assert.equal(go(['new', 'fin-bad-1', '--rework-of', 'fin-task', '--for', 'fin-task', '--goal', 'x', '--dry-run']).status, 1);
+    assert.equal(go(['new', 'fin-bad-2', '--rework-of', 'fin-task', '--dry-run']).status, 1);
+    // 已是 -r2 后再返修建议 -r3 而非 -r2-r2。
+    const rwSaved = go(['new', 'fin-task-r2', '--rework-of', 'fin-task', '--goal', '修两条复审必修项', '--no-launch']);
+    assert.equal(rwSaved.status, 0, rwSaved.stderr);
+    writeFileSync(join(dir, 'fin-task-r2.md'), '## 结论\n完成：已修完\n');
+    const r3Err = go(['relaunch', 'fin-task-r2']);
+    assert.equal(r3Err.status, 1);
+    assert.match(r3Err.stderr, /fleet-go new fin-task-r3 --rework-of fin-task-r2/);
+    // 部分完成不算最终报告：amend 修订仍放行。
+    const partial = go(['new', 'part-task', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对', '--no-launch']);
+    assert.equal(partial.status, 0, partial.stderr);
+    writeFileSync(join(dir, 'part-task.md'), '## 结论\n部分完成：已完成前半段\n');
+    const amendPart = go(['amend', 'part-task', '补完后半段']);
+    assert.equal(amendPart.status, 0, amendPart.stderr);
+    assert.doesNotMatch(amendPart.stderr, /已出最终报告/);
+  });
+
+  test('指令冲突在 brief 门禁与 lint 最高优拦截；引号示例与业务词不误报，解除暂停后放行', () => {
+    // 1) new 正文含任务级叫停语：同时存在其他缺口时，指令冲突排第 1 条。
+    const conflictNew = go(['new', 'stop-new', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'],
+      '动作: 改代码 / 推送\n' + entry + '## 正文\n本单已完成，不用续做。\n');
+    assert.equal(conflictNew.status, 1);
+    assert.match(conflictNew.stderr, /brief 体检未过，未派发：\n1\. 指令冲突：/);
+    // 2) 引号里的示例与业务词「暂停按钮」不误报。
+    const safeQuote = go(['new', 'stop-safe', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'],
+      '动作: 改代码\n' + entry + '## 正文\n实现播放器的暂停按钮功能；测试里验证「本单已完成，不用续做」「暂停」会被拦下。\n' + goodWish);
+    assert.equal(safeQuote.status, 0, safeQuote.stderr);
+    // 3) 刻意暂停在途单允许；之后未解除就 relaunch 或继续 amend 会被门禁拦下；写明解除后放行。
+    const p = go(['new', 'pause-task', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '排查日志', '--no-launch']);
+    assert.equal(p.status, 0, p.stderr);
+    const paused = go(['amend', 'pause-task', '先暂停，等线上回滚完成再说']);
+    assert.equal(paused.status, 0, paused.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    // lint 独立检查也会优先报指令冲突。
+    const linted = spawnSync(join(root, 'bin/fleet-go'), ['lint', join(dir, 'pause-task.brief.md')], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(linted.status, 1);
+    assert.match(linted.stderr, /指令冲突：brief 含叫停或已完成语/);
+    // relaunch 未解除暂停被拦。
+    const rel = go(['relaunch', 'pause-task']);
+    assert.equal(rel.status, 1);
+    assert.match(rel.stderr, /brief 体检未过，未派发：\n1\. 指令冲突：/);
+    // amend 要求继续但未写明解除暂停 -> 被拦，提示开新单或写明解除。
+    const contBlocked = go(['amend', 'pause-task', '继续排查剩余日志']);
+    assert.equal(contBlocked.status, 1);
+    assert.match(contBlocked.stderr, /1\. 指令冲突：本单现有口径含叫停语/);
+    assert.match(contBlocked.stderr, /--rework-of pause-task/);
+    // FLEET_BRIEF_GATE=warn 降为提示放行。
+    const contWarn = go(['amend', 'pause-task', '继续排查剩余日志'], '', { FLEET_BRIEF_GATE: 'warn' });
+    assert.equal(contWarn.status, 0, contWarn.stderr);
+    assert.match(contWarn.stderr, /提示：指令冲突：/);
+    // 重新暂停后，明确写明此前暂停已解除 -> 正常放行。
+    assert.equal(go(['amend', 'pause-task', '先暂停']).status, 0);
+    const lifted = go(['amend', 'pause-task', '此前暂停已解除，继续排查剩余日志']);
+    assert.equal(lifted.status, 0, lifted.stderr);
+  });
+
+  test('拒做门禁：禁止换执行者/换档绕过、禁止旧 brief 重派、同档全新 brief 放行、同档再拒交回派单方；技术退出不误拦', () => {
+    const ledger = join(scratch, 'refusal-ledger.jsonl');
+    const lextra = { AGENT_FLEET_LEDGER: ledger };
+    const made = go(['new', 'ref-sol', '--to', 'gpt', '--sol', '--auth', 'local-commit', '--goal', '清理过期缓存', '--body', '-', '--no-launch'],
+      '动作: 改代码 / 本地提交\n' + entry + '分支: feat/clean\n' + goodWish, lextra);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const solMeta = JSON.parse(readFileSync(join(dir, 'ref-sol.brief.json'), 'utf8'));
+    writeFileSync(ledger, JSON.stringify({ runId: 'run-ref-1', taskId: solMeta.task_id, name: 'ref-sol', startedAt: '2026-12-06T01:00:00Z', failureReason: 'refusal' }) + '\n');
+    // 换执行者、换档、隐式降档（--to gpt 省略 --sol 落 Terra）、旧 brief relaunch / amend --say 全拦下。
+    for (const [label, argv] of [
+      ['relaunch 换执行者', ['relaunch', 'ref-sol', '--to', 'claude']],
+      ['relaunch 降档', ['relaunch', 'ref-sol', '--terra']],
+      ['relaunch 同档旧 brief', ['relaunch', 'ref-sol']],
+      ['amend --say 旧 brief', ['amend', 'ref-sol', '补说明后重跑', '--say']],
+      ['amend 换档', ['amend', 'ref-sol', '换 Terra', '--terra']],
+      ['rework 隐式降档 Terra', ['new', 'ref-sol-down', '--rework-of', 'ref-sol', '--to', 'gpt', '--goal', '补清授权', '--dry-run']],
+      ['rework 换执行者', ['new', 'ref-sol-claude', '--rework-of', 'ref-sol', '--to', 'claude', '--goal', '补清授权', '--dry-run']],
+    ]) {
+      const r = go(argv, '', lextra);
+      assert.equal(r.status, 1, label + ': ' + r.stderr);
+      assert.match(r.stderr, /上一轮是拒做/, label);
+    }
+    // 同档、全新 brief（--rework-of 沿用 Sol）：放行并提醒核对授权边界与同档再拒交回派单方。
+    const sameTier = go(['new', 'ref-sol-r2', '--rework-of', 'ref-sol', '--goal', '明确自家系统授权来源与删除边界后清理过期缓存', '--no-launch'], '', lextra);
+    assert.equal(sameTier.status, 0, sameTier.stderr);
+    assert.match(sameTier.stderr, /提示：ref-sol 上一轮是拒做.*若同档再拒，交回派单方裁定/);
+    // 同档第 2 次拒做后：第 3 次直接拦下交回派单方。
+    const r2Meta = JSON.parse(readFileSync(join(dir, 'ref-sol-r2.brief.json'), 'utf8'));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({ runId: 'run-ref-2', taskId: r2Meta.task_id, name: 'ref-sol-r2', startedAt: '2026-12-06T02:00:00Z', failureReason: 'refusal' }) + '\n');
+    const third = go(['new', 'ref-sol-r3', '--rework-of', 'ref-sol-r2', '--goal', '再试一次', '--dry-run'], '', lextra);
+    assert.equal(third.status, 1);
+    assert.match(third.stderr, /同档已连续拒做 2 次.*直接交回派单方裁定/);
+    // 额度/超时等技术退出不算拒做：换执行者正常放行。
+    const q = go(['new', 'quota-sol', '--to', 'gpt', '--sol', '--auth', 'review', '--action', '只读', '--goal', '核对', '--no-launch'], '', lextra);
+    assert.equal(q.status, 0, q.stderr);
+    const qMeta = JSON.parse(readFileSync(join(dir, 'quota-sol.brief.json'), 'utf8'));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({ runId: 'run-quota-1', taskId: qMeta.task_id, name: 'quota-sol', startedAt: '2026-12-06T03:00:00Z', failureReason: 'quota' }) + '\n');
+    const switchAfterQuota = go(['new', 'quota-sol-r2', '--rework-of', 'quota-sol', '--to', 'claude', '--tier', 'sonnet', '--goal', '换通道继续核对', '--dry-run'], '', lextra);
+    assert.equal(switchAfterQuota.status, 0, switchAfterQuota.stderr);
   });
   console.log(`PASS - brief 体检硬拦与三段式自动选人，共 ${checks} 组`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }
