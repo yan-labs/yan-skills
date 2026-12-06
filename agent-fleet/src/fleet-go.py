@@ -968,7 +968,7 @@ def launch(meta):
         Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
         started = int(time.time() * 1000)
         try:
-            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or ''})
+            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_BRIEF_CHECKED': '1'})
             runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
             admitted = False
             if result.returncode:
@@ -3452,7 +3452,7 @@ def new(args, prepare=False):
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
     if args.to == 'gpt' and not args.force:
         script = "import {briefAdvice} from './brief-check.mjs'; let s=''; for await (const c of process.stdin) s+=c; for (const x of briefAdvice(s)) console.error('brief 体检提示：'+x);"
-        subprocess.run(['node', '--input-type=module', '-e', script], input='\n'.join(filter(None, [args.goal, args.task_action, body])), text=True, cwd=Path(__file__).resolve().parent, check=True)
+        subprocess.run(['node', '--input-type=module', '-e', script], input=text, text=True, cwd=Path(__file__).resolve().parent, check=True)
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
         hint = fix_hint(
