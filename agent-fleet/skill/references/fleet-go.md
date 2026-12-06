@@ -60,7 +60,7 @@ BRIEF
 
 可写路径重叠有三种修法。缩小到真实互斥的子目录，给同仓写入者各建 `--worktree`，或者用 `--after` 明确串行。REPORT 和 checkpoint 按任务分配，勿将共享报告根当作写入范围。提示给出占用者和冲突路径。已有任务重新划分写入范围时需更新 brief 与保存的范围，或另建新任务。
 
-工作树基于入口仓库，缺入口才由写入路径推断。合回并推送后用 `fleet-go worktree prune` 清理本单工作树与本地分支。未合回时保留并记录释放条件。已清理的任务需要续做时，按提示用 `fleet-go worktree recreate`，手工基线可用 `--base`。
+工作树基于入口仓库，缺入口才由写入路径推断，统一建在 `~/.agent-fleet/worktrees/<仓库>/<任务名>`（可用 `FLEET_WORKTREE_ROOT` 覆盖），并自动登记到 brief 元数据与 run 状态记录。合回、进远端或 PR 已合/已关且工作树干净、无进程 cwd 占用后，用 `fleet-go worktree prune <任务名>`（或 `fleet-go worktree prune --all`）安全清理（支持含子模块的根仓副本）；任何条件不满足即保留并说明原因。处理历史散落存量用 `fleet-go worktree migrate [仓库...]`（默认 dry-run 盘点，加 `--apply` 仅清理证明安全的项，其余列保留清单）。已清理的任务需要续做时，按提示用 `fleet-go worktree recreate`，手工基线可用 `--base`。
 
 ## 重派与续做
 

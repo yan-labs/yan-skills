@@ -14,6 +14,7 @@ function spawnSync(cmd, args, opts) {
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, utimesSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { taskIdentity } from '../src/queue.mjs';
 const root = resolve(import.meta.dirname ?? new URL('..', import.meta.url).pathname, import.meta.dirname ? '..' : '.');
 const script = join(root, 'bin/fleet-go');
 const temp = mkdtempSync(join(tmpdir(), 'fleet-go-test-'));
@@ -1345,7 +1346,7 @@ except ValueError:
     assert.equal(r.status,0,r.stderr);
     const bp=join(home,'.agent-fleet/reports',new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Taipei'}),'wt-entry.brief.md');
     const meta=JSON.parse(readFileSync(bp.replace(/\.md$/,'.json'),'utf8')); const text=readFileSync(bp,'utf8');
-    assert.ok(existsSync(meta.worktree.path)); assert.match(meta.worktree.path,/wt2-repo-wt\/wt-entry$/);
+    assert.ok(existsSync(meta.worktree.path)); assert.match(meta.worktree.path,/\.agent-fleet\/worktrees\/wt2-repo\/wt-entry$/);
     assert.ok(text.includes('仓库: '+meta.worktree.path)); assert.ok(text.includes('可写路径: '+meta.worktree.path+'/src'));
     assert.deepEqual(meta.worktree.writes,['src']);
   });
@@ -1402,7 +1403,7 @@ except ValueError:
     const preview = invoke(['new','preview-worktree','--to','gpt','--worktree','--dry-run','--goal','x'],base);
     assert.equal(preview.status,0,preview.stderr);
     assert.match(preview.stderr,/将准备工作树/); assert.match(preview.stderr,/样板占比/);
-    assert.ok(!existsSync(repo+'-wt/preview-worktree'));
+    assert.ok(!existsSync(join(home,'.agent-fleet/worktrees/wt2-repo/preview-worktree')));
     for (const [role, flags] of Object.entries({
       terra: ['--terra'], sol: ['--sol'], astra: ['--astra'], luna: ['--luna'],
       review: ['--review', '--sol'], orchestrator: ['--type', 'orchestrate', '--sol'],
@@ -1508,6 +1509,64 @@ except ValueError:
     const meta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
     assert.equal(meta.previous_stages_run_id, 'prev-stage-run');
     writeFileSync(states, '[]');
+  });
+  test('worktree 统一根目录命名、run 登记、prune --all 与 migrate dry-run/apply', () => {
+    const wtRoot = join(temp, 'custom-wt-root');
+    const remote = join(temp, 'lc-remote.git'), repo = join(temp, 'lc-repo');
+    const git = (...args) => { const r = rawSpawnSync('git', args, { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    git('init', '--bare', remote); git('clone', remote, repo);
+    git('-C', repo, 'config', 'user.email', 'test@example.invalid'); git('-C', repo, 'config', 'user.name', 'test');
+    git('-C', repo, 'commit', '--allow-empty', '-m', 'init'); git('-C', repo, 'push', '-u', 'origin', 'HEAD');
+
+    const r1 = spawnSync(script, ['new', 'lc-clean', '--to', 'gpt', '--on', 'local', '--goal', 'test', '--write', repo, '--worktree', '--no-launch'], { encoding: 'utf8', env: { ...env, FLEET_WORKTREE_ROOT: wtRoot } });
+    assert.equal(r1.status, 0, r1.stderr);
+    const bp1 = join(home, '.agent-fleet/reports', new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }), 'lc-clean.brief.md');
+    const meta1 = JSON.parse(readFileSync(bp1.replace(/\.md$/, '.json'), 'utf8'));
+    assert.equal(realpathSync(meta1.worktree.path), realpathSync(join(wtRoot, 'lc-repo', 'lc-clean')));
+
+    // taskIdentity automatically registers worktree into run/queue record
+    const ident = taskIdentity({ briefPath: bp1 });
+    assert.equal(ident.worktree.path, meta1.worktree.path);
+    assert.equal(ident.worktree.branch, meta1.worktree.branch);
+    assert.equal(ident.worktreeLocation, 'local');
+
+    // Second task has an unpushed commit -> must be kept by prune --all
+    const r2 = spawnSync(script, ['new', 'lc-unmerged', '--to', 'gpt', '--on', 'local', '--goal', 'test', '--write', repo, '--worktree', '--no-launch'], { encoding: 'utf8', env: { ...env, FLEET_WORKTREE_ROOT: wtRoot } });
+    assert.equal(r2.status, 0, r2.stderr);
+    const bp2 = join(home, '.agent-fleet/reports', new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Taipei' }), 'lc-unmerged.brief.md');
+    const meta2 = JSON.parse(readFileSync(bp2.replace(/\.md$/, '.json'), 'utf8'));
+    git('-C', meta2.worktree.path, 'commit', '--allow-empty', '-m', 'unpushed');
+
+    const dryAll = rawSpawnSync(script, ['worktree', 'prune', '--all', '--dry-run', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(dryAll.status, 0, dryAll.stderr);
+    const dryParsed = JSON.parse(dryAll.stdout);
+    assert.ok(dryParsed.reclaimed.some(x => x.name === 'lc-clean'));
+    assert.ok(dryParsed.kept.some(x => x.name === 'lc-unmerged' && x.reasons.join(' ').includes('未合回')));
+    assert.ok(existsSync(meta1.worktree.path));
+
+    const applyAll = rawSpawnSync(script, ['worktree', 'prune', '--all', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(applyAll.status, 0, applyAll.stderr);
+    assert.ok(!existsSync(meta1.worktree.path));
+    assert.ok(existsSync(meta2.worktree.path));
+
+    // Legacy worktree migrate: detached in remote (safe) vs unmerged (kept)
+    const detWt = join(temp, 'legacy-det');
+    const headSha = git('-C', repo, 'rev-parse', 'HEAD');
+    git('-C', repo, 'worktree', 'add', '--detach', detWt, headSha);
+
+    const migDry = rawSpawnSync(script, ['worktree', 'migrate', repo, '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(migDry.status, 0, migDry.stderr);
+    const migDryData = JSON.parse(migDry.stdout);
+    assert.equal(migDryData.summary.safeRemove, 1);
+    assert.equal(migDryData.summary.appliedRemove, 0);
+    assert.ok(existsSync(detWt));
+
+    const migApply = rawSpawnSync(script, ['worktree', 'migrate', repo, '--apply', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(migApply.status, 0, migApply.stderr);
+    const migApplyData = JSON.parse(migApply.stdout);
+    assert.equal(migApplyData.summary.appliedRemove, 1);
+    assert.ok(!existsSync(detWt));
+    assert.ok(existsSync(meta2.worktree.path));
   });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }
