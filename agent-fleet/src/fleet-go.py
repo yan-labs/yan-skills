@@ -22,6 +22,7 @@ import mini
 import order
 import worktree
 import clean
+import review_record
 import routing
 from gcp_pool_plan import choose_workspace
 from types import SimpleNamespace
@@ -3792,6 +3793,7 @@ def build_parser():
     p.add_argument('--on', choices=['mini', 'local'], default=None)
     p.add_argument('--to', choices=PRODUCTS, default='gpt')
     order.add_parser(sub)
+    review_record.add_parser(sub)
     sub.add_parser('team')
     p = sub.add_parser('patrol', help='汇总在途任务实况')
     p.add_argument('--summary', action='store_true')
@@ -4091,6 +4093,8 @@ def main():
         relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra)
     elif args.action == 'order':
         order.main(args)
+    elif args.action == 'review':
+        review_record.main(args)
     elif args.action == 'clean':
         clean.command(args)
     elif args.action == 'worktree':

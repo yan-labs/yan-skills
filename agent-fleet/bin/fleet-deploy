@@ -140,6 +140,22 @@ def prune(current, previous):
         shutil.rmtree(entry)
 
 
+def restart_watch():
+    home = Path(os.path.expanduser("~"))
+    plist = home / "Library/LaunchAgents/dev.agent-fleet.watch.plist"
+    if RUNTIME != home / ".agent-fleet/runtime" or not plist.is_file():
+        return False
+    try:
+        subprocess.run(
+            ["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/dev.agent-fleet.watch"],
+            check=False, capture_output=True, timeout=10,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"fleet-deploy: current 已切换，重启 watch 失败（非致命）：{error}", file=sys.stderr)
+        return False
+
+
 def deploy(args):
     RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (RUNTIME / ".deploy.lock").open("a") as lock:
@@ -164,6 +180,7 @@ def deploy(args):
                 switch_link("previous", current)
             switch_link("current", target)
             os.utime(RUNTIME / target)
+            restart_watch()
         print(f"current: {current or '未发布'} -> {target} ({(RUNTIME / target / '.fleet-release').read_text().strip()})")
         try:
             prune(target, current if target != current else previous)

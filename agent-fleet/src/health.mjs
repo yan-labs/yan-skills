@@ -78,7 +78,7 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
     const direct = /^(?:after|at):/.test(String(y.until || ''));
     if (Number.isFinite(targetAt) && now < targetAt) category = 'valid-wait';
     else if (direct && Number.isFinite(targetAt)) category = now >= targetAt + graceMs ? 'stale-wait' : 'valid-wait';
-    else if (conditionResult?.status === 'done') category = 'stale-wait';
+    else if (conditionResult?.status) category = 'stale-wait';
     else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
   } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
   const startedMs = Date.parse(rec.startedAt ?? '');
