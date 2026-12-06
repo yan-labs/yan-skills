@@ -91,6 +91,36 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(sentinel.read_text(), 'unchanged')
         self.assertEqual(list(self.runtime.iterdir()), [active])
 
+    def test_restart_watch_only_in_host_runtime_with_plist(self):
+        # 1. Isolated test runtime (RUNTIME != ~/.agent-fleet/runtime) must NOT invoke launchctl.
+        with patch('subprocess.run') as mock_run:
+            self.assertFalse(DEPLOY['restart_watch']())
+            mock_run.assert_not_called()
+
+        # 2. Matching RUNTIME but missing plist must NOT invoke launchctl.
+        host_runtime = self.root / '.agent-fleet/runtime'
+        with patch.dict(DEPLOY['restart_watch'].__globals__, {'RUNTIME': host_runtime}):
+            with patch('subprocess.run') as mock_run:
+                self.assertFalse(DEPLOY['restart_watch']())
+                mock_run.assert_not_called()
+
+            # 3. Matching RUNTIME + existing plist triggers non-fatal launchctl kickstart.
+            plist = self.root / 'Library/LaunchAgents/dev.agent-fleet.watch.plist'
+            plist.parent.mkdir(parents=True, exist_ok=True)
+            plist.write_text('<plist/>', encoding='utf-8')
+            with patch('subprocess.run') as mock_run:
+                self.assertTrue(DEPLOY['restart_watch']())
+                mock_run.assert_called_once_with(
+                    ['/bin/launchctl', 'kickstart', '-k', f'gui/{os.getuid()}/dev.agent-fleet.watch'],
+                    check=False, capture_output=True, timeout=10,
+                )
+
+            # 4. launchctl errors are non-fatal.
+            with patch('subprocess.run', side_effect=OSError('launchctl unavailable')):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertFalse(DEPLOY['restart_watch']())
+                self.assertIn('非致命', err.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()
