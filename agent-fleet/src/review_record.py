@@ -1,5 +1,6 @@
 """登记子代理只读复核报告，生成与 fleet 复核单兼容的 runs/<runId>.json 供合并门禁核验。"""
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ REPO_RE = re.compile(r'^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$')
 PR_RE = re.compile(r'^[1-9][0-9]*$')
 SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 IDENT_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:-]*$')
+REVIEWER_RE = re.compile(r'^(opus|sonnet|fable|haiku)-subagent$')
+FLEET_RUN_ENV_VARS = ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID')
 GATE_REVIEW_RE = re.compile(r'^(\S+)#([1-9][0-9]*)[ \t]+([0-9a-f]{40})(?:[ \t]+(.+))?$')
 WEBSITE_REVIEW_RE = re.compile(
     r'^(\S+)#([1-9][0-9]*)[ \t]+([0-9a-f]{40})[ \t]+must-fix=(\d+)[ \t]+receipt-sha256=([0-9a-f]{64})$'
@@ -33,8 +36,13 @@ def add_parser(sub):
     r.add_argument('--pr', required=True, help='PR 号（正整数）')
     r.add_argument('--head', required=True, help='PR 头提交的完整 40 位小写 SHA')
     r.add_argument('--report', required=True, help='已落盘在 ~/.agent-fleet/reports/ 下的复核报告路径')
-    r.add_argument('--reviewer', default='opus-subagent', help='复核执行者标识（默认 opus-subagent）')
-    r.add_argument('--for', dest='for_name', help='可选：maker 任务名或 runId，核验执行者不同并关联任务')
+    r.add_argument(
+        '--reviewer',
+        default='opus-subagent',
+        help='复核执行者标识（默认 opus-subagent；仅接受 opus|sonnet|fable|haiku-subagent）',
+    )
+    r.add_argument('--for', dest='for_name', help='必填（与 --no-maker 二选一）：maker 任务名或 runId，核验执行者不同并关联任务')
+    r.add_argument('--no-maker', dest='no_maker', metavar='REASON', help='无 maker run 时显式说明理由（与 --for 互斥，理由写入记录）')
     r.add_argument('--json', action='store_true', help='以 JSON 格式输出登记记录')
 
 
@@ -43,7 +51,17 @@ def fleet_home():
 
 
 def runs_dir():
+    # 注意：设了 AGENT_FLEET_RUNS_DIR 时记录会写进自定义目录而非 ~/.agent-fleet/runs/，门禁读不到记录并会拒绝合并（仅限测试隔离）。
     return Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or (fleet_home() / 'runs'))
+
+
+def check_not_in_fleet_run(env=None):
+    environ = os.environ if env is None else env
+    present = [var for var in FLEET_RUN_ENV_VARS if (environ.get(var) or '').strip()]
+    if present:
+        raise ValueError(
+            f'检测到 fleet 任务运行环境（{", ".join(present)}），禁止在 fleet 任务内调用 review record（防止 maker 自登记复核）。'
+        )
 
 
 def reports_root():
@@ -119,6 +137,7 @@ def validate_report_content(text, repo, pr, head):
         )
 
     gate_review = None
+    must_fix_values = []
     if gate_lines:
         line = gate_lines[0]
         match = GATE_REVIEW_RE.fullmatch(line)
@@ -140,8 +159,10 @@ def validate_report_content(text, repo, pr, head):
                 key, val = token.split('=', 1)
                 if not key or not val:
                     raise ValueError(f'报告 Gate-Review 附加字段格式无效：{token}')
-                if key == 'must-fix' and not re.fullmatch(r'\d+', val):
-                    raise ValueError(f'报告 Gate-Review must-fix 须为非负整数：{token}')
+                if key.lower() == 'must-fix':
+                    if not re.fullmatch(r'\d+', val):
+                        raise ValueError(f'报告 Gate-Review must-fix 须为非负整数：{token}')
+                    must_fix_values.append(int(val))
         gate_review = line
 
     if website_lines:
@@ -149,13 +170,14 @@ def validate_report_content(text, repo, pr, head):
         w_match = WEBSITE_REVIEW_RE.fullmatch(w_line)
         if not w_match:
             raise ValueError(f'报告 Website-Gate-Review 行格式无效：{w_line}')
-        w_repo, w_pr, w_sha = w_match.group(1), w_match.group(2), w_match.group(3)
+        w_repo, w_pr, w_sha, w_must_fix = w_match.group(1), w_match.group(2), w_match.group(3), w_match.group(4)
         if w_repo != repo:
             raise ValueError(f'报告 Website-Gate-Review 仓库 {w_repo} 与 --repo {repo} 不一致。')
         if w_pr != pr:
             raise ValueError(f'报告 Website-Gate-Review PR #{w_pr} 与 --pr {pr} 不一致。')
         if w_sha != head:
             raise ValueError(f'报告 Website-Gate-Review 头 SHA {w_sha} 与 --head {head} 不一致。')
+        must_fix_values.append(int(w_must_fix))
         if gate_review is None:
             gate_review = w_line
 
@@ -166,9 +188,13 @@ def validate_report_content(text, repo, pr, head):
     if not conclusion.startswith(('可放行', '不可放行')):
         raise ValueError(f'报告「## 结论」首行须以「可放行」或「不可放行」开头，当前：{conclusion[:80]}')
 
+    has_blocker = conclusion.startswith('不可放行') or any(v != 0 for v in must_fix_values)
+    verdict = 'fail' if has_blocker else 'ok'
+
     return {
         'gateReview': gate_review,
         'reportConclusion': redact_summary(conclusion),
+        'verdict': verdict,
     }
 
 
@@ -344,12 +370,12 @@ def write_record_exclusive(run_root, base_run_id, record_builder):
     raise ValueError(f'无法写入唯一复核记录文件：{base_run_id}')
 
 
-def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=None, now=None):
+def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=None, no_maker=None, now=None):
+    check_not_in_fleet_run()
+
     repo = str(repo or '').strip()
     pr = str(pr or '').strip()
     head = str(head or '').strip()
-    reviewer = str(reviewer or '').strip()
-    for_name = str(for_name).strip() if for_name is not None else None
 
     if not REPO_RE.fullmatch(repo):
         raise ValueError(f'--repo 须为 owner/repo 格式，当前：{repo}')
@@ -357,12 +383,32 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
         raise ValueError(f'--pr 须为正整数，当前：{pr}')
     if not SHA_RE.fullmatch(head):
         raise ValueError(f'--head 须为 40 位小写十六进制 SHA，当前：{head}')
-    if not IDENT_RE.fullmatch(reviewer):
-        raise ValueError(f'--reviewer 格式无效：{reviewer}')
+    if not isinstance(reviewer, str) or not REVIEWER_RE.fullmatch(reviewer):
+        raise ValueError(f'--reviewer 仅接受 ^(opus|sonnet|fable|haiku)-subagent$，当前：{reviewer!r}')
+
+    has_for = for_name is not None
+    has_no_maker = no_maker is not None
+    if has_for and has_no_maker:
+        raise ValueError('--for 与 --no-maker 不能同时指定。')
+    if not has_for and not has_no_maker:
+        raise ValueError('必须提供 --for <maker 任务名或 runId>；确无 maker run 时请显式传 --no-maker <理由>。')
+
+    if has_for:
+        for_name = str(for_name).strip()
+        if not for_name:
+            raise ValueError('--for 不能为空。')
+
+    no_maker_reason = None
+    if has_no_maker:
+        no_maker_reason = redact_summary(str(no_maker))
+        if not no_maker_reason:
+            raise ValueError('--no-maker 须提供非空理由。')
 
     report_path = validate_report_path(report)
+    report_bytes = report_path.read_bytes()
+    report_sha256 = hashlib.sha256(report_bytes).hexdigest()
     try:
-        report_text = report_path.read_text(encoding='utf-8')
+        report_text = report_bytes.decode('utf-8')
     except UnicodeDecodeError as exc:
         raise ValueError(f'复核报告不是有效的 UTF-8 文本：{report_path}') from exc
 
@@ -394,6 +440,7 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
             'auth': ['review'],
             'actions': ['只读'],
             'reportPath': str(report_path),
+            'reportSha256': report_sha256,
             'reviewer': reviewer,
             'family': reviewer,
             'model': reviewer,
@@ -411,7 +458,8 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
             'forTaskId': maker_info['forTaskId'] if maker_info else None,
             'forRunId': maker_info['forRunId'] if maker_info else None,
             'makerExecutor': maker_info['makerExecutor'] if maker_info else None,
-            'verdict': 'ok',
+            'noMakerReason': no_maker_reason,
+            'verdict': parsed['verdict'],
             'exitCode': 0,
             'startedAt': iso_now,
             'finishedAt': iso_now,
@@ -431,6 +479,7 @@ def main(args):
             report=args.report,
             reviewer=args.reviewer,
             for_name=args.for_name,
+            no_maker=args.no_maker,
         )
         if args.json:
             print(json.dumps(record, ensure_ascii=False, indent=2))
@@ -439,9 +488,13 @@ def main(args):
         print(f'runId: {record["runId"]}')
         print(f'record: {record_path}')
         print(f'report: {record["reportPath"]}')
+        print(f'reportSha256: {record["reportSha256"]}')
         print(f'pr: {record["repo"]}#{record["pr"]} @ {record["prHeadSha"]}')
         print(f'reviewer: {record["reviewer"]}')
+        print(f'verdict: {record["verdict"]}')
         if record.get('forTask'):
             print(f'for: {record["forTask"]} (maker: {record["makerExecutor"]})')
+        elif record.get('noMakerReason'):
+            print(f'noMakerReason: {record["noMakerReason"]}')
         return
     raise ValueError(f'未知 review 子命令：{args.review_action}')
