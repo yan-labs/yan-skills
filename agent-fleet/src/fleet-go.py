@@ -509,7 +509,7 @@ def check_sensitive_actions(text, auth=None, action_text=None, review=False):
         raise ValueError('动作行缺少授权，请补 --auth ' + target_auth + hint)
 
 
-def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lint=False, project=None, branch_check=False):
+def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lint=False, project=None, branch_check=False, allow_stop=False):
     errors = []
     first = text.splitlines()[0] if text else ''
     if not no_lint and (not first.startswith('归类：') or '理由：' not in first):
@@ -519,6 +519,13 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
     if not no_lint and rule() not in text and LEGACY_RULE not in text and EARLY_RULE not in text:
         errors.append('缺少逐字规则句。')
     errors.extend(secret_findings(text))
+    stacked = re.findall(STACKED_SECTION, text, re.M)
+    if len(stacked) > 1:
+        errors.insert(0, '正文有多个续做或裁定节（' + '、'.join(stacked[:4]) + '）：执行者分不清哪条是最新口径。')
+    if not allow_stop:
+        stops = brief_stop_conflicts(text)
+        if stops:
+            errors.insert(0, '指令冲突：brief 含叫停或已完成语（「' + '」「'.join(stops[:2]) + '」），执行者易把新指令当冲突而拒做或空转退出。')
     for line in text.splitlines():
         # 只检查启动命令；禁令和标明的错误示范是说明文字。
         if re.search(r'禁止|不加|不要|错误示范|绝不|不得', line):
@@ -598,9 +605,6 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
                     print('提示：本单要本地提交，入口没写分支；不写就是在仓库当前分支上提交，请确认这是你要的。', file=sys.stderr)
             root = resolve_project(project, entry_repo(text))
             errors.extend(brief_gate_errors(root, actions, text))
-        stacked = re.findall(STACKED_SECTION, text, re.M)
-        if len(stacked) > 1:
-            errors.append('正文有多个续做或裁定节（' + '、'.join(stacked[:4]) + '）：执行者分不清哪条是最新口径。')
         wish = re.search(r'^## 许愿目标[^\n]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
         if wish:
             lacking = [label for label, pattern in WISH_NEEDS if not re.search(pattern, wish.group(1))]
@@ -745,13 +749,14 @@ STACKED_SECTION = r'^## ((?:【修订|(?:主线)?(?:续做|裁定|补充裁定|�
 WISH_NEEDS = (('基线要求', r'基线|先测|先实测|实测现在|(?:现在|当前|目前).{0,8}(?:多久|多少|是|为|约)'),
               ('量法', r'实测|测量|量法|测法|怎么量|口径|计时|用时|统计|p\d{2}|\d'))
 BRIEF_BLOCKERS = {
+    '指令冲突': '清理正文或口径里的叫停/已完成语；原单已结束或旧口径叫停时优先开全新 brief 的新单（fleet-go new <新名> --rework-of <原单名> --goal "<完整要求>"），确要在原单继续须在最新口径写明此前叫停已解除',
+    '正文有多个续做或裁定节': '合并成一个「## 当前有效口径」节，只留最新口径，旧的移出正文；已派的单用 fleet-go amend <名> "<完整的最新口径>"，旧版本自动归档',
     '入口缺少仓库绝对路径': '在正文加一节：\n## 入口\n仓库: /绝对/路径',
     '入口仓库需要绝对路径': '把「仓库:」后面改成以 / 开头的绝对路径',
     '执行机器上的入口仓库不存在': '核对路径是否写错；确实没有就先在执行机器上建好 worktree 或同步目录',
     '入口缺少可写路径': '在「## 入口」下加一行：可写路径: /绝对/路径（或用 --write 传入）',
     '入口缺少分支': '在「## 入口」下加一行：分支: <分支名>；或加 --worktree 让 fleet-go 建独立分支',
     '动作行含未知或空动作': '动作行只写合法动作，具体要做的事写进正文',
-    '正文有多个续做或裁定节': '合并成一个「## 当前有效口径」节，只留最新口径，旧的移出正文；已派的单用 fleet-go amend <名> "<完整的最新口径>"，旧版本自动归档',
     '许愿目标缺': '每条写清量什么、怎么量、现在是多少；不知道基线就写「先实测基线」。例：搜索 p95 延迟降到现在的 1/100，先测线上基线',
 }
 
@@ -776,14 +781,14 @@ def blocker_report(blockers):
     return '\n'.join(lines)
 
 
-def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None):
+def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None, allow_stop=False):
     secrets = list(secret_findings(text))
     if secrets:
         raise ValueError('\n'.join(secrets))
     if not strict_dispatch():
         check_sensitive_actions(text, auth, sensitive_text, review)
     deploy_gate(text, auth, review, deploy_target, project)
-    errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check)
+    errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check, allow_stop=allow_stop)
     if errors and not strict_dispatch():
         blockers = brief_blockers(errors, review, free_action)
         warnings = [e for e in errors if not e.startswith(('示例', '缺授权块')) and e not in blockers]
@@ -1566,6 +1571,14 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     old_to = meta['to']
     old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
+    target_to = to or old_to
+    gpt_flag = next((k for k, v in (('terra', terra), ('simple', simple), ('sol', sol), ('luna', luna), ('astra', astra)) if v), None)
+    target_meta = {
+        'to': target_to,
+        'tier': (gpt_flag or (raw_gpt_tier(meta) if old_to == 'gpt' else 'sol')) if target_to == 'gpt' else (tier if tier is not None else (meta.get('tier') if target_to == old_to else None)),
+        'model': meta.get('model') if target_to == old_to else None,
+    }
+    refusal_gate(name, meta, target_meta, fresh_brief=False)
     override = override_order or meta.get('order_override')
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
@@ -1592,6 +1605,9 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     candidates = [r for r in running(False, name=name, brief=str(path)) if r.get('briefPath') == str(path) or r.get('name') == name]
     if any(r.get('status') in ('running', 'queued', 'parked', 'waiting', 'unreachable') for r in candidates):
         raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
+    verdict = report_final(meta)
+    if verdict:
+        raise finished_task_error(name, verdict)
     prev_stages_run_id = None
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
     for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True):
@@ -1884,11 +1900,214 @@ def merge_test_pr(args):
     sys.exit(subprocess.run(merge).returncode)
 
 
+ACTIVE_STATES = ('running', 'queued', 'parked', 'waiting', 'unreachable')
+QUOTED_SPAN = re.compile(r'「[^」\n]*」|“[^”\n]*”|『[^』\n]*』|`[^`\n]*`|"[^"\n]*"')
+TASK_STOP = re.compile(r'本单(?:已经?|先)?(?:完成|结束|收尾|取消|暂停|停止)|(?:暂停|停止|取消|终止)本单|(?:不用|不要|无需|不必|不需要|别)再?(?:续做|继续做|往下做)')
+STOP_EXPLICIT_LIFT = re.compile(r'(?:解除|取消|恢复|结束|已不再|不再)[^，。；,;\n]{0,4}(?:暂停|叫停|停工|停手|停止)|(?:叫停|暂停)(?:本单)?已?(?:解除|取消|结束)')
+
+
+def find_stop_lines(body):
+    found = []
+    for line in body.splitlines():
+        cleaned = QUOTED_SPAN.sub('', line)
+        if STOP_EXPLICIT_LIFT.search(cleaned):
+            continue
+        if TASK_STOP.search(cleaned):
+            found.append(line.strip()[:60])
+    return list(dict.fromkeys(found))
+
+
+def stale_stops(text):
+    """brief 现有口径（当前有效口径一节和旧格式的补充、续做、裁定节）里明确叫停本单的句子。"""
+    found = []
+    boundary = re.compile(r'^(?:## |（本节是|动手前先按工程共识|本机执行偏差：|调遣令偏差：|' + re.escape(rule()) + '|' + re.escape(EARLY_RULE[:12]) + '|' + re.escape(LEGACY_RULE[:12]) + ')', re.M)
+    for head in re.finditer(r'^## (?:当前有效口径|最新补充|【修订[ \t]*\d*|(?:主线)?续做|(?:补充)?裁定)[^\n]*\n', text, re.M):
+        body = boundary.split(text[head.end():], maxsplit=1)[0]
+        found.extend(find_stop_lines(body))
+    return list(dict.fromkeys(found))
+
+
+def brief_stop_conflicts(text):
+    """brief 内会导致指令冲突的明确针对本单的叫停/已完成语：覆盖指令节以及目标/正文。"""
+    found = stale_stops(text)
+    for head in re.finditer(r'^## (?:目标|正文|原单正文)[^\n]*\n', text, re.M):
+        body = re.split(r'^## ', text[head.end():], maxsplit=1, flags=re.M)[0]
+        found.extend(find_stop_lines(body))
+    return list(dict.fromkeys(found))
+
+
+def report_final(meta):
+    """原单已出最终报告时返回结论首行，否则返回空。部分完成、受阻、需裁定、部分复核不算最终。"""
+    verdict = report_verdict(meta.get('report'))
+    return verdict if re.match(r'^(?:已完成|完成|可放行|不可放行|不放行|可合并|不可合并)', verdict) else ''
+
+
+def task_active(name, path):
+    return any(r.get('status', r.get('state')) in ACTIVE_STATES for r in running(False, name=name, brief=str(path))
+               if r.get('briefPath') == str(path) or r.get('name') == name)
+
+
+def next_rework_name(name):
+    m = re.match(r'^(.*)-r(\d+)$', name)
+    return f'{m.group(1)}-r{int(m.group(2)) + 1}' if m else f'{name}-r2'
+
+
+def rework_command(name, message=None):
+    goal = message if message and len(message) <= 200 and '\n' not in message else '<完整的返修要求>'
+    return shlex.join(['fleet-go', 'new', next_rework_name(name), '--rework-of', name, '--goal', goal])
+
+
+def finished_task_error(name, verdict, message=None):
+    return ValueError(f'{name} 已出最终报告（{verdict[:40]}），不在旧单上续做：旧会话、阶段记录和报告都认为它做完了，续做的执行者往往几秒到一分钟就退出、一行不改。\n'
+                      '返修开一张全新 brief 的新单，自动带上原单要点与正文、原 brief 和报告路径、复审报告：\n  ' + rework_command(name, message))
+
+
+def task_identity(meta):
+    """归一化执行者与档位身份，用于拒做重派同档校验（涵盖 GPT/Claude/Neon vs agy）。"""
+    if not meta:
+        return None
+    m = dict(meta)
+    if m.get('to') == 'gpt':
+        m['tier'] = gpt_tier(m)
+    return routing.identity(m)
+
+
+def last_refusal(name, meta):
+    """本单最近一次运行是拒做时返回 (最近拒做记录, 连续拒做次数)，会顺着 --rework-of 链计数。"""
+    _, rows = ledger_rows(allow_missing=True)
+    def match_rows(n, m):
+        tid = (m or {}).get('task_id')
+        return sorted([r for r in rows if (tid and r.get('taskId') == tid) or r.get('name') == n],
+                      key=lambda r: r.get('startedAt') or '', reverse=True)
+    mine = match_rows(name, meta)
+    if not mine or mine[0].get('failureReason') != 'refusal':
+        return None, 0
+    count = 0
+    for r in mine:
+        if r.get('failureReason') == 'refusal':
+            count += 1
+        else:
+            break
+    seen = {name}
+    parent = (meta or {}).get('rework_of')
+    while parent and parent not in seen and count < 2:
+        seen.add(parent)
+        try:
+            _, pmeta = locate(parent)
+        except (ValueError, OSError):
+            break
+        prows = match_rows(parent, pmeta)
+        if prows and prows[0].get('failureReason') == 'refusal':
+            count += 1
+            parent = pmeta.get('rework_of')
+        else:
+            break
+    return mine[0], count
+
+
+def refusal_gate(name, meta, target_meta, *, fresh_brief=False, message=None):
+    """拒做后先查原因再派：禁止换执行者或换档绕过；只能同档、全新 brief 重派；同档再拒交回派单方。"""
+    row, count = last_refusal(name, meta)
+    if not row:
+        return
+    where = f'runId {row.get("runId")}，报告 {meta.get("report")}'
+    if count >= 2:
+        raise ValueError(f'{name} 同档已连续拒做 {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
+    if task_identity(target_meta) != task_identity(meta):
+        raise ValueError(f'{name} 上一轮是拒做（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
+                         '明确拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
+    if not fresh_brief:
+        raise ValueError(f'{name} 上一轮是拒做（{where}）。拒做只能同档、全新 brief 重派，不续旧 brief / 旧会话；'
+                         '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message))
+    print(f'提示：{name} 上一轮是拒做（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
+
+
+def apply_rework(args):
+    """--rework-of：给已结束的原单开一张全新 brief、全新会话的返修单。没另给的执行者、档位、授权、部署目标和项目沿用原单。"""
+    name = getattr(args, 'rework_of', None)
+    if not name:
+        return None
+    if args.for_name or args.stage:
+        raise ValueError('--rework-of 是返修单，不能和 --for 或 --stage 同用。')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', name):
+        raise ValueError('--rework-of 要写原单的任务名。')
+    try:
+        path, meta = locate(name)
+    except ValueError as error:
+        raise ValueError(f'找不到原单 {name} 的 brief，开不了返修单：{error}')
+    if task_active(name, path):
+        raise ValueError(f'原单 {name} 还在跑：在途改口径用 fleet-go amend {name} "<完整口径>" --say；要另起返修单先让它结束。')
+    gpt_flags = [k for k in ('terra', 'simple', 'sol', 'luna', 'astra') if getattr(args, k, False)]
+    if args.to is None:
+        args.to = meta['to']
+        if args.to == 'gpt' and not gpt_flags:
+            tier = gpt_tier(meta)
+            if tier in ('terra', 'sol', 'astra'):
+                setattr(args, tier, True)
+                gpt_flags = [tier]
+        elif args.to == 'claude' and not args.tier:
+            args.tier = meta.get('tier')
+        if not args.model:
+            args.model = meta.get('model')
+    target_meta = {
+        'to': args.to,
+        'tier': (gpt_flags[0] if gpt_flags else 'terra') if args.to == 'gpt' else args.tier,
+        'model': args.model,
+    }
+    refusal_gate(name, meta, target_meta, fresh_brief=True, message=args.goal)
+    if args.auth is None and meta.get('auth'):
+        args.auth = ','.join(meta['auth'])
+    if args.deploy_target is None and {'deploy-test', 'deploy-prod'} & set((args.auth or '').split(',')):
+        args.deploy_target = meta.get('deploy_target')
+    if args.project is None:
+        args.project = meta.get('project')
+    if args.brief_from is None:
+        args.brief_from = meta.get('brief_from')
+    if not args.write and not args.body and meta.get('writes'):
+        args.write = list(meta['writes'])
+    return {'name': name, 'path': path, 'meta': meta}
+
+
+def rework_context(rework):
+    """返修单自带：全新会话声明、原单目标要点、原 brief/报告路径及全链复审报告。"""
+    name, meta = rework['name'], rework['meta']
+    verdict = report_final(meta)
+    lines = ['## 返修说明',
+             f'- 本单是 {name} 的返修单，全新 brief、全新会话。原单已结束（{verdict[:40] or "未出最终报告"}），不在旧会话里续做。',
+             '- 要做的事只看本单的目标和正文。原单的旧口径、旧会话里的「已完成」「暂停」「不用续做」都不适用于本单；原单做完的部分不重做，只做返修要求的内容。',
+             f'- 原单 brief：{rework["path"]}；报告：{meta.get("report")}（当背景读）']
+    try:
+        goal_match = re.search(r'^## 目标[ \t]*\n+([^\n]+)', rework['path'].read_text(), re.M)
+    except OSError:
+        goal_match = None
+    if goal_match:
+        lines.append(f'- 原单目标要点：{goal_match.group(1).strip()[:120]}')
+    worktree = meta.get('worktree') or {}
+    if worktree.get('path'):
+        lines.append(f'- 原单工作区：{worktree["path"]}' + (f'（分支 {worktree["branch"]}）' if worktree.get('branch') else ''))
+    reviews = prior_reviews(name)
+    if reviews:
+        lines.append('- 复审报告（先读；必修项逐条修并写明怎么验证的，「记录不修」的不动）：')
+        lines.extend(f'  - {report}（{verdict or "未读到结论"}）' for report, verdict in reviews)
+    return '\n'.join(lines)
+
+
 def amend(args):
     """保留修订正文，按需插话或停止本次 run 后通过 relaunch 重启。"""
     path, meta = locate(args.name)
     args.name = meta.get('name') or path.name[:-len('.brief.md')]
     originals = {p: p.read_bytes() for p in (path, path.with_suffix('.json'))}
+    gpt_flag = next((k for k in ('terra', 'simple', 'sol', 'luna', 'astra') if getattr(args, k)), None)
+    target_meta = {
+        'to': meta['to'],
+        'tier': (gpt_flag or raw_gpt_tier(meta)) if meta['to'] == 'gpt' else meta.get('tier'),
+        'model': meta.get('model'),
+    }
+    refusal_gate(args.name, meta, target_meta, fresh_brief=not (args.say or args.restart), message=args.message)
+    # 已出最终报告的单不续旧会话：--restart 必定重派、--say 在终态也会重派，改走返修新单；什么都还没写盘。
+    verdict = report_final(meta)
+    if verdict and (args.restart or (args.say and not task_active(args.name, path))):
+        raise finished_task_error(args.name, verdict, args.message)
     def relaunch_amended(*a, **kw):
         try:
             return relaunch(*a, **kw)
@@ -1942,6 +2161,17 @@ def amend(args):
     if meta['to'] == 'gpt' and meta.get('tier') not in ('sol', 'astra'):
         meta['tier'] = gpt_tier(meta)
     original = path.read_text()
+    new_is_stop = bool(find_stop_lines(args.message))
+    old_stops = stale_stops(original)
+    if old_stops and not new_is_stop and not STOP_EXPLICIT_LIFT.search(args.message):
+        conflict_msg = (f'指令冲突：本单现有口径含叫停语（「{"」「".join(old_stops[:2])}」），新口径要继续执行；旧会话常将其视为冲突而拒做或空转退出。'
+                        f'优先开新单：{rework_command(args.name, args.message)}；确要在本单继续请在新口径写明此前叫停已解除。')
+        if os.environ.get('FLEET_BRIEF_GATE') == 'warn':
+            print('提示：' + conflict_msg, file=sys.stderr, flush=True)
+        else:
+            raise ValueError(blocker_report([conflict_msg]))
+    elif verdict:
+        print(f'提示：{args.name} 已出最终报告，这次修订只改 brief、不会重派。要返修就开新单：' + rework_command(args.name, args.message), file=sys.stderr, flush=True)
     secrets = list(secret_findings(original + '\n' + args.message))
     if secrets:
         raise ValueError('\n'.join(secrets))
@@ -2009,9 +2239,9 @@ def amend(args):
             original = re.sub(r'(^## 授权(?:覆盖|与边界)\n)', r'\1授权块：local-commit\n', original, count=1, flags=re.M)
     sensitive_text = (args.message + '\n' + (args.task_action or '')) if args.say else None
     if args.auth is not None or args.task_action is not None:
-        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
+        checked(original, meta['to'], False, args.on or meta.get('on') or 'local', True, meta['to'] == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), allow_stop=new_is_stop)
     else:
-        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'))
+        checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), allow_stop=new_is_stop)
     original = normalize_actions(original)
     if not already_same:
         with history_path.open('a') as hf:
@@ -2735,12 +2965,27 @@ def report_verdict(report):
         text = Path(report).expanduser().read_text()
     except (OSError, TypeError, UnicodeDecodeError):
         return ''
-    match = re.search(r'^## 结论[ \t]*\n+([^\n]+)', text, re.M)
-    return match.group(1).strip() if match else ''
+    match = re.search(r'^## 结论(?:与判断)?[ \t]*\n+([^\n]+)', text, re.M)
+    if not match:
+        return ''
+    line = re.sub(r'^[\s*_`>-]+', '', match.group(1)).strip()
+    return re.sub(r'^(?:结论|复核结论|判定)(?:[*_`]+)?[ \t]*[：:][ \t]*(?:[*_`]+)?', '', line).strip()
 
 
 def prior_reviews(name, exclude=None):
-    """同一原单已有的复审：[(报告路径, 结论首行)]，按时间先后。"""
+    """同一任务线（含 --rework-of 祖先单）已有的复审：[(报告路径, 结论首行)]，按时间先后。"""
+    chain = {name}
+    cur = name
+    for _ in range(16):
+        try:
+            _, cur_meta = locate(cur)
+        except (ValueError, OSError):
+            break
+        parent = (cur_meta or {}).get('rework_of')
+        if not parent or parent in chain:
+            break
+        chain.add(parent)
+        cur = parent
     rows = []
     for root in clean.report_roots():
         for meta_path in root.glob('*/*.brief.json'):
@@ -2748,7 +2993,7 @@ def prior_reviews(name, exclude=None):
                 meta = json.loads(meta_path.read_text())
             except (OSError, ValueError):
                 continue
-            if meta.get('for') != name or meta.get('name') == exclude or not meta.get('report'):
+            if meta.get('for') not in chain or meta.get('name') == exclude or not meta.get('report'):
                 continue
             rows.append((str(meta_path.parent.name), meta['report'], report_verdict(meta['report'])))
     return [(report, verdict) for _, report, verdict in sorted(set(rows))]
@@ -2866,6 +3111,9 @@ def review_context(args, info):
     if info['prior']:
         lines.append('- 前几轮复审（先读；已核过且没变的部分不重复审，只审新差异）：')
         lines.extend(f'  - {report}（{verdict or "未读到结论"}）' for report, verdict in info['prior'])
+        lines.append('- 同一块前几轮已经被挑过、这轮又出问题的：不再给补丁式修法，直接建议把这块简化或砍掉，写明砍掉后用户少了什么，交派单方裁定。')
+        if info['risk'] == 'high':
+            lines.append('- 本单是删除、保护或生产类改动：每次返修后仍要复审，但只审返修的差异（窄复审），不借机重审全单。')
     else:
         lines.append('- 前几轮复审：无，这是第一轮。')
     lines.extend('- ' + line for line in info['lines'] if line.startswith(('降级', '与原单同一厂商')))
@@ -2883,6 +3131,7 @@ def new(args, prepare=False):
     if not getattr(args, '_mini_resolved', False):
         resolve_on_mini_location(args)
         args._mini_resolved = True
+    rework = apply_rework(args)
     stage_info = resolve_stage(args)
     if args.on == 'local' and not (args.local_reason or '').strip():
         hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
@@ -2907,6 +3156,15 @@ def new(args, prepare=False):
     else:
         body_file = None
         body = sys.stdin.read() if args.body == '-' or not sys.stdin.isatty() else ''
+    if rework and not body.strip():
+        # 没另给正文就带上原单正文当背景和入口；要做什么必须由 --goal 说清。
+        if not args.goal:
+            raise ValueError('返修单要写返修要求：--goal "<完整的返修要求>"（原单正文会自动带上），或用 --body 给全新正文。')
+        if rework['meta'].get('body_text'):
+            prev_body = re.sub(r'^## 原单正文（[^\n]*）\n+', '', rework['meta']['body_text'])
+            body = '## 原单正文（背景与入口；要做的事以上面的目标为准）\n' + prev_body + '\n'
+        if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M) and rework['meta'].get('actions'):
+            args.task_action = ' / '.join(rework['meta']['actions'])
     if not args.goal and not body.strip():
         hint = fix_hint(lambda argv: replace_option(argv, '--goal', '请填写任务目标'))
         raise ValueError('请提供 --goal、--body 或 stdin 正文。' + hint)
@@ -3060,7 +3318,8 @@ def new(args, prepare=False):
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
     commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth or 'deploy-test' in auth) else '本单不做 git 提交'
     worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
-    review_note = '\n复核核完全部范围再下结论；每条必修项注明「现实会发生 / 仅极端条件」及能否靠 brief 预防。' if is_review else ''
+    review_note = ('\n复核核完全部范围再下结论。每条必修项第一句写对用户的影响，再写发生频率（现实会发生 / 仅罕见条件）和能否靠 brief 预防；'
+                   '仅罕见条件才出现的问题另列「记录不修」，不算必修、不挡放行。没有新的现实会发生的问题就放行，不为凑数接着找。') if is_review else ''
     shared_note = '（当前为共享工作树，改前核对 git status）' if ('shared-tree' in pitfalls or (args.worktree is None and not is_review)) else ''
     role_note = '\n本单为明确授权的总管，可将边界清晰的子步骤派给合适执行者，并负责等待、验收与收尾。' if orchestrator else '\n全程在当前执行线程完成，不启动子代理或子线程。'
     values = {
@@ -3089,6 +3348,8 @@ def new(args, prepare=False):
     review_part = review_context(args, stage_info)
     if review_part:
         parts.append(review_part)
+    if rework:
+        parts.append(rework_context(rework))
     if stage_info['stage'] == 'brief':
         parts.append(block('stage-brief', values))
     if args.brief_from:
@@ -3207,6 +3468,8 @@ def new(args, prepare=False):
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    if rework:
+        meta['rework_of'] = rework['name']
     if getattr(args, 'adopt', None):
         adopt_runs = [item.strip() for item in args.adopt.split(',') if item.strip()]
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
@@ -3381,6 +3644,7 @@ def build_parser():
     p.add_argument('--level', type=level_arg, help='难度档 L1–L4，记入账本')
     p.add_argument('--type', type=str.lower, help='任务类型，记入账本：work|review|research|copy|media|orchestrate|judge|ops 等')
     p.add_argument('--for', dest='for_name', help='本单复核的任务名，记入账本做 maker/checker 配对')
+    p.add_argument('--rework-of', dest='rework_of', help='本单是哪张已结束原单的返修：全新 brief、全新会话，自动带上原单正文、brief 与报告路径、复审报告；没另给的执行者、授权和项目沿用原单')
     p.add_argument('--adopt', help='总管换棒：接管已结束旧棒（runId 或任务名，逗号分隔）的在途子单与未答求助')
     p.add_argument('--review-request-id', help='复核绑定的原始 review-request ID')
     p.add_argument('--candidate-sha', help='冻结候选的完整提交 SHA；复核须与 maker 候选一致')

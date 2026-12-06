@@ -22,7 +22,7 @@ allowed-tools: Bash(fleet-go context*)
 2. **许愿提炼**：按[许愿提炼](references/wish-distillation.md)头脑风暴，把意图抽象成 3–6 条许愿指令：写终局不写步骤，以 100 倍为参照量级，每条配量法和基线要求。编码、产品、设计、内容、调研、运维都这样做；指令从这一单的意图推出来，不套现成清单。纯机械或单步发布的小单跳过这一步，派发时加 `--no-ambition`。
 3. **选通道、档位与授权**：按[执行者与选人](references/executors.md)和调遣令选执行者（中间段默认 Terra，复杂或更重要的用 Sol，Gemini 类走 agy；常用参数见下方路由表），按任务实际动作选 `--auth`。
 4. **写 brief**：按[派单纪律](references/dispatch-discipline.md)写一页人话：意图与背景、许愿目标、初步想法（欢迎推翻）、入口与硬边界、做到什么算完成。brief 和回复不写要用户动手的步骤（用户无法动手，规则在 executor-guide）。`fleet-go new` 自动附加执行共识（[executor-guide](templates/blocks/executor-guide.md)）、授权块、[许愿块](templates/blocks/ambition.md)与「开工前先看」指针（项目文档、`--skill`、`context-map.json`）。
-5. **预览并派发**：先跑 `fleet-go new ... --dry-run` 体检并核对模型、路径、授权与样板占比；缺仓库路径、正文动作行不合法、要推送没写分支、续做节堆叠、许愿目标没有基线或量法会被直接拦下并给改法。通过后去掉 `--dry-run` 启动。一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`，按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
+5. **预览并派发**：先跑 `fleet-go new ... --dry-run` 体检并核对模型、路径、授权与样板占比；指令冲突（叫停语冲突、续做节堆叠）、缺仓库路径、正文动作行不合法、要推送没写分支、许愿目标没有基线或量法会被直接拦下并给改法。通过后去掉 `--dry-run` 启动。一次后台工具调用只放一条启动命令（工具 `run_in_background:true`，不加 `&`/`nohup`），确认拿到 `runId`，按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检。
 6. **在途响应**：收到 `challenge` 异议信号最高优响应（在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 给出采纳 / 调整 / 坚持原案裁定）。
 7. **验收与收尾**：见下节。
 
@@ -32,8 +32,8 @@ allowed-tools: Bash(fleet-go context*)
 
 - 判定依据：先看运行终态与 `yield` 状态（`handoff` / `park` / `blocked`），再看结论首行与实际产物、提交和回读结果。
 - 许愿目标看实测：报告要有基线、交付后的数字和量法。没达到目标但数字属实、原因清楚，是合格交付，可以接着派下一棒；没有基线、数字对不上产物或换了口径，按未完成处理。
-- 按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核：`fleet-go new <复审单名> --for <原单名>` 省略 `--to`，自动按[选复审者](references/executors.md#选复审者)挑一个和 maker 不同的高级模型，并带上原单信息。复审不放行时把报告里的指导原样交回 maker 返修；两轮不过自动升级。
-- 发现未完成且在授权内可推进时再续做，新口径用 `fleet-go amend <名> "<完整的最新口径>" --say`（brief 里只保留一节「当前有效口径」）；真缺授权或外部输入按缺口处理，不虚构外部负责人。
+- 按 `AGENTS.md §4.3` 风险分档决定是否另起独立复核：`fleet-go new <复审单名> --for <原单名>` 省略 `--to`，自动按[选复审者](references/executors.md#选复审者)挑一个和 maker 不同的高级模型，并带上原单信息。复审必修每条写「影响 + 发生频率」，罕见情况记录不修；原单已出最终报告的，返修用 `fleet-go new <新名> --rework-of <原单名> --goal "<返修要求>"` 开全新 brief 新单，不续旧会话；同一块被挑两次就简化或砍掉，不再打补丁；删除、保护、生产类返修仍要窄复审；两轮不过自动升级。
+- 发现未完成（部分完成、受阻）且在授权内可推进时再续做，新口径用 `fleet-go amend <名> "<完整的最新口径>" --say`（brief 里只保留一节「当前有效口径」）；真缺授权或外部输入按缺口处理，不虚构外部负责人。拒做或无理由停手先查原因（明确拒做 vs 额度/超时等技术退出）再派；明确拒做只能同档、全新 brief（`--rework-of`）写清授权与边界后重派，禁止换档或换执行者绕过；同档再拒交回派单方。
 - 合回并推送后再删本单 worktree 和本地分支，清理临时目录与进程；未合回则保留并在报告「收尾」写明释放条件。
 - 发生返工或拦截时按[派单复盘](references/dispatch-discipline.md#派单复盘)与[记忆规范](references/memory.md)按需更新规则（无变化不写）。
 
