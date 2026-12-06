@@ -20,9 +20,11 @@ import { runCode } from '../src/code-runner.mjs';
 import { runAgy } from '../src/agy-runner.mjs';
 import { runTask } from '../src/run-task.mjs';
 import { createProgress } from '../src/progress.mjs';
-import { registerQueue, acquireSlot, queueRecord } from '../src/queue.mjs';
+import { registerQueue, acquireSlot, queueRecord, taskIdentity } from '../src/queue.mjs';
 import { writeYield } from '../src/yield.mjs';
 import { resolveDetached } from '../src/detach.mjs';
+import { deliverSay } from '../src/control.mjs';
+import { pendingFor, allPending } from '../src/requests.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-resume-robust-'));
@@ -291,9 +293,15 @@ process.stdout.write('agy 正常结果\\n');
 
   process.env.FLEET_AGY_BIN = fakeAgy;
   process.env.AGENT_FLEET_RUNS_DIR = join(scratch, 'runs-agy');
+  const savedHome = process.env.HOME;
+  const agyHome = join(scratch, 'agy-home');
+  mkdirSync(join(agyHome, '.agents'), { recursive: true });
+  writeFileSync(join(agyHome, '.agents/dispatch-order.md'), '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n');
+  process.env.HOME = agyHome;
   delete process.env.FLEET_DETACHED_RUN_ID;
 
   const savedSend = process.send;
+  try {
   for (const [mode, expectOk, expectAttempts] of [
     ['eof-recover', true, 3],
     ['eof-exhaust', false, 4],
@@ -320,6 +328,10 @@ process.stdout.write('agy 正常结果\\n');
       const emitted = sent.find(m => m?.agyMetadata?.failureSignal)?.agyMetadata?.failureSignal;
       assert.equal(emitted?.code, mode === 'eof-exhaust' ? 'network' : 'auth');
     }
+  }
+  } finally {
+    process.send = savedSend;
+    process.env.HOME = savedHome;
   }
   console.log('PASS - agy EOF 退避重试恢复、3 次上限判 network、非网络错不重试');
 
@@ -684,6 +696,126 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     delete process.env.FLEET_SLOT_RUN_ID;
   }
   console.log('PASS - fleet resume（SDK/Gateway）detach 保留短名、fleet-watch 追踪 parked、gh-run 绿后唤醒与无 bridge 检查点降级');
+
+  // ── 6. 复核单 review=true 标记与常规复核首选 Neon ──────────────────────────
+  {
+    const rvHome = join(scratch, 'rv-home');
+    const rvRepo = join(scratch, 'rv-repo');
+    mkdirSync(join(rvHome, '.agents'), { recursive: true });
+    mkdirSync(rvRepo, { recursive: true });
+    writeFileSync(join(rvHome, '.agents/dispatch-order.md'), '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n');
+    const rvEnv = { ...process.env, HOME: rvHome, FLEET_NO_ARCHIVE_SWEEP: '1' };
+    delete rvEnv.FLEET_DETACHED_RUN_ID;
+    delete rvEnv.FLEET_SLOT_RUN_ID;
+    const go = (args, input = '') => spawnSync(join(root, 'bin/fleet-go'), args, { env: rvEnv, input, encoding: 'utf8', timeout: 30000 });
+
+    // 先建原单（GPT Terra 普通改动）
+    const mk = go(['new', 'mk-l1-strip', '--to', 'gpt', '--on', 'local', '--local-reason', 'test', '--goal', '整理冗余配置', '--body', '-', '--no-launch'],
+      `动作: 改代码\n## 入口\n仓库: ${rvRepo}\n## 正文\n只整理一个本地工具函数。\n## 许愿目标\n希望：工具函数耗时降到现在的 1/2，先测基线。\n验收：实测耗时达标且单测全过。\n`);
+    assert.equal(mk.status, 0, mk.stderr);
+
+    // 6a. 省略 --to 自动选复审者：常规复核首选 Neon，且 meta.review === true、命令带 --review、taskIdentity().review === true。
+    const autoRv = go(['new', 'rv-auto-neon', '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--no-launch']);
+    assert.equal(autoRv.status, 0, autoRv.stderr);
+    assert.match(autoRv.stderr, /自动选 Gemini Neon/, '常规复核应首选 Neon');
+    const autoMetaPath = join(rvHome, '.agent-fleet', 'reports', spawnSync('sh', ['-c', `ls ${rvHome}/.agent-fleet/reports`], { encoding: 'utf8' }).stdout.trim(), 'rv-auto-neon.brief.json');
+    const autoMeta = JSON.parse(readFileSync(autoMetaPath, 'utf8'));
+    assert.equal(autoMeta.to, 'gemini');
+    assert.equal(autoMeta.model, 'kollab-gateway-neon');
+    assert.equal(autoMeta.review, true, '自动选中 Neon 复核单必须记 review=true');
+    assert.equal(taskIdentity({ briefPath: autoMeta.brief }).review, true);
+
+    // 6b. 显式指定 --to gemini --model kollab-gateway-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。
+    for (const [rvName, extraArgs] of [
+      ['rv-explicit-neon', ['--to', 'gemini', '--model', 'kollab-gateway-neon']],
+      ['rv-explicit-claude', ['--to', 'claude', '--tier', 'sonnet']],
+      ['rv-explicit-gpt', ['--to', 'gpt', '--sol']],
+    ]) {
+      const r = go(['new', rvName, ...extraArgs, '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--no-launch']);
+      assert.equal(r.status, 0, `${rvName}: ${r.stderr}`);
+      const metaPath = join(rvHome, '.agent-fleet', 'reports', spawnSync('sh', ['-c', `ls ${rvHome}/.agent-fleet/reports`], { encoding: 'utf8' }).stdout.trim(), `${rvName}.brief.json`);
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+      assert.equal(meta.review, true, `${rvName} 显式指定 --to 也必须记 review=true`);
+      assert.equal(taskIdentity({ briefPath: meta.brief }).review, true, `${rvName} taskIdentity().review 必须为 true`);
+    }
+    const agyRv = go(['new', 'rv-explicit-agy', '--to', 'gemini', '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--dry-run']);
+    assert.equal(agyRv.status, 0, agyRv.stderr);
+    assert.match(agyRv.stderr, /将执行：fleet copy [^\n]* --review/, '显式 --to gemini 复核单也必须带 --review');
+
+    // 6c. 兼容历史 brief.json（有 for + auth=['review'] 但 review: false）：taskIdentity 仍兜底判 review=true。
+    const legacyBrief = join(scratch, 'legacy-rv.brief.md');
+    writeFileSync(legacyBrief, '动作: 只读\n');
+    writeFileSync(legacyBrief.replace(/\.md$/, '.json'), JSON.stringify({ for: 'mk-l1-strip', auth: ['review'], actions: ['只读'], review: false }));
+    assert.equal(taskIdentity({ briefPath: legacyBrief }).review, true, '历史 --for + review 授权单 taskIdentity 应兜底判 review=true');
+  }
+  console.log('PASS - 复核单 --for + --auth review 一律 review=true（含显式/自动选 Gemini/Neon）且常规复核首选 Neon');
+
+  // ── 7. fleet say --ask 沿续跑链找信号（完整 ID 与唯一前缀，含原单 runId 与短名 .asks）──
+  {
+    const askRuns = join(scratch, 'say-ask-runs');
+    mkdirSync(askRuns, { recursive: true });
+    process.env.AGENT_FLEET_RUNS_DIR = askRuns;
+    const nowIso = new Date().toISOString();
+
+    // 场景 7a：ask 写在原单 runId.asks，当前在跑的是两跳 resume 续跑单（parked/running），用 8 位前缀与完整 ID 均能找到并关闭原单信号。
+    const origId = '2026-12-06T04-58-04-688Z-detach-1e2c0c62';
+    const hop1Id = '2026-12-06T06-14-45-473Z-kollab-gateway-neon';
+    const hop2Id = '2026-12-06T08-10-00-000Z-detach-99aa11bb';
+    writeFileSync(join(askRuns, `${origId}.json`), JSON.stringify({
+      detach: true, runId: origId, name: 'bin-search-neon', status: 'done',
+      cwd: scratch, model: 'kollab-gateway-neon', startedAt: nowIso, heartbeatAt: nowIso, finishedAt: nowIso,
+    }));
+    writeFileSync(join(askRuns, `${hop1Id}.pid.json`), JSON.stringify({
+      pid: 999999, model: 'kollab-gateway-neon', cwd: scratch, resumedFrom: origId, finished: true,
+    }));
+    writeFileSync(join(askRuns, `${hop2Id}.json`), JSON.stringify({
+      detach: true, runId: hop2Id, name: 'bin-search-neon', status: 'running', pid: process.pid,
+      childPid: process.pid, command: '', childCommand: '', resumedFrom: hop1Id,
+      cwd: scratch, model: 'kollab-gateway-neon', startedAt: nowIso, heartbeatAt: nowIso,
+    }));
+    writeFileSync(join(askRuns, `${hop2Id}.queue.json`), JSON.stringify({ runId: hop2Id, state: 'parked' }));
+
+    const askFullId1 = '5a8dcdb4-888b-401b-a632-368817ff945f';
+    const askFullId2 = '7b2e9910-1111-4222-8333-444455556666';
+    // 复现真实场景：5a8dcdb4 记在短名 bin-search-neon.asks；7b2e9910 记在原单 origId.asks。
+    writeFileSync(join(askRuns, 'bin-search-neon.asks'), JSON.stringify({
+      type: 'ask', id: askFullId1, runId: 'bin-search-neon', kind: 'challenge', text: '选方案 A 还是 B', at: nowIso,
+    }) + '\n');
+    writeFileSync(join(askRuns, `${origId}.asks`), JSON.stringify({
+      type: 'ask', id: askFullId2, runId: origId, kind: 'decision', text: '是否切流', at: nowIso,
+    }) + '\n');
+    assert.equal(pendingFor('bin-search-neon').length, 1);
+    assert.equal(pendingFor(origId).length, 1);
+
+    // 用 8 位前缀 5a8dcdb4 对正在跑的续跑单 hop2Id 答复
+    const r1 = deliverSay(hop2Id, '批准方案 A', { cwd: scratch, askId: '5a8dcdb4' });
+    assert.equal(r1.delivered, true);
+    assert.equal(r1.runId, hop2Id);
+    assert.equal(pendingFor('bin-search-neon').length, 0, '短名 .asks 上的信号必须标记已答');
+    const hop2Inbox1 = readFileSync(join(askRuns, `${hop2Id}.inbox`), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.equal(hop2Inbox1[0].askId, askFullId1, '收件箱应写入规范完整 askId');
+    assert.equal(hop2Inbox1[0].text, '批准方案 A');
+
+    // 用完整 ID 对原单 origId.asks 上的信号通过短名 bin-search-neon（解析到活跃续跑单 hop2Id）答复
+    const r2 = deliverSay('bin-search-neon', '确认切流', { cwd: scratch, askId: askFullId2 });
+    assert.equal(r2.delivered, true);
+    assert.equal(r2.runId, hop2Id);
+    assert.equal(pendingFor(origId).length, 0, '原单 runId.asks 上的信号必须标记已答');
+    assert.equal(allPending().length, 0, '全部未答信号应已清空');
+
+    // 场景 7b：前缀不唯一时必须明确拒绝，绝不误答。
+    writeFileSync(join(askRuns, `${origId}.asks`),
+      JSON.stringify({ type: 'ask', id: 'abcd1111-0000-4000-8000-000000000001', runId: origId, kind: 'decision', text: '一', at: nowIso }) + '\n' +
+      JSON.stringify({ type: 'ask', id: 'abcd2222-0000-4000-8000-000000000002', runId: origId, kind: 'decision', text: '二', at: nowIso }) + '\n',
+    );
+    assert.throws(() => deliverSay(hop2Id, '答复', { cwd: scratch, askId: 'abcd' }), /前缀不唯一/);
+    assert.equal(pendingFor(origId).length, 2, '前缀冲突时不得误关闭任一信号');
+    // 提供足够长前缀即可唯一答复其中一条
+    const r3 = deliverSay(hop2Id, '只答第一条', { cwd: scratch, askId: 'abcd1111' });
+    assert.equal(r3.delivered, true);
+    assert.equal(pendingFor(origId).length, 1);
+  }
+  console.log('PASS - fleet say --ask 沿续跑链查找（完整 ID 与唯一前缀、原单 runId 与短名 .asks）并标记已答');
 
   console.log('ALL PASS - resume-robust-test');
 } finally {

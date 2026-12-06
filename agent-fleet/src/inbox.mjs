@@ -18,7 +18,7 @@ export function inboxPath(runId) {
 // Terminal deliveries without a live, verified recipient are retained, never
 // automatically injected as execution instructions. A separate directory keeps
 // these receipts out of the old run inbox and its implicit reply semantics.
-export function deferMessage({ runId, taskId, baton, askId, candidateSha, auth, actions, text }) {
+export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidateSha, auth, actions, text }) {
   const dir = join(runsDir(), 'deferred-mail');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const safe = redactEvidence(text);
@@ -26,6 +26,7 @@ export function deferMessage({ runId, taskId, baton, askId, candidateSha, auth, 
   const target = join(dir, id + '.json');
   const temp = join(dir, randomUUID() + '.tmp');
   const record = { id, runId, taskId: taskId ?? null, baton: baton ?? null, askId: askId ?? null,
+    ...(askOwnerId && askOwnerId !== runId ? { askOwnerId } : {}),
     candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed' };
   const fd = openSync(temp, 'wx', 0o600);
   try {

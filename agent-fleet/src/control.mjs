@@ -100,6 +100,43 @@ export function formatStatusHuman(rows) {
   return `${lines.join('\n')}\n`;
 }
 
+/** 沿续跑链（含同名 .asks 归属）解析未答信号，支持完整 ID 与唯一前缀匹配。 */
+function resolvePendingAsk(runId, askId) {
+  if (askId === undefined || askId === null) return null;
+  if (typeof askId !== 'string' || !askId.trim()) throw new Error('找不到该未答信号 ID。');
+  const query = askId.trim();
+  const owners = [];
+  const seenOwners = new Set();
+  const addOwner = id => {
+    if (!id || typeof id !== 'string' || !/^[\w.-]+$/.test(id) || id === '.' || id === '..' || seenOwners.has(id)) return;
+    seenOwners.add(id);
+    owners.push(id);
+  };
+  let cur = runId;
+  const visited = new Set();
+  for (let hops = 0; cur && hops < 16 && !visited.has(cur); hops++) {
+    visited.add(cur);
+    addOwner(cur);
+    const meta = { ...readState(cur), ...readPidRecord(cur) };
+    if (meta.name) addOwner(meta.name);
+    cur = meta.resumedFrom || null;
+  }
+  const exact = [];
+  const prefixed = [];
+  for (const ownerId of owners) {
+    for (const ask of pendingFor(ownerId)) {
+      if (ask.kind === 'review') continue;
+      if (ask.id === query) exact.push({ ownerId, id: ask.id });
+      else if (ask.id.startsWith(query)) prefixed.push({ ownerId, id: ask.id });
+    }
+  }
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) throw new Error(`未答信号 ID 匹配不唯一 ${query}。`);
+  if (prefixed.length === 1) return prefixed[0];
+  if (prefixed.length > 1) throw new Error(`未答信号 ID 前缀不唯一 ${query}；请提供更长前缀或完整 ID。`);
+  throw new Error('找不到该未答信号 ID。');
+}
+
 /** say 以 detach 的监督状态判断存活，收件箱始终绑定精确 runId。 */
 export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   if (!text) throw new Error('缺少消息。用法: agent-fleet say <run-id|latest> "<消息>"');
@@ -107,7 +144,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   const runId = resolveRunId(selected && selected !== 'latest' ? resolveDetached(selected, cwd) : spec, cwd);
   let rec = readPidRecord(runId);
   const detached = readState(runId);
-  // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在旧棒记一笔，关闭旧信号。
+  // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在原信号归属记一笔，关闭旧信号。
   const successor = detached && !detached.taskId && !isLiveRecord(detached) ? resolveSuccessor(runId) : runId;
   if (successor !== runId) {
     const target = readState(successor);
@@ -117,32 +154,36 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     const scopeMismatch = Boolean(detached.taskId && target?.taskId && scope(detached) !== scope(target));
     if (scopeMismatch || ((detached.taskId || target?.taskId) && (!detached.taskId || detached.taskId !== target?.taskId)) ||
         ((detached.candidateSha || target?.candidateSha) && (!detached.candidateSha || detached.candidateSha !== target?.candidateSha))) {
-      if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
-      const mail = deferMessage({ runId, taskId: detached.taskId, candidateSha: detached.candidateSha, auth: detached.auth, actions: detached.actions, askId, text });
+      const resolvedAsk = resolvePendingAsk(runId, askId);
+      const mail = deferMessage({ runId, taskId: detached.taskId, candidateSha: detached.candidateSha, auth: detached.auth, actions: detached.actions, askId: resolvedAsk?.id, askOwnerId: resolvedAsk?.ownerId, text });
       return { runId, delivered: false, deferred: true, messageId: mail.id };
     }
-    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
-    const forwarded = `（原发给已结束的旧棒 ${runId}${askId ? `，答复其信号 ${askId}` : ''}）\n${text}`;
+    const resolvedAsk = resolvePendingAsk(runId, askId);
+    const forwarded = `（原发给已结束的旧棒 ${runId}${resolvedAsk ? `，答复其信号 ${resolvedAsk.id}` : ''}）\n${text}`;
     const result = deliverSay(successor, forwarded, { cwd, urgent });
-    if (askId && result.delivered) appendInbox(runId, { type: 'say', text, askId });
+    if (resolvedAsk && result.delivered) appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: resolvedAsk.id });
     return { ...result, redirectedFrom: runId };
   }
   // 没有在跑的接收者时消息落盘保存，同一任务的下一棒启动时认领，不因监督器退出而丢失。
   function keep(source) {
-    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
-    const mail = deferMessage({ runId, taskId: source?.taskId, candidateSha: source?.candidateSha, auth: source?.auth, actions: source?.actions, baton: source?.baton, askId, text });
+    const resolvedAsk = resolvePendingAsk(runId, askId);
+    const mail = deferMessage({ runId, taskId: source?.taskId, candidateSha: source?.candidateSha, auth: source?.auth, actions: source?.actions, baton: source?.baton, askId: resolvedAsk?.id, askOwnerId: resolvedAsk?.ownerId, text });
     return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
   function enqueue() {
-    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
-    appendInbox(runId, { type: 'say', text, askId, ...(urgent ? { urgent: true } : {}) });
+    const resolvedAsk = resolvePendingAsk(runId, askId);
+    const canonicalAskId = resolvedAsk?.id;
+    appendInbox(runId, { type: 'say', text, askId: canonicalAskId, ...(urgent ? { urgent: true } : {}) });
+    if (resolvedAsk && resolvedAsk.ownerId !== runId) {
+      appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: canonicalAskId });
+    }
   }
   if (detached && (detached.taskId || detached.status !== 'running') && !isLiveRecord(detached)) {
-    if (askId && !pendingFor(runId).some(a => a.id === askId && a.kind !== 'review')) throw new Error('找不到该未答信号 ID。');
+    const resolvedAsk = resolvePendingAsk(runId, askId);
     // No verified live successor: persist the request, but do not claim delivery
     // or close the source ask. An operator can reconcile the target and SHA.
     const mail = deferMessage({ runId, taskId: detached.taskId, candidateSha: detached.candidateSha, auth: detached.auth, actions: detached.actions, baton: detached.baton,
-      askId, text });
+      askId: resolvedAsk?.id, askOwnerId: resolvedAsk?.ownerId, text });
     return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
   if (detached?.status === 'running') {
