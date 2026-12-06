@@ -3765,10 +3765,11 @@ def build_parser():
     p.add_argument('operation', choices=['prune', 'recreate', 'migrate'])
     p.add_argument('targets', nargs='*', help='任务名（prune/recreate）或仓库路径（migrate）')
     p.add_argument('--base', help='手工 worktree 的原环境分支，如 origin/main')
-    p.add_argument('--all', action='store_true', help='prune 全部已登记且已结单的 fleet worktree')
-    p.add_argument('--apply', action='store_true', help='migrate 时实际执行安全清理（默认 dry-run 只盘点）')
+    p.add_argument('--all', action='store_true', help='批量检查全部已登记且已结单的 fleet worktree（默认 dry-run 只盘点，加 --apply 才真删）')
+    p.add_argument('--apply', action='store_true', help='prune --all 或 migrate 时实际执行安全清理（默认 dry-run 只盘点）')
     p.add_argument('--dry-run', action='store_true', help='仅检查并输出原因，不实际删除')
     p.add_argument('--no-fetch', action='store_true', help='跳过 git fetch origin --prune')
+    p.add_argument('--min-age-hours', type=float, default=None, help='migrate 最近改动保护窗口（小时，默认 24）')
     p.add_argument('--on', choices=['mini', 'local'], default=None, help='migrate 执行位置（默认本机）')
     p.add_argument('--json', action='store_true', help='输出结构化 JSON')
     p = sub.add_parser('read')
@@ -3823,6 +3824,8 @@ def active_worktree_refs(exclude_name=None, location='local'):
         if row.get('name'):
             names.add(row['name'])
         candidates = []
+        if isinstance(row.get('name'), str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', row['name']):
+            candidates.append(f"/tmp/{row['name']}")
         if isinstance(row.get('cwd'), str) and row['cwd'].startswith('/'):
             candidates.append(row['cwd'])
         wt = row.get('worktree')
@@ -3908,6 +3911,10 @@ def print_migrate_report(result):
         for item in result['kept']:
             br = '(detached)' if item['detached'] else (item['branch'] or '-')
             print(f"  - {item['path']} [{br}] — {'；'.join(item['reasons'])}")
+    if result.get('errors'):
+        print('\n错误与告警（已按 fail-closed 保留受影响项）：')
+        for err in result['errors']:
+            print(f"  - {err['path']}: {err['error']}")
 
 
 def worktree_command(args):
@@ -3918,22 +3925,30 @@ def worktree_command(args):
         repos = args.targets or [os.getcwd()]
         conv = (lambda p: mini.remote_path(mini.expand_path(p))) if location == 'mini' else mini.expand_path
         _, refs = active_worktree_refs(location=location)
-        result = worktree_call({
+        payload = {
             'action': 'migrate',
             'repos': [conv(r) for r in repos],
             'apply': bool(args.apply and not args.dry_run),
             'no_fetch': bool(args.no_fetch),
             'active_refs': refs,
-        }, location)
+        }
+        if args.min_age_hours is not None:
+            payload['min_age_hours'] = args.min_age_hours
+        result = worktree_call(payload, location)
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         else:
             print_migrate_report(result)
         return
 
-    if args.operation == 'prune' and (args.all or not args.targets):
+    if args.all and args.operation != 'prune':
+        raise ValueError('--all 仅支持 fleet-go worktree prune。')
+
+    if args.operation == 'prune' and args.all:
         if args.targets:
             raise ValueError('prune --all 不接受单独任务名。')
+        apply_mode = bool(args.apply and not args.dry_run)
+        dry_run = not apply_mode
         items = registered_worktrees()
         reclaimed, kept = [], []
         active_by_loc = {}
@@ -3950,27 +3965,30 @@ def worktree_command(args):
                     **item['worktree'],
                     'action': 'prune',
                     'active_refs': refs,
-                    'dry_run': bool(args.dry_run),
+                    'dry_run': dry_run,
                     'no_fetch': bool(args.no_fetch),
                 }, loc)
-                if args.dry_run and not res.get('safe', True):
+                if dry_run and not res.get('safe', True):
                     kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': res.get('reasons') or ['不满足回收条件']})
                 else:
                     reclaimed.append({'name': item['name'], 'path': item['worktree']['path'], 'evidence': res.get('evidence'), 'pruned': bool(res.get('pruned'))})
             except ValueError as exc:
                 kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': [str(exc)]})
-        out = {'dryRun': bool(args.dry_run), 'reclaimed': reclaimed, 'kept': kept}
+        out = {'apply': apply_mode, 'dryRun': dry_run, 'reclaimed': reclaimed, 'kept': kept}
         if args.json:
             print(json.dumps(out, ensure_ascii=False))
         else:
-            verb = '可回收' if args.dry_run else '已回收'
-            print(f"已扫描 {len(items)} 条登记 worktree：{verb} {len(reclaimed)}，保留 {len(kept)}。")
+            mode = '已执行安全清理' if apply_mode else 'dry-run 仅盘点（加 --apply 执行安全清理）'
+            verb = '已回收' if apply_mode else '可回收'
+            print(f"已扫描 {len(items)} 条登记 worktree [{mode}]：{verb} {len(reclaimed)}，保留 {len(kept)}。")
             for r in reclaimed:
                 print(f"  - [{verb}] {r['name']}: {r['path']}（{r.get('evidence') or 'ok'}）")
             for k in kept:
                 print(f"  - [保留] {k['name']}: {k['path']} — {'；'.join(k['reasons'])}")
         return
 
+    if args.operation == 'prune' and not args.targets:
+        raise ValueError('fleet-go worktree prune 需要指定任务名，或显式使用 --all（默认 dry-run 只盘点，加 --apply 才真删）。')
     if len(args.targets) != 1:
         raise ValueError(f'fleet-go worktree {args.operation} 需要且仅需要一个任务名。')
     target_name = args.targets[0]

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 
 spec = importlib.util.spec_from_file_location('worktree', Path(__file__).resolve().parents[1] / 'src/worktree.py')
@@ -34,20 +35,21 @@ def make_repo(root, name='repo'):
     run_git('git', '-C', str(repo), 'config', 'user.email', 'test@example.invalid')
     run_git('git', '-C', str(repo), 'config', 'user.name', 'test')
     (repo / 'README.md').write_text('init\n')
-    (repo / '.gitignore').write_text('node_modules/\nDBBackup/\n.env\n')
+    (repo / '.gitignore').write_text('node_modules/\nDBBackup/\n.env\ntest-results/\n.ego/\nlogs/\nlocal-notes/\n')
     run_git('git', '-C', str(repo), 'add', '.')
     run_git('git', '-C', str(repo), 'commit', '-m', 'initial')
     run_git('git', '-C', str(repo), 'push', '-u', 'origin', 'HEAD')
     return remote, repo
 
 
-def make_repo_with_submodules(root):
+def make_repo_with_submodules(root, ignore_all_sub_b=False):
     env = file_allow_env()
     for name in ('sub-a', 'sub-b', 'remote'):
         run_git('git', 'init', '--bare', str(root / (name + '.git')))
     for name in ('sub-a', 'sub-b'):
         run_git('git', 'clone', str(root / (name + '.git')), str(root / name))
         (root / name / 'file.txt').write_text(name + '\n')
+        (root / name / '.gitignore').write_text('.env\nlocal-notes/\nnode_modules/\n')
         run_git('git', '-C', str(root / name), 'add', '.')
         run_git('git', '-C', str(root / name), '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-m', 'init')
         run_git('git', '-C', str(root / name), 'push', 'origin', 'HEAD')
@@ -57,9 +59,20 @@ def make_repo_with_submodules(root):
     run_git('git', '-C', str(repo), 'config', 'user.name', 't')
     for name in ('sub-a', 'sub-b'):
         run_git('git', '-C', str(repo), 'submodule', 'add', str(root / (name + '.git')), name, env=env)
+    if ignore_all_sub_b:
+        run_git('git', '-C', str(repo), 'config', '-f', '.gitmodules', 'submodule.sub-b.ignore', 'all')
+        run_git('git', '-C', str(repo), 'add', '.gitmodules')
     run_git('git', '-C', str(repo), 'commit', '-m', 'subs')
     run_git('git', '-C', str(repo), 'push', '-u', 'origin', 'HEAD')
     return repo, env
+
+
+def age_worktree(target, hours=48):
+    ts = time.time() - hours * 3600
+    gd = run_git('git', '-C', str(target), 'rev-parse', '--path-format=absolute', '--git-dir').stdout.strip()
+    for p in (Path(target), Path(gd), Path(gd) / 'index', Path(gd) / 'HEAD', Path(gd) / 'logs' / 'HEAD'):
+        if p.exists():
+            os.utime(p, (ts, ts))
 
 
 class WorktreeTest(unittest.TestCase):
@@ -74,22 +87,22 @@ class WorktreeTest(unittest.TestCase):
             target = Path(p['path'])
             (target / 'dirty').write_text('x')
             with self.assertRaisesRegex(ValueError, '未提交或未跟踪'):
-                w.execute({**p, 'action': 'prune'})
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
             (target / 'dirty').unlink()
             run_git('git', '-C', str(target), 'commit', '--allow-empty', '-m', 'not pushed')
             with self.assertRaisesRegex(ValueError, '未合回'):
-                w.execute({**p, 'action': 'prune'})
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
             run_git('git', '-C', str(repo), 'merge', '--ff-only', p['branch'])
             run_git('git', '-C', str(repo), 'push', 'origin', 'HEAD')
-            res = w.execute({**p, 'action': 'prune'})
+            res = w.execute({**p, 'action': 'prune', 'facility_refs': []})
             self.assertTrue(res['pruned'])
             self.assertFalse(target.exists())
             self.assertNotEqual(subprocess.run(['git', '-C', str(repo), 'show-ref', '--verify', '--quiet', 'refs/heads/' + p['branch']]).returncode, 0)
 
-    def test_only_needed_submodule_initialized_and_clean_submodule_prune(self):
+    def test_only_needed_submodule_initialized_and_deep_submodule_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            repo, env = make_repo_with_submodules(root)
+            repo, env = make_repo_with_submodules(root, ignore_all_sub_b=True)
             cfg_before = run_git('git', '-C', str(repo), 'config', '--list', '--local').stdout
             old_env = {k: os.environ.get(k) for k in ('GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0')}
             os.environ.update({k: env[k] for k in old_env})
@@ -103,45 +116,298 @@ class WorktreeTest(unittest.TestCase):
                     else:
                         os.environ[k] = v
             target = Path(p['path'])
-            self.assertTrue((target / 'sub-b' / '.git').exists())
+            sub_b = target / 'sub-b'
+            self.assertTrue((sub_b / '.git').exists())
             self.assertFalse((target / 'sub-a' / '.git').exists())
             self.assertFalse((Path(p2['path']) / 'sub-a' / '.git').exists())
             self.assertFalse((Path(p2['path']) / 'sub-b' / '.git').exists())
 
-            # Dirty file inside initialized submodule must block prune, even with ignore=all in .gitmodules
-            (target / 'sub-b' / 'wip.txt').write_text('dirty\n')
+            # 1. Dirty file inside initialized submodule must block prune even with ignore=all in .gitmodules
+            (sub_b / 'wip.txt').write_text('dirty\n')
             with self.assertRaisesRegex(ValueError, '未提交|子模块'):
-                w.execute({**p, 'action': 'prune'})
-            (target / 'sub-b' / 'wip.txt').unlink()
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
+            (sub_b / 'wip.txt').unlink()
 
-            # Unpushed commit inside initialized submodule must block prune even if superproject pushed
-            run_git('git', '-C', str(target / 'sub-b'), '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'unpushed sub commit')
-            run_git('git', '-C', str(target), 'add', 'sub-b')
+            # 2. Ignored .env inside submodule must block prune (never wiped by --force)
+            (sub_b / '.env').write_text('API_KEY=secret\n')
+            with self.assertRaisesRegex(ValueError, '子模块含受保护忽略文件'):
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
+            self.assertTrue((sub_b / '.env').exists())
+            (sub_b / '.env').unlink()
+
+            # 3. Ignored directory with backup.sql inside submodule must block prune (S2)
+            (sub_b / 'local-notes').mkdir()
+            (sub_b / 'local-notes' / 'backup.sql').write_text('SELECT 1;\n')
+            with self.assertRaisesRegex(ValueError, '子模块含受保护忽略文件'):
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
+            self.assertTrue((sub_b / 'local-notes' / 'backup.sql').exists())
+            shutil.rmtree(sub_b / 'local-notes')
+
+            # 4. Stash inside submodule must block prune
+            (sub_b / 'file.txt').write_text('stashed change\n')
+            run_git('git', '-C', str(sub_b), '-c', 'user.email=t@e', '-c', 'user.name=t', 'stash', 'push', '-m', 'wip')
+            with self.assertRaisesRegex(ValueError, '子模块存在未清理的 stash'):
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
+            run_git('git', '-C', str(sub_b), 'stash', 'drop')
+
+            # 5. Non-HEAD local branch with unpushed commit inside submodule must block prune (S7)
+            sub_head = run_git('git', '-C', str(sub_b), 'rev-parse', 'HEAD').stdout.strip()
+            run_git('git', '-C', str(sub_b), 'checkout', '-b', 'local-work')
+            run_git('git', '-C', str(sub_b), '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'secret local branch commit')
+            run_git('git', '-C', str(sub_b), 'checkout', '--detach', sub_head)
+            with self.assertRaisesRegex(ValueError, '子模块存在不在远端的提交|子模块存在本地分支'):
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
+            # Even a local branch without extra commits must block prune
+            run_git('git', '-C', str(sub_b), 'branch', '-f', 'local-work', sub_head)
+            with self.assertRaisesRegex(ValueError, '子模块存在本地分支'):
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
+            run_git('git', '-C', str(sub_b), 'branch', '-D', 'local-work')
+
+            # 6. Unpushed commit on detached HEAD inside submodule must block prune even if superproject pushed
+            run_git('git', '-C', str(sub_b), '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'unpushed sub commit')
+            run_git('git', '-C', str(target), 'add', '-f', 'sub-b')
             run_git('git', '-C', str(target), 'commit', '-m', 'bump sub-b')
             run_git('git', '-C', str(target), 'push', 'origin', p['branch'])
-            with self.assertRaisesRegex(ValueError, '子模块存在未推送提交'):
-                w.execute({**p, 'action': 'prune'})
+            with self.assertRaisesRegex(ValueError, '子模块存在不在远端的提交'):
+                w.execute({**p, 'action': 'prune', 'facility_refs': []})
 
-            # Reset superproject & submodule back to clean pushed state -> prune with initialized submodule succeeds!
+            # 7. Clean submodule with only disposable node_modules -> prune succeeds & main clone untouched!
             run_git('git', '-C', str(target), 'reset', '--hard', p['base'])
             run_git('git', '-C', str(target), 'submodule', 'update', '--force', '--', 'sub-b', env=env)
-            res = w.execute({**p, 'action': 'prune'})
+            (sub_b / 'node_modules').mkdir()
+            (sub_b / 'node_modules' / 'dep.js').write_text('ok')
+            res = w.execute({**p, 'action': 'prune', 'facility_refs': []})
             self.assertTrue(res['pruned'])
             self.assertTrue(res['hadSubmodules'])
             self.assertFalse(target.exists())
-            # Main clone submodule config & submodule files remain untouched
             sub_cfg_before = [l for l in cfg_before.splitlines() if l.startswith('submodule.')]
             sub_cfg_after = [l for l in run_git('git', '-C', str(repo), 'config', '--list', '--local').stdout.splitlines() if l.startswith('submodule.')]
             self.assertEqual(sub_cfg_after, sub_cfg_before)
             self.assertTrue((repo / 'sub-b' / 'file.txt').exists())
 
-            # Locked worktree must still be refused
+            # 8. Locked worktree must still be refused
             run_git('git', '-C', str(repo), 'worktree', 'lock', '--reason', 'hold', p2['path'])
             with self.assertRaisesRegex(ValueError, '已锁定'):
-                w.execute({**p2, 'action': 'prune'})
+                w.execute({**p2, 'action': 'prune', 'facility_refs': []})
             run_git('git', '-C', str(repo), 'worktree', 'unlock', p2['path'])
-            w.execute({**p2, 'action': 'prune'})
+            w.execute({**p2, 'action': 'prune', 'facility_refs': []})
             self.assertFalse(Path(p2['path']).exists())
+
+    def test_bidirectional_active_ref_protection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _, repo = make_repo(root, name='k8s-deploy')
+            wt = root / 'task-x' / 'k8s-deploy'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/x-k8s', str(wt), 'origin/main')
+            entry = w.find_worktree_entry(repo, wt)
+
+            # Active task registered parent dir /tmp/X while worktree is /tmp/X/k8s-deploy -> MUST KEEP!
+            v_parent = w.assess_worktree(
+                repo, entry,
+                active_refs=[('fu-search-speed', str(root / 'task-x'))],
+                facility_refs=[], proc_cwds=[],
+            )
+            self.assertFalse(v_parent['safe'])
+            self.assertEqual(v_parent['action'], 'keep')
+            self.assertTrue(any('被在途任务引用：fu-search-speed' in r for r in v_parent['reasons']))
+
+            # Active task registered child path inside worktree -> MUST KEEP!
+            v_child = w.assess_worktree(
+                repo, entry,
+                active_refs=[('child-task', str(wt / 'manifests' / 'prod'))],
+                facility_refs=[], proc_cwds=[],
+            )
+            self.assertFalse(v_child['safe'])
+            self.assertTrue(any('被在途任务引用：child-task' in r for r in v_child['reasons']))
+
+            # Unrelated sibling /tmp/task-x-other must NOT block /tmp/task-x/k8s-deploy
+            v_sibling = w.assess_worktree(
+                repo, entry,
+                active_refs=[('other-task', str(root / 'task-x-other'))],
+                facility_refs=[], proc_cwds=[],
+            )
+            self.assertTrue(v_sibling['safe'])
+
+    def test_permanent_workspace_protection_and_detached_default_keep(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake_home = root / 'home'
+            fake_home.mkdir()
+            _, repo = make_repo(root, name='fe-app-web')
+            head_sha = run_git('git', '-C', str(repo), 'rev-parse', 'HEAD').stdout.strip()
+
+            # 1. Preview symlink (preview-3 -> editor-golden-register-1203)
+            wt_preview3 = root / 'fe-app-web-wt' / 'editor-golden-register-1203'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/editor-golden', str(wt_preview3), 'origin/main')
+            local_dev = fake_home / 'demo-local-dev'
+            (local_dev / 'src-preview-3').mkdir(parents=True)
+            (local_dev / 'src-preview-3' / 'fe-app-web').symlink_to(wt_preview3)
+
+            # 2. Permanent detached base under demo-local-dev/src-test/fe-app-web
+            wt_src_test = local_dev / 'src-test' / 'fe-app-web'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_src_test), head_sha)
+
+            # 3. Crontab referenced worktree
+            wt_cron = root / 'cron-wt'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/cron-job', str(wt_cron), 'origin/main')
+            cron_text = f'*/5 * * * * /usr/bin/python3 {wt_cron}/scripts/sync.py >> /tmp/cron.log 2>&1\n'
+
+            # 4. LaunchAgent referenced worktree
+            wt_la = root / 'la-wt'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/la-job', str(wt_la), 'origin/main')
+            la_dir = fake_home / 'Library' / 'LaunchAgents'
+            la_dir.mkdir(parents=True)
+            (la_dir / 'com.example.sync.plist').write_text(f'<plist><string>{wt_la}/run.sh</string></plist>\n')
+
+            # 5. gcp-preview sources.json & st03-manifest.json referenced worktrees
+            wt_gcp_src = root / 'gcp-src-wt'
+            wt_gcp_man = root / 'gcp-man-wt'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/gcp-src', str(wt_gcp_src), 'origin/main')
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/gcp-man', str(wt_gcp_man), 'origin/main')
+            gcp_slot = fake_home / '.agent-fleet' / 'gcp-preview' / 'slot01'
+            gcp_slot.mkdir(parents=True)
+            (gcp_slot / 'sources.json').write_text(json.dumps({'fe-app-web': {'path': str(wt_gcp_src), 'head': head_sha}}))
+            (gcp_slot / 'st03-manifest.json').write_text(json.dumps({'frontendPath': str(wt_gcp_man), 'role': 'base'}))
+
+            # 6. Unreferenced detached HEAD outside managed root -> MUST BE KEPT by default
+            wt_det_ext = root / 'external-detached'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_det_ext), head_sha)
+
+            # 7. Unreferenced detached HEAD INSIDE managed fleet root -> CAN be removed once aged
+            managed_root = fake_home / '.agent-fleet' / 'worktrees'
+            wt_det_managed = managed_root / 'fe-app-web' / 'managed-det'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_det_managed), head_sha)
+
+            # 8. Recent worktree (< 24h) vs aged safe worktree (> 24h)
+            wt_recent = root / 'recent-safe'
+            wt_aged = root / 'aged-safe'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/recent', str(wt_recent), 'origin/main')
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/aged', str(wt_aged), 'origin/main')
+
+            for wt in (wt_preview3, wt_src_test, wt_cron, wt_la, wt_gcp_src, wt_gcp_man, wt_det_ext, wt_det_managed, wt_aged):
+                age_worktree(wt, hours=48)
+
+            res = w.migrate_worktrees(
+                [str(repo)],
+                apply=False,
+                no_fetch=True,
+                active_refs=[],
+                proc_cwds=[],
+                home=fake_home,
+                crontab_text=cron_text,
+                min_age_hours=24,
+            )
+            reclaimed_paths = {w.canonical_path(x['path']) for x in res['reclaimed']}
+            kept_by_path = {w.canonical_path(x['path']): x['reasons'] for x in res['kept']}
+
+            # Only aged safe branch & aged fleet-managed detached HEAD are removable
+            self.assertEqual(reclaimed_paths, {w.canonical_path(wt_aged), w.canonical_path(wt_det_managed)})
+
+            # All protected workspaces must be kept with exact reasons
+            self.assertTrue(any('preview-symlink' in r for r in kept_by_path[w.canonical_path(wt_preview3)]))
+            self.assertTrue(any('preview-stack' in r for r in kept_by_path[w.canonical_path(wt_src_test)]))
+            self.assertTrue(any('detached HEAD 默认保留' in r for r in kept_by_path[w.canonical_path(wt_src_test)]))
+            self.assertTrue(any('crontab' in r for r in kept_by_path[w.canonical_path(wt_cron)]))
+            self.assertTrue(any('LaunchAgent' in r for r in kept_by_path[w.canonical_path(wt_la)]))
+            self.assertTrue(any('sources.json' in r for r in kept_by_path[w.canonical_path(wt_gcp_src)]))
+            self.assertTrue(any('st03-manifest.json' in r for r in kept_by_path[w.canonical_path(wt_gcp_man)]))
+            self.assertTrue(any('detached HEAD 默认保留' in r for r in kept_by_path[w.canonical_path(wt_det_ext)]))
+            self.assertTrue(any('最近 24h 内有改动' in r for r in kept_by_path[w.canonical_path(wt_recent)]))
+
+    def test_pr_pagination_truncation_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _, repo = make_repo(root)
+            # Simulate a GitHub origin URL for load_github_prs unit tests
+            gh_repo = root / 'gh-repo'
+            shutil.copytree(repo, gh_repo)
+            run_git('git', '-C', str(gh_repo), 'remote', 'set-url', 'origin', 'git@github.com:example-org/example-repo.git')
+
+            # 1. Multi-page GraphQL pagination succeeds and merges all pages
+            two_pages = json.dumps([
+                {'data': {'repository': {'pullRequests': {
+                    'pageInfo': {'hasNextPage': True, 'endCursor': 'c1'},
+                    'nodes': [{'number': 1, 'state': 'MERGED', 'headRefName': 'feat/a', 'headRefOid': 'aaa'}],
+                }}}},
+                {'data': {'repository': {'pullRequests': {
+                    'pageInfo': {'hasNextPage': False, 'endCursor': 'c2'},
+                    'nodes': [{'number': 2, 'state': 'OPEN', 'headRefName': 'feat/b', 'headRefOid': 'bbb'}],
+                }}}},
+            ])
+            ok_pr = w.load_github_prs(
+                gh_repo,
+                runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout=two_pages, stderr=''),
+            )
+            self.assertTrue(ok_pr['available'])
+            self.assertFalse(ok_pr['truncated'])
+            self.assertEqual([p['number'] for p in ok_pr['prs']], [1, 2])
+
+            # 2. Pagination truncation (hasNextPage still True on final page) -> error, NOT silent!
+            truncated_pages = json.dumps([
+                {'data': {'repository': {'pullRequests': {
+                    'pageInfo': {'hasNextPage': True, 'endCursor': 'c1'},
+                    'nodes': [{'number': 1, 'state': 'MERGED', 'headRefName': 'feat/a', 'headRefOid': 'aaa'}],
+                }}}},
+            ])
+            trunc_pr = w.load_github_prs(
+                gh_repo,
+                runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout=truncated_pages, stderr=''),
+            )
+            self.assertFalse(trunc_pr['available'])
+            self.assertTrue(trunc_pr['truncated'])
+            self.assertIn('截断', trunc_pr['error'])
+
+            # 3. Timeout -> available=False
+            def raise_timeout(*a, **kw):
+                raise subprocess.TimeoutExpired(cmd=a[0], timeout=30)
+            to_pr = w.load_github_prs(gh_repo, runner=raise_timeout)
+            self.assertFalse(to_pr['available'])
+            self.assertEqual(to_pr['status'], 'timeout')
+
+            # 4. gh missing -> available=False
+            def raise_not_found(*a, **kw):
+                raise FileNotFoundError('gh')
+            nf_pr = w.load_github_prs(gh_repo, runner=raise_not_found)
+            self.assertFalse(nf_pr['available'])
+            self.assertEqual(nf_pr['status'], 'unavailable')
+
+            # 5. Fail-closed on real worktree: pushed branch with unavailable/timeout/truncated PR -> KEPT & NO branch -D!
+            p = w.execute(dict(action='create', repo=str(repo), path=str(root / 'wt' / 'open-pr'), branch='feat/open-pr', base=None))
+            target = Path(p['path'])
+            run_git('git', '-C', str(target), 'commit', '--allow-empty', '-m', 'open pr work')
+            run_git('git', '-C', str(target), 'push', 'origin', p['branch'])
+            age_worktree(target, hours=48)
+
+            for bad_pr in (
+                {'available': False, 'prs': []},
+                to_pr,
+                nf_pr,
+                trunc_pr,
+            ):
+                with self.assertRaisesRegex(ValueError, 'PR 状态不可用'):
+                    w.execute({**p, 'action': 'prune', 'no_fetch': True, 'pr_data': bad_pr, 'facility_refs': []})
+                self.assertTrue(target.exists())
+                # Local branch must NOT have been deleted via branch -D
+                br_check = subprocess.run(['git', '-C', str(repo), 'show-ref', '--verify', '--quiet', 'refs/heads/' + p['branch']])
+                self.assertEqual(br_check.returncode, 0)
+
+            # 6. migrate_worktrees with truncated PR -> keeps worktree, does NOT branch -D, and records error!
+            mig = w.migrate_worktrees(
+                [str(repo)],
+                apply=True,
+                no_fetch=True,
+                active_refs=[],
+                facility_refs=[],
+                proc_cwds=[],
+                pr_lookup=lambda _: trunc_pr,
+                min_age_hours=0,
+            )
+            self.assertEqual(mig['summary']['appliedRemove'], 0)
+            self.assertGreaterEqual(mig['summary']['errors'], 1)
+            self.assertTrue(any('截断' in e['error'] for e in mig['errors']))
+            self.assertTrue(target.exists())
+            br_check = subprocess.run(['git', '-C', str(repo), 'show-ref', '--verify', '--quiet', 'refs/heads/' + p['branch']])
+            self.assertEqual(br_check.returncode, 0)
 
     def test_process_cwd_blocks_prune(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,7 +417,6 @@ class WorktreeTest(unittest.TestCase):
             target = Path(p['path'])
             subdir = target / 'nested'
             subdir.mkdir()
-            # Keep ignored dir non-dirty so only cwd blocks removal
             (target / 'nested' / '.keep').write_text('')
             run_git('git', '-C', str(target), 'add', 'nested/.keep')
             run_git('git', '-C', str(target), 'commit', '-m', 'add nested')
@@ -159,16 +424,15 @@ class WorktreeTest(unittest.TestCase):
 
             proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=str(subdir))
             try:
-                # Give child a brief moment to settle in cwd
                 time.sleep(0.15)
                 with self.assertRaisesRegex(ValueError, '有进程 cwd 引用'):
-                    w.execute({**p, 'action': 'prune'})
+                    w.execute({**p, 'action': 'prune', 'facility_refs': []})
                 self.assertTrue(target.exists())
             finally:
                 proc.terminate()
                 proc.wait(timeout=5)
 
-            res = w.execute({**p, 'action': 'prune'})
+            res = w.execute({**p, 'action': 'prune', 'facility_refs': []})
             self.assertTrue(res['pruned'])
             self.assertFalse(target.exists())
 
@@ -177,33 +441,41 @@ class WorktreeTest(unittest.TestCase):
             root = Path(tmp)
             _, repo = make_repo(root)
             head_sha = run_git('git', '-C', str(repo), 'rev-parse', 'HEAD').stdout.strip()
+            managed = root / 'managed-root'
 
-            # Case 1: detached HEAD at commit contained in origin/main -> safe to prune
-            det_ok = root / 'wt' / 'det-ok'
+            # Case 1a: detached HEAD outside managed root -> KEPT by default
+            det_ext = root / 'wt' / 'det-ext'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(det_ext), head_sha)
+            with self.assertRaisesRegex(ValueError, 'detached HEAD 默认保留'):
+                w.execute(dict(action='prune', repo=str(repo), path=str(det_ext), branch=None, base=None, managed_root=str(managed), facility_refs=[]))
+            self.assertTrue(det_ext.exists())
+
+            # Case 1b: detached HEAD inside managed root at commit contained in origin/main -> safe to prune
+            det_ok = managed / 'repo' / 'det-ok'
             run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(det_ok), head_sha)
-            res = w.execute(dict(action='prune', repo=str(repo), path=str(det_ok), branch=None, base=None))
+            res = w.execute(dict(action='prune', repo=str(repo), path=str(det_ok), branch=None, base=None, managed_root=str(managed), facility_refs=[]))
             self.assertTrue(res['pruned'])
             self.assertFalse(det_ok.exists())
             self.assertIn('detached HEAD', res['evidence'])
 
-            # Case 2: detached HEAD with unpushed local commit -> refused!
-            det_local = root / 'wt' / 'det-local'
+            # Case 2: detached HEAD with unpushed local commit -> refused even inside managed root!
+            det_local = managed / 'repo' / 'det-local'
             run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(det_local), head_sha)
             run_git('git', '-C', str(det_local), 'commit', '--allow-empty', '-m', 'orphan local commit')
             with self.assertRaisesRegex(ValueError, 'detached HEAD 提交未进远端'):
-                w.execute(dict(action='prune', repo=str(repo), path=str(det_local), branch=None, base=None))
+                w.execute(dict(action='prune', repo=str(repo), path=str(det_local), branch=None, base=None, managed_root=str(managed), facility_refs=[]))
             self.assertTrue(det_local.exists())
 
             # Case 3: registered task worktree became detached onto origin/main,
             # while its registered branch still has an unpushed commit -> refused!
-            p = w.execute(dict(action='create', repo=str(repo), path=str(root / 'wt' / 'det-reg'), branch='fleet/det-reg-1', base=None))
+            p = w.execute(dict(action='create', repo=str(repo), path=str(managed / 'repo' / 'det-reg'), branch='fleet/det-reg-1', base=None))
             run_git('git', '-C', p['path'], 'commit', '--allow-empty', '-m', 'unpushed on registered branch')
             run_git('git', '-C', p['path'], 'checkout', '--detach', head_sha)
             with self.assertRaisesRegex(ValueError, '仍有未推送提交'):
-                w.execute({**p, 'action': 'prune'})
+                w.execute({**p, 'action': 'prune', 'managed_root': str(managed), 'facility_refs': []})
             self.assertTrue(Path(p['path']).exists())
 
-    def test_pr_merged_closed_and_open_rules_and_ignored_files(self):
+    def test_pr_merged_closed_and_open_rules_and_ignored_whitelist(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _, repo = make_repo(root)
@@ -218,30 +490,31 @@ class WorktreeTest(unittest.TestCase):
 
             # Without PR or push -> refused
             with self.assertRaisesRegex(ValueError, '未合回'):
-                w.execute({**p, 'action': 'prune', 'pr_data': {'available': True, 'prs': []}})
+                w.execute({**p, 'action': 'prune', 'pr_data': {'available': True, 'prs': []}, 'facility_refs': []})
 
             # Merged PR with DIFFERENT headRefOid (reused branch name) -> refused
             wrong_sha_pr = {'available': True, 'prs': [{'number': 10, 'state': 'MERGED', 'headRefName': p['branch'], 'headRefOid': '0' * 40}]}
             with self.assertRaisesRegex(ValueError, '未合回'):
-                w.execute({**p, 'action': 'prune', 'pr_data': wrong_sha_pr})
+                w.execute({**p, 'action': 'prune', 'pr_data': wrong_sha_pr, 'facility_refs': []})
 
             # Open PR blocks even if branch is pushed to origin
             run_git('git', '-C', str(target), 'push', 'origin', p['branch'])
             open_pr = {'available': True, 'prs': [{'number': 11, 'state': 'OPEN', 'headRefName': p['branch'], 'headRefOid': tip}]}
             with self.assertRaisesRegex(ValueError, '未关闭 PR'):
-                w.execute({**p, 'action': 'prune', 'pr_data': open_pr})
+                w.execute({**p, 'action': 'prune', 'pr_data': open_pr, 'facility_refs': []})
 
-            # Sensitive ignored file blocks even when pushed & PR merged
-            (target / 'DBBackup').mkdir()
-            (target / 'DBBackup' / 'snap.sql').write_text('secret')
+            # Non-disposable ignored dirs (DBBackup, test-results, .ego, logs) all block even when PR merged (S4)
             merged_pr = {'available': True, 'prs': [{'number': 11, 'state': 'MERGED', 'headRefName': p['branch'], 'headRefOid': tip}]}
-            with self.assertRaisesRegex(ValueError, '受保护忽略文件'):
-                w.execute({**p, 'action': 'prune', 'pr_data': merged_pr})
-            shutil.rmtree(target / 'DBBackup')
+            for ign_dir in ('DBBackup', 'test-results', '.ego', 'logs'):
+                (target / ign_dir).mkdir()
+                (target / ign_dir / 'artifact.txt').write_text('evidence')
+                with self.assertRaisesRegex(ValueError, '受保护忽略文件'):
+                    w.execute({**p, 'action': 'prune', 'pr_data': merged_pr, 'facility_refs': []})
+                shutil.rmtree(target / ign_dir)
 
             # Delete remote branch (simulating GitHub auto-delete after squash merge) -> PR MERGED + matching SHA allows prune!
             run_git('git', '-C', str(repo), 'push', 'origin', '--delete', p['branch'])
-            res = w.execute({**p, 'action': 'prune', 'pr_data': merged_pr})
+            res = w.execute({**p, 'action': 'prune', 'pr_data': merged_pr, 'facility_refs': []})
             self.assertTrue(res['pruned'])
             self.assertFalse(target.exists())
             self.assertIn('PR #11 已合并', res['evidence'])
@@ -252,57 +525,69 @@ class WorktreeTest(unittest.TestCase):
             repo, env = make_repo_with_submodules(root)
             head_sha = run_git('git', '-C', str(repo), 'rev-parse', 'HEAD').stdout.strip()
             sub_repo = repo / 'sub-a'
+            fake_home = root / 'empty-home'
+            fake_home.mkdir()
+            managed = fake_home / '.agent-fleet' / 'worktrees'
 
             # 1. Safe root worktree with initialized submodule (pushed)
             wt_sub_ok = root / 'legacy' / 'root-sub-ok'
             run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/root-sub-ok', str(wt_sub_ok), 'origin/main')
             run_git('git', '-C', str(wt_sub_ok), 'submodule', 'update', '--init', '--', 'sub-b', env=env)
 
-            # 2. Safe detached HEAD in remote
-            wt_det_ok = root / 'legacy' / 'root-det-ok'
+            # 2. Safe detached HEAD inside managed fleet root
+            wt_det_ok = managed / 'repo' / 'root-det-ok'
             run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_det_ok), head_sha)
 
-            # 3. Unsafe: unpushed detached HEAD
-            wt_det_unpushed = root / 'legacy' / 'root-det-unpushed'
+            # 3. Unsafe: detached HEAD outside managed root (kept by default)
+            wt_det_ext = root / 'legacy' / 'root-det-ext'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_det_ext), head_sha)
+
+            # 4. Unsafe: unpushed detached HEAD inside managed root
+            wt_det_unpushed = managed / 'repo' / 'root-det-unpushed'
             run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_det_unpushed), head_sha)
             run_git('git', '-C', str(wt_det_unpushed), 'commit', '--allow-empty', '-m', 'local only')
 
-            # 4. Unsafe: dirty worktree
+            # 5. Unsafe: dirty worktree
             wt_dirty = root / 'legacy' / 'root-dirty'
             run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/dirty', str(wt_dirty), 'origin/main')
             (wt_dirty / 'untracked.txt').write_text('keep me\n')
 
-            # 5. Unsafe: protected branch checkout (test)
+            # 6. Unsafe: protected branch checkout (test)
             wt_prot = root / 'legacy' / 'root-test'
             run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'test', str(wt_prot), 'origin/main')
 
-            # 6. Unsafe: active fleet reference
-            wt_active = root / 'legacy' / 'root-active'
+            # 7. Unsafe: active fleet reference (parent dir covers child worktree!)
+            wt_active = root / 'active-parent' / 'root-active'
             run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/active', str(wt_active), 'origin/main')
 
-            # 7. Submodule worktree (discovered via .gitmodules!) -> safe to remove
+            # 8. Submodule worktree (discovered via .gitmodules!) -> safe to remove
             wt_sub_branch = root / 'legacy' / 'sub-a-safe'
             run_git('git', '-C', str(sub_repo), 'worktree', 'add', '-b', 'fleet/sub-safe', str(wt_sub_branch), 'origin/main')
 
-            # 8. Missing directory phantom entry -> prune-metadata
+            # 9. Missing directory phantom entry -> prune-metadata
             wt_missing = root / 'legacy' / 'root-missing'
             run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'fleet/missing', str(wt_missing), 'origin/main')
             shutil.rmtree(wt_missing)
 
+            for wt in (wt_sub_ok, wt_det_ok, wt_det_ext, wt_det_unpushed, wt_dirty, wt_prot, wt_active, wt_sub_branch):
+                age_worktree(wt, hours=48)
+
+            not_github_pr = {'available': True, 'applicable': False, 'status': 'not_github', 'truncated': False, 'error': None, 'prs': []}
             dry = w.migrate_worktrees(
                 [str(repo)],
                 apply=False,
                 no_fetch=True,
-                active_refs=[('in-flight-task', str(wt_active))],
+                active_refs=[('in-flight-task', str(root / 'active-parent'))],
+                facility_refs=[],
                 proc_cwds=[],
-                pr_lookup=lambda _: {'available': False, 'prs': []},
-                home=root / 'empty-home',
+                pr_lookup=lambda _: not_github_pr,
+                home=fake_home,
+                min_age_hours=24,
             )
             self.assertEqual(len(dry['repos']), 3)  # repo + sub-a + sub-b
             self.assertEqual(dry['summary']['safeRemove'], 3)
             self.assertEqual(dry['summary']['safePruneMetadata'], 1)
             self.assertEqual(dry['summary']['appliedRemove'], 0)
-            # Dry-run deleted nothing
             self.assertTrue(wt_sub_ok.exists())
             self.assertTrue(wt_det_ok.exists())
             self.assertTrue(wt_sub_branch.exists())
@@ -311,26 +596,28 @@ class WorktreeTest(unittest.TestCase):
                 [str(repo)],
                 apply=True,
                 no_fetch=True,
-                active_refs=[('in-flight-task', str(wt_active))],
+                active_refs=[('in-flight-task', str(root / 'active-parent'))],
+                facility_refs=[],
                 proc_cwds=[],
-                pr_lookup=lambda _: {'available': False, 'prs': []},
-                home=root / 'empty-home',
+                pr_lookup=lambda _: not_github_pr,
+                home=fake_home,
+                min_age_hours=24,
             )
             self.assertEqual(applied['summary']['appliedRemove'], 3)
             self.assertEqual(applied['summary']['appliedPruneMetadata'], 1)
             self.assertEqual(applied['summary']['errors'], 0)
-            # Proven-safe worktrees removed
             self.assertFalse(wt_sub_ok.exists())
             self.assertFalse(wt_det_ok.exists())
             self.assertFalse(wt_sub_branch.exists())
-            # All unsafe & main checkouts preserved
             self.assertTrue(repo.exists())
             self.assertTrue((repo / 'sub-a' / 'file.txt').exists())
+            self.assertTrue(wt_det_ext.exists())
             self.assertTrue(wt_det_unpushed.exists())
             self.assertTrue(wt_dirty.exists())
             self.assertTrue(wt_prot.exists())
             self.assertTrue(wt_active.exists())
             kept_by_path = {w.canonical_path(item['path']): item['reasons'] for item in applied['kept']}
+            self.assertTrue(any('detached HEAD 默认保留' in r for r in kept_by_path[w.canonical_path(wt_det_ext)]))
             self.assertTrue(any('detached HEAD' in r for r in kept_by_path[w.canonical_path(wt_det_unpushed)]))
             self.assertTrue(any('未提交' in r for r in kept_by_path[w.canonical_path(wt_dirty)]))
             self.assertTrue(any('受保护分支' in r for r in kept_by_path[w.canonical_path(wt_prot)]))

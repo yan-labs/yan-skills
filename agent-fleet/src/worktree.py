@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 
 PROTECTED_BRANCHES = frozenset({
@@ -19,6 +20,26 @@ SENSITIVE_IGNORED_RE = re.compile(
     r'|\.(?:bak|orig|sql|rdb|sqlite3?|db)(?:\.|$)|~$',
     re.I,
 )
+
+# Tight whitelist of purely rebuildable dependency / build caches.
+# Any ignored file or directory outside this whitelist is preserved (fail-closed).
+DISPOSABLE_IGNORED_BASENAMES = frozenset({
+    'node_modules', '.next', '.turbo', '.cache', '.vite', '.parcel-cache',
+    '.nuxt', '.svelte-kit', '__pycache__', '.pytest_cache', '.mypy_cache',
+    '.ruff_cache', '.pnpm-store', '.yarn', '.DS_Store',
+})
+
+BROAD_FACILITY_ROOTS = frozenset({
+    '/', '/tmp', '/private/tmp', '/var', '/private/var', '/Users', '/home',
+    '/opt', '/usr', '/bin', '/sbin', '/etc', '/private/etc', '/Library', '/System',
+})
+
+PREVIEW_SCAN_SKIP_DIRS = frozenset({
+    '.git', 'node_modules', 'logs', 'data', '__pycache__', 'install-locks',
+    'ios-sim', 'bin', '.next', '.turbo',
+})
+
+DEFAULT_MIGRATE_MIN_AGE_HOURS = 24.0
 
 
 def default_root(home=None):
@@ -43,7 +64,7 @@ def git(cwd, *args):
 
 def git_try(cwd, *args):
     return subprocess.run(
-        ['git', '-C', str(cwd), *args],
+        ['git', '--no-optional-locks', '-C', str(cwd), *args],
         text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
 
@@ -87,7 +108,14 @@ def canonical_path(value):
 def path_within(target, candidate):
     """True iff candidate is target itself or inside target."""
     ct, cc = canonical_path(target), canonical_path(candidate)
+    if ct == os.sep:
+        return cc == os.sep
     return cc == ct or cc.startswith(ct + os.sep)
+
+
+def paths_overlap(a, b):
+    """True iff a and b are equal or one contains the other (bidirectional)."""
+    return path_within(a, b) or path_within(b, a)
 
 
 def active_process_cwds():
@@ -145,6 +173,19 @@ def processes_using(target, proc_cwds=None):
     return hits
 
 
+def _extract_json_abs_paths(value, out):
+    if isinstance(value, str):
+        s = value.strip()
+        if s.startswith('/') and len(s) > 1 and '\n' not in s and '\r' not in s and not s.startswith('//'):
+            out.append(s)
+    elif isinstance(value, dict):
+        for v in value.values():
+            _extract_json_abs_paths(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _extract_json_abs_paths(v, out)
+
+
 def launch_agent_refs(home=None):
     """Collect absolute paths referenced by LaunchAgents plists (macOS)."""
     folder = Path(home or Path.home()) / 'Library' / 'LaunchAgents'
@@ -157,8 +198,213 @@ def launch_agent_refs(home=None):
         except OSError:
             continue
         for match in re.findall(r'/[^\s<>"\']+', text):
-            refs.append((plist.name, match))
+            refs.append((f'LaunchAgent:{plist.name}', match))
     return refs
+
+
+def crontab_refs(crontab_text=None):
+    """Collect absolute paths referenced in the user's crontab."""
+    if crontab_text is None:
+        try:
+            res = subprocess.run(
+                ['crontab', '-l'],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if res.returncode != 0:
+            return []
+        crontab_text = res.stdout
+    refs = []
+    for raw_line in (crontab_text or '').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#'):
+            continue
+        for match in re.findall(r'/[^\s<>"\';|&()]+', line):
+            cleaned = match.rstrip('.,:;')
+            if len(cleaned) > 1:
+                refs.append(('crontab', cleaned))
+    return refs
+
+
+def _read_holds_config(home_path):
+    cfg_path = home_path / '.agent-fleet' / 'worktree-holds.json'
+    if not cfg_path.is_file():
+        return [], []
+    try:
+        data = json.loads(cfg_path.read_text(errors='replace'))
+    except (OSError, ValueError):
+        return [], []
+    if not isinstance(data, dict):
+        return [], []
+    holds = [os.path.expanduser(p) for p in (data.get('holds') or []) if isinstance(p, str) and p.strip()]
+    roots = [os.path.expanduser(p) for p in (data.get('symlinkRoots') or []) if isinstance(p, str) and p.strip()]
+    return holds, roots
+
+
+def hold_file_refs(home=None):
+    """Collect paths explicitly pinned in ~/.agent-fleet/worktree-holds(.json|/)."""
+    home_path = Path(home or Path.home())
+    refs = []
+    holds, _ = _read_holds_config(home_path)
+    for p in holds:
+        if p.startswith('/'):
+            refs.append(('worktree-holds.json', p))
+    holds_dir = home_path / '.agent-fleet' / 'worktree-holds'
+    if holds_dir.is_dir():
+        for entry in sorted(holds_dir.iterdir()):
+            if entry.is_symlink():
+                target = canonical_path(entry)
+                refs.append((f'worktree-holds:{entry.name}', target))
+            elif entry.is_file():
+                if entry.suffix == '.json':
+                    try:
+                        data = json.loads(entry.read_text(errors='replace'))
+                        paths = []
+                        _extract_json_abs_paths(data, paths)
+                        for p in paths:
+                            refs.append((f'worktree-holds:{entry.name}', p))
+                    except (OSError, ValueError):
+                        pass
+                else:
+                    try:
+                        for raw in entry.read_text(errors='replace').splitlines():
+                            line = raw.split('#', 1)[0].strip()
+                            if line:
+                                expanded = os.path.expanduser(line)
+                                if expanded.startswith('/'):
+                                    refs.append((f'worktree-holds:{entry.name}', expanded))
+                    except OSError:
+                        pass
+    return refs
+
+
+def preview_stack_refs(home=None, symlink_roots=None):
+    """Collect symlink targets and permanent src-* bases from local-dev / preview roots."""
+    home_path = Path(home or Path.home())
+    _, cfg_roots = _read_holds_config(home_path)
+    env_roots = [
+        os.path.expanduser(p.strip())
+        for p in os.environ.get('FLEET_WORKTREE_SYMLINK_ROOTS', '').split(os.pathsep)
+        if p.strip()
+    ]
+    roots = []
+    seen_roots = set()
+
+    def add_root(candidate):
+        p = Path(candidate)
+        if not p.is_dir():
+            return
+        real = canonical_path(p)
+        if real not in seen_roots:
+            seen_roots.add(real)
+            roots.append(p)
+
+    # Auto-discover ~/*-local-dev and ~/local-dev preview stack workspaces without hardcoding project names.
+    try:
+        for child in sorted(home_path.iterdir()):
+            if child.is_dir() and not child.is_symlink():
+                if child.name == 'local-dev' or child.name.endswith('-local-dev'):
+                    add_root(child)
+    except OSError:
+        pass
+    for r in (*cfg_roots, *env_roots, *(symlink_roots or [])):
+        add_root(r)
+
+    refs = []
+    for root_dir in roots:
+        try:
+            level1 = sorted(root_dir.iterdir())
+        except OSError:
+            continue
+        for entry in level1:
+            if entry.is_symlink():
+                target = canonical_path(entry)
+                if not os.path.exists(target):
+                    try:
+                        target = os.path.abspath(os.path.join(str(entry.parent), os.readlink(entry)))
+                    except OSError:
+                        pass
+                refs.append((f'preview-symlink:{root_dir.name}/{entry.name}', target))
+                continue
+            if not entry.is_dir() or entry.name in PREVIEW_SCAN_SKIP_DIRS:
+                continue
+            if entry.name.startswith('src-'):
+                refs.append((f'preview-stack:{root_dir.name}/{entry.name}', canonical_path(entry)))
+            try:
+                level2 = sorted(entry.iterdir())
+            except OSError:
+                continue
+            for sub in level2:
+                if sub.is_symlink():
+                    target = canonical_path(sub)
+                    if not os.path.exists(target):
+                        try:
+                            target = os.path.abspath(os.path.join(str(sub.parent), os.readlink(sub)))
+                        except OSError:
+                            pass
+                    refs.append((f'preview-symlink:{root_dir.name}/{entry.name}/{sub.name}', target))
+    return refs
+
+
+def gcp_preview_refs(home=None):
+    """Collect worktree paths referenced by ~/.agent-fleet/gcp-preview/*/(sources|*manifest*).json."""
+    root = Path(home or Path.home()) / '.agent-fleet' / 'gcp-preview'
+    if not root.is_dir():
+        return []
+    refs = []
+    try:
+        slot_dirs = sorted(root.iterdir())
+    except OSError:
+        return []
+    for slot_dir in slot_dirs:
+        if not slot_dir.is_dir():
+            continue
+        try:
+            entries = sorted(slot_dir.iterdir())
+        except OSError:
+            continue
+        for jf in entries:
+            if not jf.is_file() or jf.suffix != '.json':
+                continue
+            if jf.name != 'sources.json' and 'manifest' not in jf.name:
+                continue
+            label = f'gcp-preview:{slot_dir.name}/{jf.name}'
+            try:
+                raw = jf.read_text(errors='replace')
+            except OSError:
+                continue
+            try:
+                data = json.loads(raw)
+                paths = []
+                _extract_json_abs_paths(data, paths)
+                for p in paths:
+                    refs.append((label, p))
+            except ValueError:
+                for match in re.findall(r'/[^\s<>"\']+', raw):
+                    refs.append((label, match))
+    return refs
+
+
+def collect_facility_refs(home=None, *, symlink_roots=None, crontab_text=None):
+    """Collect deduplicated facility/permanent workspace references across all host sources."""
+    raw = []
+    raw.extend(preview_stack_refs(home=home, symlink_roots=symlink_roots))
+    raw.extend(gcp_preview_refs(home=home))
+    raw.extend(hold_file_refs(home=home))
+    raw.extend(crontab_refs(crontab_text=crontab_text))
+    raw.extend(launch_agent_refs(home=home))
+
+    seen = {}
+    deduped = []
+    for label, path in raw:
+        if not path:
+            continue
+        key = canonical_path(path)
+        if key not in seen:
+            seen[key] = label
+            deduped.append((label, key))
+    return deduped
 
 
 def list_worktrees(repo):
@@ -246,6 +492,112 @@ def initialized_submodules(target):
     return subs
 
 
+def is_disposable_ignored(rel_path):
+    """Return True iff rel_path is a known rebuildable cache path and never sensitive."""
+    norm = rel_path.strip().strip('"').rstrip('/')
+    if not norm:
+        return False
+    if SENSITIVE_IGNORED_RE.search(norm):
+        return False
+    if norm == '.husky/_' or norm.endswith('/.husky/_'):
+        return True
+    if norm.endswith('.tsbuildinfo'):
+        return True
+    parts = norm.split('/')
+    return any(part in DISPOSABLE_IGNORED_BASENAMES for part in parts)
+
+
+def protected_ignored_entries(repo_dir):
+    """Return (entries, error_str) for non-disposable ignored entries inside repo_dir."""
+    ign = git_try(repo_dir, 'status', '--porcelain', '--ignored=matching', '--untracked-files=normal')
+    if ign.returncode != 0:
+        return [], '无法检查忽略文件状态'
+    kept = []
+    for line in ign.stdout.splitlines():
+        if line.startswith('!! '):
+            rel_path = line[3:].strip().strip('"')
+            if not is_disposable_ignored(rel_path):
+                kept.append(rel_path)
+    return kept, None
+
+
+def submodule_unsafe_reasons(sub_abs, rel):
+    """Deep-audit an initialized submodule before allowing --force worktree removal."""
+    reasons = []
+    sub_st = git_try(sub_abs, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')
+    if sub_st.returncode != 0:
+        reasons.append(f'子模块状态检查失败：{rel}')
+        return reasons
+    if sub_st.stdout.strip():
+        reasons.append(f'子模块有未提交或未跟踪的改动：{rel}')
+
+    # Stash inside submodule gitdir (.git/worktrees/<id>/modules/<name>) would be destroyed by --force.
+    stash = git_try(sub_abs, 'rev-parse', '--verify', '--quiet', 'refs/stash')
+    if stash.returncode == 0 and stash.stdout.strip():
+        reasons.append(f'子模块存在未清理的 stash：{rel}')
+
+    # Check remotes, unpushed commits on HEAD or any local branch, and local branches.
+    rem = git_try(sub_abs, 'remote')
+    if rem.returncode != 0 or not rem.stdout.strip():
+        reasons.append(f'子模块无远端，无法确认提交安全：{rel}')
+    else:
+        unpushed = git_try(sub_abs, 'rev-list', '-n', '1', 'HEAD', '--branches', '--not', '--remotes', '--tags')
+        if unpushed.returncode != 0:
+            reasons.append(f'子模块提交历史检查失败：{rel}')
+        elif unpushed.stdout.strip():
+            reasons.append(f'子模块存在不在远端的提交：{rel} ({unpushed.stdout.strip()[:10]})')
+
+    # Local branches check: a freshly initialized submodule has detached HEAD and at most
+    # the cloned default branch matching origin/<default>. Any other local branch, any diverged
+    # local branch, or an attached HEAD branch is preserved.
+    head_sym = git_try(sub_abs, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    attached_branch = head_sym.stdout.strip() if head_sym.returncode == 0 else None
+    default_sym = git_try(sub_abs, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')
+    default_branch = None
+    if default_sym.returncode == 0 and default_sym.stdout.strip():
+        default_branch = default_sym.stdout.strip().removeprefix('origin/')
+
+    heads = git_try(sub_abs, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads')
+    if heads.returncode != 0:
+        reasons.append(f'子模块分支检查失败：{rel}')
+    else:
+        unsafe_branches = []
+        for line in heads.stdout.splitlines():
+            if not line.strip():
+                continue
+            br_name, _, br_sha = line.partition(' ')
+            if attached_branch and br_name == attached_branch:
+                unsafe_branches.append(br_name)
+                continue
+            rem_ref = git_try(sub_abs, 'rev-parse', '--verify', '--quiet', f'refs/remotes/origin/{br_name}')
+            rem_sha = rem_ref.stdout.strip() if rem_ref.returncode == 0 else None
+            is_clone_default = (
+                attached_branch is None
+                and rem_sha is not None
+                and rem_sha == br_sha
+                and (br_name == default_branch if default_branch else br_name in ('main', 'master'))
+            )
+            if not is_clone_default:
+                unsafe_branches.append(br_name)
+        if unsafe_branches:
+            sample = '、'.join(unsafe_branches[:3]) + (f' 等 {len(unsafe_branches)} 个' if len(unsafe_branches) > 3 else '')
+            reasons.append(f'子模块存在本地分支：{rel} ({sample})')
+
+    # Protected / non-disposable ignored files inside submodule (e.g. .env, local-notes/backup.sql).
+    sub_ign, sub_ign_err = protected_ignored_entries(sub_abs)
+    if sub_ign_err:
+        reasons.append(f'子模块忽略文件检查失败：{rel}')
+    elif sub_ign:
+        sample = '、'.join(sub_ign[:3]) + (f' 等 {len(sub_ign)} 项' if len(sub_ign) > 3 else '')
+        reasons.append(f'子模块含受保护忽略文件：{rel} ({sample})')
+
+    # Recursively audit nested initialized submodules.
+    for nested_rel, nested_abs in initialized_submodules(sub_abs):
+        reasons.extend(submodule_unsafe_reasons(nested_abs, f'{rel}/{nested_rel}'))
+
+    return reasons
+
+
 def dirty_reasons(target):
     reasons = []
     st = git_try(target, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')
@@ -256,31 +608,33 @@ def dirty_reasons(target):
         reasons.append('worktree 有未提交或未跟踪的改动')
     subs = initialized_submodules(target)
     for rel, sub_abs in subs:
-        sub_st = git_try(sub_abs, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')
-        if sub_st.returncode != 0:
-            reasons.append(f'子模块状态检查失败：{rel}')
-        elif sub_st.stdout.strip():
-            reasons.append(f'子模块有未提交或未跟踪的改动：{rel}')
-        else:
-            # Guard against unpushed commits inside an initialized submodule whose gitdir
-            # lives under .git/worktrees/<name>/modules/<sub_name>.
-            rem = git_try(sub_abs, 'remote')
-            if rem.returncode == 0 and rem.stdout.strip():
-                unpushed = git_try(sub_abs, 'rev-list', '-n', '1', 'HEAD', '--not', '--remotes', '--tags')
-                if unpushed.returncode == 0 and unpushed.stdout.strip():
-                    reasons.append(f'子模块存在未推送提交：{rel} ({unpushed.stdout.strip()[:10]})')
-    ign = git_try(target, 'status', '--porcelain', '--ignored=matching', '--untracked-files=normal')
-    if ign.returncode == 0:
-        sensitive = []
-        for line in ign.stdout.splitlines():
-            if line.startswith('!! '):
-                rel_path = line[3:].strip().strip('"')
-                if SENSITIVE_IGNORED_RE.search(rel_path):
-                    sensitive.append(rel_path)
-        if sensitive:
-            sample = '、'.join(sensitive[:3]) + (f' 等 {len(sensitive)} 项' if len(sensitive) > 3 else '')
-            reasons.append(f'含受保护忽略文件：{sample}')
+        reasons.extend(submodule_unsafe_reasons(sub_abs, rel))
+    kept_ign, ign_err = protected_ignored_entries(target)
+    if ign_err:
+        reasons.append(ign_err)
+    elif kept_ign:
+        sample = '、'.join(kept_ign[:3]) + (f' 等 {len(kept_ign)} 项' if len(kept_ign) > 3 else '')
+        reasons.append(f'含受保护忽略文件：{sample}')
     return reasons, subs
+
+
+def worktree_last_modified(target):
+    """Return latest mtime among worktree root, index, HEAD, and logs/HEAD."""
+    target = Path(target)
+    paths = [target]
+    gd = git_try(target, 'rev-parse', '--path-format=absolute', '--git-dir')
+    if gd.returncode == 0 and gd.stdout.strip():
+        gitdir = Path(gd.stdout.strip())
+        paths.extend([gitdir / 'index', gitdir / 'HEAD', gitdir / 'logs' / 'HEAD'])
+    latest = 0.0
+    for p in paths:
+        try:
+            st = p.lstat()
+            if st.st_mtime > latest:
+                latest = st.st_mtime
+        except OSError:
+            continue
+    return latest if latest > 0 else None
 
 
 def has_origin(repo):
@@ -294,6 +648,17 @@ def is_github_origin(repo):
         return False
     url = r.stdout.strip()
     return bool(re.search(r'(?:^|[@/:])github\.com[:/]', url, re.I))
+
+
+def parse_github_owner_repo(repo):
+    r = git_try(repo, 'remote', 'get-url', 'origin')
+    if r.returncode != 0:
+        return None
+    url = r.stdout.strip()
+    m = re.search(r'(?:^|[@/:])github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$', url, re.I)
+    if not m:
+        return None
+    return m.group(1), m.group(2)
 
 
 def remote_containing_refs(repo, rev):
@@ -310,23 +675,155 @@ def remote_containing_refs(repo, rev):
     return refs
 
 
-def load_github_prs(repo, branch=None):
+def parse_graphql_pr_pages(raw_stdout):
+    """Parse `gh api graphql --paginate --slurp` output and fail closed on errors or truncation."""
+    try:
+        parsed = json.loads(raw_stdout or '[]')
+    except ValueError as exc:
+        return {
+            'available': False, 'applicable': True, 'status': 'error',
+            'truncated': False, 'error': f'gh 返回非法 JSON: {exc}', 'prs': [],
+        }
+    pages = [parsed] if isinstance(parsed, dict) else parsed
+    if not isinstance(pages, list) or not pages:
+        return {
+            'available': False, 'applicable': True, 'status': 'error',
+            'truncated': False, 'error': 'gh 返回空分页结果', 'prs': [],
+        }
+    prs = []
+    last_has_next = False
+    for page in pages:
+        if not isinstance(page, dict):
+            return {
+                'available': False, 'applicable': True, 'status': 'error',
+                'truncated': False, 'error': 'gh 分页结果结构异常', 'prs': [],
+            }
+        if page.get('errors'):
+            first = page['errors'][0]
+            msg = first.get('message') if isinstance(first, dict) else str(first)
+            return {
+                'available': False, 'applicable': True, 'status': 'error',
+                'truncated': False, 'error': f'GitHub GraphQL 错误: {msg}', 'prs': [],
+            }
+        pr_conn = ((page.get('data') or {}).get('repository') or {}).get('pullRequests')
+        if not isinstance(pr_conn, dict):
+            return {
+                'available': False, 'applicable': True, 'status': 'error',
+                'truncated': False, 'error': 'GitHub GraphQL 缺少 pullRequests 字段', 'prs': [],
+            }
+        nodes = pr_conn.get('nodes')
+        page_info = pr_conn.get('pageInfo')
+        if not isinstance(nodes, list) or not isinstance(page_info, dict):
+            return {
+                'available': False, 'applicable': True, 'status': 'error',
+                'truncated': False, 'error': 'GitHub GraphQL 缺少 nodes/pageInfo', 'prs': [],
+            }
+        for node in nodes:
+            if isinstance(node, dict):
+                prs.append(node)
+        last_has_next = bool(page_info.get('hasNextPage'))
+
+    if last_has_next:
+        return {
+            'available': False, 'applicable': True, 'status': 'truncated',
+            'truncated': True,
+            'error': f'PR 列表分页截断（已拉 {len(prs)} 条，hasNextPage 仍为 true）',
+            'prs': [],
+        }
+    return {
+        'available': True, 'applicable': True, 'status': 'ok',
+        'truncated': False, 'error': None, 'prs': prs,
+    }
+
+
+def load_github_prs(repo, branch=None, *, runner=None, timeout=None):
+    """Fetch ALL pages of GitHub PRs via GraphQL cursor pagination; fail closed on any error/truncation."""
     if not is_github_origin(repo):
-        return {'available': False, 'prs': []}
-    cmd = ['gh', 'pr', 'list', '--state', 'all', '--limit', '500', '--json', 'number,state,headRefName,headRefOid']
+        return {
+            'available': True, 'applicable': False, 'status': 'not_github',
+            'truncated': False, 'error': None, 'prs': [],
+        }
+    parsed_origin = parse_github_owner_repo(repo)
+    if not parsed_origin:
+        return {
+            'available': False, 'applicable': True, 'status': 'error',
+            'truncated': False, 'error': '无法解析 origin 的 GitHub owner/repo', 'prs': [],
+        }
+    owner, repo_name = parsed_origin
     if branch:
-        cmd.extend(['--head', branch])
+        query = (
+            'query($owner: String!, $repo: String!, $headRefName: String!, $endCursor: String) {'
+            '  repository(owner: $owner, name: $repo) {'
+            '    pullRequests(first: 100, after: $endCursor, headRefName: $headRefName, states: [OPEN, CLOSED, MERGED]) {'
+            '      pageInfo { hasNextPage endCursor }'
+            '      nodes { number state headRefName headRefOid }'
+            '    }'
+            '  }'
+            '}'
+        )
+        use_timeout = timeout if timeout is not None else 30
+    else:
+        query = (
+            'query($owner: String!, $repo: String!, $endCursor: String) {'
+            '  repository(owner: $owner, name: $repo) {'
+            '    pullRequests(first: 100, after: $endCursor, states: [OPEN, CLOSED, MERGED]) {'
+            '      pageInfo { hasNextPage endCursor }'
+            '      nodes { number state headRefName headRefOid }'
+            '    }'
+            '  }'
+            '}'
+        )
+        use_timeout = timeout if timeout is not None else 120
+
+    cmd = [
+        'gh', 'api', 'graphql', '--paginate', '--slurp',
+        '-F', f'owner={owner}', '-F', f'repo={repo_name}',
+        '-f', f'query={query}',
+    ]
+    if branch:
+        cmd.extend(['-F', f'headRefName={branch}'])
+
+    run_fn = runner or subprocess.run
     try:
-        res = subprocess.run(cmd, cwd=str(repo), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return {'available': False, 'prs': []}
+        res = run_fn(cmd, cwd=str(repo), text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=use_timeout)
+    except FileNotFoundError:
+        return {
+            'available': False, 'applicable': True, 'status': 'unavailable',
+            'truncated': False, 'error': 'gh 命令不可用', 'prs': [],
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            'available': False, 'applicable': True, 'status': 'timeout',
+            'truncated': False, 'error': f'gh 查询 PR 超时 ({use_timeout}s)', 'prs': [],
+        }
+    except OSError as exc:
+        return {
+            'available': False, 'applicable': True, 'status': 'error',
+            'truncated': False, 'error': f'gh 执行失败: {exc}', 'prs': [],
+        }
     if res.returncode != 0:
-        return {'available': False, 'prs': []}
-    try:
-        data = json.loads(res.stdout or '[]')
-        return {'available': True, 'prs': data if isinstance(data, list) else []}
-    except ValueError:
-        return {'available': False, 'prs': []}
+        err_text = (res.stderr or res.stdout or '').strip()
+        first_line = err_text.splitlines()[0][:160] if err_text else f'exit {res.returncode}'
+        return {
+            'available': False, 'applicable': True, 'status': 'error',
+            'truncated': False, 'error': f'gh 查询失败: {first_line}', 'prs': [],
+        }
+    return parse_graphql_pr_pages(res.stdout)
+
+
+def pr_status_unavailable_reason(repo, pr_data):
+    """Return error description when PR status could not be verified (fail-closed)."""
+    if pr_data is None:
+        if is_github_origin(repo):
+            return 'PR 状态未查询'
+        return None
+    if pr_data.get('status') == 'not_github' or pr_data.get('applicable') is False:
+        return None
+    if pr_data.get('truncated'):
+        return pr_data.get('error') or 'PR 列表分页截断'
+    if not pr_data.get('available', False):
+        return pr_data.get('error') or 'gh 不可用或查询超时'
+    return None
 
 
 def pr_verdict(branch, head_sha, pr_data):
@@ -352,7 +849,13 @@ def pr_verdict(branch, head_sha, pr_data):
 
 
 def remote_or_pr_safety(repo, head_sha, branch, base, pr_data):
-    """Check if commit/branch is safely in remote or matched by a merged/closed PR."""
+    """Check if commit/branch is safely in remote or matched by a merged/closed PR.
+
+    Fail-closed: whenever PR status is unavailable or truncated, refuse removal & branch -D.
+    """
+    pr_err = pr_status_unavailable_reason(repo, pr_data)
+    if pr_err:
+        return False, f'PR 状态不可用，按 fail-closed 保留：{pr_err}', None
     open_nums, pr_match = pr_verdict(branch, head_sha, pr_data)
     if open_nums:
         nums = ', '.join(f'#{n}' for n in open_nums)
@@ -371,17 +874,12 @@ def remote_or_pr_safety(repo, head_sha, branch, base, pr_data):
 
 
 def remove_worktree(repo, target, branch=None, has_submodules=False):
-    """Remove a verified-clean, unlocked worktree (including ones with submodules)."""
+    """Remove a verified-clean, unlocked worktree (including pre-audited ones with submodules)."""
     cmd = ['git', '-C', str(repo), 'worktree', 'remove']
     if has_submodules:
         cmd.append('--force')
     cmd.append(str(target))
     res = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if res.returncode != 0 and not has_submodules and 'working trees containing submodules' in (res.stderr or ''):
-        res = subprocess.run(
-            ['git', '-C', str(repo), 'worktree', 'remove', '--force', str(target)],
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
     if res.returncode != 0:
         raise ValueError(f'删除 worktree 失败：{(res.stderr or res.stdout).strip()}')
     branch_deleted = False
@@ -402,6 +900,11 @@ def assess_worktree(
     proc_cwds=None,
     pr_data=None,
     protect_default_branches=False,
+    protect_detached=True,
+    managed_root=None,
+    min_age_hours=0,
+    now=None,
+    home=None,
 ):
     """Assess whether a worktree entry can be safely removed; collect all keep reasons."""
     target = Path(entry['path'])
@@ -436,15 +939,31 @@ def assess_worktree(
     if entry.get('locked'):
         reasons.append(f'worktree 已锁定 ({entry["locked"]})')
 
+    # Bidirectional active task protection: worktree under OR above any active ref is in use.
     for ref_label, ref_path in (active_refs or []):
-        if path_within(target_real, ref_path):
+        if not ref_path:
+            continue
+        if paths_overlap(target_real, ref_path):
             reasons.append(f'被在途任务引用：{ref_label}')
             break
 
+    # Facility/permanent workspace protection (LaunchAgents, crontab, preview symlinks, gcp-preview manifests, holds).
+    # Prefer direct/contained match over ancestor match so exact preview/manifest labels surface clearly.
+    broad = set(BROAD_FACILITY_ROOTS)
+    broad.add(canonical_path(home or Path.home()))
+    fac_hit = None
+    fac_ancestor_hit = None
     for fac_label, fac_path in (facility_refs or []):
-        if path_within(target_real, fac_path):
-            reasons.append(f'被本机设施引用：{fac_label}')
+        if not fac_path:
+            continue
+        fac_real = canonical_path(fac_path)
+        if path_within(target_real, fac_real):
+            fac_hit = fac_label
             break
+        if fac_ancestor_hit is None and fac_real not in broad and path_within(fac_real, target_real):
+            fac_ancestor_hit = fac_label
+    if fac_hit or fac_ancestor_hit:
+        reasons.append(f'被本机设施引用：{fac_hit or fac_ancestor_hit}')
 
     try:
         cwd_hits = processes_using(target_real, proc_cwds=proc_cwds)
@@ -458,6 +977,16 @@ def assess_worktree(
         )
         reasons.append(f'有进程 cwd 引用：{desc}')
 
+    if min_age_hours and min_age_hours > 0:
+        last_mod = worktree_last_modified(target)
+        if last_mod is None:
+            reasons.append('无法确认最近修改时间，按 fail-closed 保留')
+        else:
+            ref_now = time.time() if now is None else now
+            age_hours = (ref_now - last_mod) / 3600.0
+            if age_hours < min_age_hours:
+                reasons.append(f'最近 {min_age_hours:g}h 内有改动（约 {max(age_hours, 0.0):.1f}h 前），保留观察')
+
     dirty, subs = dirty_reasons(target)
     has_submodules = bool(subs)
     reasons.extend(dirty)
@@ -469,24 +998,32 @@ def assess_worktree(
         hr = git_try(target, 'rev-parse', 'HEAD')
         head_sha = hr.stdout.strip() if hr.returncode == 0 else None
 
+    effective_managed_root = managed_root if managed_root is not None else default_root(home=home)
+
     if not head_sha:
         reasons.append('无法解析 HEAD 提交')
     elif detached:
         refs = remote_containing_refs(repo, head_sha)
         if not refs:
             reasons.append(f'detached HEAD 提交未进远端 ({head_sha[:10]})')
-        else:
+        if expected_branch:
             # If a registered task worktree became detached, also make sure its registered
-            # local branch does not hold unpushed commits before removing.
-            if expected_branch:
-                br_sha_res = git_try(repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + expected_branch)
-                if br_sha_res.returncode == 0 and br_sha_res.stdout.strip():
-                    br_sha = br_sha_res.stdout.strip()
-                    ok_br, br_block, _ = remote_or_pr_safety(repo, br_sha, expected_branch, base, pr_data)
-                    if not ok_br:
-                        reasons.append(br_block or f'worktree 为 detached HEAD，但登记分支 {expected_branch} 仍有未推送提交')
-            if not any('detached HEAD' in r or '未关闭 PR' in r for r in reasons):
-                evidence = f'detached HEAD 提交已包含于远端 {refs[0]}'
+            # local branch does not hold unpushed commits or open/unverified PRs before removing.
+            br_sha_res = git_try(repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + expected_branch)
+            if br_sha_res.returncode == 0 and br_sha_res.stdout.strip():
+                br_sha = br_sha_res.stdout.strip()
+                ok_br, br_block, _ = remote_or_pr_safety(repo, br_sha, expected_branch, base, pr_data)
+                if not ok_br:
+                    reasons.append(br_block or f'worktree 为 detached HEAD，但登记分支 {expected_branch} 仍有未推送提交')
+        is_fleet_owned = bool(expected_branch) or (
+            effective_managed_root is not None and path_within(effective_managed_root, target_real)
+        )
+        if protect_detached and not is_fleet_owned:
+            reasons.append('detached HEAD 默认保留（无法证明无外部引用）')
+        if refs and not any(
+            k in r for r in reasons for k in ('detached HEAD', '未关闭 PR', 'PR 状态不可用')
+        ):
+            evidence = f'detached HEAD 提交已包含于远端 {refs[0]}'
     else:
         if expected_branch and branch != expected_branch:
             reasons.append(f'worktree 分支已改变（当前 {branch}，登记 {expected_branch}）')
@@ -521,19 +1058,53 @@ def find_worktree_entry(repo, target):
     return None
 
 
-def migrate_worktrees(repos, *, apply=False, no_fetch=False, active_refs=None, proc_cwds=None, pr_lookup=None, home=None):
+def migrate_worktrees(
+    repos,
+    *,
+    apply=False,
+    no_fetch=False,
+    active_refs=None,
+    facility_refs=None,
+    proc_cwds=None,
+    pr_lookup=None,
+    home=None,
+    symlink_roots=None,
+    crontab_text=None,
+    min_age_hours=DEFAULT_MIGRATE_MIN_AGE_HOURS,
+    now=None,
+    managed_root=None,
+):
     """Audit (and with apply=True, safely clean) legacy worktrees across repos & submodules."""
     discovered = discover_repos(repos)
+    live_proc_check = proc_cwds is None
     if proc_cwds is None:
         proc_cwds = active_process_cwds()
-    facility_refs = launch_agent_refs(home=home)
+    if facility_refs is None:
+        facility_refs = collect_facility_refs(home=home, symlink_roots=symlink_roots, crontab_text=crontab_text)
+    effective_managed_root = managed_root if managed_root is not None else default_root(home=home)
     reclaimed, pruned_meta, kept, errors = [], [], [], []
 
     for repo in discovered:
-        if not no_fetch and has_origin(repo):
-            git_try(repo, 'fetch', 'origin', '--prune')
-        pr_data = pr_lookup(repo) if pr_lookup is not None else load_github_prs(repo)
         entries = list_worktrees(repo)
+        has_candidates = any(
+            not e.get('is_main') and not e.get('bare') and Path(e['path']).exists()
+            for e in entries
+        )
+        has_named_candidates = any(
+            not e.get('is_main') and not e.get('bare') and Path(e['path']).exists()
+            and not e.get('detached') and e.get('branch')
+            for e in entries
+        )
+        if has_candidates and not no_fetch and has_origin(repo):
+            git_try(repo, 'fetch', 'origin', '--prune')
+        if has_named_candidates:
+            pr_data = pr_lookup(repo) if pr_lookup is not None else load_github_prs(repo)
+            pr_err = pr_status_unavailable_reason(repo, pr_data)
+            if pr_err:
+                errors.append({'path': str(repo), 'error': f'PR 状态查询失败：{pr_err}'})
+        else:
+            pr_data = {'available': True, 'applicable': False, 'status': 'not_needed', 'truncated': False, 'error': None, 'prs': []}
+
         need_meta_prune = False
         for entry in entries:
             verdict = assess_worktree(
@@ -544,15 +1115,36 @@ def migrate_worktrees(repos, *, apply=False, no_fetch=False, active_refs=None, p
                 proc_cwds=proc_cwds,
                 pr_data=pr_data,
                 protect_default_branches=True,
+                protect_detached=True,
+                managed_root=effective_managed_root,
+                min_age_hours=min_age_hours,
+                now=now,
+                home=home,
             )
             if verdict['action'] == 'remove':
                 if apply:
+                    # TOCTOU guard: re-verify status/submodules and live cwd immediately before removal.
+                    recheck_reasons, recheck_subs = dirty_reasons(Path(verdict['path']))
+                    if live_proc_check:
+                        try:
+                            cwd_hits = processes_using(verdict['path'])
+                            if cwd_hits:
+                                recheck_reasons.append('删除前复检发现进程 cwd 占用')
+                        except RuntimeError as exc:
+                            recheck_reasons.append(str(exc))
+                    if recheck_reasons:
+                        verdict['safe'] = False
+                        verdict['action'] = 'keep'
+                        verdict['reasons'].extend(recheck_reasons)
+                        errors.append({'path': verdict['path'], 'error': '；'.join(recheck_reasons)})
+                        kept.append(verdict)
+                        continue
                     try:
                         branch_deleted = remove_worktree(
                             repo,
                             Path(verdict['path']),
                             branch=None if verdict['detached'] else verdict['branch'],
-                            has_submodules=verdict['has_submodules'],
+                            has_submodules=bool(recheck_subs),
                         )
                         verdict['applied'] = True
                         verdict['branchDeleted'] = branch_deleted
@@ -606,8 +1198,12 @@ def execute(p):
             apply=bool(p.get('apply')),
             no_fetch=bool(p.get('no_fetch')),
             active_refs=p.get('active_refs') or [],
+            facility_refs=p.get('facility_refs'),
             proc_cwds=p.get('proc_cwds'),
             home=p.get('home'),
+            symlink_roots=p.get('symlink_roots'),
+            crontab_text=p.get('crontab_text'),
+            min_age_hours=p.get('min_age_hours', DEFAULT_MIGRATE_MIN_AGE_HOURS),
         )
     repo = Path(p['repo']).resolve()
     if action == 'exists':
@@ -615,10 +1211,18 @@ def execute(p):
     target = Path(p['path']).resolve()
     if action == 'prune':
         if not target.exists():
-            entry = find_worktree_entry(repo, target)
+            entries = list_worktrees(repo)
+            target_real = canonical_path(target)
+            entry = next((e for e in entries if canonical_path(e['path']) == target_real), None)
             if entry and not entry.get('locked') and not p.get('dry_run'):
-                git_try(repo, 'worktree', 'prune')
-                return {**p, 'pruned': True, 'safe': True, 'evidence': '路径已缺失，已清理残留登记'}
+                other_missing = [
+                    e for e in entries
+                    if canonical_path(e['path']) != target_real and not Path(e['path']).exists()
+                ]
+                if not other_missing:
+                    git_try(repo, 'worktree', 'prune')
+                    return {**p, 'pruned': True, 'safe': True, 'evidence': '路径已缺失，已清理残留登记'}
+                raise ValueError('worktree 路径不存在（同仓另有其他缺失登记，未执行全局 worktree prune）')
             raise ValueError('worktree 路径不存在')
         if not p.get('no_fetch') and has_origin(target):
             git(target, 'fetch', 'origin', '--prune')
@@ -630,15 +1234,27 @@ def execute(p):
             pr_data = load_github_prs(repo, branch=entry['branch'])
         elif pr_data is None and p.get('branch'):
             pr_data = load_github_prs(repo, branch=p['branch'])
+        fac_refs = p.get('facility_refs')
+        if fac_refs is None:
+            fac_refs = collect_facility_refs(
+                home=p.get('home'),
+                symlink_roots=p.get('symlink_roots'),
+                crontab_text=p.get('crontab_text'),
+            )
         verdict = assess_worktree(
             repo,
             entry,
             expected_branch=p.get('branch'),
             base=p.get('base'),
             active_refs=p.get('active_refs') or [],
+            facility_refs=fac_refs,
             proc_cwds=p.get('proc_cwds'),
             pr_data=pr_data,
             protect_default_branches=False,
+            protect_detached=not bool(p.get('allow_detached')),
+            managed_root=p.get('managed_root') or default_root(home=p.get('home')),
+            min_age_hours=p.get('min_age_hours', 0),
+            home=p.get('home'),
         )
         if p.get('dry_run'):
             return {**p, **verdict, 'pruned': False}
