@@ -188,15 +188,17 @@ try {
   };
   const hints = stderr => stderr.split('\n').filter(line => line.startsWith('brief 体检提示：'));
   for (const mode of ['refusal-turn', 'infra-capacity-start', 'unknown-turn']) {
-    const plain = cli(mode, '夹具任务，没有授权来源等信息。');
+    const plain = cli(mode, '把服务部署到生产环境。');
+    const quiet = cli(mode, '夹具任务，本地单测修复。');
     const warned = cli(mode, `${flagged}\n夹具任务。`);
     const forced = cli(mode, `${flagged}\n夹具任务。`, ['--force']);
-    assert.equal(hints(plain.stderr).length > 0, true, `${mode}：缺项应给提示`);
+    assert.equal(hints(quiet.stderr).length, 0, `${mode}：普通非敏感任务不应刷体检提示`);
+    assert.equal(hints(plain.stderr).length > 0, true, `${mode}：敏感任务缺项应给提示`);
     assert.ok(hints(warned.stderr).length >= 3, `${mode}：风险词应给提示`);
     assert.equal(hints(forced.stderr).length, 0, `${mode}：--force 只关提示`);
-    for (const r of [plain, warned, forced]) assert.ok(delivered(r.trace)[0].includes(r.text.split('\n').slice(1).join('\n')), `${mode}：提示词被体检改写`);
+    for (const r of [plain, quiet, warned, forced]) assert.ok(delivered(r.trace)[0].includes(r.text.split('\n').slice(1).join('\n')), `${mode}：提示词被体检改写`);
     // 同一场景下，提示有无、是否 --force，投递次数、重试路径、退出码完全一致。
-    for (const r of [warned, forced]) {
+    for (const r of [quiet, warned, forced]) {
       assert.equal(r.status, plain.status, `${mode}：退出码随体检变化`);
       assert.equal(delivered(r.trace).length, delivered(plain.trace).length, `${mode}：投递次数随体检变化`);
       assert.deepEqual(r.trace.filter(e => e.kind === 'rpc').map(e => e.method), plain.trace.filter(e => e.kind === 'rpc').map(e => e.method), `${mode}：调用序列随体检变化`);
@@ -214,7 +216,10 @@ try {
     const fleetNew = (body, extra = []) => spawnSync(join(root, 'bin/fleet-go'),
       ['new', 'refusal-advice', '--to', 'gpt', '--goal', '夹具目标', '--body', '-', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 'test', ...extra],
       { env, input: body, encoding: 'utf8', timeout: 60000 });
-    for (const body of [`${flagged}\n夹具任务。`, '夹具任务，没有授权来源等信息。']) {
+    const normal = fleetNew('夹具任务，本地单测修复。');
+    assert.equal(normal.status, 0, normal.stderr);
+    assert.equal(hints(normal.stderr).length, 0, '普通非敏感 brief 不应出体检提示');
+    for (const body of [`${flagged}\n夹具任务。`, '把服务部署到生产环境。']) {
       const warned = fleetNew(body), forced = fleetNew(body, ['--force']);
       assert.equal(warned.status, 0, warned.stderr);
       assert.equal(forced.status, 0, forced.stderr);
