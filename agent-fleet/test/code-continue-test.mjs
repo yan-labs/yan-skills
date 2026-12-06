@@ -168,6 +168,12 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
    if (mode === 'deviation-complete') report = '## 结论\\n' + Array.from({length:5}, (_, i) => 'V' + (i+1) + '｜已过' + (i === 2 ? '（目标分支偏差）' : '') + '｜已核验').join('\\n');
    if (['named-stuck', 'named-external', 'zero-proof', 'evidence-proof'].includes(mode)) report = '## 结论\\nV1｜' + (mode === 'named-external' ? '等外部' : '未过') + '｜fixture';
    if (mode === 'rewrite-only') report = '## 结论\\n部分完成：仅改写文字第 ' + count + ' 轮';
+   if (mode === 'criteria-continue') {
+    send({method:'item/completed',params:{item:{id:'tool',type:'commandExecution',command:'true',aggregatedOutput:'ok',exitCode:0}}});
+    report = count === 1
+      ? '## 结论\\n部分完成：已完成暂停按钮验证。\\n## 验证证据\\n- 暂停按钮点击后视频暂停，通过。'
+      : '## 结论\\n完成：两项标准均已验证。\\n## 验证证据\\n- 暂停按钮点击后视频暂停，通过。\\n- 恢复播放后位置与暂停时一致，通过。';
+   }
    if (mode === 'named-rewrite') report = '## 结论\\nV1｜未过｜仅改写证据文字第 ' + count + ' 轮';
    if (mode === 'park-exempt') {
     if (count === 3) fs.writeFileSync(process.env.YIELD_FILE, JSON.stringify({type:'park',until:'file:park-exempt-ready',say:'park唤醒后继续完成',at:Date.now(),timeoutMs:5000,timeouts:0}));
@@ -1274,6 +1280,75 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     assert.equal(synced.stage, 4);
     assert.deepEqual(synced.remaining, []);
   }
+  // 自动续做逐条核对 brief 完成标准：点名缺凭据且已授权的项，不笼统只说「完成报告中未完成的任务」。
+  {
+    const twoCriteriaBrief = '## 完成标准\n1. 验证暂停按钮\n2. 验证恢复播放后位置正确\n';
+    const firstOnlyEvidence = '## 验证证据\n- 暂停按钮点击后视频正常暂停，单测通过。\n';
+    const partialMissing = continuationRules(
+      { conclusion: '部分完成', report: `## 结论\n部分完成：已完成暂停按钮验证。\n${firstOnlyEvidence}` },
+      twoCriteriaBrief,
+    );
+    assert.deepEqual(partialMissing, ['完成验收项：验证恢复播放后位置正确'], '部分完成时点名第二项而非笼统提示');
+    const claimedDoneMissing = continuationRules(
+      { conclusion: '完成', report: `## 结论\n完成：已完成暂停按钮验证。\n${firstOnlyEvidence}` },
+      twoCriteriaBrief,
+    );
+    assert.deepEqual(claimedDoneMissing, ['完成验收项：验证恢复播放后位置正确'], '结论写成完成但缺第二项凭据仍点名第二项');
+    const negativeMentionMissing = continuationRules(
+      { conclusion: '部分完成', report: `## 结论\n部分完成：已完成暂停按钮。\n${firstOnlyEvidence}## 未完成/风险/需要用户决定的事\n- 验证恢复播放后位置正确：尚未验证\n` },
+      twoCriteriaBrief,
+    );
+    assert.deepEqual(negativeMentionMissing, ['完成验收项：验证恢复播放后位置正确'], '未完成节或尚未验证不算正向凭据');
+    const bothDone = continuationRules(
+      { conclusion: '完成', report: `## 结论\n完成：两项均已验证。\n${firstOnlyEvidence}- 恢复播放后时间位置与暂停点一致，通过。\n` },
+      twoCriteriaBrief,
+    );
+    assert.deepEqual(bothDone, [], '两项均有正向凭据时不再续做');
+    // 未授权项（如 local-commit 下的生产部署）不列入续做缺项；结构化受阻项也不列入。
+    const authCriteriaBrief = '## 授权与边界\n授权块：local-commit\n允许在本地分支提交。\n## 完成标准\n- 验证暂停按钮\n- 验证恢复播放后位置正确\n- 部署到生产并验证\n';
+    assert.deepEqual(
+      continuationRules({ conclusion: '完成', report: `## 结论\n完成。\n${firstOnlyEvidence}` }, authCriteriaBrief),
+      ['完成验收项：验证恢复播放后位置正确'],
+      '只点名已授权的未覆盖验收项，不要求未授权的生产部署',
+    );
+    assert.deepEqual(
+      continuationRules(
+        { conclusion: '部分完成', report: `## 结论\n部分完成。\n${firstOnlyEvidence}受阻：input｜验证恢复播放后位置正确 缺测试视频｜已查目录｜主会话\n` },
+        twoCriteriaBrief,
+      ),
+      [],
+      '已按结构化格式标明受阻的验收项不重复续做',
+    );
+    // 返修单「原单正文」里的旧完成标准不作为本单缺项。
+    const reworkBrief = '## 目标\n修第二项\n## 完成标准\n- 验证恢复播放后位置正确\n## 原单正文（背景与入口；要做的事以上面的目标为准）\n## 完成标准\n- 验证旧单遗留项\n## 允许范围\n允许写：\n- /tmp/x\n';
+    assert.deepEqual(
+      continuationRules({ conclusion: '完成', report: '## 结论\n完成\n## 验证证据\n恢复播放后位置正确，通过。' }, reworkBrief),
+      [],
+      '返修单忽略原单正文里的旧完成标准',
+    );
+    // 端到端 code-runner 续做提示验证：第二轮实际发送的提示里点名第二项且不出现笼统文案。
+    const criteriaReport = join(scratch, 'criteria-e2e.md');
+    const criteriaTrace = join(scratch, 'criteria-e2e.trace');
+    process.env.MODE = 'criteria-continue';
+    process.env.REPORT_FILE = criteriaReport;
+    process.env.TRACE = criteriaTrace;
+    delete process.env.FLEET_DETACHED_RUN_ID;
+    const e2eRes = await runCode({
+      prompt: `REPORT: ${criteriaReport}\n${twoCriteriaBrief}`,
+      reportPath: criteriaReport,
+      cwd: scratch,
+      codexBin: mock,
+      continuationJudge: async () => ({ ok: true, answers: { deliverable: { choice: 'done', confidence: 0.9 } } }),
+    });
+    assert.equal(e2eRes.ok, true);
+    assert.equal(e2eRes.continueCount, 1, '只续做 1 轮补完第二项后即结束');
+    const turns = readFileSync(criteriaTrace, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.method === 'turn/start');
+    assert.equal(turns.length, 2);
+    const secondPrompt = turns[1].params.input[0].text;
+    assert.match(secondPrompt, /完成验收项：验证恢复播放后位置正确/, '实际续做提示点名未覆盖的第二项');
+    assert.doesNotMatch(secondPrompt, /完成报告中未完成的任务/, '已有具体缺项时不再使用笼统提示');
+  }
+  console.log('PASS - 自动续做逐条核对 brief 完成标准，点名缺凭据且已授权的项并跳过未授权/受阻/原单背景项');
   console.log('PASS - 阶段计划解析忽略标题/空行/说明行，续做读取报告与 checkpoint 从首个未完成阶段接着做并在全完成后停止续做');
   console.log('PASS - 部分完成同线程续做、终态/开关/review 跳过、连续两次无进展停止、超过三次的进展续做');
 } finally {

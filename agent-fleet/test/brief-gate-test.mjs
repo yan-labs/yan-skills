@@ -454,20 +454,31 @@ try {
     assert.doesNotMatch(amendPart.stderr, /已出最终报告/);
   });
 
-  test('指令冲突在 brief 门禁与 lint 最高优拦截；引号示例与业务词不误报，解除暂停后放行', () => {
-    // 1) new 正文含任务级叫停语：同时存在其他缺口时，指令冲突排第 1 条。
-    const conflictNew = go(['new', 'stop-new', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'],
-      '动作: 改代码 / 推送\n' + entry + '## 正文\n本单已完成，不用续做。\n');
-    assert.equal(conflictNew.status, 1);
-    assert.match(conflictNew.stderr, /brief 体检未过，未派发：\n1\. 指令冲突：/);
-    // 2) 引号里的示例与业务词「暂停按钮」不误报。
-    const safeQuote = go(['new', 'stop-safe', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'],
-      '动作: 改代码\n' + entry + '## 正文\n实现播放器的暂停按钮功能；测试里验证「本单已完成，不用续做」「暂停」会被拦下。\n' + goodWish);
-    assert.equal(safeQuote.status, 0, safeQuote.stderr);
-    // 3) 刻意暂停在途单允许；之后未解除就 relaunch 或继续 amend 会被门禁拦下；写明解除后放行。
+  test('指令冲突在 brief 门禁与 lint 最高优拦截：仅拦明确针对本单的叫停/已完成语，普通含「暂停」句与引号示例放行', () => {
+    // 1) 反例：明确针对本单的叫停/已完成语（正文与最新补充均拦下，且指令冲突排第 1 条）。
+    for (const [label, body] of [
+      ['正文含本单已完成与不用续做', '动作: 改代码 / 推送\n' + entry + '## 正文\n本单已完成，不用续做。\n'],
+      ['最新补充含本单已完成', '动作: 改代码\n' + entry + '## 最新补充\n本单已完成\n' + goodWish],
+      ['正文含暂停本单', '动作: 改代码\n' + entry + '## 正文\n暂停本单\n' + goodWish],
+      ['最新补充含不用续做', '动作: 改代码\n' + entry + '## 最新补充\n不用续做\n' + goodWish],
+    ]) {
+      const r = go(['new', 'stop-new', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
+      assert.equal(r.status, 1, label + ': ' + r.stderr);
+      assert.match(r.stderr, /brief 体检未过，未派发：\n1\. 指令冲突：/, label);
+    }
+    // 2) 正例：复核报告中的完整原文及常见含「暂停」业务句与引号示例一律放行。
+    for (const [label, body] of [
+      ['最新补充不需要暂停', '动作: 改代码\n' + entry + '## 最新补充\n不需要暂停\n' + goodWish],
+      ['最新补充支持暂停视频播放后恢复', '动作: 改代码\n' + entry + '## 最新补充\n支持暂停视频播放后恢复\n' + goodWish],
+      ['暂停按钮与引号示例', '动作: 改代码\n' + entry + '## 正文\n实现播放器的暂停按钮功能；测试里验证「本单已完成，不用续做」「暂停」会被拦下。\n' + goodWish],
+    ]) {
+      const r = go(['new', 'stop-safe', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
+      assert.equal(r.status, 0, label + ': ' + r.stderr);
+    }
+    // 3) 刻意暂停本单允许；之后未解除就 relaunch 或继续 amend 会被门禁拦下；写明解除后放行。
     const p = go(['new', 'pause-task', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '排查日志', '--no-launch']);
     assert.equal(p.status, 0, p.stderr);
-    const paused = go(['amend', 'pause-task', '先暂停，等线上回滚完成再说']);
+    const paused = go(['amend', 'pause-task', '暂停本单，等线上回滚完成再说']);
     assert.equal(paused.status, 0, paused.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
     // lint 独立检查也会优先报指令冲突。
@@ -487,8 +498,8 @@ try {
     const contWarn = go(['amend', 'pause-task', '继续排查剩余日志'], '', { FLEET_BRIEF_GATE: 'warn' });
     assert.equal(contWarn.status, 0, contWarn.stderr);
     assert.match(contWarn.stderr, /提示：指令冲突：/);
-    // 重新暂停后，明确写明此前暂停已解除 -> 正常放行。
-    assert.equal(go(['amend', 'pause-task', '先暂停']).status, 0);
+    // 重新暂停本单后，明确写明此前暂停已解除 -> 正常放行。
+    assert.equal(go(['amend', 'pause-task', '暂停本单']).status, 0);
     const lifted = go(['amend', 'pause-task', '此前暂停已解除，继续排查剩余日志']);
     assert.equal(lifted.status, 0, lifted.stderr);
   });

@@ -1149,7 +1149,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           if (state.acceptance && !noContinue && process.env.FLEET_NO_CONTINUE !== '1') {
             missing = namedMissing(state);
           } else if (continueEnabled && reportPath && !state.conclusion.startsWith('失败')) {
-            missing = reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages)])] : [];
+            missing = reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
             if (!missing.length && state.conclusion.startsWith('完成')) {
               judgment = await judgeContinuation({ brief: prompt, report: state.report,
                 finalReply: readFileSync(resultPath, 'utf8'), judge: continuationJudge });
@@ -1384,7 +1384,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           continue;
         }
         const missing = state.acceptance ? (!noContinue && process.env.FLEET_NO_CONTINUE !== '1' ? namedMissing(state) : [])
-          : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages)])] : [];
+          : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
         metadata.continueRequired = missing.length > 0;
         if ((metadata.continueRequired || currentHold()) && stalled && settleZeroTool(state)) {
           await archive();
