@@ -374,9 +374,9 @@ try {
     assert.equal(run.record.luna, false);
     assert.equal(run.record.sol, true);
     const start = run.trace.find(entry => entry.method === 'thread/start');
-    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, undefined); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'medium'); }
+    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, undefined); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'high'); }
     const exec = run.trace.find(entry => entry.args?.[0] === 'exec');
-    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=medium')); assert(!exec.args.includes('service_tier="priority"')); }
+    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=high')); assert(!exec.args.includes('service_tier="priority"')); }
   }
   const lunaNoFast = await scenario('normal', { luna: true, noFast: true, low: true });
   assert.equal('serviceTier' in lunaNoFast.trace.find(entry => entry.method === 'thread/start').params, false);

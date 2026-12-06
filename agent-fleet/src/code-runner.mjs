@@ -170,8 +170,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   if (luna && wantTerra) throw new Error('--luna 不能与 --terra 或 --simple 同用。');
   if (xhigh || max) throw new Error('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
-  const effort = high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || 'medium';
   const family = astra ? 'astra' : sol || luna ? 'sol' : 'terra';
+  // gpt-6.2-sol 在 medium 下首轮零工具假拒做率高（72%+，实测 high 可压至 0%），故 Sol 默认 high；Terra/Astra 保持 medium。
+  const defaultEffort = family === 'sol' ? 'high' : 'medium';
+  const effort = high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || defaultEffort;
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
   const effectiveFast = noFast ? false : Boolean(fast);

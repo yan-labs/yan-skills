@@ -4,6 +4,8 @@
 
 用 `fleet-go new` 派单，入口与档位见 [CLI 参考](fleet-go.md#执行者与档位)。底层使用 `fleet code`，可用 `--cwd` 指定仓库，`--review` 采用 brief 中约定的只读范围。链路调研、规划和决策用 Astra（`--astra`），普通执行默认 Terra，复杂后端或重要执行用 Sol（`--sol`）。独审与 maker 换档：Terra 做、Sol 审，Sol 做、Astra 审。fast 默认关闭。保存的档位用于重派与接续。
 
+防再犯（2026-12-06 Sol 首轮零工具假拒做）：`gpt-6.2-sol` 使用通用对话系提示且在 `medium` 力度下对长约束 brief 有极高首轮零工具停手率（叠加 PR #86 原样新会话重试后演变为连续零工具失败），而 `high` 下对照实验 40/40 正常调工具；因此 `code-runner.mjs` 为 `sol` 家族默认启用 `effort=high`（Terra/Astra 仍默认 `medium`，均可用 `--low` 或 `FLEET_CODEX_EFFORT` 覆盖），且 `safety-guard.md` 不再重复追加「无生产授权 / 安全拒绝交派单方」冗余首行（授权与拒做边界由授权块、`executor-guide.md` 与 `refusal-boundary-test` 守住）。
+
 Codex 不可用或并发满时，编码按[工具链](fallback-chains.md)换手。
 
 ## 中途插话与续跑
