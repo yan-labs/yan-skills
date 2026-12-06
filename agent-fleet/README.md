@@ -2,9 +2,11 @@
 
 任务名额分为轻量池（Gemini/copy/bulk、Haiku、JEV，另兼容历史 Luna 记录，默认 10）和编码池（其他模型，默认 4），分别排队；只读任务不占名额。`FLEET_LIGHT_CAPACITY` / `FLEET_CODE_CAPACITY` 可分别调整，`FLEET_SLOT_CAPACITY` 则覆盖为全局总名额。
 
-`launchd/dev.agent-fleet.watch.plist` 是模板：安装前将 `/ABSOLUTE/PATH/TO/yan-skills` 和 `/ABSOLUTE/PATH/TO/.agent-fleet` 替换为本机绝对路径。
+`launchd/dev.agent-fleet.watch.plist` 是模板：安装前将 `/ABSOLUTE/PATH/TO/yan-skills` 和 `/ABSOLUTE/PATH/TO/.agent-fleet` 替换为本机绝对路径；如自定义了 LaunchAgent 标签，可通过 `FLEET_WATCH_LABEL` 指定（默认 `dev.agent-fleet.watch`）。
 
-Mini 同步：在本仓将目标提交用 `git archive HEAD` 解包到临时目录，再用 `rsync -a` 覆盖 Mini 的 远端的仓库目录；保留远端未跟踪的配置和依赖。
+远端执行机与本机路径配置示例见 `mini.example.json`（复制到 `~/.agent-fleet/mini.json` 后按本机环境填写，或通过 `FLEET_MINI_HOME`、`FLEET_MINI_BIN`、`FLEET_MINI_SSH_HOST`、`FLEET_DEPLOY_SOURCE` 等环境变量覆盖；详见 `.env.example`）。
+
+Mini 同步：在本仓将目标提交用 `git archive HEAD` 解包到临时目录，再用 `rsync -a` 覆盖 Mini 远端的仓库目录；保留远端未跟踪的配置和依赖。
 
 detach 启动握手默认 120 秒，可用 `FLEET_DETACH_START_TIMEOUT_MS`（毫秒）调整回读阈值；超时后回读同 PID 的持久 ready 回执，尚未确认且监督器存活时继续等回执，不误报失败或重发。排队槽位探测采取带抖动的退避（最长约 4.25 秒），已有槽位满时不扫描旧执行记录。槽位锁切换条件见下文。槽位扫描所用的 PID 记录以临时文件原子替换，避免并发更新时读到空 JSON；损坏记录的错误包含文件路径。Mini 通道预检单次最多 60 秒（传输等待 75 秒），超时自动重试一次；两次超时报告「Mini 环境检查超时（负载高）」，不等同于通道不可用。
 
@@ -418,7 +420,7 @@ ANTHROPIC_DEFAULT_SONNET_MODEL=<subagentModel 的值>
    `resolvedModel: gemini-3.8-flash`(x2,`kollab-gateway` 和 `kollab-gateway-copy`)、
    `grok-4.6`(`kollab-gateway-research`)、`gemini-3.5-flash-lite`(`kollab-gateway-bulk`),
    都带真实的 `totalCostUsd`(从该 key 绑定的 Space 额度扣除)和 `sessionId`,确认请求真的经过
-   `POST https://gateway.example.com/api/llm` 拿到了对应模型的真实响应,不是报错也不是 mock,返回内容
+   `POST $KOLLAB_API_URL/api/llm`（测试网关通过环境变量 `KOLLAB_API_URL` 配置）拿到了对应模型的真实响应,不是报错也不是 mock,返回内容
    里也没有出现裸的 tool-call 控制 token。
 
    **`jev`(Typesafe System One,2026-09-25 接入并真实验证)**:先读了 <https://docs.typesafe.ai/>

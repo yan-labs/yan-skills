@@ -292,7 +292,8 @@ def acknowledge(db, event_id, session, seat):
 
 def request_once(action, data, remote=False):
     if remote:
-        proc = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', '<internal-host>',
+        ssh_host = os.environ.get('FLEET_MINI_SSH_HOST') or mini.CONFIG.get('ssh_host') or 'remote-host'
+        proc = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4', ssh_host,
                                'PATH=/opt/homebrew/bin:/usr/local/bin:$PATH fleet watch --serve'],
                               input=json.dumps([action, data]), text=True, capture_output=True, timeout=90)
         if proc.returncode:

@@ -15,6 +15,8 @@ import {
   renderText, gatherLocks, formatDuration, EXIT_CODES, QUOTA_TAB_LIMIT,
 } from '../scripts/pressure.mjs';
 
+process.env.TOOLS_SHARE_DOMAIN = 'proxy.example.com';
+
 const SUFFIX = 'convabc123';
 const mine = (base) => `${base}-${SUFFIX}`;
 const tab = (session, url = '') => ({ session, url });

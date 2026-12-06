@@ -14,7 +14,7 @@ import tempfile
 import time
 
 HOME = Path.home()
-SOURCE = HOME / "PROJECT/yan-skills"
+SOURCE = Path(os.environ.get("FLEET_DEPLOY_SOURCE", str(Path(__file__).resolve().parents[2])))
 RUNTIME = HOME / ".agent-fleet/runtime"
 RELEASE = re.compile(r"[0-9a-f]{12}")
 SHA = re.compile(r"[0-9a-f]{7,40}")
@@ -140,14 +140,30 @@ def prune(current, previous):
         shutil.rmtree(entry)
 
 
+def resolve_watch_label(home):
+    explicit = os.environ.get("FLEET_WATCH_LABEL", "").strip()
+    if explicit:
+        plist = home / f"Library/LaunchAgents/{explicit}.plist"
+        return explicit if plist.is_file() else None
+    default = "dev.agent-fleet.watch"
+    if (home / f"Library/LaunchAgents/{default}.plist").is_file():
+        return default
+    agents_dir = home / "Library/LaunchAgents"
+    if agents_dir.is_dir():
+        matches = sorted(agents_dir.glob("*.agent-fleet.watch.plist"))
+        if len(matches) == 1:
+            return matches[0].name[:-6]
+    return None
+
+
 def restart_watch():
     home = Path(os.path.expanduser("~"))
-    plist = home / "Library/LaunchAgents/dev.agent-fleet.watch.plist"
-    if RUNTIME != home / ".agent-fleet/runtime" or not plist.is_file():
+    label = resolve_watch_label(home)
+    if RUNTIME != home / ".agent-fleet/runtime" or not label:
         return False
     try:
         subprocess.run(
-            ["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/dev.agent-fleet.watch"],
+            ["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
             check=False, capture_output=True, timeout=10,
         )
         return True
@@ -198,7 +214,12 @@ def main():
     if args.commit and (args.rollback or not SHA.fullmatch(args.commit)):
         parser.error("提交须为 SHA，且不能与 --rollback 同用")
     if args.host:
-        mm = os.environ.get("FLEET_MINI_MM", str(HOME / ".claude/skills/macmini/scripts/mm"))
+        mini_cfg = {}
+        try:
+            mini_cfg = json.loads((HOME / ".agent-fleet/mini.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        mm = os.environ.get("FLEET_MINI_MM", mini_cfg.get("mm", str(HOME / ".claude/skills/remote-host/scripts/mm")))
         remote_args = [arg for arg in sys.argv[1:] if arg != "--host=mini"]
         if "--host" in remote_args:
             index = remote_args.index("--host")

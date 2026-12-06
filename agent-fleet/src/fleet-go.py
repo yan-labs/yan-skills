@@ -377,7 +377,7 @@ def infer_local_auth(text, auth):
 
 
 # deploy-test 能合入的分支只有这几条内置的测试分支，写死在这里，不靠登记放行：
-# 登记项的 mergeBranch 只能从中选一条，登记成 master、example-product 等别的分支一律无效。
+# 登记项的 mergeBranch 只能从中选一条，登记成 master、staging 等别的分支一律无效。
 TEST_MERGE_BRANCHES = ('test', 'test-oversea', 'ai-dev', 'ai-dev-oversea')
 # 正文里明确的合入动作：合入动词（或 PR 的 --base）后面紧跟一个分支名。带 / 的是功能分支，不算环境分支。
 MERGE_ACTION = re.compile(r'(?:合入|合并(?:到|进|入|至)|合到|合进|并入|merge[ \t]+(?:in)?to|--base(?:[ \t]+|=))[ \t]*(?:(?:测试|生产|环境|主|目标)?分支[ \t]*)?[`「"\']?([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._/-])', re.I)
@@ -1366,7 +1366,7 @@ def machine_checks(source, config):
     release = Path(source)
     if release.parent == runtime:
         print('运行版本：' + (release / '.fleet-release').read_text().strip())
-        source = Path.home() / 'PROJECT/yan-skills'
+        source = Path(os.environ.get('FLEET_SOURCE_REPO') or mini.CONFIG.get('source_repo') or str(Path.home() / 'PROJECT/yan-skills'))
     source = main_clone(Path(source))
     for name, repo, remote_ref in [('源码仓', source, 'refs/heads/main'), ('全局配置仓', Path(config), 'HEAD')]:
         head = git(repo, 'rev-parse', 'HEAD') if repo.is_dir() else ''

@@ -37,9 +37,11 @@ async function runningRevision(s, d, image, json) {
   if (digests.size !== 1) return null;
   const [digest] = digests;
   const metadata = [d.metadata, d.spec.template.metadata, ...pods.map(p => p.metadata)];
-  const stamped = d.metadata.annotations?.['app/source-commit'];
+  const commitKey = process.env.FLEET_DEPLOY_COMMIT_ANNOTATION || 'app/source-commit';
+  const imageKey = process.env.FLEET_DEPLOY_IMAGE_ANNOTATION || 'app/source-image';
+  const stamped = d.metadata.annotations?.[commitKey];
   const hasReceipt = sha.test(stamped) && metadata.every(m =>
-    m?.annotations?.['app/source-image'] === digest && m.annotations['app/source-commit'] === stamped);
+    m?.annotations?.[imageKey] === digest && m.annotations[commitKey] === stamped);
   const revision = hasReceipt ? stamped :
     (await json('crane', ['config', digest])).config?.Labels?.['org.opencontainers.image.revision'];
   if (!sha.test(revision)) return null;

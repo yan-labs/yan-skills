@@ -664,9 +664,9 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const cases = [
       // gates-review3-sample.md
       [["## 入口",
-        "仓库: <repo-root>",
+        "仓库: /Users/example/PROJECT/yan-skills",
         "只看新差异：`git diff 1158811..bd0607b7 -- agent-fleet/`。",
-        "上一轮复核报告：/Users/<user>/.agent-fleet/reports/2026-11-21/gates-lite-review2.md，当时的必修项是只读说明文字被误拦。maker 报告：/Users/<user>/.agent-fleet/reports/2026-11-21/gates-lite-fix.md。",
+        "上一轮复核报告：/Users/example/.agent-fleet/reports/2026-11-21/gates-lite-review2.md，当时的必修项是只读说明文字被误拦。maker 报告：/Users/example/.agent-fleet/reports/2026-11-21/gates-lite-fix.md。",
         "这是第二轮复核，只退回现实中会发生的问题；只在极端条件下才出现的，记成风险。",
         "## 要做",
         "只读。核对上轮必修项是否修好：只读单、规则描述文字、TEST 字样、项目场景都不应再误拦；同时确认真实的未授权部署、删除、付费仍然会被拦。可以在临时目录跑 `pnpm --dir agent-fleet test`。",

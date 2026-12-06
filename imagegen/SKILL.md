@@ -43,7 +43,7 @@ prompt.md 除下节六样外再写：输出 `.gif`、帧数（先 9 帧）、每
 
 验收：逐帧抽查并看完整循环（含首尾衔接），代表帧缩到 120px 做接触印相；透明主体逐帧量 alpha 包围盒占比；独立盲评对照提示词查连贯、主体不跳及风格，单一方案无对照时如实记录盲评未做。
 
-用户点名 Kollab 时才用 `fleet media run generate_image --model gpt-image-2`（`output_format: gif`，2–16 帧、每帧 20–2000ms，编辑 GIF 不支持 mask；未上生产用 TEST，进程级 `KOLLAB_API_URL=https://gateway.example.com` 和独立 TEST 会话，勿覆盖生产 profile）。
+用户点名 Kollab 时才用 `fleet media run generate_image --model gpt-image-2`（`output_format: gif`，2–16 帧、每帧 20–2000ms，编辑 GIF 不支持 mask；未上生产用 TEST，进程级通过 `KOLLAB_API_URL=<测试网关地址>` 指定并使用独立 TEST 会话，勿覆盖生产 profile）。
 
 ## 提示词怎么写
 

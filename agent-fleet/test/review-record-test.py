@@ -108,7 +108,7 @@ class ReviewRecordTest(unittest.TestCase):
         run_id = rec['runId']
         self.assertEqual(files[0].name, f'{run_id}.json')
         self.assertNotIn('.', run_id)
-        self.assertRegex(run_id, r'^review-example-org-example-org-365-b80724cb-\d{8}T\d{6}Z$')
+        self.assertRegex(run_id, r'^review-example-org-example-app-365-b80724cb-\d{8}T\d{6}Z$')
         self.assertRegex(run_id, r'^[A-Za-z0-9][A-Za-z0-9._:-]*$')
         self.assertEqual(rec['status'], 'done')
         self.assertIs(rec['review'], True)

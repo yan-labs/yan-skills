@@ -13,7 +13,7 @@ set -u
 APP="/Applications/ego lite.app"
 BID="com.citrolabs.ego.lite"
 EGO="$HOME/.local/bin/ego-browser"
-LABEL="dev.ego-ensure"
+LABEL="${EGO_LAUNCHD_LABEL:-dev.ego-ensure}"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 SELF="${0:A}"
 
