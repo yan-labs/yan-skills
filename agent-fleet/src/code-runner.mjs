@@ -27,7 +27,10 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
 import { registerGcpEnvironment, validateGcpEnvironment } from './gcp-environment.mjs';
 import { remoteGit } from './gcp-git.mjs';
-import { classifyMachineError, classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
+import {
+  classifyMachineError, classifyRunnerErrorChannel, isTransientNetworkFailure,
+  makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
+} from './failure-signal.mjs';
 
 const REVIEW_REFERENCE = fileURLToPath(new URL('../skill/references/codex-coding.md', import.meta.url));
 
@@ -102,6 +105,11 @@ function activeRollout(threadId) {
 // Auth, transport, quota, signal and execution failures are not resume misses.
 function missingRollout(error) {
   return /\bno (?:archived )?(?:rollout|session|thread) found\b|\b(?:rollout|session|thread)(?: id)?(?: [0-9a-f-]{36})? (?:not found|does not exist)\b/i.test(error);
+}
+
+function isArchivedSessionError(error) {
+  const msg = String(error?.rpcError?.message ?? error?.message ?? error ?? '');
+  return /\bis archived\b|\bcodex unarchive\b/i.test(msg);
 }
 
 /** 执行 Codex 任务；自动续做保留 thread，用户插话仍走现有 steer/resume 链路。 */
@@ -424,7 +432,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     }
     captureChildren();
     const descendants = activeDescendants.filter(({ pid, command }) => protectedChildren.get(pid) !== command);
-    if (!forPark && metadata.backend === 'codex-app-server') await archive();
+    if (!forPark && metadata.backend === 'codex-app-server' && ownsAppThread) await archive();
     if (!alreadyExited) {
       if (forPark) child.stdin.end();
       else child.kill('SIGINT');
@@ -475,10 +483,34 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   };
   const schedule = () => { drain = drain.then(consume); };
   record({ finished: false });
-  let wakeParkProbe = null;
+  let wakeParkProbe = null, wakeBackoff = null;
+  const retryDelays = networkRetryDelays();
+  const sleepBackoff = ms => new Promise(resolve => {
+    if (stopping || ms <= 0) return resolve();
+    const timer = setTimeout(() => { wakeBackoff = null; resolve(); }, ms);
+    wakeBackoff = () => { clearTimeout(timer); wakeBackoff = null; resolve(); };
+  });
+  const isCodexTransientNetwork = (error, extraText = '') => {
+    // 本地 app-server stdio 管道断连走既有 exec 兜底，不视作远端网络瞬断。
+    if (['EPIPE', 'ECONNRESET', 'ECONNREFUSED'].includes(error?.code) && !error?.rpcError) return false;
+    const rpcErr = error?.rpcError;
+    const errObj = rpcErr ?? (error && typeof error === 'object'
+      ? { code: error.code, type: error.type, message: error.message }
+      : undefined);
+    const channel = [rpcErr?.message, error?.message, extraText].filter(Boolean).join('\n');
+    const httpStatus = rpcErr?.httpStatusCode ?? error?.status ?? error?.statusCode;
+    const sig = classifyRunnerErrorChannel({
+      source: 'code-runner',
+      errorChannel: channel,
+      httpStatus,
+      errorObject: errObj,
+      errCode: rpcErr?.code ?? error?.code,
+    });
+    return isTransientNetworkFailure(sig, channel);
+  };
   const inbox = watchInbox(runId, entry => {
     if (['stop', 'say', 'ask'].includes(entry.type)) wakeParkProbe?.();
-    if (entry.type === 'stop') { stopping = true; if (!yielding) void interrupt(); }
+    if (entry.type === 'stop') { stopping = true; wakeBackoff?.(); if (!yielding) void interrupt(); }
     else if (entry.type === 'say') {
       stages.revisions = [...(stages.revisions || []), entry.text];
       stages.anchor += '\n\n修订 ' + stages.revisions.length + '：\n' + entry.text;
@@ -517,7 +549,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       }
     }
   }
-  let archived = false, archivePending, ownsAppThread = Boolean(resume);
+  let archived = false, archivePending, ownsAppThread = false;
   const archive = () => {
     if (!metadata.threadId || archived) return Promise.resolve();
     return archivePending ||= (async () => {
@@ -966,19 +998,55 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           child.stdin.write('{"method":"initialized"}\n', error => error ? reject(error) : resolve());
         });
         if (remoteEnvironment) await registerGcpEnvironment(rpc, remoteEnvironment);
-        const response = await rpc(threadId ? 'thread/resume' : 'thread/start', { ...(threadId ? { threadId } : {}), cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+        const threadParams = { ...(threadId ? { threadId } : {}), cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' };
+        let response;
+        if (threadId) {
+          try {
+            response = await rpc('thread/resume', threadParams);
+          } catch (error) {
+            if (!isArchivedSessionError(error)) throw error;
+            log(`[codex] 会话 ${threadId} 已归档，自动解归档后续跑`);
+            try {
+              await rpc('thread/unarchive', { threadId });
+            } catch (unarchiveError) {
+              if (!activeRollout(threadId)) throw unarchiveError;
+              log('[codex] unarchive 未命中；已在 sessions 找到 threadId，继续 resume');
+            }
+            archived = false;
+            response = await rpc('thread/resume', threadParams);
+          }
+        } else {
+          response = await rpc('thread/start', threadParams);
+        }
         if (threadId && response.thread.id !== threadId) throw new Error('Codex resume 返回了不同的 threadId');
-        metadata.threadId = metadata.sessionId = response.thread.id; ownsAppThread = true; record();
+        metadata.threadId = metadata.sessionId = response.thread.id; ownsAppThread = true; archived = false; record();
+      };
+      let networkRetries = 0;
+      const connectWithRetry = async threadId => {
+        while (true) {
+          try {
+            await connect(threadId);
+            return;
+          } catch (error) {
+            if (stopping || !isCodexTransientNetwork(error) || networkRetries >= retryDelays.length) throw error;
+            const delayMs = retryDelays[networkRetries++];
+            log(`[codex] 瞬时网络错误（${error.message}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试连接`);
+            await interrupt({ forPark: Boolean(threadId) });
+            activeChild = null;
+            await sleepBackoff(delayMs);
+            if (stopping) throw error;
+          }
+        }
       };
       const reconnect = async () => {
         if (activeChild) return;
-        await connect(metadata.threadId);
+        await connectWithRetry(metadata.threadId);
         metadata.resumeCount++;
         record();
       };
       let threshold, checkpointPending = false;
       try {
-        await connect(resume);
+        await connectWithRetry(resume);
         const initialStageHint = stageResumeNote();
         const originalPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
         let nextPrompt = originalPrompt;
@@ -1021,7 +1089,19 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           const turnDone = turnFinished = new Promise(resolve => { finishTurn = resolve; });
           writeFileSync(resultPath, '');
           turnSubmitted = true;
-          const turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(remotePrompt(nextPrompt)), effort, ...(remoteEnvironment ? { environments: [{ environmentId: remoteEnvironment.id, cwd: executionCwd, runtimeWorkspaceRoots: [executionCwd] }] } : {}) });
+          let turn;
+          try {
+            turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(remotePrompt(nextPrompt)), effort, ...(remoteEnvironment ? { environments: [{ environmentId: remoteEnvironment.id, cwd: executionCwd, runtimeWorkspaceRoots: [executionCwd] }] } : {}) });
+          } catch (error) {
+            if (!stopping && isCodexTransientNetwork(error) && networkRetries < retryDelays.length) {
+              const delayMs = retryDelays[networkRetries++];
+              log(`[codex] turn/start 瞬时网络错误（${error.message}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
+              if (activeChild && (activeChild.exitCode !== null || activeChild.signalCode !== null)) activeChild = null;
+              await sleepBackoff(delayMs);
+              if (!stopping) continue;
+            }
+            throw error;
+          }
           wakePrompt = undefined;
           turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule();
           await turnDone;
@@ -1041,7 +1121,17 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           }
           restartPrompt = null;
           const handoffInterrupted = interruptedForHandoff && completed?.status === 'interrupted';
+          if (completed?.status === 'failed' && !interruptedForPark && !handoffInterrupted &&
+              isCodexTransientNetwork(completed?.error, turnStderr) && networkRetries < retryDelays.length) {
+            const delayMs = retryDelays[networkRetries++];
+            log(`[codex] 回合瞬时网络错误（${completed?.error?.message || 'network'}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
+            if (activeChild && (activeChild.exitCode !== null || activeChild.signalCode !== null)) activeChild = null;
+            if (turnUsedTool) nextPrompt = NETWORK_RETRY_CONTINUE_PROMPT;
+            await sleepBackoff(delayMs);
+            if (!stopping) continue;
+          }
           if (completed?.status !== 'completed' && !interruptedForPark && !handoffInterrupted) break;
+          if (completed?.status === 'completed') networkRetries = 0;
           const yielded = await handleYield();
           inbox.pump(); await drain;
           if (steerError) throw steerError;
@@ -1216,6 +1306,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         (offsetQueue.length && completed?.status !== 'failed' && outcome.code === 0))) {
       metadata.backend = 'codex-exec';
       let session = metadata.threadId;
+      let execNetworkRetries = 0;
+      let execUnarchived = false;
       const execStageHint = stageResumeNote();
       const originalExecPrompt = [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
       let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
@@ -1234,6 +1326,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             }
           } else log('[codex] 已在 sessions 找到 threadId，直接 resume');
           archived = false;
+          ownsAppThread = true;
           metadata.resumeCount++;
         }
         inbox.pump(); await drain;
@@ -1321,6 +1414,17 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         activeChild = null;
         if (stopping) break;
         if (outcome.code !== 0) {
+          if (session && !executionStarted && !execUnarchived &&
+              isArchivedSessionError(stderr.slice(stderrStart) + '\n' + resumeDiagnostic)) {
+            execUnarchived = true;
+            log(`[codex] exec 会话 ${session} 已归档，自动解归档后续跑`);
+            try {
+              await threadLifecycle(codexBin, 'thread/unarchive', session, overrides);
+              continue;
+            } catch (error) {
+              log(`[codex] exec 自动解归档失败：${error.message}`);
+            }
+          }
           // A failed resume before the thread even started has not received
           // the queued instruction. Retry once in a fresh session, preserving
           // the brief, handoff and the exact prompt that would have been sent.
@@ -1331,10 +1435,21 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             nextPrompt = [stages.anchor, stages.latest, '以下是上一轮未成功投递的指令；与上面的修订重复时只执行一次：\n' + nextPrompt].filter(Boolean).join('\n\n');
             continue;
           }
+          if (!stopping && isCodexTransientNetwork(outcome.error, [turnStderr, resumeDiagnostic].filter(Boolean).join('\n')) && execNetworkRetries < retryDelays.length) {
+            const delayMs = retryDelays[execNetworkRetries++];
+            log(`[codex] exec 瞬时网络错误，${delayMs}ms 后第 ${execNetworkRetries}/${retryDelays.length} 次退避重试`);
+            if (metadata.threadId && turnUsedTool) {
+              session = metadata.threadId;
+              nextPrompt = NETWORK_RETRY_CONTINUE_PROMPT;
+            }
+            await sleepBackoff(delayMs);
+            if (!stopping) continue;
+          }
           if (offsetQueue.length || (replies.length && !executionStarted))
             log('[codex] 当前轮真实失败；未投递插话保留在 inbox，不覆盖失败终态');
           break;
         }
+        execNetworkRetries = 0;
         for (const text of replies) pendingAsks.delete(text);
         const yielded = await handleYield();
         inbox.pump(); await drain;

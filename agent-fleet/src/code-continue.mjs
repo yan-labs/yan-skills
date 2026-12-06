@@ -608,7 +608,7 @@ function extractBriefCriteria(brief) {
   const src = String(brief ?? '');
   if (!src.trim() || /(?:只读复核|只读审查)/.test(src)) return [];
   // 返修单自带的「原单正文」是背景材料，不作为本单完成标准。
-  const cleanedBrief = src.replace(/^## 原单正文[^\r\n]*\r?\n[\s\S]*?(?=^## (?:开工前先看|允许范围|验收与报告|产物要求|预算与重试限制|目标)\b|(?![\s\S]))/gm, '');
+  const cleanedBrief = src.replace(/^## 原单正文[^\r\n]*\r?\n[\s\S]*?(?=^## (?:开工前先看|允许范围|验收与报告|产物要求|预算与重试限制)\b|(?![\s\S]))/gm, '');
   const criteria = [];
   const pushCandidate = raw => {
     const item = cleanCriterionLine(raw);
