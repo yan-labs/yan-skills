@@ -1537,35 +1537,70 @@ except ValueError:
     const meta2 = JSON.parse(readFileSync(bp2.replace(/\.md$/, '.json'), 'utf8'));
     git('-C', meta2.worktree.path, 'commit', '--allow-empty', '-m', 'unpushed');
 
-    const dryAll = rawSpawnSync(script, ['worktree', 'prune', '--all', '--dry-run', '--no-fetch', '--json'], { encoding: 'utf8', env });
-    assert.equal(dryAll.status, 0, dryAll.stderr);
-    const dryParsed = JSON.parse(dryAll.stdout);
-    assert.ok(dryParsed.reclaimed.some(x => x.name === 'lc-clean'));
-    assert.ok(dryParsed.kept.some(x => x.name === 'lc-unmerged' && x.reasons.join(' ').includes('未合回')));
+    // Bare `worktree prune` without task name or --all must REFUSE (never bulk delete!)
+    const barePrune = rawSpawnSync(script, ['worktree', 'prune'], { encoding: 'utf8', env });
+    assert.notEqual(barePrune.status, 0);
+    assert.match(barePrune.stderr, /需要指定任务名|显式使用 --all/);
+    assert.ok(existsSync(meta1.worktree.path));
+    assert.ok(existsSync(meta2.worktree.path));
+
+    // `worktree prune --all` defaults to dry-run (without --apply it deletes nothing!)
+    const defaultAll = rawSpawnSync(script, ['worktree', 'prune', '--all', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(defaultAll.status, 0, defaultAll.stderr);
+    const defaultParsed = JSON.parse(defaultAll.stdout);
+    assert.equal(defaultParsed.dryRun, true);
+    assert.equal(defaultParsed.apply, false);
+    assert.ok(defaultParsed.reclaimed.some(x => x.name === 'lc-clean'));
+    assert.ok(defaultParsed.kept.some(x => x.name === 'lc-unmerged' && x.reasons.join(' ').includes('未合回')));
     assert.ok(existsSync(meta1.worktree.path));
 
-    const applyAll = rawSpawnSync(script, ['worktree', 'prune', '--all', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    // `--apply --dry-run` together: --dry-run still wins
+    const bothFlags = rawSpawnSync(script, ['worktree', 'prune', '--all', '--apply', '--dry-run', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(bothFlags.status, 0, bothFlags.stderr);
+    assert.equal(JSON.parse(bothFlags.stdout).dryRun, true);
+    assert.ok(existsSync(meta1.worktree.path));
+
+    // Explicit `worktree prune --all --apply` actually removes only the safe worktree
+    const applyAll = rawSpawnSync(script, ['worktree', 'prune', '--all', '--apply', '--no-fetch', '--json'], { encoding: 'utf8', env });
     assert.equal(applyAll.status, 0, applyAll.stderr);
+    const applyParsed = JSON.parse(applyAll.stdout);
+    assert.equal(applyParsed.dryRun, false);
+    assert.equal(applyParsed.apply, true);
     assert.ok(!existsSync(meta1.worktree.path));
     assert.ok(existsSync(meta2.worktree.path));
 
-    // Legacy worktree migrate: detached in remote (safe) vs unmerged (kept)
+    // Legacy worktree migrate: detached outside managed root is kept by default; recent safe branch kept by 24h gate, aged safe branch removable
     const detWt = join(temp, 'legacy-det');
     const headSha = git('-C', repo, 'rev-parse', 'HEAD');
     git('-C', repo, 'worktree', 'add', '--detach', detWt, headSha);
+    const safeLegacy = join(temp, 'legacy-safe-branch');
+    git('-C', repo, 'worktree', 'add', '-b', 'fleet/legacy-safe', safeLegacy, 'origin/main');
 
-    const migDry = rawSpawnSync(script, ['worktree', 'migrate', repo, '--no-fetch', '--json'], { encoding: 'utf8', env });
+    // Default migrate (24h gate + dry-run): both recent safeLegacy and external detWt kept
+    const migDefault = rawSpawnSync(script, ['worktree', 'migrate', repo, '--no-fetch', '--json'], { encoding: 'utf8', env });
+    assert.equal(migDefault.status, 0, migDefault.stderr);
+    const migDefaultData = JSON.parse(migDefault.stdout);
+    assert.equal(migDefaultData.summary.safeRemove, 0);
+    assert.equal(migDefaultData.summary.appliedRemove, 0);
+    assert.ok(migDefaultData.kept.some(x => realpathSync(x.path) === realpathSync(detWt) && x.reasons.join(' ').includes('detached HEAD 默认保留')));
+    assert.ok(migDefaultData.kept.some(x => realpathSync(x.path) === realpathSync(safeLegacy) && x.reasons.join(' ').includes('最近 24h 内有改动')));
+
+    // With --min-age-hours 0 dry-run: safeLegacy is marked removable, external detWt STILL kept!
+    const migDry = rawSpawnSync(script, ['worktree', 'migrate', repo, '--no-fetch', '--min-age-hours', '0', '--json'], { encoding: 'utf8', env });
     assert.equal(migDry.status, 0, migDry.stderr);
     const migDryData = JSON.parse(migDry.stdout);
     assert.equal(migDryData.summary.safeRemove, 1);
     assert.equal(migDryData.summary.appliedRemove, 0);
+    assert.ok(existsSync(safeLegacy));
     assert.ok(existsSync(detWt));
 
-    const migApply = rawSpawnSync(script, ['worktree', 'migrate', repo, '--apply', '--no-fetch', '--json'], { encoding: 'utf8', env });
+    // With --apply --min-age-hours 0: only safeLegacy removed, external detWt & meta2 preserved
+    const migApply = rawSpawnSync(script, ['worktree', 'migrate', repo, '--apply', '--no-fetch', '--min-age-hours', '0', '--json'], { encoding: 'utf8', env });
     assert.equal(migApply.status, 0, migApply.stderr);
     const migApplyData = JSON.parse(migApply.stdout);
     assert.equal(migApplyData.summary.appliedRemove, 1);
-    assert.ok(!existsSync(detWt));
+    assert.ok(!existsSync(safeLegacy));
+    assert.ok(existsSync(detWt));
     assert.ok(existsSync(meta2.worktree.path));
   });
   console.log(`fleet-go：${checks} 组通过。`);
