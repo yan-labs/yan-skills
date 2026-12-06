@@ -981,6 +981,9 @@ def launch(meta):
                 for row_path in runs.glob('*.queue.json'):
                     try:
                         row = json.loads(row_path.read_text())
+                        if not isinstance(row, dict):
+                            admitted = True
+                            break
                         if row.get('briefPath') == meta['brief'] and row.get('createdAt', 0) >= started:
                             admitted = True
                             break

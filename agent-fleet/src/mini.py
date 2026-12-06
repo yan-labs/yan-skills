@@ -271,7 +271,9 @@ p['paths']=[canonical(x) for x in p['paths']]
 # 仅回填已结束 run 明确声明的 REPORT，原子创建且不覆盖现有文件。
 for record in (pathlib.Path(p['home'])/'.agent-fleet/runs').glob('*.json'):
  try:
-  row=json.loads(record.read_text()); report=row.get('reportPath'); result=row.get('resultPath')
+  row=json.loads(record.read_text())
+  if not isinstance(row,dict): continue
+  report=row.get('reportPath'); result=row.get('resultPath')
   if row.get('status') not in ('done','failed','stopped','blocked') or not report or canonical(report) not in p['paths'] or not result: continue
   target=pathlib.Path(canonical(report)); content=pathlib.Path(result).read_bytes()
   if not content.strip() or target.exists(): continue

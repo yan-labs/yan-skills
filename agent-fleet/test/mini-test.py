@@ -260,6 +260,8 @@ echo '[{"runId":"old-run","status":"done"}]'
         runs = target_home / '.agent-fleet/runs'; runs.mkdir(parents=True)
         historical = target_home / '.agent-reports/day/historical.md'
         result = runs / 'old.result.md'; result.write_text('historical result')
+        (runs / '.wait-any-x.json').write_text('[]')
+        (runs / 'other-array.json').write_text('[1, 2]')
         (runs / 'old.json').write_text(json.dumps({'status':'done','reportPath':str(historical),'resultPath':str(result)}))
         assert mini.preflight(sync_meta, [str(historical)]) is None
         assert historical.read_text() == 'historical result'
@@ -443,6 +445,19 @@ with tempfile.TemporaryDirectory() as d:
         except ValueError as error:
             assert 'Mini 缺命令：kubectl' in str(error) and '补齐' in str(error)
         assert not fallback.called and not local.called
+# A non-object queue record follows the existing conservative unreadable-record path.
+with tempfile.TemporaryDirectory() as d:
+    folder = Path(d)
+    brief = folder / 'queue.brief.md'; brief.write_text('x')
+    (folder / 'bad.queue.json').write_text('[]')
+    meta = {'to': 'gpt', 'name': 'queue', 'brief': str(brief), 'on': 'local', 'local_reason': 'test'}
+    with patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR': d}), patch.object(fg, 'watch_seat', return_value=None), patch.object(fg, 'command', return_value=['unused']), patch.object(fg.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
+        try:
+            fg.launch(meta)
+            raise AssertionError('expected failed launch')
+        except SystemExit as error:
+            assert error.code == 1
+    assert 'launch_exit' not in json.loads(brief.with_suffix('.json').read_text())
 # 批量取 Mini 状态：一次调用、Mini 端过滤、失败原因分类。
 import datetime
 from contextlib import redirect_stderr
