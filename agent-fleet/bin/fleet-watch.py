@@ -6,10 +6,12 @@ from collections import deque
 from datetime import datetime, time as clock, timedelta
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,6 +23,8 @@ FLEET = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(FLEET / 'src'))
 store = runpy.run_path(str(FLEET / 'src/watch-store.py'))
 WAITING = ('queued', 'parked', 'waiting')
+JOB_ACTIVE = {'running', 'queued', 'parked', 'waiting', 'starting', 'pending'}
+JOB_SUCCESS = {'done', 'completed', 'succeeded', 'ok'}
 HEARTBEAT_SECONDS = 90
 STALLED_SECONDS = 1800
 RUN_ID = re.compile(r'[\w.-]+', re.ASCII)
@@ -50,7 +54,7 @@ def record_alive(pid, command):
         return True
     if not command:
         return True
-    actual = subprocess.run(['/bin/ps', '-o', 'command=', '-p', str(pid)],
+    actual = subprocess.run(['/bin/ps', '-ww', '-o', 'command=', '-p', str(pid)],
                             capture_output=True, text=True, timeout=2).stdout.strip()
     return not actual or actual == command
 
@@ -412,6 +416,318 @@ def wake_legacy_review_parks(db, root, now):
         os.replace(temp, wake)
 
 
+_BOOT_AT_CACHE = None
+_BOOT_AT_LOADED = False
+
+
+def current_host():
+    try:
+        host = socket.gethostname()
+        return host.strip() if isinstance(host, str) and host.strip() else None
+    except OSError:
+        return None
+
+
+def current_boot_at():
+    global _BOOT_AT_CACHE, _BOOT_AT_LOADED
+    if _BOOT_AT_LOADED:
+        return _BOOT_AT_CACHE
+    _BOOT_AT_LOADED = True
+    try:
+        if sys.platform.startswith('linux'):
+            text = Path('/proc/stat').read_text(encoding='utf-8')
+            match = re.search(r'^btime\s+(\d+)\b', text, re.MULTILINE)
+            _BOOT_AT_CACHE = int(match.group(1)) if match else None
+            return _BOOT_AT_CACHE
+        if sys.platform == 'darwin':
+            sysctl_bin = '/usr/sbin/sysctl' if Path('/usr/sbin/sysctl').is_file() else 'sysctl'
+            out = subprocess.run([sysctl_bin, '-n', 'kern.boottime'],
+                                 capture_output=True, text=True, timeout=2).stdout
+            match = re.search(r'\bsec\s*=\s*(\d+)', out)
+            _BOOT_AT_CACHE = int(match.group(1)) if match else None
+            return _BOOT_AT_CACHE
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    _BOOT_AT_CACHE = None
+    return _BOOT_AT_CACHE
+
+
+def _is_valid_boot_at(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def job_wrapper_alive(job_id, pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    try:
+        actual = subprocess.run(['/bin/ps', '-ww', '-o', 'command=', '-p', str(pid)],
+                                capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        actual = ''
+    if actual:
+        return '--job' in actual and job_id in actual
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def dead_wrapper_reason(job_id, rec):
+    host = current_host()
+    if not host or not isinstance(rec.get('host'), str) or rec.get('host') != host:
+        return None
+    boot_at = current_boot_at()
+    rec_boot_at = rec.get('bootAt')
+    if _is_valid_boot_at(rec_boot_at) and _is_valid_boot_at(boot_at) and abs(rec_boot_at - boot_at) > 2:
+        return 'host-rebooted'
+    pid = rec.get('pid')
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not job_wrapper_alive(job_id, pid):
+        return 'wrapper-exited'
+    return None
+
+
+def atomic_write_json(path, payload):
+    temp = path.parent / f'{path.name}.{os.getpid()}.tmp'
+    fd = os.open(str(temp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(json.dumps(payload, ensure_ascii=False) + '\n')
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
+    os.replace(temp, path)
+
+
+def _job_status(rec):
+    raw = rec.get('status') if isinstance(rec.get('status'), str) else rec.get('state') if isinstance(rec.get('state'), str) else ''
+    return raw.strip().lower()
+
+
+def _job_has_terminal_marker(rec):
+    return (
+        rec.get('finished') is True
+        or rec.get('finishedAt') is not None
+        or rec.get('endedAt') is not None
+        or rec.get('code') is not None
+        or rec.get('exitCode') is not None
+        or rec.get('signal') is not None
+        or rec.get('error') is not None
+        or rec.get('exitReason') is not None
+    )
+
+
+def _to_epoch_sec(value, fallback):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value / 1000.0 if value > 1e12 else float(value)
+    if isinstance(value, str):
+        return timestamp(value, fallback)
+    return fallback
+
+
+def reconcile_job_record(root, job_id, now):
+    if not RUN_ID.fullmatch(job_id) or job_id in ('.', '..'):
+        return None
+    job_path = root / f'{job_id}.job.json'
+    if not job_path.exists():
+        return {'status': 'failed', 'jobId': job_id, 'reason': 'job-missing', 'terminalAt': None}
+    try:
+        stat = job_path.stat()
+        rec = json.loads(job_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {'status': 'failed', 'jobId': job_id, 'reason': 'job-corrupt', 'terminalAt': None}
+    if not isinstance(rec, dict):
+        return {'status': 'failed', 'jobId': job_id, 'reason': 'job-corrupt', 'terminalAt': None}
+
+    raw_status = _job_status(rec)
+    if raw_status in JOB_ACTIVE:
+        dead_reason = dead_wrapper_reason(job_id, rec)
+        if dead_reason:
+            try:
+                stat = job_path.stat()
+                fresh = json.loads(job_path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return {'status': 'failed', 'jobId': job_id, 'reason': 'job-corrupt', 'terminalAt': None}
+            if not isinstance(fresh, dict):
+                return {'status': 'failed', 'jobId': job_id, 'reason': 'job-corrupt', 'terminalAt': None}
+            fresh_status = _job_status(fresh)
+            if fresh_status not in JOB_ACTIVE and (fresh_status or _job_has_terminal_marker(fresh)):
+                rec = fresh
+                raw_status = fresh_status
+            else:
+                confirmed_reason = (
+                    dead_reason
+                    if (fresh.get('host') == rec.get('host')
+                        and fresh.get('bootAt') == rec.get('bootAt')
+                        and fresh.get('pid') == rec.get('pid'))
+                    else dead_wrapper_reason(job_id, fresh)
+                )
+                if not confirmed_reason:
+                    return None
+                now_ms = int(now * 1000)
+                default_error = (
+                    '宿主机已重启，后台作业包装进程已退出且未写终态'
+                    if confirmed_reason == 'host-rebooted'
+                    else '后台作业包装进程已退出且未写终态'
+                )
+                rec = {
+                    **fresh,
+                    'status': 'failed',
+                    'code': None,
+                    'exitCode': None,
+                    'signal': fresh.get('signal'),
+                    'exitReason': confirmed_reason,
+                    'error': fresh.get('error') or default_error,
+                    'finishedAt': fresh.get('finishedAt') if fresh.get('finishedAt') is not None else (fresh.get('endedAt') if fresh.get('endedAt') is not None else now_ms),
+                    'endedAt': fresh.get('endedAt') if fresh.get('endedAt') is not None else (fresh.get('finishedAt') if fresh.get('finishedAt') is not None else now_ms),
+                }
+                atomic_write_json(job_path, rec)
+                raw_status = 'failed'
+        else:
+            return None
+    elif not raw_status and not _job_has_terminal_marker(rec):
+        return None
+
+    exit_code = rec.get('exitCode') if rec.get('exitCode') is not None else rec.get('code')
+    if isinstance(exit_code, bool) or not isinstance(exit_code, (int, float)):
+        exit_code = None
+    succeeded = (raw_status in JOB_SUCCESS) if raw_status else (exit_code == 0 or rec.get('verdict') == 'ok')
+    norm_status = rec.get('status') if isinstance(rec.get('status'), str) and rec.get('status').strip() else ('done' if succeeded else 'failed')
+    mtime_ms = int(stat.st_mtime * 1000)
+    ended_at = rec.get('endedAt') if rec.get('endedAt') is not None else (rec.get('finishedAt') if rec.get('finishedAt') is not None else mtime_ms)
+    finished_at = rec.get('finishedAt') if rec.get('finishedAt') is not None else ended_at
+    exit_reason = rec.get('exitReason')
+    if exit_code is None and not exit_reason:
+        exit_reason = f"signal:{rec['signal']}" if rec.get('signal') else ('spawn-error' if rec.get('error') else 'missing-exit-code')
+    normalized = {
+        **rec,
+        'status': norm_status,
+        'code': exit_code,
+        'exitCode': exit_code,
+        'signal': rec.get('signal'),
+        'finishedAt': finished_at,
+        'endedAt': ended_at,
+        **({'exitReason': exit_reason} if exit_reason else {}),
+    }
+    if normalized != rec:
+        atomic_write_json(job_path, normalized)
+    return {
+        'status': 'done' if succeeded else 'failed',
+        'jobId': job_id,
+        'jobStatus': raw_status or norm_status,
+        'exitCode': exit_code,
+        'exitReason': exit_reason,
+        'terminalAt': _to_epoch_sec(ended_at, stat.st_mtime),
+    }
+
+
+def evaluate_job_condition(root, condition, now):
+    if not isinstance(condition, str):
+        return None
+    if condition.startswith('job:'):
+        return reconcile_job_record(root, condition[4:], now)
+    if condition.startswith('all:') or condition.startswith('any:'):
+        kind = condition[:3]
+        try:
+            children = json.loads(condition[4:])
+        except ValueError:
+            return None
+        if not isinstance(children, list) or not children:
+            return None
+        results = [evaluate_job_condition(root, child, now) for child in children]
+        if kind == 'all':
+            for res in results:
+                if res and res.get('status') != 'done':
+                    return res
+            if all(results):
+                times = [res['terminalAt'] for res in results if isinstance(res.get('terminalAt'), (int, float))]
+                return {'status': 'done', 'terminalAt': max(times) if times else None}
+            return None
+        for res in results:
+            if res and res.get('status') == 'done':
+                return res
+        if all(results):
+            return results[0]
+        return None
+    return None
+
+
+def wake_legacy_job_parks(db, root, now):
+    """Reconcile finished/dead job waits and wake parked legacy runs stuck past grace."""
+    try:
+        grace = max(0.0, float(os.environ.get('FLEET_STUCK_JOB_GRACE_SECONDS', '60')))
+    except ValueError:
+        grace = 60.0
+    cursor = db.execute("SELECT id FROM runs WHERE state='parked'")
+    rows = cursor.fetchall() if cursor is not None else []
+    for row in rows:
+        run = row['id']
+        if not RUN_ID.fullmatch(run) or run in ('.', '..'):
+            continue
+        entry = record(root / (run + '.yield'))
+        if entry.get('type') != 'park' or entry.get('resolvedAt'):
+            continue
+        condition = entry.get('until', '')
+        if not isinstance(condition, str) or 'job:' not in condition:
+            continue
+        evaluated = evaluate_job_condition(root, condition, now)
+        if not evaluated:
+            continue
+        park_at = entry.get('at')
+        if not isinstance(park_at, (int, float)) or isinstance(park_at, bool):
+            continue
+        park_at_sec = _to_epoch_sec(park_at, now)
+        terminal_at = evaluated.get('terminalAt')
+        since = max(park_at_sec, terminal_at) if isinstance(terminal_at, (int, float)) else park_at_sec
+        if now - since < grace:
+            continue
+        wake_path = root / (run + '.wake.json')
+        previous = record(wake_path)
+        if (previous.get('condition') == condition
+                and previous.get('parkAt') == park_at
+                and previous.get('source') == 'watch-job-reconcile'):
+            continue
+        atomic_write_json(wake_path, {
+            'condition': condition,
+            'parkAt': park_at,
+            'at': int(now * 1000),
+            'status': evaluated['status'],
+            'source': 'watch-job-reconcile',
+            **({'jobStatus': evaluated['jobStatus']} if evaluated.get('jobStatus') else {}),
+            **({'exitCode': evaluated['exitCode']} if evaluated.get('exitCode') is not None else {}),
+            **({'exitReason': evaluated['exitReason']} if evaluated.get('exitReason') else {}),
+        })
+        details = [f"status={evaluated['status']}"]
+        if evaluated.get('jobStatus') and evaluated['jobStatus'] != evaluated['status']:
+            details.append(f"jobStatus={evaluated['jobStatus']}")
+        if evaluated.get('exitCode') is not None:
+            details.append(f"exitCode={evaluated['exitCode']}")
+        elif evaluated.get('exitReason'):
+            details.append(f"exitReason={evaluated['exitReason']}")
+        elif evaluated.get('reason'):
+            details.append(f"reason={evaluated['reason']}")
+        msg = {
+            'type': 'say',
+            'text': f"巡检自动唤醒：等待条件 {condition} 已进入终态（{'，'.join(details)}），请核对作业日志并继续执行。",
+            'at': store['now_iso'](),
+        }
+        inbox_path = root / (run + '.inbox')
+        fd = os.open(str(inbox_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, 'a', encoding='utf-8') as f:
+            f.write(json.dumps(msg, ensure_ascii=False) + '\n')
+
+
 def next_due(timer, now):
     rule = timer['rule']
     if rule == 'once':
@@ -431,8 +747,8 @@ def timer_run(timer):
 
 def dispatch(db, now, fleet=None):
     if fleet is None:
-        # A resident watcher stays pinned while newly started jobs use current.
-        runtime = Path.home() / '.agent-fleet/runtime'
+        # Newly started jobs use current; a resident watcher exits cleanly after a switch.
+        runtime = (Path.home() / '.agent-fleet/runtime').resolve()
         fleet = (runtime / 'current/agent-fleet/bin/fleet'
                  if FLEET.parent.parent == runtime else FLEET / 'bin/fleet')
     timers = db.execute('SELECT * FROM timers WHERE due<=? ORDER BY due,id', (now,)).fetchall()
@@ -523,6 +839,17 @@ class GcpxIdleSupervisor:
             print(f'gcpx idle reconciliation: {type(error).__name__}', file=sys.stderr, flush=True)
 
 
+def runtime_switched():
+    try:
+        runtime = (Path.home() / '.agent-fleet/runtime').resolve()
+        if FLEET.parent.parent != runtime:
+            return False
+        current = (runtime / 'current/agent-fleet').resolve(strict=True)
+        return current != FLEET
+    except OSError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
@@ -553,19 +880,23 @@ def main():
                 seats = bounded_busy(db, 'reconcile', lambda: reconcile(db, root, now))
                 facts = bounded_busy(db, 'patrol', lambda: patrol(db, root, now, reviews))
             if args.patrol or args.record_reviews:
+                if args.patrol and not args.record_reviews:
+                    wake_legacy_job_parks(db, root, time.time())
                 print(json.dumps(facts, ensure_ascii=False))
                 return
             if seats is not None and (args.once or seats != previous):
                 print(json.dumps({'runs': sum(seats.values()), 'seats': seats}, ensure_ascii=False), flush=True)
                 previous = seats
             if args.dispatch:
-                action = lambda: (wake_legacy_review_parks(db, root, time.time()), dispatch(db, time.time()))
+                action = lambda: (wake_legacy_review_parks(db, root, time.time()), wake_legacy_job_parks(db, root, time.time()), dispatch(db, time.time()))
                 if one_shot:
                     action()
                 else:
                     bounded_busy(db, 'dispatch', action)
                 gcpx_idle.tick(time.monotonic())
             if args.once:
+                return
+            if runtime_switched():
                 return
             time.sleep(max(1, 15 - (time.monotonic() - started)))
 
