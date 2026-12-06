@@ -60,7 +60,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
-  fleet code <brief文件或文本> [--no-ambition] [--low|--high] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
+  fleet code <brief文件或文本> [--no-ambition] [--low|--high|--xhigh] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
@@ -98,7 +98,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json]；wait/tail 支持短名或 runId 前缀。
-code 默认 Terra 普通模式（medium），--fast 开启 fast，--no-fast 保持普通模式，复杂方案用 --astra；简单任务用 Terra（--terra/--simple）；Luna 已停派。
+code 默认 Terra 普通模式（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium），--fast 开启 fast，--no-fast 保持普通模式；Luna 已停派。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -461,7 +461,7 @@ async function cmdResume(argv) {
     const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
     const args = ['code', extra || '继续完成上次未完成的工作，给出最终结论。',
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
-    if (flags.xhigh || flags.max) throw new Error('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
+    if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。');
     const rawFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
@@ -472,7 +472,7 @@ async function cmdResume(argv) {
     // 续跑保持记录的实际服务档，不因模型升档改变。
     const resumeFast = rec.serviceTier === 'priority';
     args.push(resumeFast ? '--fast' : '--no-fast');
-    const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : null;
+    const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : flags.xhigh ? 'xhigh' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : rec.xhigh || rec.tier === 'xhigh' ? 'xhigh' : null;
     if (selectedEffort) args.push('--' + selectedEffort);
     if (rec.review || flags.review) args.push('--review');
     const name = flags.name ?? rec.name;
@@ -762,8 +762,8 @@ async function main() {
     if (rest.includes('--low') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--high') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
     if (['--low', '--high', '--xhigh', '--max'].filter(flag => rest.includes(flag)).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
-    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
-    if (rest.includes('--xhigh') && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于原 Luna 或 Gemini（copy/bulk），Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
+    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。');
+    if (rest.includes('--xhigh') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--luna')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');
       if (rest.includes('--terra') || rest.includes('--simple')) throw new Error('--luna 不能与 --terra 或 --simple 同用。');

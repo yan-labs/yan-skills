@@ -389,10 +389,13 @@ try {
   const lunaHigh = await scenario('normal', { luna: true, high: true });
   assert.equal(lunaHigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'high');
   assert.equal(lunaHigh.record.high, true);
+  const terraXhigh = await scenario('normal', { terra: true });
+  assert.equal(terraXhigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
+  const solXhigh = await scenario('normal', { sol: true, xhigh: true });
+  assert.equal(solXhigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
+  assert.equal(solXhigh.record.xhigh, true);
   for (const options of [{ low: true, high: true }, { luna: true, low: true, xhigh: true }, { luna: true, high: true, xhigh: true }, { luna: true, low: true, max: true }, { luna: true, high: true, max: true }, { luna: true, xhigh: true, max: true }]) await assert.rejects(runCode({ prompt: 'x', ...options }), /不能同用/);
-  await assert.rejects(runCode({ prompt: 'x', xhigh: true }), /Luna 已停派/);
   await assert.rejects(runCode({ prompt: 'x', max: true }), /Luna 已停派/);
-  await assert.rejects(runCode({ prompt: 'x', luna: true, xhigh: true }), /Luna 已停派/);
   await assert.rejects(runCode({ prompt: 'x', luna: true, max: true }), /Luna 已停派/);
   await assert.rejects(runCode({ prompt: 'x', simple: true, sol: true }), /--sol.*--simple/);
   await assert.rejects(runCode({ prompt: 'x', terra: true, sol: true }), /--sol.*--terra/);

@@ -1,5 +1,7 @@
-"""三段式选人：前端（理解意图、提炼、写 brief）按 Neon、Fable 的顺位，不用任何 GPT 档；
-后端（复审加指导）用第一梯队 Fable、Neon、Astra；中间（执行、巡检）用便宜档。
+"""角色选人顺位（2026-12-06 晚定稿）：
+- 前端（理解意图，或外援写 brief）：Neon（主会话优先自己写 brief，不派 GPT）；
+- 独立复核：一律新会话，优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus；
+- 巡检（含 snapshot-patrol）：Gemini Neon、Gemini（agy）或 Claude Sonnet，不派 GPT。
 
 这里只放顺位和判定规则；谁此刻可用由调遣令决定（调用方传入 available），
 模型接入参数以 models.config.json 为准。新增或调整候选只改 CANDIDATES。
@@ -12,6 +14,7 @@ import re
 NEON_ROUTES = ('kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon')
 CANDIDATES = {
     'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
+    'sonnet': {'label': 'Claude Sonnet', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'sonnet'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
@@ -19,13 +22,14 @@ CANDIDATES = {
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
-FIRST_TIER = ('fable', 'neon', 'astra')
-# 理解意图与许愿提炼：Neon 最会读意图、敢放卫星，排第一；不派 GPT：它偏防御，容易把许愿读成字面硬指标，或先论证做不到。
-FRONT = ('neon', 'fable')
+# 独立复核主力：优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus。
+REVIEW_PRIMARY = ('neon', 'sol', 'terra')
+REVIEW_FALLBACK = ('gemini',)
+# 理解意图与外援写 brief：仅 Neon；都不可用由主会话自己做，不派 GPT。
+FRONT = ('neon',)
 FRONT_VENDORS_EXCLUDED = ('openai',)
-REVIEW_FALLBACK = ('sol', 'gemini', 'grok')
-SPOT_CHECK = ('neon', 'sol', 'gemini')
-PATROL = ('gemini', 'sol')
+# 巡检：Gemini Neon 或 Claude，不派 GPT。
+PATROL = ('neon', 'gemini', 'sonnet')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
 ESCALATE_AFTER = 2
@@ -51,7 +55,10 @@ def identity(meta):
             tier = 'astra' if meta.get('astra') else 'sol' if meta.get('sol') else 'terra'
         return tier
     if to == 'claude':
-        return 'fable' if meta.get('tier') == 'fable' else 'claude-' + str(meta.get('tier') or 'sonnet')
+        tier = str(meta.get('tier') or 'sonnet')
+        if tier in ('fable', 'sonnet'):
+            return tier
+        return 'claude-' + tier
     if to == 'gemini':
         return 'neon' if meta.get('model') in NEON_ROUTES else 'gemini'
     return to if to in CANDIDATES else None
@@ -68,8 +75,6 @@ def risk_of(meta, text='', explicit=None):
     meta = meta or {}
     auth = set(meta.get('auth') or [])
     actions = set(meta.get('actions') or [])
-    # 原单的授权和动作是硬事实：含发布或付费就必须由第一梯队审，--risk normal 不能把它降档。
-    # 只部署到测试机（deploy-test）不算发布。
     forced = ''
     if 'deploy-prod' in auth or ('部署' in actions and 'deploy-test' not in auth):
         forced = '原单含发布授权或部署动作'
@@ -85,21 +90,12 @@ def risk_of(meta, text='', explicit=None):
     return 'normal', '原单未涉及删除、生产、权限、计费、迁移或发布脚本'
 
 
-def _cross_vendor_first(names, avoid_vendors):
-    return sorted(names, key=lambda n: vendor(n) in avoid_vendors)
-
-
 def review_chain(maker, risk='normal', failed_rounds=0, front=None):
-    """复审顺位。高风险或返修超过两轮：第一梯队在前，其后才是降级候选；普通抽查：Neon、Sol、Gemini（agy）在前。
-    永远排除 maker 本人；尽量避开 maker 的厂商和前端提炼者。"""
+    """复核顺位：一律新会话；优先 Neon，其次中档 GPT（Sol/Terra，优先另一档中档 GPT），不用 Fable/Astra/Opus。
+    复核者与 maker 只需不同会话，同模型另开会话也允许。"""
     escalated = failed_rounds >= ESCALATE_AFTER
-    avoid_vendors = {vendor(maker)} - {None}
-    first = [n for n in FIRST_TIER if n != maker]
-    first = _cross_vendor_first(first, avoid_vendors)
-    if front in first and len(first) > 1:
-        first = [n for n in first if n != front] + [front]
-    cheap = [n for n in (REVIEW_FALLBACK if risk == 'high' or escalated else SPOT_CHECK) if n != maker]
-    chain = first + cheap if risk == 'high' or escalated else cheap + first
+    gpt_mid = ['terra', 'sol'] if maker == 'sol' else ['sol', 'terra']
+    chain = ['neon', *gpt_mid, *REVIEW_FALLBACK]
     return list(dict.fromkeys(chain)), escalated
 
 
@@ -129,24 +125,24 @@ def pick(chain, available):
 
 
 def downgraded(name, stage, risk='normal', escalated=False):
-    """该用第一梯队却落到了别处，才算降级。"""
-    return bool(stage == 'review' and (risk == 'high' or escalated) and name not in FIRST_TIER)
+    """独立复核主力（Neon、Sol、Terra）均不可用而落到备选时，记为降级。"""
+    return bool(stage == 'review' and name not in REVIEW_PRIMARY)
 
 
 def explain(stage, name, skipped, *, maker=None, risk=None, risk_reason='', escalated=False, front=None):
     label = CANDIDATES[name]['label']
-    role = {'brief': '前端（理解意图、提炼与写 brief）', 'review': '后端（复审加指导）', 'patrol': '巡检'}[stage]
+    role = {'brief': '前端（理解意图与外援写 brief）', 'review': '独立复核', 'patrol': '巡检'}[stage]
     lines = [f'{role}自动选 {label}。']
     if stage == 'review':
         lines.append(f'原单执行者：{CANDIDATES.get(maker, {}).get("label", maker or "未知")}；风险档：{"高" if risk == "high" else "普通"}（{risk_reason}）。')
         if escalated:
-            lines.append(f'已有 {ESCALATE_AFTER} 轮以上复审未过：升级为第一梯队，直接给出修复方案。')
-        if front:
-            lines.append(f'前端提炼者：{CANDIDATES.get(front, {}).get("label", front)}，复审尽量不用同一个。')
-        if vendor(name) and vendor(name) == vendor(maker):
-            lines.append('与原单同一厂商、不同档位：不同厂商的候选当前都不可用。')
+            lines.append(f'已有 {ESCALATE_AFTER} 轮以上复审未过：本轮直接给出完整修复方案。')
+        if name == maker:
+            lines.append('与原单同模型、全新独立会话复核。')
+        elif vendor(name) and vendor(name) == vendor(maker):
+            lines.append('与原单同一厂商、不同档位：优先顺位候选当前不可用。')
     for skipped_name, reason in skipped:
         lines.append(f'跳过 {CANDIDATES[skipped_name]["label"]}：{reason}')
     if downgraded(name, stage, risk or 'normal', escalated):
-        lines.append(f'降级：第一梯队当前都不可用，改由 {label} 承担。报告里注明这次是降级。')
+        lines.append(f'降级：Neon 与中档 GPT 当前都不可用，改由 {label} 承担。报告里注明这次是降级。')
     return lines

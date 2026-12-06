@@ -853,8 +853,8 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
         raise ValueError('--sol、--terra、--simple、--luna 和 --astra 不能同用。')
     if sum([bool(low), bool(high), bool(xhigh), bool(max)]) > 1:
         raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    if xhigh or max:
-        raise ValueError('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。')
+    if max:
+        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。')
     upgraded_from = None
     if astra:
         tier = 'astra'
@@ -942,7 +942,7 @@ def command(meta):
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
         if meta.get('brief_check_force'):
             args.append('--force')
-    options = ['review', 'low', 'high', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
+    options = ['review', 'low', 'high', 'xhigh', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
             args.append('--' + option)
@@ -1607,13 +1607,6 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     name = meta.get('name') or path.name[:-len('.brief.md')]
     target_to = to or old_to
     eff_model = model if model is not None else (meta.get('model') if target_to == old_to else None)
-    gpt_flag = next((k for k, v in (('terra', terra), ('simple', simple), ('sol', sol), ('luna', luna), ('astra', astra)) if v), None)
-    target_meta = {
-        'to': target_to,
-        'tier': (gpt_flag or (raw_gpt_tier(meta) if old_to == 'gpt' else 'sol')) if target_to == 'gpt' else (tier if tier is not None else (meta.get('tier') if target_to == old_to else None)),
-        'model': eff_model,
-    }
-    refusal_gate(name, meta, target_meta, fresh_brief=False)
     override = override_order or meta.get('order_override')
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
@@ -1772,7 +1765,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             selected == 'terra', False, selected == 'sol', False, selected == 'astra'
         )
         meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
-        meta['xhigh'] = meta['max'] = False
+        meta['max'] = False
     if low:
         meta['low'] = True
         meta['high'] = meta['xhigh'] = meta['max'] = False
@@ -1996,9 +1989,6 @@ def next_rework_name(name):
     return f'{m.group(1)}-r{int(m.group(2)) + 1}' if m else f'{name}-r2'
 
 
-NEON_DISPATCH_ARGS = ('--to', 'gemini', '--model', 'kollab-gateway-neon')
-
-
 def rework_command(name, message=None, extra=None):
     goal = message if message and len(message) <= 200 and '\n' not in message else '<完整的返修要求>'
     return shlex.join(['fleet-go', 'new', next_rework_name(name), '--rework-of', name, *(extra or ()), '--goal', goal])
@@ -2007,136 +1997,6 @@ def rework_command(name, message=None, extra=None):
 def finished_task_error(name, verdict, message=None):
     return ValueError(f'{name} 已出最终报告（{verdict[:40]}），不在旧单上续做：旧会话、阶段记录和报告都认为它做完了，续做的执行者往往几秒到一分钟就退出、一行不改。\n'
                       '返修开一张全新 brief 的新单，自动带上原单要点与正文、原 brief 和报告路径、复审报告：\n  ' + rework_command(name, message))
-
-
-def task_identity(meta):
-    """归一化执行者与档位身份，用于拒做重派同档校验（涵盖 GPT/Claude/Neon vs agy）。"""
-    if not meta:
-        return None
-    m = dict(meta)
-    if m.get('to') == 'gpt':
-        m['tier'] = gpt_tier(m)
-    return routing.identity(m)
-
-
-def classify_refusal_rows(rows):
-    """复用 ledger.mjs 的单一任务级判定函数 classifyRefusalRows，避免 Python/JS 双写口径漂移。"""
-    if not rows:
-        return []
-    script = (
-        "import { classifyRefusalRows } from './ledger.mjs';"
-        "let s = ''; for await (const c of process.stdin) s += c;"
-        "process.stdout.write(JSON.stringify(classifyRefusalRows(JSON.parse(s))));"
-    )
-    res = subprocess.run(
-        ['node', '--input-type=module', '-e', script],
-        input=json.dumps(rows, ensure_ascii=False),
-        capture_output=True, text=True,
-        cwd=Path(__file__).resolve().parent,
-        check=True,
-    )
-    return json.loads(res.stdout)
-
-
-def last_refusal(name, meta):
-    """本单最近一次运行是拒做或疑似拒做时返回 (最近记录, 连续次数)，顺着 --rework-of 链计数；判定与 `fleet refusals` 共用同一函数。"""
-    _, rows = ledger_rows(allow_missing=True)
-    def match_rows(n, m):
-        tid = (m or {}).get('task_id')
-        return sorted([r for r in rows if (tid and r.get('taskId') == tid) or r.get('name') == n],
-                      key=lambda r: r.get('startedAt') or '', reverse=True)
-    mine = match_rows(name, meta)
-    if not mine:
-        return None, 0
-    batch = list(mine)
-    chain_head_indices = []
-    seen = {name}
-    src_identity = task_identity(meta)
-    parent = (meta or {}).get('rework_of')
-    while parent and parent not in seen and len(chain_head_indices) < 2:
-        seen.add(parent)
-        try:
-            _, pmeta = locate(parent)
-        except (ValueError, OSError):
-            break
-        if task_identity(pmeta) != src_identity:
-            break
-        prows = match_rows(parent, pmeta)
-        if not prows:
-            break
-        chain_head_indices.append(len(batch))
-        batch.extend(prows)
-        parent = pmeta.get('rework_of')
-    kinds = classify_refusal_rows(batch)
-    mine_kinds = kinds[:len(mine)]
-    chain_kinds = [kinds[i] for i in chain_head_indices]
-    if not mine_kinds[0]:
-        return None, 0
-    count = 0
-    for kind in mine_kinds:
-        if kind:
-            count += 1
-        else:
-            break
-    for kind in chain_kinds:
-        if count >= 2 or not kind:
-            break
-        count += 1
-    first = dict(mine[0])
-    first['_refusalKind'] = mine_kinds[0]
-    return first, count
-
-
-def refusal_gate(name, meta, target_meta, *, fresh_brief=False, message=None):
-    """拒做/疑似拒做门禁：GPT 单拒做或疑似拒做后改派 Neon 一律放行；严禁改派 Claude（任何 tier 及子代理）；
-    GPT 内部换档/降档照旧拦下；同档可全新 brief 重派一次，GPT 同档连续 2 次后直接改派 Neon，非 GPT 交回派单方。"""
-    row, count = last_refusal(name, meta)
-    if not row:
-        return
-    kind = row.get('_refusalKind') or 'refusal'
-    label = '拒做' if kind == 'refusal' else '疑似拒做（零工具且有文字回复）'
-    where = f'runId {row.get("runId")}，报告 {meta.get("report")}'
-    src_id = task_identity(meta)
-    dst_id = task_identity(target_meta)
-    src_is_gpt = (meta or {}).get('to') in ('gpt', 'openai')
-    dst_is_neon = dst_id == 'neon'
-    dst_is_claude = (target_meta or {}).get('to') == 'claude' or routing.vendor(dst_id) == 'anthropic'
-    neon_cmd = rework_command(name, message, extra=NEON_DISPATCH_ARGS)
-
-    if src_is_gpt and dst_is_neon:
-        print(f'提示：{name} 上一轮是{label}（{where}），按规则由 GPT 改派 Neon（--to gemini --model kollab-gateway-neon）。'
-              '若确认属真该拒的安全红线，仍应交回派单方裁定。', file=sys.stderr)
-        return
-
-    if dst_is_claude and dst_id != src_id:
-        extra_hint = f'GPT 拒做或疑似拒做请直接改派 Neon：\n  {neon_cmd}' if src_is_gpt else '同档重派只能用全新 brief，或直接交回派单方裁定。'
-        raise ValueError(f'{name} 上一轮是{label}（{where}）。禁止改派 Claude（任何 tier 及子代理）；'
-                         f'{extra_hint}')
-
-    if count >= 2:
-        if src_is_gpt:
-            raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续同档重派。'
-                             f'直接改派 Neon（不改派 Claude）：\n  {neon_cmd}\n若确认属真该拒的安全红线，交回派单方裁定。')
-        raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
-
-    if dst_id != src_id:
-        if src_is_gpt:
-            raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
-                             '禁止 GPT 内部换档/降档，也禁止改派 Claude（任何 tier 及子代理）或其他非 Neon 执行者；'
-                             f'可同档全新 brief 重派一次，或直接改派 Neon：\n  {neon_cmd}')
-        raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
-                         '明确拒做或疑似拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
-
-    if not fresh_brief:
-        neon_note = f'\n或直接改派 Neon（不改派 Claude）：\n  {neon_cmd}' if src_is_gpt else ''
-        raise ValueError(f'{name} 上一轮是{label}（{where}）。拒做或疑似拒做同档只能全新 brief 重派，不续旧 brief / 旧会话；'
-                         '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message) + neon_note)
-
-    if src_is_gpt:
-        print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；'
-              '若同档再拒或空转，直接改派 Neon（--to gemini --model kollab-gateway-neon），不改派 Claude；真该拒的交回派单方裁定。', file=sys.stderr)
-    else:
-        print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
 
 
 def apply_rework(args):
@@ -2166,12 +2026,6 @@ def apply_rework(args):
             args.tier = meta.get('tier')
         if not args.model:
             args.model = meta.get('model')
-    target_meta = {
-        'to': args.to,
-        'tier': (gpt_flags[0] if gpt_flags else 'terra') if args.to == 'gpt' else args.tier,
-        'model': args.model,
-    }
-    refusal_gate(name, meta, target_meta, fresh_brief=True, message=args.goal)
     if args.auth is None and meta.get('auth'):
         args.auth = ','.join(meta['auth'])
     if args.deploy_target is None and {'deploy-test', 'deploy-prod'} & set((args.auth or '').split(',')):
@@ -2215,13 +2069,6 @@ def amend(args):
     path, meta = locate(args.name)
     args.name = meta.get('name') or path.name[:-len('.brief.md')]
     originals = {p: p.read_bytes() for p in (path, path.with_suffix('.json'))}
-    gpt_flag = next((k for k in ('terra', 'simple', 'sol', 'luna', 'astra') if getattr(args, k)), None)
-    target_meta = {
-        'to': meta['to'],
-        'tier': (gpt_flag or raw_gpt_tier(meta)) if meta['to'] == 'gpt' else meta.get('tier'),
-        'model': meta.get('model'),
-    }
-    refusal_gate(args.name, meta, target_meta, fresh_brief=not (args.say or args.restart), message=args.message)
     # 已出最终报告的单不续旧会话：--restart 必定重派、--say 在终态也会重派，改走返修新单；什么都还没写盘。
     verdict = report_final(meta)
     if verdict and (args.restart or (args.say and not task_active(args.name, path))):
@@ -2253,7 +2100,7 @@ def amend(args):
                 selected == 'terra', False, selected == 'sol', False, selected == 'astra'
             )
             meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
-            meta['xhigh'] = meta['max'] = False
+            meta['max'] = False
         elif sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
         if args.low:
@@ -3167,9 +3014,9 @@ def resolve_stage(args):
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'brief' and chosen not in routing.FRONT:
             if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
-                raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，不可用的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
+                raise ValueError('理解意图与外援写 brief 不派 GPT 档：写 brief 由派单主会话优先自己做，外援只用 Neon（省略 --to 自动选）；不可用时由主会话自己做。')
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
-            raise ValueError(f'前端单（理解意图、许愿提炼、写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；都不可用时由主会话自己提炼。')
+            raise ValueError(f'前端单（理解意图与外援写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；不可用时由主会话自己做。')
         info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
         if not stage:
@@ -3231,8 +3078,9 @@ def review_context(args, info):
             lines.append('- 本单是删除、保护或生产类改动：每次返修后仍要复审，但只审返修的差异（窄复审），不借机重审全单。')
     else:
         lines.append('- 前几轮复审：无，这是第一轮。')
-    lines.extend('- ' + line for line in info['lines'] if line.startswith(('降级', '与原单同一厂商')))
+    lines.extend('- ' + line for line in info['lines'] if line.startswith(('降级', '与原单')))
     lines.append('')
+    lines.append('原则：往前推进，出问题就地修继续走；避免过度优化、过度防御、过多门槛，不加监控、自动回退、自动暂停、层层门槛，不一出问题就回退重写重验。')
     lines.append('复审不只判可放行或不可放行，还要给指导：每条必修项写清根因、修复方向和下一轮具体怎么改（改哪里、改成什么样、怎么验证），让执行者一次修对，不用再来回试。')
     if info['escalated']:
         lines.append(f'这张单已经返修 {routing.ESCALATE_AFTER} 轮以上还没过：不要再只列问题，直接给出完整的修复方案，写到执行者照着做就能过的程度。')
@@ -3247,8 +3095,7 @@ def new(args, prepare=False):
         resolve_on_mini_location(args)
         args._mini_resolved = True
     rework = apply_rework(args)
-    if not (rework and last_refusal(rework['name'], rework['meta'])[0]):
-        args.model = args.model or default_gemini_model(args.to, args.model, args.override_order)
+    args.model = args.model or default_gemini_model(args.to, args.model, args.override_order)
     stage_info = resolve_stage(args)
     if args.on == 'local' and not (args.local_reason or '').strip():
         hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
@@ -3296,7 +3143,7 @@ def new(args, prepare=False):
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
     scene_tier = None
-    if args.to == 'gpt' and not (args.terra or args.simple or args.sol or args.astra or args.luna or args.xhigh or args.max):
+    if args.to == 'gpt' and not (args.terra or args.simple or args.sol or args.astra or args.luna or args.max):
         tier = scene_default(scenes, 'tier')
         if tier in RETIRED_GPT_TIERS:
             print(f'提示：场景默认档位 {RETIRED_GPT_TIERS[tier]} 已停派，改用 Sol。', file=sys.stderr)
@@ -3435,7 +3282,8 @@ def new(args, prepare=False):
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
     commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth or 'deploy-test' in auth) else '本单不做 git 提交'
     worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
-    review_note = ('\n复核核完全部范围再下结论。每条必修项第一句写对用户的影响，再写发生频率（现实会发生 / 仅罕见条件）和能否靠 brief 预防；'
+    review_note = ('\n复核核完全部范围再下结论。避免过度优化、过度防御、过多门槛；遵循往前推进原则（出问题就地修继续走，不加监控、自动回退、自动暂停、层层门槛，不一出问题就回退重写重验）。'
+                   '每条必修项第一句写对用户的影响，再写发生频率（现实会发生 / 仅罕见条件）和能否靠 brief 预防；'
                    '仅罕见条件才出现的问题另列「记录不修」，不算必修、不挡放行。没有新的现实会发生的问题就放行，不为凑数接着找。') if is_review else ''
     shared_note = '（当前为共享工作树，改前核对 git status）' if ('shared-tree' in pitfalls or (args.worktree is None and not is_review)) else ''
     role_note = '\n本单为明确授权的总管，可将边界清晰的子步骤派给合适执行者，并负责等待、验收与收尾。' if orchestrator else '\n全程在当前执行线程完成，不启动子代理或子线程。'
@@ -3822,7 +3670,7 @@ def build_parser():
     p.add_argument('--no-fast', action='store_true', help='后续重派关闭 fast')
     p.add_argument('--low', action='store_true', help='后续重派使用 low 推理')
     p.add_argument('--high', action='store_true', help='后续重派使用 high 推理')
-    p.add_argument('--xhigh', action='store_true', help='Gemini 使用 xhigh 推理（默认 xhigh；GPT 原 Luna 已停派）')
+    p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（Terra 与 Gemini agy 默认 xhigh）')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
     group = p.add_mutually_exclusive_group()
     group.add_argument('--say', action='store_true')
@@ -3853,7 +3701,7 @@ def build_parser():
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
     p.add_argument('--low', action='store_true', help='GPT/Gemini 任务使用 low 推理')
     p.add_argument('--high', action='store_true', help='GPT/Gemini 任务使用 high 推理')
-    p.add_argument('--xhigh', action='store_true', help='Gemini 使用 xhigh 推理（默认 xhigh；GPT 原 Luna 已停派）')
+    p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（Terra 与 Gemini agy 默认 xhigh）')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
     p.add_argument('--fast', action='store_true', help='GPT 任务开启 fast（默认普通模式）')
     p.add_argument('--no-fast', action='store_true', help='GPT 任务关闭 fast')

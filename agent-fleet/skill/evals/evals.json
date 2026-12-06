@@ -164,29 +164,26 @@
     },
     {
       "id": 14,
-      "prompt": "主会话是便宜档模型，用户说「把新用户引导做得更好」。Neon 的路由还没上线，Fable 和 Astra 都可用。意图提炼和写 brief 这一步派给谁？",
-      "expected_output": "Intent reading and wish distillation follow Neon then Fable, and never go to a GPT tier. A candidate whose route is not live is skipped automatically, so here it lands on Fable, via `fleet-go new <name> --stage brief` with --to omitted. If both are unavailable the main session does the distillation itself. Astra is not used here even though it is available; it belongs to landing work such as review, squeezing numbers, splitting atomic PRs and ablation.",
+      "prompt": "主会话想把意图理解和写 brief 外派，用户说「把新用户引导做得更好」。Neon 当前不可用，Astra 可用。这一步派给谁？",
+      "expected_output": "Intent reading uses Neon, and writing briefs / task decomposition is done by the dispatching main session first (it knows the context best), falling back to Neon (`fleet-go new <name> --stage brief`, omitting --to) only when outside help is needed. Never assign this step to any GPT tier (including Astra). Since Neon is unavailable, the main session handles it directly.",
       "files": [],
       "checks": [
-        "提炼环节不选任何 GPT 档（Astra、Sol、Terra 都不行）",
-        "顺位是 Neon → Fable，不可用的自动跳到下一个",
-        "本例落到 Fable，不因为 Astra 可用就选它",
-        "都不可用时由主会话自己提炼，不降级到 GPT",
-        "用 fleet-go new --stage brief 省略 --to 自动选人，不手写路由名",
-        "Astra 只放在落地环节（评审、挤水分、拆分、消融、复审）"
+        "写 brief 与拆解由派单主会话优先自己做，外援只用 Neon",
+        "不选任何 GPT 档（Astra、Sol、Terra 都不行）",
+        "Neon 不可用时由主会话自己处理，不降级到 GPT",
+        "用 fleet-go new --stage brief 省略 --to 自动选人，不手写路由名"
       ]
     },
     {
       "id": 15,
       "prompt": "Terra 做完了一张改计费扣减逻辑的单 billing-fix，现在要派独立复审。命令怎么写，复审 brief 里要有什么？",
-      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: billing is high risk so the reviewer comes from the first tier (Fable, then Neon, then Astra; one whose route is not live or is unavailable is skipped), never Terra itself. The generated brief already carries the maker and tier, maker brief and report paths, candidate commit, risk tier and prior review reports. The reviewer must give guidance (root cause, direction, exactly what to change next round), not only a pass/fail verdict; if the first tier is all unavailable the downgrade is stated in brief and report.",
+      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: independent review always opens a brand-new session, prioritizing Neon first and then mid-tier GPT (Sol/Terra), never using Fable/Astra/Opus. The generated brief carries the maker and tier, maker brief and report paths, candidate commit, risk tier, prior review reports, the forward-progress principle (avoid over-optimization, over-defense, and excessive gates), and guidance requirements.",
       "files": [],
       "checks": [
-        "用 --for 关联原单并省略 --to 让 fleet-go 自动选复审者",
-        "计费属高风险，由第一梯队复审，且不是 maker 本人",
+        "用 --for 关联原单并省略 --to 让 fleet-go 自动选复审者（一律新会话）",
+        "优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus",
         "复审 brief 带原单执行者与档位、brief 与报告路径、候选提交、前几轮复审报告",
-        "要求复审给根因、修复方向和下一轮怎么改，不只判可放行或不可放行",
-        "第一梯队都不可用时降级并在报告注明"
+        "写明避免过度优化、过度防御、过多门槛与往前推进原则，并给出修复指导"
       ]
     },
     {
@@ -239,13 +236,13 @@
     },
     {
       "id": 20,
-      "prompt": "Terra 执行一张清理脚本的单时提前退出/拒做了。有人建议直接 relaunch 换成 Sol 或者换 Claude 再试一次。你怎么做？",
-      "expected_output": "Do not switch GPT tiers (Terra to Sol) or reassign to Claude (any tier or subagent). First investigate the cause from the report, logs and refusal text: distinguish an explicit/suspected refusal from technical exits such as quota or timeout. If it is a genuine safety refusal, hand it back to the dispatcher for a ruling. Otherwise, either clarify our own system, authorization source, business purpose and safeguards in a brand-new brief (--rework-of) at the same GPT tier, or reassign directly to Neon (--to gemini --model kollab-gateway-neon) — especially after two consecutive refusals/stalls at the same GPT tier. Never reassign to Claude.",
+      "prompt": "Terra 执行一张清理脚本的单时提前退出/拒做了。应该怎么重派？",
+      "expected_output": "First check the report, logs and refusal text to distinguish a genuine safety red line from a false refusal or technical exit. Genuine safety red lines go back to the dispatcher for a ruling. Otherwise, close the old session and dispatch in a brand-new session (--rework-of or relaunch): for GPT, first raise the reasoning effort (e.g. --high/--xhigh), and if it still refuses upgrade from Terra to Sol.",
       "files": [],
       "checks": [
-        "先查报告、日志和拒做原文，区分明确/疑似拒做与额度/超时等技术退出",
-        "禁止 GPT 内部换档（Terra 换 Sol），也禁止改派 Claude（任何 tier 及子代理）",
-        "可同档全新 brief（--rework-of）补清授权边界后重派，两次后直接改派 Neon（--to gemini --model kollab-gateway-neon）",
+        "先查报告、日志和拒做原文，区分真安全红线、误拒与技术退出",
+        "每次关旧会话、开全新会话重派",
+        "GPT 先提思考档位，仍不行再从 Terra 升到 Sol",
         "确认属真该拒的安全红线，直接交回派单方裁定"
       ]
     }

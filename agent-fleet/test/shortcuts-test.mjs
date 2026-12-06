@@ -72,7 +72,7 @@ printf 'mock codex log\n'
   assert(readFileSync(code.logPath, 'utf8').includes('mock codex log'), 'Codex stdout 写入同名 log');
   const args = readFileSync(capturedArgs, 'utf8');
   assert(!args.includes('service_tier="priority"'), 'Codex 默认不开 fast (priority)');
-  assert(args.includes('model_reasoning_effort=medium') && args.includes('danger-full-access') && args.includes(scratch), 'review 使用 medium、全权限 sandbox 和指定 cwd');
+  assert(args.includes('model_reasoning_effort=xhigh') && args.includes('danger-full-access') && args.includes(scratch), 'review 默认 Terra 使用 xhigh、全权限 sandbox 和指定 cwd');
   const terraDefault = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
   assert(familyOf(terraDefault.model) === 'terra' && terraDefault.serviceTier === null, '普通任务默认 Terra 普通模式');
   const noFast = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, noFast: true });

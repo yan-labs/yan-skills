@@ -218,7 +218,7 @@ const lunaArgs = readFileSync(lunaArgsPath, 'utf8').trim().split('\n');
 assert(lunaArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && !lunaArgs.includes('service_tier="priority"') && !lunaArgs.includes('model_reasoning_effort=max'));
 assert(lunaArgs.includes('model_reasoning_effort=high'), 'Sol（含退场 Luna 映射）默认使用 high 思考力度');
 assert.equal(state(lunaContinuedId).tier, 'high');
-// 验证默认思考力度：Sol 默认 high，Terra/Astra 保持 medium，Sol 仍支持 --low 与 FLEET_CODEX_EFFORT 覆盖
+// 验证默认思考力度（用户定 2026-12-06）：Terra 默认 xhigh，Sol 默认 high，Astra 保持 medium；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
 const solDefaultArgs = join(scratch, 'sol-default-args');
 const solDefaultId = await launch('code', { FLEET_TEST_ARGS: solDefaultArgs }, ['--sol', '--no-continue']);
 assert.equal((await cliRun(['wait', solDefaultId])).code, 0);
@@ -229,6 +229,11 @@ const solLowId = await launch('code', { FLEET_TEST_ARGS: solLowArgs }, ['--sol',
 assert.equal((await cliRun(['wait', solLowId])).code, 0);
 assert.equal(state(solLowId).tier, 'low');
 assert(readFileSync(solLowArgs, 'utf8').includes('model_reasoning_effort=low'));
+const solXhighArgs = join(scratch, 'sol-xhigh-args');
+const solXhighId = await launch('code', { FLEET_TEST_ARGS: solXhighArgs }, ['--sol', '--xhigh', '--no-continue']);
+assert.equal((await cliRun(['wait', solXhighId])).code, 0);
+assert.equal(state(solXhighId).tier, 'xhigh');
+assert(readFileSync(solXhighArgs, 'utf8').includes('model_reasoning_effort=xhigh'));
 const solEnvArgs = join(scratch, 'sol-env-args');
 const solEnvId = await launch('code', { FLEET_TEST_ARGS: solEnvArgs, FLEET_CODEX_EFFORT: 'medium' }, ['--sol', '--no-continue']);
 assert.equal((await cliRun(['wait', solEnvId])).code, 0);
@@ -237,8 +242,13 @@ assert(readFileSync(solEnvArgs, 'utf8').includes('model_reasoning_effort=medium'
 const terraDefaultArgs = join(scratch, 'terra-default-args');
 const terraDefaultId = await launch('code', { FLEET_TEST_ARGS: terraDefaultArgs }, ['--terra', '--no-continue']);
 assert.equal((await cliRun(['wait', terraDefaultId])).code, 0);
-assert.equal(state(terraDefaultId).tier, 'medium');
-assert(readFileSync(terraDefaultArgs, 'utf8').includes('model_reasoning_effort=medium'));
+assert.equal(state(terraDefaultId).tier, 'xhigh');
+assert(readFileSync(terraDefaultArgs, 'utf8').includes('model_reasoning_effort=xhigh'));
+const terraHighArgs = join(scratch, 'terra-high-args');
+const terraHighId = await launch('code', { FLEET_TEST_ARGS: terraHighArgs }, ['--terra', '--high', '--no-continue']);
+assert.equal((await cliRun(['wait', terraHighId])).code, 0);
+assert.equal(state(terraHighId).tier, 'high');
+assert(readFileSync(terraHighArgs, 'utf8').includes('model_reasoning_effort=high'));
 const astraDefaultArgs = join(scratch, 'astra-default-args');
 const astraDefaultId = await launch('code', { FLEET_TEST_ARGS: astraDefaultArgs }, ['--astra', '--no-continue']);
 assert.equal((await cliRun(['wait', astraDefaultId])).code, 0);

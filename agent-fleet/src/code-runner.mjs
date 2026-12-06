@@ -168,12 +168,12 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   if (astra && (sol || wantTerra || luna)) throw new Error('--astra 不能与 --sol、--terra、--simple 或 --luna 同用。');
   if (sol && (wantTerra || luna)) throw new Error('--sol 不能与 --terra、--simple 或 --luna 同用。');
   if (luna && wantTerra) throw new Error('--luna 不能与 --terra 或 --simple 同用。');
-  if (xhigh || max) throw new Error('--xhigh 和 --max 仅用于原 Luna，Luna 已停派；GPT 请使用默认 medium 或 --low/--high。');
+  if (max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
   const family = astra ? 'astra' : sol || luna ? 'sol' : 'terra';
-  // gpt-6.2-sol 在 medium 下首轮零工具假拒做率高（72%+，实测 high 可压至 0%），故 Sol 默认 high；Terra/Astra 保持 medium。
-  const defaultEffort = family === 'sol' ? 'high' : 'medium';
-  const effort = high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || defaultEffort;
+  // 用户定 2026-12-06：Terra 默认 xhigh，Sol 默认 high（压低首轮零工具假拒做），Astra 保持 medium。
+  const defaultEffort = family === 'terra' ? 'xhigh' : family === 'sol' ? 'high' : 'medium';
+  const effort = xhigh ? 'xhigh' : high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || defaultEffort;
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
   const effectiveFast = noFast ? false : Boolean(fast);
@@ -280,7 +280,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const metadata = { ...identity, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
-    fallbacks: [], low, high, xhigh: false, max: false, simple: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
+    fallbacks: [], low, high, xhigh, max: false, simple: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
   const countedToolIds = new Set();
   let anonToolCalls = 0;
   const countToolCall = (id, isStart) => {

@@ -1017,7 +1017,7 @@ except ValueError:
     }
     reset(); assert.equal(run(['relaunch','default-tier']).status,7); assert(history().at(-1).args.includes('--astra'));
   });
-  test('luna 停派：自动升 Sol 普通模式、拒绝 --xhigh/--max、旧 Luna 记录重派清掉 max', () => {
+  test('luna 停派：自动升 Sol 普通模式、允许 GPT --xhigh 并拒绝 --max、旧 Luna 记录重派清掉 max', () => {
     const lunaNew = run(['new','luna-mode','--to','gpt','--luna','--low','--goal','x','--no-launch']);
     assert.equal(lunaNew.status, 0, lunaNew.stderr);
     assert.match(lunaNew.stderr, /已停派 Luna，改用 Sol/);
@@ -1035,10 +1035,13 @@ except ValueError:
       const r = run(['new','bad-luna','--to','gpt','--luna',option,'--goal','x','--dry-run']);
       assert.equal(r.status,1); assert.match(r.stderr,/不能同用/);
     }
-    for (const opts of [['--xhigh'], ['--max'], ['--luna','--xhigh'], ['--luna','--max'], ['--low','--high']]) {
+    const gptXhigh = run(['new','gpt-xhigh','--to','gpt','--sol','--xhigh','--goal','x','--dry-run']);
+    assert.equal(gptXhigh.status, 0, gptXhigh.stderr);
+    assert.match(gptXhigh.stderr, /将执行：fleet code [^\n]*--sol[^\n]*--xhigh/);
+    for (const opts of [['--max'], ['--luna','--max'], ['--low','--high'], ['--high','--xhigh']]) {
       assert.equal(run(['new','bad-effort','--to','gpt',...opts,'--goal','x','--dry-run']).status,1);
     }
-    // 旧 Luna + max brief 通过 relaunch / amend 自动升 Sol 普通模式 并清掉 max/xhigh
+    // 旧 Luna + max brief 通过 relaunch / amend 自动升 Sol 普通模式 并清掉 max
     writeFileSync(metaPath, JSON.stringify({ ...saved, tier: 'luna', luna: true, sol: false, max: true, xhigh: false, low: false, fast: false, 'no-fast': false }));
     reset();
     const legacyLunaRelaunch = run(['relaunch','luna-mode']);
