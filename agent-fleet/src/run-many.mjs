@@ -48,7 +48,7 @@ export async function runMany(tasks, { config, defaultCwd, quiet = false }) {
 
   const settled = await Promise.allSettled(
     tasks.map((task, index) =>
-      ['gemini', 'copy', 'bulk', 'agy'].includes(task.model) ? runAgy({ prompt: task.prompt, cwd: task.cwd ?? defaultCwd }).then(result => result ?? { ok: false, model: 'agy', error: 'agy 不可用，请由派单方改派' }) : runTask({
+      ['gemini', 'copy', 'bulk', 'agy'].includes(task.model) ? runAgy({ prompt: task.prompt, cwd: task.cwd ?? defaultCwd, agent: !['copy', 'bulk'].includes(task.model) && !['copy', 'translation'].includes(task.type), taskType: task.type }).then(result => result ?? { ok: false, model: 'agy', error: 'agy 不可用，请由派单方改派' }) : runTask({
         friendlyModel: task.model,
         prompt: task.prompt,
         cwd: task.cwd ?? defaultCwd,

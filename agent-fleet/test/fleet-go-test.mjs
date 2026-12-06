@@ -961,6 +961,18 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     state(); reset(); r=run(['relaunch','one','--to','grok']); assert.equal(r.status,1); assert.deepEqual(history().map(c=>c.args[0]),['status']);
     writeFileSync(states,'[]');
   });
+  test('Carbon 只读与 brief 使用 agent，文案和 bulk 保持 copy', () => {
+    for (const opts of [['--type','research'], ['--stage','brief']]) {
+      const r=run(['new','agy-read','--to','gemini','--auth','review','--action','只读','--goal','核对事实',...opts,'--dry-run']);
+      assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/--agent-mode/);
+    }
+    const p = run(['new','agy-project','--to','gemini','--auth','review','--action','只读','--goal','核对事实','--project',temp,'--dry-run']);
+    assert.equal(p.status,0,p.stderr); assert.match(p.stderr,/--agent-mode/); assert.ok(p.stderr.includes('--cwd'));
+    for (const opts of [['--type','copy'], ['--type','translation'], ['--bulk']]) {
+      const r=run(['new','agy-copy','--to','gemini','--goal','文案',...opts,'--dry-run']);
+      assert.equal(r.status,0,r.stderr); assert.doesNotMatch(r.stderr,/--agent-mode/);
+    }
+  });
   test('Gemini new/relaunch 允许复核代码、临时脚本及 expect-changes', () => {
     for (const goal of ['复核代码并运行测试', '实现 UI', '修改 src/a.mjs 文件', 'write code']) {
       reset(); const r = run(['new','gemini-check','--to','gemini','--goal',goal,'--dry-run']);
@@ -968,7 +980,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     assert.equal(run(['new','gemini-check','--to','gemini','--goal','运行小测试','--expect-changes','--dry-run']).status,0);
     reset(); const r = run(['relaunch','one','--to','gemini']);
-    assert.equal(r.status,1); assert.match(r.stderr,/worktree/);
+    assert.equal(r.status,7,r.stderr); assert.ok(history().at(-1).args.includes('--agent-mode'));
     const gemDef = run(['new', 'gemini-default-xhigh', '--to', 'gemini', '--type', 'copy', '--goal', '默认高思考档位', '--no-launch']);
     assert.equal(gemDef.status, 0, gemDef.stderr);
     reset(); assert.equal(run(['relaunch', 'gemini-default-xhigh']).status, 7);
