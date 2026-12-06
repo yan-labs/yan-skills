@@ -60,8 +60,17 @@ if (args[0] === 'app-server') {
     if (req.method === 'thread/start') send({ id: req.id, result: { thread: { id: mode.startsWith('rollover') ? 'thread-' + (++threads) : 'thread-one' } } });
     if (req.method === 'turn/start') {
       starts++;
-      send({ id: req.id, result: { turn: { id: 'turn-one' } } });
-      send({ method: 'turn/started', params: { turn: { id: 'turn-one' } } });
+      const turnId = mode === 'steer-race-complete' && starts > 1 ? 'turn-two' : 'turn-one';
+      const inputText = req.params?.input?.map(part => part.text).join('\n') || '';
+      send({ id: req.id, result: { turn: { id: turnId } } });
+      send({ method: 'turn/started', params: { turn: { id: turnId } } });
+      if (mode === 'steer-race-complete' && starts > 1) {
+        setTimeout(() => {
+          send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text: '收到插话：' + inputText } } });
+          send({ method: 'turn/completed', params: { turn: { id: turnId, status: 'completed' } } });
+        }, 25);
+        return;
+      }
       if (mode.startsWith('rollover')) {
         if (starts === 1 && (mode === 'rollover-ignore' || mode === 'rollover-ignore-handoff')) {
           // 一直在跑工具、从不自己结束回合，也不理交接提醒
@@ -137,6 +146,12 @@ if (args[0] === 'app-server') {
     if (req.method === 'turn/steer') {
       if (mode === 'crash' || mode === 'crash-empty') process.exit(1);
       if (mode === 'refused-steer') return send({ id: req.id, error: { code: 'content_policy_violation', message: 'fixture refusal' } });
+      if (mode === 'steer-race-complete') {
+        send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text: '第一轮刚好结束' } } });
+        send({ method: 'turn/completed', params: { turn: { id: 'turn-one', status: 'completed' } } });
+        setTimeout(() => send({ id: req.id, error: { code: -32000, message: 'no active turn' } }), 15);
+        return;
+      }
       if (['reject', 'reject-missing', 'reject-active', 'reject-auth', 'reject-run-failed'].includes(mode)) send({ id: req.id, error: { code: -32000, message: 'mock steer rejected' } });
       else if (mode === 'reject-turn-failed') {
         send({ id: req.id, error: { code: -32000, message: 'mock steer rejected' } });
@@ -411,6 +426,24 @@ try {
   assert.equal(steered.result.resumeCount, 0);
   assert.equal(steered.result.ok, true);
 
+  const raceComplete = await scenario('steer-race-complete', { say: '回合边界插话' });
+  assert.equal(raceComplete.result.ok, true, '插话撞回合结束时不得判失败');
+  assert.equal(raceComplete.result.backend, 'codex-app-server', '竞态插话留在同服务下一轮，不退回 exec');
+  assert.equal(raceComplete.result.numTurns, 2, '插话必须在下一轮投递');
+  assert.equal(raceComplete.trace.filter(entry => entry.method === 'turn/steer').length, 1);
+  const raceStarts = raceComplete.trace.filter(entry => entry.method === 'turn/start');
+  assert.equal(raceStarts.length, 2);
+  assert.equal(raceStarts[1].params.threadId, 'thread-one');
+  assert.match(raceStarts[1].params.input[0].text, /回合边界插话/);
+  const raceArchives = raceComplete.trace.map((entry, idx) => ({ entry, idx })).filter(({ entry }) => entry.method === 'thread/archive');
+  const secondStartIdx = raceComplete.trace.findLastIndex(entry => entry.method === 'turn/start');
+  assert.equal(raceArchives.length, 1, '竞态中途不得提前归档线程');
+  assert(raceArchives[0].idx > secondStartIdx, '线程只能在下一轮插话完成后归档');
+  assert.equal(raceComplete.trace.filter(entry => entry.method === 'thread/unarchive').length, 0);
+  assert.equal(raceComplete.trace.filter(entry => entry.args?.[0] === 'exec').length, 0);
+  assert.match(readFileSync(raceComplete.result.resultPath, 'utf8'), /收到插话：回合边界插话/);
+  assert.equal(buildBrief(raceComplete.result).verdict, 'ok');
+
   for (const mode of ['reject', 'refused-steer', 'reject-turn-failed', 'crash', 'crash-empty']) {
     const run = await scenario(mode, { say: '保留原判' });
     assert.equal(run.result.ok, false, mode);
@@ -419,8 +452,16 @@ try {
     assert.equal(run.trace.filter(entry => entry.args?.[0] === 'exec').length, 0, mode);
     if (mode === 'refused-steer') assert.equal(run.result.failureSignal.code, 'refusal');
     if (mode === 'reject') assert.match(run.result.error, /mock steer rejected/);
-    const orphan = run.trace.find(entry => entry.orphanPid);
-    if (orphan) assert(!processCommand(orphan.orphanPid).includes('codex-orphan-fixture'));
+    if (mode === 'crash-empty') {
+      assert.equal(run.result.resumeBlocked, true, 'crash-empty 必须标记 resumeBlocked');
+      assert(run.trace.some(entry => entry.method === 'thread/archive'), 'crash-empty 异常退出后必须归档线程');
+      assert.match(run.result.fallbacks.join('\n'), /无法确认旧工具.*--restart/);
+    }
+    if (mode === 'reject' || mode === 'crash') {
+      const orphan = run.trace.find(entry => entry.orphanPid);
+      assert(orphan?.orphanPid, `${mode} 必须记录残留工具进程 PID`);
+      assert(!processCommand(orphan.orphanPid).includes('codex-orphan-fixture'), `${mode} 必须清理残留工具进程`);
+    }
   }
 
   for (const mode of ['app-fail-slow', 'exec-slow', 'exec-starting']) {

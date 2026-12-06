@@ -2000,54 +2000,87 @@ def task_identity(meta):
     return routing.identity(m)
 
 
+def classify_refusal_rows(rows):
+    """复用 ledger.mjs 的单一判定函数 classifyRefusalRow，避免 Python/JS 双写口径漂移。"""
+    if not rows:
+        return []
+    script = (
+        "import { classifyRefusalRow } from './ledger.mjs';"
+        "let s = ''; for await (const c of process.stdin) s += c;"
+        "const list = JSON.parse(s);"
+        "process.stdout.write(JSON.stringify(list.map(classifyRefusalRow)));"
+    )
+    res = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        input=json.dumps(rows, ensure_ascii=False),
+        capture_output=True, text=True,
+        cwd=Path(__file__).resolve().parent,
+        check=True,
+    )
+    return json.loads(res.stdout)
+
+
 def last_refusal(name, meta):
-    """本单最近一次运行是拒做时返回 (最近拒做记录, 连续拒做次数)，会顺着 --rework-of 链计数。"""
+    """本单最近一次运行是拒做或疑似拒做时返回 (最近记录, 连续次数)，顺着 --rework-of 链计数；判定与 `fleet refusals` 共用同一函数。"""
     _, rows = ledger_rows(allow_missing=True)
     def match_rows(n, m):
         tid = (m or {}).get('task_id')
         return sorted([r for r in rows if (tid and r.get('taskId') == tid) or r.get('name') == n],
                       key=lambda r: r.get('startedAt') or '', reverse=True)
     mine = match_rows(name, meta)
-    if not mine or mine[0].get('failureReason') != 'refusal':
+    if not mine:
         return None, 0
-    count = 0
-    for r in mine:
-        if r.get('failureReason') == 'refusal':
-            count += 1
-        else:
-            break
+    chain_rows = []
     seen = {name}
     parent = (meta or {}).get('rework_of')
-    while parent and parent not in seen and count < 2:
+    while parent and parent not in seen and len(chain_rows) < 2:
         seen.add(parent)
         try:
             _, pmeta = locate(parent)
         except (ValueError, OSError):
             break
         prows = match_rows(parent, pmeta)
-        if prows and prows[0].get('failureReason') == 'refusal':
+        if not prows:
+            break
+        chain_rows.append(prows[0])
+        parent = pmeta.get('rework_of')
+    kinds = classify_refusal_rows(mine + chain_rows)
+    mine_kinds = kinds[:len(mine)]
+    chain_kinds = kinds[len(mine):]
+    if not mine_kinds[0]:
+        return None, 0
+    count = 0
+    for kind in mine_kinds:
+        if kind:
             count += 1
-            parent = pmeta.get('rework_of')
         else:
             break
-    return mine[0], count
+    for kind in chain_kinds:
+        if count >= 2 or not kind:
+            break
+        count += 1
+    first = dict(mine[0])
+    first['_refusalKind'] = mine_kinds[0]
+    return first, count
 
 
 def refusal_gate(name, meta, target_meta, *, fresh_brief=False, message=None):
-    """拒做后先查原因再派：禁止换执行者或换档绕过；只能同档、全新 brief 重派；同档再拒交回派单方。"""
+    """拒做/疑似拒做后先查原因再派：禁止换执行者或换档绕过；只能同档、全新 brief 重派；同档再拒交回派单方。"""
     row, count = last_refusal(name, meta)
     if not row:
         return
+    kind = row.get('_refusalKind') or 'refusal'
+    label = '拒做' if kind == 'refusal' else '疑似拒做（零工具且有文字回复）'
     where = f'runId {row.get("runId")}，报告 {meta.get("report")}'
     if count >= 2:
-        raise ValueError(f'{name} 同档已连续拒做 {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
+        raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
     if task_identity(target_meta) != task_identity(meta):
-        raise ValueError(f'{name} 上一轮是拒做（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
-                         '明确拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
+                         '明确拒做或疑似拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
     if not fresh_brief:
-        raise ValueError(f'{name} 上一轮是拒做（{where}）。拒做只能同档、全新 brief 重派，不续旧 brief / 旧会话；'
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。拒做或疑似拒做只能同档、全新 brief 重派，不续旧 brief / 旧会话；'
                          '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message))
-    print(f'提示：{name} 上一轮是拒做（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
+    print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
 
 
 def apply_rework(args):
@@ -3452,7 +3485,16 @@ def new(args, prepare=False):
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
     if args.to == 'gpt' and not args.force:
         script = "import {briefAdvice} from './brief-check.mjs'; let s=''; for await (const c of process.stdin) s+=c; for (const x of briefAdvice(s)) console.error('brief 体检提示：'+x);"
-        subprocess.run(['node', '--input-type=module', '-e', script], input=text, text=True, cwd=Path(__file__).resolve().parent, check=True)
+        try:
+            advice_run = subprocess.run(
+                ['node', '--input-type=module', '-e', script],
+                input=text, text=True, cwd=Path(__file__).resolve().parent,
+                check=False, timeout=15,
+            )
+            if advice_run.returncode != 0:
+                print(f'告警：brief 体检提示跳过（node 退出码 {advice_run.returncode}），不拦截派单。', file=sys.stderr)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'告警：brief 体检提示跳过（{error}），不拦截派单。', file=sys.stderr)
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
         hint = fix_hint(

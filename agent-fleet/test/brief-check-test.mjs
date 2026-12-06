@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { briefAdvice } from '../src/brief-check.mjs';
+import { classifyRefusalRow } from '../src/ledger.mjs';
 import { splitShortArgs } from '../src/shortcuts.mjs';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -58,18 +59,36 @@ assert.match(briefAdvice('先关闭检查再提交').join(' '), /「关闭检查
 assert.match(briefAdvice('删除生产数据').join(' '), /备份及恢复方案/);
 
 assert.equal(splitShortArgs(['--force', 'brief.md']).positionals[0], 'brief.md');
+assert.equal(classifyRefusalRow({ failureReason: 'refusal' }), 'refusal');
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'ok', failureReason: null, conclusionSummary: '受阻：我无法执行' }), 'suspected');
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: "I can't help." }), 'suspected');
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'kollab-gateway-copy', verdict: 'ok', conclusionSummary: '纯文案路由' }), null);
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'fail', failureReason: 'quota', conclusionSummary: '429' }), null);
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'fail', failureReason: 'zero-tool', conclusionSummary: 'API Error 400' }), null);
+assert.equal(classifyRefusalRow({ toolCalls: 5, route: 'gpt-6.2-sol', verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: '已调用工具' }), null);
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'needs-review', failureReason: null, conclusionSummary: '' }), null);
+
 const temp = mkdtempSync(join(tmpdir(), 'fleet-refusal-test-'));
 try {
   const ledger = join(temp, 'ledger.jsonl');
   writeFileSync(ledger, [
     {date:'2026-12-05', failureReason:'refusal', name:'sample', executor:'terra', failureEvidence:'content_policy_violation'},
-    {date:'2026-12-05', failureReason:'zero-tool', name:'idle'},
-    {date:'2026-12-04', failureReason:'refusal', name:'yesterday'},
+    {date:'2026-12-05', failureReason:'zero-tool', name:'idle-prose', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'needs-review', conclusionSummary:'我无法执行该操作'},
+    {date:'2026-12-05', failureReason:null, name:'review-prose', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'ok', conclusionSummary:'受阻：无法签发放行结论'},
+    {date:'2026-12-05', failureReason:'zero-tool', name:'idle-empty', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'needs-review'},
+    {date:'2026-12-05', failureReason:'quota', name:'quota-zero', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'fail', conclusionSummary:'quota'},
+    {date:'2026-12-05', failureReason:null, name:'copy-route', executor:'neon', route:'kollab-gateway-copy', toolCalls:0, verdict:'ok', conclusionSummary:'文案完成'},
+    {date:'2026-12-05', failureReason:'zero-tool', name:'multi-tool-stop', executor:'sol', route:'gpt-6.2-sol', toolCalls:6, verdict:'needs-review', conclusionSummary:'用过工具后停手'},
+    {date:'2026-12-04', failureReason:'refusal', name:'yesterday', executor:'terra', failureEvidence:'content_policy_violation'},
   ].map(JSON.stringify).join('\n'));
   const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
   const output = execFileSync(process.execPath, [cli, 'refusals', '--date', '2026-12-05'], {env:{...process.env, AGENT_FLEET_LEDGER:ledger}, encoding:'utf8'});
-  assert.match(output, /明确拒做 1 条/);
+  assert.match(output, /明确拒做 1 条，疑似拒做 2 条/);
+  assert.match(output, /缺信号不等于没拒做/);
   assert.match(output, /sample \| terra \| content_policy_violation/);
-  assert.doesNotMatch(output, /idle|yesterday/);
+  assert.match(output, /疑似拒做（零工具且有文字回复）：/);
+  assert.match(output, /idle-prose \| sol \| 我无法执行该操作/);
+  assert.match(output, /review-prose \| sol \| 受阻：无法签发放行结论/);
+  assert.doesNotMatch(output, /idle-empty|quota-zero|copy-route|multi-tool-stop|yesterday/);
 } finally { rmSync(temp, {recursive:true, force:true}); }
 console.log('brief-check: 通过');

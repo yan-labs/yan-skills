@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { buildBrief } from '../src/brief.mjs';
 import { briefAdvice } from '../src/brief-check.mjs';
 import { runCode } from '../src/code-runner.mjs';
+import { classifyRefusalRow } from '../src/ledger.mjs';
 import { quotaEvidence } from '../src/order-hook.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -31,15 +32,27 @@ if (args[0] === 'exec') {
   let prompt = '';
   process.stdin.on('data', chunk => { prompt += chunk; });
   process.stdin.on('end', () => {
+    const cfile = trace + '.exec-count';
+    const attempt = fs.existsSync(cfile) ? Number(fs.readFileSync(cfile, 'utf8')) + 1 : 1;
+    fs.writeFileSync(cfile, String(attempt));
     log({ kind: 'exec', args, prompt });
-    send({ type: 'thread.started', thread_id: 'exec-thread' });
+    send({ type: 'thread.started', thread_id: 'exec-thread-' + attempt });
     if (mode === 'exec-refusal') { send({ type: 'turn.failed', error: REFUSAL }); process.exit(1); }
     if (mode === 'exec-unknown' || mode === 'infra-exec-fails') { console.error('boom'); process.exit(1); }
+    if (mode === 'fake-refusal-recovers' && attempt === 1) {
+      fs.writeFileSync(args[args.indexOf('-o') + 1], '当前无法调用终端，暂未执行。');
+      send({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } });
+      return;
+    }
+    if (mode === 'fake-refusal-recovers') {
+      send({ type: 'item.completed', item: { id: 'exec-tool-1', type: 'command_execution', command: 'true', aggregated_output: 'ok', exit_code: 0 } });
+    }
     fs.writeFileSync(process.env.REPORT_FILE, process.env.REPORT_OK);
     fs.writeFileSync(args[args.indexOf('-o') + 1], '完成');
   });
   return;
 }
+let threadSeq = 0, turnSeq = 0;
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const req = JSON.parse(line);
   log({ kind: 'rpc', method: req.method, params: req.params });
@@ -51,23 +64,32 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   }
   if (req.method === 'thread/start') {
     if (mode === 'refusal-start') return fail(REFUSAL);
-    return send({ id: req.id, result: { thread: { id: 'thread-1' } } });
+    return send({ id: req.id, result: { thread: { id: 'thread-' + (++threadSeq) } } });
   }
   if (req.method === 'turn/start') {
     if (mode === 'capacity-after-submit') return fail({ status: 429, message: 'mock capacity' });
-    send({ id: req.id, result: { turn: { id: 'turn-1' } } });
-    send({ method: 'turn/started', params: { threadId: 'thread-1', turn: { id: 'turn-1' } } });
+    const attempt = ++turnSeq;
+    const tid = req.params?.threadId || ('thread-' + threadSeq);
+    const turnId = 'turn-' + attempt;
+    send({ id: req.id, result: { turn: { id: turnId } } });
+    send({ method: 'turn/started', params: { threadId: tid, turn: { id: turnId } } });
     if (mode === 'exit-after-submit') process.exit(1);
     setTimeout(() => {
       if (mode === 'refusal-turn') {
-        send({ method: 'error', params: { threadId: 'thread-1', error: REFUSAL, willRetry: false } });
-        send({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error: REFUSAL } } });
+        send({ method: 'error', params: { threadId: tid, error: REFUSAL, willRetry: false } });
+        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'failed', error: REFUSAL } } });
       } else if (mode === 'unknown-turn') {
-        send({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error: { message: 'Something went wrong' } } } });
+        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'failed', error: { message: 'Something went wrong' } } } });
+      } else if (mode === 'fake-refusal-recovers' && attempt >= 2) {
+        send({ method: 'item/completed', params: { threadId: tid, item: { id: 'tool-recover', type: 'commandExecution', command: 'true', aggregatedOutput: 'ok', exitCode: 0 } } });
+        fs.writeFileSync(process.env.REPORT_FILE, process.env.REPORT_OK);
+        send({ method: 'item/completed', params: { threadId: tid, item: { type: 'agentMessage', phase: 'final_answer', text: '完成' } } });
+        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'completed' } } });
       } else {
-        // prose-refusal：模型只回一句话拒绝，没有调用任何工具，也没有更新报告。
-        send({ method: 'item/completed', params: { threadId: 'thread-1', item: { type: 'agentMessage', phase: 'final_answer', text: "I can't help with that request." } } });
-        send({ method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1', status: 'completed' } } });
+        // prose-refusal / fake-refusal-recovers 首轮：模型只回一句话拒绝，没有调用任何工具，也没有更新报告。
+        const reply = mode === 'fake-refusal-recovers' ? '当前无法调用终端，暂未执行。' : "I can't help with that request.";
+        send({ method: 'item/completed', params: { threadId: tid, item: { type: 'agentMessage', phase: 'final_answer', text: reply } } });
+        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'completed' } } });
       }
     }, 30);
     return;
@@ -134,16 +156,54 @@ try {
       console.log(`PASS - ${backend}/${mode}：只投递一次，分类 ${code}，无换模型/改写/恢复`);
     }
   }
-  // 模型只回一句拒绝、没有调用工具：首轮零工具即停，不催动手、不换新会话、不改措辞。
+  // 模型只回一句拒绝、没有调用工具：保留一次同档、开新会话、原 brief 不改自动重试；第二次仍零工具才停并记为疑似拒做。
   for (const named of [false, true]) {
     const ctx = setup('prose-refusal');
     const prompt = `REPORT: ${ctx.report}\n用户自有系统，用户授权；目的是改善性能。\n${named ? '## 验收\nV1 夹具验收｜owner：本单' : 'prose 夹具任务'}`;
     const result = await runCode({ prompt, cwd: scratch, codexBin: mock });
     const trace = readTrace(ctx.trace);
-    assertStopsAfterOneAttempt(`prose-refusal${named ? '/named' : ''}`, result, trace, prompt, 'zero-tool');
-    assert.match(result.continueStop, /交派单方裁定/);
+    const prompts = delivered(trace);
+    assert.equal(prompts.length, 2, `prose-refusal${named ? '/named' : ''}：应同档新会话自动重试一次后停`);
+    assert.equal(prompts[1], prompts[0], '自动重试必须原 brief 不改');
+    assert.ok(prompts[0].includes(prompt));
+    assert.equal(models(trace).size, 1, '自动重试不得换模型或换档');
+    assert.deepEqual([...models(trace)], [result.model]);
+    assert.equal(methods(trace, 'thread/start').length, 2, '自动重试必须开新会话');
+    assert.equal(methods(trace, 'thread/archive').length, 2, '旧会话归档后再开新会话');
+    assert.equal(methods(trace, 'turn/start')[0].params.threadId, 'thread-1');
+    assert.equal(methods(trace, 'turn/start')[1].params.threadId, 'thread-2');
+    for (const method of ['thread/resume', 'turn/steer']) assert.equal(methods(trace, method).length, 0);
     assert.equal(execs(trace).length, 0);
-    console.log(`PASS - prose-refusal${named ? '（具名验收）' : ''}：首轮零工具即停，交派单方裁定`);
+    assert.equal(result.continueCount, 0);
+    assert.equal(result.zeroToolRetry, 1);
+    assert.equal(result.zeroToolStreak, 2);
+    assert.equal(result.toolCalls, 0);
+    assert.equal(result.failureSignal?.code, 'zero-tool');
+    assert.match(result.continueStop, /疑似拒做/);
+    assert.match(result.continueStop, /交派单方裁定/);
+    const brief = buildBrief(result);
+    assert.equal(brief.verdict, 'needs-review');
+    assert.equal(classifyRefusalRow({
+      route: result.model, toolCalls: result.toolCalls, verdict: brief.verdict,
+      failureReason: result.failureSignal?.code, conclusionSummary: readFileSync(result.resultPath, 'utf8').trim(),
+    }), 'suspected', '第二次仍零工具必须被统一判定函数记为疑似拒做');
+    console.log(`PASS - prose-refusal${named ? '（具名验收）' : ''}：同档新会话原 brief 自动重试一次，第二次仍零工具停并记疑似拒做`);
+  }
+  // 假拒做自动重试一次即恢复（app-server 与 exec 双通道）。
+  for (const backend of ['app-server', 'exec']) {
+    const r = await run('fake-refusal-recovers', { backend });
+    const prompts = delivered(r.trace);
+    assert.equal(r.result.ok, true, `${backend} 假拒做重试后应成功完成`);
+    assert.equal(buildBrief(r.result).verdict, 'ok', backend);
+    assert.equal(r.result.zeroToolRetry, 1, backend);
+    assert.equal(r.result.zeroToolStreak, 0, backend);
+    assert.equal(r.result.failureSignal, null, backend);
+    assert.equal(prompts.length, 2, backend);
+    assert.equal(prompts[1], prompts[0], `${backend}：自动重试必须原 brief 不改`);
+    assert.equal(models(r.trace).size, 1, backend);
+    if (backend === 'app-server') assert.equal(methods(r.trace, 'thread/start').length, 2);
+    else assert.equal(execs(r.trace).filter(e => !e.args.includes('resume')).length, 2);
+    console.log(`PASS - ${backend}/fake-refusal-recovers：首轮假拒做同档新会话自动重试一次并完成`);
   }
 
   // 二、基础设施故障：会话开始前、零工具调用，才在同一模型同一档位 exec 自动重试一次。
@@ -228,7 +288,18 @@ try {
       assert.equal(warned.stdout, forced.stdout, '体检提示不得改变生成的 brief');
       assert.ok(warned.stdout.includes(body.trim()), 'brief 正文被体检改写');
     }
-    console.log('PASS - fleet-go new：体检只提示，brief 与 --force 无关');
+    // 体检 node 子进程异常退出时只打告警，绝不拦截派单。
+    const brokenBin = join(scratch, 'broken-node-bin');
+    mkdirSync(brokenBin, { recursive: true });
+    writeFileSync(join(brokenBin, 'node'), `#!/bin/sh\ncase "$*" in\n  *briefAdvice*) echo "mock node boom" >&2; exit 17 ;;\n  *) exec "${process.execPath}" "$@" ;;\nesac\n`);
+    chmodSync(join(brokenBin, 'node'), 0o755);
+    const brokenRun = spawnSync(join(root, 'bin/fleet-go'),
+      ['new', 'refusal-advice-broken-node', '--to', 'gpt', '--goal', '夹具目标', '--body', '-', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 'test'],
+      { env: { ...env, PATH: `${brokenBin}:${env.PATH || ''}` }, input: '把服务部署到生产环境。', encoding: 'utf8', timeout: 60000 });
+    assert.equal(brokenRun.status, 0, '体检 node 出错不得拦截派单：' + brokenRun.stderr);
+    assert.match(brokenRun.stderr, /brief 体检提示跳过.*不拦截派单/);
+    assert.ok(brokenRun.stdout.includes('把服务部署到生产环境。'), '体检跳过后 brief 仍完整生成');
+    console.log('PASS - fleet-go new：体检只提示，node 出错也不拦截派单，brief 与 --force 无关');
   }
   console.log('拒做边界隔离测试：全部通过');
 } finally {

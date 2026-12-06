@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { briefAdvice } from '../src/brief-check.mjs';
-import { readLedger, redactLedgerText } from '../src/ledger.mjs';
+import { classifyRefusalRow, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -883,9 +883,22 @@ async function main() {
         const { flags } = splitShortArgs(rest);
         const date = flags.date || new Intl.DateTimeFormat('en-CA', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).format(new Date());
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('日期应为 YYYY-MM-DD');
-        const rows = readLedger().filter(row => row.date === date && row.failureReason === 'refusal');
-        console.log(`${date} 明确拒做 ${rows.length} 条（账本按启动日期；证据可能为脱敏摘要）：`);
-        for (const row of rows) console.log(`${redactLedgerText(row.name) || '未知'} | ${redactLedgerText(row.executor) || '未知'} | ${redactLedgerText(row.failureEvidence) || '原话未记录'}`);
+        const explicit = [], suspected = [];
+        for (const row of readLedger()) {
+          if (row.date !== date) continue;
+          const kind = classifyRefusalRow(row);
+          if (kind === 'refusal') explicit.push(row);
+          else if (kind === 'suspected') suspected.push(row);
+        }
+        console.log(`${date} 明确拒做 ${explicit.length} 条，疑似拒做 ${suspected.length} 条（账本按启动日期；缺信号不等于没拒做，逐条由派单方判断；证据可能为脱敏摘要）：`);
+        if (explicit.length) {
+          console.log('明确拒做：');
+          for (const row of explicit) console.log(`${redactLedgerText(row.name) || '未知'} | ${redactLedgerText(row.executor) || '未知'} | ${redactLedgerText(row.failureEvidence || row.conclusionSummary) || '原话未记录'}`);
+        }
+        if (suspected.length) {
+          console.log('疑似拒做（零工具且有文字回复）：');
+          for (const row of suspected) console.log(`${redactLedgerText(row.name) || '未知'} | ${redactLedgerText(row.executor) || '未知'} | ${redactLedgerText(row.conclusionSummary || row.failureEvidence) || '原话未记录'}`);
+        }
         break;
       }
       case 'research':

@@ -464,8 +464,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         metadata.steerCount++; log(fleetEvent(FLEET_EVENTS.STEER)); record();
         continue;
       } catch (error) {
+        if (completed) { offsetQueue.unshift(text); return; }
         // A submitted turn may already have external effects. Keep the RPC
-        // error authoritative, including when completion races its response.
+        // error authoritative when the turn is still active.
         steerError = error;
         await interrupt();
         return;
@@ -690,7 +691,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
   // Zero-tool stalls are independent of shared worktree changes and stale wait text. A manager with live children is not exempt:
   // a turn that used no tool and left the report unchanged may be a refusal, so it stops for the dispatcher instead of being nudged.
+  // Non-manager first-turn zero-tool stalls retain one automatic retry in a fresh session with the exact original brief unchanged.
   let zeroToolStreak = 0, turnReport = '';
+  let zeroToolRetried = false;
   let idleNudged = false;
   const currentHold = () => {
     if (!guardEnabled || stopping) return null;
@@ -704,7 +707,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     try { turnReport = reportPath ? readFileSync(resolve(workdir, reportPath), 'utf8') : ''; }
     catch { turnReport = ''; }
   };
-  const zeroToolReason = '本轮未用工具且报告未更新，无进展停续做，交派单方裁定';
+  const zeroToolReason = '本轮未用工具且报告未更新，疑似拒做，无进展停续做，交派单方裁定';
+  const zeroToolRetryStopReason = '连续两次零工具且报告未更新，疑似拒做，无进展停续做，交派单方裁定';
+  const isZeroToolStopReason = reason => reason === zeroToolReason || reason === zeroToolRetryStopReason;
   const zeroToolStop = state => {
     if (turnUsedTool) idleNudged = false;
     zeroToolStreak = !turnUsedTool && !state.externalWait?.waiting &&
@@ -712,9 +717,28 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     metadata.zeroToolStreak = zeroToolStreak;
     return zeroToolStreak > 0;
   };
+  const retryZeroTool = state => {
+    if (zeroToolRetried || resume || currentHold()) return false;
+    if (metadata.numTurns !== 1 || metadata.toolCalls !== 0) return false;
+    if (!String(state.finalReply || '').trim()) return false;
+    zeroToolRetried = true;
+    metadata.zeroToolRetry = (metadata.zeroToolRetry || 0) + 1;
+    metadata.zeroToolOldThread = metadata.threadId;
+    delete metadata.continueStop;
+    stagnant = acceptanceStagnant = 0;
+    previous = undefined;
+    lastAcceptance = state;
+    handoffBaseline = state.report;
+    previousCommandEvidence = commandEvidence.size;
+    reportRecoveryPrompt = null;
+    idleNudged = false;
+    log('[codex] 首轮零工具停手：同档新开一次会话，原 brief 不改自动重试');
+    record();
+    return true;
+  };
   const settleZeroTool = () => {
     metadata.continueRequired = true;
-    metadata.continueStop = zeroToolReason;
+    metadata.continueStop = zeroToolRetried ? zeroToolRetryStopReason : zeroToolReason;
     log(fleetEvent(FLEET_EVENTS.BLOCKED));
     record();
   };
@@ -956,7 +980,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       try {
         await connect(resume);
         const initialStageHint = stageResumeNote();
-        let nextPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+        const originalPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+        let nextPrompt = originalPrompt;
         if (resumedFrom) {
           const pendingYield = readYield(resumedFrom);
           if (pendingYield && !pendingYield.resolvedAt) {
@@ -1083,7 +1108,15 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             if (!activeChild) wakePrompt = nextPrompt;
             continue;
           }
-          if (offsetQueue.length) break;
+          if (offsetQueue.length) {
+            const replies = offsetQueue.splice(0);
+            for (const text of replies) pendingAsks.delete(text);
+            zeroToolStreak = 0;
+            nextPrompt = replies.join('\n\n');
+            if (!activeChild) wakePrompt = nextPrompt;
+            log('[codex] say: 在回合边界投递到下一轮');
+            continue;
+          }
           const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner, progressExtra());
           state.finalReply = readFileSync(resultPath, 'utf8');
           metadata.reportConclusion = state.conclusion;
@@ -1091,7 +1124,21 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           if (/^(?:阻塞|受阻)/.test(state.conclusion)) log(fleetEvent(FLEET_EVENTS.BLOCKED));
           checkProgress(state);
           const stalled = zeroToolStop(state);
+          const startFreshZeroToolRetry = async () => {
+            await archive();
+            metadata.threadId = metadata.sessionId = null;
+            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+            metadata.threadId = metadata.sessionId = fresh.thread.id;
+            archived = false;
+            activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null;
+            nextPrompt = originalPrompt;
+            record();
+          };
           if (stalled && namedZeroPending(state)) {
+            if (retryZeroTool(state)) {
+              await startFreshZeroToolRetry();
+              continue;
+            }
             settleZeroTool();
             break;
           }
@@ -1123,6 +1170,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           }
           metadata.continueRequired = missing.length > 0;
           if (metadata.continueRequired && stalled) {
+            if (retryZeroTool(state)) {
+              await startFreshZeroToolRetry();
+              continue;
+            }
             settleZeroTool();
             break;
           }
@@ -1166,7 +1217,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       metadata.backend = 'codex-exec';
       let session = metadata.threadId;
       const execStageHint = stageResumeNote();
-      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n'));
+      const originalExecPrompt = [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
       do {
         resetTurn();
         writeFileSync(resultPath, '');
@@ -1315,7 +1367,17 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         if (syncStageProgress(stages, state).changed) persistStages();
         checkProgress(state);
         const stalled = zeroToolStop(state);
+        const startFreshExecZeroToolRetry = async () => {
+          await archive();
+          session = metadata.threadId = metadata.sessionId = null;
+          nextPrompt = originalExecPrompt;
+          record();
+        };
         if (stalled && namedZeroPending(state)) {
+          if (retryZeroTool(state)) {
+            await startFreshExecZeroToolRetry();
+            continue;
+          }
           settleZeroTool();
           break;
         }
@@ -1338,6 +1400,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
         metadata.continueRequired = missing.length > 0;
         if (metadata.continueRequired && stalled) {
+          if (retryZeroTool(state)) {
+            await startFreshExecZeroToolRetry();
+            continue;
+          }
           settleZeroTool();
           break;
         }
@@ -1429,8 +1495,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     }
   } else if (!result.trim()) {
     failureSignal = makeFailureSignal({ code: 'empty-result', raw: 'Codex 没有写出结果', source: 'code-runner' });
-  } else if (metadata.continueStop === NO_PROGRESS_STOP || metadata.continueStop === zeroToolReason) {
-    failureSignal = makeFailureSignal({ code: metadata.continueStop === zeroToolReason ? 'zero-tool' : 'no-progress', raw: metadata.continueStop, source: 'code-runner' });
+  } else if (metadata.continueStop === NO_PROGRESS_STOP || isZeroToolStopReason(metadata.continueStop)) {
+    failureSignal = makeFailureSignal({ code: isZeroToolStopReason(metadata.continueStop) ? 'zero-tool' : 'no-progress', raw: metadata.continueStop, source: 'code-runner' });
   }
   metadata.failureSignal = failureSignal;
   record({ failureSignal });
