@@ -25,18 +25,29 @@ try {
     image=output.hookSpecificOutput?.updatedToolOutput.file ?? {type:'image/png',base64:Buffer.alloc(1024).toString('base64')};
   }
   assert.deepEqual(await compressReadImage({tool_response:{type:'text'}}),{});
+  const mcp = {content:[{type:'text',text:'screenshot'},{type:'image',data:png.toString('base64'),mimeType:'image/png'}]};
+  const result = await compressReadImage({tool_response:mcp});
+  if (process.platform === 'darwin') {
+    assert.equal(result.hookSpecificOutput.updatedToolOutput.content[0].text,'screenshot');
+    assert.equal(result.hookSpecificOutput.updatedToolOutput.content[1].mimeType,'image/jpeg');
+    assert.ok(result.hookSpecificOutput.updatedToolOutput.content[1].data.length <= 1_000_000);
+    const anthropic = await compressReadImage({tool_response:[{type:'image',source:{type:'base64',media_type:'image/png',data:png.toString('base64')}}]});
+    assert.equal(anthropic.hookSpecificOutput.updatedToolOutput[0].source.media_type,'image/jpeg');
+  }
+  const direct = JSON.stringify({message:{content:[{type:'image',source:{type:'base64',data:'abc'}}]}});
+  assert.equal(trimTranscript(direct).removed,1);
   assert.ok(isImageOverflow('Request too large (max 32MB). Accumulated images and attachments in the conversation'));
   assert.ok(!isImageOverflow('Request too large (max 32MB). Other error'));
   const id='12345678-1234-4123-8123-123456789abc';
   const rows=Array.from({length:30},(_,i)=>({uuid:String(i),message:{role:'user',content:[{type:'tool_result',tool_use_id:'t'+i,content:[{type:'text',text:'text-'+i},{type:'image',source:{type:'base64',data:image.base64,media_type:image.type}}]}]},toolUseResult:{type:'image',file:{base64:image.base64}}}));
   const original=rows.map(x=>JSON.stringify(x)).join('\n')+'\n';
-  const trimmed=trimTranscript(original);assert.equal(trimmed.removed,28);
+  const trimmed=trimTranscript(original);assert.equal(trimmed.removed,27);
   const parsed=trimmed.text.trim().split('\n').map(JSON.parse);
   assert.equal(parsed[0].message.content[0].content[0].text,'text-0');
   assert.equal(parsed[29].message.content[0].content[1].type,'image');
   assert.ok(Buffer.byteLength(trimmed.text)<32*1024*1024);
   const config=join(dir,'config'), project=join(config,'projects','test'); await mkdir(project,{recursive:true});
-  const session=join(project,id+'.jsonl');await writeFile(session,original);assert.equal(await recoverImageSession(config,id),28);assert.equal(await readFile(session,'utf8'),trimmed.text);
+  const session=join(project,id+'.jsonl');await writeFile(session,original);assert.equal(await recoverImageSession(config,id),27);assert.equal(await readFile(session,'utf8'),trimmed.text);
   assert.equal(await recoverImageSession(config,'../../bad'),0);
   const oldHome=process.env.HOME, oldRuns=process.env.AGENT_FLEET_RUNS_DIR;
   process.env.HOME=dir; process.env.AGENT_FLEET_RUNS_DIR=join(dir,'runs'); process.env.FLEET_IMAGE_TEST_KEY='fake';

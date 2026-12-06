@@ -15,7 +15,7 @@ let q=query({prompt:'Read image',options});
 try{
   for await(const m of q){if(m.session_id)sessionId=m.session_id;if(m.type==='result'){assert.equal(m.is_error,false);assert.equal(m.subtype,'success')}}
   q.close();
-  assert.ok(await recoverImageSession(dir+'/config',sessionId)>=28);
+  assert.ok(await recoverImageSession(dir+'/config',sessionId)>=27);
   q=query({prompt:'Continue the task',options:{...options,resume:sessionId}});
   let resumed;for await(const m of q)if(m.type==='result')resumed=m;
   assert.equal(resumed?.is_error,false);assert.equal(resumed?.session_id,sessionId);

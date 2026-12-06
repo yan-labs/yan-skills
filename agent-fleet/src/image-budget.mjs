@@ -11,8 +11,7 @@ const MAX_EDGE = 1568;
 
 // Read returns its own structured image object; PostToolUse must replace that
 // object, not the Anthropic content block or a string.
-export async function compressReadImage(input) {
-  const response = input?.tool_response;
+async function compressFile(response) {
   const file = response?.file;
   if (response?.type !== 'image' || typeof file?.base64 !== 'string') return {};
   const dims = file.dimensions || {};
@@ -46,23 +45,52 @@ export function isImageOverflow(text) {
   return /Request too large \(max 32MB\).*Accumulated images and attachments/is.test(String(text));
 }
 
+// MCP tools return image blocks as {type, data, mimeType}; some tools use
+// Anthropic content blocks instead. Preserve all accompanying text and metadata.
+export async function compressReadImage(input) {
+  const response = input?.tool_response;
+  if (response?.type === 'image' && response.file) return compressFile(response);
+  async function convert(value) {
+    if (Array.isArray(value)) return Promise.all(value.map(convert));
+    if (!value || typeof value !== 'object') return value;
+    const mcp = value.type === 'image' && typeof value.data === 'string';
+    const anthropic = value.type === 'image' && value.source?.type === 'base64' && typeof value.source.data === 'string';
+    if (mcp || anthropic) {
+      const file = { base64: mcp ? value.data : value.source.data, type: mcp ? value.mimeType : value.source.media_type };
+      const result = await compressFile({type:'image', file});
+      const updated = result.hookSpecificOutput?.updatedToolOutput?.file;
+      if (!updated) return value;
+      return mcp ? {...value, data:updated.base64, mimeType:updated.type} : {...value, source:{...value.source, data:updated.base64, media_type:updated.type}};
+    }
+    if (!Array.isArray(value.content)) return value;
+    return {...value, content:await convert(value.content)};
+  }
+  const updated = await convert(response);
+  if (JSON.stringify(updated) === JSON.stringify(response)) return {};
+  return {hookSpecificOutput:{hookEventName:'PostToolUse', updatedToolOutput:updated}};
+}
+
 // Only the session whose SDK process has finished may be changed. Keep the
-// newest two image blocks, text and message ids, including tool-result links.
-export function trimTranscript(text, keep = 2) {
+// newest three image blocks, text and message ids, including tool-result links.
+export function trimTranscript(text, keep = 3) {
   const rows = text.split('\n');
   const parsed = rows.map(line => line ? JSON.parse(line) : null);
   const images = [];
   for (const row of parsed) {
     const content = row?.message?.content;
     if (!Array.isArray(content)) continue;
-    for (const block of content) {
-      if (block?.type !== 'tool_result' || !Array.isArray(block.content)) continue;
-      for (let i = 0; i < block.content.length; i++) if (block.content[i]?.type === 'image') images.push({ row, block, i });
-    }
+    const collect = blocks => {
+      for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        if (block?.type === 'image') images.push({ row, blocks, i });
+        else if (block?.type === 'tool_result' && Array.isArray(block.content)) collect(block.content);
+      }
+    };
+    collect(content);
   }
   const remove = images.slice(0, Math.max(images.length ? 1 : 0, images.length - keep));
-  for (const {row, block, i} of remove) {
-    block.content[i] = { type: 'text', text: '[Earlier image removed to recover session; reread the source file if needed.]' };
+  for (const {row, blocks, i} of remove) {
+    blocks[i] = { type: 'text', text: '[Earlier image removed to recover session; reread the source file if needed.]' };
     if (row.toolUseResult?.type === 'image') row.toolUseResult = { type: 'text', file: { content: '[Earlier image removed to recover session.]', numLines: 1, startLine: 1, totalLines: 1 } };
   }
   return { text: parsed.map(row => row === null ? '' : JSON.stringify(row)).join('\n'), removed: remove.length };

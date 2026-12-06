@@ -111,7 +111,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
     // 启动时跑什么进程,等于直接把密钥递出去,且不需要模型配合。本工具从不传
     // mcpServers,所以关掉它不损失任何现有能力。
     strictMcpConfig: true,
-    hooks: { PostToolUse: [{ matcher: 'Read', hooks: [compressReadImage] }] },
+    hooks: { PostToolUse: [{ hooks: [compressReadImage] }] },
     ...(maxTurns ? { maxTurns } : {}),
     ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     // 见上方 DEFAULT_EXECUTOR_SYSTEM_PROMPT 的注释:用 preset+append 叠加,不替换 Claude Code
@@ -333,7 +333,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let lastSessionId = resume ?? null;
   const retryDelays = networkRetryDelays();
   let networkRetries = 0;
-  let imageRecoveryAttempted = false;
+  let imageRecoveryCount = 0;
   const startQuery = (input, session) => {
     currentInput = input;
     currentSession = session;
@@ -607,12 +607,12 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       }
 
       const imageError = sdkError?.message || (finalResult?.is_error ? ((finalResult.errors ?? []).join('; ') || finalResult.result || '') : '');
-      if (!stopping() && !imageRecoveryAttempted && lastSessionId && isImageOverflow(imageError)) {
-        imageRecoveryAttempted = true;
+      if (!stopping() && imageRecoveryCount < 20 && lastSessionId && isImageOverflow(imageError)) {
+        imageRecoveryCount++;
         try {
           const removed = await recoverImageSession(options.env.CLAUDE_CONFIG_DIR, lastSessionId);
           if (removed) {
-            log(`[image-recovery] removed ${removed} older image blocks; resuming session once`);
+            log(`[image-recovery] removed ${removed} older image blocks; resuming session (${imageRecoveryCount}/20)`);
             finalResult = null;
             assistantText = { messageId: null, text: '' };
             startQuery('先核对已完成工作和外部操作，继续原任务；较早图片已从上下文移除，必要时重新读取源文件。', lastSessionId);
