@@ -88,9 +88,79 @@ export function executorOf(model = '', resolved = '') {
 }
 
 const NON_TOOL_ROUTES = new Set(['agy', 'jev', 'kollab-gateway-copy', 'kollab-gateway-bulk']);
+const REFUSAL_NON_TOOL_ROUTES = new Set([...NON_TOOL_ROUTES, 'kollab-gateway-research']);
+const REFUSAL_NON_REFUSAL_REASONS = new Set([
+  'quota', 'capacity', 'auth', 'env-tool', 'env-location', 'network', 'timeout',
+  'stopped', 'external-wait', 'zombie', 'program-bug', 'empty-result', 'unknown',
+]);
 const TOOL_ITEM_RE = /^(?:commandExecution|mcpToolCall|dynamicToolCall|fileChange|webSearch|collabAgentToolCall|command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/;
 // 报告结论首行约定的单一判定词（不扫正文关键词）。
 const BRIEF_UNCLEAR_HEAD_WORD = /^需裁定(?:$|[：:，,。\s（(])/;
+
+/**
+ * 单行拒做 / 疑似拒做判定（供 `classifyRefusalRows` 任务级判定复用）：
+ * - 'refusal'：明确结构化拒做（failureReason === 'refusal'）。
+ * - 'suspected'：疑似拒做（零工具且有文字回复）：
+ *   排除纯文本无工具路由、进程/SDK 报错（verdict === 'fail'）、停止/换棒终态（stopped/handoff）
+ *   以及明确的非拒做技术/外部原因；
+ *   严格要求零工具（`toolCalls === 0`，或未记录 `toolCalls` 且 `failureReason === 'zero-tool'`）
+ *   且有文字回复（`conclusionSummary` 非空，或 `failureReason === 'zero-tool'` 且 `failureEvidence` 非空）。
+ * - null：非拒做。
+ */
+export function classifyRefusalRow(row) {
+  if (!row || typeof row !== 'object') return null;
+  const reason = row.failureReason ?? null;
+  if (reason === 'refusal') return 'refusal';
+  const route = String(row.route ?? '').trim();
+  if (route && REFUSAL_NON_TOOL_ROUTES.has(route)) return null;
+  if (row.verdict === 'fail' || row.outcome === 'stopped' || row.outcome === 'handoff') return null;
+  if (reason && REFUSAL_NON_REFUSAL_REASONS.has(reason)) return null;
+  const zeroTool = row.toolCalls === 0 || (row.toolCalls == null && reason === 'zero-tool');
+  if (!zeroTool) return null;
+  const textReply = String(row.conclusionSummary ?? '').trim();
+  if (textReply) return 'suspected';
+  if (reason === 'zero-tool' && String(row.failureEvidence ?? '').trim()) return 'suspected';
+  return null;
+}
+
+/**
+ * 统一的任务级拒做 / 疑似拒做判定（单处定义，供 `fleet refusals` 与 `fleet-go` 拒做门禁共用）：
+ * 按 `taskId`（缺省时按 `name`）分组，组内按 `startedAt` 升序排列：
+ * - 明确拒做（`failureReason === 'refusal'`）始终返回 `'refusal'`，不受此前运行影响。
+ * - 疑似拒做（零工具且有文字回复）若同一任务更早的运行已有 `toolCalls > 0`，
+ *   说明任务已动过工具（常见于完成后再次唤醒只回话），不算疑似，返回 `null`。
+ * 返回与输入 `rows` 等长、下标一一对应的判定数组。
+ */
+export function classifyRefusalRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  const results = new Array(rows.length).fill(null);
+  const groups = new Map();
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx];
+    const taskId = typeof row?.taskId === 'string' && row.taskId.trim() ? row.taskId.trim() : null;
+    const name = typeof row?.name === 'string' && row.name.trim() ? row.name.trim() : null;
+    const key = taskId ? `task:${taskId}` : (name ? `name:${name}` : `row:${idx}`);
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+    }
+    list.push({ row, idx });
+  }
+  for (const entries of groups.values()) {
+    entries.sort((a, b) => (Date.parse(a.row?.startedAt) || 0) - (Date.parse(b.row?.startedAt) || 0));
+    let hadToolUse = false;
+    for (const { row, idx } of entries) {
+      const kind = classifyRefusalRow(row);
+      if (kind === 'refusal') results[idx] = 'refusal';
+      else if (kind === 'suspected') results[idx] = hadToolUse ? null : 'suspected';
+      if (typeof row?.toolCalls === 'number' && Number.isFinite(row.toolCalls) && row.toolCalls > 0) {
+        hadToolUse = true;
+      }
+    }
+  }
+  return results;
+}
 
 /** 失败原因分类(旧兼容字段):纯映射自结构化 classifyFailureReason,不扫自由文本/stdout/日志;成功与部分完成不分类。 */
 export function classifyFailure(rec) {
@@ -169,7 +239,7 @@ export function classifyFailureReason(rec, {
     return brief.verdictReason;
   }
   if (rec?.stopReason === 'refusal' || brief.stopReason === 'refusal') return 'refusal';
-  if ((rec?.zeroToolStreak ?? brief.zeroToolStreak ?? 0) >= 2) return 'zero-tool';
+  if ((rec?.zeroToolStreak ?? brief.zeroToolStreak ?? 0) >= 1) return 'zero-tool';
   if (acceptance && (acceptance.failed > 0 || acceptance.missing > 0)) return 'acceptance-gap';
   if (rec?.noProgress === true || brief.noProgress === true || (rec?.continueStop ?? brief.continueStop) === NO_PROGRESS_STOP) {
     return 'acceptance-gap';

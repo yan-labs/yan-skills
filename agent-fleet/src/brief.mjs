@@ -226,7 +226,7 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
     } else if (pending === 'external' || pending === 'downstream' || result?.externalWait?.waiting || result?.yield?.type === 'park' || result?.yield?.external) {
       failureSignal = makeFailureSignal({ code: 'external-wait', raw: result?.externalWait?.reason || pending || 'external-wait', source: 'verdict' });
     } else if (noProgressStop) {
-      failureSignal = makeFailureSignal({ code: result?.zeroToolStreak >= 2 ? 'zero-tool' : 'no-progress', raw: result?.continueStop || '无进展停续做', source: 'verdict' });
+      failureSignal = makeFailureSignal({ code: result?.zeroToolStreak >= 1 ? 'zero-tool' : 'no-progress', raw: result?.continueStop || '无进展停续做', source: 'verdict' });
     } else if (judged.reasonCode) {
       failureSignal = makeFailureSignal({ code: judged.reasonCode, raw: judged.note || judged.reasonCode, source: 'verdict' });
     } else if (acceptance && (acceptance.counts?.failed > 0 || acceptance.counts?.missing > 0)) {
