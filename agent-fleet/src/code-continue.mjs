@@ -579,16 +579,224 @@ export function syncStageProgress(stages, state = null) {
   };
 }
 
-export function reportContinuation(state, stages = null) {
+const CRITERIA_HEADING_RE = /^#{2,3}[ \t]+(?:完成标准|做到什么算完成|验收标准|交付标准|完成条件|验收)(?:[ \t]*[（(][^）)\r\n]*[）)])?[ \t]*$/;
+const CRITERIA_LABEL_RE = /^(?:完成标准|做到什么算完成|验收标准|交付标准|完成条件)[：:][ \t]*(.*)$/;
+const CRITERIA_LIST_ITEM_RE = /^[ \t]*(?:[-*+]|\d+[.、)）]|[（(]\d+[）)])[ \t]+(?:\[[ xX]\][ \t]+)?(.+)$/;
+const CRITERIA_META_ONLY_RE = /^(?:结论首行|报告用|报告以|报告大白话|报告首段|改动保持精简|报告写到|无|暂无|见上|同上)/;
+const CRITERIA_NEG_CLAUSE_RE = /^(?:不|不要|不用|无需|无须|禁止|不得|不做|未授权不|切勿|勿|派单方(?:来|负责)?)/;
+const CRITERIA_EN_STOP = new Set(['the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'are', 'was', 'were', 'been', 'has', 'have', 'should', 'must', 'all', 'not', 'after', 'before']);
+const CRITERIA_ZH_FRAMING_RE = /(?:验证|核验|确认|检查|确保|保证|完成|实现|支持|需要|必须|应该|要求|补齐|给出|列出|提供|记录|写明|说明|报告|以及|并且|或者|进行|达到|满足|保持|通过后|之后|以后)/g;
+const CRITERIA_ZH_PARTICLE_RE = /[^一-鿿]|[的了在和与及并且对把将被由从到为是有无不已均都要能可会中里上下后前时个项条次份写做跑测看用按以]/;
+const EVIDENCE_NOT_DONE_RE = /(?:未完成|尚未|暂未|还未|没完成|待完成|待办|待做|待验证|未验证|未测试|未覆盖|未通过|未过|未开始|跳过|pending|todo|not[\s_-]?done|incomplete|blocked|失败|failed)/i;
+
+function stripNegatedClauses(text) {
+  return String(text ?? '')
+    .split(/[，。；、,;\n]/)
+    .map(part => part.trim())
+    .filter(part => part && !CRITERIA_NEG_CLAUSE_RE.test(part))
+    .join(' ');
+}
+
+function cleanCriterionLine(raw) {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^(?:\*\*|__)(.+?)(?:\*\*|__)$/, '$1')
+    .trim();
+}
+
+function extractBriefCriteria(brief) {
+  const src = String(brief ?? '');
+  if (!src.trim() || /(?:只读复核|只读审查)/.test(src)) return [];
+  // 返修单自带的「原单正文」是背景材料，不作为本单完成标准。
+  const cleanedBrief = src.replace(/^## 原单正文[^\r\n]*\r?\n[\s\S]*?(?=^## (?:开工前先看|允许范围|验收与报告|产物要求|预算与重试限制|目标)\b|(?![\s\S]))/gm, '');
+  const criteria = [];
+  const pushCandidate = raw => {
+    const item = cleanCriterionLine(raw);
+    if (!item || CRITERIA_META_ONLY_RE.test(item)) return;
+    if (/^(?:[-*+]\s+)?V\d+\s+[^\r\n｜|]+[｜|]owner[：:]/.test(item)) return;
+    criteria.push(item);
+  };
+  let inFence = false;
+  let mode = null; // null | 'section' | 'label-list'
+  let inNonCriteriaSection = false;
+  let inArtifactList = false;
+  let sectionList = [];
+  let sectionPlain = [];
+  const flushSection = () => {
+    if (mode !== 'section') return;
+    if (sectionList.length) {
+      for (const item of sectionList) pushCandidate(item);
+    } else if (sectionPlain.length === 1 && /[；;]/.test(sectionPlain[0])) {
+      for (const part of sectionPlain[0].split(/[；;]/)) pushCandidate(part);
+    } else {
+      for (const item of sectionPlain) pushCandidate(item);
+    }
+    sectionList = [];
+    sectionPlain = [];
+    inArtifactList = false;
+    mode = null;
+  };
+  for (const rawLine of cleanedBrief.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (/^```/.test(trimmed)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    if (/^#{1,3}[ \t]+/.test(trimmed)) {
+      flushSection();
+      mode = null;
+      if (CRITERIA_HEADING_RE.test(trimmed)) {
+        mode = 'section';
+        inNonCriteriaSection = false;
+        inArtifactList = false;
+      } else {
+        inNonCriteriaSection = /^#{1,3}[ \t]+(?:授权|允许范围|验收与报告|许愿式高目标|返修说明)/.test(trimmed);
+      }
+      continue;
+    }
+    if (mode === 'section') {
+      if (!trimmed || /^---+$/.test(trimmed) || /^<!--.*-->$/.test(trimmed)) {
+        inArtifactList = false;
+        continue;
+      }
+      if (/^产物清单[：:]$/.test(trimmed)) {
+        inArtifactList = true;
+        continue;
+      }
+      const listMatch = rawLine.match(CRITERIA_LIST_ITEM_RE);
+      if (inArtifactList) {
+        if (listMatch) continue;
+        inArtifactList = false;
+      }
+      if (listMatch) sectionList.push(listMatch[1]);
+      else sectionPlain.push(trimmed);
+      continue;
+    }
+    if (mode === 'label-list') {
+      if (!trimmed) { mode = null; continue; }
+      const listMatch = rawLine.match(CRITERIA_LIST_ITEM_RE);
+      if (listMatch) { pushCandidate(listMatch[1]); continue; }
+      mode = null;
+    }
+    if (!inNonCriteriaSection) {
+      const labelMatch = trimmed.match(CRITERIA_LABEL_RE);
+      if (labelMatch) {
+        const inline = labelMatch[1].trim();
+        if (inline) {
+          for (const part of inline.split(/[；;]/)) pushCandidate(part);
+        } else {
+          mode = 'label-list';
+        }
+      }
+    }
+  }
+  flushSection();
+  return [...new Set(criteria)];
+}
+
+function isAuthorizedCriterion(item, brief) {
+  const affirmative = stripNegatedClauses(item);
+  if (!affirmative) return false;
+  // 纯提交/哈希要求由 commitRequired + 既有提交哈希检查统一承接，避免未授权误拦或重复提示。
+  const mentionsCommit = /(?:本地)?提交(?:一次|代码|改动|修复|并)?|提交哈希|commit\s*hash|新头\s*SHA/i.test(affirmative);
+  const withoutCommit = affirmative
+    .replace(/(?:整理成|保留|干净的?|本地|提交哈希|新头\s*SHA|commit\s*hash|提交(?:一次|代码|改动|修复|并)?|给出|列出|写明|报告|git|并|和|与|的|成)/gi, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+  if (mentionsCommit && withoutCommit.length < 2) return false;
+  const authSection = String(brief ?? '').match(/## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1] || '';
+  if (authSection) {
+    const canDeployProd = /deploy-prod|发布全流程|生产部署|正式环境部署/.test(authSection);
+    const canDeployTest = canDeployProd || /deploy-test|测试环境部署/.test(authSection);
+    const canPush = canDeployTest || /允许[^\n]*推送|推送范围[：:]/.test(authSection);
+    if (!canDeployProd && /(?:部署|发布|上线)(?:到|至)?(?:生产|线上|正式)/.test(affirmative)) return false;
+    if (!canDeployTest && /(?:(?:部署|发布|上线)(?:到|至)?(?:测试|预览)|已上线并回读)/.test(affirmative)) return false;
+    if (!canPush && /(?:(?:推送|push)(?:到|至)?(?:远端|远程|分支|origin)|git\s+push)/i.test(affirmative)) return false;
+    if (!commitRequired(brief) && mentionsCommit) return false;
+  }
+  return true;
+}
+
+function positiveReportEvidence(report) {
+  const kept = [];
+  let inUnfinished = false;
+  for (const rawLine of String(report ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#{1,6}[ \t]+/.test(line)) {
+      const heading = line.replace(/^#{1,6}[ \t]+/, '').trim();
+      inUnfinished = /^(?:未完成|剩余目标|待办|待完成|阻塞|缺口)/.test(heading);
+      continue;
+    }
+    if (inUnfinished) continue;
+    if (/^(?:[-*+][ \t]+)?受阻[：:]/.test(line)) continue;
+    if (/^(?:[-*+]|\d+[.、)）])[ \t]+\[[ \t]\][ \t]+/.test(line)) continue;
+    const body = line
+      .replace(/^(?:[-*+]|\d+[.、)）])[ \t]+(?:\[[xX]\][ \t]+)?/, '')
+      .replace(/^(?:\*\*|__)?(?:部分完成|未完成|完成)(?:\*\*|__)?[：:，,\s]*/, '');
+    for (const rawClause of body.split(/[。；;，,]/)) {
+      const clause = rawClause.trim();
+      if (!clause) continue;
+      const normalized = clause.replace(/(?:0\s*failed|0\s*个?失败|无失败|未失败|没有失败|不失败)/gi, '');
+      if (EVIDENCE_NOT_DONE_RE.test(normalized)) continue;
+      kept.push(clause);
+    }
+  }
+  return kept.join('\n').toLowerCase();
+}
+
+function criterionTokens(item) {
+  const affirmative = stripNegatedClauses(item);
+  const tokens = new Set();
+  for (const m of affirmative.matchAll(/[a-z0-9][a-z0-9._/-]*/gi)) {
+    const word = m[0].toLowerCase();
+    if (word.length >= 2 && !CRITERIA_EN_STOP.has(word)) tokens.add(word);
+  }
+  const addZhBigrams = text => {
+    for (const seg of text.split(CRITERIA_ZH_PARTICLE_RE)) {
+      if (seg.length < 2) continue;
+      for (let i = 0; i <= seg.length - 2; i++) tokens.add(seg.slice(i, i + 2));
+    }
+  };
+  addZhBigrams(affirmative.replace(CRITERIA_ZH_FRAMING_RE, ' '));
+  if (!tokens.size) addZhBigrams(affirmative);
+  return [...tokens];
+}
+
+function criterionCovered(item, evidenceText) {
+  if (!evidenceText) return false;
+  const tokens = criterionTokens(item);
+  if (!tokens.length) return true;
+  let matched = 0;
+  for (const token of tokens) {
+    if (evidenceText.includes(token)) matched++;
+  }
+  return matched >= Math.ceil(tokens.length * 0.55);
+}
+
+/** 逐条核对 brief 完成标准与报告中的正向凭据，返回仍缺凭据且已授权、未受阻的项。 */
+export function unmetBriefCriteria(brief, report = '') {
+  const criteria = extractBriefCriteria(brief).filter(item => isAuthorizedCriterion(item, brief));
+  if (!criteria.length) return [];
+  const evidence = positiveReportEvidence(report);
+  const unmet = criteria.filter(item => !criterionCovered(item, evidence));
+  return unblockedItems(unmet, report);
+}
+
+export function reportContinuation(state, stages = null, brief = '') {
   if (state.yield || state.acceptance?.pending === 'handoff') return [];
   const missing = [];
+  const unmetCriteria = brief ? unmetBriefCriteria(brief, state.report) : [];
   if (/^(?:未完成|部分完成)/.test(state.conclusion || '')) {
     const blockers = reportBlockers(state.report);
     const section = String(state.report || '').match(/^## 未完成[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] || '';
     const items = section.split(/\r?\n/).map(line => line.replace(/^\s*(?:[-*]|\d+[.、])\s*/, '').trim())
       .filter(line => line && !/^受阻[：:]|^(?:无|暂无|无。)$/.test(line));
-    if (!blockers.length) missing.push('完成报告中未完成的任务');
-    else missing.push(...unblockedItems(items, state.report).map(item => `完成未完成项：${item}`));
+    if (!blockers.length) {
+      if (!unmetCriteria.length) missing.push('完成报告中未完成的任务');
+    } else {
+      missing.push(...unblockedItems(items, state.report).map(item => `完成未完成项：${item}`));
+    }
+  }
+  if (unmetCriteria.length) {
+    missing.push(...unmetCriteria.map(item => `完成验收项：${item}`));
   }
   if (Array.isArray(stages?.stages) && Number.isInteger(stages.stage)) {
     const normalized = normalizeStageState(stages);
@@ -608,14 +816,14 @@ export function reportContinuation(state, stages = null) {
       }
     }
   }
-  return missing;
+  return [...new Set(missing)];
 }
 
 /** 第一层只检查报告结构及 brief 明确要求的交付凭据，不以“完成”二字代替证据。 */
 export function continuationRules(state, brief, cwd = process.cwd(), initial = null, gitRunner = null) {
   if (state.conclusion.startsWith('失败') || state.yield) return [];
   const missing = [];
-  missing.push(...reportContinuation(state));
+  missing.push(...reportContinuation(state, null, brief));
   for (const line of brief.match(/^产物清单：\n(?:- .*\n)*/m)?.[0].split('\n').slice(1) ?? []) {
     const path = line.match(/^- .*?[：:]\s*([^\s（(]+)/)?.[1];
     if (path && !existsSync(resolve(cwd, path))) missing.push(`缺少文件：${path}`);
@@ -639,7 +847,7 @@ export function continuationRules(state, brief, cwd = process.cwd(), initial = n
   if (needsCommit && needsImplementation && initial && /^(?:部分完成|未完成)/.test(state.conclusion) && state.head === initial.head && !hasCarriedCommit(brief, state.report, cwd, gitRunner) && !(gitRunner ? false : hasReportedRemoteCommit(brief, state.report))) missing.push('缺少实现改动和提交');
   if (needsCommit && !/\b[0-9a-f]{7,40}\b/i.test(state.report)) missing.push('补齐 brief 要求的提交哈希');
   if (needsReadback && !/(?:读回|回读)[^\n]*(?:通过|成功|一致|正常|published|HTTP\s*200|结果[：:]\s*\S)/i.test(state.report)) missing.push('补齐 brief 要求的实际读回结果');
-  return missing;
+  return [...new Set(missing)];
 }
 
 /** JEV 只判断明确缺失的硬性产物；不因证据可补充或置信度低续做。 */

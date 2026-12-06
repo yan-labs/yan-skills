@@ -1902,43 +1902,37 @@ def merge_test_pr(args):
 
 ACTIVE_STATES = ('running', 'queued', 'parked', 'waiting', 'unreachable')
 QUOTED_SPAN = re.compile(r'「[^」\n]*」|“[^”\n]*”|『[^』\n]*』|`[^`\n]*`|"[^"\n]*"')
-STOP_DIRECTIVE = re.compile(r'暂停|先停|停工|停手|停下|停止本单|取消本单|到此为止|收工|本单已经?(?:完成|结束|收尾|取消|暂停)|(?:不用|不要|无需|不必|别)再?(?:续做|继续|往下做|做了)')
-TASK_STOP = re.compile(r'本单已经?(?:完成|结束|收尾|取消|暂停)|(?:暂停|停止|取消)本单|(?:不用|不要|无需|不必|别)再?(?:续做|继续做|往下做)')
-STOP_LIFTED = re.compile(r'(?:不要|不用|无需|不必|别|解除|取消|恢复|结束|已不再|不再|非|避免|防止|如果|若|当|一旦|遇到|发现|触发|禁止|不得|不许)[^，。；,;\n]{0,6}$')
-STOP_EXPLICIT_LIFT = re.compile(r'(?:解除|取消|恢复|结束|已不再|不再)[^，。；,;\n]{0,4}(?:暂停|叫停|停工|停手|停止)|(?:叫停|暂停)已?(?:解除|取消|结束)')
-STOP_FEATURE_NOUN = re.compile(r'^(?:键|按钮|功能|状态|逻辑|策略|规则|广告|服务|计时|投放|开关)')
+TASK_STOP = re.compile(r'本单(?:已经?|先)?(?:完成|结束|收尾|取消|暂停|停止)|(?:暂停|停止|取消|终止)本单|(?:不用|不要|无需|不必|不需要|别)再?(?:续做|继续做|往下做)')
+STOP_EXPLICIT_LIFT = re.compile(r'(?:解除|取消|恢复|结束|已不再|不再)[^，。；,;\n]{0,4}(?:暂停|叫停|停工|停手|停止)|(?:叫停|暂停)(?:本单)?已?(?:解除|取消|结束)')
 
 
-def find_stop_lines(body, pattern):
+def find_stop_lines(body):
     found = []
     for line in body.splitlines():
         cleaned = QUOTED_SPAN.sub('', line)
-        for m in pattern.finditer(cleaned):
-            if STOP_LIFTED.search(cleaned[:m.start()]):
-                continue
-            if m.group() == '暂停' and STOP_FEATURE_NOUN.match(cleaned[m.end():]):
-                continue
+        if STOP_EXPLICIT_LIFT.search(cleaned):
+            continue
+        if TASK_STOP.search(cleaned):
             found.append(line.strip()[:60])
-            break
     return list(dict.fromkeys(found))
 
 
 def stale_stops(text):
-    """brief 现有口径（当前有效口径一节和旧格式的补充、续做、裁定节）里叫停本单的句子。"""
+    """brief 现有口径（当前有效口径一节和旧格式的补充、续做、裁定节）里明确叫停本单的句子。"""
     found = []
     boundary = re.compile(r'^(?:## |（本节是|动手前先按工程共识|本机执行偏差：|调遣令偏差：|' + re.escape(rule()) + '|' + re.escape(EARLY_RULE[:12]) + '|' + re.escape(LEGACY_RULE[:12]) + ')', re.M)
     for head in re.finditer(r'^## (?:当前有效口径|最新补充|【修订[ \t]*\d*|(?:主线)?续做|(?:补充)?裁定)[^\n]*\n', text, re.M):
         body = boundary.split(text[head.end():], maxsplit=1)[0]
-        found.extend(find_stop_lines(body, STOP_DIRECTIVE))
+        found.extend(find_stop_lines(body))
     return list(dict.fromkeys(found))
 
 
 def brief_stop_conflicts(text):
-    """brief 内会导致指令冲突的叫停/已完成语：覆盖指令节以及目标/正文中的任务级叫停语。"""
+    """brief 内会导致指令冲突的明确针对本单的叫停/已完成语：覆盖指令节以及目标/正文。"""
     found = stale_stops(text)
     for head in re.finditer(r'^## (?:目标|正文|原单正文)[^\n]*\n', text, re.M):
         body = re.split(r'^## ', text[head.end():], maxsplit=1, flags=re.M)[0]
-        found.extend(find_stop_lines(body, TASK_STOP))
+        found.extend(find_stop_lines(body))
     return list(dict.fromkeys(found))
 
 
@@ -2167,7 +2161,7 @@ def amend(args):
     if meta['to'] == 'gpt' and meta.get('tier') not in ('sol', 'astra'):
         meta['tier'] = gpt_tier(meta)
     original = path.read_text()
-    new_is_stop = bool(find_stop_lines(args.message, STOP_DIRECTIVE))
+    new_is_stop = bool(find_stop_lines(args.message))
     old_stops = stale_stops(original)
     if old_stops and not new_is_stop and not STOP_EXPLICIT_LIFT.search(args.message):
         conflict_msg = (f'指令冲突：本单现有口径含叫停语（「{"」「".join(old_stops[:2])}」），新口径要继续执行；旧会话常将其视为冲突而拒做或空转退出。'
