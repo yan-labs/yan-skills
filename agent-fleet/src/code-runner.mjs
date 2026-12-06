@@ -27,7 +27,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
 import { registerGcpEnvironment, validateGcpEnvironment } from './gcp-environment.mjs';
 import { remoteGit } from './gcp-git.mjs';
-import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
+import { classifyMachineError, classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
 
 const REVIEW_REFERENCE = fileURLToPath(new URL('../skill/references/codex-coding.md', import.meta.url));
 
@@ -262,7 +262,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   };
   let thresholdSent = false, lastHandoffReminder = 0, handoffReminders = 0, handoffDeferUntil = 0, interruptedForHandoff = false, handoffDeferrals = 0, activeSince = Date.now(), activeElapsed = 0;
 
-  let offsetQueue = [], drain = Promise.resolve(), activeDescendants = [], sayInterrupted = false;
+  let offsetQueue = [], drain = Promise.resolve(), activeDescendants = [], steerError = null;
   const pendingAsks = new Set();
   const identity = taskIdentity({ ...slot, briefPath, review });
   const { env: codexEnv, overrides: commandOverrides } = codexCommandEnvironment();
@@ -449,7 +449,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   };
   const textInput = text => [{ type: 'text', text, text_elements: [] }];
   const consume = async () => {
-    while (offsetQueue.length && !stopping && activeChild) {
+    while (offsetQueue.length && !steerError && !stopping && activeChild) {
       const yielded = readYield(runId);
       if (yielding || (yielded && !yielded.resolvedAt)) return;
       // exec has no live steering protocol. Preserve its current turn and deliver
@@ -457,22 +457,20 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       if (metadata.backend !== 'codex-app-server' || metadata.resumeBlocked || !turnId || completed) return;
       if (!metadata.threadId) return;
       const text = offsetQueue.shift();
-      if (metadata.backend === 'codex-app-server') {
-        try {
-          captureChildren();
-          await rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId, input: textInput(remotePrompt(text)) });
-          pendingAsks.delete(text);
-          metadata.steerCount++; log(fleetEvent(FLEET_EVENTS.STEER)); record();
-          continue;
-        } catch (error) {
-          if (completed) { offsetQueue.unshift(text); return; }
-          fallback(`turn/steer rejected: ${error.message}; SIGINT + exec resume`);
-        }
+      try {
+        captureChildren();
+        await rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId, input: textInput(remotePrompt(text)) });
+        pendingAsks.delete(text);
+        metadata.steerCount++; log(fleetEvent(FLEET_EVENTS.STEER)); record();
+        continue;
+      } catch (error) {
+        if (completed) { offsetQueue.unshift(text); return; }
+        // A submitted turn may already have external effects. Keep the RPC
+        // error authoritative when the turn is still active.
+        steerError = error;
+        await interrupt();
+        return;
       }
-      offsetQueue.unshift(text);
-      sayInterrupted = true;
-      await interrupt();
-      return;
     }
   };
   const schedule = () => { drain = drain.then(consume); };
@@ -691,11 +689,12 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (observation) readOnlyEvidence.add(observation);
   };
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
-  // Zero-tool stalls are independent of shared worktree changes and stale wait text.
+  // Zero-tool stalls are independent of shared worktree changes and stale wait text. A manager with live children is not exempt:
+  // a turn that used no tool and left the report unchanged may be a refusal, so it stops for the dispatcher instead of being nudged.
+  // Non-manager first-turn zero-tool stalls retain one automatic retry in a fresh session with the exact original brief unchanged.
   let zeroToolStreak = 0, turnReport = '';
-  // 新开会话重试在任一回合真正用过工具后重新可用；总管（有在途子单或未答求助）不看自述原因，连续最多重试两次。
-  let zeroRetryArmed = true, managerZeroRetries = 0, idleNudged = false;
-  const TOOL_CLAIM = /(工具|shell|终端|命令执行|tools?|exec_command|执行环境|execution environment).{0,40}(不可用|无法|不能|缺失|未提供|无权限|not available|unavailable|disabled|not accessible)|(?:无法|不能|没有|缺少|无权).{0,30}(工具|shell|终端|执行命令|tools?|执行环境|execution environment)/i;
+  let zeroToolRetried = false;
+  let idleNudged = false;
   const currentHold = () => {
     if (!guardEnabled || stopping) return null;
     try { return managerHold(runId); } catch (error) { log(`[codex] 总管守护读取失败：${error.message}`); return null; }
@@ -708,50 +707,40 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     try { turnReport = reportPath ? readFileSync(resolve(workdir, reportPath), 'utf8') : ''; }
     catch { turnReport = ''; }
   };
+  const zeroToolReason = '本轮未用工具且报告未更新，疑似拒做，无进展停续做，交派单方裁定';
+  const zeroToolRetryStopReason = '连续两次零工具且报告未更新，疑似拒做，无进展停续做，交派单方裁定';
+  const isZeroToolStopReason = reason => reason === zeroToolReason || reason === zeroToolRetryStopReason;
   const zeroToolStop = state => {
-    if (turnUsedTool) { zeroRetryArmed = true; managerZeroRetries = 0; idleNudged = false; }
-    zeroToolStreak = (metadata.numTurns > 1 || initial.acceptance?.unmet.length) && !turnUsedTool && state.report === turnReport ? zeroToolStreak + 1 : 0;
+    if (turnUsedTool) idleNudged = false;
+    zeroToolStreak = !turnUsedTool && !state.externalWait?.waiting &&
+      state.report === turnReport ? zeroToolStreak + 1 : 0;
     metadata.zeroToolStreak = zeroToolStreak;
-    return zeroToolStreak >= 2;
+    return zeroToolStreak > 0;
   };
   const retryZeroTool = state => {
-    if (zeroToolStreak < 2) return false;
-    const manager = Boolean(currentHold());
-    if (!manager && !TOOL_CLAIM.test(state.finalReply || '')) return false;
-    if (!zeroRetryArmed && !(manager && managerZeroRetries < 2)) return false;
-    zeroRetryArmed = false;
-    idleNudged = false;
-    if (manager) managerZeroRetries++;
+    if (zeroToolRetried || resume || currentHold()) return false;
+    if (metadata.numTurns !== 1 || metadata.toolCalls !== 0) return false;
+    if (!String(state.finalReply || '').trim()) return false;
+    zeroToolRetried = true;
     metadata.zeroToolRetry = (metadata.zeroToolRetry || 0) + 1;
-    metadata.zeroToolStreak = 0;
     metadata.zeroToolOldThread = metadata.threadId;
     delete metadata.continueStop;
-    zeroToolStreak = stagnant = acceptanceStagnant = 0;
+    stagnant = acceptanceStagnant = 0;
     previous = undefined;
     lastAcceptance = state;
     handoffBaseline = state.report;
     previousCommandEvidence = commandEvidence.size;
     reportRecoveryPrompt = null;
-    log('[codex] 零工具停机：保留原 brief 与最新交接，归档旧会话并新开一次');
+    idleNudged = false;
+    log('[codex] 首轮零工具停手：同档新开一次会话，原 brief 不改自动重试');
     record();
     return true;
   };
-  const freshPrompt = () => {
-    const hold = currentHold();
-    return [fullPrompt,
-      stages.revisions?.length ? '派单方修订：\n' + stages.revisions.join('\n\n') : '',
-      stages.latest ? '最新交接单：\n' + stages.latest : '',
-      stageResumeNote(), waitResumeNote(),
-      hold ? `本单按 brief 授权负责派单、等待和验收，当前${describeHold(hold)}。先执行 fleet status 核对这些子单，再按最新交接继续。` : '',
-      CONTINUE_ACTION].filter(Boolean).join('\n\n');
-  };
-  const settleZeroTool = state => {
+  const settleZeroTool = () => {
     metadata.continueRequired = true;
-    if (retryZeroTool(state)) return true;
-    metadata.continueStop = NO_PROGRESS_STOP;
+    metadata.continueStop = zeroToolRetried ? zeroToolRetryStopReason : zeroToolReason;
     log(fleetEvent(FLEET_EVENTS.BLOCKED));
     record();
-    return false;
   };
   const namedZeroPending = state => !noContinue && process.env.FLEET_NO_CONTINUE !== '1' &&
     (state.acceptance?.unmet.length || (state.acceptance?.verdict === 'needs-review' && state.acceptance.pending === 'none' && !state.report.trim()));
@@ -770,7 +759,6 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     }
     return missing;
   };
-  let firstTurnUsedTool = false;
   let reportRecoveryPrompt = null;
   const recoverEmptyReport = state => {
     if (reportRecoveryPrompt || !reportPath || !metadata.threadId || metadata.continueStop ||
@@ -780,10 +768,9 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     metadata.continueCount++;
     log('[codex] 具名验收报告为空，原线程补交报告');
     record();
-    const emptyRun = metadata.numTurns === 1 && !firstTurnUsedTool;
-    reportRecoveryPrompt = `上轮执行已正常结束，但具名验收报告为空或缺失。${emptyRun ? '首轮没有任何工具调用，请按 brief 的授权范围实际开始执行任务并逐项验证，完成后' : '只根据当前线程已有记录和现有证据，'}补交报告到 ${JSON.stringify(reportPath)} 并给出最终回复。
+    reportRecoveryPrompt = `上轮执行已正常结束，但具名验收报告为空或缺失。只根据当前线程已有记录和现有证据，补交报告到 ${JSON.stringify(reportPath)} 并给出最终回复。
 每个具名验收项都在「## 结论」标题下、下一节之前单独写一行，格式为「Vn｜状态｜证据或原因」。Vn 用 brief 的实际编号，状态填已过、未过、等外部、待下游、已回滚或不适用。
-${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示扩大范围。' : '只可写此报告，不重跑任务，不派新单，不交班、挂起、提交、推送、发布或写入外部系统。保存后监督器按原 brief 核对剩余验收项。任何后续执行前须核对已发生的外部动作和回执，未知则先只读取证；安全拒绝、权限缺口和未通过的发布门禁不得被续做绕过。明确安全拒绝按「受阻：安全拒绝｜Vn｜具体原因｜独立可做事项」保留。'}证据不足的验收写明实际缺口，不报已过。`;
+只可写此报告，不重跑任务，不派新单，不交班、挂起、提交、推送、发布或写入外部系统。保存后监督器按原 brief 核对剩余验收项。任何后续执行前须核对已发生的外部动作和回执，未知则先只读取证；安全拒绝、权限缺口和未通过的发布门禁不得被续做绕过。明确安全拒绝按「受阻：安全拒绝｜Vn｜具体原因｜独立可做事项」保留。证据不足的验收写明实际缺口，不报已过。`;
     return reportRecoveryPrompt;
   };
   let lastChildAskKey = '';
@@ -791,7 +778,6 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     delete metadata.continueStop;
     stagnant = acceptanceStagnant = zeroToolStreak = 0;
     metadata.zeroToolStreak = 0;
-    managerZeroRetries = 0;
     previous = undefined;
     previousHandoff = undefined;
   };
@@ -802,8 +788,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
   const holdInstead = async () => {
     const hold = currentHold();
     if (!hold) return null;
-    // 本回合一个工具都没用就想收尾：先在原会话催一次动手；再空转由零工具换新会话处理，最后才挂起。
-    if (!turnUsedTool && !idleNudged && zeroToolStreak < 2 && managerZeroRetries < 2) {
+    // 本回合一个工具都没用就想收尾：先在原会话催一次动手，随后按子单状态挂起。
+    if (!turnUsedTool && !idleNudged && zeroToolStreak < 2) {
       idleNudged = true;
       delete metadata.continueStop;
       stagnant = acceptanceStagnant = 0;
@@ -869,7 +855,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     if (adoptionError) throw adoptionError;
     if (!stopping && (remoteEnvironment || process.env.FLEET_CODEX_BACKEND !== 'exec')) {
       metadata.backend = 'codex-app-server';
-      let finishTurn;
+      let finishTurn, turnSubmitted = false;
       const connect = async threadId => {
         const child = start(['app-server', '--stdio']);
         const pending = new Map();
@@ -878,12 +864,16 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           const id = ++counter;
           const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timeout`)); }, 15000);
           pending.set(id, { resolve, reject, timer });
-          child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+          child.stdin.write(`${JSON.stringify({ id, method, params })}\n`, error => {
+            if (!error || !pending.delete(id)) return;
+            clearTimeout(timer);
+            reject(error);
+          });
         });
         const notification = event => {
           if (event.id !== undefined && pending.has(event.id)) {
             const request = pending.get(event.id); pending.delete(event.id); clearTimeout(request.timer);
-            if (event.error) request.reject(new Error(event.error.message)); else request.resolve(event.result);
+            if (event.error) request.reject(Object.assign(new Error(event.error.message), { rpcError: event.error })); else request.resolve(event.result);
             return;
           }
           // danger-full-access + approvalPolicy never; older servers may still ask for approval.
@@ -926,7 +916,6 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           }
           if (/^item\/(started|completed)$/.test(event.method) && params.item && /^(commandExecution|mcpToolCall|dynamicToolCall|fileChange|webSearch|collabAgentToolCall)$/.test(params.item.type)) {
             turnUsedTool = true;
-            if (metadata.numTurns === 1) firstTurnUsedTool = true;
             countToolCall(params.item.id, event.method === 'item/started');
             if (event.method === 'item/started') tools.set(params.item.id, params.item);
           }
@@ -961,12 +950,21 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           for (const line of lines) { log(`${line}\n`); try { notification(JSON.parse(line)); } catch { /* non JSON diagnostics */ } }
         });
         closed.then(result => {
-          for (const request of pending.values()) { clearTimeout(request.timer); request.reject(result.error || new Error('app-server closed')); }
+          const reason = result.signal || `exit ${result.code}`;
+          const error = result.error || Object.assign(new Error(`app-server closed (${reason})`), {
+            exitCode: result.code, signal: result.signal,
+          });
+          for (const request of pending.values()) {
+            clearTimeout(request.timer);
+            request.reject(error);
+          }
           pending.clear();
           if (activeChild === child) finishTurn?.();
         });
         await rpc('initialize', { clientInfo: { name: 'agent_fleet', version: '0.7.0' }, capabilities: { experimentalApi: true } });
-        child.stdin.write('{"method":"initialized"}\n');
+        await new Promise((resolve, reject) => {
+          child.stdin.write('{"method":"initialized"}\n', error => error ? reject(error) : resolve());
+        });
         if (remoteEnvironment) await registerGcpEnvironment(rpc, remoteEnvironment);
         const response = await rpc(threadId ? 'thread/resume' : 'thread/start', { ...(threadId ? { threadId } : {}), cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
         if (threadId && response.thread.id !== threadId) throw new Error('Codex resume 返回了不同的 threadId');
@@ -982,7 +980,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       try {
         await connect(resume);
         const initialStageHint = stageResumeNote();
-        let nextPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+        const originalPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+        let nextPrompt = originalPrompt;
         if (resumedFrom) {
           const pendingYield = readYield(resumedFrom);
           if (pendingYield && !pendingYield.resolvedAt) {
@@ -1021,6 +1020,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           interruptedForHandoff = false;
           const turnDone = turnFinished = new Promise(resolve => { finishTurn = resolve; });
           writeFileSync(resultPath, '');
+          turnSubmitted = true;
           const turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(remotePrompt(nextPrompt)), effort, ...(remoteEnvironment ? { environments: [{ environmentId: remoteEnvironment.id, cwd: executionCwd, runtimeWorkspaceRoots: [executionCwd] }] } : {}) });
           wakePrompt = undefined;
           turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule();
@@ -1028,6 +1028,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           if (remoteEnvironment && gcpWorkspace.flush) await gcpWorkspace.flush();
           if (remoteEnvironment && gcpWorkspace.pullReport) gcpWorkspace.pullReport();
           inbox.pump(); await drain;
+          if (steerError) throw steerError;
           if (stopping) break;
           if (restartPrompt && completed?.status === 'interrupted') {
             await intervention;
@@ -1043,6 +1044,7 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           if (completed?.status !== 'completed' && !interruptedForPark && !handoffInterrupted) break;
           const yielded = await handleYield();
           inbox.pump(); await drain;
+          if (steerError) throw steerError;
           if (stopping) break;
           if (yielded?.handoff) {
             if (checkHandoff(yielded)) {
@@ -1106,7 +1108,15 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             if (!activeChild) wakePrompt = nextPrompt;
             continue;
           }
-          if (offsetQueue.length) break;
+          if (offsetQueue.length) {
+            const replies = offsetQueue.splice(0);
+            for (const text of replies) pendingAsks.delete(text);
+            zeroToolStreak = 0;
+            nextPrompt = replies.join('\n\n');
+            if (!activeChild) wakePrompt = nextPrompt;
+            log('[codex] say: 在回合边界投递到下一轮');
+            continue;
+          }
           const state = readContinuationState(workdir, reportPath, prompt, metadata.yield, handoffBaseline, gitRunner, progressExtra());
           state.finalReply = readFileSync(resultPath, 'utf8');
           metadata.reportConclusion = state.conclusion;
@@ -1114,22 +1124,23 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
           if (/^(?:阻塞|受阻)/.test(state.conclusion)) log(fleetEvent(FLEET_EVENTS.BLOCKED));
           checkProgress(state);
           const stalled = zeroToolStop(state);
+          const startFreshZeroToolRetry = async () => {
+            await archive();
+            metadata.threadId = metadata.sessionId = null;
+            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+            metadata.threadId = metadata.sessionId = fresh.thread.id;
+            archived = false;
+            activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null;
+            nextPrompt = originalPrompt;
+            record();
+          };
           if (stalled && namedZeroPending(state)) {
-            if (settleZeroTool(state)) {
-              await archive();
-              metadata.threadId = metadata.sessionId = null;
-              const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
-              metadata.threadId = metadata.sessionId = fresh.thread.id;
-              archived = false;
-              nextPrompt = freshPrompt();
-              record();
+            if (retryZeroTool(state)) {
+              await startFreshZeroToolRetry();
               continue;
             }
-            const held = await holdInstead();
-            if (held?.stop || !held?.prompt) break;
-            nextPrompt = held.prompt;
-            if (!activeChild) wakePrompt = nextPrompt;
-            continue;
+            settleZeroTool();
+            break;
           }
           if (nextPrompt === reportRecoveryPrompt && (!state.report.trim() || !state.acceptance?.unmet.length || /^(?:受阻|需裁定|失败)/.test(state.conclusion) || reportBlockers(state.report).some(line => line.startsWith('安全拒绝')))) {
             metadata.continueRequired = false;
@@ -1158,15 +1169,13 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
             metadata.continuationChecks.push({ turn: metadata.numTurns, rules: missing, judge: judgment ?? null });
           }
           metadata.continueRequired = missing.length > 0;
-          if ((metadata.continueRequired || currentHold()) && stalled && settleZeroTool(state)) {
-            await archive();
-            metadata.threadId = metadata.sessionId = null;
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
-            metadata.threadId = metadata.sessionId = fresh.thread.id;
-            archived = false;
-            nextPrompt = freshPrompt();
-            record();
-            continue;
+          if (metadata.continueRequired && stalled) {
+            if (retryZeroTool(state)) {
+              await startFreshZeroToolRetry();
+              continue;
+            }
+            settleZeroTool();
+            break;
           }
           if (!state.acceptance && metadata.continueRequired && !metadata.continueStop && stagnant >= 2) metadata.continueStop = NO_PROGRESS_STOP;
           record();
@@ -1191,6 +1200,11 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         else if (!outcome) outcome = { error: new Error(completed?.error?.message || `Codex turn ${completed?.status || 'disconnected'}`) };
       } catch (error) {
         if (remoteEnvironment) throw new Error(`GCP workspace execution unavailable: ${error.message}`, { cause: error });
+        const rpcError = error.rpcError;
+        const failureCode = classifyMachineError({ errorObject: rpcError,
+          httpStatus: rpcError?.httpStatusCode, errCode: rpcError?.code });
+        const transportFailure = ['EPIPE', 'ECONNRESET', 'ECONNREFUSED'].includes(error.code);
+        if (turnSubmitted || resume || resumedFrom || !(transportFailure || failureCode === 'capacity')) throw error;
         fallback(`app-server unavailable: ${error.message}; exec${metadata.threadId ? ' resume' : ''}`);
       } finally {
         clearInterval(threshold);
@@ -1199,11 +1213,12 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
       }
     }
     if (!remoteEnvironment && !stopping && !metadata.yield && !metadata.resumeBlocked && (!outcome ||
-        (offsetQueue.length && completed?.status !== 'failed' && (outcome.code === 0 || sayInterrupted)))) {
+        (offsetQueue.length && completed?.status !== 'failed' && outcome.code === 0))) {
       metadata.backend = 'codex-exec';
       let session = metadata.threadId;
       const execStageHint = stageResumeNote();
-      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n'));
+      const originalExecPrompt = [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
       do {
         resetTurn();
         writeFileSync(resultPath, '');
@@ -1285,7 +1300,6 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
               }
               if (/^item\.(started|completed)$/.test(event.type) && /^(command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/.test(event.item?.type || '')) {
                 turnUsedTool = true;
-                if (metadata.numTurns === 1) firstTurnUsedTool = true;
                 countToolCall(event.item?.id, event.type === 'item.started');
               }
               if (event.type === 'item.completed' && event.item?.type === 'command_execution') recordCommandEvidence(event.item);
@@ -1353,20 +1367,19 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         if (syncStageProgress(stages, state).changed) persistStages();
         checkProgress(state);
         const stalled = zeroToolStop(state);
+        const startFreshExecZeroToolRetry = async () => {
+          await archive();
+          session = metadata.threadId = metadata.sessionId = null;
+          nextPrompt = originalExecPrompt;
+          record();
+        };
         if (stalled && namedZeroPending(state)) {
-          if (settleZeroTool(state)) {
-            await archive();
-            session = null;
-            metadata.threadId = metadata.sessionId = null;
-            nextPrompt = freshPrompt();
-            record();
+          if (retryZeroTool(state)) {
+            await startFreshExecZeroToolRetry();
             continue;
           }
-          const held = await holdInstead();
-          if (held?.stop || !held?.prompt) break;
-          session = metadata.threadId;
-          nextPrompt = held.prompt;
-          continue;
+          settleZeroTool();
+          break;
         }
         if (nextPrompt === reportRecoveryPrompt && (!state.report.trim() || !state.acceptance?.unmet.length || /^(?:受阻|需裁定|失败)/.test(state.conclusion) || reportBlockers(state.report).some(line => line.startsWith('安全拒绝')))) {
           metadata.continueRequired = false;
@@ -1386,13 +1399,13 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         const missing = state.acceptance ? (!noContinue && process.env.FLEET_NO_CONTINUE !== '1' ? namedMissing(state) : [])
           : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
         metadata.continueRequired = missing.length > 0;
-        if ((metadata.continueRequired || currentHold()) && stalled && settleZeroTool(state)) {
-          await archive();
-          session = null;
-          metadata.threadId = metadata.sessionId = null;
-          nextPrompt = freshPrompt();
-          record();
-          continue;
+        if (metadata.continueRequired && stalled) {
+          if (retryZeroTool(state)) {
+            await startFreshExecZeroToolRetry();
+            continue;
+          }
+          settleZeroTool();
+          break;
         }
         metadata.continuationChecks.push({ turn: metadata.numTurns, rules: missing, judge: null });
         if (!state.acceptance && metadata.continueRequired && !metadata.continueStop && stagnant >= 2) metadata.continueStop = NO_PROGRESS_STOP;
@@ -1461,10 +1474,10 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
         codexQuota: lastCodexQuota,
       });
     } else {
-      const errObj = outcome.error ? { code: outcome.error.code, type: outcome.error.type, message: outcome.error.message } : undefined;
+      const errObj = outcome.error?.rpcError ?? (outcome.error ? { code: outcome.error.code, type: outcome.error.type, message: outcome.error.message } : undefined);
       const stderrTail = turnStderr.split(/\r?\n/).slice(-20).join('\n').trim();
       const useReconnectFallback = !stderrTail && !outcome.error?.message && Boolean(lastReconnectError);
-      const errHttpStatus = outcome.error?.status ?? outcome.error?.statusCode ?? (useReconnectFallback ? lastReconnectError.httpStatus : undefined);
+      const errHttpStatus = errObj?.httpStatusCode ?? outcome.error?.status ?? outcome.error?.statusCode ?? (useReconnectFallback ? lastReconnectError.httpStatus : undefined);
       const errChannel = [
         outcome.error?.message,
         stderrTail,
@@ -1482,8 +1495,8 @@ ${emptyRun ? '按 brief 执行并遵守其授权和限制；不要因本提示�
     }
   } else if (!result.trim()) {
     failureSignal = makeFailureSignal({ code: 'empty-result', raw: 'Codex 没有写出结果', source: 'code-runner' });
-  } else if (metadata.continueStop === NO_PROGRESS_STOP) {
-    failureSignal = makeFailureSignal({ code: metadata.zeroToolStreak >= 2 ? 'zero-tool' : 'no-progress', raw: NO_PROGRESS_STOP, source: 'code-runner' });
+  } else if (metadata.continueStop === NO_PROGRESS_STOP || isZeroToolStopReason(metadata.continueStop)) {
+    failureSignal = makeFailureSignal({ code: isZeroToolStopReason(metadata.continueStop) ? 'zero-tool' : 'no-progress', raw: metadata.continueStop, source: 'code-runner' });
   }
   metadata.failureSignal = failureSignal;
   record({ failureSignal });

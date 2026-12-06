@@ -180,9 +180,31 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     if (count >= 4) report = '# 测试\\n## 规则回执\\n测试\\n## 结论\\n完成。\\n## 实际执行\\n测试\\n## 改动与产物\\n测试\\n## 验证证据\\n测试\\n## 偏差\\n无\\n## 未完成/风险/需要用户决定的事\\n无';
     else report = '## 结论\\n部分完成：第 ' + count + ' 轮';
    }
+   if (mode === 'park-wake-ci-wait') {
+    const ciReport = '## 结论\\n部分完成：等待 CI 流水线 https://github.com/org/repo/actions/runs/123456 进行中\\n';
+    if (count === 1) {
+     send({method:'item/completed',params:{item:{id:'park-ci-tool',type:'commandExecution',command:'fleet park --until file:park-ci-ready',aggregatedOutput:'ok',exitCode:0}}});
+     fs.writeFileSync(process.env.YIELD_FILE, JSON.stringify({type:'park',until:'file:park-ci-ready',say:'醒来核对 CI 状态',at:Date.now(),timeoutMs:5000,timeouts:0}));
+     fs.writeFileSync(process.env.REPORT_FILE, ciReport);
+     send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'已挂起等待 CI'}}});
+     send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+     return;
+    }
+    if (count === 2) {
+     // 醒来后首轮零工具且报告未变，但报告写了 CI 等待，不得被零工具停手误杀。
+     send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'CI 仍在运行，继续等待'}}});
+     send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+     return;
+    }
+    send({method:'item/completed',params:{item:{id:'ci-done-tool',type:'commandExecution',command:'gh run view 123456',aggregatedOutput:'completed success',exitCode:0}}});
+    fs.writeFileSync(process.env.REPORT_FILE, '# 测试\\n## 规则回执\\n测试\\n## 结论\\n完成。\\n## 实际执行\\n测试\\n## 改动与产物\\n测试\\n## 验证证据\\n测试\\n## 偏差\\n无\\n## 未完成/风险/需要用户决定的事\\n无');
+    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'CI 已绿，完成'}}});
+    send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+    return;
+   }
    if (mode.startsWith('named-empty')) {
     if (count === 1 && mode !== 'named-empty-zero') send({method:'item/completed',params:{item:{id:'tool',type:'commandExecution',command:'true',aggregatedOutput:'ok',exitCode:0}}});
-    if (count === 1 || mode === 'named-empty-stuck') {
+    if (count === 1 || mode === 'named-empty-stuck' || mode === 'named-empty-zero') {
      if (mode === 'named-empty-missing') fs.rmSync(process.env.REPORT_FILE, { force: true });
      else fs.writeFileSync(process.env.REPORT_FILE, mode === 'named-empty-stuck' ? '\\n' : '');
      if (mode === 'named-empty-zero') send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'尚未完成，验收未过'}}});
@@ -278,7 +300,7 @@ try {
     const result = await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,continuationJudge:async()=>({ok:false})});
     const trace = readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
     assert.equal(trace.filter(e => backend === 'exec' ? e.args : e.method === 'turn/start').length, 3);
-    assert.match(result.continueStop, /连续两次续做无进展/);
+    assert.match(result.continueStop, /无进展停续做/);
   }
   process.env.FLEET_CODEX_BACKEND = 'exec';
   process.env.FLEET_DETACHED_RUN_ID = 'handoff-stop';
@@ -505,14 +527,14 @@ try {
   console.log('PASS - yield 同线程唤醒、零挂起请求、释放/重拿槽、blocked 跳闸门、ask 不提前返回、本地条件与 bg');
   for (const [mode, options, expected] of [
     ['finish', {}, 1], ['unfinished-full', {}, 1], ['real-blocked', {}, 0], ['complete', {}, 0], ['fail', {}, 0],
-    ['missing-sections', {}, 2], ['judge-done', {}, 0], ['judge-missing', {}, 2], ['judge-low', {}, 0], ['judge-fail', {}, 0], ['judge-throw', {}, 0],
-    ['stuck', {}, 2], ['progress', {}, 5], ['stuck', { review: true }, 0],
+    ['missing-sections', {}, 1], ['judge-done', {}, 0], ['judge-missing', {}, 1], ['judge-low', {}, 0], ['judge-fail', {}, 0], ['judge-throw', {}, 0],
+    ['stuck', {}, 1], ['progress', {}, 5], ['stuck', { review: true }, 0],
     ['stuck', { noContinue: true }, 0], ['env-off', {}, 0],
   ]) {
     process.env.FLEET_DETACHED_RUN_ID = `${mode}-${Object.keys(options).join() || 'default'}`;
     process.env.MODE = mode;
     process.env.TRACE = join(scratch, `${process.env.FLEET_DETACHED_RUN_ID}.trace`);
-    process.env.REPORT_FILE = join(scratch, 'report.md');
+    process.env.REPORT_FILE = join(scratch, `${process.env.FLEET_DETACHED_RUN_ID}.md`);
     if (mode === 'env-off') process.env.FLEET_NO_CONTINUE = '1';
     const continuationJudge = async () => {
       if (mode === 'judge-throw') throw new Error('mock unavailable');
@@ -528,16 +550,19 @@ try {
     assert(starts.every(event => event.params.threadId === 'same-thread'));
     assert(starts.slice(1).every(event => /具体缺项/.test(event.params.input[0].text) || event.params.input[0].text === CONTINUE_PROMPT));
     assert(starts.slice(1).every(event => event.params.input[0].text.includes('fleet park --until job:<id>')));
-    if (mode === 'judge-missing') assert.match(starts[1].params.input[0].text, /缺少 brief 要求的文件/);
+    if (mode === 'judge-missing') {
+      assert.match(starts[1].params.input[0].text, /缺少 brief 要求的文件/);
+      assert.match(result.continueStop, /无进展停续做/);
+    }
     if (mode.startsWith('judge-')) assert(result.continuationChecks.every(check => check.judge));
     const brief = buildBrief(result);
-    const stoppedNoProgress = ['stuck', 'missing-sections', 'judge-missing'].includes(mode) && expected === 2;
+    const stoppedNoProgress = ['stuck', 'missing-sections', 'judge-missing'].includes(mode) && !options.review && !options.noContinue;
     assert.equal(brief.verdict, mode === 'fail' ? 'fail' : ['finish', 'unfinished-full', 'progress', 'complete', 'judge-done', 'judge-low', 'judge-fail', 'judge-throw'].includes(mode) ? 'ok' : stoppedNoProgress ? 'needs-review' : 'partial');
     assert.match(formatBriefHuman(brief), new RegExp(`续做 ${expected} 次`));
     assert.match(readFileSync(result.resultPath, 'utf8'), new RegExp(`续做 ${expected} 次`));
     if (stoppedNoProgress) {
       assert(result.continuation.every(step => !step.progress));
-      assert.match(result.continueStop, /连续两次续做无进展/);
+      assert.match(result.continueStop, /无进展停续做/);
       assert.match(result.continueStop, /无进展停续做，交派单方裁定/);
       assert.match(readFileSync(result.resultPath, 'utf8'), /无进展停续做，交派单方裁定/);
       assert.equal(brief.verdictNote, '无进展停续做，交派单方裁定');
@@ -579,16 +604,17 @@ try {
     const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\n${rows.map(id => `${id} fixture｜owner：本单`).join('\n')}`, cwd: scratch, codexBin: mock });
     const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
     const turns = trace.filter(e => backend === 'exec' ? e.args : e.method === 'turn/start');
-    assert.equal(turns.length, stale ? 4 : mode === 'zero-loop-retry' ? 5 : 3, id);
-    assert.equal(result.zeroToolRetry, mode === 'zero-loop-stop' ? undefined : 1, id);
-    assert.equal(result.zeroToolStreak, 2, id);
-    assert.match(result.continueStop, /连续两次续做无进展/, id);
-    if (mode !== 'zero-loop-stop') {
-      assert.equal(backend === 'exec' ? turns.filter(e => !e.args.includes('resume')).length : trace.filter(e => e.method === 'thread/start').length, 2, id);
-      const freshIndex = stale ? 2 : 3;
-      assert.match(backend === 'exec' ? turns[freshIndex].prompt : turns[freshIndex].params.input[0].text, /V1 fixture/, id);
-    }
+    assert.equal(turns.length, 2, id);
+    assert.equal(result.zeroToolRetry, stale ? 1 : undefined, id);
+    assert.equal(result.zeroToolStreak, stale ? 2 : 1, id);
+    assert.match(result.continueStop, /疑似拒做/, id);
+    assert.match(result.continueStop, /交派单方裁定/, id);
+    assert.equal(result.failureSignal?.code, 'zero-tool', id);
     if (stale) {
+      assert.equal(backend === 'exec' ? turns.filter(e => !e.args.includes('resume')).length : trace.filter(e => e.method === 'thread/start').length, 2, id);
+      const firstText = backend === 'exec' ? turns[0].prompt : turns[0].params.input[0].text;
+      const secondText = backend === 'exec' ? turns[1].prompt : turns[1].params.input[0].text;
+      assert.equal(secondText, firstText, `${id}：零工具自动重试必须保持原 brief 不改`);
       assert.equal(result.toolCalls, 0, id);
       assert.equal(result.acceptance.verdict, 'partial', id);
       assert.equal(result.acceptance.pending, 'none', id);
@@ -598,19 +624,43 @@ try {
     }
   }
   delete process.env.FLEET_CODEX_BACKEND;
-  console.log('PASS - plan zero-tool stalls and stale patrol handoff stop after two turns; one fresh brief retry only in both backends');
+  console.log('PASS - first-turn zero-tool retries once in fresh session with unchanged brief; second zero-tool stops as suspected refusal');
+  {
+    const id = 'park-wake-ci-wait';
+    process.env.MODE = id;
+    process.env.FLEET_DETACHED_RUN_ID = id;
+    process.env.TRACE = join(scratch, `${id}.trace`);
+    process.env.REPORT_FILE = join(scratch, `${id}.md`);
+    process.env.YIELD_FILE = join(scratch, `${id}.yield`);
+    writeFileSync(join(scratch, 'park-ci-ready'), 'ready');
+    const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n等待 CI 完成并更新报告`, cwd: scratch, codexBin: mock });
+    const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+    const starts = trace.filter(event => event.method === 'turn/start');
+    assert.equal(result.ok, true, 'park 醒来后零工具但报告写了 CI 等待不得被误杀');
+    assert.equal(result.wakeCount, 1);
+    assert.equal(result.continueCount, 1);
+    assert.equal(result.zeroToolStreak, 0);
+    assert.equal(result.zeroToolRetry, undefined);
+    assert.equal(result.continueStop, undefined);
+    assert.equal(result.failureSignal, null);
+    assert.equal(result.externalWait?.waiting, true);
+    assert.equal(trace.filter(event => event.method === 'thread/start').length, 1);
+    assert.equal(starts.length, 3);
+    assert.equal(buildBrief(result).verdict, 'ok');
+    console.log('PASS - park wake zero-tool turn with CI wait report is not falsely killed');
+  }
   for (const [mode, turns] of [['zero-proof', 2], ['evidence-proof', 4]]) {
     process.env.MODE = mode; process.env.FLEET_DETACHED_RUN_ID = mode;
     process.env.TRACE = join(scratch, mode + '.trace'); process.env.REPORT_FILE = join(scratch, mode + '.md');
     const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 fixture｜owner：本单`, cwd: scratch, codexBin: mock });
     const starts = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.method === 'turn/start');
     assert.equal(starts.length, turns); assert.equal(buildBrief(result).verdict, 'ok');
-    if (mode === 'zero-proof') { assert.match(JSON.stringify(starts[1]), /本单是实际执行任务，直接调用工具开工/); console.log('零工具桩：首轮零工具 → 原线程续做；提示：本单是实际执行任务，直接调用工具开工'); }
+    if (mode === 'zero-proof') { assert.match(JSON.stringify(starts[1]), /本单是实际执行任务，直接调用工具开工/); console.log('报告已有更新，原线程继续核验'); }
   }
   for (const [mode, owner, options, turns, verdict] of [
-    ['named-empty-zero', '本单', {}, 2, 'ok'],
+    ['named-empty-zero', '本单', {}, 2, 'needs-review'],
     ['named-empty-missing', '本单', {}, 2, 'ok'],
-    ['named-empty-unmet', '本单', {}, 4, 'partial'],
+    ['named-empty-unmet', '本单', {}, 3, 'partial'],
     ['named-empty-stuck', '本单', {}, 2, 'needs-review'],
     ['named-empty-disabled', '本单', { noContinue: true }, 1, 'needs-review'],
     ['named-empty-external', '派单方', {}, 1, 'ok'],
@@ -624,22 +674,26 @@ try {
     const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
     const starts = trace.filter(event => event.method === 'turn/start');
     assert.equal(starts.length, turns, mode);
-    assert.equal(trace.filter(event => event.method === 'thread/start').length, 1, mode);
-    assert(starts.every(event => event.params.threadId === 'same-thread'), mode);
-    assert.equal(result.continueCount, turns - 1, mode);
-    assert.equal(result.continueRequired, mode === 'named-empty-unmet', mode);
+    assert.equal(trace.filter(event => event.method === 'thread/start').length, mode === 'named-empty-zero' ? 2 : 1, mode);
+    if (mode === 'named-empty-zero') {
+      assert.equal(result.zeroToolRetry, 1, mode);
+      assert.equal(result.zeroToolStreak, 2, mode);
+      assert.equal(result.continueCount, 0, mode);
+      assert.equal(starts[1].params.input[0].text, starts[0].params.input[0].text, '零工具自动重试不改原 brief');
+    } else {
+      assert(starts.every(event => event.params.threadId === 'same-thread'), mode);
+      assert.equal(result.continueCount, turns - 1, mode);
+      if (turns >= 2) {
+        const recovery = starts[1].params.input[0].text;
+        assert.match(recovery, /「## 结论」标题下、下一节之前单独写一行，格式为「Vn｜状态｜证据或原因」/);
+        assert.match(recovery, /只可写此报告，不重跑任务，不派新单/);
+      }
+    }
+    assert.equal(result.continueRequired, ['named-empty-unmet', 'named-empty-zero', 'named-empty-stuck'].includes(mode), mode);
     assert.equal(result.acceptance.verdict, verdict, mode);
     if (mode === 'named-empty-unmet') assert.notEqual(buildBrief(result).verdict, 'ok', mode);
-    if (turns >= 2) {
-      const recovery = starts[1].params.input[0].text;
-      assert.match(recovery, /「## 结论」标题下、下一节之前单独写一行，格式为「Vn｜状态｜证据或原因」/);
-      if (mode === 'named-empty-zero') {
-        assert.match(recovery, /首轮没有任何工具调用，请按 brief 的授权范围实际开始执行任务/);
-        assert.doesNotMatch(recovery, /只可写此报告，不重跑任务/);
-      } else assert.match(recovery, /只可写此报告，不重跑任务，不派新单/);
-    }
   }
-  console.log('PASS - empty named reports get one bounded recovery; zero-tool runs execute and other runs report only');
+  console.log('PASS - empty named reports retry once on first zero-tool or recover report-only');
   for (const mode of ['review-complete', 'deviation-complete']) {
     process.env.MODE = mode;
     process.env.FLEET_DETACHED_RUN_ID = mode;
@@ -661,7 +715,13 @@ try {
   const execMock = join(scratch, 'codex-exec-mock.cjs');
   writeFileSync(execMock, `#!/usr/bin/env node
 const fs = require('node:fs');
-if (process.argv[2] === 'app-server') process.exit(1);
+if (process.argv[2] === 'app-server') {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { id } = JSON.parse(line);
+    console.log(JSON.stringify({ id, error: { status: 429, message: 'mock capacity' } }));
+  });
+  return;
+}
 let count = 0; try { count = Number(fs.readFileSync(process.env.EXEC_COUNT)); } catch {}
 fs.writeFileSync(process.env.EXEC_COUNT, String(++count));
 if (process.env.EXEC_EMPTY_REPORT === '1') {
@@ -696,13 +756,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   process.env.TRACE = join(scratch, 'exec-empty-report.trace');
   const execRecovery = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 fixture｜owner：本单`, cwd: scratch, codexBin: execMock });
   const execTurns = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(execTurns.length, 2);
-  assert.deepEqual(execTurns[1].args.slice(-3), ['resume', 'exec-thread', '-']);
-  assert.match(execTurns[1].prompt, /首轮没有任何工具调用，请按 brief 的授权范围实际开始执行任务/);
-  assert.equal(execRecovery.continueCount, 1);
-  assert.equal(execRecovery.continueRequired, false);
-  assert.equal(execRecovery.acceptance.verdict, 'ok');
-  console.log('PASS - empty zero-tool exec resumes once to execute the brief');
+  assert.equal(execTurns.length, 1);
+  assert.equal(execRecovery.continueCount, 0);
+  assert.equal(execRecovery.failureSignal.code, 'empty-result');
   delete process.env.EXEC_EMPTY_REPORT;
   delete process.env.FLEET_CODEX_BACKEND;
   process.env.MODE = 'missing-sections';
@@ -728,9 +784,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     assert.equal(error.status, 1);
     detached = error.stdout;
   }
-  assert.match(detached, /续做 2 次/);
+  assert.match(detached, /续做 1 次/);
   const reportOnlyTrace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(reportOnlyTrace.filter(q => q.method === 'turn/start').length, 3);
+  assert.equal(reportOnlyTrace.filter(q => q.method === 'turn/start').length, 2);
   const artifact = join(scratch, 'declared-output');
   const artifactBrief = `产物清单：\n- 文件：${artifact}（上限 2 KB）\n`;
   writeFileSync(artifact, 'before');

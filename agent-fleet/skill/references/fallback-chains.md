@@ -9,6 +9,7 @@
 | 402 与限流 | 先区分账户额度、模型过载、请求预算和并发限制。额度更新写调遣令，短时限流按通道容量处理 |
 | 应用内代理后台失败 | 检查最后的证据和产物。原会话恢复后可用 `SendMessage` 接续 |
 | 必需工具不可用 | 换能取得同等证据的通道，否则按实际缺口交回 |
+| GPT 同档拒做或空转 | 两次后直接改派 Neon（`--to gemini --model kollab-gateway-neon`），不用 Claude；细则见[派单纪律](dispatch-discipline.md#常见授权与边界写法) |
 
 `fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
 

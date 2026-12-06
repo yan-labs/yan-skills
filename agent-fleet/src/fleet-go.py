@@ -934,6 +934,8 @@ def command(meta):
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
+        if meta.get('brief_check_force'):
+            args.append('--force')
     options = ['review', 'low', 'high', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
@@ -966,7 +968,7 @@ def launch(meta):
         Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
         started = int(time.time() * 1000)
         try:
-            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or ''})
+            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_BRIEF_CHECKED': '1'})
             runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
             admitted = False
             if result.returncode:
@@ -1579,7 +1581,7 @@ def quota_fallback(target, review, original):
     raise ValueError('Codex 订阅额度已耗尽，请由派单方改派。')
 
 
-def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False):
+def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None):
     """复用既有 brief 元信息启动；amend 重启与独立 relaunch 共用此入口。"""
     if mini.on_mini() and (on is None or (on == 'local' and not (local_reason or '').strip())):
         if on is None:
@@ -1598,11 +1600,12 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
     target_to = to or old_to
+    eff_model = model if model is not None else (meta.get('model') if target_to == old_to else None)
     gpt_flag = next((k for k, v in (('terra', terra), ('simple', simple), ('sol', sol), ('luna', luna), ('astra', astra)) if v), None)
     target_meta = {
         'to': target_to,
         'tier': (gpt_flag or (raw_gpt_tier(meta) if old_to == 'gpt' else 'sol')) if target_to == 'gpt' else (tier if tier is not None else (meta.get('tier') if target_to == old_to else None)),
-        'model': meta.get('model') if target_to == old_to else None,
+        'model': eff_model,
     }
     refusal_gate(name, meta, target_meta, fresh_brief=False)
     override = override_order or meta.get('order_override')
@@ -1611,9 +1614,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     fallback = dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
     if fallback:
         to = 'openai'
+        eff_model = None
         terra = simple = fast = no_fast = luna = high = xhigh = max = low = sol = astra = False
         meta['fallback_deviation'] = fallback
-    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], None if to and to != meta['to'] else meta.get('model')), override))
+    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], eff_model), override))
     text = path.read_text()
     if not keep_brief:
         text = refresh_body(path, meta, text)
@@ -1670,6 +1674,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         raise ValueError('--max 仅用于 --to gpt。')
     if (low or high or xhigh) and target not in ('gpt', 'gemini'):
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
+    if model and target not in ('grok', 'gemini'):
+        raise ValueError('--model 仅用于 --to grok|gemini。')
+    if target == 'gemini' and eff_model and not via_gateway(target, eff_model):
+        raise ValueError('--to gemini 的 --model 只接受 Kollab 网关路由名（如 kollab-gateway-neon）；不带 --model 走 agy 订阅。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
@@ -1691,7 +1699,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     text_front = meta.get('stage') == 'brief' and not (meta.get('object') or {}).get('repo')
-    if target == 'gemini' and not via_gateway(target, meta.get('model')) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
+    if target == 'gemini' and not via_gateway(target, eff_model) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
         meta['gemini_agent'] = True
         if worktree_base is None: worktree_base = ''
     else:
@@ -1727,7 +1735,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok']),
-                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok']), ('subagents', ['grok']),
+                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
                 meta.pop(option, None)
@@ -1739,6 +1747,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         meta['actions'] = parse_actions(action_match.group(1))
         meta['temporary_cwd'] = repository_free(text, set(meta['actions'])) and not entry_repo(text)
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
+    if eff_model:
+        meta['model'] = eff_model
+    elif target != old_to:
+        meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
     if on == 'local' and '本机执行偏差：' + local_reason.strip() not in path.read_text():
@@ -1773,7 +1785,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         meta['high'] = False
         meta['xhigh'] = False
         meta['max'] = True
-    if target == 'gemini' and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
+    if target == 'gemini' and not via_gateway(target, eff_model) and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
         meta['xhigh'] = True
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
@@ -1978,9 +1990,12 @@ def next_rework_name(name):
     return f'{m.group(1)}-r{int(m.group(2)) + 1}' if m else f'{name}-r2'
 
 
-def rework_command(name, message=None):
+NEON_DISPATCH_ARGS = ('--to', 'gemini', '--model', 'kollab-gateway-neon')
+
+
+def rework_command(name, message=None, extra=None):
     goal = message if message and len(message) <= 200 and '\n' not in message else '<完整的返修要求>'
-    return shlex.join(['fleet-go', 'new', next_rework_name(name), '--rework-of', name, '--goal', goal])
+    return shlex.join(['fleet-go', 'new', next_rework_name(name), '--rework-of', name, *(extra or ()), '--goal', goal])
 
 
 def finished_task_error(name, verdict, message=None):
@@ -1998,54 +2013,124 @@ def task_identity(meta):
     return routing.identity(m)
 
 
+def classify_refusal_rows(rows):
+    """复用 ledger.mjs 的单一任务级判定函数 classifyRefusalRows，避免 Python/JS 双写口径漂移。"""
+    if not rows:
+        return []
+    script = (
+        "import { classifyRefusalRows } from './ledger.mjs';"
+        "let s = ''; for await (const c of process.stdin) s += c;"
+        "process.stdout.write(JSON.stringify(classifyRefusalRows(JSON.parse(s))));"
+    )
+    res = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        input=json.dumps(rows, ensure_ascii=False),
+        capture_output=True, text=True,
+        cwd=Path(__file__).resolve().parent,
+        check=True,
+    )
+    return json.loads(res.stdout)
+
+
 def last_refusal(name, meta):
-    """本单最近一次运行是拒做时返回 (最近拒做记录, 连续拒做次数)，会顺着 --rework-of 链计数。"""
+    """本单最近一次运行是拒做或疑似拒做时返回 (最近记录, 连续次数)，顺着 --rework-of 链计数；判定与 `fleet refusals` 共用同一函数。"""
     _, rows = ledger_rows(allow_missing=True)
     def match_rows(n, m):
         tid = (m or {}).get('task_id')
         return sorted([r for r in rows if (tid and r.get('taskId') == tid) or r.get('name') == n],
                       key=lambda r: r.get('startedAt') or '', reverse=True)
     mine = match_rows(name, meta)
-    if not mine or mine[0].get('failureReason') != 'refusal':
+    if not mine:
         return None, 0
-    count = 0
-    for r in mine:
-        if r.get('failureReason') == 'refusal':
-            count += 1
-        else:
-            break
+    batch = list(mine)
+    chain_head_indices = []
     seen = {name}
+    src_identity = task_identity(meta)
     parent = (meta or {}).get('rework_of')
-    while parent and parent not in seen and count < 2:
+    while parent and parent not in seen and len(chain_head_indices) < 2:
         seen.add(parent)
         try:
             _, pmeta = locate(parent)
         except (ValueError, OSError):
             break
+        if task_identity(pmeta) != src_identity:
+            break
         prows = match_rows(parent, pmeta)
-        if prows and prows[0].get('failureReason') == 'refusal':
+        if not prows:
+            break
+        chain_head_indices.append(len(batch))
+        batch.extend(prows)
+        parent = pmeta.get('rework_of')
+    kinds = classify_refusal_rows(batch)
+    mine_kinds = kinds[:len(mine)]
+    chain_kinds = [kinds[i] for i in chain_head_indices]
+    if not mine_kinds[0]:
+        return None, 0
+    count = 0
+    for kind in mine_kinds:
+        if kind:
             count += 1
-            parent = pmeta.get('rework_of')
         else:
             break
-    return mine[0], count
+    for kind in chain_kinds:
+        if count >= 2 or not kind:
+            break
+        count += 1
+    first = dict(mine[0])
+    first['_refusalKind'] = mine_kinds[0]
+    return first, count
 
 
 def refusal_gate(name, meta, target_meta, *, fresh_brief=False, message=None):
-    """拒做后先查原因再派：禁止换执行者或换档绕过；只能同档、全新 brief 重派；同档再拒交回派单方。"""
+    """拒做/疑似拒做门禁：GPT 单拒做或疑似拒做后改派 Neon 一律放行；严禁改派 Claude（任何 tier 及子代理）；
+    GPT 内部换档/降档照旧拦下；同档可全新 brief 重派一次，GPT 同档连续 2 次后直接改派 Neon，非 GPT 交回派单方。"""
     row, count = last_refusal(name, meta)
     if not row:
         return
+    kind = row.get('_refusalKind') or 'refusal'
+    label = '拒做' if kind == 'refusal' else '疑似拒做（零工具且有文字回复）'
     where = f'runId {row.get("runId")}，报告 {meta.get("report")}'
+    src_id = task_identity(meta)
+    dst_id = task_identity(target_meta)
+    src_is_gpt = (meta or {}).get('to') in ('gpt', 'openai')
+    dst_is_neon = dst_id == 'neon'
+    dst_is_claude = (target_meta or {}).get('to') == 'claude' or routing.vendor(dst_id) == 'anthropic'
+    neon_cmd = rework_command(name, message, extra=NEON_DISPATCH_ARGS)
+
+    if src_is_gpt and dst_is_neon:
+        print(f'提示：{name} 上一轮是{label}（{where}），按规则由 GPT 改派 Neon（--to gemini --model kollab-gateway-neon）。'
+              '若确认属真该拒的安全红线，仍应交回派单方裁定。', file=sys.stderr)
+        return
+
+    if dst_is_claude and dst_id != src_id:
+        extra_hint = f'GPT 拒做或疑似拒做请直接改派 Neon：\n  {neon_cmd}' if src_is_gpt else '同档重派只能用全新 brief，或直接交回派单方裁定。'
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。禁止改派 Claude（任何 tier 及子代理）；'
+                         f'{extra_hint}')
+
     if count >= 2:
-        raise ValueError(f'{name} 同档已连续拒做 {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
-    if task_identity(target_meta) != task_identity(meta):
-        raise ValueError(f'{name} 上一轮是拒做（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
-                         '明确拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
+        if src_is_gpt:
+            raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续同档重派。'
+                             f'直接改派 Neon（不改派 Claude）：\n  {neon_cmd}\n若确认属真该拒的安全红线，交回派单方裁定。')
+        raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
+
+    if dst_id != src_id:
+        if src_is_gpt:
+            raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
+                             '禁止 GPT 内部换档/降档，也禁止改派 Claude（任何 tier 及子代理）或其他非 Neon 执行者；'
+                             f'可同档全新 brief 重派一次，或直接改派 Neon：\n  {neon_cmd}')
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
+                         '明确拒做或疑似拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
+
     if not fresh_brief:
-        raise ValueError(f'{name} 上一轮是拒做（{where}）。拒做只能同档、全新 brief 重派，不续旧 brief / 旧会话；'
-                         '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message))
-    print(f'提示：{name} 上一轮是拒做（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
+        neon_note = f'\n或直接改派 Neon（不改派 Claude）：\n  {neon_cmd}' if src_is_gpt else ''
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。拒做或疑似拒做同档只能全新 brief 重派，不续旧 brief / 旧会话；'
+                         '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message) + neon_note)
+
+    if src_is_gpt:
+        print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；'
+              '若同档再拒或空转，直接改派 Neon（--to gemini --model kollab-gateway-neon），不改派 Claude；真该拒的交回派单方裁定。', file=sys.stderr)
+    else:
+        print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
 
 
 def apply_rework(args):
@@ -3071,16 +3156,13 @@ def resolve_stage(args):
     explicit = bool(args.to)
     name, skipped = None, []
     if explicit:
-        # 显式 --to 同样要过阶段核验：前端只能是前端候选，复审必须换人。
+        # 显式 --to 同样要过阶段核验：前端只能是前端候选；复审只需新开独立会话，允许与原单同一执行者。
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'brief' and chosen not in routing.FRONT:
             if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
                 raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，不可用的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
             raise ValueError(f'前端单（理解意图、许愿提炼、写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；都不可用时由主会话自己提炼。')
-        if stage == 'review' and maker and chosen == maker:
-            raise ValueError(f'复审者和原单是同一个执行者（{routing.CANDIDATES.get(maker, {}).get("label", maker)}）：独立复核必须换人。'
-                             '省略 --to 让 fleet-go 自动选，或换一个档位或厂商。')
         info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
         if not stage:
@@ -3448,6 +3530,18 @@ def new(args, prepare=False):
                        for name, data, content in scenes]
         parts[2:2] = scene_parts
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
+    if args.to == 'gpt' and not args.force:
+        script = "import {briefAdvice} from './brief-check.mjs'; let s=''; for await (const c of process.stdin) s+=c; for (const x of briefAdvice(s)) console.error('brief 体检提示：'+x);"
+        try:
+            advice_run = subprocess.run(
+                ['node', '--input-type=module', '-e', script],
+                input=text, text=True, cwd=Path(__file__).resolve().parent,
+                check=False, timeout=15,
+            )
+            if advice_run.returncode != 0:
+                print(f'告警：brief 体检提示跳过（node 退出码 {advice_run.returncode}），不拦截派单。', file=sys.stderr)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'告警：brief 体检提示跳过（{error}），不拦截派单。', file=sys.stderr)
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
         hint = fix_hint(
@@ -3483,7 +3577,7 @@ def new(args, prepare=False):
         except (ValueError, OSError):
             for_task_id = None
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
-            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'actions': parse_actions(actions),
+            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
@@ -3686,6 +3780,7 @@ def build_parser():
     p.add_argument('--project', help='场景所属项目根目录')
     p.add_argument('--skill', action='append', default=[], help='执行前要读的 Skill 名称，可重复')
     p.add_argument('--no-lint', action='store_true', help='仅豁免样板 lint，仍检查入口与授权')
+    p.add_argument('--force', action='store_true', help='跳过 brief 体检提示；不影响授权检查')
     p.add_argument('--worktree', nargs='?', const='')
     p.add_argument('--workspace', choices=['gcp', 'local'], help='工作区位置；实验开关开启时编码单默认 gcp，否则默认 local')
     for option in ['write', 'read']:
@@ -3740,6 +3835,7 @@ def build_parser():
     p.add_argument('--pull', action='store_true')
     p.add_argument('--to', choices=PRODUCTS)
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
+    p.add_argument('--model')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='GPT 任务使用 Sol')
     p.add_argument('--terra', action='store_true', help='简单任务使用 Terra')
@@ -3851,7 +3947,7 @@ def main():
     elif args.action == 'merge-test-pr':
         merge_test_pr(args)
     elif args.action == 'relaunch':
-        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra)
+        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra, model=args.model)
     elif args.action == 'order':
         order.main(args)
     elif args.action == 'review':

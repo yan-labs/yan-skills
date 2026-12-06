@@ -30,7 +30,7 @@
 | OpenAI API | `--to openai` | API 月度额度 | Codex 额度不足时的同厂替补 | 无订阅通道的会话续跑能力 |
 | DeepSeek、Kimi、其他 `kollab-gateway-*` | `fleet run --model <名>` | 各自 API / Kollab 积分 | 批量机械任务 | 只在显式指定时使用，不进自动顺位 |
 
-写 Skill 与规则交 Claude。Gemini 类任务的顺位是 `agy` → Neon（`kollab-gateway-neon`）；便宜的日常和批量活用 `kollab-gateway-copy`。直连 Google 的路由不进顺位，也不做兜底。
+写 Skill 与规则交 Claude。Gemini 类任务的顺位是 `agy` → Neon（`kollab-gateway-neon`）；便宜的日常和批量活用 `kollab-gateway-copy`。直连 Google 的路由不进顺位，也不做兜底。GPT 拒做或空转的改派规则见[派单纪律](dispatch-discipline.md#常见授权与边界写法)。
 
 ## 选执行者
 
