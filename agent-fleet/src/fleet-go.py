@@ -117,9 +117,13 @@ def has_ambition_module(text, template):
     return False
 
 
-def normalize_auth_list(auth):
+def normalize_auth_list(auth, notify=False):
     ordered = list(dict.fromkeys(a for a in auth if a))
-    if 'deploy-prod' in ordered or 'deploy-test' in ordered:
+    if 'deploy-prod' in ordered:
+        if 'deploy-test' in ordered and notify:
+            print('提示：deploy-prod 已覆盖 TEST 发布，自动按 deploy-prod 生成授权块。', file=sys.stderr)
+        ordered = [a for a in ordered if a not in ('local', 'local-commit', 'deploy-test')]
+    elif 'deploy-test' in ordered:
         # 两档部署授权都已包含本地编辑与提交；不再叠 local 系的块，免得出现「部署未另授权则不做」的冲突句。
         ordered = [a for a in ordered if a not in ('local', 'local-commit')]
     elif 'local-commit' in ordered:
@@ -432,7 +436,7 @@ def deploy_gate(text, auth=None, review=False, target=None, project=None):
     正文里的「目标环境」之类文字不参与授权，只核一致性：与登记 id 不一字不差就拒绝。"""
     if auth is None and target is None:
         return
-    auth_set = set(auth or ())
+    auth_set = set(normalize_auth_list(auth or ()))
     tier = None
     if target is not None:
         registry = deploy_registry(project)
@@ -883,6 +887,27 @@ def via_gateway(to, model):
 def order_key(to, model=None):
     """调遣令按通道管：经网关的 Gemini 查 gemini，agy 订阅查 gemini-sub。"""
     return 'gemini-api' if via_gateway(to, model) else to
+
+
+def default_gemini_model(to, model, override_order=None):
+    """--to gemini 未指定 --model 且调遣令停用 gemini-sub（且未用 --override-order 强行放行）时，
+    若网关通道（gemini）与全局均未停用，自动改走 kollab-gateway-neon；gemini-sub 可用时保持原行为。"""
+    if to != 'gemini' or model or override_order:
+        return None
+    now = order.now_local()
+    try:
+        orders, _ = order.load(order.order_path(), now)
+    except (OSError, order.OrderError, UnicodeDecodeError):
+        return None
+    sub = orders.get('gemini-sub')
+    if not (sub and sub.active(now) and sub.state == '停用'):
+        return None
+    for channel in ('gemini', '全局'):
+        blocked = orders.get(channel)
+        if blocked and blocked.active(now) and blocked.state == '停用':
+            return None
+    print(f'提示：调遣令停用 gemini-sub（有效至 {sub.until_raw or order.NO_LIMIT}），--to gemini 自动改走 kollab-gateway-neon。', file=sys.stderr)
+    return 'kollab-gateway-neon'
 
 
 def command(meta):
@@ -2183,7 +2208,7 @@ def amend(args):
             suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
             hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
             raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-        auth = normalize_auth_list(auth)
+        auth = normalize_auth_list(auth, notify=True)
         target = args.deploy_target if args.deploy_target is not None else meta.get('deploy_target')
         if not {'deploy-test', 'deploy-prod'} & set(auth):
             target = None
@@ -3132,6 +3157,8 @@ def new(args, prepare=False):
         resolve_on_mini_location(args)
         args._mini_resolved = True
     rework = apply_rework(args)
+    if not (rework and last_refusal(rework['name'], rework['meta'])[0]):
+        args.model = args.model or default_gemini_model(args.to, args.model, args.override_order)
     stage_info = resolve_stage(args)
     if args.on == 'local' and not (args.local_reason or '').strip():
         hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
@@ -3304,7 +3331,7 @@ def new(args, prepare=False):
         suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
         raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-    auth = normalize_auth_list(auth)
+    auth = normalize_auth_list(auth, notify=True)
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
     if args.pitfalls is not None and pitfalls:
