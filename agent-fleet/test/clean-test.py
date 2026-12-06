@@ -242,6 +242,68 @@ class CleanTest(unittest.TestCase):
         self.assertEqual(len(scripts), 1)
         self.assertEqual(payloads[0]['include_backups'], ['/remote/approved'])
 
+    def test_submodule_worktree_guards_in_clean(self):
+        env = dict(os.environ, GIT_CONFIG_COUNT='1', GIT_CONFIG_KEY_0='protocol.file.allow', GIT_CONFIG_VALUE_0='always')
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            runs = home / '.agent-fleet/runs'
+            runs.mkdir(parents=True)
+            sub_remote, repo_remote = home / 'sub.git', home / 'repo.git'
+            subprocess.check_call(['git', 'init', '--bare', str(sub_remote)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(['git', 'init', '--bare', str(repo_remote)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            sub_src = home / 'sub-src'
+            subprocess.check_call(['git', 'clone', str(sub_remote), str(sub_src)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            (sub_src / 'file.txt').write_text('hello\n')
+            (sub_src / '.gitignore').write_text('.env\nlocal-notes/\n')
+            subprocess.check_call(['git', '-C', str(sub_src), 'add', '.'], stdout=subprocess.DEVNULL)
+            subprocess.check_call(['git', '-C', str(sub_src), '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '-m', 'init'], stdout=subprocess.DEVNULL)
+            subprocess.check_call(['git', '-C', str(sub_src), 'push', 'origin', 'HEAD'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            repo = home / 'repo'
+            subprocess.check_call(['git', 'clone', str(repo_remote), str(repo)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(['git', '-C', str(repo), 'config', 'user.email', 't@e'])
+            subprocess.check_call(['git', '-C', str(repo), 'config', 'user.name', 't'])
+            subprocess.check_call(['git', '-C', str(repo), 'submodule', 'add', str(sub_remote), 'sub'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(['git', '-C', str(repo), 'commit', '-m', 'add sub'], stdout=subprocess.DEVNULL)
+            subprocess.check_call(['git', '-C', str(repo), 'push', '-u', 'origin', 'HEAD'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            cases = ['sub-clean', 'sub-branch', 'sub-unpushed', 'sub-stash', 'sub-ignored']
+            wts = {}
+            for name in cases:
+                wt = home / 'wts' / name
+                subprocess.check_call(['git', '-C', str(repo), 'worktree', 'add', '-b', name, str(wt), 'origin/main'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.check_call(['git', '-C', str(wt), 'submodule', 'update', '--init', '--', 'sub'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                sub_dir = wt / 'sub'
+                sub_head = subprocess.check_output(['git', '-C', str(sub_dir), 'rev-parse', 'HEAD'], text=True).strip()
+                if name == 'sub-branch':
+                    subprocess.check_call(['git', '-C', str(sub_dir), 'checkout', '-b', 'local-work'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    subprocess.check_call(['git', '-C', str(sub_dir), 'checkout', '--detach', sub_head], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                elif name == 'sub-unpushed':
+                    subprocess.check_call(['git', '-C', str(sub_dir), '-c', 'user.email=t@e', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'local'], stdout=subprocess.DEVNULL)
+                elif name == 'sub-stash':
+                    (sub_dir / 'file.txt').write_text('stashed\n')
+                    subprocess.check_call(['git', '-C', str(sub_dir), '-c', 'user.email=t@e', '-c', 'user.name=t', 'stash', 'push', '-m', 'wip'], stdout=subprocess.DEVNULL)
+                elif name == 'sub-ignored':
+                    (sub_dir / 'local-notes').mkdir()
+                    (sub_dir / 'local-notes' / 'memo.txt').write_text('keep me\n')
+                (runs / f'{name}.json').write_text(json.dumps({
+                    'name': name, 'status': 'done',
+                    'worktree': {'repo': str(repo), 'path': str(wt), 'branch': name, 'base': 'origin/main'},
+                }))
+                wts[name] = wt
+
+            old = time.time() - 15 * 86400
+            for p in home.rglob('*'):
+                if not p.is_symlink():
+                    os.utime(p, (old, old))
+
+            result = clean.clean_local('7d', False, home, runs)
+            self.assertEqual([r['path'] for r in result['worktrees']], [str(wts['sub-clean'])])
+            self.assertFalse(wts['sub-clean'].exists())
+            for kept_name in ('sub-branch', 'sub-unpushed', 'sub-stash', 'sub-ignored'):
+                self.assertTrue(wts[kept_name].exists(), f'{kept_name} should be preserved')
+            self.assertTrue((repo / 'sub' / 'file.txt').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
