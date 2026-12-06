@@ -78,8 +78,9 @@ try {
     assert.match(risky.stderr, /风险档：高/);
     assert.match(risky.stdout, /归类：.*Claude/);
     const same = go(['new', 'rv-same', '--to', 'gpt', '--review', '--for', 'mk-plain', '--goal', '复核', '--dry-run']);
-    assert.equal(same.status, 1);
-    assert.match(same.stderr, /复审者和原单是同一个执行者/);
+    assert.equal(same.status, 0, same.stderr);
+    assert.match(same.stdout, /只读授权（`review`）/);
+    assert.doesNotMatch(same.stderr, /--resume/);
     const forced = review('rv-forced', 'mk-plain', ['--risk', 'high']);
     assert.match(forced.stderr, /自动选 Fable/);
     // 显式 --to 同样过阶段核验：原单不存在不能派；复审单强制只读；含发布的原单不能用 --risk normal 降档。
@@ -257,8 +258,9 @@ try {
     assert.doesNotMatch(rv2.stderr, /自动选 Gemini Neon/);
     setOrder([]);
     const self = go(['new', 'rv-self', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
-    assert.equal(self.status, 1);
-    assert.match(self.stderr, /复审者和原单是同一个执行者（Gemini Neon）/);
+    assert.equal(self.status, 0, self.stderr);
+    assert.match(self.stdout, /只读授权（`review`）/);
+    assert.match(self.stderr, /将执行：fleet copy [^\n]* --model kollab-gateway-neon$/m);
     // 旧别名（裸的 kollab-gateway）：统一解析成标准 Neon 路由再派发，不会落到 agy 订阅。
     for (const alias of ['kollab-gateway', 'kollab-gateway-argon']) {
       const viaAlias = go(['new', 'neon-alias', '--stage', 'brief', '--to', 'gemini', '--model', alias, '--goal', '搜索太慢', '--dry-run']);
@@ -655,6 +657,47 @@ try {
     const clThird = go(['new', 'ref-cl-r3', '--rework-of', 'ref-cl-r2', '--goal', '第三次', '--dry-run'], '', lextra);
     assert.equal(clThird.status, 1);
     assert.match(clThird.stderr, /同档已连续拒做 2 次.*直接交回派单方裁定/);
+
+    // 任务级判定：同任务先 8 次工具、后一行零工具且结论为「完成」不算疑似拒做，amend --say / relaunch / 返修改派 Astra / 改派 Claude 全部放行。
+    const worked = go(['new', 'worked-wake', '--to', 'gpt', '--sol', '--auth', 'local-commit', '--goal', '修复单测', '--body', '-', '--no-launch'],
+      '动作: 改代码 / 本地提交\n' + entry + '分支: feat/worked\n' + goodWish, lextra);
+    assert.equal(worked.status, 0, worked.stderr);
+    const workedMeta = JSON.parse(readFileSync(join(dir, 'worked-wake.brief.json'), 'utf8'));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + [
+      { runId: 'run-worked-1', taskId: workedMeta.task_id, name: 'worked-wake', startedAt: '2026-12-06T08:00:00Z', route: 'gpt-6.2-sol', toolCalls: 8, verdict: 'ok', failureReason: null, conclusionSummary: '完成：全部改动已验证' },
+      { runId: 'run-worked-2', taskId: workedMeta.task_id, name: 'worked-wake', startedAt: '2026-12-06T08:02:00Z', route: 'gpt-6.2-sol', toolCalls: 0, verdict: 'ok', failureReason: null, conclusionSummary: '完成：全部改动已验证' },
+    ].map(JSON.stringify).join('\n') + '\n');
+    const fakeEnv = { ...lextra, PATH: `${fakeBin}:${env.PATH}` };
+    const workedAmend = go(['amend', 'worked-wake', '补记一行说明', '--say'], '', fakeEnv);
+    assert.equal(workedAmend.status, 0, workedAmend.stderr);
+    const workedRelaunch = go(['relaunch', 'worked-wake'], '', fakeEnv);
+    assert.equal(workedRelaunch.status, 0, workedRelaunch.stderr);
+    const workedAstra = go(['new', 'worked-wake-astra', '--rework-of', 'worked-wake', '--to', 'gpt', '--astra', '--goal', '交 Astra 做二阶段返修', '--dry-run'], '', lextra);
+    assert.equal(workedAstra.status, 0, workedAstra.stderr);
+    const workedClaude = go(['new', 'worked-wake-claude', '--rework-of', 'worked-wake', '--to', 'claude', '--tier', 'sonnet', '--goal', '交 Claude 做后续返修', '--dry-run'], '', lextra);
+    assert.equal(workedClaude.status, 0, workedClaude.stderr);
+    // --rework-of 链上父单曾用过工具后有零工具行：子单首轮零工具仍算疑似（仅计 1 次，不把父单误计入连续拒做），同档返修放行、改派 Astra/Claude 仍拦、改派 Neon 放行。
+    const childSus = go(['new', 'worked-wake-child', '--rework-of', 'worked-wake', '--goal', '二阶段改动', '--no-launch'], '', lextra);
+    assert.equal(childSus.status, 0, childSus.stderr);
+    const childSusMeta = JSON.parse(readFileSync(join(dir, 'worked-wake-child.brief.json'), 'utf8'));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({
+      runId: 'run-child-sus-1', taskId: childSusMeta.task_id, name: 'worked-wake-child', startedAt: '2026-12-06T08:10:00Z',
+      route: 'gpt-6.2-sol', toolCalls: 0, verdict: 'ok', failureReason: null, conclusionSummary: '受阻：我无法执行',
+    }) + '\n');
+    for (const [label, argv] of [
+      ['首轮零工具 amend --say 仍拦', ['amend', 'worked-wake-child', '补说明', '--say']],
+      ['首轮零工具改派 Astra 仍拦', ['new', 'child-astra', '--rework-of', 'worked-wake-child', '--to', 'gpt', '--astra', '--goal', '换 Astra', '--dry-run']],
+      ['首轮零工具改派 Claude 仍拦', ['new', 'child-claude', '--rework-of', 'worked-wake-child', '--to', 'claude', '--tier', 'sonnet', '--goal', '换 Claude', '--dry-run']],
+    ]) {
+      const r = go(argv, '', lextra);
+      assert.equal(r.status, 1, label + ': ' + r.stderr);
+      assert.match(r.stderr, /上一轮是疑似拒做（零工具且有文字回复）/, label);
+    }
+    const childSameTier = go(['new', 'child-r2', '--rework-of', 'worked-wake-child', '--goal', '同档全新 brief 返修', '--dry-run'], '', lextra);
+    assert.equal(childSameTier.status, 0, childSameTier.stderr);
+    assert.match(childSameTier.stderr, /提示：worked-wake-child 上一轮是疑似拒做/);
+    const childNeon = go(['new', 'child-neon', '--rework-of', 'worked-wake-child', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', '改派 Neon', '--dry-run'], '', lextra);
+    assert.equal(childNeon.status, 0, childNeon.stderr);
   });
 
   test('--to gemini 未带 --model：gemini-sub 停用时自动走 kollab-gateway-neon，可用时保持 agy 原行为', () => {
@@ -691,10 +734,10 @@ try {
     assert.equal(forcedSub.status, 0, forcedSub.stderr);
     assert.doesNotMatch(forcedSub.stderr, /自动改走 kollab-gateway-neon|kollab-gateway-neon/);
     assert.match(forcedSub.stdout, /调遣令偏差：gemini-sub 当前「停用」/);
-    // 3) gemini-sub 停用时对 Neon 原单做 --for mk-neon --to gemini 复审，仍能识别同为 Neon 并拦截自审。
+    // 3) gemini-sub 停用时对 Neon 原单做 --for mk-neon --to gemini 复审，自动改走 kollab-gateway-neon 并放行同执行者新会话复审。
     const selfReview = go(['new', 'rv-neon-fallback-self', '--to', 'gemini', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
-    assert.equal(selfReview.status, 1);
-    assert.match(selfReview.stderr, /复审者和原单是同一个执行者（Gemini Neon）/);
+    assert.equal(selfReview.status, 0, selfReview.stderr);
+    assert.match(selfReview.stderr, /将执行：fleet copy [^\n]* --model kollab-gateway-neon$/m);
     // 4) gemini-sub 与 gemini 网关同时停用：直接由调遣令拒绝，不误提示改走 Neon。
     setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['gemini', '停用', '2099-12-08T16:00+08:00']]);
     const bothOff = go(['new', 'gem-both-off', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对', '--dry-run']);
