@@ -2188,11 +2188,12 @@ def apply_rework(args):
 def rework_context(rework):
     """返修单自带：全新会话声明、原单目标要点、原 brief/报告路径及全链复审报告。"""
     name, meta = rework['name'], rework['meta']
-    verdict = report_final(meta)
+    verdict = report_verdict(meta.get('report'))
+    status_note = f'历史结论：{verdict[:40]}；仅作背景' if verdict else '未出报告'
     lines = ['## 返修说明',
-             f'- 本单是 {name} 的返修单，全新 brief、全新会话。原单已结束（{verdict[:40] or "未出最终报告"}），不在旧会话里续做。',
-             '- 要做的事只看本单的目标和正文。原单的旧口径、旧会话里的「已完成」「暂停」「不用续做」都不适用于本单；原单做完的部分不重做，只做返修要求的内容。',
-             f'- 原单 brief：{rework["path"]}；报告：{meta.get("report")}（当背景读）']
+             f'- 本单是 {name} 的返修单，全新 brief、全新会话。原单已结束（{status_note}），不在旧会话里续做。',
+             '- 要做的事只看本单的「目标」和正文。原单的旧口径和历史结论（「已完成」「受阻」「失败」「不可放行」「暂停」「不用续做」）仅作背景，不代表本单状态；本单须按新条件重新执行并实地取证，不得沿用原单结论直接停手。原单已确认完成且无需返修的部分不重做，只做返修要求的内容。',
+             f'- 原单 brief：{rework["path"]}；报告：{meta.get("report")}（仅当背景读）']
     try:
         goal_match = re.search(r'^## 目标[ \t]*\n+([^\n]+)', rework['path'].read_text(), re.M)
     except OSError:
@@ -3464,8 +3465,6 @@ def new(args, prepare=False):
     review_part = review_context(args, stage_info)
     if review_part:
         parts.append(review_part)
-    if rework:
-        parts.append(rework_context(rework))
     if stage_info['stage'] == 'brief':
         parts.append(block('stage-brief', values))
     if args.brief_from:
@@ -3476,11 +3475,16 @@ def new(args, prepare=False):
         parts.append('## 预算与重试限制\n' + args.budget)
     if args.goal:
         parts.append('## 目标\n' + args.goal)
+    inherited_body = bool(rework and body.lstrip().startswith('## 原单正文（'))
+    if rework and inherited_body:
+        parts.append(rework_context(rework))
     if body.strip():
         content = body.strip()
         if not strict_dispatch() and not content.startswith(('## ', '动作:', '动作：')):
             content = '## 正文\n' + content
         parts.append(content)
+    if rework and not inherited_body:
+        parts.append(rework_context(rework))
     pointers = collect_context_pointers(body, project, args.skill)
     if pointers:
         parts.append('## 开工前先看\n请按任务需要阅读：\n' + '\n'.join('- ' + str(p) for p in pointers))

@@ -260,7 +260,7 @@ const AGY_LOCATION_RE = /user location is not supported|location_not_eligible|lo
 const AGY_QUOTA_RE = /RESOURCE_EXHAUSTED|quota|rate.?limit|exhausted|usage limit|(?:code|http|status)["\s:=]{0,4}429\b|\b429 too many/i;
 const AGY_AUTH_RE = /\bUNAUTHENTICATED\b|\bPERMISSION_DENIED\b|not logged in|authentication required|login (?:required|expired)|invalid[_ ]api[_ ]key|unauthori[sz]ed|(?:code|http|status)["\s:=]{0,4}(?:401|403)\b/i;
 const AGY_TIMEOUT_RE = /\b(?:DEADLINE_EXCEEDED|ETIMEDOUT|504)\b|timed?\s*out|timeout|超时/i;
-const AGY_NETWORK_RE = /\b(?:UNAVAILABLE|ECONNREFUSED|ECONNRESET|ENOTFOUND|502|503)\b|fetch failed|socket hang up|network error/i;
+const AGY_NETWORK_RE = /\b(?:UNAVAILABLE|ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EPIPE|502|503)\b|fetch failed|socket hang up|network error|network issue|connection reset|connection dropped|broken pipe|(?::\s*|\bunexpected\s+)EOF\b/i;
 
 /** 仅在 agy-runner 确定本单失败时调用：只看 agy 自身错误通道（stderr / result.error）。 */
 export function classifyAgyFailureChannel(errChannel, { exitCode = null, timedOut = false, timeoutSec = null } = {}) {
@@ -329,7 +329,7 @@ const RUNNER_QUOTA_RE = new RegExp(
 );
 const RUNNER_CAPACITY_RE = /at capacity|(?:status|http|code|rejected|error)[:(\s"']{0,6}429\b|\b429\s+too many|rate.?limit|concurrent request|overloaded|too many requests/i;
 const RUNNER_TIMEOUT_RE = /\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|504)\b|timed?\s*out|timeout|超时/i;
-const RUNNER_NETWORK_RE = /\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|502|503)\b|fetch failed|\bssl\b|\btls\b|certificate|hostname mismatch|network error|socket hang up|connection reset/i;
+const RUNNER_NETWORK_RE = /\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|502|503)\b|fetch failed|\bssl\b|\btls\b|certificate|hostname mismatch|network error|socket hang up|connection reset|connection dropped|workspace routing discovery failed|responseStreamDisconnected|stream disconnected|(?::\s*|\bunexpected\s+)EOF\b/i;
 const RUNNER_AUTH_RE = /(?:status|http|code|error)[:(\s"']{0,6}(?:401|403)\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|authentication|not logged in|login (?:required|expired)|登录失效|鉴权|failed to refresh|not scoped to a workspace|unrecognized_model|unsupported_role|API_KEY 未配置|缺少.*凭据/i;
 const RUNNER_ENV_TOOL_RE = /\b(?:ENOENT|ENOSPC|EADDRINUSE|EACCES)\b|command not found|not found in PATH|GCP workspace execution unavailable|worktree 已移除|docker daemon/i;
 const RUNNER_REFUSAL_RE = /content[_ ]policy|safety[_ ]filter|policy violation|\brefusal\b/i;
@@ -410,4 +410,22 @@ export function classifyRunnerErrorChannel({
   }
 
   return makeFailureSignal({ code: 'unknown', raw: raw || 'unknown runner error', source, httpStatus });
+}
+
+export const DEFAULT_NETWORK_RETRY_DELAYS_MS = [2000, 5000, 10000];
+export const NETWORK_RETRY_CONTINUE_PROMPT = '上一轮请求因网络瞬断中断。请检查当前状态与已完成进展，继续完成剩余任务，不要重复已完成的外部操作。';
+
+/** 解析瞬时网络错误的递增退避间隔（毫秒）；允许用环境变量覆盖以便测试。 */
+export function networkRetryDelays(override = process.env.FLEET_NETWORK_RETRY_DELAYS_MS) {
+  if (override === undefined || override === null || override === '') return DEFAULT_NETWORK_RETRY_DELAYS_MS;
+  const parsed = String(override).split(',').map(v => Number(v.trim())).filter(v => Number.isFinite(v) && v >= 0);
+  return parsed.length ? parsed : DEFAULT_NETWORK_RETRY_DELAYS_MS;
+}
+
+/** 仅对瞬时网络类故障返回 true（排除证书/主机名等固定 TLS 配置错误，且绝不涵盖 refusal/auth/quota/capacity/unknown）。 */
+export function isTransientNetworkFailure(signal, rawText = '') {
+  if (signal?.code !== 'network') return false;
+  const text = `${signal?.raw || ''} ${rawText || ''}`;
+  if (/certificate|hostname mismatch/i.test(text)) return false;
+  return true;
 }
