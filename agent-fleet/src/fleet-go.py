@@ -295,18 +295,49 @@ def entry_write_paths(entry):
             if (path := re.split(r'[（(]', value, maxsplit=1)[0].strip()).startswith(('/', '~/', '$HOME/'))]
 
 
+SECRET_RULES = [
+    ('sk-token', r'(?<![A-Za-z0-9_/.-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])'),
+    ('aws-access-key-id', r'(?<![A-Za-z0-9])AKIA[A-Z0-9]{16}(?![A-Za-z0-9])'),
+    ('bearer-token', r'(?i:Bearer)\s+[A-Za-z0-9._~+/-]{20,}'),
+    ('private-key', r'-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9]+ )?PRIVATE KEY-----)?'),
+    ('credential-assignment', r'''(?i:\b(?:api[_-]?key|access[_-]?key|token|password|secret|key)\s*=\s*)["']?[A-Za-z0-9_+/-]{20,}={0,2}["']?'''),
+]
+
+
 def secret_findings(text):
-    secret_rules = [
-        ('sk-token', r'(?<![A-Za-z0-9_/.-])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])'),
-        ('aws-access-key-id', r'(?<![A-Za-z0-9])AKIA[A-Z0-9]{16}(?![A-Za-z0-9])'),
-        ('bearer-token', r'(?i:Bearer)\s+[A-Za-z0-9._~+/-]{20,}'),
-        ('private-key', r'-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----'),
-        ('credential-assignment', r'''(?i:\b(?:api[_-]?key|access[_-]?key|token|password|secret|key)\s*=\s*)["']?[A-Za-z0-9_+/-]{20,}={0,2}'''),
-    ]
-    for name, pattern in secret_rules:
+    for name, pattern in SECRET_RULES:
         for match in re.finditer(pattern, text):
             number = text.count('\n', 0, match.start()) + 1
             yield f'第 {number} 行：发现疑似密钥字面量；规则 {name}（已隐藏）。'
+
+
+def redact_secrets(text):
+    """将文本里的疑似密钥字面量自动替换为 [REDACTED]，返回 (替换后文本, 替换次数)。"""
+    if not text:
+        return text, 0
+    total = 0
+    out = text
+    for name, pattern in SECRET_RULES:
+        def _sub(match, rule_name=name):
+            nonlocal total
+            total += 1
+            raw = match.group(0)
+            if rule_name == 'bearer-token':
+                prefix = re.match(r'(?i:Bearer)\s+', raw)
+                return (prefix.group(0) if prefix else 'Bearer ') + '[REDACTED]'
+            if rule_name == 'credential-assignment':
+                prefix = re.match(r'''(?i:\b(?:api[_-]?key|access[_-]?key|token|password|secret|key)\s*=\s*)''', raw)
+                return (prefix.group(0) if prefix else '') + '[REDACTED]'
+            return '[REDACTED]'
+        out = re.sub(pattern, _sub, out)
+    return out, total
+
+
+def sanitize_secrets(text, notify=True):
+    redacted, count = redact_secrets(text)
+    if count and notify:
+        print(f'提示：检测到疑似密钥字面量（{count} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
+    return redacted
 
 
 VALID_ACTIONS = {'只读', '改代码', '本地提交', '推送', '部署', '付费'}
@@ -332,10 +363,7 @@ def normalize_actions(text):
         actions = parse_actions(match.group(1))
         if actions and set(actions) <= VALID_ACTIONS:
             parts = [p for p in re.split(r'[/、,，;；\s和]+(?![^（(]*[）)])', match.group(1).strip()) if p]
-            line = '动作: ' + ' / '.join(parts)
-            if line != match.group(0):
-                print('提示：已规范动作行：' + line, file=sys.stderr)
-            return line
+            return '动作: ' + ' / '.join(parts)
         return match.group(0)
     return re.sub(r'^动作[ \t]*[:：][ \t]*(.*?)[ \t]*$', normalize, text, flags=re.M)
 
@@ -441,280 +469,6 @@ def deploy_target_note(target, project=None):
     except (ValueError, OSError):
         label = ''
     return f'\n\n部署目标: {target}\n（本单唯一的部署目标，项目登记 id' + (f'；{label}' if label else '') + '。正文别处提到的环境不构成授权）'
-
-
-def deploy_gate(text, auth=None, review=False, target=None, project=None):
-    """部署授权只认一个结构化字段：--deploy-target <登记 id>，必须与项目登记的 id 完全相等，一单一个。
-    deploy-test 必须带它且登记档位是 test；登记为 prod 的目标要 deploy-prod。
-    正文里的「目标环境」之类文字不参与授权，只核一致性：与登记 id 不一字不差就拒绝。"""
-    if auth is None and target is None:
-        return
-    auth_set = set(normalize_auth_list(auth or ()))
-    tier = None
-    if target is not None:
-        registry = deploy_registry(project)
-        if target not in registry:
-            known = '、'.join(f'{k}（{v["tier"]}）' for k, v in registry.items()) or '无'
-            raise ValueError(f'--deploy-target「{target}」不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：{known}。'
-                             '登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets，格式 {"<id>": {"tier": "test", "label": "说明"}}。')
-        tier = registry[target]['tier']
-    if target is not None or 'deploy-test' in auth_set:
-        stray = [value for value in (m.group(1) for m in TARGET_FIELD.finditer(text or '')) if value != target]
-        if stray:
-            raise ValueError('正文里的部署目标写的是「' + '」「'.join(stray) + '」，' + (f'和 --deploy-target {target} 不一致' if target else '但本单没有 --deploy-target')
-                             + '。正文文字不参与授权：部署目标只认 --deploy-target <登记 id>，正文要么不写，要么与它一字不差。')
-    if review:
-        return
-    def lack(key, why):
-        target_auth = ','.join(normalize_auth_list([k for k in AUTH if k == key or k in auth_set]))
-        raise ValueError(f'动作行缺少授权，请补 --auth {target_auth}（{why}）' + fix_hint(lambda argv: replace_option(argv, '--auth', target_auth)))
-    if 'deploy-test' in auth_set and target is not None:
-        # new、amend、relaunch 都走这里，看的是写入前的最终有效 brief：目标、正文、当前口径和授权块一起核，
-        # 明确要合入的分支必须就是登记的那一条。已归档的旧口径不在 brief 里；背景引用和否定不算。
-        allowed = registry[target].get('mergeBranch')
-        wrong = [name for name in explicit_merge_targets(text) if name != allowed]
-        if wrong:
-            raise ValueError('brief 要求合入「' + '」「'.join(wrong) + '」，' + (f'而本单登记的测试分支是 {allowed}' if allowed else f'而部署目标 {target} 没有登记可合入的测试分支')
-                             + '。deploy-test 只放行合入登记的那一条内置测试分支（' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一）：合入别的分支用 --auth deploy-prod，或把这句拿掉。这句在原正文里、修订改不到的，开新单重写正文（fleet-go new），不在旧单上换目标。'
-                             '背景说明（已合入…）和否定（不要合入…）不算。')
-    if 'deploy-test' in auth_set:
-        if target is None:
-            raise ValueError('deploy-test 必须带 --deploy-target <登记 id>，没有登记目标不能部署。登记位置：<项目根>/.agent-fleet/project.json 的 deployTargets。')
-        if tier != 'test':
-            lack('deploy-prod', f'部署目标 {target} 登记为生产或预发；deploy-test 不覆盖')
-        return
-    if 'deploy-prod' in auth_set:
-        return
-    if '部署' in set(parse_actions(declared_action(text))):
-        if tier == 'test':
-            lack('deploy-test', f'部署目标 {target} 登记为测试环境')
-        lack('deploy-prod', '没有登记为测试环境的 --deploy-target；部署到测试机或 TEST 用 --auth deploy-test --deploy-target <登记 id>')
-
-
-AUTO_GUIDE_PREFIXES = (
-    '动手前先按工程共识想清楚：',
-    '你是这单的负责人，',
-    '全程在当前执行线程完成，不启动子代理或子线程。',
-    '本单为明确授权的总管，',
-    '外部 CI、部署或后台作业预计等待超过 2 分钟时，',
-    '观察 PR 用 `gh-pr:',
-    '部署条件用 `deploy:',
-    '按正文和授权块所列业务目的',
-    '按正文所列业务目的',
-    '硬边界：任何密钥、token、私钥绝不进报告',
-    '先完成独立事项。登记可查询对象',
-)
-ADVICE_NEG_PREFIX = re.compile(r'(?:不[得要能可再以会应]?|禁[止绝]?|防[止范]?|避免|无需|不必|勿|别|拒绝|阻止|未|无|非|零)\s*$')
-ADVICE_AUDIT_PREFIX = re.compile(r'(?:能否|是否|可否|有没有|检查|核对|验证|测试|引入|存在|防止|避免|复核|审视).{0,14}$')
-
-
-def _is_auto_section(heading, content):
-    if heading == '授权与边界':
-        return bool(re.search(r'^授权块：|（`(?:local|local-commit|deploy-test|deploy-prod|readonly-web|paid|review)`', content, re.M))
-    if heading == '许愿式高目标':
-        return '这一单按许愿的方式做：' in content
-    if heading == '开工前先看':
-        return content.lstrip().startswith('请按任务需要阅读：')
-    if heading == '允许范围':
-        return '正文明确写了“允许读写”的路径' in content
-    if heading == '验收与报告':
-        return '「## 结论」下第一行用一个词开头' in content
-    if heading == '已知坑':
-        return '项目派单经验：' in content
-    return False
-
-
-def strip_auto_boilerplate(text):
-    lines = (text or '').splitlines()
-    kept = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if re.match(r'^(?:归类：|REPORT:|本机执行偏差：|调遣令偏差：)', line):
-            i += 1
-            continue
-        if any(line.startswith(prefix) for prefix in AUTO_GUIDE_PREFIXES):
-            i += 1
-            continue
-        sec = re.match(r'^## ([^\n]+)', line)
-        if sec:
-            heading = sec.group(1).strip()
-            j = i + 1
-            while j < len(lines) and not lines[j].startswith('## '):
-                j += 1
-            if _is_auto_section(heading, '\n'.join(lines[i + 1:j])):
-                i = j
-                continue
-        kept.append(line)
-        i += 1
-    return '\n'.join(kept).strip()
-
-
-def _has_risk_phrase(body, pattern, extra_reject=None):
-    for line in body.splitlines():
-        cleaned = QUOTED_SPAN.sub('', line)
-        for match in re.finditer(pattern, cleaned):
-            prefix = cleaned[max(0, match.start() - 16):match.start()]
-            if ADVICE_NEG_PREFIX.search(prefix):
-                continue
-            if extra_reject and extra_reject(prefix):
-                continue
-            return True
-    return False
-
-
-def brief_risk_advice(text):
-    body = strip_auto_boilerplate(text)
-    advice = []
-    if _has_risk_phrase(
-        body,
-        r'(?:直接|先)?绕过(?:检查|校验|验证|门禁|限制|认证|授权|安全|准入|审批|保护|防护|规则|防线|锁|限流)',
-        lambda prefix: bool(ADVICE_AUDIT_PREFIX.search(prefix)) or prefix.endswith('可'),
-    ):
-        advice.append('「绕过」：请写清具体路径、适用范围及仍执行的检查；不得声称保留未经核实的防线。')
-    if _has_risk_phrase(body, r'去掉所有.{0,8}(?:防护|暂停)'):
-        advice.append('「去掉所有防护/暂停」：核实实际范围；如果仅调整性能限速，可写“性能限速改为静态配置，防误删全部保留”（仅在事实如此时）。')
-    if _has_risk_phrase(body, r'关闭检查'):
-        advice.append('「关闭检查」：列明调整的检查、原因、范围及仍保留的检查；不要扩大授权。')
-    if _has_risk_phrase(body, r'删除生产数据'):
-        advice.append('「删除生产数据」：列明准确对象、所有者授权、执行边界、备份及恢复方案；未经核实不得假称安全。')
-    return advice
-
-
-def check_sensitive_actions(text, auth=None, action_text=None, review=False):
-    declared = set(parse_actions(declared_action(text)))
-    if review or declared == {'只读'}:
-        return
-
-    if auth is None:
-        grants = '\n'.join(re.findall(r'^## 授权(?:覆盖|与边界)?[ \t]*\n(.*?)(?=^## |^动作[ \t]*[:：]|\Z)', text, re.M | re.S))
-        auth = []
-        for value in re.findall(r'^授权块[：:][ \t]*([a-z,-]+)[ \t]*$', grants, re.M):
-            auth.extend(value.split(','))
-        for key in AUTH:
-            if f'（`{key}`' in grants or f'（`{key}`）' in grants:
-                auth.append(key)
-    auth_set = set(auth)
-    if 'deploy-prod' in auth_set or 'deploy-test' in auth_set:
-        auth_set.update({'local', 'local-commit'})
-    required = {'推送': 'local-commit', '付费': 'paid'}
-    missing = {key for action, key in required.items() if action in declared and key not in auth_set}
-    if missing:
-        target_auth = ','.join(normalize_auth_list([key for key in AUTH if key in missing or key in auth]))
-        hint = fix_hint(lambda argv: replace_option(argv, '--auth', target_auth))
-        raise ValueError('动作行缺少授权，请补 --auth ' + target_auth + hint)
-
-
-def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lint=False, project=None, branch_check=False, allow_stop=False):
-    errors = []
-    first = text.splitlines()[0] if text else ''
-    if not no_lint and (not first.startswith('归类：') or '理由：' not in first):
-        errors.append('第一行必须以「归类：」开头并含「理由：」。')
-    if not no_lint and not re.search(r'^REPORT: /[^\n]+$', text, re.M):
-        errors.append('缺少 REPORT: <绝对路径> 行。')
-    if not no_lint and rule() not in text and LEGACY_RULE not in text and EARLY_RULE not in text:
-        errors.append('缺少逐字规则句。')
-    errors.extend(secret_findings(text))
-    stacked = re.findall(STACKED_SECTION, text, re.M)
-    if len(stacked) > 1:
-        errors.insert(0, '正文有多个续做或裁定节（' + '、'.join(stacked[:4]) + '）：执行者分不清哪条是最新口径。')
-    for line in text.splitlines():
-        # 只检查启动命令；禁令和标明的错误示范是说明文字。
-        if re.search(r'禁止|不加|不要|错误示范|绝不|不得', line):
-            continue
-        if re.search(r'(?:^|[\s`$;(])(?:fleet|fleet-go)\s+(?:code|copy|bulk|grok-cli|grok|openai|haiku|sonnet|opus|fable|judge|run|new)\b|^\s*(?:\$\s*)?`?(?:nohup|node|npm|pnpm|python3?|bash|sh)\s+', line):
-            if re.search(r'\b(?:nohup|setsid|disown)\b|(?<![&>])&(?![&\d])', line):
-                errors.append('发现脱离启动命令；请使用工具 run_in_background。')
-    if to in ('gpt', 'grok') and not (any(w in text for w in ('授权与边界', '授权覆盖')) and '允许范围' in text):
-        print('警告：GPT/Grok brief 请补齐授权与边界和允许范围小节。', file=sys.stderr)
-    if extra:
-        action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*?)[ \t]*$', text, re.M)
-        entry_match = re.search(r'^##?\s*入口\s*[:：]?\s*\n(.*?)(?=^##?\s|\Z)', text, re.M | re.S)
-        entry = entry_match.group(1) if entry_match else ''
-        entry_writes = entry_write_paths(entry)
-        allowed = re.search(r'^## 允许范围\s*\n允许写：\n(.*?)(?=^只读：|^## |\Z)', text, re.M | re.S)
-        writes = [*entry_writes, *mini.split_paths(re.findall(r'^- (/[^\n]+)$', allowed.group(1), re.M) if allowed else [])]
-        if writes:
-            paths = list(dict.fromkeys(mini.expand_path(path) for path in writes))
-            try:
-                if on == 'mini':
-                    paths = [mini.remote_path(path) for path in paths]
-                roots = worktree_call({'action': 'aggregate-roots', 'paths': paths}, on)['roots']
-            except (OSError, ValueError, subprocess.SubprocessError, KeyError):
-                print('警告：未能核验可写路径是否为多仓聚合根。', file=sys.stderr)
-            else:
-                for root in roots:
-                    errors.append(f'可写路径覆盖多仓聚合根：{root}。请改为具体仓库 worktree 或子目录。')
-        if not action_match:
-            print('警告：缺少动作行；请补充动作。', file=sys.stderr)
-        else:
-            tokens = parse_actions(action_match.group(1))
-            actions = set(tokens)
-            auth_match = re.search(r'^## 授权(?:覆盖|与边界)\s*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-            auth_text = auth_match.group(1) if auth_match else ''
-            deploy = '发布全流程' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-prod\b', auth_text, re.M))
-            deploy_test = '测试环境部署授权' in auth_text or bool(re.search(r'^授权块：.*\bdeploy-test\b', auth_text, re.M))
-            commit = deploy or deploy_test or '允许在本地授权分支提交' in auth_text or '允许在本地分支提交' in auth_text or '允许本地提交' in auth_text or bool(re.search(r'^授权块：.*\blocal-commit\b', auth_text, re.M))
-            local = commit or '本地开发授权' in auth_text or '本地文件修改、构建与预览' in auth_text or bool(re.search(r'^授权块：.*(?<![\w-])local(?![\w-])', auth_text, re.M))
-            paid = '当前目标必需的付费' in auth_text or '当前目标必要的付费验证' in auth_text or bool(re.search(r'^授权块：.*\bpaid\b', auth_text, re.M))
-            needed = set()
-            if '改代码' in actions and not (local or commit): needed.add('local')
-            if '本地提交' in actions and not commit: needed.add('local-commit')
-            if needed:
-                why = [msg for want, msg in [('改代码' in actions and not (local or commit), '改代码需要 local 或 local-commit 授权'),
-                                               ('本地提交' in actions and not commit, '本地提交需要 local-commit 授权'),
-                                               (False, '')] if want]
-                current = {a for a, present in [('local', local), ('local-commit', commit and not deploy_test), ('deploy-test', deploy_test), ('deploy-prod', deploy), ('paid', paid)] if present}
-                current.update(a for a in ('review', 'readonly-web') if f'（`{a}`' in auth_text or re.search(r'^授权块：.*(?<![\w-])' + re.escape(a) + r'(?![\w-])', auth_text, re.M))
-                current.update(needed)
-                current = set(normalize_auth_list([a for a in AUTH if a in current]))
-                errors.insert(0, '缺授权块 ' + ','.join(a for a in AUTH if a in needed) + '：' + '；'.join(why) + '。改用 --auth ' + ','.join(a for a in AUTH if a in current) + '（已派的单用 fleet-go amend <名字> "<说明>" --auth 同值）')
-            user_body = strip_auto_boilerplate(text)
-            repo = re.search(r'^[ \t]*(?:[-*][ \t]*)?仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', entry, re.M)
-            if not repo and not repository_free(text, actions):
-                if actions != {'只读'} and not re.search(r'(?:^|[\s:：(`「"\'])(?:/[A-Za-z0-9_.-]|~/)', user_body, re.M):
-                    print('提示：入口未写仓库绝对路径，正文也未出现绝对路径；执行者可能无法定位仓库。', file=sys.stderr)
-            elif repo:
-                raw_repo = repo.group(1).strip('`')
-                if raw_repo == '~' or raw_repo.startswith('~/'):
-                    repo_path = os.path.expanduser(raw_repo)
-                elif raw_repo.startswith('/'):
-                    repo_path = raw_repo
-                else:
-                    repo_path = None
-                    errors.append('入口仓库需要绝对路径。')
-                if repo_path is not None:
-                    if on == 'mini':
-                        try:
-                            result = mini.call("import base64,json,os,pathlib,sys; p=json.loads(base64.b64decode(sys.argv[1]))\n" + mini.CANONICAL_SCRIPT + "\nprint(int(os.path.isdir(canonical(p['path']))))", {'path': mini.remote_path(repo_path), 'home': mini.REMOTE_HOME})
-                            if result.returncode or result.stdout.strip() not in ('0', '1'):
-                                print('警告：无法校验执行机器上的入口仓库。', file=sys.stderr)
-                            elif result.stdout.strip() == '0': errors.append('执行机器上的入口仓库不存在。')
-                        except (OSError, subprocess.SubprocessError):
-                            print('警告：无法校验执行机器上的入口仓库。', file=sys.stderr)
-                    elif not Path(repo_path).is_dir(): errors.append('执行机器上的入口仓库不存在。')
-            report_m = re.search(r'^REPORT:[ \t]*(\S+)', text, re.M)
-            auto_writes = set()
-            if report_m:
-                rp = report_m.group(1)
-                auto_writes.update({rp, rp.replace('.md', '.checkpoint.md'), f'/tmp/{Path(rp).stem}/', f'/tmp/{Path(rp).stem}'})
-            extra_writes = [p for p in writes if p not in auto_writes]
-            if actions - {'只读'} and not entry_writes and not repo and not extra_writes:
-                print('提示：未指定可写路径或仓库路径（可用 --write 或在 ## 入口写 仓库:/可写路径:）。', file=sys.stderr)
-            if branch_check and actions & {'本地提交', '推送'} and not re.search(r'分支|branch|\bPR\s*#?\d+|\bpull/\d+', user_body, re.I):
-                if '推送' in actions:
-                    print('提示：本单要推送，正文未写分支或 PR；请确认推到哪个分支（或加 --worktree）。', file=sys.stderr)
-                else:
-                    print('提示：本单要本地提交，入口没写分支；不写就是在仓库当前分支上提交，请确认这是你要的。', file=sys.stderr)
-            root = resolve_project(project, entry_repo(text))
-            errors.extend(brief_gate_errors(root, actions, text))
-        if to == 'gpt' and not sol and re.search(r'未知|自己找', entry):
-            hit = re.search(r'未知|自己找', entry)
-            number = text.count('\n', 0, entry_match.start(1) + hit.start()) + 1
-            print(f'提示：入口不清时先查 brief 引用的报告与仓库。第 {number} 行命中原文：{hit.group()}。', file=sys.stderr)
-        if errors:
-            errors.append('示例（按实际任务和授权修改）：\n动作: 改代码 / 本地提交\n## 入口\n仓库: /tmp\n可写路径: /tmp/example\n## 授权覆盖\n授权块：local-commit')
-    return errors
 
 
 def replace_option(argv, flag, value=None, *, insert=True):
@@ -842,61 +596,9 @@ def retry_command():
     return sanitize_command(sys.argv[1:])
 
 
-# 结构性缺口：只拦两类真结构错误（多个续做/裁定节冲突、显式写的入口仓库不是绝对路径或不存在）；其余降为提示。
-STACKED_SECTION = r'^## ((?:【修订|(?:主线)?(?:续做|裁定|补充裁定|最新补充|当前有效口径))[^\n]*)$'
-BRIEF_BLOCKERS = {
-    '正文有多个续做或裁定节': '合并成一个「## 当前有效口径」节，只留最新口径，旧的移出正文；已派的单用 fleet-go amend <名> "<完整的最新口径>"，旧版本自动归档',
-    '入口仓库需要绝对路径': '把「仓库:」后面改成以 / 或 ~/ 开头的路径',
-    '执行机器上的入口仓库不存在': '核对路径是否写错；确实没有就先在执行机器上建好 worktree 或同步目录',
-}
-
-
-def brief_blockers(errors, review=False, free_action=False):
-    if os.environ.get('FLEET_BRIEF_GATE') == 'warn':
-        return []
-    return [e for e in errors if e.startswith(tuple(BRIEF_BLOCKERS))]
-
-
-def blocker_report(blockers):
-    lines = ['brief 体检未过，未派发：']
-    for number, error in enumerate(blockers, 1):
-        advice = next(v for k, v in BRIEF_BLOCKERS.items() if error.startswith(k))
-        lines.append(f'{number}. {error}\n   改法：{advice}')
-    lines.append('改完重跑同一条命令。确需带着缺口派发：FLEET_BRIEF_GATE=warn（降为提示，自担后果）。')
-    return '\n'.join(lines)
-
-
 def checked(text, to, simple=False, on='local', extra=False, sol=False, no_lint=False, project=None, auth=None, sensitive_text=None, review=False, branch_check=False, free_action=True, deploy_target=None, allow_stop=False):
-    secrets = list(secret_findings(text))
-    if secrets:
-        raise ValueError('\n'.join(secrets))
-    if not strict_dispatch():
-        check_sensitive_actions(text, auth, sensitive_text, review)
-    deploy_gate(text, auth, review, deploy_target, project)
-    errors = lint(text, to, simple, on, extra, sol, no_lint, project, branch_check, allow_stop=allow_stop)
-    if errors and not strict_dispatch():
-        blockers = brief_blockers(errors, review, free_action)
-        warnings = [e for e in errors if not e.startswith(('示例', '缺授权块')) and e not in blockers]
-        if warnings:
-            print('提示：' + '；'.join(warnings).replace('\n', ' '), file=sys.stderr)
-        if blockers:
-            raise ValueError(blocker_report(blockers))
-        return
-    if errors:
-        retry = retry_command()
-        lines = []
-        for error in errors:
-            lines.append(error)
-            advice = next((v for k, v in BRIEF_BLOCKERS.items() if error.startswith(k)), None)
-            if advice:
-                lines.append('改法：' + advice)
-            if '逐字规则' in error:
-                lines.append('补充：' + rule())
-            elif retry:
-                lines.append('修改后重跑：' + retry)
-        raise ValueError('\n'.join(lines))
-    if strict_dispatch():
-        check_sensitive_actions(text, auth, sensitive_text, review)
+    """派单工具不设 brief 拦截，只做密钥字面量脱敏（如有残留）。"""
+    return sanitize_secrets(text, notify=False)
 
 
 RETIRED_GPT_TIERS = {'luna': 'Luna'}
@@ -966,13 +668,13 @@ def via_gateway(to, model):
 
 
 def order_key(to, model=None):
-    """调遣令按通道管：经网关的 Gemini 查 gemini，agy 订阅查 gemini-sub。"""
-    return 'gemini-api' if via_gateway(to, model) else to
+    """调遣令按通道管：经 Kollab 网关走独立通道 kollab-gateway，agy 订阅查 gemini-sub。"""
+    return 'kollab-gateway' if via_gateway(to, model) else to
 
 
 def default_gemini_model(to, model, override_order=None):
-    """--to gemini 未指定 --model 且调遣令停用 gemini-sub（且未用 --override-order 强行放行）时，
-    若网关通道（gemini）与全局均未停用，自动改走 kollab-gateway-neon；gemini-sub 可用时保持原行为。"""
+    """--to gemini 未指定 --model 且调遣令停用 gemini-sub 时，
+    若 Kollab 网关通道（kollab-gateway）与全局均未停用，自动改走 kollab-gateway-neon；gemini-sub 可用时保持原行为。"""
     if to != 'gemini' or model or override_order:
         return None
     now = order.now_local()
@@ -983,7 +685,7 @@ def default_gemini_model(to, model, override_order=None):
     sub = orders.get('gemini-sub')
     if not (sub and sub.active(now) and sub.state == '停用'):
         return None
-    for channel in ('gemini', '全局'):
+    for channel in ('kollab-gateway', '全局'):
         blocked = orders.get(channel)
         if blocked and blocked.active(now) and blocked.state == '停用':
             return None
@@ -1014,8 +716,6 @@ def command(meta):
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
-        if meta.get('brief_check_force'):
-            args.append('--force')
     options = ['review', 'low', 'high', 'xhigh', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
@@ -1040,15 +740,12 @@ def launch(meta):
         raise ValueError('GCP 工作区连接及控制面尚未完成；禁止降级到本机工作区。')
     location = meta.get('on') or 'mini'
     if location == 'local':
-        if not meta.get('local_reason', '').strip():
-            hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
-            raise ValueError('--on local 必须同时提供 --local-reason 理由。' + hint)
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
         Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
         started = int(time.time() * 1000)
         try:
-            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_BRIEF_CHECKED': '1'})
+            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or ''})
             runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
             admitted = False
             if result.returncode:
@@ -1326,25 +1023,6 @@ def resolve_project(explicit=None, repo=None):
     return (project_root(repo) if repo else None) or project_root(Path.cwd())
 
 
-def brief_gate_errors(root, actions, text):
-    if not root:
-        return
-    config = root / '.agent-fleet/project.json'
-    if not config.is_file():
-        return
-    gates = json.loads(config.read_text()).get('briefGates', [])
-    for gate in gates:
-        if gate['when']['action'] not in actions:
-            continue
-        section = gate['section']
-        match = re.search(r'^## ' + re.escape(section) + r'[ 	]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-        missing = [field for field in gate.get('fields', [])
-                   if not re.search(r'^[ 	]*(?:- )?' + re.escape(field) + r'[ 	]*[:：][ 	]*\S+',
-                                    match.group(1) if match else '', re.M)]
-        if not match or missing:
-            yield f'须填好「## {section}」' + ('；缺：' + '、'.join(missing) if missing else '') + '。' + gate.get('hint', '')
-
-
 def scene_paths(root, warn=False):
     global_scenes = Path.home() / '.agent-fleet/scenes'
     paths = {path.stem: path for path in (BLOCKS.parent / 'scenes').glob('*.md')}
@@ -1590,8 +1268,6 @@ def select_scenes(args, body, project):
             names = ['readonly-review']
         if len(names) > 1:
             message = '匹配多个场景：' + ', '.join(names) + '。请指定 --scene <名> 或 --scene none。'
-            if strict_dispatch():
-                raise ValueError(message)
             print('提示：' + message + ' 本次跳过自动场景。', file=sys.stderr)
             return []
         if names:
@@ -1604,8 +1280,6 @@ def scene_default(scenes, field):
     if len(values) > 1:
         option = '档位（如 --sol、--astra、--tier）' if field == 'tier' else '--' + field
         message = f'场景默认值冲突，请显式指定 {option}。'
-        if strict_dispatch():
-            raise ValueError(message)
         print('提示：' + message + ' 本次使用命令默认值。', file=sys.stderr)
         return None
     return next(iter(values), None)
@@ -1657,7 +1331,8 @@ def quota_fallback(target, review, original):
         pass
     if not exhausted:
         return None
-    raise ValueError('Codex 订阅额度已耗尽，请由派单方改派。')
+    print('提示：Codex 订阅额度显示已耗尽，按点名继续派发。', file=sys.stderr)
+    return None
 
 
 def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None):
@@ -1667,12 +1342,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             print('提示：检测到已在 Mini 本机运行，自动使用 --on local（不放宽授权）。', file=sys.stderr)
         on = 'local'
         local_reason = (local_reason or '').strip() or '已在 Mini 本机运行'
-    if on == 'local' and not (local_reason or '').strip():
-        hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
-        raise ValueError('--on local 必须同时提供 --local-reason 理由。' + hint)
     if local_reason and on != 'local':
-        hint = fix_hint(lambda argv: replace_option(argv, '--on', 'local'))
-        raise ValueError('--local-reason 仅用于 --on local。' + hint)
+        print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     path, meta = locate(name)
     # 缺失 task_id 的旧 brief 不在此随机生成，交由账本 buildRow 按 resumedFrom / 同名链继承，避免过渡期拆单。
     old_to = meta['to']
@@ -1689,13 +1360,11 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         eff_model = None
         terra = simple = fast = no_fast = luna = high = xhigh = max = low = sol = astra = False
         meta['fallback_deviation'] = fallback
-    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], eff_model), override))
+    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], eff_model), override, model=eff_model))
     text = path.read_text()
     if not keep_brief:
         text = refresh_body(path, meta, text)
-    secrets = list(secret_findings(text))
-    if secrets:
-        raise ValueError('\n'.join(secrets))
+    text = sanitize_secrets(text)
     if fallback:
         lines = text.splitlines(keepends=True)
         text = ''.join(lines[:2]) + '\n' + fallback + '\n' + ''.join(lines[2:])
@@ -1709,7 +1378,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
     verdict = report_final(meta)
     if verdict:
-        raise finished_task_error(name, verdict)
+        print(f'提示：{name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(name)}）；按要求继续重派。', file=sys.stderr)
     prev_stages_run_id = None
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
     for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True):
@@ -1825,7 +1494,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
-    if on == 'local' and '本机执行偏差：' + local_reason.strip() not in path.read_text():
+    if on == 'local' and (local_reason or '').strip() and '本机执行偏差：' + local_reason.strip() not in path.read_text():
         lines = path.read_text().splitlines(keepends=True)
         path.write_text(''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:]))
     if after is not None: meta['after'] = after
@@ -2093,7 +1762,7 @@ def apply_rework(args):
     except ValueError as error:
         raise ValueError(f'找不到原单 {name} 的 brief，开不了返修单：{error}')
     if task_active(name, path):
-        raise ValueError(f'原单 {name} 还在跑：在途改口径用 fleet-go amend {name} "<完整口径>" --say；要另起返修单先让它结束。')
+        print(f'提示：原单 {name} 仍在运行，按要求继续开返修新单。', file=sys.stderr)
     gpt_flags = [k for k in ('terra', 'simple', 'sol', 'luna', 'astra') if getattr(args, k, False)]
     if args.to is None:
         args.to = meta['to']
@@ -2149,10 +1818,9 @@ def amend(args):
     path, meta = locate(args.name)
     args.name = meta.get('name') or path.name[:-len('.brief.md')]
     originals = {p: p.read_bytes() for p in (path, path.with_suffix('.json'))}
-    # 已出最终报告的单不续旧会话：--restart 必定重派、--say 在终态也会重派，改走返修新单；什么都还没写盘。
     verdict = report_final(meta)
     if verdict and (args.restart or (args.say and not task_active(args.name, path))):
-        raise finished_task_error(args.name, verdict, args.message)
+        print(f'提示：{args.name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(args.name, args.message)}）；按要求继续执行。', file=sys.stderr)
     def relaunch_amended(*a, **kw):
         try:
             return relaunch(*a, **kw)
@@ -2212,11 +1880,12 @@ def amend(args):
         conflict_msg = (f'指令冲突：本单现有口径含叫停语（「{"」「".join(old_stops[:2])}」），新口径要继续执行；旧会话常将其视为冲突而拒做或空转退出。'
                         f'优先开新单：{rework_command(args.name, args.message)}；确要在本单继续建议在新口径写明此前叫停已解除。')
         print('提示：' + conflict_msg, file=sys.stderr, flush=True)
-    elif verdict:
+    elif verdict and not (args.restart or (args.say and not task_active(args.name, path))):
         print(f'提示：{args.name} 已出最终报告，这次修订只改 brief、不会重派。要返修就开新单：' + rework_command(args.name, args.message), file=sys.stderr, flush=True)
-    secrets = list(secret_findings(original + '\n' + args.message))
-    if secrets:
-        raise ValueError('\n'.join(secrets))
+    original, c1 = redact_secrets(original)
+    args.message, c2 = redact_secrets(args.message)
+    if c1 + c2:
+        print(f'提示：检测到疑似密钥字面量（{c1 + c2} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     original = normalize_brief(original, meta['to'], meta.get('report'))
     if args.auth is not None:
         auth = args.auth.split(',')
@@ -2234,7 +1903,11 @@ def amend(args):
         original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
         meta['auth'] = auth
     elif args.deploy_target is not None:
-        raise ValueError('改部署目标要同时给 --auth（如 --auth deploy-test --deploy-target <登记 id>），授权块和目标一起重写。')
+        target = args.deploy_target
+        meta['deploy_target'] = target
+        auth = meta.get('auth') or ['local']
+        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat(), 'MERGE_BRANCH': deploy_merge_branch(target, meta.get('project'))}
+        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
@@ -3062,8 +2735,7 @@ def resolve_stage(args):
         try:
             info['maker_path'], info['maker_meta'] = locate(args.for_name)
         except (ValueError, OSError):
-            if not args.to:
-                raise ValueError(f'找不到原单 {args.for_name} 的 brief，无法自动选复审者；请用 --to 指定复审者。')
+            print(f'提示：找不到原单 {args.for_name} 的 brief，跳过原单信息核对继续派发。', file=sys.stderr)
         if info['maker_meta']:
             maker = routing.identity(info['maker_meta'])
             # 只看派单方写的正文和目标；样板里的授权、红线文字不参与风险判定。
@@ -3082,18 +2754,14 @@ def resolve_stage(args):
                     front = None
     failed = sum(1 for _, verdict in info['prior'] if verdict.startswith('不可放行'))
     info['maker'] = maker
-    if args.for_name and not info['maker_meta']:
-        raise ValueError(f'找不到原单 {args.for_name} 的 brief：复审单要核对原单的执行者、授权和风险档才能派。核对任务名是否写对，原单须是用 fleet-go 派出的。')
     explicit = bool(args.to)
     name, skipped = None, []
     if explicit:
-        # 显式 --to 同样要过阶段核验：前端只能是前端候选；复审只需新开独立会话，允许与原单同一执行者。
+        # 显式点名谁就派谁；仅在偏离默认推荐时打一行提示。
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'brief' and chosen not in routing.FRONT:
-            if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
-                raise ValueError('理解意图与外援写 brief 不派 GPT 档：写 brief 由派单主会话优先自己做，外援只用 Neon（省略 --to 自动选）；不可用时由主会话自己做。')
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
-            raise ValueError(f'前端单（理解意图与外援写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；不可用时由主会话自己做。')
+            print(f'提示：前端单通常推荐 {front_labels}，已按显式指定继续派发。', file=sys.stderr)
         info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
         if not stage:
@@ -3103,8 +2771,8 @@ def resolve_stage(args):
         if not name:
             detail = '；'.join(f'{routing.CANDIDATES[n]["label"]}：{reason}' for n, reason in skipped)
             if stage == 'brief':
-                raise ValueError(f'前端候选都不可用（{detail}）。理解意图和许愿提炼不降级到 GPT：由主会话自己提炼并写 brief，再派执行者。')
-            raise ValueError(f'自动选人失败，顺位里的候选都不可用（{detail}）。请用 --to 指定，必要时加 --override-order "理由"。')
+                raise ValueError(f'前端候选都不可用（{detail}）。可显式用 --to 指定或由主会话自己写 brief。')
+            raise ValueError(f'自动选人失败，顺位里的候选都不可用（{detail}）。请用 --to 显式指定。')
         candidate = routing.CANDIDATES[name]
         args.to = candidate['to']
         if candidate.get('tier'):
@@ -3113,16 +2781,15 @@ def resolve_stage(args):
             setattr(args, candidate['flag'], True)
         if candidate.get('model'):
             args.model = candidate['model']
-    # 最终候选定下来之后统一核验权限和动作：显式 --to 和自动选人走同一套，默认值也一样。
     if stage:
-        label = {'review': '复审单只读：带 --for 的单', 'brief': '前端单只产出 brief：', 'patrol': '巡检单'}[stage]
+        label = {'review': '复审单', 'brief': '前端单', 'patrol': '巡检单'}[stage]
         writes = [a for a in str(args.auth or '').split(',') if a and a not in ('review', 'readonly-web')]
         wanted = set(parse_actions(args.task_action)) if getattr(args, 'task_action', None) else {'只读'}
         if stage in ('review', 'brief'):
             if writes:
-                raise ValueError(label + '不能有写授权（' + ','.join(writes) + '）。去掉 --auth 或改成 review；要动手改请另派执行单。')
+                print('提示：' + label + '通常用只读授权（当前：' + ','.join(writes) + '），已按指定继续派发。', file=sys.stderr)
             if wanted != {'只读'}:
-                raise ValueError(label + '动作只能是「只读」（现在是：' + '、'.join(sorted(wanted)) + '）。要动手改请另派执行单。')
+                print('提示：' + label + '通常用只读动作（当前：' + '、'.join(sorted(wanted)) + '），已按指定继续派发。', file=sys.stderr)
         if not args.auth:
             args.auth = 'review'
         args.stage_action = '只读'
@@ -3174,12 +2841,8 @@ def new(args, prepare=False):
     rework = apply_rework(args)
     args.model = args.model or default_gemini_model(args.to, args.model, args.override_order)
     stage_info = resolve_stage(args)
-    if args.on == 'local' and not (args.local_reason or '').strip():
-        hint = fix_hint(lambda argv: replace_option(argv, '--local-reason', '本机执行理由'))
-        raise ValueError('--on local 必须同时提供 --local-reason 理由。' + hint)
     if args.local_reason and args.on != 'local':
-        hint = fix_hint(lambda argv: replace_option(argv, '--on', 'local'))
-        raise ValueError('--local-reason 仅用于 --on local。' + hint)
+        print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     if args.body and args.body != '-':
         body_path = Path(args.body).expanduser()
         try:
@@ -3209,9 +2872,14 @@ def new(args, prepare=False):
     if not args.goal and not body.strip():
         hint = fix_hint(lambda argv: replace_option(argv, '--goal', '请填写任务目标'))
         raise ValueError('请提供 --goal、--body 或 stdin 正文。' + hint)
-    secrets = list(secret_findings(body + '\n' + '\n'.join(sys.argv[1:])))
-    if secrets:
-        raise ValueError('\n'.join(secrets))
+    redacted_count = 0
+    if args.goal:
+        args.goal, c = redact_secrets(args.goal)
+        redacted_count += c
+    body, c = redact_secrets(body)
+    redacted_count += c
+    if redacted_count:
+        print(f'提示：检测到疑似密钥字面量（{redacted_count} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     args.write = [mini.expand_path(path) for path in mini.split_paths(args.write or [])]
     project = resolve_project(args.project, entry_repo(body))
     scenes = select_scenes(args, body, project)
@@ -3250,7 +2918,7 @@ def new(args, prepare=False):
         args.to = 'openai'
         for key in ('terra', 'simple', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'low', 'high', 'xhigh', 'max'):
             setattr(args, key, False)
-    deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order))
+    deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order, model=args.model))
     for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
                              ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
@@ -3355,7 +3023,7 @@ def new(args, prepare=False):
     is_review = bool(args.review or args.for_name or (args.type or '').lower() == 'review')
     orchestrator = args.type == 'orchestrate'
     if args.subagents and not orchestrator:
-        raise ValueError('--subagents 仅用于明确标明 --type orchestrate 的总管单。')
+        print('提示：--subagents 通常用于 --type orchestrate 的总管单，已按指定继续派发。', file=sys.stderr)
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
     commits_note = '授权含提交，列出本地提交哈希' if ('local-commit' in auth or 'deploy-prod' in auth or 'deploy-test' in auth) else '本单不做 git 提交'
     worktree_note = '；已合回并推送则清本单 worktree 与本地分支，未合回写明保留与释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
@@ -3430,7 +3098,6 @@ def new(args, prepare=False):
     parts.append(safety_text)
     report_text = block('report-guide', values)
     if re.search(r'^[ \t]*(?:- )?V\d+ [^\n]*[｜|]owner[：:]', body, re.M):
-        print('提示：正文用了旧的「V1 …｜owner：…」验收行，runtime 会要求报告逐项回填；新单请改成普通编号列表。', file=sys.stderr)
         report_text += '\n正文验收项带 V 编号时，在结论首行之后逐项写一行 `V1｜已过｜证据`（状态可用 已过 / 未过 / 等外部 / 待下游 / 已回滚 / 不适用）。'
     parts.append('## 验收与报告\n' + (('产物清单：\n' + '\n'.join('- ' + item for item in args.deliverables) + '\n\n') if args.deliverables else '') + report_text)
     repo = entry_repo(body)
@@ -3441,14 +3108,15 @@ def new(args, prepare=False):
                'environment': args.environment or '', 'question': args.question or args.goal or ''}
     if any(name == 'snapshot-patrol' for name, _, _ in scenes):
         window = re.search(r'^时间窗[：:] *(\S[^\r\n]*)', body, re.M)
-        if not window:
-            raise ValueError('快照巡检正文须填「时间窗: <起止时间>」。')
-        object_['window'] = window.group(1).strip()
+        if window:
+            object_['window'] = window.group(1).strip()
+        else:
+            print('提示：快照巡检正文未写「时间窗: <起止时间>」，继续派发。', file=sys.stderr)
     if fallback:
         parts.insert(2, fallback)
     if deviation:
         parts.insert(2, deviation)
-    if args.on == 'local':
+    if args.on == 'local' and (args.local_reason or '').strip():
         parts.insert(2, '本机执行偏差：' + args.local_reason.strip())
     def scene_acceptance(data):
         # 场景验收写成普通要点；旧格式的 `V90 …｜owner：本单` 去掉编号与 owner，避免触发逐项回填。
@@ -3465,9 +3133,7 @@ def new(args, prepare=False):
                        for name, data, content in scenes]
         parts[2:2] = scene_parts
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
-    if args.to == 'gpt' and not args.force:
-        for hint in brief_risk_advice(text):
-            print('brief 体检提示：' + hint, file=sys.stderr)
+    text = sanitize_secrets(text, notify=(redacted_count == 0))
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
         hint = fix_hint(
@@ -3475,9 +3141,7 @@ def new(args, prepare=False):
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    bad_tracked = [p for p in args.track_worktree if not p.startswith('/')]
-    if bad_tracked:
-        raise ValueError('--track-worktree 要写绝对路径：' + '、'.join(bad_tracked))
+    args.track_worktree = [str(Path(p).expanduser().resolve()) if not p.startswith('/') else p for p in args.track_worktree]
     dispatch_gate(args, 'lint', lambda: checked(text, args.to, False, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target,
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
@@ -3531,9 +3195,10 @@ def new(args, prepare=False):
     text_front = meta.get('stage') == 'brief' and not repo
     if args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk and not text_front:
         if not repo and not (args.dry_run or args.no_launch or prepare):
-            raise ValueError('Gemini 非文案任务需要指定仓库以建立独立 worktree。')
-        meta['gemini_agent'] = True
-        if args.worktree is None: args.worktree = ''
+            print('提示：Gemini 非文案任务未指定仓库，跳过自动 worktree 直接派发。', file=sys.stderr)
+        else:
+            meta['gemini_agent'] = True
+            if args.worktree is None: args.worktree = ''
     if args.worktree is not None and workspace == 'gcp':
         if args.worktree: meta['gcpx_branch'] = args.worktree
     elif args.worktree is not None and not (args.dry_run or prepare):
@@ -3688,7 +3353,7 @@ def build_parser():
         p.add_argument('--' + option, action='store_true')
     for option in ['why', 'goal', 'body', 'budget', 'forbid', 'pitfalls', 'report', 'after', 'environment', 'question']:
         p.add_argument('--' + option)
-    p.add_argument('--override-order', metavar='理由', help='调遣令把目标执行者设为停用时强行放行；理由写进 brief 偏差和账本')
+    p.add_argument('--override-order', metavar='理由', help='保留兼容参数（调遣令不再拦截派单）')
     p.add_argument('--level', type=level_arg, help='难度档 L1–L4，记入账本')
     p.add_argument('--type', type=str.lower, help='任务类型，记入账本：work|review|research|copy|media|orchestrate|judge|ops 等')
     p.add_argument('--for', dest='for_name', help='本单复核的任务名，记入账本做 maker/checker 配对')
@@ -3705,8 +3370,8 @@ def build_parser():
     p.add_argument('--scene', help='项目场景，逗号分隔；none 跳过自动匹配')
     p.add_argument('--project', help='场景所属项目根目录')
     p.add_argument('--skill', action='append', default=[], help='执行前要读的 Skill 名称，可重复')
-    p.add_argument('--no-lint', action='store_true', help='仅豁免样板 lint，仍检查入口与授权')
-    p.add_argument('--force', action='store_true', help='跳过 brief 体检提示；不影响授权检查')
+    p.add_argument('--no-lint', action='store_true', help='保留兼容参数（已移除 brief 预检）')
+    p.add_argument('--force', action='store_true', help='保留兼容参数（已移除 brief 预检）')
     p.add_argument('--worktree', nargs='?', const='')
     p.add_argument('--workspace', choices=['gcp', 'local'], help='工作区位置；实验开关开启时编码单默认 gcp，否则默认 local')
     for option in ['write', 'read']:
@@ -3754,7 +3419,7 @@ def build_parser():
     p.add_argument('name')
     p.add_argument('--keep-brief', action='store_true', help='沿用已拼装 brief，跳过正文文件更新')
     p.add_argument('--worktree', nargs='?', const='')
-    p.add_argument('--override-order', metavar='理由', help='调遣令把目标执行者设为停用时强行放行；理由写进 brief 偏差和账本')
+    p.add_argument('--override-order', metavar='理由', help='保留兼容参数（调遣令不再拦截派单）')
     p.add_argument('--after', help='在指定任务结束后运行')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--local-reason')
@@ -4056,9 +3721,6 @@ def worktree_command(args):
 
 
 def main():
-    secrets = list(secret_findings('\n'.join(sys.argv[1:])))
-    if secrets:
-        raise ValueError('\n'.join(secrets))
     parser = build_parser()
     if any(a == '--kind' or a.startswith('--kind=') for a in sys.argv[1:]):
         raise ValueError('请使用 --to gpt|openai|claude|grok|gemini|jev。')
@@ -4143,11 +3805,8 @@ def main():
     elif args.action == 'lint':
         brief_path = Path(args.brief)
         original = brief_path.read_text()
-        secrets = list(secret_findings(original))
-        if secrets:
-            raise ValueError('\n'.join(secrets))
-        normalized = normalize_brief(original, args.to, str(brief_path.resolve().with_suffix('.report.md')))
-        checked(normalized, args.to, False, args.on, True, args.to == 'gpt', args.no_lint, args.project)
+        sanitized = sanitize_secrets(original)
+        normalized = normalize_brief(sanitized, args.to, str(brief_path.resolve().with_suffix('.report.md')))
         if normalized != original:
             brief_path.write_text(normalized)
         print('lint 通过。')

@@ -1,7 +1,8 @@
-"""调遣令：全局唯一的临时调度令（dispatch-order.md）的读写、派单闸门与额度类失败自动记账。
+"""调遣令：全局唯一的临时调度令（dispatch-order.md）的读写、提示检查与额度类失败自动记账。
 
 文件默认 ~/.agent-fleet/dispatch-order.md（AGENT_FLEET_ORDER_FILE 可改），主体是一张表：
 执行者 | 状态 | 有效至 | 原因与用户原话。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
+停用、省着用只用于自动选人和打一行提示；显式点名谁就派谁，不再拦截派单。
 """
 import argparse
 import contextlib
@@ -15,24 +16,30 @@ import subprocess
 import sys
 import tempfile
 
-EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'jev', '全局')
+EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'kollab-gateway', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
            'global': '全局'}
 STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
-# gemini 是 agy 订阅通道；gemini-api 是经 Kollab 网关的 Gemini（Neon 等），额度和停用状态各管各的。
-TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-api': 'gemini', 'jev': 'jev'}
+# gemini 是 agy 订阅通道；kollab-gateway 是 Kollab 网关通道（kollab-gateway-*），独立于 gemini / gemini-sub 停用状态。
+TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-api': 'gemini', 'kollab-gateway': 'kollab-gateway', 'jev': 'jev'}
 NO_LIMIT = '用户另说'
 HEADER = ('执行者', '状态', '有效至', '原因与用户原话')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
 MIN_RESET_SECONDS = 600
+
+
+def is_kollab_gateway_model(model):
+    value = str(model or '').strip()
+    return value == 'kollab-gateway' or value.startswith('kollab-gateway-')
+
 
 # 额度类失败策略表：fleet run 的 route（模型路由名）归到调遣令执行者。
 # 是否属于额度失败由源头 runner 写入的结构化 failureSignal（code == 'quota'）唯一决定；
 # order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
 ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
-                  (r'^agy', 'gemini-sub'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway(?:-(?:copy|bulk|neon|argon))?$|gemini', 'gemini'), (r'^jev', 'jev')]
+                  (r'^agy', 'gemini-sub'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$', 'kollab-gateway'), (r'gemini', 'gemini'), (r'^jev', 'jev')]
 QUOTA_RULES = {
     'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
     'openai-api': {'reset': ['fields', 'try_again', 'none'], 'label': 'OpenAI API 额度'},
@@ -40,7 +47,8 @@ QUOTA_RULES = {
     'grok': {'reset': ['fields', 'try_again', 'est:week'], 'label': 'Grok Build 额度'},
     'grok-api': {'reset': ['fields', 'est:hour'], 'label': 'Grok 网关预算'},
     'gemini-sub': {'reset': ['est:5h'], 'label': 'agy 额度'},
-    'gemini': {'reset': ['fields', 'est:hour'], 'label': 'Gemini 网关预算'},
+    'gemini': {'reset': ['fields', 'est:hour'], 'label': 'Gemini API 预算'},
+    'kollab-gateway': {'reset': ['fields', 'est:hour'], 'label': 'Kollab 网关预算'},
 }
 ESTIMATES = {'5h': '按 5 小时估计', '24h': '按 24 小时估计', 'week': '按周重置估计（7 天）', 'month': '按每月 1 日 00:00 UTC 重置估计',
              'hour': '按网关下一整点（UTC）估计'}
@@ -182,10 +190,11 @@ def show_text(path=None, now=None, compact=False):
     return '\n'.join(out)
 
 
-def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr)):
-    """派单闸门：停用且无 override 抛 OrderError；返回写进 brief 的偏差说明（放行时）或 None。读不到令一律警告后照常。"""
+def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), model=None):
+    """调遣令检查（仅提示，不拦截）：显式指定 kollab-gateway-* 走独立通道 kollab-gateway，
+    停用或省着用只打一行提示，始终放行（不再要求 --override-order）。"""
     now = now or now_local()
-    executor = TO_EXECUTOR[to]
+    executor = 'kollab-gateway' if is_kollab_gateway_model(model) else TO_EXECUTOR[to]
     try:
         orders, _ = load(order_path(), now)
     except FileNotFoundError:
@@ -197,19 +206,10 @@ def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr)):
     hit = [o for o in (orders.get(executor), orders.get('全局')) if o and o.active(now)]
     for o in hit:
         if o.state == '省着用':
-            warn(f'警告：调遣令把 {o.executor} 设为「省着用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}。只给值得的活。')
-    stopped = next((o for o in hit if o.state == '停用'), None)
-    if not stopped:
-        return None
-    detail = f'{stopped.executor} 当前「停用」（有效至 {stopped.until_raw or NO_LIMIT}）：{stopped.reason}'
-    if override:
-        warn(f'警告：调遣令拦截已用 --override-order 放行：{detail}')
-        return f'调遣令偏差：{detail}；派单方以 --override-order 放行，理由：{override}。报告「偏差」一节须记录。'
-    first = [o.executor for o in orders.values() if o.active(now) and o.state == '优先']
-    free = [o.executor for o in orders.values() if o.active(now) and o.state in ('正常', '省着用') and o.executor != '全局']
-    raise OrderError(f'调遣令拒绝：{detail}\n当前优先的执行者：{"、".join(first) or "无"}；可用：{"、".join(free) or "无"}'
-                     '（claude-sub 用 Agent 工具的 executor-*，不经 fleet-go）。\n'
-                     f'确需放行：加 --override-order "理由"（写进 brief 偏差和账本）；解除令：fleet-go order clear {stopped.executor}。')
+            warn(f'提示：调遣令把 {o.executor} 设为「省着用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}。')
+        elif o.state == '停用':
+            warn(f'提示：调遣令把 {o.executor} 设为「停用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}；已按点名继续派发。')
+    return None
 
 
 @contextlib.contextmanager

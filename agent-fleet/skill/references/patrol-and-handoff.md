@@ -5,9 +5,9 @@
 ## 快照巡检分工
 
 每轮主会话先 `fleet status --running` + `fleet-go patrol --summary`，派一张快照巡检单，自己只读一两句摘要（候选全不可用时退回主会话自己查）：
-- **派法**：`fleet-go new patrol-<时刻> --scene snapshot-patrol --body -`（带时间窗与在途 `runId`），省 `--to` 自动选 **Neon → agy → Claude Sonnet，不派 GPT**。
+- **派法**：`fleet-go new patrol-<时刻> --scene snapshot-patrol --body -`（带时间窗与在途 `runId`），15 分钟巡检派 **Neon**（省 `--to` 自动优先选 Neon，**不派 GPT**）。
 - **盯两件事**：是否卡住/空等（目标：停滞 15 分钟内处理、等待浪费趋近 0），以及对照每条线的许愿目标核查基线与实测进展。
-- **权限边界**：停滞催办、按 brief 已有裁定续做、清残留进程、记状态行由巡检做；未答 `[CHALLENGE]`、方向/目标变更、授权边界升级主会话拍板（技术决策交 Neon 或 Neon+Fable/Opus 判断，不让 GPT 做决策）。
+- **权限边界**：停滞催办、按 brief 已有裁定续做、清残留进程、记状态行由巡检做；未答 `[CHALLENGE]`、方向/目标变更、授权边界升级主会话拍板（技术决策交 Neon、Carbon 或再加 Fable/Opus 判断，不用 GPT 做决策）。
 - **产出**：往 `.agent-fleet/patrol-status.md`（无项目层写全局）追加一行，回一两句以「需要裁定：」或「无需裁定：」开头的摘要。每轮同步简报给用户（有变化说一两句，无变化带过）。
 
 ## 三种场景与自动监督

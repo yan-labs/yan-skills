@@ -38,66 +38,28 @@ try {
     }
   });
 
-  test('登记为测试环境的目标配 deploy-test 放行；宽松与严格模式一致；缺授权时按登记档位提示', () => {
-    for (const env of modes) for (const target of ['gcp-test-03', 'fu-test']) {
-      const r = preview('dt-ok', { auth: 'deploy-test', target, env, body: '部署候选版本后用测试账号编辑保存。\n' });
-      assert.equal(r.status, 0, target + JSON.stringify(env) + r.stderr);
+  test('派单工具不设部署授权拦截：--auth 只决定授权块内容，任何组合均照常放行', () => {
+    for (const env of modes) {
+      for (const target of ['gcp-test-03', 'fu-test']) {
+        const r = preview('dt-ok', { auth: 'deploy-test', target, env, body: '部署候选版本后用测试账号编辑保存。\n' });
+        assert.equal(r.status, 0, target + JSON.stringify(env) + r.stderr);
+      }
+      // 缺 deploy-prod / 缺 --deploy-target / 未登记目标 / 正文目标不一致 / 非测试分支：派单工具一律不拦。
+      assert.equal(preview('dt-miss-test', { auth: 'local-commit', target: 'gcp-test-03', env }).status, 0);
+      assert.equal(preview('dt-miss-none', { auth: 'local-commit', env }).status, 0);
+      assert.equal(preview('dt-none', { auth: 'deploy-test', env }).status, 0);
+      assert.equal(preview('dt-unreg', { auth: 'deploy-test', target: 'unregistered-target', env }).status, 0);
+      assert.equal(preview('dt-prod-id', { auth: 'deploy-test', target: 'fu-prod', env }).status, 0);
+      assert.equal(preview('dt-stray', { auth: 'deploy-test', target: 'gcp-test-03', env, body: '目标环境: 生产\n部署候选版本。\n' }).status, 0);
+      assert.equal(preview('dt-merge-wrong', { auth: 'deploy-test', target: 'fu-test-flow', env, body: '验证后把 PR 合入 master。\n' }).status, 0);
     }
-    refused(preview('dt-miss-test', { auth: 'local-commit', target: 'gcp-test-03' }), /请补 --auth [a-z,-]*deploy-test（部署目标 gcp-test-03 登记为测试环境）/, '测试目标缺授权');
-    refused(preview('dt-miss-none', { auth: 'local-commit' }), /请补 --auth [a-z,-]*deploy-prod（没有登记为测试环境的 --deploy-target/, '没给目标缺授权');
     const prod = preview('dt-prod', { auth: 'deploy-prod', target: 'fu-prod', body: '回滚条件：冒烟失败\n' });
     assert.equal(prod.status, 0, prod.stderr);
     assert.match(prod.stdout, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-prod\n/);
-    assert.equal(preview('dt-prod-plain', { auth: 'deploy-prod', body: '回滚条件：冒烟失败\n' }).status, 0, 'deploy-prod 是最高档，不带目标的既有用法不变');
+    assert.equal(preview('dt-prod-plain', { auth: 'deploy-prod', body: '回滚条件：冒烟失败\n' }).status, 0);
   });
 
-  test('deploy-test 没有登记目标、id 不完全相等、多目标、目标登记为生产：一律拒绝', () => {
-    for (const env of modes) {
-      refused(preview('dt-none', { auth: 'deploy-test', env }), /deploy-test 必须带 --deploy-target <登记 id>/, '没给目标');
-      for (const target of ['GCP 测试机 03', 'gcp-test', 'gcp-test-03 ', 'GCP-TEST-03', 'gcp-test-03,fu-test', 'gcp-test-03、fu-prod', 'fu-test（顺便发生产）', '生产', ''])
-        refused(preview('dt-unreg', { auth: 'deploy-test', target, env }), /不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）、fu-test-flow（test）、bin-test-flow（test）/, JSON.stringify(target));
-      refused(preview('dt-prod-id', { auth: 'deploy-test', target: 'fu-prod', env }), /请补 --auth [a-z,-]*deploy-prod（部署目标 fu-prod 登记为生产或预发；deploy-test 不覆盖）/, '生产目标配测试授权');
-      refused(preview('dt-prod-unreg', { auth: 'deploy-prod', target: 'nowhere', env }), /不是本项目登记的部署目标/, 'deploy-prod 给了目标也必须是登记的');
-    }
-  });
-
-  test('正文文字不参与授权：与登记 id 不一字不差就拒绝；正文别处提到的环境改变不了授权范围', () => {
-    for (const env of modes) {
-      for (const line of ['目标环境: 生产', '目标环境：GCP 测试机 03', '- 部署目标: gcp-test-03、生产', '部署环境: gcp-test-03（顺便也发生产）', '目标环境: PROD', '目标环境:'])
-        refused(preview('dt-stray', { auth: 'deploy-test', target: 'gcp-test-03', env, body: line + '\n部署候选版本。\n' }), /正文里的部署目标写的是「[^\n]*」，和 --deploy-target gcp-test-03 不一致。正文文字不参与授权/, line);
-      refused(preview('dt-stray-none', { auth: 'deploy-test', env, body: '目标环境: gcp-test-03\n' }), /但本单没有 --deploy-target|deploy-test 必须带 --deploy-target/, '只在正文写目标');
-      const same = preview('dt-same', { auth: 'deploy-test', target: 'gcp-test-03', env, body: '目标环境: gcp-test-03\n' });
-      assert.equal(same.status, 0, same.stderr);
-      // 正文散文提到生产：不参与授权，授权块仍只给登记的那一个目标。
-      const prose = preview('dt-prose', { auth: 'deploy-test', target: 'gcp-test-03', env, body: '验证通过后别人会另行发布到生产。\n' });
-      assert.equal(prose.status, 0, prose.stderr);
-      assert.match(prose.stdout, /\n部署目标: gcp-test-03\n/);
-      assert.match(prose.stdout, /3\. 不含：生产与预发环境的任何部署或写入/);
-    }
-  });
-
-  test('部署授权只查本项目的登记：用户级登记里有、项目没登记的目标，严格与宽松模式都拒绝', () => {
-    // 隔离的 HOME 里登记 other-test；一个项目登记为空，另一个项目根本没有登记文件。
-    mkdirSync(join(home, '.agent-fleet'), { recursive: true });
-    writeFileSync(join(home, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: { 'other-test': { tier: 'test', label: '别的项目的测试机' } } }));
-    const empty = join(scratch, 'empty-project'), bare = join(scratch, 'bare-project');
-    mkdirSync(join(empty, '.agent-fleet'), { recursive: true }); mkdirSync(join(empty, 'src')); mkdirSync(join(bare, '.rankup'), { recursive: true }); mkdirSync(join(bare, 'src'));
-    writeFileSync(join(empty, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: {} }));
-    try {
-      for (const env of modes) {
-        for (const project of [empty, bare]) {
-          const r = go(['new', 'dt-cross', '--to', 'gpt', '--goal', '验证候选版本', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', 'deploy-test', '--deploy-target', 'other-test',
-            '--project', project, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], `## 入口\n仓库: ${project}\n可写路径: ${project}/src\n分支: feat/x\n`, env);
-          refused(r, /--deploy-target「other-test」不是本项目登记的部署目标（须与登记 id 完全相等，一单一个）。已登记：无。/, project + JSON.stringify(env));
-        }
-        // 本项目登记过的目标不受用户级登记影响；用户级的 other-test 在本项目同样不认。
-        assert.equal(preview('dt-own', { auth: 'deploy-test', target: 'gcp-test-03', env }).status, 0);
-        refused(preview('dt-own-other', { auth: 'deploy-test', target: 'other-test', env }), /不是本项目登记的部署目标[^\n]*已登记：gcp-test-03（test）、fu-test（test）、fu-prod（prod）、fu-test-flow（test）、bin-test-flow（test）。/, '本项目不认用户级登记');
-      }
-    } finally { rmSync(join(home, '.agent-fleet/project.json'), { force: true }); }
-  });
-
-  test('登记了 mergeBranch 的测试目标：只放行「PR 合入这一条内置测试分支 + 团队流水线」，合并走会核验的命令；没登记的目标照旧不含合入', () => {
+  test('登记了 mergeBranch 的测试目标：授权块自动写出对应测试分支与 merge-test-pr 说明；没登记的目标不含合入', () => {
     for (const env of modes) {
       for (const [target, branch] of [['fu-test-flow', 'test'], ['bin-test-flow', 'test-oversea']]) {
         const r = preview('dt-flow', { auth: 'deploy-test', target, env, body: `候选版本经 PR 合入 ${branch} 后走流水线。\n` });
@@ -115,74 +77,19 @@ try {
     }
   });
 
-  test('mergeBranch 只能是代码里写死的测试分支：登记成 master、example-product 或别的名字、给生产目标声明，登记本身无效', () => {
-    const reg = join(scratch, 'bad-reg');
-    mkdirSync(join(reg, '.agent-fleet'), { recursive: true }); mkdirSync(join(reg, 'src'), { recursive: true });
-    const tryReg = (entry, auth) => {
-      writeFileSync(join(reg, '.agent-fleet/project.json'), JSON.stringify({ deployTargets: { x: entry } }));
-      return go(['new', 'dt-reg', '--to', 'gpt', '--goal', '验证候选版本', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', auth, '--deploy-target', 'x',
-        '--project', reg, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], `## 入口\n仓库: ${reg}\n可写路径: ${reg}/src\n分支: feat/x\n`);
-    };
-    const invalid = /部署目标「x」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，且只能是内置的测试分支 test、test-oversea、ai-dev、ai-dev-oversea 之一/;
-    for (const branch of ['master', 'example-product', 'main', 'example-product-oversea', 'test2', 'Test', 'test ', 'feat/x', '', null, ['test'], 'test; git push -f'])
-      refused(tryReg({ tier: 'test', mergeBranch: branch }, 'deploy-test'), invalid, JSON.stringify(branch));
-    refused(tryReg({ tier: 'prod', mergeBranch: 'test' }, 'deploy-prod'), invalid, '生产目标不能声明');
-    for (const branch of ['test', 'test-oversea', 'ai-dev', 'ai-dev-oversea']) {
-      const ok = tryReg({ tier: 'test', mergeBranch: branch }, 'deploy-test');
-      assert.equal(ok.status, 0, branch + ok.stderr);
-      assert.ok(ok.stdout.includes('（base 是 `' + branch + '`）'), branch);
-    }
-  });
-
-  test('正文明确要合入的分支与登记不一致：new 和 amend 都拒；背景引用、否定、功能分支不算', () => {
-    const wrong = /brief 要求合入「(master|example-product|test|main)」，(而本单登记的测试分支是 (test|test-oversea)|而部署目标 \S+ 没有登记可合入的测试分支)。deploy-test 只放行合入登记的那一条内置测试分支/;
-    for (const env of modes) {
-      // 登记的是 test，正文却要合入别的分支。
-      for (const line of ['验证后把 PR 合入 master。', '开 PR：gh pr create --base example-product', '合并到 `master` 分支再发', '最后 merge into main', '合入生产分支 example-product'])
-        refused(preview('dt-merge-wrong', { auth: 'deploy-test', target: 'fu-test-flow', env, body: line + '\n' }), wrong, line);
-      // 登记的是 test-oversea，正文要合入 test：也不一致。
-      refused(preview('dt-merge-cross', { auth: 'deploy-test', target: 'bin-test-flow', env, body: '合入 test 后走流水线。\n' }), wrong, '另一条测试分支');
-      // 目标没登记 mergeBranch，正文却要合入环境分支。
-      refused(preview('dt-merge-noreg', { auth: 'deploy-test', target: 'fu-test', env, body: '把候选合入 test，再走流水线。\n' }), wrong, '没登记却要合入');
-      // 目标写在 --goal 里一样拦。
-      const viaGoal = go(['new', 'dt-merge-goal', '--to', 'gpt', '--goal', '修好后合入 master', '--dry-run', '--action', '改代码 / 本地提交 / 推送 / 部署', '--auth', 'deploy-test', '--deploy-target', 'fu-test-flow',
-        '--project', repo, '--workspace', 'local', '--on', 'local', '--local-reason', 'test'], entry, env);
-      refused(viaGoal, wrong, '--goal');
-      // 不算动作的：背景引用、否定、功能分支、与登记一致的合入。
-      for (const line of ['基线是已合入 master 的 #89。', '不要合入 master，也不要直接推送。', '之前已经把它合进 example-product 了，这次只发 TEST。', '先把改动合并到 feat/search 分支。', '候选版本经 PR 合入 test 后走流水线。', '禁止直接合入 master 或 example-product。']) {
-        const ok = preview('dt-merge-ok', { auth: 'deploy-test', target: 'fu-test-flow', env, body: line + '\n' });
-        assert.equal(ok.status, 0, line + ok.stderr);
-      }
-    }
-    // amend：修订里要求合入别的分支，被拒且不落盘。
-    const made = preview('dt-merge-amend', { auth: 'deploy-test', target: 'fu-test-flow', body: '候选版本经 PR 合入 test 后走流水线。\n', mode: '--no-launch' });
+  test('amend 换部署目标与授权块：不设拦截，直接更新目标与授权块', () => {
+    const made = preview('dt-merge-move', { auth: 'deploy-test', target: 'fu-test-flow', body: '发布候选版本并冒烟。\n', mode: '--no-launch' });
     assert.equal(made.status, 0, made.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
-    const file = join(dir, 'dt-merge-amend.brief.md'), before = readFileSync(file, 'utf8');
-    const amend = message => go(['amend', 'dt-merge-amend', message, '--on', 'local', '--local-reason', 'test']);
-    for (const message of ['改一下：验证后合入 master', '顺便把 PR 的 base 换掉：--base example-product']) {
-      const r = amend(message);
-      assert.equal(r.status, 1, message + r.stderr);
-      assert.match(r.stderr, wrong, message);
-      assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
-    }
-    assert.equal(amend('背景补充：master 上已合入的 #89 不用再管，照旧合入 test').status, 0);
-    // amend 换目标：检查的是写入前的最终 brief。原正文还写着「合入 test」，新目标登记的是 test-oversea，两个目的分支打架，拒且不落盘。
-    const meta = file.replace(/\.md$/, '.json'), kept = readFileSync(file, 'utf8'), keptMeta = readFileSync(meta, 'utf8');
-    const retarget = (name, target, message = '更新测试环境') => go(['amend', name, message, '--auth', 'deploy-test', '--deploy-target', target, '--on', 'local', '--local-reason', 'test']);
-    for (const target of ['bin-test-flow', 'fu-test']) {
-      const r = retarget('dt-merge-amend', target);
-      assert.equal(r.status, 1, target + r.stderr);
-      assert.match(r.stderr, /brief 要求合入「test」，(而本单登记的测试分支是 test-oversea|而部署目标 fu-test 没有登记可合入的测试分支)。[^\n]*开新单重写正文/, target);
-      assert.equal(readFileSync(file, 'utf8'), kept, target + '：brief 不变'); assert.equal(readFileSync(meta, 'utf8'), keptMeta, target + '：元数据不变');
-    }
-    // 原正文没写合入哪条分支的，换目标照常：授权块跟着换成新目标的分支，brief 里只剩一个目的分支。
-    assert.equal(preview('dt-merge-move', { auth: 'deploy-test', target: 'fu-test-flow', body: '发布候选版本并冒烟。\n', mode: '--no-launch' }).status, 0);
-    const moved = retarget('dt-merge-move', 'bin-test-flow');
+    const moved = go(['amend', 'dt-merge-move', '更新测试环境', '--auth', 'deploy-test', '--deploy-target', 'bin-test-flow', '--on', 'local', '--local-reason', 'test']);
     assert.equal(moved.status, 0, moved.stderr);
     const movedText = readFileSync(join(dir, 'dt-merge-move.brief.md'), 'utf8');
     assert.ok(movedText.includes('（base 是 `test-oversea`）') && movedText.includes('\n部署目标: bin-test-flow\n'));
     assert.doesNotMatch(movedText, /`test`|fu-test-flow/, '旧目标和旧分支不留在 brief 里');
+    // 单独传 --deploy-target 不带 --auth 同样放行并更新。
+    const targetOnly = go(['amend', 'dt-merge-move', '仅换目标', '--deploy-target', 'fu-test', '--on', 'local', '--local-reason', 'test']);
+    assert.equal(targetOnly.status, 0, targetOnly.stderr);
+    assert.match(readFileSync(join(dir, 'dt-merge-move.brief.md'), 'utf8'), /\n部署目标: fu-test\n/);
   });
 
   test('执行前核验 PR base：merge-test-pr 只在 PR 的 base 是登记的测试分支、头是候选提交时才合并', () => {
@@ -232,24 +139,13 @@ try {
     }
   });
 
-  test('amend 同一道闸：修订里写别的目标被拒且不落盘；换目标必须连授权一起给，仍按登记核对', () => {
+  test('amend 换部署目标与授权块：照常更新落盘', () => {
     const made = preview('dt-amend', { auth: 'deploy-test', target: 'gcp-test-03', body: '部署候选版本。\n', mode: '--no-launch' });
     assert.equal(made.status, 0, made.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
-    const file = join(dir, 'dt-amend.brief.md'), history = join(dir, 'dt-amend.brief.history.md'), before = readFileSync(file, 'utf8');
+    const file = join(dir, 'dt-amend.brief.md');
     assert.equal(JSON.parse(readFileSync(join(dir, 'dt-amend.brief.json'), 'utf8')).deploy_target, 'gcp-test-03');
     const amend = (...args) => go(['amend', 'dt-amend', ...args, '--on', 'local', '--local-reason', 'test']);
-    const widened = amend('目标环境: 生产\n改为部署到生产验证');
-    assert.equal(widened.status, 1, widened.stderr);
-    assert.match(widened.stderr, /和 --deploy-target gcp-test-03 不一致/);
-    assert.equal(readFileSync(file, 'utf8'), before, '被拦的修订不落盘');
-    assert.equal(existsSync(history), false, '被拦的修订也不写归档');
-    for (const [args, pattern] of [[['换到生产', '--auth', 'deploy-test', '--deploy-target', 'fu-prod'], /请补 --auth [a-z,-]*deploy-prod/], [['换台机器', '--deploy-target', 'fu-test'], /改部署目标要同时给 --auth/],
-      [['换台机器', '--auth', 'deploy-test', '--deploy-target', '别的测试机'], /不是本项目登记的部署目标/]]) {
-      const r = amend(...args);
-      assert.equal(r.status, 1, args.join(' ') + r.stderr); assert.match(r.stderr, pattern, args.join(' '));
-      assert.equal(readFileSync(file, 'utf8'), before, args.join(' '));
-    }
     assert.equal(amend('候选版本换成最新提交，目标不变').status, 0);
     assert.match(readFileSync(file, 'utf8'), /\n部署目标: gcp-test-03\n/);
     const moved = amend('改到 TEST 验证', '--auth', 'deploy-test', '--deploy-target', 'fu-test');
@@ -259,7 +155,7 @@ try {
     assert.equal(JSON.parse(readFileSync(join(dir, 'dt-amend.brief.json'), 'utf8')).deploy_target, 'fu-test');
   });
 
-  test('deploy-test 与 deploy-prod 并用：自动按 deploy-prod 生成一致授权块并给一行提示，不报错且不放宽任何授权', () => {
+  test('deploy-test 与 deploy-prod 并用：自动按 deploy-prod 生成一致授权块并给一行提示', () => {
     const prodBody = '先经 PR 合入 test 验证 TEST，再合入 master 发布生产。\n回滚条件：冒烟失败\n';
     for (const env of modes) {
       for (const auth of ['deploy-test,deploy-prod', 'deploy-prod,deploy-test', 'local-commit,deploy-test,deploy-prod', 'deploy-test,deploy-prod,paid']) {
@@ -273,7 +169,6 @@ try {
           assert.match(r.stdout, new RegExp('^授权块：deploy-prod' + (auth.includes('paid') ? ',paid' : '') + '$', 'm'), auth);
         }
       }
-      // 带登记目标（prod 或 test）同样一致放行；未登记目标或正文目标不一致仍拒绝（不放宽）。
       const withProd = preview('dt-both-prod', { auth: 'deploy-test,deploy-prod', target: 'fu-prod', env, body: prodBody });
       assert.equal(withProd.status, 0, withProd.stderr);
       assert.match(withProd.stdout, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-prod\n/);
@@ -282,8 +177,6 @@ try {
       assert.equal(withTest.status, 0, withTest.stderr);
       assert.match(withTest.stdout, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-test-flow\n/);
       assert.doesNotMatch(withTest.stdout, /测试环境部署授权|deploy-test|merge-test-pr/);
-      refused(preview('dt-both-unreg', { auth: 'deploy-test,deploy-prod', target: 'nowhere', env, body: prodBody }), /不是本项目登记的部署目标/, '并用时未登记目标仍拒');
-      refused(preview('dt-both-stray', { auth: 'deploy-test,deploy-prod', target: 'fu-prod', env, body: '目标环境: 别的环境\n' + prodBody }), /和 --deploy-target fu-prod 不一致/, '并用时正文目标不一致仍拒');
     }
     // --no-launch 元数据 auth 归一化为 ['deploy-prod']；amend --auth deploy-test,deploy-prod 同样一致重写并提示。
     const saved = preview('dt-both-save', { auth: 'deploy-test,deploy-prod', body: prodBody, mode: '--no-launch' });

@@ -35,16 +35,16 @@ class DeployTest(unittest.TestCase):
         }))
         stack.enter_context(patch.dict(DEPLOY['smoke'].__globals__, {'RUNTIME': self.runtime}))
 
-    def test_smoke_passes_but_real_dispatch_still_refuses(self):
+    def test_smoke_passes_and_real_dispatch_hints_without_blocking(self):
         quota = self.runs / 'codex-quota.json'
         command = [RELEASE / 'agent-fleet/bin/fleet-go', 'new', 'quota-guard-test',
                    '--scene', 'none', '--to', 'gpt', '--goal', '核对闸门。', '--action', '只读',
                    '--on', 'local', '--local-reason', 'test fixture']
         cases = [
-            ('quota only', '| codex | 正常 | — | |\n', 100, 'Codex 订阅额度已耗尽'),
-            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 'Codex 订阅额度已耗尽'),
-            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, 'codex 当前「停用」'),
-            ('global stop', '| 全局 | 停用 | — | 测试 |\n', 0, '全局 当前「停用」'),
+            ('quota only', '| codex | 正常 | — | |\n', 100, 'Codex 订阅额度显示已耗尽'),
+            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 'Codex 订阅额度显示已耗尽'),
+            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, '调遣令把 codex 设为「停用」'),
+            ('global stop', '| 全局 | 停用 | — | 测试 |\n', 0, '调遣令把 全局 设为「停用」'),
         ]
         for case, order, percent, reason in cases:
             with self.subTest(case=case):
@@ -56,12 +56,10 @@ class DeployTest(unittest.TestCase):
                 self.assertIn('fleet-go new --dry-run OK', shell.getvalue())
                 self.assertFalse(self.rejects.exists(), 'smoke wrote to the live rejection log')
                 self.assertEqual(list(self.runtime.iterdir()), [], 'smoke fixture not cleaned up')
-                # --no-launch still takes the real new gate path, with no model
-                # call even if a regression accidentally lets it through.
-                for mode in (['--dry-run'], ['--no-launch']):
-                    result = subprocess.run(command + mode, capture_output=True, text=True, timeout=15)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(reason, result.stderr)
+                # 派单不设拦截：显式点名时给出提示并正常返回 0。
+                result = subprocess.run(command + ['--dry-run'], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(reason, result.stderr)
                 self.assertEqual(self.order.read_text(encoding='utf-8'), order)
                 self.assertEqual(set(self.runs.iterdir()), {quota})
                 self.assertFalse((self.root / '.agent-fleet/reports').exists())

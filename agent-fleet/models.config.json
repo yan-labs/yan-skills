@@ -185,7 +185,7 @@
     "subagentModel": "deepseek-v4.1-flash"
   },
   "kollab-gateway-neon": {
-    "description": "Kollab 网关，Gemini 4 Neon（Google Gemini API 标准价输入 $3/百万、输出含思考 $15/百万、缓存读 $0.15/百万，Kollab 按常规毛利扣 Space 积分；2026-12-06 生产上线并经公共网关真调验证）。Gemini 4 里能力最强的可用型号：用于文案、审稿、翻译，也用于第一梯队里 Carbon 的位置（复杂编程、重要调研）。Carbon 因 Google 结算账户限制不可用，不接。",
+    "description": "Kollab 网关，Gemini 4 Neon（Google Gemini API 标准价输入 $3/百万、输出含思考 $15/百万、缓存读 $0.15/百万，Kollab 按常规毛利扣 Space 积分；2026-12-06 生产上线并经公共网关真调验证）。Gemini 4 强模型，走独立 Kollab 网关通道，适用于意图理解、写 brief、编码、决策、UI、复核、15 分钟巡检以及 agy 无额度兜底。",
     "baseURL": "https://kollab.im/api/llm",
     "maxOutputTokens": 32000,
     "model": "gemini-4-neon",

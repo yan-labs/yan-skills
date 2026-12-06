@@ -78,30 +78,38 @@ await test('set/clear:只改一行、其余原文保留、只提交这一个文�
   reset();
 });
 
-await test('闸门:停用拒绝并列出优先执行者、override 放行写偏差、--dry-run 同样拦', () => {
+await test('调遣令不拦截派单：停用和省着用只打一行提示，显式点名谁就派谁，--override-order 兼容无操作', () => {
   clearCalls();
-  let r = go(['new', 'g1', '--to', 'gpt', '--goal', 'x', '--no-lint']);
-  assert.equal(r.status, 1); assert.match(r.stderr, /调遣令拒绝：codex 当前「停用」.*别用 codex/s); assert.match(r.stderr, /当前优先的执行者：claude-sub/); assert.match(r.stderr, /--override-order/);
-  assert.ok(!calledFleet());
-  r = go(['new', 'g1', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 1); assert.match(r.stderr, /调遣令拒绝/);
-  r = go(['new', 'g1', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint', '--override-order', '紧急窗口，用户已知']);
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /调遣令偏差：codex 当前「停用」.*--override-order 放行，理由：紧急窗口，用户已知/s);
+  let r = go(['new', 'g1', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 codex 设为「停用」.*别用 codex.*已按点名继续派发/s);
+  r = go(['new', 'g1', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint', '--override-order', '兼容参数']);
+  assert.equal(r.status, 0, r.stderr);
   r = go(['new', 'g1', '--to', 'grok', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令/);
 });
 
-await test('闸门:省着用只警告、优先/正常照常、全局停用拦所有、过期放行', () => {
+await test('调遣令提示：省着用/全局停用只提示不拦截、过期恢复静默；kollab-gateway-* 走独立通道不受 gemini/gemini-sub 停用影响', () => {
   writeFileSync(orderFile, seed.replace('| grok | 正常 | 用户另说 | |', '| grok | 省着用 | 用户另说 | 只给视频和 X |'));
   let r = go(['new', 'g2', '--to', 'grok', '--goal', 'x', '--dry-run', '--no-lint']);
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /警告：调遣令把 grok 设为「省着用」.*只给视频和 X/);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 grok 设为「省着用」.*只给视频和 X/);
   r = go(['new', 'g2', '--to', 'gemini', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0); assert.doesNotMatch(r.stderr, /调遣令/);
+  // gemini 与 gemini-sub 同时停用时，显式指定 kollab-gateway-neon 走独立通道 kollab-gateway，既不拦也不误报 gemini 停用提示。
+  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| gemini | 停用 | 用户另说 | 用 Kollab 额度，不用 agy |\n| gemini-sub | 停用 | 用户另说 | 不用 agy |'));
+  r = go(['new', 'g2-neon', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令/);
+  r = go(['new', 'g2-copy', '--to', 'gemini', '--model', 'kollab-gateway-copy', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令/);
+  // kollab-gateway 自身停用时给出 kollab-gateway 提示但照常放行。
+  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| kollab-gateway | 停用 | 用户另说 | 网关维护 |'));
+  r = go(['new', 'g2-gw-stop', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 kollab-gateway 设为「停用」.*网关维护/);
   writeFileSync(orderFile, seed.replace('| 全局 | 正常 | 用户另说 | |', '| 全局 | 停用 | 用户另说 | 冻结所有派单 |'));
-  r = go(['new', 'g2', '--to', 'gemini', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 1); assert.match(r.stderr, /全局 当前「停用」.*冻结所有派单/);
+  r = go(['new', 'g2', '--to', 'gemini', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 全局 设为「停用」.*冻结所有派单/);
   writeFileSync(orderFile, seed.replace('| codex | 停用 | 用户另说 |', '| codex | 停用 | 2020-01-01T00:00+08:00 |'));
   r = go(['new', 'g2', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令/);
   reset();
 });
 
-await test('闸门:文件缺失或无法解析只警告不阻断', () => {
+await test('调遣令：文件缺失或无法解析只警告不阻断', () => {
   writeFileSync(orderFile, '没有表格，只有一句话\n');
   let r = go(['new', 'g3', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /警告：调遣令读取失败.*照常派单/);
   r = go(['new', 'g3', '--to', 'gpt', '--goal', 'x', '--dry-run', '--no-lint'], { AGENT_FLEET_ORDER_FILE: join(temp, 'absent.md') });
@@ -110,14 +118,10 @@ await test('闸门:文件缺失或无法解析只警告不阻断', () => {
   reset();
 });
 
-await test('relaunch 同样拦停用;override 放行并把理由带进 brief 与元信息', () => {
+await test('relaunch 对停用执行者同样只提示不拦截，显式点名直接派发', () => {
   clearCalls();
   let r = go(['new', 'rl', '--to', 'grok', '--goal', 'x', '--no-launch', '--no-lint']); assert.equal(r.status, 0, r.stderr);
-  const brief = r.stdout.match(/已生成：(.+)/)[1];
-  r = go(['relaunch', 'rl', '--to', 'gpt']); assert.equal(r.status, 1); assert.match(r.stderr, /调遣令拒绝：codex/); assert.ok(!calledFleet());
-  r = go(['relaunch', 'rl', '--to', 'gpt', '--override-order', '用户点名']); assert.equal(r.status, 7, r.stderr); assert.ok(calledFleet());
-  assert.match(readFileSync(brief, 'utf8'), /调遣令偏差：.*理由：用户点名/);
-  assert.equal(JSON.parse(readFileSync(brief.replace(/\.md$/, '.json'), 'utf8')).order_override, '用户点名');
+  r = go(['relaunch', 'rl', '--to', 'gpt']); assert.equal(r.status, 7, r.stderr); assert.match(r.stderr, /提示：调遣令把 codex 设为「停用」/); assert.ok(calledFleet());
 });
 
 const grokText = 'API error (status 402 Payment Required): Grok Build usage balance exhausted';
@@ -167,8 +171,8 @@ await test('自动记账:resetAt / retryAfterSec / resetsAt / Retry-After / 用�
   assert.match(row('openai-api'), /^\| openai-api \| 停用 \| 用户另说 \|/); assert.match(row('openai-api'), /没有自动重置/);
   reset();
   auto({ runId: 'r5', name: 'g1', route: 'kollab-gateway-copy', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig('HTTP 402 usage budget exceeded', { httpStatus: 402 }) });
-  const hour = Date.parse(row('gemini').split(' | ')[2]);
-  assert.ok(hour % 3600000 === 0 && hour > Date.now() && hour <= Date.now() + 3600000); assert.match(row('gemini'), /^\| gemini \| 停用 \|.*按网关下一整点/);
+  const hour = Date.parse(row('kollab-gateway').split(' | ')[2]);
+  assert.ok(hour % 3600000 === 0 && hour > Date.now() && hour <= Date.now() + 3600000); assert.match(row('kollab-gateway'), /^\| kollab-gateway \| 停用 \|.*按网关下一整点/);
   reset();
 });
 

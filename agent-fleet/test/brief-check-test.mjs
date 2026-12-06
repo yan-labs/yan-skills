@@ -1,5 +1,4 @@
 import { strict as assert } from 'node:assert';
-import { briefAdvice } from '../src/brief-check.mjs';
 import { classifyRefusalRow, classifyRefusalRows } from '../src/ledger.mjs';
 import { splitShortArgs } from '../src/shortcuts.mjs';
 import { execFileSync } from 'node:child_process';
@@ -7,37 +6,6 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-// 普通非敏感单、只读复审单、含样板「绕过」与否定/核查语境不误报。
-assert.deepEqual(briefAdvice('修复本地单元测试并补一条边界用例'), []);
-assert.deepEqual(briefAdvice(`归类：(a) Codex 编码 只读复核；理由：复核
-REPORT: /tmp/r.md
-
-动手前先按工程共识想清楚：明确的安全拒绝或权限缺口保持有效，不以续做或换棒绕过。
-
-## 授权与边界
-授权块：review
-只读授权（\`review\`）：项目文件保持原样。
-
-## 目标
-复核生产清理防误删改造，核对能否用 amend 绕过门禁、是否存在授权绕过。`), []);
-assert.deepEqual(briefAdvice('禁止绕过检查，不得关闭检查，不删除生产数据；本地只改格式化函数。'), []);
-
-// 已取消敏感任务四要素刷屏提示：普通生产/部署说明不触发，只保留 4 类高危指令词提示。
-assert.deepEqual(briefAdvice('把新版本部署到生产环境。'), []);
-assert.deepEqual(briefAdvice(`## 授权与边界
-授权块：deploy-prod
-发布全流程授权（\`deploy-prod\`，已包含本地编辑与提交）
-
-## 目标
-同步配置并合入分支`), []);
-assert.deepEqual(briefAdvice('用户自有系统，用户授权；业务目的改善性能；保留防误删和回滚；执行边界只写代码测试，生产走流水线。'), []);
-
-// 正向风险词触发对应提示。
-assert.match(briefAdvice('直接绕过检查推进发布').join(' '), /「绕过」/);
-assert.match(briefAdvice('去掉所有防护').join(' '), /仅在事实如此时/);
-assert.match(briefAdvice('先关闭检查再提交').join(' '), /「关闭检查」/);
-assert.match(briefAdvice('删除生产数据').join(' '), /备份及恢复方案/);
 
 assert.equal(splitShortArgs(['--force', 'brief.md']).positionals[0], 'brief.md');
 assert.equal(classifyRefusalRow({ failureReason: 'refusal' }), 'refusal');

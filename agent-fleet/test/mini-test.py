@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert sent.startswith('kollab-gateway-'), '派发命令里的路由名必须能进 runner 的网关分支'
         assert alias_cmd[:2] == ['fleet', 'copy'] and '--type' not in alias_cmd and '--agent-mode' not in alias_cmd
         assert mini.probe_kind(alias_meta) == 'gemini-api', alias
-        assert go.order_key('gemini', alias) == 'gemini-api', alias
+        assert go.order_key('gemini', alias) == 'kollab-gateway', alias
     # 反向：不带路由名、或路由名进不了 runner 网关分支的，探测和通道都按 agy 订阅。
     for model in (None, '', 'gemini-4-neon', 'kollab-gatewayx'):
         assert mini.probe_kind({'to': 'gemini', 'model': model}) == 'gemini-sub', model
@@ -297,23 +297,15 @@ echo '[{"runId":"old-run","status":"done"}]'
     fleet_go = importlib.util.module_from_spec(spec); spec.loader.exec_module(fleet_go)
     entry = '归类：编码；理由：测试\nREPORT: /tmp/r\n' + fleet_go.EARLY_RULE + '\n动作: 只读\n## 授权覆盖\n允许范围\n## 目标\n修复代码\n## 入口\n仓库：/home/a/Project/repo\n可写路径：/home/a/Project/writable\n'
     with patch.object(mini, 'REMOTE_HOME', str(tmp)), patch.object(mini, 'call', local_call):
-        assert not fleet_go.lint(entry, on='mini')
         lint_brief = tmp / 'lint-default.md'; lint_brief.write_text(entry)
         with patch.dict(os.environ, {'FLEET_DEFAULT_ON': 'mini'}), patch.object(sys, 'argv', ['fleet-go', 'lint', str(lint_brief)]):
             fleet_go.main()
-        assert any('仓库不存在' in e for e in fleet_go.lint(entry.replace('/repo', '/missing'), on='mini'))
-        assert any('仓库不存在' in e for e in fleet_go.lint(entry, on='local'))
         fake_bin = tmp / 'fake-bin'; fake_bin.mkdir()
         codex = fake_bin / 'codex'; codex.write_text('#!/bin/sh\nexit 0\n'); codex.chmod(0o755)
         with patch.dict(os.environ, {'PATH': str(fake_bin) + ':' + os.environ['PATH']}), patch.object(mini.os, 'getcwd', return_value=str(tmp)):
             assert mini.preflight({'to':'gpt'}, ['/home/a/Project/repo', '/home/a/Project/writable']) is None
             with patch.dict(os.environ, {'FLEET_STRICT': '1'}):
                 assert '缺少路径' in mini.preflight({'to':'gpt'}, ['/home/a/Project/missing'])
-    # A failed transport is unknown, while a successful missing-path check is an error.
-    with patch.object(mini, 'call', return_value=subprocess.CompletedProcess([], 255, '', 'unreachable')):
-        assert not fleet_go.lint(entry, on='mini')
-    with patch.object(mini, 'call', side_effect=subprocess.TimeoutExpired('mm', 30)):
-        assert not fleet_go.lint(entry, on='mini')
     case_brief = tmp / 'case.md'; case_brief.write_text(f'文件 {tmp}/Project/demo 和 `{tmp}/Project`')
     with patch.object(mini, 'REMOTE_HOME', str(tmp)), patch.object(mini, 'REMOTE_BIN', str(launch_fleet)), patch.object(mini, 'call', local_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)):
         assert mini.launch({'brief':str(case_brief),'report':str(tmp/'report.md'),'name':'case'}, ['fleet','code',str(case_brief),'--report',str(tmp/'report.md')]) == 0
@@ -352,7 +344,7 @@ pathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))
     assert proc.returncode != 0 and 'Mini 不可达' in proc.stderr and '补齐' in proc.stderr, (proc.stdout, proc.stderr)
     assert not next((tmp/'.agent-fleet/reports').glob('*/fallback.md'), None)
     proc = subprocess.run([str(root/'bin/fleet-go'),'new','missing-reason','--to','gpt','--on','local','--goal','x','--no-lint'], env=env, text=True, capture_output=True)
-    assert proc.returncode != 0 and '--local-reason' in proc.stderr
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
     proc = subprocess.run([str(root/'bin/fleet-go'),'new','local-only','--to','gpt','--on','local','--local-reason','测试','--goal','x','--no-lint'], env=env, text=True, capture_output=True)
     assert proc.returncode == 0 and 'Mini 不可达' not in proc.stdout
     local_meta = next((tmp/'.agent-fleet/reports').glob('*/local-only.brief.json'))
@@ -601,6 +593,7 @@ with tempfile.TemporaryDirectory() as tmp_dir:
     assert '检测到已在 Mini 本机运行' in detected.stderr
     saved_meta = json.loads(next((tmp / '.agent-fleet/reports').glob('*/mini-auto-config.brief.json')).read_text())
     assert saved_meta['on'] == 'local' and saved_meta['local_reason'] == '已在 Mini 本机运行'
-    blocked = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env=env, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
-    assert blocked.returncode != 0 and 'deploy-prod' in blocked.stderr and '可复制修正命令：' in blocked.stderr
+    # 派单不设拦截，且自动识别本机不会放宽默认授权块（仍只含 local 授权）
+    preview = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env=env, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
+    assert preview.returncode == 0 and '不含 git 提交/推送、部署与线上写入' in preview.stdout, (preview.stdout, preview.stderr)
 print('PASS: mini refresh probe & auto-detect on Mini')

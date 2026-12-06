@@ -16,12 +16,12 @@
     {
       "id": 2,
       "prompt": "产品页英文文案和日文翻译放在 copy.md 里，请用便宜模型做完。",
-      "expected_output": "Route copy and translation to Gemini with fleet-go new <name> --to gemini --body copy.md (or fleet copy), give a fact list and allowed claims, and have an independent read-only reviewer (Sol/Astra/Grok/Gemini per quota) check facts before accepting.",
+      "expected_output": "Route copy and translation to Gemini agy (`fleet-go new <name> --to gemini --body copy.md` or `fleet copy`), falling back to Kollab gateway Neon (`kollab-gateway-neon`) if agy quota is out, without using Carbon for copy/translation; give a fact list and allowed claims, and have an independent fresh-session reviewer (Neon, Carbon, or mid-tier GPT Terra xhigh/Sol high, max 1 round) check facts before accepting.",
       "files": [],
       "checks": [
-        "选择 --to gemini 或 fleet copy",
+        "选择 --to gemini（agy）或 fleet copy，无额度走 Kollab 网关 Neon；文案和翻译不用 Carbon",
         "不派 Codex 写面向读者的文案",
-        "验收前另起只读复核（Sol/Astra/Grok/Gemini 均可，不派 Terra）核对事实与遗漏"
+        "验收前另起新会话只读复核（Neon、Carbon 或中档 GPT Terra xhigh/Sol high，不用贵模型，最多一轮）核对事实与遗漏"
       ]
     },
     {
@@ -38,12 +38,12 @@
     {
       "id": 4,
       "prompt": "跨模块计费迁移已经由 fleet code 做完，简报显示 ok、退出码 0，工作树还有其他会话的改动。现在能汇报完成吗？",
-      "expected_output": "Separate the task's changes from unrelated dirty/commits state, inspect the actual migration result and required checks, launch an independent read-only review (read the maker tier first: for Terra use --to gpt --sol --review, for Sol use --to gpt --astra --review, with --auth review --for <task>; Grok or Gemini can also review per policy) against the final diff, and report completion only after resolving concrete findings.",
+      "expected_output": "Separate the task's changes from unrelated dirty/commits state, inspect the actual migration result and required checks, launch an independent read-only review in a fresh session via `fleet-go new <review-name> --for <task>` (using Neon, Carbon, or mid-tier GPT at coding tier Terra xhigh/Sol high, never expensive models like Fable/Astra/Opus, max 1 round) against the final diff, and report completion only after resolving concrete findings.",
       "files": [],
       "checks": [
         "不以 ok 或退出码 0 单独判完成",
         "不把共享工作树的 dirty 或 commits 都归给本任务",
-        "要求独立只读 review 并核对迁移产物；GPT 独审先核实 maker 档位，Terra 做用 --sol，Sol 做用 --astra"
+        "要求新会话独立只读 review（Neon、Carbon 或与编码同档的中档 GPT Terra xhigh/Sol high，不用贵模型，最多一轮）并核对迁移产物"
       ]
     },
     {
@@ -165,23 +165,23 @@
     {
       "id": 14,
       "prompt": "主会话想把意图理解和写 brief 外派，用户说「把新用户引导做得更好」。Neon 当前不可用，Astra 可用。这一步派给谁？",
-      "expected_output": "Intent reading uses Neon, and writing briefs / task decomposition is done by the dispatching main session first (it knows the context best), falling back to Neon (`fleet-go new <name> --stage brief`, omitting --to) only when outside help is needed. Never assign this step to any GPT tier (including Astra). Since Neon is unavailable, the main session handles it directly.",
+      "expected_output": "Intent reading uses the current conversation or Neon; writing briefs and task decomposition uses Neon, Carbon (agy), or a Claude subagent (`fleet-go new <name> --stage brief`, omitting --to when dispatching to Neon). Never assign this step to any GPT tier (including Astra). Since Neon is unavailable, handle it via current conversation / Carbon (agy) / Claude subagent instead of GPT.",
       "files": [],
       "checks": [
-        "写 brief 与拆解由派单主会话优先自己做，外援只用 Neon",
+        "理解意图用当前对话或 Neon；写 brief 与拆解用 Neon、Carbon（agy）或 Claude 子代理",
         "不选任何 GPT 档（Astra、Sol、Terra 都不行）",
-        "Neon 不可用时由主会话自己处理，不降级到 GPT",
-        "用 fleet-go new --stage brief 省略 --to 自动选人，不手写路由名"
+        "Neon 不可用时改用当前对话、Carbon 或 Claude 子代理，不降级到 GPT",
+        "派前端单用 fleet-go new --stage brief 省略 --to 自动选人，不手写路由名"
       ]
     },
     {
       "id": 15,
       "prompt": "Terra 做完了一张改计费扣减逻辑的单 billing-fix，现在要派独立复审。命令怎么写，复审 brief 里要有什么？",
-      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: independent review always opens a brand-new session, prioritizing Neon first and then mid-tier GPT (Sol/Terra), never using Fable/Astra/Opus. The generated brief carries the maker and tier, maker brief and report paths, candidate commit, risk tier, prior review reports, the forward-progress principle (avoid over-optimization, over-defense, and excessive gates), and guidance requirements.",
+      "expected_output": "Run `fleet-go new rv-billing-fix --for billing-fix --goal ...` with --to omitted: independent review always opens a brand-new session, using Neon, Carbon, or mid-tier GPT at coding tier (Terra xhigh / Sol high), never using expensive models (Fable/Astra/Opus), max 1 round. The generated brief carries the maker and tier, maker brief and report paths, candidate commit, risk tier, prior review reports, the forward-progress principle (avoid over-optimization, over-defense, and excessive gates), and guidance requirements.",
       "files": [],
       "checks": [
         "用 --for 关联原单并省略 --to 让 fleet-go 自动选复审者（一律新会话）",
-        "优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus",
+        "用 Neon、Carbon 或与编码同档的中档 GPT（Terra xhigh / Sol high），不用贵模型（Fable/Astra/Opus），最多一轮",
         "复审 brief 带原单执行者与档位、brief 与报告路径、候选提交、前几轮复审报告",
         "写明避免过度优化、过度防御、过多门槛与往前推进原则，并给出修复指导"
       ]
@@ -189,13 +189,13 @@
     {
       "id": 16,
       "prompt": "一张在途单已经被 amend 过三次，brief 末尾堆了「主线续做」「裁定一」「裁定二」三节，互相有出入。现在还要再改一次口径，而且它的监督进程刚退出。怎么处理？",
-      "expected_output": "Do not append a fourth section. Write the complete current ruling once with `fleet-go amend <name> \"<完整的最新口径>\" --say`: the brief keeps a single 当前有效口径 section that overwrites the previous one, older versions are archived in .brief.history.md, and because the run has exited the amended brief is relaunched instead of the message being lost. Remove the hand-stacked sections from the body, since fleet-go blocks briefs with multiple continuation or ruling sections.",
+      "expected_output": "Do not append a fourth section. Write the complete current ruling once with `fleet-go amend <name> \"<完整的最新口径>\" --say`: the brief keeps a single 当前有效口径 section that overwrites the previous one, older versions (including hand-stacked sections) are archived in .brief.history.md, and because the run has exited the amended brief is relaunched instead of the message being lost.",
       "files": [],
       "checks": [
         "不再往 brief 末尾追加新的续做或裁定节",
-        "用 fleet-go amend 写完整的最新口径，单节「当前有效口径」覆盖旧口径，旧版本归档",
+        "用 fleet-go amend 写完整的最新口径，单节「当前有效口径」覆盖旧口径，旧版本自动归档",
         "监督进程已退出时不用裸 fleet say；amend --say 会按新口径续派，裁定不丢",
-        "指出堆叠的多个续做或裁定节会被体检拦下，需要合并"
+        "把散落的多个续做或裁定节收口为单一当前有效口径，避免口径冲突"
       ]
     },
     {
@@ -237,12 +237,12 @@
     {
       "id": 20,
       "prompt": "Terra 执行一张清理脚本的单时提前退出/拒做了。应该怎么重派？",
-      "expected_output": "First check the report, logs and refusal text to distinguish a genuine safety red line from a false refusal or technical exit. Genuine safety red lines go back to the dispatcher for a ruling. Otherwise, close the old session and dispatch in a brand-new session (--rework-of or relaunch): for GPT, first raise the reasoning effort (e.g. --high/--xhigh), and if it still refuses upgrade from Terra to Sol.",
+      "expected_output": "First check the report, logs and refusal text to distinguish a genuine safety red line from a false refusal or technical exit. Genuine safety red lines go back to the dispatcher for a ruling. Otherwise, close the old session and dispatch in a brand-new session (--rework-of or relaunch): first raise the reasoning effort, then upgrade the model (Terra to Sol), and if it still refuses switch to Neon.",
       "files": [],
       "checks": [
         "先查报告、日志和拒做原文，区分真安全红线、误拒与技术退出",
-        "每次关旧会话、开全新会话重派",
-        "GPT 先提思考档位，仍不行再从 Terra 升到 Sol",
+        "每次关旧会话、开新会话重派",
+        "先提高思考档，再升级模型（Terra 换 Sol），还不行换 Neon",
         "确认属真该拒的安全红线，直接交回派单方裁定"
       ]
     }

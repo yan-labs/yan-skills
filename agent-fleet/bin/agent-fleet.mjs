@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
-import { briefAdvice } from '../src/brief-check.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
@@ -667,7 +666,6 @@ async function cmdCode(argv) {
   if (flags.workspace === 'gcp' && process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1') throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
   const source = flags.prompt ?? positionals[0];
   const originalPrompt = resolveBrief(source);
-  if (!flags.force && !process.env.FLEET_BRIEF_CHECKED) for (const line of briefAdvice(originalPrompt)) console.error(`brief 体检提示：${line}`);
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), flags['no-ambition']);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   let workspace;

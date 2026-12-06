@@ -27,29 +27,27 @@ fleet-go new fix --to gpt --auth local --write /path/to/project --goal "修复�
 fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登录状态
 ```
 
-| 让谁做 | 适合什么 | 命令示例 | 派用者顺位参考 |
+**原则：派单工具不设拦截，问题在执行中就地修。** 现行完整分工与选人顺位以 `~/.agent-fleet/README.md` 为唯一真源（CLI 速查见 [Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)）。
+
+| 让谁做 | 适合什么 | 命令示例 | 说明 |
 |---|---|---|---|
-| `gpt` | 默认 Terra 普通模式（medium），显式 `--fast` 开启 fast，复杂方案用 `--astra`；Luna 停派 | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 周用量 ≥ 95% 改 Gemini 4 |
-| `claude` | Claude 月度额度任务；默认 sonnet | `fleet-go new check --to claude --tier haiku --goal "复核报告" --body task.md` | 按额度规则选择 Sol 或 Gemini |
-| `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、编码、检索调研、成人题材 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | 按任务与额度选择 Gemini |
-| `gemini` | 文案、翻译、摘要、批量机械任务（`--bulk`），默认 xhigh 推理档 | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | — |
+| `gpt` | 编码修复与中档复核：默认 Terra（`xhigh`），复杂重要用 `--sol`（`high`），fast 默认关；Luna 停派 | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 编码与修复也可用 Neon |
+| `claude` | 子代理写 brief/拆解、决策辅助（Fable/Opus）、UI 次选（Sonnet）、画布上传（Haiku） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | 贵模型不做独立复核 |
+| `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、社媒调研 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | — |
+| `gemini` | 文案、Skill 与规则（`agy` 订阅）；没额度或意图/编码/决策/UI/巡检/复核用 Kollab 网关 Neon（`--model kollab-gateway-neon`）；批量 `--bulk` | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | `kollab-gateway` 通道独立于 `gemini`/`gemini-sub`；文案和翻译不用 Carbon |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
 
-`--to` 指定产品；GPT 默认 Terra 普通模式（默认 `xhigh`），`--sol` 选 Sol（默认 `high`）、`--astra` 选 Astra（默认 `medium`），`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（Gemini `agy` 默认 `xhigh`，Neon 默认 `high`）。模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本，仅配置兜底保留具体型号。其他参数与现行分工见 [Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)。
+`--to` 指定产品；GPT 默认 Terra 普通模式（默认 `xhigh`），`--sol` 选 Sol（默认 `high`）、`--astra` 选 Astra（仅兼容，默认 `medium`），`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（Gemini `agy` 默认 `xhigh`，Neon 默认 `high`）。模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本，仅配置兜底保留具体型号。其他参数与现行分工见 `~/.agent-fleet/README.md`、[Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)。
 
 `brief.md` 也可以直接写成任务文本；默认当前目录、不限轮数、安静模式。`--verbose` 显示进度。短命令和模型对应关系见 [skill](skill/SKILL.md)。
 
 `fleet copy` 与 `fleet run --model kollab-gateway-copy` 自动原样前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block；文件或块缺失会报错。brief 仍须提供事实清单、禁止项与输出格式。仅纯机械改写可用 `fleet copy brief.md --no-voice`（长命令同样支持）跳过语气块，其他通道保持不变。
 
-## 失败上报与派用者顺位参考
+## 失败上报与路由分工指针
 
 失败上报给派用者：verdict 为 `fail`，结果文件和简报只记录执行者与档位、脱敏原始错误摘要（stderr 末尾、HTTP 状态、结构化错误）、已完成步骤、产物与 dirty 状态。fleet 不分类错误、不提供建议、不更换执行者。
 
-下面的顺位表只供派用者自行判断，代码不消费：
-- Claude 额度档：按任务和 Codex 额度规则选择 Claude、Sol 或 Gemini。
-- GPT 档：默认 Terra 普通模式（medium，显式 `--fast` 开启 fast，复杂方案用 `--astra`；Luna 停派）→ 周用量 ≥ 95% 改 Gemini 4。
-
-Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`；≥ 95% 或用尽时停派 Codex，改 `fleet-go new --to gemini`，默认 Gemini 4 `gemini-4-hydrogen`（默认 xhigh 推理档），经 Claude Agent SDK，也可编码。非非常重要的编程交 Gemini，非常重要的交 Claude Sonnet，难的 Opus。模型额度和到期时间以账户当前状态为准；Codex 用尽可让 Kollab 派任务执行充值脚本，付款前须先向用户确认金额。严苛架构或成本收缩、清理每秒 1000 行等硬指标多轮未达标时，派 executor-fable 子代理调研方案，再派执行者。
+现行分工、拒做升级与复核口径统一以 `~/.agent-fleet/README.md` 为唯一真源（本 README 不再另抄旧顺位表，避免漂移）。Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`，额度状态以调遣令（`fleet-go order show`）为准。
 
 ## xAI Grok Build CLI
 
@@ -138,7 +136,7 @@ Agent 能力去驱动它们的模型——你拿到的不是"一问一答",而�
 | `kimi` | Moonshot(Kimi) | `https://api.moonshot.cn/anthropic`,`Authorization: Bearer` 鉴权 | 官方 Anthropic 兼容端点(中国站)。国际站把 `baseURL` 换成 `https://api.moonshot.ai/anthropic` 即可,鉴权方式不变 |
 | `gemini` | Google | **没有官方端点** | 见下方说明,需要你自备网关 |
 | `kollab-gateway` | Kollab 自己的公开 LLM 网关 | `https://kollab.im/api/llm`(生产环境),`x-api-key` 鉴权，使用已有 `KOLLAB_PROD_API_KEY` | 不需要申请任何第三方官方 key,模型范围不限白名单。默认模型是 `gemini-4-neon`(2026-12-06 起;Argon 已下线。**故意不用** `claude-sonnet-4-6`——那样账单虽然走 Kollab 自己的 Space 额度,但底层实际还在消耗 Claude,没有分担成本的效果);已做过真实端到端验证,见下方「验证情况」。费用从这把 key 绑定的 Kollab Space 额度实时扣除,当前配置已使用生产环境 |
-| `kollab-gateway-neon` | 同上 | 同上,`model: "gemini-4-neon"` | Gemini 4 Neon,当前最强的可用 Gemini:文案定稿、审稿、翻译,以及复杂编程、重要调研。Google Gemini API 标准价($3/$15/百万,缓存读 $0.15)按 Kollab 毛利扣 Space 积分。`kollab-gateway-argon` 是已弃用的兼容别名,同样指向 Neon;Carbon 因 Google 结算账户限制不接 |
+| `kollab-gateway-neon` | 同上 | 同上,`model: "gemini-4-neon"` | Gemini 4 Neon，独立调遣令通道 `kollab-gateway`：意图理解、写 brief、编码、决策、UI、复核、15 分钟巡检及 `agy` 无额度兜底。Google Gemini API 标准价($3/$15/百万,缓存读 $0.15)按 Kollab 毛利扣 Space 积分。`kollab-gateway-argon` 是已弃用的兼容别名，同样指向 Neon |
 | `kollab-gateway-copy` | 同上 | 同上,`model: "gemini-4-hydrogen"` | 便宜的日常文案与批量处理 |
 | `kollab-gateway-research` | 同上 | 同上,`model: "grok-4.7"` | 通用调研摘要用途 |
 | `kollab-gateway-bulk` | 同上 | 同上,`model: "gemini-3.5-flash-lite"` | 批量翻译/格式转换等机械任务用途,目录里响应最快的免费档模型之一 |
@@ -198,14 +196,14 @@ node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-fi
 (dbreunig/building-with-jev-skill);不要用它承担超出"单点判断"的复合任务——kerpopule/hermes-jev-skills
 真实测过用 JEV 做会话摘要,召回率反而低于什么都不做的朴素截断方案。
 
-### 任务类型 → 推荐模型(agent-fleet 自己调研 + 真实验证后得出,会持续校准)
+### 任务类型 → 推荐模型
 
-编程与 review 优先规则见 [Codex 编程与 review](skill/references/codex-coding.md)。GPT 正常编程默认派 Terra 普通模式（medium，显式 `--fast` 开启 fast，复杂方案用 `--astra`；Luna 停派）。
+现行分工唯一真源见 `~/.agent-fleet/README.md` 与 [Codex 编程与 review](skill/references/codex-coding.md)。下方为各网关条目能力参考：
 
 | 任务类型 | 推荐模型 / 友好名字 | 理由 |
 |---|---|---|
-| 写代码 / 修 bug / 补测试 | Codex Terra 普通模式（默认），默认 medium；按需 `--fast` / `--astra` | Codex 周额度 ≥ 95% 改 Gemini 4 |
-| 写作 / 翻译 / 调研 / 母语校对（写文档、写报告、核实资料） | 先 agy 订阅(`fleet copy`);agy 不可用时 `kollab-gateway-neon`(`gemini-4-neon`) | 要质量的定稿、审稿用 Neon;便宜的日常与批量活用 `kollab-gateway-copy`(`gemini-4-hydrogen`)。批量继续 `fleet bulk`。**注意：实测 `gemini-3.8-flash` 做多文件代码改动容易跑满轮数零产出，绝对不要派它写代码** |
+| 写代码 / 修 bug / 补测试 | GPT（默认 Terra `xhigh`，复杂重要用 `--sol` `high`）或 `kollab-gateway-neon` | 详见 `~/.agent-fleet/README.md` |
+| 文案 / 翻译 / Skill 与规则 | `agy`（`fleet copy`）；无额度时走 `kollab-gateway-neon`（`gemini-4-neon`）；文案和翻译不用 Carbon | 便宜的日常与批量活用 `kollab-gateway-copy`（`gemini-4-hydrogen`）；批量用 `fleet bulk`。**注意：实测 `gemini-3.8-flash` 做多文件代码改动容易跑满轮数零产出，不要派它写代码** |
 | 批量翻译 / 格式转换 | `deepseek-v4.1-flash`(需配 `DEEPSEEK_API_KEY`)或 `kollab-gateway-bulk`(`gemini-3.5-flash-lite`,即用免配置) | 官方 Flash 档更便宜;没有 DeepSeek key 时 `kollab-gateway-bulk` 是免第三方审批的平替 |
 | 简单调研摘要 | `kimi`(需配 `MOONSHOT_API_KEY`,自带联网搜索)或 `kollab-gateway-research`(`grok-4.7`,即用免配置) | Kimi 官方端点自带联网检索能力,适合真正需要查资料的调研;不想等 key 审批时用 `kollab-gateway-research` 顶上 |
 | 高质量单次产出(长文案定稿、复杂推理) | `deepseek-v4-pro`(需配 `DEEPSEEK_API_KEY`) | DeepSeek 官方 Opus 档位映射目标,适合一次成型、不想反复返工的任务 |
@@ -594,7 +592,7 @@ agent-fleet 会把 `CLAUDE_CONFIG_DIR` 指向自己专属的 `~/.agent-fleet/cla
 
 `fleet-go new fix-card --to gpt --auth local --goal "修复窄屏卡片溢出" --write /path/to/project --body task.md` 按产品自动拼标准块、lint、写 brief 并前台执行 fleet；也支持 heredoc 正文。`--dry-run` 只打印，`--no-launch` 只落盘。块在 `skill/templates/blocks/`，可直接编辑；`--budget` 可选，用户给了预算才写进 brief，没给不写、不设默认值，生产目标与回滚条件写在独有正文。
 
-修订用 `fleet-go amend fix-card "补充要求"`；优先 `--say`，不支持插话则保留修订并提示，确需重来才用 `--restart`（先 stop 并核验残留）。派单及 lint 的放行规则见[派单检查](skill/references/fleet-go.md#派单检查)；`fleet-go status` 给运行摘要。新报告、brief 和用于恢复命令的 `.brief.json` 默认放在 `~/.agent-fleet/reports/<日期>/`。仍可读取和清理旧报告目录。启动仍用工具 `run_in_background:true`，脚本不后台化。需要 Python 3，无新增 npm 依赖。
+修订用 `fleet-go amend fix-card "补充要求"`；优先 `--say`，不支持插话则保留修订并提示，确需重来才用 `--restart`（先 stop 并核验残留）。**派单工具不设拦截，问题在执行中就地修**（详见[无拦截原则与脱敏](skill/references/fleet-go.md#无拦截原则与脱敏)）；`fleet-go status` 给运行摘要。新报告、brief 和用于恢复命令的 `.brief.json` 默认放在 `~/.agent-fleet/reports/<日期>/`。仍可读取和清理旧报告目录。启动仍用工具 `run_in_background:true`，脚本不后台化。需要 Python 3，无新增 npm 依赖。
 
 补扫漏归档线程：`node bin/fleet-archive-sweep.mjs [--dry-run] [--json] [--min-idle-minutes 10]`。派单入口在后台补扫（不等待、失败不阻断、全机单实例）；Codex 完成后正常归档本单线程，`FLEET_NO_ARCHIVE_SWEEP=1` 可关闭自动扫描。
 
