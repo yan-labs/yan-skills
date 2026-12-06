@@ -57,9 +57,10 @@ export function taskIdentity(rec) {
   const writing = list.some(a => a !== '只读' && a !== 'read' && a !== 'readonly');
   const auth = meta?.auth ?? rec.auth ?? [];
   const grants = Array.isArray(auth) ? auth : String(auth).split(',');
-  const readonly = !writing && (list.length > 0 || rec.review || meta?.review ||
+  const isReview = Boolean(rec.review || meta?.review || (meta?.for && grants.includes('review')));
+  const readonly = !writing && (list.length > 0 || isReview ||
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-test', 'deploy-prod', 'paid'].includes(a))));
-  return { reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id ? { taskId: meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: Boolean(rec.review || meta?.review), readonly: Boolean(readonly) };
+  return { reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id ? { taskId: meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
 }
 // Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
 export function slotRetryDelay(attempt) {

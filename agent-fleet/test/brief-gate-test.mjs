@@ -65,12 +65,18 @@ try {
   };
   const review = (name, forName, args = []) => go(['new', name, '--for', forName, '--goal', '复核', '--dry-run', ...args]);
 
-  test('复审自动选人：普通单抽查用 Sol，高风险单用第一梯队，且与原单不同人', () => {
+  test('复审自动选人：普通单抽查首选 Neon，高风险单用第一梯队，且与原单不同人', () => {
     maker('mk-plain');
     const plain = review('rv-plain', 'mk-plain');
     assert.equal(plain.status, 0, plain.stderr);
-    assert.match(plain.stderr, /选人：后端（复审加指导）自动选 GPT Sol/);
+    assert.match(plain.stderr, /选人：后端（复审加指导）自动选 Gemini Neon/);
+    assert.match(plain.stderr, /将执行：fleet copy [^\n]* --review [^\n]*--model kollab-gateway-neon/);
     assert.match(plain.stderr, /风险档：普通/);
+    setOrder([['gemini', '停用']]);
+    const plainFallback = review('rv-plain-sol', 'mk-plain');
+    assert.equal(plainFallback.status, 0, plainFallback.stderr);
+    assert.match(plainFallback.stderr, /选人：后端（复审加指导）自动选 GPT Sol/);
+    setOrder([]);
     maker('mk-risky', { args: ['--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n' });
     const risky = review('rv-risky', 'mk-risky');
     assert.equal(risky.status, 0, risky.stderr);

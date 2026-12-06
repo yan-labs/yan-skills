@@ -92,7 +92,8 @@ export function resolveDetached(spec, cwd = process.cwd()) {
     if (records.some(r => r.runId === spec)) return spec;
     const matches = records.filter(r => r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
     if (matches.length === 1) return matches[0].runId;
-    if (matches.length > 1 && matches.every(r => r.name === spec && (r.model?.startsWith('grok-cli:') || isCodexModel(r.model)))) {
+    const hasResumeChain = matches.some(r => r.resumedFrom);
+    if (matches.length > 1 && matches.every(r => r.name === spec && (r.model?.startsWith('grok-cli:') || isCodexModel(r.model) || hasResumeChain))) {
       const active = matches.filter(r => ['running', 'queued', 'parked', 'waiting'].includes(detachedState(r)));
       if (active.length === 1) return active[0].runId;
       if (!active.length) return matches.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0].runId;
@@ -106,7 +107,7 @@ export function resolveDetached(spec, cwd = process.cwd()) {
   return rec.runId;
 }
 
-export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false }) {
+export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null }) {
   const launcherParent = process.ppid;
   const claudeTool = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
   mkdirSync(runsDir(), { recursive: true });
@@ -118,6 +119,7 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, detach: true, runId, status: 'running', pid: null, childPid: null,
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
     exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
+    ...(resumedFrom ? { resumedFrom } : {}),
     ...(effort ? { tier: effort, [effort]: true } : {}),
     resultPath: `${base}.result.md`, logPath: `${base}.log` };
   rec.dispatchSession = dispatchSession();

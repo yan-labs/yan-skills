@@ -19,7 +19,10 @@ import { patchPidRecord, processCommand, readPidRecord, runIdFromLogPath, writeP
 import { onProcessSignal } from './signals.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH } from './copy-voice.mjs';
-import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
+import {
+  classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
+  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
+} from './failure-signal.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readYield } from './yield.mjs';
@@ -135,7 +138,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
  * @param {string} [params.resumedFrom]  被续跑的原 run-id,只进返回值/简报
  * @returns {Promise<object>} 见文件底部的返回形状说明
  */
-export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null }) {
+export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null, queryImpl = null }) {
   const startedAt = Date.now();
   const effectiveEffort = resolveTaskEffort({ effort, friendlyModel, config });
   const effectiveTemplate = promptTemplate ?? ((copyVoice || ['copy', 'kollab-gateway-copy'].includes(friendlyModel)) ? (noVoice ? 'copy/no-voice' : 'copy/voice') : null);
@@ -180,6 +183,7 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
       log: line => output.log(redactEvidence(line)),
       runId,
       reportPath: reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim(),
+      queryImpl,
     });
     const withMeta = { ...inner, route: friendlyModel, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), ...(resumedFrom ? { resumedFrom } : {}), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts(withMeta, output.logPath, inspectGit(cwd, gitBefore));
@@ -259,7 +263,7 @@ function missingResume(text, session) {
   return String(text ?? '').split(/\r?\n/).some(line => [detail, `Error: ${detail}`].includes(line.trim()));
 }
 
-async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath }) {
+async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath, queryImpl = null }) {
   let resolved;
   let projectSettings;
   try {
@@ -299,7 +303,9 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   try {
   const sdkResolved = bridge ? { ...resolved, baseURL: bridge.baseURL, apiKey: bridge.apiKey, authHeader: 'x-api-key' } : resolved;
   // Detached run-many shares its parent's slot; an individual task must not release it.
-  const fleetPark = Boolean(bridge && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
+  // Enable SDK turn-boundary park for all single-slot SDK runs (Anthropic/gateway and OpenAI bridge),
+  // not only openai-responses bridge runs.
+  const fleetPark = Boolean(runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
   const waitRule = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
   const options = buildQueryOptions({ resolved: sdkResolved, cwd, maxTurns,
     systemPrompt: fleetPark ? [systemPrompt, waitRule].filter(Boolean).join('\n\n') : systemPrompt, resume, projectSettings, effort });
@@ -309,7 +315,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     for (const name of Object.keys(options.env)) if (name.startsWith('OPENAI_')) delete options.env[name];
   }
 
-  const { query } = await import('@anthropic-ai/claude-agent-sdk');
+  const query = queryImpl ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
   const readReport = () => readOptionalText(cwd, reportPath);
   const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';
   const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
@@ -320,7 +326,14 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let seenResult = false;
   let resumeMissing = false;
   let wakeAttempt = null;
+  let currentInput = prompt;
+  let currentSession = resume;
+  let lastSessionId = resume ?? null;
+  const retryDelays = networkRetryDelays();
+  let networkRetries = 0;
   const startQuery = (input, session) => {
+    currentInput = input;
+    currentSession = session;
     resumeMissing = false;
     pendingAfterResult = 0;
     seenResult = false;
@@ -449,6 +462,13 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let finalResult = null;
   let assistantText = { messageId: null, text: '' };
   let toolCalls = 0;
+  let assistantTurnMessages = 0;
+  const providerRequestCount = () => bridge ? bridge.getMessageRequests() : assistantTurnMessages;
+  let reportedSessionId = null;
+  if ((resumedFrom || resume) && process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
+    process.send?.({ sdkMetadata: { ...(resumedFrom ? { resumedFrom } : {}), ...(resume ? { sessionId: resume } : {}) } });
+    if (resume) reportedSessionId = resume;
+  }
   let parkEntry = null;
   const flushWakeMessages = () => {
     wakeAttempt = null;
@@ -464,15 +484,21 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
       if (message.type === 'assistant' && !message.parent_tool_use_id) {
+        assistantTurnMessages += 1;
         if (message.message?.model) resolved.actualModel = message.message.model;
         // The provider was contacted; no checkpoint replay is safe past here.
-        if (wakeAttempt && bridge.getMessageRequests() > wakeAttempt.requestCount) flushWakeMessages();
+        if (wakeAttempt && providerRequestCount() > wakeAttempt.requestCount) flushWakeMessages();
       }
+      if (message.session_id) lastSessionId = message.session_id;
       if (runId && message.session_id) {
         try {
           patchPidRecord(runId, { sessionId: message.session_id });
         } catch {
           /* ignore */
+        }
+        if (message.session_id !== reportedSessionId && process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
+          reportedSessionId = message.session_id;
+          process.send?.({ sdkMetadata: { sessionId: message.session_id } });
         }
       }
       if (message.type === 'result') {
@@ -550,16 +576,17 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
           }
           if (!wake.prompt || stopping()) break;
           appendFileSync(join(runsDir(), `${runId}.log`), fleetEvent('wake') + '\n');
-          wakeAttempt = { prompt: wake.prompt, sessionId: finalResult.session_id, checkpoint, requestCount: bridge.getMessageRequests() };
+          wakeAttempt = { prompt: wake.prompt, sessionId: finalResult?.session_id ?? lastSessionId, checkpoint, requestCount: providerRequestCount() };
         } finally { parked = false; }
-        log('OpenAI park: resuming SDK session');
+        log(`${bridge ? 'OpenAI' : 'SDK'} park: resuming SDK session`);
+        networkRetries = 0;
         finalResult = null;
         assistantText = { messageId: null, text: '' };
         startQuery(wakeAttempt.prompt, wakeAttempt.sessionId);
         continue;
       }
 
-      if (wakeAttempt && !stopping() && bridge.getMessageRequests() === wakeAttempt.requestCount &&
+      if (wakeAttempt && !stopping() && providerRequestCount() === wakeAttempt.requestCount &&
           (resumeMissing || missingResume(sdkError?.message, wakeAttempt.sessionId))) {
         // Retry only an explicit missing transcript, before any model request.
         // Never replay a wake after model/tool work, or retry provider failures.
@@ -568,12 +595,50 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
         const { checkpoint, prompt: wakePrompt } = wakeAttempt;
         const laterReplies = parkedMessages.splice(0).map(({ text }) => text);
         wakeAttempt = null;
-        log('OpenAI park: SDK session missing; starting from checkpoint');
+        log(`${bridge ? 'OpenAI' : 'SDK'} park: SDK session missing; starting from checkpoint`);
         finalResult = null;
         assistantText = { messageId: null, text: '' };
         const updates = laterReplies.length ? `\n\n随后插话：\n${laterReplies.join('\n\n')}` : '';
         startQuery(`${prompt}\n\n会话记录不可用，以下是截至停靠回合的检查点。沿用原授权；先核对已有产物与外部操作状态，不要重做已完成或在途的操作。\n${checkpoint}\n\n本次唤醒：\n${wakePrompt}${updates}`);
         continue;
+      }
+
+      if (!stopping() && networkRetries < retryDelays.length) {
+        let netSignal = null;
+        if (sdkError) {
+          netSignal = classifyRunnerErrorChannel({
+            source: 'run-task',
+            errorChannel: [sdkError.message, sdkError.stderr].filter(Boolean).join('\n'),
+            httpStatus: sdkError.status ?? sdkError.statusCode,
+            errorObject: sdkError.error ?? { code: sdkError.code, type: sdkError.type, message: sdkError.message },
+            errCode: sdkError.code,
+            errorInstance: sdkError,
+          });
+        } else if (finalResult?.is_error && finalResult.subtype !== 'error_max_turns' && finalResult.stop_reason !== 'refusal') {
+          const joined = (finalResult.errors ?? []).join('; ') || (typeof finalResult.result === 'string' ? finalResult.result : '');
+          netSignal = classifyRunnerErrorChannel({
+            source: 'run-task',
+            errorChannel: joined,
+            httpStatus: finalResult.http_status,
+            errorObject: finalResult.error,
+          });
+        }
+        const canRetryState = toolCalls === 0 || Boolean(lastSessionId);
+        if (netSignal && isTransientNetworkFailure(netSignal) && canRetryState) {
+          const delayMs = retryDelays[networkRetries++];
+          log(`[network-retry] 瞬时网络错误（${oneLine(netSignal.raw, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
+          await idle(delayMs);
+          if (stopping()) {
+            if (sdkError) throw sdkError;
+            break;
+          }
+          const retrySession = toolCalls > 0 ? lastSessionId : currentSession;
+          const retryInput = toolCalls > 0 ? NETWORK_RETRY_CONTINUE_PROMPT : currentInput;
+          finalResult = null;
+          assistantText = { messageId: null, text: '' };
+          startQuery(retryInput, retrySession);
+          continue;
+        }
       }
       if (sdkError) throw sdkError;
       break;

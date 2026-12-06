@@ -8,7 +8,10 @@ import { createProgress } from './progress.mjs';
 import { writeResultFile, snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
 import { writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
 import { ensureInbox, watchInbox } from './inbox.mjs';
-import { classifyAgyFailureChannel, lastAgyFatalLine, makeFailureSignal } from './failure-signal.mjs';
+import {
+  classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
+  makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
+} from './failure-signal.mjs';
 
 const order = fileURLToPath(new URL('./order.py', import.meta.url));
 // 额度判定只看 agy 自己的错误通道（stderr、result 事件的 error），且只在本单确实失败时看：
@@ -236,7 +239,9 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
   try {
     let nextPrompt = prepared;
     let resume = false;
-    for (let turn = 0; turn < 9; turn++) {
+    const retryDelays = networkRetryDelays();
+    let networkRetries = 0;
+    for (let turn = 0; turn < 9 + retryDelays.length * 9; turn++) {
       const args = buildAgyArgs({ timeout, prompt: nextPrompt, agent, effort, sessionId: resume ? sessionId : null });
       let turnRaw = '', turnPlain = '', lineBuf = '', turnErr = '';
       let structuredResponse = null, sawStructured = false;
@@ -299,6 +304,20 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;
       if (turnErr) stderr = stderr ? `${stderr}\n${turnErr}` : turnErr;
       if (outcome.error) { stderr = `${stderr}\n${outcome.error.message}`.trim(); failed = true; break; }
+      if (outcome.code === 0) networkRetries = 0;
+      if (outcome.code !== 0 && !interruptedForSay && exitCode !== 124 && !turnErr.includes(`agy 超时 ${timeout} 秒`)) {
+        const netSignal = classifyAgyFailureChannel(turnErr, { exitCode });
+        if (isTransientNetworkFailure(netSignal, turnErr) && networkRetries < retryDelays.length) {
+          const delayMs = retryDelays[networkRetries++];
+          progress.log(`[agy] 瞬时网络错误（${oneLine(netSignal.raw).slice(0, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
+          await new Promise(resolve => setTimeout(resolve, delayMs));
+          if (agent && (toolSteps.size + anonToolSteps > 0) && discoverSession()) {
+            resume = true;
+            nextPrompt = NETWORK_RETRY_CONTINUE_PROMPT;
+          }
+          continue;
+        }
+      }
       if (agent && pendingSay && sayCount < 8 && (interruptedForSay || outcome.code === 0)) {
         if (!discoverSession()) {
           progress.log('[agy] 未能唯一定位本单会话，插话未投递；交派单方处理');

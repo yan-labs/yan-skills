@@ -199,8 +199,8 @@ async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
   const effort = resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: flags.model, config });
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
-  const result = await runTask({ friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice']), copyVoice, reroute, effort, reportPath: flags.report, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
-    attachedRunId: flags.attach && config[flags.model]?.protocol === 'openai-responses' ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
+  const result = await runTask({ friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice']), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
+    attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
   process.exitCode = buildBrief(result, outputOptions(flags, config)).verdict === 'ok' ? 0 : 1;
@@ -446,7 +446,7 @@ async function cmdResume(argv) {
       return;
     }
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd: flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd(), model: `grok-cli:${model}`,
-      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name: flags.name ?? rec.name, reportPath: flags.report ?? rec.reportPath, noWait: Boolean(flags['no-wait']) });
+      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name: flags.name ?? rec.name, reportPath: flags.report ?? rec.reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
     if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
     return;
   }
@@ -486,7 +486,7 @@ async function cmdResume(argv) {
     }
     const resumedModel = resolveCodexModel(resumeFamily, { log: () => {} });
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd, model: resumedModel,
-      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']) });
+      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
     if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
     return;
   }
@@ -495,31 +495,69 @@ async function cmdResume(argv) {
     process.exitCode = 1;
     return;
   }
+  if ((!rec.finished && isRecordedProcessAlive(rec.pid, rec.command)) || (rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) {
+    throw new Error('旧任务仍在运行；请用 fleet say 插话，未启动重复续跑。');
+  }
+  // Recover inherited metadata when resuming a legacy pid-only run created by an older CLI.
+  let inherited = { name: rec.name, reportPath: rec.reportPath, briefPath: rec.briefPath, auth: rec.auth, actions: rec.actions, review: rec.review };
+  let ancestorId = rec.resumedFrom;
+  const seenAncestors = new Set([runId]);
+  for (let hops = 0; ancestorId && hops < 8 && !seenAncestors.has(ancestorId); hops++) {
+    seenAncestors.add(ancestorId);
+    const anc = { ...readState(ancestorId), ...readPidRecord(ancestorId) };
+    inherited.name ??= anc.name;
+    inherited.reportPath ??= anc.reportPath;
+    inherited.briefPath ??= anc.briefPath;
+    inherited.auth ??= anc.auth;
+    inherited.actions ??= anc.actions;
+    inherited.review ||= Boolean(anc.review);
+    ancestorId = anc.resumedFrom;
+  }
   const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
   const prompt = extra || '继续完成上次未完成的工作，简要说明当前进度并给出结果。';
-  const config = loadModelsConfig(flags['models-config'] ? resolvePath(flags['models-config']) : undefined);
-  const model = flags.model || rec.model;
+  const configPath = flags['models-config'] ? resolvePath(flags['models-config']) : undefined;
+  const config = loadModelsConfig(configPath);
+  const model = flags.model || (config[rec.model] ? rec.model : (rec.route && config[rec.route] ? rec.route : rec.model));
   const cwd = flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd();
   const effort = resolveTaskEffort({
     effort: resolveEffortFlag(flags) ?? rec.tier ?? (rec.xhigh ? 'xhigh' : rec.high ? 'high' : rec.low ? 'low' : undefined),
     friendlyModel: model,
     config,
   });
-  const progress = createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: String(model) });
-  const result = await runTask({
-    friendlyModel: model,
-    prompt,
+  const name = flags.name ?? inherited.name;
+  const reportPath = flags.report ?? inherited.reportPath;
+  const args = ['run', '--model', String(model), '--prompt', prompt,
+    '--resume-session', rec.sessionId, '--resumed-from', runId, '--cwd', cwd];
+  if (configPath) args.push('--models-config', configPath);
+  if (reportPath) args.push('--report', reportPath);
+  if (flags['max-turns'] !== undefined) args.push('--max-turns', String(flags['max-turns']));
+  if (flags['system-prompt'] !== undefined) args.push('--system-prompt', String(flags['system-prompt']));
+  if (flags['no-voice']) args.push('--no-voice');
+  if (effort && ['low', 'high', 'xhigh', 'max'].includes(effort)) args.push('--' + effort);
+  for (const flag of ['verbose', 'quiet', 'json', 'full', 'expect-changes', 'judge']) {
+    if (flags[flag]) args.push('--' + flag);
+  }
+  if (flags['brief-lines'] !== undefined) args.push('--brief-lines', String(flags['brief-lines']));
+  if (flags.attach) {
+    args.push('--attach');
+    const finish = await enterAttachedSlot({ ...rec, review: Boolean(inherited.review || flags.review), auth: inherited.auth, actions: inherited.actions, briefPath: inherited.briefPath, name, reportPath });
+    try { await cmdRun(args.slice(1)); } catch (err) { process.exitCode = 1; throw err; } finally { await finish(); }
+    return;
+  }
+  const nextId = await launchDetached(fileURLToPath(import.meta.url), args, {
     cwd,
-    config,
-    maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']),
-    systemPrompt: flags['system-prompt'],
-    progress,
-    resume: rec.sessionId,
-    resumedFrom: runId,
+    model: String(model),
+    review: Boolean(inherited.review || flags.review),
+    auth: inherited.auth,
+    actions: inherited.actions,
+    briefPath: inherited.briefPath,
+    name,
+    reportPath,
     effort,
+    noWait: Boolean(flags['no-wait']),
+    resumedFrom: runId,
   });
-  await printRunResult(result, outputOptions(flags, config));
-  process.exitCode = result.ok ? 0 : 1;
+  if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
 }
 
 function cmdListModels(argv) {
