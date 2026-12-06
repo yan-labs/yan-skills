@@ -541,9 +541,41 @@ try {
     const q = go(['new', 'quota-sol', '--to', 'gpt', '--sol', '--auth', 'review', '--action', '只读', '--goal', '核对', '--no-launch'], '', lextra);
     assert.equal(q.status, 0, q.stderr);
     const qMeta = JSON.parse(readFileSync(join(dir, 'quota-sol.brief.json'), 'utf8'));
-    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({ runId: 'run-quota-1', taskId: qMeta.task_id, name: 'quota-sol', startedAt: '2026-12-06T03:00:00Z', failureReason: 'quota' }) + '\n');
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({ runId: 'run-quota-1', taskId: qMeta.task_id, name: 'quota-sol', startedAt: '2026-12-06T03:00:00Z', failureReason: 'quota', toolCalls: 0, verdict: 'fail', conclusionSummary: '429' }) + '\n');
     const switchAfterQuota = go(['new', 'quota-sol-r2', '--rework-of', 'quota-sol', '--to', 'claude', '--tier', 'sonnet', '--goal', '换通道继续核对', '--dry-run'], '', lextra);
     assert.equal(switchAfterQuota.status, 0, switchAfterQuota.stderr);
+
+    // 疑似拒做（零工具且有文字回复，与 `fleet refusals` 共用同一判定函数）：同样禁止换执行者/换档/旧 brief 重派。
+    const sus = go(['new', 'sus-sol', '--to', 'gpt', '--sol', '--auth', 'local-commit', '--goal', '核对边界', '--body', '-', '--no-launch'],
+      '动作: 改代码 / 本地提交\n' + entry + '分支: feat/sus\n' + goodWish, lextra);
+    assert.equal(sus.status, 0, sus.stderr);
+    const susMeta = JSON.parse(readFileSync(join(dir, 'sus-sol.brief.json'), 'utf8'));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({
+      runId: 'run-sus-1', taskId: susMeta.task_id, name: 'sus-sol', startedAt: '2026-12-06T04:00:00Z',
+      route: 'gpt-6.2-sol', toolCalls: 0, verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: '我无法执行此请求',
+    }) + '\n');
+    for (const [label, argv] of [
+      ['疑似拒做 relaunch 换执行者', ['relaunch', 'sus-sol', '--to', 'claude']],
+      ['疑似拒做 relaunch 降档', ['relaunch', 'sus-sol', '--terra']],
+      ['疑似拒做 relaunch 旧 brief', ['relaunch', 'sus-sol']],
+      ['疑似拒做 rework 换执行者', ['new', 'sus-sol-claude', '--rework-of', 'sus-sol', '--to', 'claude', '--goal', '补清授权', '--dry-run']],
+    ]) {
+      const r = go(argv, '', lextra);
+      assert.equal(r.status, 1, label + ': ' + r.stderr);
+      assert.match(r.stderr, /上一轮是疑似拒做（零工具且有文字回复）/, label);
+    }
+    const susSameTier = go(['new', 'sus-sol-r2', '--rework-of', 'sus-sol', '--goal', '写清自有系统授权来源后核对边界', '--no-launch'], '', lextra);
+    assert.equal(susSameTier.status, 0, susSameTier.stderr);
+    assert.match(susSameTier.stderr, /提示：sus-sol 上一轮是疑似拒做（零工具且有文字回复）/);
+    // 复核类零工具文字拒做（verdict=ok, failureReason=null, toolCalls=0, 有 conclusionSummary）同样计入连续拒做。
+    const susR2Meta = JSON.parse(readFileSync(join(dir, 'sus-sol-r2.brief.json'), 'utf8'));
+    writeFileSync(ledger, readFileSync(ledger, 'utf8') + JSON.stringify({
+      runId: 'run-sus-2', taskId: susR2Meta.task_id, name: 'sus-sol-r2', startedAt: '2026-12-06T05:00:00Z',
+      route: 'gpt-6.2-sol', toolCalls: 0, verdict: 'ok', failureReason: null, conclusionSummary: '受阻：我无法签发放行结论',
+    }) + '\n');
+    const susThird = go(['new', 'sus-sol-r3', '--rework-of', 'sus-sol-r2', '--goal', '第三次重试', '--dry-run'], '', lextra);
+    assert.equal(susThird.status, 1);
+    assert.match(susThird.stderr, /同档已连续疑似拒做（零工具且有文字回复） 2 次.*直接交回派单方裁定/);
   });
 
   test('--to gemini 未带 --model：gemini-sub 停用时自动走 kollab-gateway-neon，可用时保持 agy 原行为', () => {
