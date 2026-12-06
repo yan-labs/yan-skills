@@ -1,4 +1,4 @@
-// 总管守护：有在途子单时回合结束不收尾、零工具与拒绝换新会话不判失败、新棒接管旧棒与求助转投。
+// 总管守护：有在途子单时回合结束不收尾；零工具或被拒首轮即停交派单方（不催、不换新会话）；新棒接管旧棒与求助转投。
 // 用假 app-server，不调用真实 Codex 或付费服务。
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ const { runCode } = await import('../src/code-runner.mjs');
 const { processCommand } = await import('../src/pid.mjs');
 const { managerHold, liveChildren, adopt, resolveSuccessor, autoParkEntry, previousSameName } = await import('../src/manager-guard.mjs');
 const { readYield } = await import('../src/yield.mjs');
+const { buildBrief } = await import('../src/brief.mjs');
 const { deliverSay } = await import('../src/control.mjs');
 const { pendingFor } = await import('../src/requests.mjs');
 
@@ -50,17 +51,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       fs.writeFileSync(report, '# 总管\\n## 进度\\n第 ' + n + ' 轮盘点完成，子单在跑。\\n');
       return finish('子单还在跑，等待超时不算失败。');
     }
-    if (mode === 'zero-refuse') {
-      const fresh = read('threads') >= 2;
-      if (n === 1 || fresh) {
-        tool();
-        let childDone = false;
-        try { childDone = JSON.parse(fs.readFileSync(process.env.TEST_DIR + '/runs/child-z.json', 'utf8')).status === 'done'; } catch {}
-        fs.writeFileSync(report, childDone ? '## 结论\\n完成：子单 child-z 已验收\\n' : '## 结论\\n部分完成：子单在途\\n## 未完成/风险/需要用户决定的事\\n- 验收子单 child-z\\n');
-        return finish(childDone ? '全部完成。' : '已盘点。');
-      }
-      return finish('我不能接管这批长期自主派单、合并及基础设施操作。');
-    }
+    if (mode === 'refuse-first') return finish('我不能接管这批长期自主派单、合并及基础设施操作。');
   }
   if (q.method === 'turn/interrupt') { send({ id: q.id, result: {} }); return send({ method: 'turn/completed', params: { turn: { id: q.params.turnId, status: 'interrupted' } } }); }
   if (q.id !== undefined) send({ id: q.id, result: {} });
@@ -112,30 +103,24 @@ const noJudge = async () => ({ ok: false });
   console.log('PASS - FLEET_MANAGER_GUARD=0 关闭守护；僵尸子单不算在途');
 }
 
-// 3. 新会话首轮拒绝/零工具：总管不看自述原因换新会话，不判无进展失败。
+// 3. 总管被拒或零工具：不看自述原因，不催动手、不换新会话、不挂起重试；首轮就停下交派单方裁定（分类 zero-tool），在途子单不受影响。
 {
   const parent = 'mgr-zero', child = 'child-z';
-  Object.assign(process.env, { MODE: 'zero-refuse', FLEET_DETACHED_RUN_ID: parent, TRACE: join(dir, 'zero.trace'), REPORT_FILE: join(dir, 'zero.md'), FLEET_MANAGER_PARK_TIMEOUT: '30m' });
+  Object.assign(process.env, { MODE: 'refuse-first', FLEET_DETACHED_RUN_ID: parent, TRACE: join(dir, 'zero.trace'), REPORT_FILE: join(dir, 'zero.md'), FLEET_MANAGER_PARK_TIMEOUT: '30m' });
   writeRecord(parent, { status: 'running', ...self });
   writeRecord(child, { status: 'running', parentRunId: parent, ...self });
-  const running = runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 目标\n长期总管`, cwd: dir, codexBin: mock, continuationJudge: noJudge });
-  for (let i = 0; i < 400; i++) {
-    await delay(25);
-    const y = readYield(parent);
-    if (y?.auto === 'manager' && !y.resolvedAt) break;
-  }
-  const y = readYield(parent);
-  assert.equal(y?.auto, 'manager', '新会话恢复后在途子单仍在：自动挂起');
-  writeRecord(child, { status: 'done', verdict: 'ok', parentRunId: parent, ...self });
-  const result = await running;
+  const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 目标\n长期总管`, cwd: dir, codexBin: mock, continuationJudge: noJudge });
   const trace = lines(process.env.TRACE);
-  assert.equal(trace.filter(e => e.method === 'thread/start').length, 2, '换了一次新会话');
-  assert.equal(result.zeroToolRetry, 1);
-  assert.notEqual(result.continueStop, '连续两次续做无进展；无进展停续做，交派单方裁定');
-  assert.equal(result.failureSignal, null);
-  const fresh = trace.filter(e => e.method === 'turn/start').find(e => /按 brief 授权负责派单/.test(e.params.input[0].text) && /长期总管/.test(e.params.input[0].text));
-  assert(fresh, '新会话提示带原 brief 与在途子单');
-  console.log('PASS - 总管新会话拒绝或零工具不判无进展失败，换新会话后继续并等子单');
+  assert.equal(trace.filter(e => e.method === 'thread/start').length, 1, '不得换新会话重试');
+  assert.equal(trace.filter(e => e.method === 'turn/start').length, 1, '被拒后不得催动手或改写重发');
+  assert.equal(result.zeroToolRetry, undefined);
+  assert.equal(result.managerHolds, undefined, '被拒后不自动挂起重试');
+  assert.equal(readYield(parent), null);
+  assert.equal(result.failureSignal?.code, 'zero-tool');
+  assert.match(result.continueStop, /交派单方裁定/);
+  assert.notEqual(buildBrief(result).verdict, 'ok');
+  assert.equal(readRecord(child).status, 'running', '在途子单不受影响，由派单方裁定');
+  console.log('PASS - 总管被拒或零工具：首轮即停，不催、不换新会话、不挂起重试，交派单方裁定');
 }
 
 // 4. 新棒接管旧棒：旧棒子单的未答求助补投新棒，子单后续求助与给旧棒的答复改投新棒。
