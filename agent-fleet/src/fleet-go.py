@@ -2014,14 +2014,13 @@ def task_identity(meta):
 
 
 def classify_refusal_rows(rows):
-    """复用 ledger.mjs 的单一判定函数 classifyRefusalRow，避免 Python/JS 双写口径漂移。"""
+    """复用 ledger.mjs 的单一任务级判定函数 classifyRefusalRows，避免 Python/JS 双写口径漂移。"""
     if not rows:
         return []
     script = (
-        "import { classifyRefusalRow } from './ledger.mjs';"
+        "import { classifyRefusalRows } from './ledger.mjs';"
         "let s = ''; for await (const c of process.stdin) s += c;"
-        "const list = JSON.parse(s);"
-        "process.stdout.write(JSON.stringify(list.map(classifyRefusalRow)));"
+        "process.stdout.write(JSON.stringify(classifyRefusalRows(JSON.parse(s))));"
     )
     res = subprocess.run(
         ['node', '--input-type=module', '-e', script],
@@ -2043,11 +2042,12 @@ def last_refusal(name, meta):
     mine = match_rows(name, meta)
     if not mine:
         return None, 0
-    chain_rows = []
+    batch = list(mine)
+    chain_head_indices = []
     seen = {name}
     src_identity = task_identity(meta)
     parent = (meta or {}).get('rework_of')
-    while parent and parent not in seen and len(chain_rows) < 2:
+    while parent and parent not in seen and len(chain_head_indices) < 2:
         seen.add(parent)
         try:
             _, pmeta = locate(parent)
@@ -2058,11 +2058,12 @@ def last_refusal(name, meta):
         prows = match_rows(parent, pmeta)
         if not prows:
             break
-        chain_rows.append(prows[0])
+        chain_head_indices.append(len(batch))
+        batch.extend(prows)
         parent = pmeta.get('rework_of')
-    kinds = classify_refusal_rows(mine + chain_rows)
+    kinds = classify_refusal_rows(batch)
     mine_kinds = kinds[:len(mine)]
-    chain_kinds = kinds[len(mine):]
+    chain_kinds = [kinds[i] for i in chain_head_indices]
     if not mine_kinds[0]:
         return None, 0
     count = 0
@@ -3155,16 +3156,13 @@ def resolve_stage(args):
     explicit = bool(args.to)
     name, skipped = None, []
     if explicit:
-        # 显式 --to 同样要过阶段核验：前端只能是前端候选，复审必须换人。
+        # 显式 --to 同样要过阶段核验：前端只能是前端候选；复审只需新开独立会话，允许与原单同一执行者。
         chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'brief' and chosen not in routing.FRONT:
             if routing.vendor(chosen) in routing.FRONT_VENDORS_EXCLUDED:
                 raise ValueError('理解意图和许愿提炼不派 GPT 档：按 Neon、Fable 的顺位（省略 --to 自动选，不可用的跳过）；都不可用时由主会话自己提炼。GPT 放在落地环节：复审、拆分、执行。')
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
             raise ValueError(f'前端单（理解意图、许愿提炼、写 brief）只由 {front_labels} 承担：省略 --to 自动按顺位选；都不可用时由主会话自己提炼。')
-        if stage == 'review' and maker and chosen == maker:
-            raise ValueError(f'复审者和原单是同一个执行者（{routing.CANDIDATES.get(maker, {}).get("label", maker)}）：独立复核必须换人。'
-                             '省略 --to 让 fleet-go 自动选，或换一个档位或厂商。')
         info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
         if not stage:

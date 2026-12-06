@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { briefAdvice } from '../src/brief-check.mjs';
-import { classifyRefusalRow, readLedger, redactLedgerText } from '../src/ledger.mjs';
+import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -883,10 +883,13 @@ async function main() {
         const { flags } = splitShortArgs(rest);
         const date = flags.date || new Intl.DateTimeFormat('en-CA', { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).format(new Date());
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('日期应为 YYYY-MM-DD');
+        const rows = readLedger();
+        const kinds = classifyRefusalRows(rows);
         const explicit = [], suspected = [];
-        for (const row of readLedger()) {
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
           if (row.date !== date) continue;
-          const kind = classifyRefusalRow(row);
+          const kind = kinds[i];
           if (kind === 'refusal') explicit.push(row);
           else if (kind === 'suspected') suspected.push(row);
         }
