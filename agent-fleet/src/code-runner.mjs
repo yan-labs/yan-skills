@@ -639,7 +639,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           result = await Promise.race([localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd: workdir, replies: offsetQueue }), wake]);
         } finally { wakeParkProbe = null; }
         if (result === interruptedProbe) { result = null; continue; }
-        nextConditionCheck = Date.now() + (/^(?:run|compat-run|job):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000);
+        nextConditionCheck = Date.now() + (/^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000);
         inbox.pump();
         // A reply may arrive while a condition probe is awaiting external I/O.
         if (offsetQueue.length !== seenReplies) { result = null; continue; }

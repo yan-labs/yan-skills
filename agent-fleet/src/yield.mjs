@@ -1,13 +1,14 @@
 // Durable local yield protocol. Remote watchers publish <runId>.wake.json.
-import { readdirSync, appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
+import { readdirSync, appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { constants as osConstants, hostname } from 'node:os';
 import { runsDir } from './progress.mjs';
 import { appendInbox } from './inbox.mjs';
-import { readPidRecord, listAllPidRecords } from './pid.mjs';
+import { readPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records, reviewAsk, linkedReview } from './requests.mjs';
@@ -29,6 +30,20 @@ function save(path, value) {
   mkdirSync(runsDir(), { recursive: true });
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, JSON.stringify(value) + '\n', { mode: 0o600 }); renameSync(temp, path);
+}
+function saveExclusive(path, value) {
+  mkdirSync(runsDir(), { recursive: true });
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  try {
+    linkSync(temp, path);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 function pushReceipt(id, repo, branch, sha) {
   const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), branch, sha])).digest('hex');
@@ -177,13 +192,27 @@ export function parkTimeoutResult(entry) {
 }
 // Keep the last exact wait for handoff even after .yield is overwritten by
 // another stage/park. Never serialize shell probe commands or credentials here.
+function isExactReceiptCondition(condition) {
+  if (typeof condition !== 'string') return false;
+  if (/^job:[\w.-]+$/.test(condition) ||
+      (condition.startsWith('gh-run:') && exactActions.test(condition.slice(7))) || condition === 'reply') return true;
+  if (condition.startsWith('all:') || condition.startsWith('any:')) {
+    try {
+      const children = JSON.parse(condition.slice(4));
+      return Array.isArray(children) && children.length > 0 && children.every(isExactReceiptCondition);
+    } catch { return false; }
+  }
+  return false;
+}
 export function waitReceipt(entry, result = null) {
   if (entry?.type !== 'park') return null;
   const condition = entry.until;
-  if (!(typeof condition === 'string' && (/^job:[\w.-]+$/.test(condition) ||
-      (condition.startsWith('gh-run:') && exactActions.test(condition.slice(7))) || condition === 'reply'))) return null;
+  if (!isExactReceiptCondition(condition)) return null;
+  const status = result?.reason === 'say'
+    ? (sayWakeStatus(condition) === 'done' ? 'done' : 'interrupted')
+    : result?.status ?? 'pending';
   return { condition, deadlineAt: parkDeadline(entry), sourceId: entry.sourceId ?? null,
-    status: result?.reason === 'say' && condition !== 'reply' ? 'interrupted' : result?.status ?? 'pending',
+    status,
     ...(result?.reason ? { reason: result.reason } : {}), ...(result?.sha ? { sha:result.sha } : {}) };
 }
 export function readWaitReceipt(id) { return readJSON(pathFor(validId(id), 'wait-receipt.json')); }
@@ -275,12 +304,13 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   }
   if (kind === 'file') return existsSync(resolve(cwd, value)) ? { status: 'done', path: value } : null;
   if (kind === 'after' || kind === 'at') return Date.now() >= (kind === 'after' ? entry.at + duration(value) : Date.parse(value)) ? { status: 'done' } : null;
-  if (kind === 'run' || kind === 'compat-run' || kind === 'job') {
-    const exact = kind !== 'job' ? readJSON(pathFor(value, 'json')) || readPidRecord(value) : null;
-    const matches = kind !== 'job' && !exact ? records().filter(r => r.runId === value || r.name === value || r.runId.startsWith(value)) : [];
+  if (kind === 'job') return observeJob(value);
+  if (kind === 'run' || kind === 'compat-run') {
+    const exact = readJSON(pathFor(value, 'json')) || readPidRecord(value);
+    const matches = !exact ? records().filter(r => r.runId === value || r.name === value || r.runId.startsWith(value)) : [];
     if (matches.length > 1) return { status: 'failed', text: `run:${value} 匹配不唯一，请指定完整 runId。` };
-    const rec = exact || matches[0] || readJSON(pathFor(value, kind === 'job' ? 'job.json' : 'json')) || (kind !== 'job' ? readPidRecord(value) : null);
-    if (!rec) return kind !== 'job' ? null : { status: 'failed', text: `找不到本地 job:${value}` };
+    const rec = exact || matches[0] || readJSON(pathFor(value, 'json')) || readPidRecord(value);
+    if (!rec) return null;
     if (['running', 'queued', 'parked', 'waiting'].includes(rec.status) || (!rec.status && !rec.finished)) return null;
     return { status: rec.status === 'done' || (!rec.status && rec.verdict === 'ok') ? 'done' : 'failed', logPath: rec.logPath, resultPath: rec.resultPath, reportPath: rec.reportPath };
   }
@@ -409,28 +439,249 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   }
   return null;
 }
+const JOB_ACTIVE_STATUSES = new Set(['running', 'queued', 'parked', 'waiting', 'starting', 'pending']);
+const JOB_SUCCESS_STATUSES = new Set(['done', 'completed', 'succeeded', 'ok']);
+function statusOfJob(record) {
+  const raw = typeof record?.status === 'string' ? record.status : typeof record?.state === 'string' ? record.state : '';
+  return raw.trim().toLowerCase();
+}
+function hasJobTerminalMarker(record) {
+  return Boolean(
+    record?.finished === true ||
+    record?.finishedAt != null ||
+    record?.endedAt != null ||
+    record?.code != null ||
+    record?.exitCode != null ||
+    record?.signal != null ||
+    record?.error != null ||
+    record?.exitReason != null,
+  );
+}
+let cachedBootAt;
+export function currentHost() {
+  try {
+    const host = hostname();
+    return typeof host === 'string' && host.trim() ? host.trim() : null;
+  } catch {
+    return null;
+  }
+}
+export function currentBootAt() {
+  if (cachedBootAt !== undefined) return cachedBootAt;
+  try {
+    if (process.platform === 'linux') {
+      const stat = readFileSync('/proc/stat', 'utf8');
+      const match = stat.match(/^btime\s+(\d+)\b/m);
+      cachedBootAt = match ? Number(match[1]) : null;
+      return cachedBootAt;
+    }
+    if (process.platform === 'darwin') {
+      const cmd = existsSync('/usr/sbin/sysctl') ? '/usr/sbin/sysctl' : 'sysctl';
+      const out = spawnSync(cmd, ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 2000 }).stdout || '';
+      const match = out.match(/\bsec\s*=\s*(\d+)/);
+      cachedBootAt = match ? Number(match[1]) : null;
+      return cachedBootAt;
+    }
+  } catch {}
+  cachedBootAt = null;
+  return cachedBootAt;
+}
+function isValidBootAt(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+function isJobWrapperAlive(jobId, pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code !== 'EPERM') return false;
+  }
+  const cmd = processCommand(pid, { fresh: true });
+  if (cmd) return cmd.includes('--job') && cmd.includes(jobId);
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+function deadWrapperReason(jobId, rec) {
+  const host = currentHost();
+  if (!host || typeof rec?.host !== 'string' || rec.host !== host) return null;
+  const bootAt = currentBootAt();
+  if (isValidBootAt(rec.bootAt) && isValidBootAt(bootAt) && Math.abs(rec.bootAt - bootAt) > 2) {
+    return 'host-rebooted';
+  }
+  if (Number.isInteger(rec.pid) && rec.pid > 0 && !isJobWrapperAlive(jobId, rec.pid)) {
+    return 'wrapper-exited';
+  }
+  return null;
+}
+export function finalizeJobRecord(previous, outcome = {}, now = Date.now()) {
+  const rawCode = outcome.exitCode !== undefined ? outcome.exitCode : outcome.code;
+  const exitCode = typeof rawCode === 'number' && Number.isFinite(rawCode) ? rawCode : null;
+  const signal = typeof outcome.signal === 'string' && outcome.signal ? outcome.signal : null;
+  const error = typeof outcome.error === 'string' && outcome.error ? outcome.error : undefined;
+  const status = outcome.status || (exitCode === 0 && !signal && !error ? 'done' : 'failed');
+  let exitReason = typeof outcome.exitReason === 'string' && outcome.exitReason ? outcome.exitReason : undefined;
+  if (exitCode === null && !exitReason) {
+    exitReason = signal ? `signal:${signal}` : error ? 'spawn-error' : 'unknown-exit';
+  }
+  const timestamp = Number.isFinite(outcome.endedAt) ? outcome.endedAt
+    : Number.isFinite(outcome.finishedAt) ? outcome.finishedAt : now;
+  return {
+    ...(previous && typeof previous === 'object' ? previous : {}),
+    status,
+    code: exitCode,
+    exitCode,
+    signal,
+    finishedAt: timestamp,
+    endedAt: timestamp,
+    ...(error ? { error } : {}),
+    ...(exitReason ? { exitReason } : {}),
+  };
+}
+export function observeJob(jobId) {
+  const jobPath = pathFor(validId(jobId), 'job.json');
+  let rec;
+  try {
+    rec = readJSON(jobPath);
+  } catch (error) {
+    if (error instanceof SyntaxError) return { status: 'failed', reason: 'job-corrupt', text: `本地 job:${jobId} 状态文件损坏` };
+    throw error;
+  }
+  if (!rec || typeof rec !== 'object') return { status: 'failed', reason: 'job-missing', text: `找不到本地 job:${jobId}` };
+  let rawStatus = statusOfJob(rec);
+  if (JOB_ACTIVE_STATUSES.has(rawStatus)) {
+    const deadReason = deadWrapperReason(jobId, rec);
+    if (deadReason) {
+      let fresh;
+      try { fresh = readJSON(jobPath); } catch (error) {
+        if (error instanceof SyntaxError) return { status: 'failed', reason: 'job-corrupt', text: `本地 job:${jobId} 状态文件损坏` };
+        throw error;
+      }
+      if (!fresh || typeof fresh !== 'object') return { status: 'failed', reason: 'job-missing', text: `找不到本地 job:${jobId}` };
+      const freshStatus = statusOfJob(fresh);
+      if (!JOB_ACTIVE_STATUSES.has(freshStatus) && (freshStatus || hasJobTerminalMarker(fresh))) {
+        rec = fresh;
+        rawStatus = freshStatus;
+      } else {
+        const confirmedReason =
+          fresh.host === rec.host && fresh.bootAt === rec.bootAt && fresh.pid === rec.pid
+            ? deadReason
+            : deadWrapperReason(jobId, fresh);
+        if (!confirmedReason) return null;
+        rec = finalizeJobRecord(fresh, {
+          status: 'failed',
+          code: null,
+          exitCode: null,
+          signal: fresh.signal ?? null,
+          exitReason: confirmedReason,
+          error: fresh.error || (confirmedReason === 'host-rebooted'
+            ? '宿主机已重启，后台作业包装进程已退出且未写终态'
+            : '后台作业包装进程已退出且未写终态'),
+        });
+        save(jobPath, rec);
+        rawStatus = statusOfJob(rec);
+      }
+    } else {
+      return null;
+    }
+  } else if (!rawStatus && !hasJobTerminalMarker(rec)) {
+    return null;
+  }
+  const exitCode = rec.exitCode ?? rec.code ?? null;
+  const endedAt = rec.endedAt ?? rec.finishedAt ?? null;
+  const succeeded = rawStatus ? JOB_SUCCESS_STATUSES.has(rawStatus) : (exitCode === 0 || rec.verdict === 'ok');
+  const normalizedStatus = succeeded ? 'done' : 'failed';
+  return {
+    status: normalizedStatus,
+    ...(rawStatus && rawStatus !== normalizedStatus ? { jobStatus: rawStatus } : {}),
+    ...(rec.logPath !== undefined ? { logPath: rec.logPath } : {}),
+    ...(exitCode !== null ? { exitCode } : {}),
+    ...(endedAt !== null ? { endedAt } : {}),
+    ...(rec.signal ? { signal: rec.signal } : {}),
+    ...(rec.exitReason ? { exitReason: rec.exitReason } : {}),
+    ...(rec.error ? { error: rec.error } : {}),
+  };
+}
 export function startBackground(command, cwd = process.cwd()) {
   if (!command.length) throw new Error('用法: fleet bg -- <命令> [参数]');
   mkdirSync(runsDir(), { recursive: true });
-  const id = `job-${randomUUID()}`, logPath = pathFor(id, 'job.log');
-  save(pathFor(id, 'job.json'), { status: 'running', logPath, startedAt: Date.now() });
+  const id = `job-${randomUUID()}`, logPath = pathFor(id, 'job.log'), jobPath = pathFor(id, 'job.json');
+  const startedAt = Date.now();
+  const host = currentHost();
+  const bootAt = currentBootAt();
   const fd = openSync(logPath, 'a', 0o600);
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
-  closeSync(fd); child.unref();
-  child.on('error', error => save(pathFor(id, 'job.json'), { status: 'failed', logPath, error: error.message }));
+  let child;
+  try {
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
+  } finally {
+    closeSync(fd);
+  }
+  const initial = {
+    status: 'running',
+    logPath,
+    startedAt,
+    ...(Number.isInteger(child.pid) && child.pid > 0 ? { pid: child.pid } : {}),
+    ...(host ? { host } : {}),
+    ...(bootAt ? { bootAt } : {}),
+  };
+  saveExclusive(jobPath, initial);
+  child.unref();
+  child.on('error', error => {
+    const current = readJSON(jobPath);
+    if (!current || JOB_ACTIVE_STATUSES.has(statusOfJob(current))) {
+      save(jobPath, finalizeJobRecord(current || initial, { error: error.message, exitReason: 'spawn-error' }));
+    }
+  });
   return { jobId: id, until: `job:${id}`, logPath };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--job') {
   const [, , , id, cwd, ...command] = process.argv;
-  const previous = readJSON(pathFor(id, 'job.json'));
-  const child = spawn(command[0], command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  const jobPath = pathFor(id, 'job.json');
+  const host = currentHost();
+  const bootAt = currentBootAt();
+  const base = {
+    ...(readJSON(jobPath) || { logPath: pathFor(id, 'job.log'), startedAt: Date.now() }),
+    status: 'running',
+    pid: process.pid,
+    ...(host ? { host } : {}),
+    ...(bootAt ? { bootAt } : {}),
+  };
+  save(jobPath, base);
+  let finalized = false;
+  let child = null;
+  const finish = outcome => {
+    if (finalized) return;
+    finalized = true;
+    save(jobPath, finalizeJobRecord(base, outcome));
+  };
+  for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    process.once(sig, () => {
+      if (child?.pid) try { signalProcessTree(child.pid, sig); } catch {}
+      finish({ signal: sig, exitReason: `wrapper-signal:${sig}` });
+      process.exit(128 + (osConstants.signals[sig] || 15));
+    });
+  }
+  process.once('uncaughtException', error => {
+    if (child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
+    finish({ error: error?.message || String(error), exitReason: 'wrapper-error' });
+    process.exit(1);
+  });
+  process.once('unhandledRejection', error => {
+    if (child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
+    finish({ error: error?.message || String(error), exitReason: 'wrapper-error' });
+    process.exit(1);
+  });
+  child = spawn(command[0], command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', chunk => process.stdout.write(redactEvidence(chunk.toString())));
   child.stderr.on('data', chunk => process.stderr.write(redactEvidence(chunk.toString())));
   const result = await new Promise(resolve => {
-    child.once('error', error => resolve({ error: error.message }));
+    child.once('error', error => resolve({ error: error.message, exitReason: 'spawn-error' }));
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
-  save(pathFor(id, 'job.json'), { ...previous, ...result, status: result.code === 0 ? 'done' : 'failed', finishedAt: Date.now() });
+  finish(result);
 }
 
 const PLAN_HEADING_RE = /^#{1,6}(?:\s|$)/;
