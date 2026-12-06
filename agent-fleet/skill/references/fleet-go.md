@@ -87,7 +87,10 @@ Codex 自动续做按实质进展判断：仅新提交、改动文件、产物�
 由主会话内子代理完成的只读复核，先将报告落盘到 `~/.agent-fleet/reports/` 下（含 `## 结论` 与 `Gate-Review:` 签字行），再用 `fleet-go review record` 登记为与 fleet 只读复核单兼容的 `~/.agent-fleet/runs/<runId>.json` 供合并门禁核验：
 
 ```sh
-fleet-go review record --repo <owner/repo> --pr <号> --head <40位SHA> --report ~/.agent-fleet/reports/YYYY-MM-DD/<名>.md --reviewer opus-subagent [--for <maker 任务名或 runId>] [--json]
+fleet-go review record --repo <owner/repo> --pr <号> --head <40位SHA> --report ~/.agent-fleet/reports/YYYY-MM-DD/<名>.md --reviewer opus-subagent --for <maker 任务名或 runId> [--json]
+# 确无 maker run 时用 --no-maker <理由> 替代 --for（理由写入记录）
 ```
 
-登记前会逐项校验：报告位于 `~/.agent-fleet/reports/` 下且无越界符号链接、报告含 `## 结论` 与唯一的 `Gate-Review`（或 `Website-Gate-Review`）签字行且仓库/PR/SHA 与参数一致、`gh pr view` 读到的 PR 当前头 SHA 等于 `--head`；提供 `--for` 时同时校验复核执行者与 maker 执行者不同。任一不符即拒绝登记。
+登记前会逐项校验：仅限非 fleet 任务环境调用（检测到 `FLEET_SLOT_RUN_ID`、`FLEET_DETACHED_RUN_ID`、`FLEET_PARENT_RUN_ID` 任一非空即拒）、`--reviewer` 仅接受 `^(opus|sonnet|fable|haiku)-subagent$`、`--for` 与 `--no-maker <理由>` 必选其一且互斥（传 `--for` 时同时校验复核执行者与 maker 执行者不同）、报告位于 `~/.agent-fleet/reports/` 下且无越界符号链接、报告含 `## 结论` 与唯一的 `Gate-Review`（或 `Website-Gate-Review`）签字行且仓库/PR/SHA 与参数一致、`gh pr view` 读到的 PR 当前头 SHA 等于 `--head`。任一不符即拒绝登记。登记时计算报告原文 SHA-256 写入 `reportSha256`，并按结论与 `must-fix` 写 `verdict`（结论为「不可放行」或 `must-fix≠0` 时不写 `ok`）。
+
+注意：设了 `AGENT_FLEET_RUNS_DIR` 时记录会写入自定义目录而非 `~/.agent-fleet/runs/`，合并门禁读不到记录，会拒绝合并（该变量仅用于测试隔离）。

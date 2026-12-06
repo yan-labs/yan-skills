@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Tests for `fleet-go review record` (subagent review registration for merge gates)."""
+import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import subprocess
 import tempfile
@@ -16,6 +16,7 @@ REPO = 'example-org/example-app'
 PR = '365'
 HEAD = 'b80724cbb305c485137538c8cf7eaee0f466c5b5'
 OTHER_HEAD = '1' * 40
+NO_MAKER_REASON = '手工热修 PR，无 fleet maker run'
 
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
@@ -57,7 +58,8 @@ class ReviewRecordTest(unittest.TestCase):
             'FAKE_PR_HEAD': HEAD,
             'FAKE_PR_STATE': 'OPEN',
         }
-        self.env.pop('FAKE_GH_FAIL', None)
+        for key in ('FAKE_GH_FAIL', 'FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID'):
+            self.env.pop(key, None)
 
     def write_report(self, rel='rv-365.md', content=None, root=None):
         base = root if root is not None else self.reports
@@ -88,14 +90,16 @@ class ReviewRecordTest(unittest.TestCase):
     def run_files(self):
         return sorted(self.runs.glob('*.json'))
 
-    def test_normal_record_without_maker(self):
+    def test_normal_record_with_no_maker_reason_and_report_sha256(self):
         report = self.write_report()
+        expected_sha256 = hashlib.sha256(report.read_bytes()).hexdigest()
         res = self.run_cmd(
             '--repo', REPO,
             '--pr', PR,
             '--head', HEAD,
             '--report', str(report),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         files = self.run_files()
@@ -111,6 +115,8 @@ class ReviewRecordTest(unittest.TestCase):
         self.assertIs(rec['readonly'], True)
         self.assertIs(rec['detach'], False)
         self.assertEqual(rec['reportPath'], str(report.resolve()))
+        self.assertEqual(rec['reportSha256'], expected_sha256)
+        self.assertRegex(rec['reportSha256'], r'^[0-9a-f]{64}$')
         self.assertEqual(rec['reviewer'], 'opus-subagent')
         self.assertEqual(rec['family'], 'opus-subagent')
         self.assertEqual(rec['model'], 'opus-subagent')
@@ -125,9 +131,17 @@ class ReviewRecordTest(unittest.TestCase):
         self.assertEqual(rec['gateReview'], f'{REPO}#{PR} {HEAD} tier=A must-fix=0')
         self.assertTrue(rec['reportConclusion'].startswith('可放行'))
         self.assertIsNone(rec['forTask'])
+        self.assertEqual(rec['noMakerReason'], NO_MAKER_REASON)
+        self.assertEqual(rec['verdict'], 'ok')
         self.assertIn(f'runId: {run_id}', res.stdout)
+        self.assertIn(f'reportSha256: {expected_sha256}', res.stdout)
         mode = stat.S_IMODE(files[0].stat().st_mode)
         self.assertEqual(mode, 0o600)
+
+        # Mutating the report afterwards changes its hash compared to recorded reportSha256.
+        report.write_text(report.read_text(encoding='utf-8') + '\ntampered\n', encoding='utf-8')
+        mutated_sha256 = hashlib.sha256(report.read_bytes()).hexdigest()
+        self.assertNotEqual(rec['reportSha256'], mutated_sha256)
 
     def test_normal_record_with_different_maker_and_json_output(self):
         maker_rec = {
@@ -144,6 +158,7 @@ class ReviewRecordTest(unittest.TestCase):
         }
         (self.runs / f'{maker_rec["runId"]}.json').write_text(json.dumps(maker_rec), encoding='utf-8')
         report = self.write_report()
+        expected_sha256 = hashlib.sha256(report.read_bytes()).hexdigest()
 
         res = self.run_cmd(
             '--repo', REPO,
@@ -160,7 +175,149 @@ class ReviewRecordTest(unittest.TestCase):
         self.assertEqual(data['forTaskId'], 'task-20261206-ed-reset-11111111')
         self.assertEqual(data['forRunId'], maker_rec['runId'])
         self.assertEqual(data['makerExecutor'], 'sol')
+        self.assertIsNone(data['noMakerReason'])
         self.assertEqual(data['family'], 'opus-subagent')
+        self.assertEqual(data['reportSha256'], expected_sha256)
+        self.assertEqual(data['verdict'], 'ok')
+
+    def test_reject_inside_fleet_run_env(self):
+        report = self.write_report()
+        for env_var in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID'):
+            with self.subTest(env_var=env_var):
+                res = self.run_cmd(
+                    '--repo', REPO,
+                    '--pr', PR,
+                    '--head', HEAD,
+                    '--report', str(report),
+                    '--reviewer', 'opus-subagent',
+                    '--no-maker', NO_MAKER_REASON,
+                    env_extra={env_var: '2026-12-06T00-00-00-000Z-detach-12345678'},
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(env_var, res.stderr)
+                self.assertEqual(self.run_files(), [])
+
+        # Empty FLEET_PARENT_RUN_ID='' (as forwarded by top-level mini dispatcher) must not false-reject.
+        res_empty = self.run_cmd(
+            '--repo', REPO,
+            '--pr', PR,
+            '--head', HEAD,
+            '--report', str(report),
+            '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
+            env_extra={'FLEET_PARENT_RUN_ID': ''},
+        )
+        self.assertEqual(res_empty.returncode, 0, res_empty.stdout + res_empty.stderr)
+
+    def test_reject_invalid_reviewer_and_accept_whitelisted_subagents(self):
+        report = self.write_report()
+        for bad in ('claude-opus', 'astra', 'sol', 'gpt-subagent', 'opus', 'OPUS-subagent', 'opus-subagent-2', ''):
+            with self.subTest(bad_reviewer=bad):
+                res = self.run_cmd(
+                    '--repo', REPO,
+                    '--pr', PR,
+                    '--head', HEAD,
+                    '--report', str(report),
+                    '--reviewer', bad,
+                    '--no-maker', NO_MAKER_REASON,
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn('--reviewer', res.stderr)
+        self.assertEqual(self.run_files(), [])
+
+        for good in ('opus-subagent', 'sonnet-subagent', 'fable-subagent', 'haiku-subagent'):
+            with self.subTest(good_reviewer=good):
+                res = self.run_cmd(
+                    '--repo', REPO,
+                    '--pr', PR,
+                    '--head', HEAD,
+                    '--report', str(report),
+                    '--reviewer', good,
+                    '--no-maker', NO_MAKER_REASON,
+                    '--json',
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                data = json.loads(res.stdout)
+                self.assertEqual(data['reviewer'], good)
+
+    def test_require_for_or_no_maker(self):
+        report = self.write_report()
+        # Missing both --for and --no-maker
+        res_missing = self.run_cmd(
+            '--repo', REPO,
+            '--pr', PR,
+            '--head', HEAD,
+            '--report', str(report),
+            '--reviewer', 'opus-subagent',
+        )
+        self.assertNotEqual(res_missing.returncode, 0)
+        self.assertIn('--for', res_missing.stderr)
+        self.assertIn('--no-maker', res_missing.stderr)
+        self.assertEqual(self.run_files(), [])
+
+        # Providing both --for and --no-maker
+        res_both = self.run_cmd(
+            '--repo', REPO,
+            '--pr', PR,
+            '--head', HEAD,
+            '--report', str(report),
+            '--reviewer', 'opus-subagent',
+            '--for', 'ed-reset',
+            '--no-maker', NO_MAKER_REASON,
+        )
+        self.assertNotEqual(res_both.returncode, 0)
+        self.assertIn('同时指定', res_both.stderr)
+        self.assertEqual(self.run_files(), [])
+
+        # Blank --no-maker reason
+        res_blank = self.run_cmd(
+            '--repo', REPO,
+            '--pr', PR,
+            '--head', HEAD,
+            '--report', str(report),
+            '--reviewer', 'opus-subagent',
+            '--no-maker', '   ',
+        )
+        self.assertNotEqual(res_blank.returncode, 0)
+        self.assertIn('--no-maker', res_blank.stderr)
+        self.assertEqual(self.run_files(), [])
+
+    def test_verdict_not_ok_when_rejected_or_must_fix_nonzero(self):
+        cases = [
+            (
+                'blocked-conclusion-and-must-fix',
+                f'## 结论\n不可放行，必修项 2。\n\nGate-Review: {REPO}#{PR} {HEAD} tier=A must-fix=2\n',
+            ),
+            (
+                'blocked-conclusion-with-zero-must-fix',
+                f'## 结论\n不可放行。\n\nGate-Review: {REPO}#{PR} {HEAD} tier=A must-fix=0\n',
+            ),
+            (
+                'pass-conclusion-with-nonzero-must-fix',
+                f'## 结论\n可放行。\n\nGate-Review: {REPO}#{PR} {HEAD} tier=A must-fix=1\n',
+            ),
+            (
+                'website-gate-with-nonzero-must-fix',
+                f'## 结论\n可放行。\n\nWebsite-Gate-Review: {REPO}#{PR} {HEAD} must-fix=1 receipt-sha256={"d" * 64}\n',
+            ),
+        ]
+        for label, content in cases:
+            with self.subTest(case=label):
+                report = self.write_report(rel=f'{label}.md', content=content)
+                res = self.run_cmd(
+                    '--repo', REPO,
+                    '--pr', PR,
+                    '--head', HEAD,
+                    '--report', str(report),
+                    '--reviewer', 'opus-subagent',
+                    '--no-maker', NO_MAKER_REASON,
+                    '--json',
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                data = json.loads(res.stdout)
+                self.assertNotEqual(data['verdict'], 'ok')
+                self.assertEqual(data['verdict'], 'fail')
+                self.assertEqual(data['reportSha256'], hashlib.sha256(report.read_bytes()).hexdigest())
 
     def test_reject_head_mismatch_with_pr_head(self):
         report = self.write_report()
@@ -170,6 +327,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(report),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
             env_extra={'FAKE_PR_HEAD': OTHER_HEAD},
         )
         self.assertNotEqual(res.returncode, 0)
@@ -189,6 +347,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(report),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('Gate-Review', res.stderr)
@@ -203,6 +362,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(report),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('Gate-Review', res.stderr)
@@ -216,6 +376,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(report),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('结论', res.stderr)
@@ -229,6 +390,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(outside),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('越界', res.stderr)
@@ -243,6 +405,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(escape_link),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertNotEqual(res_link.returncode, 0)
         self.assertIn('越界', res_link.stderr)
@@ -256,6 +419,7 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(legacy),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
         )
         self.assertNotEqual(res_legacy.returncode, 0)
         self.assertIn('越界', res_legacy.stderr)
@@ -309,21 +473,21 @@ class ReviewRecordTest(unittest.TestCase):
         self.assertIn('相同', res_opus.stderr)
         self.assertEqual(len(self.run_files()), 2)
 
-        # 3) Brief-only maker metadata match (to=gpt, astra=True) vs --reviewer astra
+        # 3) Brief-only maker metadata match (to=claude, tier=fable) vs --reviewer fable-subagent
         brief_meta = {
-            'name': 'mk-brief-astra',
-            'task_id': 'task-20261206-mk-brief-astra-22222222',
-            'to': 'gpt',
-            'astra': True,
+            'name': 'mk-brief-fable',
+            'task_id': 'task-20261206-mk-brief-fable-22222222',
+            'to': 'claude',
+            'tier': 'fable',
         }
-        (self.reports / 'mk-brief-astra.brief.json').write_text(json.dumps(brief_meta), encoding='utf-8')
+        (self.reports / 'mk-brief-fable.brief.json').write_text(json.dumps(brief_meta), encoding='utf-8')
         res_brief = self.run_cmd(
             '--repo', REPO,
             '--pr', PR,
             '--head', HEAD,
             '--report', str(report),
-            '--reviewer', 'astra',
-            '--for', 'mk-brief-astra',
+            '--reviewer', 'fable-subagent',
+            '--for', 'mk-brief-fable',
         )
         self.assertNotEqual(res_brief.returncode, 0)
         self.assertIn('相同', res_brief.stderr)
@@ -343,11 +507,14 @@ class ReviewRecordTest(unittest.TestCase):
             '--head', HEAD,
             '--report', str(report),
             '--reviewer', 'opus-subagent',
+            '--no-maker', NO_MAKER_REASON,
             '--json',
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         data = json.loads(res.stdout)
         self.assertIn(f'receipt-sha256={digest}', data['gateReview'])
+        self.assertEqual(data['verdict'], 'ok')
+        self.assertEqual(data['reportSha256'], hashlib.sha256(report.read_bytes()).hexdigest())
 
     def test_reject_unknown_maker(self):
         report = self.write_report()
