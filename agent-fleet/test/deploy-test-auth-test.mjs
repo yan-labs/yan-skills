@@ -258,6 +258,50 @@ try {
     assert.match(after, /\n部署目标: fu-test\n/); assert.doesNotMatch(after, /部署目标: gcp-test-03/);
     assert.equal(JSON.parse(readFileSync(join(dir, 'dt-amend.brief.json'), 'utf8')).deploy_target, 'fu-test');
   });
+
+  test('deploy-test 与 deploy-prod 并用：自动按 deploy-prod 生成一致授权块并给一行提示，不报错且不放宽任何授权', () => {
+    const prodBody = '先经 PR 合入 test 验证 TEST，再合入 master 发布生产。\n回滚条件：冒烟失败\n';
+    for (const env of modes) {
+      for (const auth of ['deploy-test,deploy-prod', 'deploy-prod,deploy-test', 'local-commit,deploy-test,deploy-prod', 'deploy-test,deploy-prod,paid']) {
+        const r = preview('dt-both', { auth, env, body: prodBody });
+        assert.equal(r.status, 0, auth + JSON.stringify(env) + r.stderr);
+        assert.match(r.stderr, /^提示：deploy-prod 已覆盖 TEST 发布，自动按 deploy-prod 生成授权块。$/m, auth);
+        assert.match(r.stdout, /发布全流程授权（`deploy-prod`/);
+        assert.doesNotMatch(r.stdout, /测试环境部署授权|deploy-test|只放行合入登记的那一条内置测试分支|不含：生产与预发/, auth);
+        if (auth.includes('paid')) assert.match(r.stdout, /付费验证授权（`paid`）/);
+        if (!env.FLEET_STRICT) {
+          assert.match(r.stdout, new RegExp('^授权块：deploy-prod' + (auth.includes('paid') ? ',paid' : '') + '$', 'm'), auth);
+        }
+      }
+      // 带登记目标（prod 或 test）同样一致放行；未登记目标或正文目标不一致仍拒绝（不放宽）。
+      const withProd = preview('dt-both-prod', { auth: 'deploy-test,deploy-prod', target: 'fu-prod', env, body: prodBody });
+      assert.equal(withProd.status, 0, withProd.stderr);
+      assert.match(withProd.stdout, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-prod\n/);
+      assert.doesNotMatch(withProd.stdout, /测试环境部署授权|deploy-test/);
+      const withTest = preview('dt-both-test', { auth: 'deploy-test,deploy-prod', target: 'fu-test-flow', env, body: prodBody });
+      assert.equal(withTest.status, 0, withTest.stderr);
+      assert.match(withTest.stdout, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-test-flow\n/);
+      assert.doesNotMatch(withTest.stdout, /测试环境部署授权|deploy-test|merge-test-pr/);
+      refused(preview('dt-both-unreg', { auth: 'deploy-test,deploy-prod', target: 'nowhere', env, body: prodBody }), /不是本项目登记的部署目标/, '并用时未登记目标仍拒');
+      refused(preview('dt-both-stray', { auth: 'deploy-test,deploy-prod', target: 'fu-prod', env, body: '目标环境: 别的环境\n' + prodBody }), /和 --deploy-target fu-prod 不一致/, '并用时正文目标不一致仍拒');
+    }
+    // --no-launch 元数据 auth 归一化为 ['deploy-prod']；amend --auth deploy-test,deploy-prod 同样一致重写并提示。
+    const saved = preview('dt-both-save', { auth: 'deploy-test,deploy-prod', body: prodBody, mode: '--no-launch' });
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.match(saved.stderr, /提示：deploy-prod 已覆盖 TEST 发布，自动按 deploy-prod 生成授权块。/);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'dt-both-save.brief.json'), 'utf8')).auth, ['deploy-prod']);
+    const mergedByTestCmd = go(['merge-test-pr', 'dt-both-save', '12', '--head', 'a'.repeat(40)]);
+    assert.equal(mergedByTestCmd.status, 1);
+    assert.match(mergedByTestCmd.stderr, /没有 deploy-test 授权，不能用这条命令合并/);
+    const amended = go(['amend', 'dt-amend', '升级为含生产发布，先合入 test 再合入 master', '--auth', 'deploy-test,deploy-prod', '--deploy-target', 'fu-prod', '--on', 'local', '--local-reason', 'test']);
+    assert.equal(amended.status, 0, amended.stderr);
+    assert.match(amended.stderr, /提示：deploy-prod 已覆盖 TEST 发布，自动按 deploy-prod 生成授权块。/);
+    const amendedText = readFileSync(join(dir, 'dt-amend.brief.md'), 'utf8');
+    assert.match(amendedText, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-prod\n/);
+    assert.doesNotMatch(amendedText, /测试环境部署授权|deploy-test/);
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'dt-amend.brief.json'), 'utf8')).auth, ['deploy-prod']);
+  });
   console.log(`PASS - deploy-test 授权档，共 ${checks} 组`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
