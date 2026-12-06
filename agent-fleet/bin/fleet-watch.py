@@ -6,10 +6,12 @@ from collections import deque
 from datetime import datetime, time as clock, timedelta
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
 import runpy
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -52,7 +54,7 @@ def record_alive(pid, command):
         return True
     if not command:
         return True
-    actual = subprocess.run(['/bin/ps', '-o', 'command=', '-p', str(pid)],
+    actual = subprocess.run(['/bin/ps', '-ww', '-o', 'command=', '-p', str(pid)],
                             capture_output=True, text=True, timeout=2).stdout.strip()
     return not actual or actual == command
 
@@ -414,6 +416,46 @@ def wake_legacy_review_parks(db, root, now):
         os.replace(temp, wake)
 
 
+_BOOT_AT_CACHE = None
+_BOOT_AT_LOADED = False
+
+
+def current_host():
+    try:
+        host = socket.gethostname()
+        return host.strip() if isinstance(host, str) and host.strip() else None
+    except OSError:
+        return None
+
+
+def current_boot_at():
+    global _BOOT_AT_CACHE, _BOOT_AT_LOADED
+    if _BOOT_AT_LOADED:
+        return _BOOT_AT_CACHE
+    _BOOT_AT_LOADED = True
+    try:
+        if sys.platform.startswith('linux'):
+            text = Path('/proc/stat').read_text(encoding='utf-8')
+            match = re.search(r'^btime\s+(\d+)\b', text, re.MULTILINE)
+            _BOOT_AT_CACHE = int(match.group(1)) if match else None
+            return _BOOT_AT_CACHE
+        if sys.platform == 'darwin':
+            sysctl_bin = '/usr/sbin/sysctl' if Path('/usr/sbin/sysctl').is_file() else 'sysctl'
+            out = subprocess.run([sysctl_bin, '-n', 'kern.boottime'],
+                                 capture_output=True, text=True, timeout=2).stdout
+            match = re.search(r'\bsec\s*=\s*(\d+)', out)
+            _BOOT_AT_CACHE = int(match.group(1)) if match else None
+            return _BOOT_AT_CACHE
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    _BOOT_AT_CACHE = None
+    return _BOOT_AT_CACHE
+
+
+def _is_valid_boot_at(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
 def job_wrapper_alive(job_id, pid):
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return True
@@ -422,13 +464,35 @@ def job_wrapper_alive(job_id, pid):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
     try:
-        actual = subprocess.run(['/bin/ps', '-o', 'command=', '-p', str(pid)],
+        actual = subprocess.run(['/bin/ps', '-ww', '-o', 'command=', '-p', str(pid)],
                                 capture_output=True, text=True, timeout=2).stdout.strip()
     except (OSError, subprocess.SubprocessError):
+        actual = ''
+    if actual:
+        return '--job' in actual and job_id in actual
+    try:
+        os.kill(pid, 0)
         return True
-    return not actual or job_id in actual
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def dead_wrapper_reason(job_id, rec):
+    host = current_host()
+    if not host or not isinstance(rec.get('host'), str) or rec.get('host') != host:
+        return None
+    boot_at = current_boot_at()
+    rec_boot_at = rec.get('bootAt')
+    if _is_valid_boot_at(rec_boot_at) and _is_valid_boot_at(boot_at) and abs(rec_boot_at - boot_at) > 2:
+        return 'host-rebooted'
+    pid = rec.get('pid')
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not job_wrapper_alive(job_id, pid):
+        return 'wrapper-exited'
+    return None
 
 
 def atomic_write_json(path, payload):
@@ -488,8 +552,8 @@ def reconcile_job_record(root, job_id, now):
 
     raw_status = _job_status(rec)
     if raw_status in JOB_ACTIVE:
-        pid = rec.get('pid')
-        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not job_wrapper_alive(job_id, pid):
+        dead_reason = dead_wrapper_reason(job_id, rec)
+        if dead_reason:
             try:
                 stat = job_path.stat()
                 fresh = json.loads(job_path.read_text(encoding='utf-8'))
@@ -502,15 +566,29 @@ def reconcile_job_record(root, job_id, now):
                 rec = fresh
                 raw_status = fresh_status
             else:
+                confirmed_reason = (
+                    dead_reason
+                    if (fresh.get('host') == rec.get('host')
+                        and fresh.get('bootAt') == rec.get('bootAt')
+                        and fresh.get('pid') == rec.get('pid'))
+                    else dead_wrapper_reason(job_id, fresh)
+                )
+                if not confirmed_reason:
+                    return None
                 now_ms = int(now * 1000)
+                default_error = (
+                    '宿主机已重启，后台作业包装进程已退出且未写终态'
+                    if confirmed_reason == 'host-rebooted'
+                    else '后台作业包装进程已退出且未写终态'
+                )
                 rec = {
                     **fresh,
                     'status': 'failed',
                     'code': None,
                     'exitCode': None,
                     'signal': fresh.get('signal'),
-                    'exitReason': 'wrapper-exited',
-                    'error': fresh.get('error') or '后台作业包装进程已退出且未写终态',
+                    'exitReason': confirmed_reason,
+                    'error': fresh.get('error') or default_error,
                     'finishedAt': fresh.get('finishedAt') if fresh.get('finishedAt') is not None else (fresh.get('endedAt') if fresh.get('endedAt') is not None else now_ms),
                     'endedAt': fresh.get('endedAt') if fresh.get('endedAt') is not None else (fresh.get('finishedAt') if fresh.get('finishedAt') is not None else now_ms),
                 }
@@ -669,8 +747,8 @@ def timer_run(timer):
 
 def dispatch(db, now, fleet=None):
     if fleet is None:
-        # A resident watcher stays pinned while newly started jobs use current.
-        runtime = Path.home() / '.agent-fleet/runtime'
+        # Newly started jobs use current; a resident watcher exits cleanly after a switch.
+        runtime = (Path.home() / '.agent-fleet/runtime').resolve()
         fleet = (runtime / 'current/agent-fleet/bin/fleet'
                  if FLEET.parent.parent == runtime else FLEET / 'bin/fleet')
     timers = db.execute('SELECT * FROM timers WHERE due<=? ORDER BY due,id', (now,)).fetchall()
@@ -761,6 +839,17 @@ class GcpxIdleSupervisor:
             print(f'gcpx idle reconciliation: {type(error).__name__}', file=sys.stderr, flush=True)
 
 
+def runtime_switched():
+    try:
+        runtime = (Path.home() / '.agent-fleet/runtime').resolve()
+        if FLEET.parent.parent != runtime:
+            return False
+        current = (runtime / 'current/agent-fleet').resolve(strict=True)
+        return current != FLEET
+    except OSError:
+        return False
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--once', action='store_true')
@@ -791,6 +880,8 @@ def main():
                 seats = bounded_busy(db, 'reconcile', lambda: reconcile(db, root, now))
                 facts = bounded_busy(db, 'patrol', lambda: patrol(db, root, now, reviews))
             if args.patrol or args.record_reviews:
+                if args.patrol and not args.record_reviews:
+                    wake_legacy_job_parks(db, root, time.time())
                 print(json.dumps(facts, ensure_ascii=False))
                 return
             if seats is not None and (args.once or seats != previous):
@@ -804,6 +895,8 @@ def main():
                     bounded_busy(db, 'dispatch', action)
                 gcpx_idle.tick(time.monotonic())
             if args.once:
+                return
+            if runtime_switched():
                 return
             time.sleep(max(1, 15 - (time.monotonic() - started)))
 
