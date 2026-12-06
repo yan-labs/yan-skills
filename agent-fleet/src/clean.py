@@ -96,6 +96,98 @@ def git(repo, *args):
     return subprocess.run(['git', '-C', str(repo), *args], text=True, capture_output=True, check=True).stdout.strip()
 
 
+def git_try(repo, *args):
+    return subprocess.run(['git', '--no-optional-locks', '-C', str(repo), *args], text=True, capture_output=True)
+
+
+DISPOSABLE_SUBMODULE_IGNORED = frozenset({
+    'node_modules', '.next', '.turbo', '.cache', '.vite', '.parcel-cache',
+    '.nuxt', '.svelte-kit', '__pycache__', '.pytest_cache', '.mypy_cache',
+    '.ruff_cache', '.pnpm-store', '.yarn', '.DS_Store',
+})
+
+
+def initialized_submodules(target):
+    res = git_try(target, 'ls-files', '--stage', '-z')
+    if res.returncode != 0:
+        return []
+    subs = []
+    for entry in res.stdout.split('\0'):
+        mode, _, rel = entry.partition('\t')
+        if mode.startswith('160000 ') and rel:
+            sub_abs = Path(target) / rel
+            if (sub_abs / '.git').exists():
+                subs.append((rel, sub_abs))
+    return subs
+
+
+def _is_disposable_submodule_ignored(rel_path):
+    norm = rel_path.strip().strip('"').rstrip('/')
+    if not norm or sensitive(norm) or re.search(r'(?:^|/)(?:\.keep-data|\.env(?:\.[^/]+)?)(?:/|$)', norm, re.I):
+        return False
+    if norm == '.husky/_' or norm.endswith('/.husky/_') or norm.endswith('.tsbuildinfo'):
+        return True
+    return any(part in DISPOSABLE_SUBMODULE_IGNORED for part in norm.split('/'))
+
+
+def submodule_unsafe_reasons(target, prefix=''):
+    reasons = []
+    for rel, sub_abs in initialized_submodules(target):
+        label = f'{prefix}{rel}'
+        st = git_try(sub_abs, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none')
+        if st.returncode != 0:
+            reasons.append(f'submodule status failed: {label}')
+            continue
+        if st.stdout.strip():
+            reasons.append(f'dirty submodule: {label}')
+        stash = git_try(sub_abs, 'rev-parse', '--verify', '--quiet', 'refs/stash')
+        if stash.returncode == 0 and stash.stdout.strip():
+            reasons.append(f'submodule stash: {label}')
+        rem = git_try(sub_abs, 'remote')
+        if rem.returncode != 0 or not rem.stdout.strip():
+            reasons.append(f'submodule without remote: {label}')
+        else:
+            unpushed = git_try(sub_abs, 'rev-list', '-n', '1', 'HEAD', '--branches', '--not', '--remotes', '--tags')
+            if unpushed.returncode != 0:
+                reasons.append(f'submodule rev-list failed: {label}')
+            elif unpushed.stdout.strip():
+                reasons.append(f'submodule unpushed commit: {label}')
+        head_sym = git_try(sub_abs, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+        attached = head_sym.stdout.strip() if head_sym.returncode == 0 else None
+        def_sym = git_try(sub_abs, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')
+        def_branch = def_sym.stdout.strip().removeprefix('origin/') if (def_sym.returncode == 0 and def_sym.stdout.strip()) else None
+        heads = git_try(sub_abs, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads')
+        if heads.returncode != 0:
+            reasons.append(f'submodule branches check failed: {label}')
+        else:
+            for line in heads.stdout.splitlines():
+                if not line.strip():
+                    continue
+                br_name, _, br_sha = line.partition(' ')
+                if attached and br_name == attached:
+                    reasons.append(f'submodule local branch: {label} ({br_name})')
+                    continue
+                rem_ref = git_try(sub_abs, 'rev-parse', '--verify', '--quiet', f'refs/remotes/origin/{br_name}')
+                rem_sha = rem_ref.stdout.strip() if rem_ref.returncode == 0 else None
+                is_clone_default = (
+                    attached is None
+                    and rem_sha is not None
+                    and rem_sha == br_sha
+                    and (br_name == def_branch if def_branch else br_name in ('main', 'master'))
+                )
+                if not is_clone_default:
+                    reasons.append(f'submodule local branch: {label} ({br_name})')
+        ign = git_try(sub_abs, 'status', '--porcelain', '--ignored=matching', '--untracked-files=normal')
+        if ign.returncode != 0:
+            reasons.append(f'submodule ignored check failed: {label}')
+        else:
+            kept_ign = [line[3:].strip().strip('"') for line in ign.stdout.splitlines() if line.startswith('!! ') and not _is_disposable_submodule_ignored(line[3:])]
+            if kept_ign:
+                reasons.append(f'submodule ignored files: {label} ({", ".join(kept_ign[:3])})')
+        reasons.extend(submodule_unsafe_reasons(sub_abs, prefix=f'{label}/'))
+    return reasons
+
+
 def config_or_state(p):
     return (p.name in PRESERVE or p.name == '.keep-data' or p.name.startswith('.env') or p.name.endswith('.env')
             or p.suffix.lower() in ('.yaml', '.yml', '.toml')
@@ -244,7 +336,8 @@ def clean_local(older_than='7d', dry_run=False, home=None, runs=None, location='
     seen = set()
     for p, row in rows:
         wt = row.get('worktree')
-        if not isinstance(wt, dict) or row.get('worktree_location', 'local') != location:
+        wt_loc = row.get('worktree_location') or row.get('worktreeLocation') or 'local'
+        if not isinstance(wt, dict) or wt_loc != location:
             continue
         target = Path(wt.get('path', ''))
         if str(target) in seen or symlink_path(target) or not target.is_dir():
@@ -255,8 +348,12 @@ def clean_local(older_than='7d', dry_run=False, home=None, runs=None, location='
                 raise ValueError('active run')
             if target.is_symlink() or target.stat().st_mtime >= cutoff:
                 raise ValueError('recent worktree')
-            if git(target, 'status', '--porcelain', '--untracked-files=all'):
+            if git(target, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'):
                 raise ValueError('dirty worktree')
+            subs = initialized_submodules(target)
+            sub_issues = submodule_unsafe_reasons(target)
+            if sub_issues:
+                raise ValueError('; '.join(sub_issues))
             if git(target, 'symbolic-ref', '--short', 'HEAD') != wt['branch']:
                 raise ValueError('worktree branch changed')
             base = wt.get('base')
@@ -283,7 +380,10 @@ def clean_local(older_than='7d', dry_run=False, home=None, runs=None, location='
             count = len(children)
             size = sum(c.lstat().st_size for c in children)
             if not dry_run:
-                git(wt['repo'], 'worktree', 'remove', str(target))
+                if subs:
+                    git(wt['repo'], 'worktree', 'remove', '--force', str(target))
+                else:
+                    git(wt['repo'], 'worktree', 'remove', str(target))
                 git(wt['repo'], 'branch', '-D', wt['branch'])
             worktrees.append({'path': str(target), 'files': count, 'bytes': size})
         except (ValueError, KeyError, subprocess.CalledProcessError) as e:
