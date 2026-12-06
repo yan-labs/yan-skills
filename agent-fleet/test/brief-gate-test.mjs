@@ -545,5 +545,64 @@ try {
     const switchAfterQuota = go(['new', 'quota-sol-r2', '--rework-of', 'quota-sol', '--to', 'claude', '--tier', 'sonnet', '--goal', '换通道继续核对', '--dry-run'], '', lextra);
     assert.equal(switchAfterQuota.status, 0, switchAfterQuota.stderr);
   });
+
+  test('--to gemini 未带 --model：gemini-sub 停用时自动走 kollab-gateway-neon，可用时保持 agy 原行为', () => {
+    const setOrderWithUntil = rows => writeFileSync(orderFile, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n' +
+      [...rows, ['全局', '正常', '用户另说']].map(([who, state, until]) => `| ${who} | ${state} | ${until || '用户另说'} | 测试 |`).join('\n') + '\n');
+    // 1) gemini-sub 停用且 gemini 网关可用（含过期停用）：自动选 kollab-gateway-neon。
+    for (const rows of [
+      [['gemini-sub', '停用', '2099-12-08T16:00+08:00']],
+      [['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['gemini', '停用', '2020-01-01T00:00+08:00']],
+    ]) {
+      setOrderWithUntil(rows);
+      const r = go(['new', 'gem-fallback', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--dry-run']);
+      assert.equal(r.status, 0, JSON.stringify(rows) + r.stderr);
+      assert.match(r.stderr, /提示：调遣令停用 gemini-sub（有效至 2099-12-08T16:00\+08:00），--to gemini 自动改走 kollab-gateway-neon。/);
+      const cmd = r.stderr.match(/将执行：(fleet [^\n]*)/)[1];
+      assert.match(cmd, /^fleet copy \S+gem-fallback\.brief\.md --name gem-fallback --report \S+ --model kollab-gateway-neon$/);
+      assert.doesNotMatch(cmd, /--xhigh|--agent-mode|--type/);
+    }
+    // 落盘元信息同步记下 kollab-gateway-neon，且带代码仓时不误入 agy agent 模式。
+    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00']]);
+    const saved = go(['new', 'gem-fallback-saved', '--to', 'gemini', '--body', '-', '--no-launch'], '动作: 改代码\n' + entry + goodWish);
+    assert.equal(saved.status, 0, saved.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const savedMeta = JSON.parse(readFileSync(join(dir, 'gem-fallback-saved.brief.json'), 'utf8'));
+    assert.equal(savedMeta.model, 'kollab-gateway-neon');
+    assert.equal(savedMeta.xhigh, false);
+    assert.equal(savedMeta.gemini_agent, undefined);
+    // 2) gemini-sub 停用时显式 --model 与 --override-order 保持各自语义。
+    const explicitCopy = go(['new', 'gem-explicit-copy', '--to', 'gemini', '--model', 'kollab-gateway-copy', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
+    assert.equal(explicitCopy.status, 0, explicitCopy.stderr);
+    assert.doesNotMatch(explicitCopy.stderr, /自动改走 kollab-gateway-neon/);
+    assert.match(explicitCopy.stderr, /--model kollab-gateway-copy/);
+    const forcedSub = go(['new', 'gem-override', '--to', 'gemini', '--type', 'copy', '--override-order', '测试 agy', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
+    assert.equal(forcedSub.status, 0, forcedSub.stderr);
+    assert.doesNotMatch(forcedSub.stderr, /自动改走 kollab-gateway-neon|kollab-gateway-neon/);
+    assert.match(forcedSub.stdout, /调遣令偏差：gemini-sub 当前「停用」/);
+    // 3) gemini-sub 停用时对 Neon 原单做 --for mk-neon --to gemini 复审，仍能识别同为 Neon 并拦截自审。
+    const selfReview = go(['new', 'rv-neon-fallback-self', '--to', 'gemini', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
+    assert.equal(selfReview.status, 1);
+    assert.match(selfReview.stderr, /复审者和原单是同一个执行者（Gemini Neon）/);
+    // 4) gemini-sub 与 gemini 网关同时停用：直接由调遣令拒绝，不误提示改走 Neon。
+    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['gemini', '停用', '2099-12-08T16:00+08:00']]);
+    const bothOff = go(['new', 'gem-both-off', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对', '--dry-run']);
+    assert.equal(bothOff.status, 1);
+    assert.match(bothOff.stderr, /调遣令拒绝：gemini-sub 当前「停用」/);
+    assert.doesNotMatch(bothOff.stderr, /自动改走 kollab-gateway-neon/);
+    // 5) gemini-sub 可用（正常 / 省着用 / 停用已过期）：保持原行为（agy，默认 --xhigh，不走 Neon）。
+    for (const rows of [
+      [['gemini-sub', '正常', '用户另说']],
+      [['gemini-sub', '省着用', '用户另说']],
+      [['gemini-sub', '停用', '2020-01-01T00:00+08:00']],
+    ]) {
+      setOrderWithUntil(rows);
+      const ok = go(['new', 'gem-agy', '--to', 'gemini', '--type', 'copy', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
+      assert.equal(ok.status, 0, JSON.stringify(rows) + ok.stderr);
+      assert.doesNotMatch(ok.stderr, /自动改走 kollab-gateway-neon|kollab-gateway-neon/);
+      assert.match(ok.stderr, /将执行：fleet copy [^\n]*--type copy[^\n]*--xhigh/);
+    }
+    setOrder([]);
+  });
   console.log(`PASS - brief 体检硬拦与三段式自动选人，共 ${checks} 组`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }
