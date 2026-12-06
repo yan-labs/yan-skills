@@ -506,7 +506,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
         if (!entry && nudgePartial && !nudgedPartial && !message.is_error && !stopping()) {
           const report = readReport();
           const missing = report !== initialReport ? reportContinuation({ report, conclusion: conclusionLine(report),
-            acceptance: acceptanceResult(prompt, report) }) : [];
+            acceptance: acceptanceResult(prompt, report) }, null, prompt) : [];
           if (missing.length) {
             inbox?.pump();
             if (!pendingAfterResult && !stopping()) {
