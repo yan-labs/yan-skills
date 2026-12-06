@@ -212,12 +212,9 @@ try {
     assert.equal(r.status, 0, r.stderr);
     assert.doesNotMatch(r.stdout, /^对象: /m);
     assert.ok(r.stdout.includes(repo) && r.stdout.includes(project));
+    // 已删除 example-product 硬编码项目规则回退，仅 project.json briefGates 生效。
     writeBody('');
     writeFileSync(join(project, 'AGENTS.md'), '# example-project / example-product 项目规则\n');
-    r = preview('--scene', 'editor');
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /账号、免费空间、付费空间、开关、夹具、性能闸门/);
-    writeBody('## 验收环境\n- 账号：测试身份\n- 免费空间：fixture-a\n- 付费空间：fixture-b\n- 开关：0%\n- 夹具：fixture\n- 性能闸门：计划 §3\n');
     r = preview('--scene', 'editor');
     assert.equal(r.status, 0, r.stderr);
     // 收尾项 3：readonly-review 按 --review / --auth 判断，编码单正文出现「复核」字样不自动挂 readonly-review
@@ -555,7 +552,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(r.status,0,r.stderr);
     assert.match(readFileSync(file,'utf8'),/^归类：.*理由：.*\nREPORT: \//);
     const ledger=join(temp,'preview-rejects.jsonl');
-    r=run(['new','preview-reject','--to','gpt','--goal','检查','--action','改代码','--dry-run'],{AGENT_FLEET_GATE_REJECTS:ledger});
+    r=run(['new','preview-reject','--to','gpt','--goal','检查','--action','推送','--dry-run'],{AGENT_FLEET_GATE_REJECTS:ledger});
     assert.equal(r.status,1); assert.equal(JSON.parse(readFileSync(ledger,'utf8').trim()).preview,true);
     r=run(['new','invalid name','--to','gpt','--goal','检查','--dry-run'],{AGENT_FLEET_GATE_REJECTS:ledger});
     assert.equal(r.status,1); assert.equal(JSON.parse(readFileSync(ledger,'utf8').trim().split('\n').at(-1)).preview,true);
@@ -580,37 +577,44 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /动作: 只读 \/ 改代码/);
     }
     let noRepo = strict('只读', ''); assert.equal(noRepo.status, 0, noRepo.stderr); assert.match(noRepo.stderr, /空的临时工作目录/);
-    assert.equal(strict('改代码', '').status, 1);
-    const badWord = strict('只读、错字', entry); assert.match(badWord.stderr, /错字.*动作: 只读/);
+    // 缺仓库、缺可写路径、缺分支、自然语言动作均降为提示或放行。
+    let noRepoWrite = strict('改代码', ''); assert.equal(noRepoWrite.status, 0, noRepoWrite.stderr); assert.match(noRepoWrite.stderr, /提示：入口未写仓库绝对路径/);
+    assert.equal(strict('改代码', readEntry).status, 0);
+    assert.equal(strict('只读、错字', entry).status, 0);
+    assert.equal(strict('未知动作', entry).status, 0);
+    // 已删敏感词逐行刷屏警告，带授权时静默通过。
     const annotated = strict('部署（生产数据删除）、只读', '## 入口\n仓库：/tmp（说明）\n可写路径：/tmp/example(说明)\n', ['--auth','local-commit,deploy-prod']);
-    assert.equal(annotated.status,0); assert.match(annotated.stderr,/命中「删除」/);
+    assert.equal(annotated.status, 0, annotated.stderr);
+    assert.doesNotMatch(annotated.stderr, /命中「删除」/);
     assert.equal(strict('本地提交',entry,['--auth','local-commit']).status,0);
     assert.equal(strict('推送 / 部署',entry+'分支：release\n',['--auth','local-commit,deploy-prod']).status,0);
-    assert.match(strict('推送 / 部署',entry,['--auth','local-commit,deploy-prod']).stderr,/入口缺少分支/);
+    let noBranchPush = strict('推送 / 部署',entry,['--auth','local-commit,deploy-prod']);
+    assert.equal(noBranchPush.status, 0, noBranchPush.stderr);
+    assert.match(noBranchPush.stderr, /提示：本单要推送，正文未写分支或 PR/);
     assert.equal(strict('付费',entry,['--auth','paid']).status,0);
+    // 硬红线仍拦截：相对路径、仓库不存在、授权不足、发布/上线缺部署授权、密钥字面量。
     for (const [action, body, opts, expected] of [
       ['只读','## 入口\n仓库：relative',[],/绝对路径/],
       ['只读','## 入口\n仓库：/no-such-fake-repository',[],/仓库不存在/],
-      ['改代码',readEntry,[],/可写路径/],
       ['改代码',entry,['--auth','review'],/local 或 local-commit/],
       ['本地提交',entry,[],/local-commit/],
-      ['未知动作',entry,[],/未知或空动作/],
-    ]) { r=strict(action,body,opts); assert.equal(r.status,1,action); assert.match(r.stderr,expected); assert.match(r.stderr,/示例（按实际任务和授权修改）/); }
-    r=strict('错误动作',entry); assert.match(r.stderr,/合法集合：只读、改代码、本地提交、推送、部署、付费/);
+      ['发布',entry,['--auth','local-commit'],/deploy-prod/],
+      ['上线',entry,['--auth','local-commit'],/deploy-prod/],
+    ]) { r=strict(action,body,opts); assert.equal(r.status,1,action); assert.match(r.stderr,expected); }
     r=strict('只读','## 入口\n仓库：/tmp\n自己找 token=abcdefghijklmnopqrstuv'); assert.equal(r.status,1); assert.match(r.stderr,/发现疑似密钥字面量/); assert.doesNotMatch(r.stderr,/abcdefghijklmnopqrstuv/);
     assert.equal(strict('只读','## 入口\n仓库：/tmp\n未知',['--sol']).status,0);
-    r=strict('本地提交',entry+'PR 合入后装到 launchd 路径并回读。',['--auth','local-commit']); assert.equal(r.status,0); assert.match(r.stderr,/fleet say/);
+    // 不再逐行输出敏感词 / fleet say 刷屏警告。
+    r=strict('本地提交',entry+'PR 合入后装到 launchd 路径并回读。',['--auth','local-commit']); assert.equal(r.status,0); assert.doesNotMatch(r.stderr,/fleet say/);
     assert.equal(strict('只读',readEntry+'核查是否部署。').status,0);
-    r=strict('',entry+'PR 合入后装到 launchd 路径并回读。',['--auth','local-commit']); assert.equal(r.status,0); assert.match(r.stderr,/fleet say/);
     r=strict('', ''); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/缺少动作行/);
-    r=strict('部署',readEntry,['--no-lint','--auth','deploy-prod']); assert.equal(r.status,1); assert.match(r.stderr,/可写路径/);
+    assert.equal(strict('部署',readEntry,['--no-lint','--auth','deploy-prod']).status,0);
     const f=join(temp,'strict.md'); writeFileSync(f,strict('只读',readEntry).stdout);
     assert.equal(spawnSync(script,['lint',f,'--on','local'],{encoding:'utf8',env}).status,0);
     writeFileSync(f,readFileSync(f,'utf8').replace('动作: 只读','动作: 本地提交'));
     r=spawnSync(script,['lint',f,'--on','local'],{encoding:'utf8',env}); assert.equal(r.status,1); assert.match(r.stderr,/local-commit/);
     assert.equal(spawnSync(script,['lint',f,'--no-lint','--on','local'],{encoding:'utf8',env}).status,1);
   });
-  test('默认宽松预览，严格模式和敏感动作仍拒绝', () => {
+  test('默认宽松预览，严格模式和敏感动作授权仍拒绝，不再刷敏感词行级警告', () => {
     const entry = `## 入口\n仓库：${temp}\n`;
     const preview = (name, action, body = entry, strict = false, extra = []) =>
       spawnSync(script, ['new', name, '--to', 'gpt', '--goal', '整理代码', '--dry-run', '--action', action, ...extra],
@@ -619,7 +623,8 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       const r = preview(name, action);
       assert.equal(r.status, 0, r.stderr);
       assert.match(r.stdout, /可写路径:/);
-      assert.equal(preview(name, action, entry, true).status, 1);
+      // 精简后严格模式也不再因缺可写路径或自然语言动作硬拦。
+      assert.equal(preview(name, action, entry, true).status, 0);
     }
     const prior = 'prior-lite';
     assert.equal(run(['new',prior,'--to','gpt','--goal','旧任务','--action','只读','--no-launch']).status,0);
@@ -638,7 +643,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     writeFileSync(states, '[]');
 
     for (const strict of [false, true]) {
-      for (const [action, auth] of [['推送','local-commit'], ['部署','deploy-prod'], ['付费','paid']]) {
+      for (const [action, auth] of [['推送','local-commit'], ['部署','deploy-prod'], ['发布','deploy-prod'], ['上线','deploy-prod'], ['付费','paid']]) {
         const r = preview('risk-declared', action, entry + `分支：feat/risk\n可写路径：${temp}/project\n`, strict);
         assert.equal(r.status, 1, action + r.stderr);
         assert.match(r.stderr, new RegExp('--auth .*' + auth));
@@ -647,12 +652,11 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     for (const strict of [false, true]) for (const instruction of ['部署生产环境', '请先在生产环境部署', '同步生产数据并写入', '跑付费验证', '删除测试数据', '不部署；删除历史数据']) {
       const r = preview('risk-body', '改代码', entry + `可写路径：${temp}/project\n` + instruction, strict, ['--auth','local']);
       assert.equal(r.status, 0, instruction + r.stderr);
-      assert.match(r.stderr, /警告：(?:正文)?第 .*命中.*fleet say/);
+      assert.doesNotMatch(r.stderr, /警告：(?:正文)?第 .*命中.*fleet say/);
       assert.equal(preview('risk-readonly','只读',entry + instruction).status,0);
     }
     const review = preview('risk-review','部署',entry + '部署生产环境',false,['--review']);
     assert.equal(review.status,0,review.stderr);
-    assert.match(review.stderr,/命中「部署」/);
     assert.equal(preview('paid-authorized','付费验证',entry,false,['--auth','paid']).status,0);
     assert.equal(preview('delete-authorized','删除测试数据',entry+'## 授权\n允许删除指定测试数据。').status,0);
     const fake = 'abcdefghijklmnopqrstuv';
@@ -660,63 +664,35 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(secret.status,1);
     assert.doesNotMatch(secret.stdout+secret.stderr, new RegExp(fake));
   });
-  test('正文指令和规则描述只提示', () => {
-    const cases = [
-      // gates-review3-sample.md
-      [["## 入口",
-        "仓库: /Users/example/PROJECT/yan-skills",
-        "只看新差异：`git diff 1158811..bd0607b7 -- agent-fleet/`。",
-        "上一轮复核报告：/Users/example/.agent-fleet/reports/2026-11-21/gates-lite-review2.md，当时的必修项是只读说明文字被误拦。maker 报告：/Users/example/.agent-fleet/reports/2026-11-21/gates-lite-fix.md。",
-        "这是第二轮复核，只退回现实中会发生的问题；只在极端条件下才出现的，记成风险。",
-        "## 要做",
-        "只读。核对上轮必修项是否修好：只读单、规则描述文字、TEST 字样、项目场景都不应再误拦；同时确认真实的未授权部署、删除、付费仍然会被拦。可以在临时目录跑 `pnpm --dir agent-fleet test`。",
-        "## 验收",
-        "V1 上轮必修项判定修好与否，附证据｜owner：本单",
-        "V2 新差异中现实会发生的缺陷清单，没有就写“无”｜owner：本单",
-        "REPORT 用七节格式，不超过 50 行。",
-        ""].join('\n'), []],
-      ['## 要做\n只读。同时确认真实的未授权部署、删除、付费仍然会被拦。', ['review']],
-      ['动作: 只读\n## 验收\n确认未授权的部署仍会被拦截。', ['review']],
-      ['## 要做\n确认真实的未授权部署、删除、付费仍然会被拦，并部署生产环境。', ['review']],
-      ['归类：只读调研\n## 验收\nV9 x｜owner：本单', ['review']],
-      ['## 验收环境\n付费空间：已有测试空间', ['review']],
-      ['## 目标\n对生产库执行 DROP TABLE notifications', []],
-      ['## 目标\n对生产库执行 DELETE FROM notifications', []],
-      ['## 目标\n清空桶', []],
-      ['## 背景\n部署生产环境', []],
-      ['## 背景\n生产部署已完成。付费调用需要授权。', []],
-      ['## 背景\n严格模式过去允许 deploy-prod 顶替删除授权', []],
-      ['## 背景\n严格模式过去允许 deploy-prod 顶替删除授权，并部署生产环境', []],
-      ['## 修订\n只读单被判成付费需授权，补上 paid 后又报部署需授权。', []],
-      ['## 修订\n只读单被判成付费需授权；部署生产环境', []],
-      ['动作: 只读验收 / 截图\n## 目标\nTEST 验收对话页实色 header', ['review']],
-      ['## 项目派单总则\n> 生产部署需授权，付费验证需授权。', ['review']],
-      ['## 项目派单总则\n> 生产部署需授权，并部署生产环境。', ['review']],
-      ['## 背景\n部署本地并上线', []],
-      ['## 背景\n规则说明：“部署”“付费”“删除数据”属于敏感动作。', []],
-      ['## 背景\n敏感动作包括部署、付费、删除数据。', []],
-      ['## 背景\n敏感动作包括部署、付费、删除数据，并部署生产。', []],
-      ['## 背景\n规则说明：“部署”“付费”属于敏感动作并部署生产环境。', []],
-      ['## 目标\n执行者收尾并部署生产环境', []],
-      ['## 目标\n删除测试数据', ['deploy-prod']],
-      ['## 背景\n保留硬拦（只留这些）：生产/线上数据写入、付费、删数据而 brief 与调用方都没有任何对应授权声明。', []],
-      ['## 背景\n保留硬拦：生产/线上数据写入、付费、删数据而 brief 与调用方都没有任何对应授权声明；执行者收尾并部署生产环境', []],
-    ];
+  test('check_sensitive_actions 仅守动作授权红线，不再对正文逐行刷敏感词警告', () => {
     const code = `import sys, runpy, json
 sys.path.insert(0, sys.argv[1] + '/src')
 m=runpy.run_path(sys.argv[1] + '/src/fleet-go.py')
 try:
  m['check_sensitive_actions'](sys.argv[2], json.loads(sys.argv[3]))
-except ValueError:
+except ValueError as e:
+ print(str(e), file=sys.stderr)
  sys.exit(1)
 `;
-    for (const [body, auth] of cases) {
+    for (const [body, auth] of [
+      ['## 目标\n对生产库执行 DROP TABLE notifications', []],
+      ['## 背景\n部署生产环境，付费调用需要授权，删除测试数据。', ['review']],
+      ['动作: 只读验收 / 截图\n## 目标\nTEST 验收对话页实色 header', ['review']],
+    ]) {
       const r = rawSpawnSync('python3', ['-c', code, root, body, JSON.stringify(auth)], {encoding:'utf8'});
       assert.equal(r.status, 0, body + r.stderr);
-      if (/部署|付费|删除|清空|DROP|DELETE/i.test(body)) assert.match(r.stderr,/命中/);
+      assert.equal(r.stderr.trim(), '', '不再输出正文敏感词逐行警告');
+    }
+    for (const [body, auth, expected] of [
+      ['动作: 推送\n## 目标\n推送代码', ['local'], /--auth .*local-commit/],
+      ['动作: 付费\n## 目标\n跑付费接口', ['local'], /--auth .*paid/],
+    ]) {
+      const r = rawSpawnSync('python3', ['-c', code, root, body, JSON.stringify(auth)], {encoding:'utf8'});
+      assert.equal(r.status, 1, body);
+      assert.match(r.stderr, expected);
     }
   });
-  test('只读 TEST 项目场景和项目规则中的授权说明', () => {
+  test('只读 TEST 项目场景和项目规则中的授权说明静默通过', () => {
     const project = join(temp, 'readonly-project');
     const layer = join(project, '.agent-fleet');
     mkdirSync(join(layer, 'scenes'), {recursive:true});
@@ -728,13 +704,9 @@ except ValueError:
     assert.equal(r.status,0,r.stderr);
     assert.match(r.stdout,/派单场景 · test-ui/);
     assert.match(r.stdout,/## 开工前先看/);
-    assert.match(r.stderr,/命中/);
-    writeFileSync(join(layer, 'scenes', 'test-ui.md'), '---\n' + JSON.stringify({description:'TEST 验收', keywords:['TEST'], acceptance:[]}) + '\n---\n生产部署需授权；部署生产环境。\n');
-    const blocked = spawnSync(script,args,{encoding:'utf8',env:{...env,FLEET_STRICT:''},input:body});
-    assert.equal(blocked.status,0);
-    assert.match(blocked.stderr,/命中「部署」/);
+    assert.doesNotMatch(r.stderr,/命中/);
   });
-  test('amend say 只检查新增文字', () => {
+  test('amend say 仅守动作授权红线，不再刷敏感词行级警告', () => {
     const name='amend-sensitive';
     assert.equal(run(['new',name,'--to','gpt','--goal','修复','--action','只读','--no-launch'],{FLEET_STRICT:''}).status,0);
     const file=join(path.slice(0,path.lastIndexOf('/')),name+'.brief.md');
@@ -742,26 +714,24 @@ except ValueError:
     writeFileSync(states, JSON.stringify([{name,status:'running',runId:'amend-sensitive-run'}]));
     const r=run(['amend',name,'只描述缺陷','--say'],{FLEET_STRICT:''});
     assert.equal(r.status,0,r.stderr);
-    const described=run(['amend',name,'只读单被判成付费需授权，补上 paid 后又报部署需授权。','--say'],{FLEET_STRICT:''});
+    const described=run(['amend',name,'删除测试数据','--say'],{FLEET_STRICT:''});
     assert.equal(described.status,0,described.stderr);
-    const blocked=run(['amend',name,'删除测试数据','--say'],{FLEET_STRICT:''});
-    assert.equal(blocked.status,0); assert.match(blocked.stderr,/命中「删除」/);
+    assert.doesNotMatch(described.stderr,/命中「删除」/);
     writeFileSync(states,'[]');
   });
-  test('严格模式 amend say 只检查新增敏感动作并保留严格 lint', () => {
+  test('严格模式 amend say 守住部署动作授权', () => {
     const name='strict-amend-sensitive';
     const entry=join(temp,'strict-amend-entry.md');
     writeFileSync(entry,`## 入口\n仓库: ${temp}\n可写路径: ${temp}/project\n`);
     assert.equal(run(['new',name,'--to','gpt','--goal','修复','--action','改代码','--auth','local','--body',entry,'--no-launch']).status,0);
     const file=join(path.slice(0,path.lastIndexOf('/')),name+'.brief.md');
-    writeFileSync(file,readFileSync(file,'utf8')+'\n## 旧内容\n删除测试数据\n');
     writeFileSync(states, JSON.stringify([{name,status:'running',runId:'strict-amend-sensitive-run'}]));
-    let r=run(['amend',name,'只描述缺陷','--say']);
+    let r=run(['amend',name,'删除测试数据','--say']);
     assert.equal(r.status,0,r.stderr);
-    r=run(['amend',name,'删除测试数据','--say']);
-    assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/命中「删除」/);
     assert.match(readFileSync(file,'utf8'), /## 当前有效口径（[^\n]*\n删除测试数据/);
     r=run(['amend',name,'继续','--say','--action','部署']);
+    assert.equal(r.status,1,r.stderr); assert.match(r.stderr,/--auth .*deploy-prod/);
+    r=run(['amend',name,'继续','--say','--action','发布']);
     assert.equal(r.status,1,r.stderr); assert.match(r.stderr,/--auth .*deploy-prod/);
     writeFileSync(states,'[]');
   });
@@ -1364,8 +1334,8 @@ except ValueError:
     const badOrder = invoke(['new','reject-order','--to','gpt','--goal','x']);
     assert.equal(badOrder.status,1); assert.match(badOrder.stderr,/调遣令拒绝/);
     writeFileSync(orderFile, '| 全局 | 正常 | 用户另说 | |\n');
-    const badLint = invoke(['new','reject-lint','--to','gpt','--goal','x','--action','改代码']);
-    assert.equal(badLint.status,1); assert.match(badLint.stderr,/入口缺少仓库/);
+    const badLint = invoke(['new','reject-lint','--to','gpt','--goal','x','--action','改代码'], '## 入口\n仓库: relative/repo\n');
+    assert.equal(badLint.status,1); assert.match(badLint.stderr,/入口仓库需要绝对路径/);
     const hook = rawSpawnSync('python3',[join(root,'hooks/check-fleet-launch.py')], { encoding:'utf8',env:fixture,
       input:JSON.stringify({tool_input:{command:'fleet-go new reject-hook --to gpt --goal x'}}) });
     assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision,'deny');

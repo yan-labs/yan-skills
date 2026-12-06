@@ -253,8 +253,8 @@ try {
     const warned = cli(mode, `${flagged}\n夹具任务。`);
     const forced = cli(mode, `${flagged}\n夹具任务。`, ['--force']);
     assert.equal(hints(quiet.stderr).length, 0, `${mode}：普通非敏感任务不应刷体检提示`);
-    assert.equal(hints(plain.stderr).length > 0, true, `${mode}：敏感任务缺项应给提示`);
-    assert.ok(hints(warned.stderr).length >= 3, `${mode}：风险词应给提示`);
+    assert.equal(hints(plain.stderr).length, 0, `${mode}：已移除敏感任务四要素提示，无高危词时不刷屏`);
+    assert.ok(hints(warned.stderr).length >= 3, `${mode}：高危风险词应给提示`);
     assert.equal(hints(forced.stderr).length, 0, `${mode}：--force 只关提示`);
     for (const r of [plain, quiet, warned, forced]) assert.ok(delivered(r.trace)[0].includes(r.text.split('\n').slice(1).join('\n')), `${mode}：提示词被体检改写`);
     // 同一场景下，提示有无、是否 --force，投递次数、重试路径、退出码完全一致。
@@ -276,30 +276,32 @@ try {
     const fleetNew = (body, extra = []) => spawnSync(join(root, 'bin/fleet-go'),
       ['new', 'refusal-advice', '--to', 'gpt', '--goal', '夹具目标', '--body', '-', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 'test', ...extra],
       { env, input: body, encoding: 'utf8', timeout: 60000 });
-    const normal = fleetNew('夹具任务，本地单测修复。');
-    assert.equal(normal.status, 0, normal.stderr);
-    assert.equal(hints(normal.stderr).length, 0, '普通非敏感 brief 不应出体检提示');
-    for (const body of [`${flagged}\n夹具任务。`, '把服务部署到生产环境。']) {
-      const warned = fleetNew(body), forced = fleetNew(body, ['--force']);
-      assert.equal(warned.status, 0, warned.stderr);
-      assert.equal(forced.status, 0, forced.stderr);
-      assert.ok(hints(warned.stderr).length > 0, 'fleet-go new 应给体检提示');
-      assert.equal(hints(forced.stderr).length, 0, '--force 只关提示');
-      assert.equal(warned.stdout, forced.stdout, '体检提示不得改变生成的 brief');
-      assert.ok(warned.stdout.includes(body.trim()), 'brief 正文被体检改写');
+    for (const body of ['夹具任务，本地单测修复。', '把服务部署到生产环境。']) {
+      const quietRun = fleetNew(body);
+      assert.equal(quietRun.status, 0, quietRun.stderr);
+      assert.equal(hints(quietRun.stderr).length, 0, '无高危词时不刷体检提示：' + body);
     }
-    // 体检 node 子进程异常退出时只打告警，绝不拦截派单。
+    const flaggedBody = `${flagged}\n夹具任务。`;
+    const warned = fleetNew(flaggedBody), forced = fleetNew(flaggedBody, ['--force']);
+    assert.equal(warned.status, 0, warned.stderr);
+    assert.equal(forced.status, 0, forced.stderr);
+    assert.ok(hints(warned.stderr).length >= 3, 'fleet-go new 高危词应给体检提示');
+    assert.equal(hints(forced.stderr).length, 0, '--force 只关提示');
+    assert.equal(warned.stdout, forced.stdout, '体检提示不得改变生成的 brief');
+    assert.ok(warned.stdout.includes(flaggedBody.trim()), 'brief 正文被体检改写');
+    // 体检已迁回 Python 本地执行，不再调 node 的 briefAdvice：即使 node 拦截 briefAdvice 也不会触发，高危词提示仍完整输出。
     const brokenBin = join(scratch, 'broken-node-bin');
     mkdirSync(brokenBin, { recursive: true });
     writeFileSync(join(brokenBin, 'node'), `#!/bin/sh\ncase "$*" in\n  *briefAdvice*) echo "mock node boom" >&2; exit 17 ;;\n  *) exec "${process.execPath}" "$@" ;;\nesac\n`);
     chmodSync(join(brokenBin, 'node'), 0o755);
     const brokenRun = spawnSync(join(root, 'bin/fleet-go'),
       ['new', 'refusal-advice-broken-node', '--to', 'gpt', '--goal', '夹具目标', '--body', '-', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 'test'],
-      { env: { ...env, PATH: `${brokenBin}:${env.PATH || ''}` }, input: '把服务部署到生产环境。', encoding: 'utf8', timeout: 60000 });
-    assert.equal(brokenRun.status, 0, '体检 node 出错不得拦截派单：' + brokenRun.stderr);
-    assert.match(brokenRun.stderr, /brief 体检提示跳过.*不拦截派单/);
-    assert.ok(brokenRun.stdout.includes('把服务部署到生产环境。'), '体检跳过后 brief 仍完整生成');
-    console.log('PASS - fleet-go new：体检只提示，node 出错也不拦截派单，brief 与 --force 无关');
+      { env: { ...env, PATH: `${brokenBin}:${env.PATH || ''}` }, input: flaggedBody, encoding: 'utf8', timeout: 60000 });
+    assert.equal(brokenRun.status, 0, '不依赖 node briefAdvice 子进程：' + brokenRun.stderr);
+    assert.doesNotMatch(brokenRun.stderr, /mock node boom|体检提示跳过/);
+    assert.ok(hints(brokenRun.stderr).length >= 3, 'Python 本地高危词提示正常工作');
+    assert.ok(brokenRun.stdout.includes(flaggedBody.trim()), 'brief 仍完整生成');
+    console.log('PASS - fleet-go new：高危词体检走 Python 本地提示，不调 node briefAdvice，brief 与 --force 无关');
   }
   console.log('拒做边界隔离测试：全部通过');
 } finally {

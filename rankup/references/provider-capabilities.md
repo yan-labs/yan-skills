@@ -1,566 +1,114 @@
 # Semrush / Similarweb 平台能力测绘
 
-
 AI 生成供应商 Kie 的可选接入、能力与脚本统一见 [Kie 分支](integrations/kie.md)；本页不重复其模型与操作。
-## 导航
 
-- [先说验证强度：枚举数 ≠ 验证数](#先说验证强度枚举数--验证数)
-- [零、先记住这一句](#零先记住这一句)
-- [〇·五、跨平台哪些数能并列，哪些不能](#〇五跨平台哪些数能并列哪些不能)
-- [⛔ 2026-08-29 DOM 探针作废公告](#-2026-08-29-dom-探针作废公告)
-- [一、把功能分成三层：看 / 追 / 做](#一把功能分成三层看--追--做)
-- [二、Semrush：10 个工具箱、118 个页面](#二semrush10-个工具箱118-个页面)
-- [三、Similarweb：23 个能用的模块 + 5 个买不起的](#三similarweb23-个能用的模块--5-个买不起的)
-- [三·五、AI 侧数据（AI 引荐 / AI 可见度）能力表](#三五ai-侧数据ai-引荐--ai-可见度能力表)
-- [四、没摸到的地方（这一节最重要）](#四没摸到的地方这一节最重要)
-- [四·五、API / MCP：整条线判死，别再试（2026-08-27 核实）](#四五api--mcp整条线判死别再试2026-08-27-核实)
-- [五、改这份文件的规矩](#五改这份文件的规矩)
+**这份文件回答：两个付费面板能拿什么、拿不到什么、读数怎么防坑。** 机读版本在 [`../data/provider-capabilities.json`](../data/provider-capabilities.json)（`node scripts/rankup-cli.mjs catalog <provider>`）；改了本页计数必须同步 JSON 并跑 `provider-doc-sync.test.mjs`。
 
-**这份文件回答一个问题：这两个付费面板到底能拿到什么，拿不到什么。**
-
-机器可读的同一份事实在 [`../data/provider-capabilities.json`](../data/provider-capabilities.json)，
-用 `node scripts/rankup-cli.mjs catalog <provider>` 读。**这份 Markdown 是给人看的判断依据，
-JSON 是给脚本用的数据；改了一边必须核对另一边。** `provider-doc-sync.test.mjs` 检查标题计数、
-API / MCP 封闭口径及对应说明，但不做逐字段完全一致性检查。
-
-来源：2026-08-27 用 OpenCLI 驱动真实登录态点出来的，不是抄官方文档。
-
-**修订本文件之前**：用的时候发现和这里写的对不上，先按 [`discipline.md`](discipline.md) 十五的五层分诊走一遍（重跑、浏览器与会话、额度与配额、人眼截图对照、跨时段复现）。五层全过才是面板真的变了，才改这里并同步 JSON；否则只记项目侧 `journal/`。一次环境故障被写成「这个报表没了」，比不回流更糟。
-边界见本文最后一节「没摸到的地方」——**那一节比前面所有内容都重要**。
+发现面板与记录不符，先按 [`discipline.md`](discipline.md) 十五做五层分诊（重跑、会话、配额、截图、跨时段复现），确认真漂移才改本页。
 
 ## 先说验证强度：枚举数 ≠ 验证数
 
-**这份文件里的页面数是「侧栏枚举到的名字数」，不是「取到过数据的页面数」。**
-两者差得很远，写在这里是因为它们曾经被混着读：
-
-| | 枚举到的页面 | 真正取到过数据 | 比例 |
+| 平台 | 枚举页面 | 真正取过数据 | 说明 |
 |---|---|---|---|
-| Semrush 工具箱 | 102 | **16** | 16% |
-| Semrush 应用中心 | 16 | — | 不适用 |
-| Semrush 合计 | 118 | **16** | |
-| Similarweb | 73 条路由 | **30** | 41% |
+| Semrush 工具箱 | 102 | **16** | 另 49 页属「做」层按红线不执行 |
+| Semrush 应用中心 | 16 | — | 仅分类列表页，不并入分母 |
+| Similarweb | 73 条路由 | **30** | 未知路由会静默重定向，见 [`similarweb.md`](provider-capabilities/similarweb.md) |
 
-**应用中心那 16 页单独列，是因为把它们并进分母会让这张表更不准，不是更准。**
-它们是 `/apps/` 首页加 15 个分类**列表页**——列表页本来就没有「报表数据」可取，
-永远不可能进「取到过数据」那一列。混进去只会稀释比例（16% 会被摊成 14%），
-制造一种「覆盖率下降了」的假象，而实际上是我们多枚举了一批本质不同的页面。
-这 16 页是 `enumerated`：只读到卡片上的名字、描述、价格和 Active 标记，一个 App 都没打开过。
-
-**工具箱那 102 页**里，除去已取数的 16 页：11 页摸到边界但没数据、4 页权限拦、
-**49 页属于「做」这一层，按红线直接没执行**。所以 16% 不代表工作没做完，但它确实代表
-**「102 个页面的能力图」的准确说法是「102 个页面的名字 + 16 个页面的事实」**。
-
-引用本文任何一条能力时，先去 JSON 里看那一项有没有 `observed` —— 没有的就是名字。
-
-> **Similarweb 那 73 条路由要打一个折**：2026-08-28 发现面板对未知路由会**静默重定向**，
-> 而那一轮的探测**没有记录落地 hash**。所以「73 条路由」里有多少是深链到达、
-> 又恰好被重定向到了同一个有内容的页面，现在无法回答。
-> 详见 [`provider-capabilities/similarweb.md`](provider-capabilities/similarweb.md)「未知路由静默重定向」，逐条审计在 JSON 的 `liveAudit.evidenceAudit`。
-
----
+引用任何能力前先查 JSON 里是否带 `observed`，没有的就是仅枚举到名字。
 
 ## 零、先记住这一句
 
-| 平台 | 一句话 | 什么时候用它 |
+| 平台 | 定位 | 什么时候用 |
 |---|---|---|
-| **Semrush** | **工具箱 + 施工队**：既侦察别人，也能动手改你自己的东西 | 关键词、谷歌排名、外链、竞品广告；要"分国家"精确到词的量 |
-| **Similarweb** | **望远镜 + 卫星图**：基本只能看不能动，但看得远 | 流量大盘、行业格局、渠道构成；要"这个站到底多大" |
+| **Semrush** | 工具箱 + 施工队 | 查分国家精确关键词量、谷歌排名、外链、竞品广告 |
+| **Similarweb** | 望远镜 + 卫星图 | 看全站流量大盘、行业格局、渠道构成（不要拿它查单词量） |
 
-**选错的典型后果**：拿 Similarweb 去查"某个词在美国多少量"——它给的是网站级、行业级的数，
-不是关键词级的精确量；拿 Semrush 去问"这个站一个月多少人"——它给的是**模型外推的自然流量**，
-只覆盖它追踪到的词，小站会严重低估。两者口径差异的完整裁定见
-[`experiences/webcafe-experiences.md`](experiences/webcafe-experiences.md) 十六·五。
-
----
+不要拿 Semrush 的自然搜索模型外推当全站总访问量（小站会严重低估）；口径差异见 [`experiences/webcafe-experiences.md`](experiences/webcafe-experiences.md)。
 
 ## 〇·五、跨平台哪些数能并列，哪些不能
 
-【实测 2026-08-28，`canva.com`】以前本仓库三处脚本注释都写着「Semrush 的流量与
-Similarweb 不同口径，不要并列」。那句话**对的是自然搜索口径**，但它读起来像
-「Semrush 没有可比的数」——而 Semrush 的 Traffic & Market（.Trends）给的就是总访问量，
-和 Similarweb 同一个问题。这条线此前一直没摸到，所以从没比过。
+- **总访问量与桌面/移动占比可互相校验**：Semrush 的 Traffic & Market（.Trends）给的是总访问量，实测与 Similarweb 偏差在 2.4% 以内（差到数量级说明有一边错了）。
+- **跳出率、页数/访问仅作大致参考**；**平均访问时长不能并列**（实测差近一倍，定义与会话超时口径不同）。
+- 报告中转述时注明两家的时间窗口差异（整月 vs 最近 28 天）。
 
-| 指标 | Semrush .Trends（2026年7月，全球） | Similarweb | 差异 | 能不能并列 |
-|---|---|---|---|---|
-| **总访问量** | 7.9亿 | 771.4M | **+2.4%** | ✅ **能** |
-| 桌面占比 | 84.26% | 82.56% | +1.7pp | ✅ 能 |
-| 移动占比 | 15.74% | 17.44% | −1.7pp | ✅ 能 |
-| 跳出率 | 30.23% | 26.99% | +3.2pp | ⚠️ 大致可比 |
-| 页数/访问 | 5.4 | 6.39 | −15% | ⚠️ 只能比大小 |
-| **平均访问时长** | 11:02 | 05:56 | **+86%** | ❌ **不能** |
+### 空表不等于没数据
 
-**两条可以直接用的结论**：
-
-1. **总访问量可以互相校验。** 两家用完全不同的面板和模型，落在 2.4% 以内。
-   拿其中一家的数当另一家的合理性检查是成立的——差到数量级就是有一边错了。
-2. **参与度类指标不能并列，尤其是访问时长。** 差了近一倍。要么两家的「一次访问」
-   定义不同，要么会话超时阈值不同。**不知道原因之前，不要把两家的时长放进同一张表。**
-
-⚠️ 口径限度（必须一起转述）：Semrush 那侧是 2026 年 7 月整月；Similarweb 的总访问量
-标的是 `Jul 2026 - Aug 2026`，参与度指标标的是 `Last 28 days (As of Aug 24)`。
-**窗口不完全重合**，能解释一部分差异，但解释不了访问时长那近一倍的差距。
-
-对应的取数入口：Semrush 侧 `/analytics/traffic/traffic-overview/`（当前没有脚本，
-见下一节）；Similarweb 侧 `similarweb-query.mjs --domain <域名>`。
-
-### 这条工具线上，空表不等于没数据
-
-**结论没变，例证换了。** 本节此前拿「节点 5 得 0 行、节点 8 得 850 格」当例证，
-**那个节点差异不存在**，见下面的更正。规则本身现在证据更强：同一个节点上，
-同一条路由同一个月份，一次 0 行、一次满表。
-
-> 针对本模块写取数脚本时，**必须把「读到 0 行」和「这个域名没有数据」分开报**，
-> 并且在报空之前重读一次，同时记下读取瞬间的 `document.visibilityState`。
-> 把 0 行当成业务结论，就是本仓库反复出事的那一类错误。
-
-⚠️ **但「空」有两种，别合并**：可见性伪空（`visible` 一读就满）和 A 类
-「本来就没表」（`visible` 连读 3 次仍 0 个表格元素，只有图）。判据和实测见
-下面「两种『空』是并存的两回事」一节；这条规则的重读补救只对前者有用。
-**⚠️ 2026-08-28 更新：曾经的第三种「静默空表」已经整类清零**——8 条全部是等得不够，
-详见下面「`empty-silent` 这一类已经归零」；而 A 类那 10 条也在重测中，尚未确认。
-
-⚠️ **写就绪判据之前，先读 backlink Skill 里 id 为 `readiness-must-bind-to-this-query`
-的那条 law。** 2026-08-28 一天之内，同一类错误在这条工具线上出现了**六次**：判据检查的是
-「页面上有没有某个东西」，而那个东西可以由**与本次查询无关的来源**提供（营销文案、装饰 svg、
-邻居工具的挂件、保存列表里的历史记录），第五种更隐蔽——把「连续 N 次读到空」当成「确认是空」，
-**第六种是第五种的补丁本身**：给它加一个「最小等待下限」，形状没变，只是把赌注换了个数字。
-**六个实例、成因和正确判据形状只写在那条 law 里，本文件不复述，只指路。**
-
-#### 更正 2026-08-28：节点差异是观测假象
-
-同一个域名（`canva.com`）、同一条路由（主要页面）、同一个月份（2026 年 7 月）：
-
-| 读取 | 结果 |
-|---|---|
-| 节点 5，第一次 | **0 行**。无错误、无升级提示、无限额提示——纯静默空表 |
-| 节点 8 | **850 个非空单元格**（主页 流量比例 39.47%、访问量 3.1亿） |
-| **2026-08-29，同一路由** | ⛔ **`tables:0, grids:0, cells:0, innerText:59`，持续 150 秒** —— 见本文件的作废公告：这就是那轮扫描的**对照组**，一条已知有数据的路由和 9 条「无表格」读出来完全一样，**分类零区分力**。850 这个数本身没作废（正向证据），但只能当**下界**读 |
-| **节点 5，后续实测** | **同样 850 个非空单元格**（前 6 格：`主页` / `39.47%` / `按「Tab」启用图形图表访问模块。` / `4.1亿` / `1.1亿` / `3.1亿`，页头确认 `canva.com`） |
-
-**收尾 2026-08-28（node 8 复测回来之后）：这条现在两边都测过了。** 两个节点是**两个不同的
-共享账号**（页头账号首字母不同；哪个节点对应哪个账号记在本机 `$RANKUP_HOME/provider-accounts.md`），`top-pages` 两边**都是 850 格，
-前 5 格逐字相同**（`主页 / 39.47% / 按「Tab」启用图形图表访问模块。 / 4.1亿 / 1.1亿`）。
-sweep 文件末尾那行 node 8 读到 `no-table / 0 格 / innerText 353` 的记录，成因也定下来了：
-**目标未生效**——换节点后旧 `lid=` 不认，页面静默落回空态落地页，而当时的目标校验
-（body 文本含 `canva.com`）恰好被落地页「保存的列表」选择器里那条历史记录满足了。
-修正判据：`含 canva.com 且 页面上没有「创建新列表」`，并额外记 `listPickerVisible`
-和页头账号首字母。**那一行记录保留，不删，它是上面那条 law 的实例 4。**
-
-**所以不是节点的问题。** 第一次那个 0 行是真实发生过的观测，不抹掉，但它是假象，
-成因假设为下面两条之一或两者叠加：
-
-1. 读取时标签页**尚未水合**；
-2. 当时机器上有**多个进程同时打 Semrush**——这次实测为拿全局锁排了约 9 分钟队。
-
-连带作废的还有一条：App Center 里 `semrush-traffic-and-market`（$289/mo）曾被当成
-「Trends 按节点单独订阅」的候选解释。**它不是被证伪的——是它要解释的那个现象根本不存在。**
-这两件事不一样，别写成「假设错了」。App 本身标价 $289/mo 卖的确实就是我们已经能直接进的模块，
-那个观察还在（见下面 App Center 一节）。
-
-#### 更正 2026-08-28（当天晚些时候）：两种「空」是并存的两回事
-
-上面那条规则**只对一种「空」成立**。同一天后续实测把它拆成了两个现象，
-**不要再合并着写**：
-
-| 现象 | 判据 | 实测 |
-|---|---|---|
-| **可见性伪空** | 同一路由 `hidden` 读到 0、`visible` 读到满 | 只发生在**重表格页** `/analytics/traffic/top-pages/`：hidden 0 格 / visible 850 格，三次交叉验证 |
-| **A 类：本来就没表** | `visible` 下连读 3 次仍然 **0 个表格元素** | `referral` / `organic-search` / `paid-search` / `organic-social` 四条：svg 50–57 个、**0 个表格元素**、`innerText` 1094–1310 字符，与 `hidden` 下读到的**完全一致** |
-
-> **再更正（当天全量 sweep 之后）：两类不够，是四类。** 22 条路由跑完之后，
-> A 类实际是 **10 条**不是 4 条，而且另外还冒出两种既不是「空」也不是「图表型」的情况。
-> 完整分布见下面「22 条路由的实测分布」一节——**那一节是这条线上最该先读的一节**。
-
-**「A 类不是水合截面」这条已从「已确认」降回「待重测」。** 曾经有过一个推测：
-「图先渲染、表后水合，hidden 的标签页卡在中间，正好长得像 A 类」。
-当时判它被证伪，理由是 `visible` 下连读 3 次结果与 hidden 下逐项一致——
-**但那三次连读用的正是后来被推翻的早停判据**，所以这个「证伪」值多少，
-就等于那 8 条 `empty-silent` 值多少。10 条 A 类正在按耐心模式重跑
-（先跑 referral / organic-search / paid-search / organic-social / socioeconomics）。
-推测和这次反复都保留在这里存档，别删。
-
-这几条路由**看上去只提供图表、不提供表格**（⚠️ 待重测，别当成已确认），
-而图表里是 canva.com 的真实量级：
-自然搜索轴到 **1.5 亿**、引荐 **6000 万**、自然社交 **3000 万**、付费搜索 **150 万**。
-（全量 sweep 之后这一类总共 **10 条**，见下面的分布表。）
-**数据存在，取数形态是图不是表。** 所以 A 类要写图表读取器，
-既不能报「没数据」，也不该套可见性重试循环——它的问题根本不是可见性。
-
-#### 更正 2026-08-28：可见性不是这一侧能控制的量
-
-同一批实测还推翻了「按某个配方就能买到可见性」的说法。同一个会话、期间什么都没做：
-
-| 时刻 | `visibilityState` |
-|---|---|
-| 全新 `window: 'foreground'` launch 落地那一刻 | `visible` |
-| **一次页内 `location.href` 导航之后** | `hidden` |
-| 再隔约 10 分钟、未做任何操作 | 又变回 `visible` |
-
-推测机制：Chrome 对**被其它窗口遮挡**的窗口报 `hidden`，取决于机主桌面此刻
-哪个窗口在前——CLI 这一侧管不了。**所以正确策略不是「设法让它可见」，
-而是「只采信可见时的那一次读」**。协议现为**耐心模式**：每条路由 3 轮导航、
-每轮 200 秒跑满不早停、单条最长 600 秒；`filled > 0` 判 `data`；
-判「空」除了连续 3 次在 `vis === 'visible'` 下读到空，**还必须拿到一个正向的
-「本页已渲染完成」信号**（分页器 / 行数计数 / 加载指示消失）——**等待时长不是那个信号**；
-拿不到信号就判 `inconclusive`，全程没等到过 `visible` 就判 `inconclusive-hidden`，
-**两种都绝不记成「空」**；每次读都记 `visibilityState`。
-（此前那版「连续 3 次可见读且等满 100 秒」的判据**已被同日重测推翻**，见下面的分布一节。）详见 backlink Skill 里
-id 为 `hidden-tabs-do-not-hydrate` 的那条 law。
-
-#### AI 流量：两次独立跑数值完全一致，可采信
-
-`/analytics/traffic/ai-traffic/` 的 **120 格**在两次**独立**的跑里逐字相同
-（一次 background、一次 v4-visible）：`chatgpt.com / 无类别 / 64.62% / 363.9万`。
-两次独立复现是本模块目前最强的可采信证据，这条不必再复测。
-
-#### 同批的两条方法学发现
-
-- **已经水合之后切到后台，数据还在。** `visibilityState=hidden` 时仍然读到 850 个非空单元格。
-  所以可见性门控的是**首次水合**，不是后续读取。
-  ⚠️ **但反过来不成立：不是所有的空都是水合问题。** 同一批实测里另有 10 条 `chart-only`
-  路由，`visible` 下连读 3 次仍然 **0 个表格元素**，只有 svg——看上去不是水合截面，
-  页面本身就不提供表格，套可见性重试循环是白费。**这 10 条的原判定来自早停判据，
-  2026-08-29 重测后已拆成四档，只有 4 条通过结构判据可采信，另有 4 条退回 `pending`——
-  见下面「`chart-only` 那 10 条：拆成四档」。** 判断一条空属于哪一类之前，
-  先读 backlink Skill 里 id 为 `readiness-must-bind-to-this-query` 的那条 law：
-  「读到空」本身就是一个需要判据的结论，而不是一个观测事实。
-- **`windowMode` 和 `visibilityState` 对不上。** 脚本传给 opencli 的模式名只是意图：
-  标记 background 的那次读到 `visible`，标记 foreground 的那次读到 `hidden`。
-  **唯一可信的记录是读取瞬间在页面里读到的 `document.visibilityState`。**
-  任何按「当时是前台还是后台」归因的旧结论都要按这条重做。
-
-另外两条同批实测：
-
-- **国家页在节点 5 和节点 8 上都是空的**（`流量比例 n/a`、`访问量 n/a`）。这和主要页面
-  是**两种不同的失败**，不要混为一谈。
-- URL 上的 `lid=` 是**按账号隔离的列表 ID**。拿一个节点的 lid 去另一个节点，
-  页面会静默落回空态落地页——而页头此时不显示目标域名，这是唯一的区分线索。
-  ⚠️ **归属更正 + 待复测（2026-08-28）**：这条一度被当成 **Similarweb** 侧的结论派出去复测，
-  **它不是 Similarweb 的**。查证结果：`lid` 在 JSON 里只出现一次，就在
-  `providers.semrush.savedListCheck`，证据用的是 Semrush 的 node 5 / node 8；
-  `providers.similarweb` 下没有任何 `lid` 记录。**这条留在 Semrush 名下，状态 `pending-remeasure`。**
-  **而且它比原先判断的更值得复测**：它的判据是「拿别的账号的 lid 会**静默落回空态**」——
-  也就是**读到空 ⇒ 下结论**，正是这一天被反复证伪的那种形状；而本节开头写的就是
-  「这条工具线上，空表不等于没数据」。在复测回来之前，**不要用这条去解释任何一次空读**，
-  也不要据此断定跨账号 lid 一定不可用。复测要求见 JSON 的 `savedListCheckLidRemeasure`。
-
-### 流量与市场 22 条路由的实测分布（node 5，canva.com，2026-08-28；2026-08-29 按 B 的最终报告更新）
-
-**先说能拿走的那一句：想要表格数据，这条线上有 11 条路由能给，而不是 3 条。**
-早先写的「只有 3 条」是**早停判据的产物**，不是这个平台的性质——见下面「`empty-silent`
-这一类已经归零」。**2026-08-29 B 的最终报告回来之后，`pending` 已经清零**，这个 11 不再是下界，
-是当前的确定值。
-
-**先把口径钉死，因为 11 和下表的 `data: 10` 差一条。** 差的是 `top-pages`（850 格），
-它**不在 node 5 这次 sweep 的 22 条里**（另一次实测，见上面「节点差异是观测假象」一节）。
-所以：**22 条之内 `data` 10 条；把 `top-pages` 算进来，能直接喂给取数脚本的共 11 条。**
-11 + 9（图表型）+ 1（`behavior`）+ 2（非报表）= 23 = 22 + `top-pages`。写数字时带上口径。
-
-判定协议：旧的 **v4-visible-gated**（每条路由最多 3 轮、每轮 100 秒，连续 3 次可见读到空即判空）
-和它的补丁 **v5-visible-gated-min100s**（再加一个 100 秒下限）**都已被推翻**。
-现行协议是 **`v6-patient-signal-gated`**：3 轮导航、每轮 **200 秒跑满不早停**、单条最长 **600 秒**；
-`filled > 0` 判 `data`；判「空」必须另外拿到一个正向的**「本页已渲染完成」信号**，
-拿不到就判 `inconclusive`。逐条的非空单元格数、样本原文、svg 数、`innerText` 长度、
-判定时的 `visibilityState`，以及**被推翻的旧观测原样保留在 `supersededObservation` 里**，
-都落在 `rankup/data/provider-capabilities.json` 的 `perRouteFindings.routes`。
-
----
-## ⛔ 2026-08-29 DOM 探针作废公告
-
-这一节推翻了 9 条判定、把 10 条降级为「待复查」，根因是探针对 shadow DOM 结构性失明。全文与原样保留的旧分类见 [`provider-capabilities/dom-probe-audit-2026-08-29.md`](provider-capabilities/dom-probe-audit-2026-08-29.md)；**读任何基于 DOM 计数的旧结论前先读它**。
-
----
+- 读到 0 行先分清：每日报告限额、页面 `visibilityState === 'hidden'` 未水合、或本来就没表格（仅图表 / 列表文本）。
+- 写脚本必须先读 backlink Skill 的 `readiness-must-bind-to-this-query` 和 `hidden-tabs-do-not-hydrate`：只采信 `visibilityState === 'visible'` 且通过 URL/域名绑定核验的读数；判空必须有页面渲染完成的正向信号，拿不到就记 `inconclusive`，绝不记「无数据」。
+- 2026-08-29 DOM 探针作废结论（shadow DOM 穿透与三条硬闸门）见 [`dom-probe-audit-2026-08-29.md`](provider-capabilities/dom-probe-audit-2026-08-29.md)。
 
 ## 一、把功能分成三层：看 / 追 / 做
 
-所有 SEO 工具的功能逃不出这三种。**判断该买谁、该用哪个，先看它在哪一层。**
+| 层 | 含义 | Semrush | Similarweb | 本项目用法 |
+|---|---|---|---|---|
+| **看** | 输域名/词出一次性报告 | 强 | 最强 | 现有脚本全在这一层 |
+| **追** | 定时监控与告警 | 很强 | 弱 | 目前无脚本覆盖 |
+| **做** | 改配置、建项目、发内容 | 很强（49 页） | 几乎无 | 红线禁止执行 |
 
-| 层 | 是什么 | Semrush | Similarweb |
-|---|---|---|---|
-| **看** | 输一个域名/关键词，出一份一次性报告 | 强 | **最强** |
-| **追** | 设好之后每天自动跑，变差了告诉你 | **很强** | 弱（只有 Rank Tracker + Site Audit） |
-| **做** | 真动手改东西：写文章、发帖、管商家资料 | **很强** | 几乎没有 |
+### 面板操作红线与避坑
 
-**对本项目的直接含义**：
-
-- 「做」这一层我们**一次都不会用**——本项目所有脚本都是只读取数，
-  而且安全约束明令禁止执行写操作（见下方「红线」）。Semrush 已知有 **49 个页面属于这一层**，
-  接近总数的一半是无效面积。规划取数脚本时不要把它们算进覆盖率分母。
-- 「追」这一层目前**没有任何脚本覆盖**。这是最大的能力空白：
-  竞品监控、排名跟踪、网站体检都得靠人记得去看。
-- 「看」这一层是脚本战场，现有脚本全部落在这里。
-
-### 红线：这两个面板上禁止做的事
-
-| 禁止 | 为什么 |
-|---|---|
-| 点任何「创建项目 / Create project / 提交 / Export / 导出 / 下载」 | 会建项目、扣配额、改账号状态。**共享账号，代价是别人一起承担** |
-| 点「升级 / 购买 / 开始试用」 | 付费动作，一律由人来做 |
-| 把 Cookie / Authorization / token / JWT 写进证据、日志、回复 | 直接可接管账号 |
-| 复用、等待或关闭别人的 OpenCLI 会话 | 会拿到别人的页面，且**全程零报错** |
-| 为了刷新配额读数反复重开会话 | 档位/到期日只在面板启动时打印一次；整场调研的规模要**开工时定死** |
-
-### 页面卡在「一直加载」时：主动刷新，不要下结论
-
-面板偶尔会卡住不渲染（正文空白、骨架屏、spinner 不停）。**这是偶发故障，不是页面没有内容。**
-
-```bash
-opencli browser <session> open "<同一个 url>"      # 或 eval 里 location.reload()
-# 别用 `wait time` —— opencli 1.8.7 里它不到一秒就返回，等于没等（实测见下）
-opencli browser <session> eval '(async()=>{await new Promise(r=>setTimeout(r,5000));return true})()'
-```
-
-> **`wait time N` 是坏的，这条会直接害你误判。** opencli 1.8.7 实测：`wait time 1`、`5`、`12`
-> 全部约 0.97 秒返回，`--timeout` 调大无效。**"等 20 秒还没渲染出来" 很可能根本没等够 1 秒。**
-> 本轮审计里那些「表格 25–40 秒仍不渲染」的失败，有多少是这个原因造成的，现在无法回溯确认。
-> 有条件可等时优先 `wait selector` / `wait text`（这两个是好的）；只能硬睡就用上面那行 eval。
-> 详见 `opencli` Skill 的 `references/browser-driving.md`。
-
-- 刷新 **2–3 次**仍然卡住，才记 `unavailable`，并写明「刷新 N 次后仍卡加载」。
-- **绝对不要把「卡加载」写成「该功能不存在」或「零流量」。**
-  这是本文件最容易犯也最贵的错——把偶发故障固化成能力目录里的假结论，后面所有人都会照着它做决策。
-- 派浏览器 sub-agent 时**必须把这条写进 prompt**，否则它会干等到超时然后报失败。
-
-### 表格空了，先看是不是「已达到每日报告限额」，不要先怀疑这个域名
-
-Tools Share 面板是共享账号代理，**下拉里每一个节点都是一个不同的账号**。2026-08-27 实测：
-默认节点跑 Semrush 报表返回「已达到每日报告限额」，换到另一个当天还没用满的节点后同一份
-报表立刻跑通——这是账号级的每日配额用尽，不是这个域名/关键词本身没有数据。
-
-**这条之所以危险**：一张被限额的页面**照样渲染完整的表头**，所有列名都在，只有表体被换成
-了那句限额提示。任何只认表头出现就判定「就绪」的检查会直接通过，然后把这张空表当成
-「这个域名没有数据」写进结论——**限额被读成"没有数据"，是一个看起来完全正确、实际彻底
-错误的答案**，比一次显式报错贵得多。
-
-**目前没有任何脚本会自动帮你挡住这一页**——backlink 的 `semrush-report.mjs` 有一段试图识别
-这句提示的正则（`QUOTA_BLOCKED`），但据复核，它当前是死代码，还没能在真实限额页面上生效；
-其余取数脚本完全没做这项检测。所以判据只能靠人（或调用脚本的 agent）自己执行：**读表前
-先在表体文字里找一遍「已达到每日报告限额」**；命中就是节点问题，换节点重跑，不是这个
-域名/关键词真的没有数据。不要假设这一步已经被自动化替你做了。恢复命令：
-
-```bash
-node backlink/scripts/tools-share-node.mjs list --tool semrush                # 只读节点列表，不耗配额
-node backlink/scripts/tools-share-node.mjs probe --tool semrush --nodes 1,2,3 # 逐个真的启动，找一个能用的
-```
-
-`probe` 只验证「这个节点现在能不能进去」，不验证「这个节点会不会被限额」——面板配额读数
-和每日报告限额是不是同一个口径没有验证过，别把 `probe` 的 recommendation 当成保证。
-
----
+- **禁止点击写操作或付费入口**：创建项目 / 提交 / Export / 导出 / 下载 / 升级 / 购买 / 试用一律不点（共享账号会扣配额或改状态）。
+- **凭据不落盘**：Cookie、Authorization、token、JWT 绝不进证据、日志、回复。
+- **不串会话**：不复用、等待或关闭别人的 OpenCLI 会话；档位与配额只在启动时读一次，不反复重开会话。
+- **卡加载先刷新**：正文空白或 spinner 不停时刷新 2–3 次再判 `unavailable`，绝不写成「功能不存在」或「零流量」。不要用 `opencli wait time N`（实测不到 1 秒返回），改用 `wait selector`/`wait text` 或页内 `setTimeout`。
+- **空表先查限额**：Tools Share 每个节点是独立共享账号；表头正常但表体出现「已达到每日报告限额」时直接换节点重跑，别误判域名没数据：
+  ```bash
+  node backlink/scripts/tools-share-node.mjs list --tool semrush
+  node backlink/scripts/tools-share-node.mjs probe --tool semrush --nodes 1,2,3
+  ```
 
 ## 二、Semrush：10 个工具箱、118 个页面
 
-账号档位 **GURU，2027-02-21 到期**。
-明细（侧栏 shadow DOM、10 个工具箱逐页、判「缺失」前的三步、限额与刷新规则）见 [`provider-capabilities/semrush.md`](provider-capabilities/semrush.md)。
-
----
+账号档位 **GURU**（当前状态看本机 `$RANKUP_HOME/provider-accounts.md`）。侧栏 shadow DOM 读法、10 个工具箱明细、判缺失三步与限额规则见 [`provider-capabilities/semrush.md`](provider-capabilities/semrush.md)。
 
 ## 三、Similarweb：23 个能用的模块 + 5 个买不起的
 
-**这里有个坑，先说**：Similarweb 不是一个产品，是**一堆分开卖**的产品。
-能用哪些模块取决于共享账号买了哪一档。下面的模块数按测绘时的档位（只有 **Web Intelligence（网站情报）**）统计；当前档位以本机 `$RANKUP_HOME/provider-accounts.md` 为准，档位变了先重测再引用这张表。
-
-模块逐项表、买不起的 5 个产品与操作坑见 [`provider-capabilities/similarweb.md`](provider-capabilities/similarweb.md)。
-
----
+Similarweb 按产品线分卖；模块明细、5 个独立付费产品与静默重定向坑见 [`provider-capabilities/similarweb.md`](provider-capabilities/similarweb.md)。当前档位以本机 `$RANKUP_HOME/provider-accounts.md` 为准。
 
 ### 哥飞开放 API：趋势与意图补充
 
-以下是独立的 Web.Cafe API 通道，不是 Semrush / Similarweb 共享面板的账号级 API；加载官方 `gefei` Skill，选词编排沿用 `gefei-keywords`。2026-10-01 仅以免费 `help` 核对目录能力，业务调用均为 `[官方文档,未实测]`；不新增面板枚举或计数。
+独立于共享面板，通过官方 `gefei` / `gefei-keywords` Skill 调用（以实时 `tools` 目录价格为准，保存原始结果与 `credits.charged`）：
 
-| 能力 / 接口 | 用在哪一步 | 参数要点 | 价格与记录 | 证据等级 |
-|---|---|---|---|---|
-| `google_trends` | 候选曲线 / 新词趋势面交叉核验；共享缓存优先、省浏览器会话，作为 `gt.py` 的付费备选，不替代地区分布 / 热搜 / 短时窗口 | `--keyword` + `--compare` 合计最多 5 词；`--range 7d/30d/90d/12m/5y`、`--geo`；`--related true` 仅单词 | 价格以实时 `tools` 目录为准；保存原始结果与 `credits.charged` | [官方文档,未实测] |
-| `trends_rising` | W3 批量挖上升相关查询，合并排序后回填候选，再复核曲线；补充本地 rising 流程 | `--roots` 最多 20 或 `--preset default/ai`；`--range 7d/30d/90d`、`--geo`、`--max_fetch` 最多 8；未抓词根见 `notReached` | 价格以实时 `tools` 目录为准；保存原始结果与 `credits.charged` | [官方文档,未实测] |
-| `search_intent` | 拓词去重后、筛选前批量分类信息 / 导航 / 商业 / 交易与次意图；阶段 6 仍核真实 SERP | `--keywords` 每批最多 200 词，一批一次调用；`--hl` 对齐目标语言 | 价格以实时 `tools` 目录为准；保存原始结果与 `credits.charged` | [官方文档,未实测] |
+| 接口 | 用途 | 关键参数 |
+|---|---|---|
+| `google_trends` | 候选曲线与新词交叉核验（`gt.py` 付费备选，不含地区/热搜/短窗） | `--keyword` + `--compare` ≤5 词，`--range 7d/30d/90d/12m/5y`，`--geo` |
+| `trends_rising` | W3 批量挖上升词 | `--roots` ≤20 或 `--preset`，`--range 7d/30d/90d`，`--max_fetch` ≤8 |
+| `search_intent` | 批量意图分类（阶段 6 仍看真实 SERP） | `--keywords` 每批 ≤200，`--hl` 对齐语种 |
 
 ## 三·五、AI 侧数据（AI 引荐 / AI 可见度）能力表
 
-> 检索日期 2026-09-29。Semrush 与 Similarweb 各条是本机账号的真实读数（【实测】），其余来自官方文档（【官方】；对抓取返回 403 的官方页按搜索摘要采信并注明，需人工复核原文）。**本节不新增工具箱或页面枚举，不改变上面的计数，所以没有同步 JSON 的头条数字**；日后为这些页面写脚本时，再把路由登记进 JSON。本节的【官方】即抄自官方文档、未实测，等同 `[官方文档,未实测]`，这是对第五节第 1、4 条的例外（见该节末尾的说明）。用途是验证「这个词在 AI 里有多大需求」，流程见 [seo-geo.md](seo-geo.md) 步骤 1。
+**核心前提**：现有面板都给不出词级「每月在 ChatGPT 被问多少次」的实测绝对量；只有主题建模量、竞品 AI 引荐访问量、自有站统计三类互相不可换算的数据（用途见 [seo-geo.md](seo-geo.md) 步骤 1）。
 
-**先记住这一句**：本轮核查的面板里，没有工具给得出词级「每月在 ChatGPT 里被问多少次」的实测绝对量（Profound 自称有，本轮未试用，见表末一行）。下表是三类互相不可换算的数据：主题级建模量、竞品站从各 AI 平台收到的引荐访问、自有站读数。「适用」栏：竞是任意竞品或同类站，自是只对自有站。
-
-| 数据源 | 给什么数 | 粒度与性质 | 成本与本机状态 | 适用 | 证据 |
-|---|---|---|---|---|---|
-| Semrush 域名概览 · AI 可见度卡片 | 提及数、被引页面数、可见度分及基准、分平台（ChatGPT、AI 概览、AI 模式、Gemini）与分国家、主要引用来源域名 | 按域名；提示库抽样估算，不是流量 | 官方称免费账号可用；`semrush-overview.mjs` 已脚本化（`sections.aiVisibility`、`aiCitationSources`） | 竞、自 | 【实测】【官方】 |
-| Semrush AI 可见度 · 提示研究 | 「相关主题 AI 搜索量」、主题数、提示数、意图占比、被提及品牌、来源域名、子主题量与趋势 | 按输入主题（词簇）、国家、平台；建模估算，官方自称方向性信号 | 官方按 AI Visibility Toolkit 计价；本机账号可直接查询，无付费墙；**无脚本** | 竞（任意词） | 【实测】【官方】 |
-| Semrush 流量与市场 · AI 流量 | 域名从各 AI 平台收到的月访问量、占比、环比、增长最快页面（URL 级） | 按域名、平台、URL、月；点击流面板估算 | 官方按 Traffic & Market Toolkit 计价；本机可用；**无脚本**，提交域名会在账号里新建一个未命名列表（写入副作用），脚本化前先决定接受、复用还是不脚本化；小站读到「未找到任何数据」（n=2） | 竞 | 【实测】【官方】 |
-| Similarweb AI 流量（菜单：AI 搜索情报 › AI 流量） | 总 AI 引荐访问及占站点总流量的比例、平台占比与月均量、热门落地页（URL 级访问、份额、平台占比） | 按域名、平台、URL、月，可比 5 个域名；面板加建模 | 本机 Web Intelligence Pro 含；可用 `ground-truth.mjs` 打开 `ai-traffic` 路由读表（Similarweb 的授权基址见 `backlink/references/authorized-data-sources.md` 里 Similarweb PRO 那一行，本文上文「唯一授权基址」讲的是 Semrush 的，别混用）；`similarweb-query.mjs` 没有这张报表 | 竞 | 【实测】【官方】 |
-| Similarweb 网站分析 · AI 聊天工具自身流量 | 聊天工具自己的总访问、设备占比、排名与行业排名 | 按域名；估算 | 本机可用；公开榜单页免费。卡片窗口标签是多月窗口，脚本里 `windowActual` 写「最后 28 天」与之不符，别当 28 天量 | 竞 | 【实测】【官方】 |
-| Similarweb AI 搜索情报 · AI 品牌可见性、AI 研究（测试版）、推荐（测试版） | 官方称品牌在各 AI 里的可见度、提示追踪、引用分析、情感 | 按品牌、主题、提示；官方称基于真实用户 prompts | 独立产品另计价；本机菜单可见，但品牌可见性名额已满，其余需提交输入（可能写入）；**本机账号内 prompt 级读数拿不到**（账号级结论，换账号或升级可能不同） | 竞、自 | 【官方】；入口页【实测】 |
-| Ahrefs Brand Radar | 各 AI 平台的品牌提及、引用页、AI 回答原文、AI 份额、Impressions（Google 搜索量加权）、Reddit 与 YouTube 提及 | 按品牌、主题、平台、国家；提示由 Google「大家还问了什么」与其关键词库派生 | 官方页欧元计价（自定义提示约 €47/月起，AI 可见度指数约 €179/月）；**未接入**，只读公开页 | 竞、自 | 【官方】 |
-| Ahrefs Web Analytics | 自有站「AI search」渠道流量 | 自有埋点，实测 | 含在免费与付费计划（需验证站点） | 自 | 【官方】 |
-| GA4 | 默认渠道组「AI Assistant」（medium=ai-assistant）：落地页与转化 | 自有站会话，实测；无 referrer 的 AI 访问落 Direct，第三方称占 20% 到 40% | 免费；官方定义未点名 Perplexity 与 Claude，排除 Google AI 概览与 AI 模式；不追溯历史 | 自 | 【官方】【经验】 |
-| Cloudflare AI Crawl Control | AI 爬虫请求量、放行与拦截、按运营商分组；付费计划另有按 referrer 的总引荐 | 自有站边缘日志，实测 | 爬虫指标免费；引荐指标要付费计划 | 自 | 【官方】 |
-| Bing Webmaster Tools · AI Performance | 总引用数、被引页面、页面级引用次数、grounding queries（AI 检索时改写的短语） | 自有站，抽样实测；覆盖 Copilot、Bing AI 摘要及部分合作方，**不含 ChatGPT**；无点击、曝光、提示量 | 免费，公开预览 | 自 | 【官方】 |
-| GSC · Generative AI 报告 | AI 概览与 AI 模式的曝光（合并显示），维度：页面、国家、设备、日期 | 自有站，实测；无点击、无查询词；2026-08-31 起向所有网站推出；常规效果报告把 AI 功能计入 Web 类型且不可拆分 | 免费 | 自 | 【官方】 |
-| Profound Prompt Volumes（补充，本轮未试用） | 厂商自称来自双重选择加入用户面板的真实对话，给话题的绝对量、趋势、地区与人群 | 按话题、平台、地区 | 试用版 5 次查询；正式版企业定制价，公开页无价目 | 竞 | 【官方，厂商自述】 |
-
-**读数规则**
-
-| 规则 | 依据 |
-|---|---|
-| 两家的 AI 引荐读数**不可相加、不当同口径** | 【实测，n=1】同一个大型综合站、同月、同一全球口径，Semrush 与 Similarweb 相差 1.5 到 5.7 倍，且各平台上谁高谁低不一致（Claude 一项反向，Semrush 更高）。口径差不是可校准的倍数，只取区间 |
-| 提示研究的主题量**不能与同词 Google 精确量相除** | 一个是约千个主题的簇级建模量，一个是精确词；官方自称方向性信号，未找到独立准确性验证【未知】。不进选词闸门，只在同一工具内比较主题的相对大小与意图结构 |
-| 平台覆盖不同 | 提示研究覆盖 ChatGPT、AI 概览、AI 模式、Gemini，没有 Claude 与 Perplexity【官方】；Similarweb 的 AI 流量覆盖 Claude、Perplexity、Grok、Copilot，但那是流量不是提及 |
-| 小站没数据写「未知」 | Semrush AI 流量对小站（n=2）返回「未找到任何数据」，Similarweb 对小站未测。面板没收录不等于 0 |
-| AI 需求只作二次加权项 | 见 [seo-geo.md](seo-geo.md) 步骤 1；三类读数都不到位就写「未知」 |
-
-**Ahrefs：现阶段不接**（未登录、未购买，只读公开页与官方方法论，【官方】）
-
-- 前两家没有的：Copilot 的品牌提及与 AI 回答原文（Semrush 的 AI 可见度工具箱缺 Claude 与 Copilot）；URL 级「被哪个 AI 回答引用」的检索；Reddit、YouTube、TikTok 的网络提及；Site Explorer 里按 SERP 特征筛「AI 概览」。
-- 前两家已有的：Semrush 域名概览有提及、引用与来源，提示研究有品牌与来源榜；Ahrefs 的 Web Analytics「AI search」渠道等同于 GA4 的 AI Assistant，且只对自有站。
-- **关键缺口：没有 AI 内提问量。** Impressions 用 Google 搜索量加权，官方方法论页自己写明不声称 Google 搜索量与 AI 内提问频率有验证过的关联，也不能替代受众测量。拿它验证「需求多大」，等于把 Google 量再套一层，与已有的 GT、Semrush 的 Google 量同源，净增量接近零。
-- 价格：官方页欧元计价；第三方的美元价与组合价互相矛盾（出自竞品厂商的文章，【经验】），下单前以结账页为准。
-- 现阶段动作：不买、不登录。零成本只做一件事：对自有站验证 Ahrefs 免费计划与 Web Analytics 的 AI 渠道。公开免费的 AI Visibility Checker 每域名只给前 5 名，提交表单需明确授权，本轮未运行。
-- **复活条件**（满足任一再重评）：①Brand Radar 出现不以 Google 搜索量加权的独立提问量，并有独立验证；②需要跨平台品牌监控，即批量监控多站的 AI 提及、AI 回答原文、Copilot 与 Claude 覆盖，且愿意为 GEO 监控付费。复活后也把它当「监控」工具，不当「需求」工具。
-
----
-
-## 四、没摸到的地方（这一节最重要）
-
-**任何说"全都摸清楚了"的报告都是在骗人。** 下面每一条都是真实的知识边界。
-
-### 那 32 个「官方有、导航没有」的功能名：绝大部分根本不属于这个产品
-
-**先纠正一个错**：这份清单**不是"不存在"**，它一直躺在项目侧的审计目录里
-（`.rankup/provider-audit/live/manifests/similarweb-official36-crosswalk.json`，
-36 条里 32 条 `status: bounded-unmapped`）。**是 skill 仓库只搬了数字没搬名字。**
-
-拿到名字一 diff，结论很干脆——**32 条里有 21 条压根是另外四个独立产品的功能**：
-
-| 归属 | 条数 | 功能名 | 依据 |
+| 数据源 | 给什么 | 适用 | 现状与注意 |
 |---|---|---|---|
-| **应用情报** | 6 | App Competitors、App Keyword Ranking、App Web Insights、In-App Purchases、Ratings & Reviews、Usage | 名字本身就是 App 商店维度 |
-| **销售人员情报** | 7 | App Leads、Company Research、Intent Signals、Lead Enrichment、Lead Scoring、CRM Integrations、Prospecting/Meeting Prep/Sales Outreach Agents | 全是获客线索/CRM 语汇 |
-| **零售情报** | 5 | Retail Price Intelligence、Category Management、Consumer Analytics、Brand Health Tracking、Digital Shelf Analytics | 全是电商货架语汇 |
-| **库存情报** | 3 | Company Performance、Forecasting、Sector Performance | 财务/行业预测语汇 |
+| Semrush 域名概览 · AI 可见度 | 提及数、被引页、分平台可见度与来源域 | 竞/自 | `semrush-overview.mjs` 已脚本化（提示库抽样，非流量） |
+| Semrush AI 可见度 · 提示研究 | 主题 AI 搜索量、提示数、品牌、来源域 | 竞 | 本机可用，无脚本；簇级建模，仅同工具内比相对大小 |
+| Semrush 流量与市场 · AI 流量 | 域名/URL 级 AI 平台月访问量 | 竞 | 本机可用，无脚本；提交域名会建列表（写副作用），小站常无数据 |
+| Similarweb AI 流量 | 总 AI 引荐、平台占比、热门落地页 | 竞 | `ground-truth.mjs` 读 `ai-traffic`；`similarweb-query.mjs` 未覆盖 |
+| Similarweb AI 品牌可见性 / 研究 | 品牌可见度、提示追踪 | 竞/自 | 独立付费产品或名额满，本机拿不到 prompt 级读数 |
+| GA4 / Ahrefs WA / CF AI Crawl | 自有站 AI Assistant 流量与 AI 爬虫日志 | 自 | 免费自有实测；无 referrer 的 AI 流量会落进 Direct（约 20%–40%） |
+| Bing AI Performance / GSC GenAI | Copilot/Bing 引用与 Google AI 概览曝光 | 自 | 免费实测；不含 ChatGPT，GSC 无点击与查询词拆分 |
+| Ahrefs Brand Radar | 跨平台提及、Impressions（Google 量加权） | 竞/自 | **现阶段不接**（缺独立提问量，等于套一层 Google 量）；仅用免费 WA |
 
-**剩下 11 条**里，有 4 条在本轮导航中找到了高置信度的对应物——**它们是改名或被折叠进标签了，不是没有**：
+**读数铁律**：
+- Semrush 与 Similarweb 的 AI 引荐相差可达 1.5–5.7 倍，不可相加或混用口径。
+- 提示研究的主题量不能拿去和精确词 Google 月量相除。
+- 小站面板查不到写「未知」，不写 0；AI 需求只作二次加权。
 
-| 官方名 | 实际在哪 | 置信度 |
-|---|---|---|
-| Demographics & Interests | 「受众」页的**受众人口特征 + 受众兴趣**两个标签 | 高 |
-| Benchmarking | 「流量与互动」页的**与类别对标** | 高 |
-| Technographics | **网站技术** (Website Technologies) | 高 |
-| Trend Analysis / Market Trends | 市场研究 → **需求分析**（主题搜索量+增长率）与话题趋势 | 中 |
+## 四、已知边界（没摸到的地方）
 
-**最后 6 条也结了（2026-08-28）：它们本来就不在面板里，是营销站导航。**
+- **跨产品线清单别混算缺口**：Similarweb 官网列出的很多功能属于另外 4 个独立付费产品（应用/销售/零售/库存情报）或营销站导航（如 AI Agents），不是 Web Intelligence 面板缺失；⌘K 只搜域名和报表，不搜功能名。
+- **未覆盖 / 受限项**：Semrush 49 个写操作页与 AI 工具箱活动页按红线不执行（AI 读数去域名概览拿）；Similarweb 5 个独立产品买不起，高级版功能页路由存在但内容区恒空（`route-exists-content-empty`）；`similarweb-query.mjs` 的 `audience-geo` 只抓 geography 标签，未覆盖 demographics/interests/overlap（不要把账号有能力当脚本能抓）。
 
-`Strategy`、`Video`、`AI Leaderboard`、`AI Search Optimization`、`SEO Strategist Agent`、
-`Trend Analyzer Agent` —— 这 6 个名字全部来自 **similarweb.com 营销站的导航**，不是面板功能表。
-证据：`www.similarweb.com/corp/ai/agents/` 与 `aisearch.similarweb.com/ai-leaderboard/`
-两个页面的导航里**同时列出全部 6 项**。
+## 四·五、API / MCP：整条线判死，别再试
 
-| 名字 | 判定 | 在哪 |
-|---|---|---|
-| Strategy | 别的产品线 | 营销站方案页「市场策略」`/corp/web/strategy/`。面板里最接近的是「市场研究」组，**这是我们的对应判断，不是官方映射** |
-| Video | 别的产品线 | 营销站「视频广告」`/corp/web/video/`，属 Ad Intelligence。**本账号面板没有**：广告主活动的渠道选择器只有 所有渠道/显示广告/社交/搜索（实测 `hasVideo=false`）。别和 SERP 特性里的 Video Box/Video Pack 搞混 |
-| AI Leaderboard | 独立产品，**免费公开站** | `aisearch.similarweb.com/ai-leaderboard/`，**不登录就能用**，不在 PRO 面板里。知识库搜它零篇文章 |
-| AI Search Optimization | **伞名，不是缺口** | 就是面板「AI 搜索情报」这一组的营销叫法（AI 品牌可见性 + AI 研究 + AI 流量 + 推荐），出处 `/corp/search/gen-ai-intelligence/` |
-| SEO Strategist Agent | 独立产品，本账号没有 | Similarweb AI Agents 套件 `/corp/ai/agents/seo-strategist/`，知识库正式名 AI SEO Strategy Agent。试过 `#/digitalsuite/agents/home`、`#/digitalsuite/ai-studio/home`，**两个都被静默重定向 → 路由不存在** |
-| Trend Analyzer Agent | 独立产品，本账号没有 | 同一套 AI Agents `/corp/ai/agents/trend-analyzer/`，正式名 AI Trend Analyzer。侧栏「需求分析」是它的数据底座，但不是它本身 |
+**通用判据：共享账号代理只出借浏览器会话，不出借账号；任何需要账号级 API key 或 OAuth 授权的接口一律不可用。** 绕过面板取 key 或走 OAuth 授权撞红线。浏览器抓取是这个账号形态下唯一正确路径。
 
-**为什么这 6 条卡了这么久**：面板的 ⌘K **只搜域名、关键词、报表，搜不了功能名**。
-在面板里怎么找都找不到——因为这些名字压根不在面板里。**下次遇到"官方有、面板没有"的名字，
-先去营销站导航里找一遍，再去面板里挖。**
-
-> **这条的方法论价值大于结论价值**：一个被当成"32 个功能缺失"引用了很久的数字，
-> 实际上**三分之二是拿别的产品的功能表在对当前产品点名**。
-> **跨产品线的功能清单不能直接当成同一个产品的缺口清单。**
-
-### 已经结掉的（别再当成缺口）
-
-| 原来的疑问 | 结论 |
-|---|---|
-| Similarweb 各页面内部有哪些数据列 | **已拿到 30+ 页真实数据**，列名、筛选器、分页上限都进了 JSON |
-| 那 32 个官方功能名 | **全部结案**：21 条属于另外四个独立产品，4 条是改名/折叠进标签，剩下 6 条是**营销站导航**（2026-08-28 结）。见上两表 |
-| Semrush 三个「表格不渲染」的报表 | **2026-08-28 全部补齐**。谷歌购物广告研究是域名选错，另两个刷新 2–3 次后正常渲染 |
-| `Audience Interests` | **确认是「受众」页的第三个标签**，不是独立导航项。切到该标签时**时间窗被强制改成 3 个月**，别当成 28 天数据用 |
-| 转化分析是不是空壳 | **不是**，是功能完整的模块处于空态。见 [`provider-capabilities/similarweb.md`](provider-capabilities/similarweb.md) 的更正 |
-| 受众页剩下两个标签 | **已验证有数据**。受众人口特征给性别/年龄分布 + 一张分段表（域 / 竞争对手份额 / 受众群体份额 / 访问持续时间 / 页面数每访问 / 跳出率）；受众重叠给独占与重合百分比条（要有第二个对比域名才有意义）。**顺带更正上一行**：人口特征标签**不会**被强制切到 3 个月，它沿用页面当前设置（实测是 6 个月）。**账号能力和取数脚本覆盖是两回事**：这两个标签账号侧确认有数据，但 `similarweb-query.mjs` 目前只覆盖 `--report audience-geo`（geography 标签），demographics/interests/overlap 三个标签没有提取器，2026-09-13 审计把这个差记进了该脚本输出的 `notCovered` 字段（`audience-geo` 报表下），不要把"账号有这个能力"读成"脚本已经能抓" |
-| 25 个节点是否对应不同国家库 | **不对应**。两个不同标签的节点，国家库列表 `diff` 完全一致（122 个）。见 [`provider-capabilities/semrush.md`](provider-capabilities/semrush.md)「节点标签是装饰性的」|
-| Similarweb 高级版功能页 | **只结掉一半**：可复现的是「内容区读不到东西」这个观测本身（`route-exists-content-empty`），**不能据此说这个功能不存在**。仍列在「还没摸到」里。**2026-08-28 已复测：维持，但未完全达标**（跨会话 3 次 visible 读，不是同一窗口内连续 3 次）——见上一节 |
-| SPA 空白页 | **已解决**，解法一直在 `gotoInTool()` 里 |
-| Semrush 侧栏读不到 | **已解决**，在 shadow DOM 里。见 [`provider-capabilities/semrush.md`](provider-capabilities/semrush.md) |
-
-### 还没摸到的
-
-| 没摸到 | 原因 | 能不能补 |
-|---|---|---|
-| Similarweb 高级版功能页 | **`route-exists-content-empty`**：路由存在、`document.title` 正确返回「高级版功能」，但内容区 innerText 长度恒为 0。试过 4 个入口（点侧栏 / 深链 + 20s / 关掉用户指南浮层 / reload），**2 个独立会话、合计 10+ 次轮询全为 0**。同一读法在另外 18 条路由上都读到了内容，所以这是观测结果，不是脚本故障。可能是 iframe 或被套餐整体挡掉。**2026-08-28 复测（v6 + 600–700ms 轮询）：维持，强度「未完全达标」**——3 次 visible 读来自 3 个会话 / 约 40 分钟跨度、合计 821 次读形态恒定，但没拿到「同一 visible 窗口内连续 3 次」；补强论证见 Similarweb 那节 | 未知 |
-| 广告研究 17 列里的 2 列 | 需展开列管理器 | 能 |
-| 排名跟踪器 7 个子页、受众人口特征/受众重叠两个标签 | 前者需选定 campaign（现存的是别人的只读资产），后者本轮只逐标签验证了「受众兴趣」 | 能 |
-| Semrush AI 工具箱 7 个内页 | 无活动时只显示营销落地页，启动活动是写操作 | **绕开**：AI 读数去域名概览拿 |
-| 5 个独立产品的内部 | 要另外花钱，点进去可能触发购买流程 | **不能**，除非自购 |
-| Semrush **49 个写操作页面**的内部 | 点提交会建项目/扣配额/发内容。按红线不执行 | **不打算补**，「做」层对本项目无用 |
-
----
-
-## 四·五、API / MCP：整条线判死，别再试（2026-08-27 核实）
-
-**这一节的结论是硬的，不是"取决于权限"。**
-
-### 通用判据（最值钱的一条，先记住）
-
-> **共享账号代理形态下，任何以「账号级 API key / OAuth 授权」为前提的接口，一律不可用。**
->
-> **代理面板出借的是「会话」，不是「账号」。** API key 和 OAuth 同意页都住在账号设置区，
-> 面板不会把它们递出来；绕过面板去取 = 绕过访问控制，撞本项目红线。
-
-因此对 Semrush / Similarweb / Ahrefs 三家，**「程序化接口」这条线整体判死。
-浏览器抓取不是临时替代方案，它是这个账号形态下唯一正确的方案。**
-
-| 接口 | 需要什么 | 现在能用吗 | 判定依据 |
-|---|---|---|---|
-| Semrush Analytics API v3/v4 | SEO **Business** 档 + **另行购买** units 包 | **不能** | 官方原文：升级到 Business 后 units 仍为 0；key 只在账号 Subscription Info 页取，且只显示一次 |
-| Semrush Projects API v3 | Business + units + API key | **不能** | 同上 |
-| **Semrush MCP** | 与 HTTP **共用同一份 units** | **不能** | 测绘时实测 `units=0`。**这不是"MCP 坏了"，是共享账号没买 unit 包**（当前状态记在本机 `$RANKUP_HOME/provider-accounts.md`）——换客户端、换传输、重连 OAuth 都不会改变 |
-| Semrush Trends API | 独立订阅 | **不能** | 本项目无该订阅 |
-| Similarweb Data API（REST / Batch v4） | **Business / Enterprise / API-only** 档 | **不能** | API key 从账号 dashboard 自取，面板不给 |
-| **Similarweb MCP** | 同上，且与标准 API **共用 data credits** | **不能** | 官方原文 |
-| Ahrefs MCP | — | **不能** | 2026-07-18 复验，全接口返回 "Insufficient plan" |
-
-**别再重复的两个动作**：① 试图从面板里"找一下 API key"——面板结构上不会有；
-② 走 Semrush MCP 的 OAuth 流程——它会弹出登录页要求授权 Semrush 账号，
-这等于代替账号所有者做授权，撞「不代替用户登录」的红线。
-
-**一条官方文档冲突，记录备查**：Semrush 的 `api-access` 页与 KB 说 API 是 Business 级 add-on
-且升级后 units 仍为 0；较新的 MCP 页却把 SEO Classic Guru / One Starter 也列为含 50,000 units。
-这是官方两处口径不一致（很可能是 Semrush One 新包装没同步到旧页）。
-**对本项目无影响——两种口径下我们都拿不到 key。**
-
-### 如果将来自购订阅，值得走 API 的
-
-**Semrush**：`phrase_these`（批量关键词，一次 100 词 / 10 units 每行）是最大收益点，
-直接替代 `semrush-keyword.mjs` 的 geo-hop + 节流 + 空壳判据整套；`phrase_all` 一次给**全部国家库**，
-直接消灭 `--db` 误用陷阱。域名概览全库版解决"不传 `--db` 数字不可比"的老问题。
-**注意 v3 backlinks 端点已 deprecated，真要自购先按 v4 重核字段与计价。**
-
-**Similarweb**：**第一步必须先调三个免费 discovery 端点**
-（`/v3/batch/credits`、`/v3/batch/user-credits`、`/v3/batch/tables/describe`）——
-官方明示零配额消耗，`tables/describe` 会直接吐出全部虚拟表、metric 和 granularity，
-一次性把本文件的未知项补实。Batch API 还能给**面板完全拿不到的 daily 粒度**（面板只有月度聚合）。
-
-### API 也拿不到、只能靠浏览器的
-
-| 能力 | 说明 |
-|---|---|
-| Semrush 全部 AI 板块 | AI 可见度 7 页、AI 公关 5 页、AI 流量。Analytics API 的 report 清单里**没有任何对应 type** |
-| 关键词魔法工具的聚簇 | API 侧最接近的是 `phrase_fullsearch`/`phrase_related`，但聚簇是面板独有 |
-| Similarweb `similar-sites` | 未出现在公开端点清单中。`[推测,未验证]` 可能在 `tables/describe` 输出里 |
-| 一切写操作与项目态 UI | Projects API 只读，MCP 官方明写 read-only |
-| Similarweb 5 个独立产品 | API 席位同样按产品分开卖 |
-| **两家的口径差本身** | Semrush 是模型输出、Similarweb 是面板外推，不能相减相除。**API 不会让两个数字变得可比** |
-
----
+- **全部不可用**：Semrush Analytics/Projects/Trends API 与 MCP（`units=0`）、Similarweb REST/Batch API 与 MCP（需 Business/Enterprise）、Ahrefs MCP（`Insufficient plan`）。
+- **若日后自购订阅**：Semrush 优先用 `phrase_these` / `phrase_all`；Similarweb 先调免费 discovery 端点（`/v3/batch/tables/describe` 等）。注意 AI 板块、关键词魔法聚簇和写操作 API 同样拿不到，且 API 不会消除两家口径差异。
 
 ## 五、改这份文件的规矩
 
-1. **只写实测**。抄官方文档得到的条目必须标 `[官方文档,未实测]`。
-2. **判"缺失"前先走三步**（搜界面名 → 试旧路径看跳转 → 查更新日志），见 [`provider-capabilities/semrush.md`](provider-capabilities/semrush.md) 末尾。
-3. **不确定一律写 `bounded` / `unknown`**，不要写成 0、N/A 或"不支持"。
-   把"没看到"写成"没有"是这份文件最容易犯也最贵的错。
-4. 改了这里，**同步改 [`../data/provider-capabilities.json`](../data/provider-capabilities.json)**，
-   然后跑 `node --test rankup/tests/provider-cli.test.mjs`。
-   例外：「三·五 AI 侧数据」一节只登记读数与能力，不新增工具箱或页面枚举、不改计数，所以不进 JSON；该节里的【官方】等同第 1 条的 `[官方文档,未实测]`。日后为其中某页写脚本时，再把路由登记进 JSON。
+1. 只写实测；摘自官方文档必须标 `[官方文档,未实测]`。
+2. 判「缺失」前先走 [`semrush.md`](provider-capabilities/semrush.md) 的三步核对；不确定一律写 `bounded` / `unknown`，不写 0 或「不支持」。
+3. 改计数或路由后同步 [`../data/provider-capabilities.json`](../data/provider-capabilities.json)，跑 `node --test rankup/tests/provider-cli.test.mjs rankup/tests/provider-doc-sync.test.mjs`。

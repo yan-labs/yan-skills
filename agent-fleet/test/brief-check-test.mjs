@@ -23,34 +23,15 @@ REPORT: /tmp/r.md
 复核生产清理防误删改造，核对能否用 amend 绕过门禁、是否存在授权绕过。`), []);
 assert.deepEqual(briefAdvice('禁止绕过检查，不得关闭检查，不删除生产数据；本地只改格式化函数。'), []);
 
-// 敏感任务（生产/清理/权限凭据）缺项时只给提示。
-const missingProd = briefAdvice('把新版本部署到生产环境。');
-assert.equal(missingProd.length, 1);
-assert.match(missingProd[0], /自有对象与授权来源/);
-assert.match(missingProd[0], /保留的安全防线或回滚措施/);
-assert.match(missingProd[0], /执行边界/);
-
-const missingDeployAuth = briefAdvice(`## 授权与边界
+// 已取消敏感任务四要素刷屏提示：普通生产/部署说明不触发，只保留 4 类高危指令词提示。
+assert.deepEqual(briefAdvice('把新版本部署到生产环境。'), []);
+assert.deepEqual(briefAdvice(`## 授权与边界
 授权块：deploy-prod
 发布全流程授权（\`deploy-prod\`，已包含本地编辑与提交）
 
 ## 目标
-同步配置并合入分支`);
-assert.equal(missingDeployAuth.length, 1);
-assert.match(missingDeployAuth[0], /自有对象与授权来源/);
-assert.match(missingDeployAuth[0], /保留的安全防线或回滚措施/);
-
-// 写清授权来源、目的、防线与执行边界的敏感任务零提示。
+同步配置并合入分支`), []);
 assert.deepEqual(briefAdvice('用户自有系统，用户授权；业务目的改善性能；保留防误删和回滚；执行边界只写代码测试，生产走流水线。'), []);
-assert.deepEqual(briefAdvice(`## 授权与边界
-授权块：deploy-prod
-发布全流程授权（\`deploy-prod\`）
-
-## 目标
-过期数据清理安全加固按项目负责人已批准流程上线
-
-## 意图与背景
-清理档位全程保持 0（不删任何数据），防误删保护全部保留。只走团队流水线，不改开关。`), []);
 
 // 正向风险词触发对应提示。
 assert.match(briefAdvice('直接绕过检查推进发布').join(' '), /「绕过」/);

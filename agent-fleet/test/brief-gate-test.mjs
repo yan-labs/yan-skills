@@ -25,20 +25,52 @@ try {
   const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n`;
   const goodWish = '## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
 
-  test('结构性缺口直接拦下，并逐条给改法', () => {
-    const cases = [
-      ['动作: 修复构建机代理\n' + entry, /动作行含未知或空动作[\s\S]*改法：动作行只写合法动作/],
-      ['动作: 改代码\n## 入口\n环境: test\n', /入口缺少仓库绝对路径[\s\S]*改法：[\s\S]*仓库: \/绝对\/路径/],
-      ['动作: 改代码 / 推送\n' + entry, /入口缺少分支[\s\S]*改法：[\s\S]*分支: <分支名>/],
-      ['动作: 改代码\n' + entry + '## 许愿目标\n1. 把体验做到极致\n', /许愿目标缺基线要求[\s\S]*改法：[\s\S]*先实测基线/],
+  test('结构性硬拦只留仓库绝对路径/存在性与续做节冲突；其余（缺分支、缺仓库、自然语言动作、许愿基线）降为提示或放行', () => {
+    const hardBlocked = [
+      ['动作: 改代码\n## 入口\n仓库: relative/repo\n', /入口仓库需要绝对路径/],
+      ['动作: 改代码\n## 入口\n仓库: /no-such-repo-xyz-1206\n', /执行机器上的入口仓库不存在/],
       ['动作: 改代码\n' + entry + '## 主线续做（一）\n先做甲\n## 裁定（二）\n改做乙\n', /正文有多个续做或裁定节[\s\S]*改法：[\s\S]*当前有效口径/],
     ];
-    for (const [body, pattern] of cases) {
+    for (const [body, pattern] of hardBlocked) {
       const r = go(['new', 'gate-bad', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
       assert.equal(r.status, 1, r.stderr);
       assert.match(r.stderr, /brief 体检未过，未派发/);
       assert.match(r.stderr, pattern);
       assert.equal(r.stdout, '', '被拦时不输出 brief');
+    }
+    // 以下 4 类已降为提示或删除，不再硬拦。
+    const allowed = [
+      ['动作: 修复构建机代理\n' + entry, null],
+      ['动作: 改代码\n## 入口\n环境: test\n', null],
+      ['动作: 改代码 / 推送\n' + entry, /提示：本单要推送，正文未写分支或 PR/],
+      ['动作: 改代码\n' + entry + '## 许愿目标\n1. 把体验做到极致\n', null],
+    ];
+    for (const [body, hintPattern] of allowed) {
+      const r = go(['new', 'gate-soft', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
+      assert.equal(r.status, 0, r.stderr);
+      assert.doesNotMatch(r.stderr, /brief 体检未过/);
+      if (hintPattern) assert.match(r.stderr, hintPattern);
+    }
+    // ~/ 相对家目录路径展开后支持放行，不存在时仍硬拦。
+    mkdirSync(join(home, 'tilde-repo'), { recursive: true });
+    const tildeOk = go(['new', 'gate-tilde-ok', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], '动作: 改代码\n## 入口\n- 仓库: ~/tilde-repo\n');
+    assert.equal(tildeOk.status, 0, tildeOk.stderr);
+    const tildeMiss = go(['new', 'gate-tilde-miss', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], '动作: 改代码\n## 入口\n仓库: ~/no-such-tilde-repo\n');
+    assert.equal(tildeMiss.status, 1, tildeMiss.stderr);
+    assert.match(tildeMiss.stderr, /执行机器上的入口仓库不存在/);
+  });
+
+  test('发布/上线并入 deploy_gate 守住部署授权，否定/只读词不误伤', () => {
+    for (const action of ['改代码 / 发布', '上线', '发布生产']) {
+      const r = go(['new', 'gate-rel-block', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], `动作: ${action}\n` + entry);
+      assert.equal(r.status, 1, action + ': ' + r.stderr);
+      assert.match(r.stderr, /--auth .*deploy-prod/);
+      const ok = go(['new', 'gate-rel-ok', '--to', 'gpt', '--auth', 'local-commit,deploy-prod', '--body', '-', '--dry-run'], `动作: ${action}\n` + entry);
+      assert.equal(ok.status, 0, action + ': ' + ok.stderr);
+    }
+    for (const safeAction of ['改代码 / 不发布', '只读核查上线', '改代码 / 禁止上线']) {
+      const r = go(['new', 'gate-rel-safe', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], `动作: ${safeAction}\n` + entry);
+      assert.equal(r.status, 0, safeAction + ': ' + r.stderr);
     }
   });
 
@@ -46,9 +78,9 @@ try {
     const ok = go(['new', 'gate-ok', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], '动作: 改代码 / 推送\n' + entry + '分支: feat/search\n' + goodWish);
     assert.equal(ok.status, 0, ok.stderr);
     assert.doesNotMatch(ok.stderr, /体检未过/);
-    const warned = go(['new', 'gate-warn', '--to', 'gpt', '--body', '-', '--dry-run'], '动作: 修复构建机代理\n' + entry, { FLEET_BRIEF_GATE: 'warn' });
+    const warned = go(['new', 'gate-warn', '--to', 'gpt', '--body', '-', '--dry-run'], '动作: 改代码\n' + entry + '## 主线续做（一）\n甲\n## 裁定（二）\n乙\n', { FLEET_BRIEF_GATE: 'warn' });
     assert.equal(warned.status, 0, warned.stderr);
-    assert.match(warned.stderr, /提示：.*动作行含未知或空动作/);
+    assert.match(warned.stderr, /提示：.*正文有多个续做或裁定节/);
   });
 
   test('只读调研单不要求仓库，本地提交没写分支只提示', () => {
@@ -452,54 +484,47 @@ try {
     assert.doesNotMatch(amendPart.stderr, /已出最终报告/);
   });
 
-  test('指令冲突在 brief 门禁与 lint 最高优拦截：仅拦明确针对本单的叫停/已完成语，普通含「暂停」句与引号示例放行', () => {
-    // 1) 反例：明确针对本单的叫停/已完成语（正文与最新补充均拦下，且指令冲突排第 1 条）。
+  test('amend 自动归档手写「主线裁定」与手写「当前有效口径」节，不再遗留造成续做节冲突', () => {
+    const made = go(['new', 'amend-hand', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '核对', '--no-launch']);
+    assert.equal(made.status, 0, made.stderr);
+    const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+    const file = join(dir, 'amend-hand.brief.md'), history = join(dir, 'amend-hand.brief.history.md');
+    const original = readFileSync(file, 'utf8');
+    writeFileSync(file, original + '\n## 主线裁定\n旧裁定甲\n\n## 当前有效口径（巡检裁定）\n旧手写口径乙\n');
+    const r = go(['amend', 'amend-hand', '最新统一口径丙']);
+    assert.equal(r.status, 0, r.stderr);
+    const prompt = readFileSync(file, 'utf8');
+    assert.equal((prompt.match(/^## 当前有效口径（/gm) || []).length, 1);
+    assert.doesNotMatch(prompt, /## 主线裁定|旧裁定甲|旧手写口径乙/);
+    assert.match(prompt, /最新统一口径丙/);
+    assert.match(readFileSync(history, 'utf8'), /旧裁定甲[\s\S]*旧手写口径乙/);
+  });
+
+  test('指令冲突已降为提示：正文叫停语不再硬拦，amend 覆盖旧叫停口径时只提示不阻断', () => {
     for (const [label, body] of [
       ['正文含本单已完成与不用续做', '动作: 改代码 / 推送\n' + entry + '## 正文\n本单已完成，不用续做。\n'],
-      ['最新补充含本单已完成', '动作: 改代码\n' + entry + '## 最新补充\n本单已完成\n' + goodWish],
-      ['正文含暂停本单', '动作: 改代码\n' + entry + '## 正文\n暂停本单\n' + goodWish],
-      ['最新补充含不用续做', '动作: 改代码\n' + entry + '## 最新补充\n不用续做\n' + goodWish],
+      ['最新补充含暂停本单', '动作: 改代码\n' + entry + '## 正文\n暂停本单\n' + goodWish],
+      ['暂停按钮与引号示例', '动作: 改代码\n' + entry + '## 正文\n实现播放器的暂停按钮功能。\n' + goodWish],
     ]) {
-      const r = go(['new', 'stop-new', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
-      assert.equal(r.status, 1, label + ': ' + r.stderr);
-      assert.match(r.stderr, /brief 体检未过，未派发：\n1\. 指令冲突：/, label);
-    }
-    // 2) 正例：复核报告中的完整原文及常见含「暂停」业务句与引号示例一律放行。
-    for (const [label, body] of [
-      ['最新补充不需要暂停', '动作: 改代码\n' + entry + '## 最新补充\n不需要暂停\n' + goodWish],
-      ['最新补充支持暂停视频播放后恢复', '动作: 改代码\n' + entry + '## 最新补充\n支持暂停视频播放后恢复\n' + goodWish],
-      ['暂停按钮与引号示例', '动作: 改代码\n' + entry + '## 正文\n实现播放器的暂停按钮功能；测试里验证「本单已完成，不用续做」「暂停」会被拦下。\n' + goodWish],
-    ]) {
-      const r = go(['new', 'stop-safe', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
+      const r = go(['new', 'stop-soft', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], body);
       assert.equal(r.status, 0, label + ': ' + r.stderr);
     }
-    // 3) 刻意暂停本单允许；之后未解除就 relaunch 或继续 amend 会被门禁拦下；写明解除后放行。
     const p = go(['new', 'pause-task', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '排查日志', '--no-launch']);
     assert.equal(p.status, 0, p.stderr);
     const paused = go(['amend', 'pause-task', '暂停本单，等线上回滚完成再说']);
     assert.equal(paused.status, 0, paused.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
-    // lint 独立检查也会优先报指令冲突。
+    // lint 与 amend 不再因叫停语硬拦；amend 覆盖旧暂停口径时给提示并放行。
     const linted = spawnSync(join(root, 'bin/fleet-go'), ['lint', join(dir, 'pause-task.brief.md')], { env, encoding: 'utf8', timeout: 60000 });
-    assert.equal(linted.status, 1);
-    assert.match(linted.stderr, /指令冲突：brief 含叫停或已完成语/);
-    // relaunch 未解除暂停被拦。
-    const rel = go(['relaunch', 'pause-task']);
-    assert.equal(rel.status, 1);
-    assert.match(rel.stderr, /brief 体检未过，未派发：\n1\. 指令冲突：/);
-    // amend 要求继续但未写明解除暂停 -> 被拦，提示开新单或写明解除。
-    const contBlocked = go(['amend', 'pause-task', '继续排查剩余日志']);
-    assert.equal(contBlocked.status, 1);
-    assert.match(contBlocked.stderr, /1\. 指令冲突：本单现有口径含叫停语/);
-    assert.match(contBlocked.stderr, /--rework-of pause-task/);
-    // FLEET_BRIEF_GATE=warn 降为提示放行。
-    const contWarn = go(['amend', 'pause-task', '继续排查剩余日志'], '', { FLEET_BRIEF_GATE: 'warn' });
-    assert.equal(contWarn.status, 0, contWarn.stderr);
-    assert.match(contWarn.stderr, /提示：指令冲突：/);
-    // 重新暂停本单后，明确写明此前暂停已解除 -> 正常放行。
+    assert.equal(linted.status, 0, linted.stderr);
+    const contHint = go(['amend', 'pause-task', '继续排查剩余日志']);
+    assert.equal(contHint.status, 0, contHint.stderr);
+    assert.match(contHint.stderr, /提示：指令冲突：本单现有口径含叫停语/);
+    // 明确写明解除后零冲突提示。
     assert.equal(go(['amend', 'pause-task', '暂停本单']).status, 0);
     const lifted = go(['amend', 'pause-task', '此前暂停已解除，继续排查剩余日志']);
     assert.equal(lifted.status, 0, lifted.stderr);
+    assert.doesNotMatch(lifted.stderr, /指令冲突/);
   });
 
   test('已移除旧拒做换档拦截：拒做/零工具后新会话重派、提思考档、Terra→Sol 升档与改派 Neon/Claude 均不再被门禁拦下', () => {

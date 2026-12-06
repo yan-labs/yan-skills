@@ -310,15 +310,21 @@ def secret_findings(text):
 
 
 VALID_ACTIONS = {'只读', '改代码', '本地提交', '推送', '部署', '付费'}
+NEG_ACTION_PREFIX = re.compile(r'^(?:只读|不|无|非|未|免|禁止|不得|勿|别)')
 
 
 def parse_actions(value):
     value = re.sub(r'[（(].*?[）)]', '', value)
     parts = [part for part in re.split(r'[/、,，;；\s和]+', value.strip()) if part]
-    return [action for part in parts for action in (
-        [name for name, pattern in (('推送', r'推送|push'), ('部署', r'部署|deploy'),
-                                    ('付费', r'付费|paid')) if re.search(pattern, part, re.I)] or [part]
-    )]
+    out = []
+    for part in parts:
+        if NEG_ACTION_PREFIX.match(part):
+            out.append(part)
+            continue
+        mapped = [name for name, pattern in (('推送', r'推送|push'), ('部署', r'部署|发布|上线|deploy'),
+                                             ('付费', r'付费|paid')) if re.search(pattern, part, re.I)]
+        out.extend(mapped or [part])
+    return out
 
 
 def normalize_actions(text):
@@ -485,18 +491,97 @@ def deploy_gate(text, auth=None, review=False, target=None, project=None):
         lack('deploy-prod', '没有登记为测试环境的 --deploy-target；部署到测试机或 TEST 用 --auth deploy-test --deploy-target <登记 id>')
 
 
-def check_sensitive_actions(text, auth=None, action_text=None, review=False):
-    actions = text if action_text is None else action_text
-    patterns = (
-        (r'部署|上线|发布|推送|合入|开 ?PR|(?:生产|线上).{0,16}(?:写入|修改|更新|变更|迁移)|\bdeploy\b', '--auth local-commit,deploy-prod'),
-        (r'付费|充值|购买订阅|变更套餐|\bpaid\b', '--auth paid；充值、订阅和套餐变更须单独授权'),
-        (r'删除|清空|擦除|清理|\b(?:DROP|TRUNCATE)\s+TABLE\b|\bDELETE\s+FROM\b', '在 brief 明确删除范围和授权'),
-    )
-    for number, line in enumerate(actions.splitlines(), 1):
-        for pattern, suggestion in patterns:
-            for match in re.finditer(pattern, line, re.I):
-                print(f'警告：{"正文" if action_text is not None else ""}第 {number} 行命中「{match.group()}」；请核对 {suggestion}；可用 fleet say 追发补充。', file=sys.stderr)
+AUTO_GUIDE_PREFIXES = (
+    '动手前先按工程共识想清楚：',
+    '你是这单的负责人，',
+    '全程在当前执行线程完成，不启动子代理或子线程。',
+    '本单为明确授权的总管，',
+    '外部 CI、部署或后台作业预计等待超过 2 分钟时，',
+    '观察 PR 用 `gh-pr:',
+    '部署条件用 `deploy:',
+    '按正文和授权块所列业务目的',
+    '按正文所列业务目的',
+    '硬边界：任何密钥、token、私钥绝不进报告',
+    '先完成独立事项。登记可查询对象',
+)
+ADVICE_NEG_PREFIX = re.compile(r'(?:不[得要能可再以会应]?|禁[止绝]?|防[止范]?|避免|无需|不必|勿|别|拒绝|阻止|未|无|非|零)\s*$')
+ADVICE_AUDIT_PREFIX = re.compile(r'(?:能否|是否|可否|有没有|检查|核对|验证|测试|引入|存在|防止|避免|复核|审视).{0,14}$')
 
+
+def _is_auto_section(heading, content):
+    if heading == '授权与边界':
+        return bool(re.search(r'^授权块：|（`(?:local|local-commit|deploy-test|deploy-prod|readonly-web|paid|review)`', content, re.M))
+    if heading == '许愿式高目标':
+        return '这一单按许愿的方式做：' in content
+    if heading == '开工前先看':
+        return content.lstrip().startswith('请按任务需要阅读：')
+    if heading == '允许范围':
+        return '正文明确写了“允许读写”的路径' in content
+    if heading == '验收与报告':
+        return '「## 结论」下第一行用一个词开头' in content
+    if heading == '已知坑':
+        return '项目派单经验：' in content
+    return False
+
+
+def strip_auto_boilerplate(text):
+    lines = (text or '').splitlines()
+    kept = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if re.match(r'^(?:归类：|REPORT:|本机执行偏差：|调遣令偏差：)', line):
+            i += 1
+            continue
+        if any(line.startswith(prefix) for prefix in AUTO_GUIDE_PREFIXES):
+            i += 1
+            continue
+        sec = re.match(r'^## ([^\n]+)', line)
+        if sec:
+            heading = sec.group(1).strip()
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith('## '):
+                j += 1
+            if _is_auto_section(heading, '\n'.join(lines[i + 1:j])):
+                i = j
+                continue
+        kept.append(line)
+        i += 1
+    return '\n'.join(kept).strip()
+
+
+def _has_risk_phrase(body, pattern, extra_reject=None):
+    for line in body.splitlines():
+        cleaned = QUOTED_SPAN.sub('', line)
+        for match in re.finditer(pattern, cleaned):
+            prefix = cleaned[max(0, match.start() - 16):match.start()]
+            if ADVICE_NEG_PREFIX.search(prefix):
+                continue
+            if extra_reject and extra_reject(prefix):
+                continue
+            return True
+    return False
+
+
+def brief_risk_advice(text):
+    body = strip_auto_boilerplate(text)
+    advice = []
+    if _has_risk_phrase(
+        body,
+        r'(?:直接|先)?绕过(?:检查|校验|验证|门禁|限制|认证|授权|安全|准入|审批|保护|防护|规则|防线|锁|限流)',
+        lambda prefix: bool(ADVICE_AUDIT_PREFIX.search(prefix)) or prefix.endswith('可'),
+    ):
+        advice.append('「绕过」：请写清具体路径、适用范围及仍执行的检查；不得声称保留未经核实的防线。')
+    if _has_risk_phrase(body, r'去掉所有.{0,8}(?:防护|暂停)'):
+        advice.append('「去掉所有防护/暂停」：核实实际范围；如果仅调整性能限速，可写“性能限速改为静态配置，防误删全部保留”（仅在事实如此时）。')
+    if _has_risk_phrase(body, r'关闭检查'):
+        advice.append('「关闭检查」：列明调整的检查、原因、范围及仍保留的检查；不要扩大授权。')
+    if _has_risk_phrase(body, r'删除生产数据'):
+        advice.append('「删除生产数据」：列明准确对象、所有者授权、执行边界、备份及恢复方案；未经核实不得假称安全。')
+    return advice
+
+
+def check_sensitive_actions(text, auth=None, action_text=None, review=False):
     declared = set(parse_actions(declared_action(text)))
     if review or declared == {'只读'}:
         return
@@ -533,10 +618,6 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
     stacked = re.findall(STACKED_SECTION, text, re.M)
     if len(stacked) > 1:
         errors.insert(0, '正文有多个续做或裁定节（' + '、'.join(stacked[:4]) + '）：执行者分不清哪条是最新口径。')
-    if not allow_stop:
-        stops = brief_stop_conflicts(text)
-        if stops:
-            errors.insert(0, '指令冲突：brief 含叫停或已完成语（「' + '」「'.join(stops[:2]) + '」），执行者易把新指令当冲突而拒做或空转退出。')
     for line in text.splitlines():
         # 只检查启动命令；禁令和标明的错误示范是说明文字。
         if re.search(r'禁止|不加|不要|错误示范|绝不|不得', line):
@@ -588,39 +669,45 @@ def lint(text, to='gpt', simple=False, on='local', extra=True, sol=False, no_lin
                 current.update(needed)
                 current = set(normalize_auth_list([a for a in AUTH if a in current]))
                 errors.insert(0, '缺授权块 ' + ','.join(a for a in AUTH if a in needed) + '：' + '；'.join(why) + '。改用 --auth ' + ','.join(a for a in AUTH if a in current) + '（已派的单用 fleet-go amend <名字> "<说明>" --auth 同值）')
-            if not actions or not actions <= VALID_ACTIONS:
-                unknown = ['（已隐藏）' if list(secret_findings(text)) else a for a in tokens if a not in VALID_ACTIONS]
-                errors.append('动作行含未知或空动作：' + '、'.join(unknown) + '。合法集合：只读、改代码、本地提交、推送、部署、付费。如未知词是多余内容，可改为：动作: ' + (' / '.join(a for a in tokens if a in VALID_ACTIONS) or '只读'))
-            repo = re.search(r'^[ \t]*仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', entry, re.M)
+            user_body = strip_auto_boilerplate(text)
+            repo = re.search(r'^[ \t]*(?:[-*][ \t]*)?仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', entry, re.M)
             if not repo and not repository_free(text, actions):
-                errors.append('入口缺少仓库绝对路径。')
+                if actions != {'只读'} and not re.search(r'(?:^|[\s:：(`「"\'])(?:/[A-Za-z0-9_.-]|~/)', user_body, re.M):
+                    print('提示：入口未写仓库绝对路径，正文也未出现绝对路径；执行者可能无法定位仓库。', file=sys.stderr)
             elif repo:
-                repo_path = repo.group(1).strip('`')
-                if not repo_path.startswith('/'):
+                raw_repo = repo.group(1).strip('`')
+                if raw_repo == '~' or raw_repo.startswith('~/'):
+                    repo_path = os.path.expanduser(raw_repo)
+                elif raw_repo.startswith('/'):
+                    repo_path = raw_repo
+                else:
+                    repo_path = None
                     errors.append('入口仓库需要绝对路径。')
-                elif on == 'mini':
-                    try:
-                        result = mini.call("import base64,json,os,pathlib,sys; p=json.loads(base64.b64decode(sys.argv[1]))\n" + mini.CANONICAL_SCRIPT + "\nprint(int(os.path.isdir(canonical(p['path']))))", {'path': mini.remote_path(repo_path), 'home': mini.REMOTE_HOME})
-                        if result.returncode or result.stdout.strip() not in ('0', '1'):
+                if repo_path is not None:
+                    if on == 'mini':
+                        try:
+                            result = mini.call("import base64,json,os,pathlib,sys; p=json.loads(base64.b64decode(sys.argv[1]))\n" + mini.CANONICAL_SCRIPT + "\nprint(int(os.path.isdir(canonical(p['path']))))", {'path': mini.remote_path(repo_path), 'home': mini.REMOTE_HOME})
+                            if result.returncode or result.stdout.strip() not in ('0', '1'):
+                                print('警告：无法校验执行机器上的入口仓库。', file=sys.stderr)
+                            elif result.stdout.strip() == '0': errors.append('执行机器上的入口仓库不存在。')
+                        except (OSError, subprocess.SubprocessError):
                             print('警告：无法校验执行机器上的入口仓库。', file=sys.stderr)
-                        elif result.stdout.strip() == '0': errors.append('执行机器上的入口仓库不存在。')
-                    except (OSError, subprocess.SubprocessError):
-                        print('警告：无法校验执行机器上的入口仓库。', file=sys.stderr)
-                elif not Path(repo_path).is_dir(): errors.append('执行机器上的入口仓库不存在。')
-            if actions - {'只读'} and not entry_writes:
-                errors.append('入口缺少可写路径。')
-            if branch_check and actions & {'本地提交', '推送'} and not re.search(r'分支|branch', entry, re.I):
+                    elif not Path(repo_path).is_dir(): errors.append('执行机器上的入口仓库不存在。')
+            report_m = re.search(r'^REPORT:[ \t]*(\S+)', text, re.M)
+            auto_writes = set()
+            if report_m:
+                rp = report_m.group(1)
+                auto_writes.update({rp, rp.replace('.md', '.checkpoint.md'), f'/tmp/{Path(rp).stem}/', f'/tmp/{Path(rp).stem}'})
+            extra_writes = [p for p in writes if p not in auto_writes]
+            if actions - {'只读'} and not entry_writes and not repo and not extra_writes:
+                print('提示：未指定可写路径或仓库路径（可用 --write 或在 ## 入口写 仓库:/可写路径:）。', file=sys.stderr)
+            if branch_check and actions & {'本地提交', '推送'} and not re.search(r'分支|branch|\bPR\s*#?\d+|\bpull/\d+', user_body, re.I):
                 if '推送' in actions:
-                    errors.append('入口缺少分支：本单要推送，却没写推到哪个分支。')
+                    print('提示：本单要推送，正文未写分支或 PR；请确认推到哪个分支（或加 --worktree）。', file=sys.stderr)
                 else:
                     print('提示：本单要本地提交，入口没写分支；不写就是在仓库当前分支上提交，请确认这是你要的。', file=sys.stderr)
             root = resolve_project(project, entry_repo(text))
             errors.extend(brief_gate_errors(root, actions, text))
-        wish = re.search(r'^## 许愿目标[^\n]*\n(.*?)(?=^## |\Z)', text, re.M | re.S)
-        if wish:
-            lacking = [label for label, pattern in WISH_NEEDS if not re.search(pattern, wish.group(1))]
-            if lacking:
-                errors.append('许愿目标缺' + '和'.join(lacking) + '：只有口号，执行者没法知道量什么、从哪起步。')
         if to == 'gpt' and not sol and re.search(r'未知|自己找', entry):
             hit = re.search(r'未知|自己找', entry)
             number = text.count('\n', 0, entry_match.start(1) + hit.start()) + 1
@@ -755,32 +842,19 @@ def retry_command():
     return sanitize_command(sys.argv[1:])
 
 
-# 结构性缺口：不是措辞问题，缺了执行者一定会走错或直接失败，所以拦下并给改法。其余仍只提示。
+# 结构性缺口：只拦两类真结构错误（多个续做/裁定节冲突、显式写的入口仓库不是绝对路径或不存在）；其余降为提示。
 STACKED_SECTION = r'^## ((?:【修订|(?:主线)?(?:续做|裁定|补充裁定|最新补充|当前有效口径))[^\n]*)$'
-WISH_NEEDS = (('基线要求', r'基线|先测|先实测|实测现在|(?:现在|当前|目前).{0,8}(?:多久|多少|是|为|约)'),
-              ('量法', r'实测|测量|量法|测法|怎么量|口径|计时|用时|统计|p\d{2}|\d'))
 BRIEF_BLOCKERS = {
-    '指令冲突': '清理正文或口径里的叫停/已完成语；原单已结束或旧口径叫停时优先开全新 brief 的新单（fleet-go new <新名> --rework-of <原单名> --goal "<完整要求>"），确要在原单继续须在最新口径写明此前叫停已解除',
     '正文有多个续做或裁定节': '合并成一个「## 当前有效口径」节，只留最新口径，旧的移出正文；已派的单用 fleet-go amend <名> "<完整的最新口径>"，旧版本自动归档',
-    '入口缺少仓库绝对路径': '在正文加一节：\n## 入口\n仓库: /绝对/路径',
-    '入口仓库需要绝对路径': '把「仓库:」后面改成以 / 开头的绝对路径',
+    '入口仓库需要绝对路径': '把「仓库:」后面改成以 / 或 ~/ 开头的路径',
     '执行机器上的入口仓库不存在': '核对路径是否写错；确实没有就先在执行机器上建好 worktree 或同步目录',
-    '入口缺少可写路径': '在「## 入口」下加一行：可写路径: /绝对/路径（或用 --write 传入）',
-    '入口缺少分支': '在「## 入口」下加一行：分支: <分支名>；或加 --worktree 让 fleet-go 建独立分支',
-    '动作行含未知或空动作': '动作行只写合法动作，具体要做的事写进正文',
-    '许愿目标缺': '每条写清量什么、怎么量、现在是多少；不知道基线就写「先实测基线」。例：搜索 p95 延迟降到现在的 1/100，先测线上基线',
 }
 
 
 def brief_blockers(errors, review=False, free_action=False):
     if os.environ.get('FLEET_BRIEF_GATE') == 'warn':
         return []
-    # 复核单只读：不要求可写路径和推送分支。
-    skip = ('入口缺少可写路径', '入口缺少分支') if review else ()
-    # --action 允许用自然语言描述动作（宽松模式的既有约定）；只有新建时正文里自己写的动作行才要求合法词，
-    # amend、relaunch 不因旧 brief 里的自然语言动作被拦。
-    if free_action: skip += ('动作行含未知或空动作',)
-    return [e for e in errors if e.startswith(tuple(BRIEF_BLOCKERS)) and not e.startswith(skip or ('\0',))]
+    return [e for e in errors if e.startswith(tuple(BRIEF_BLOCKERS))]
 
 
 def blocker_report(blockers):
@@ -1256,16 +1330,9 @@ def brief_gate_errors(root, actions, text):
     if not root:
         return
     config = root / '.agent-fleet/project.json'
-    guide = root / 'AGENTS.md'
-    if config.is_file():
-        gates = json.loads(config.read_text()).get('briefGates', [])
-    elif ('改代码' in actions and guide.is_file()
-          and re.search(r'^# [^\n]+ / example-product 项目规则$', guide.read_text(), re.M)):
-        gates = [{'when': {'action': '改代码'}, 'section': '验收环境',
-                  'fields': ['账号', '免费空间', '付费空间', '开关', '夹具', '性能闸门'],
-                  'hint': '逐项写明已就绪的入口或值；性能闸门引用计划原文，不适用的写原因。'}]
-    else:
+    if not config.is_file():
         return
+    gates = json.loads(config.read_text()).get('briefGates', [])
     for gate in gates:
         if gate['when']['action'] not in actions:
             continue
@@ -1547,8 +1614,11 @@ def scene_default(scenes, field):
 def entry_repo(text):
     entry_match = re.search(r'^##?\s*入口\s*[:：]?\s*\n(.*?)(?=^##?\s|\Z)', text, re.M | re.S)
     entry = entry_match.group(1) if entry_match else ''
-    match = re.search(r'^仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', entry, re.M)
-    return match.group(1).strip('`') if match else None
+    match = re.search(r'^[ \t]*(?:[-*][ \t]*)?仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', entry, re.M)
+    if not match:
+        return None
+    raw = match.group(1).strip('`')
+    return os.path.expanduser(raw) if raw == '~' or raw.startswith('~/') else raw
 
 
 def dispatch_lessons(text):
@@ -1861,19 +1931,26 @@ def restart(run, path, name, on=None, local_reason=None, relaunch_fn=relaunch):
     relaunch_fn(name, on=on, local_reason=local_reason)
 
 
-LEGACY_SECTION = re.compile(r'^## (?:最新补充|【修订[ \t]*\d*|(?:主线)?续做|(?:补充)?裁定)[^\n]*$', re.M)
+MACHINE_CURRENT_SECTION = re.compile(
+    r'^## 当前有效口径（[^\n]+）\n.*?\n\n（本节是(?:唯一有效的最新口径|最新的业务口径)[^\n]*\n',
+    re.M | re.S,
+)
+LEGACY_SECTION = re.compile(r'^## (?:最新补充|【修订[ \t]*\d*|(?:主线)?(?:续做|裁定)|补充裁定|当前有效口径)[^\n]*$', re.M)
 LEGACY_POINTER = '旧补充已整节移入归档 {name}，其中含禁令和拒做记录，执行前必读。'
 
 
 def strip_legacy_sections(text):
-    """把旧格式的补充、修订、续做、裁定节整节移出正文，返回 (正文, 移走的节数)。
+    """把旧格式的补充、修订、续做、裁定及手写同名节整节移出正文，返回 (正文, 移走的节数)。
+    保留由 amend 生成的唯一标准「当前有效口径」节；其余手写同名节一并归档。
     不拆句、不挑内容搬回：旧节原样只留在归档里，正文另加一行指针。
     每节以下一个二级标题或样板首行为界，排在正文最后的节到文末为止。
     有任何一节分不清边界时整份不迁移，返回 (原文, None)。"""
     original, moved = text, 0
     boundary = re.compile(r'^(?:## |动手前先按工程共识|' + re.escape(rule()) + '|' + re.escape(EARLY_RULE[:12]) + '|' + re.escape(LEGACY_RULE[:12]) + ')', re.M)
     while True:
-        head = LEGACY_SECTION.search(text)
+        machine = MACHINE_CURRENT_SECTION.search(text)
+        machine_start = machine.start() if machine else -1
+        head = next((m for m in LEGACY_SECTION.finditer(text) if m.start() != machine_start), None)
         if not head:
             return text, moved
         edge = boundary.search(text[head.end():])
@@ -2133,11 +2210,8 @@ def amend(args):
     old_stops = stale_stops(original)
     if old_stops and not new_is_stop and not STOP_EXPLICIT_LIFT.search(args.message):
         conflict_msg = (f'指令冲突：本单现有口径含叫停语（「{"」「".join(old_stops[:2])}」），新口径要继续执行；旧会话常将其视为冲突而拒做或空转退出。'
-                        f'优先开新单：{rework_command(args.name, args.message)}；确要在本单继续请在新口径写明此前叫停已解除。')
-        if os.environ.get('FLEET_BRIEF_GATE') == 'warn':
-            print('提示：' + conflict_msg, file=sys.stderr, flush=True)
-        else:
-            raise ValueError(blocker_report([conflict_msg]))
+                        f'优先开新单：{rework_command(args.name, args.message)}；确要在本单继续建议在新口径写明此前叫停已解除。')
+        print('提示：' + conflict_msg, file=sys.stderr, flush=True)
     elif verdict:
         print(f'提示：{args.name} 已出最终报告，这次修订只改 brief、不会重派。要返修就开新单：' + rework_command(args.name, args.message), file=sys.stderr, flush=True)
     secrets = list(secret_findings(original + '\n' + args.message))
@@ -3392,17 +3466,8 @@ def new(args, prepare=False):
         parts[2:2] = scene_parts
     text = normalize_actions(dispatch_lessons('\n\n'.join(parts) + '\n'))
     if args.to == 'gpt' and not args.force:
-        script = "import {briefAdvice} from './brief-check.mjs'; let s=''; for await (const c of process.stdin) s+=c; for (const x of briefAdvice(s)) console.error('brief 体检提示：'+x);"
-        try:
-            advice_run = subprocess.run(
-                ['node', '--input-type=module', '-e', script],
-                input=text, text=True, cwd=Path(__file__).resolve().parent,
-                check=False, timeout=15,
-            )
-            if advice_run.returncode != 0:
-                print(f'告警：brief 体检提示跳过（node 退出码 {advice_run.returncode}），不拦截派单。', file=sys.stderr)
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f'告警：brief 体检提示跳过（{error}），不拦截派单。', file=sys.stderr)
+        for hint in brief_risk_advice(text):
+            print('brief 体检提示：' + hint, file=sys.stderr)
     location = args.on or 'mini'
     if location == 'mini' and not (args.dry_run or args.no_launch or prepare) and not mini.available():
         hint = fix_hint(
