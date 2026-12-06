@@ -1,11 +1,11 @@
 // Durable local yield protocol. Remote watchers publish <runId>.wake.json.
-import { readdirSync, appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
+import { readdirSync, appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { constants as osConstants } from 'node:os';
+import { constants as osConstants, hostname } from 'node:os';
 import { runsDir } from './progress.mjs';
 import { appendInbox } from './inbox.mjs';
 import { readPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
@@ -30,6 +30,20 @@ function save(path, value) {
   mkdirSync(runsDir(), { recursive: true });
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, JSON.stringify(value) + '\n', { mode: 0o600 }); renameSync(temp, path);
+}
+function saveExclusive(path, value) {
+  mkdirSync(runsDir(), { recursive: true });
+  const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(temp, JSON.stringify(value) + '\n', { mode: 0o600 });
+  try {
+    linkSync(temp, path);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 function pushReceipt(id, repo, branch, sha) {
   const key = createHash('sha256').update(JSON.stringify([repo.toLowerCase(), branch, sha])).digest('hex');
@@ -443,6 +457,38 @@ function hasJobTerminalMarker(record) {
     record?.exitReason != null,
   );
 }
+let cachedBootAt;
+export function currentHost() {
+  try {
+    const host = hostname();
+    return typeof host === 'string' && host.trim() ? host.trim() : null;
+  } catch {
+    return null;
+  }
+}
+export function currentBootAt() {
+  if (cachedBootAt !== undefined) return cachedBootAt;
+  try {
+    if (process.platform === 'linux') {
+      const stat = readFileSync('/proc/stat', 'utf8');
+      const match = stat.match(/^btime\s+(\d+)\b/m);
+      cachedBootAt = match ? Number(match[1]) : null;
+      return cachedBootAt;
+    }
+    if (process.platform === 'darwin') {
+      const cmd = existsSync('/usr/sbin/sysctl') ? '/usr/sbin/sysctl' : 'sysctl';
+      const out = spawnSync(cmd, ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 2000 }).stdout || '';
+      const match = out.match(/\bsec\s*=\s*(\d+)/);
+      cachedBootAt = match ? Number(match[1]) : null;
+      return cachedBootAt;
+    }
+  } catch {}
+  cachedBootAt = null;
+  return cachedBootAt;
+}
+function isValidBootAt(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
 function isJobWrapperAlive(jobId, pid) {
   if (!Number.isInteger(pid) || pid <= 0) return true;
   try {
@@ -451,7 +497,25 @@ function isJobWrapperAlive(jobId, pid) {
     if (error.code !== 'EPERM') return false;
   }
   const cmd = processCommand(pid, { fresh: true });
-  return !cmd || cmd.includes(jobId);
+  if (cmd) return cmd.includes('--job') && cmd.includes(jobId);
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+function deadWrapperReason(jobId, rec) {
+  const host = currentHost();
+  if (!host || typeof rec?.host !== 'string' || rec.host !== host) return null;
+  const bootAt = currentBootAt();
+  if (isValidBootAt(rec.bootAt) && isValidBootAt(bootAt) && Math.abs(rec.bootAt - bootAt) > 2) {
+    return 'host-rebooted';
+  }
+  if (Number.isInteger(rec.pid) && rec.pid > 0 && !isJobWrapperAlive(jobId, rec.pid)) {
+    return 'wrapper-exited';
+  }
+  return null;
 }
 export function finalizeJobRecord(previous, outcome = {}, now = Date.now()) {
   const rawCode = outcome.exitCode !== undefined ? outcome.exitCode : outcome.code;
@@ -489,7 +553,8 @@ export function observeJob(jobId) {
   if (!rec || typeof rec !== 'object') return { status: 'failed', reason: 'job-missing', text: `找不到本地 job:${jobId}` };
   let rawStatus = statusOfJob(rec);
   if (JOB_ACTIVE_STATUSES.has(rawStatus)) {
-    if (Number.isInteger(rec.pid) && rec.pid > 0 && !isJobWrapperAlive(jobId, rec.pid)) {
+    const deadReason = deadWrapperReason(jobId, rec);
+    if (deadReason) {
       let fresh;
       try { fresh = readJSON(jobPath); } catch (error) {
         if (error instanceof SyntaxError) return { status: 'failed', reason: 'job-corrupt', text: `本地 job:${jobId} 状态文件损坏` };
@@ -501,13 +566,20 @@ export function observeJob(jobId) {
         rec = fresh;
         rawStatus = freshStatus;
       } else {
+        const confirmedReason =
+          fresh.host === rec.host && fresh.bootAt === rec.bootAt && fresh.pid === rec.pid
+            ? deadReason
+            : deadWrapperReason(jobId, fresh);
+        if (!confirmedReason) return null;
         rec = finalizeJobRecord(fresh, {
           status: 'failed',
           code: null,
           exitCode: null,
           signal: fresh.signal ?? null,
-          exitReason: 'wrapper-exited',
-          error: fresh.error || '后台作业包装进程已退出且未写终态',
+          exitReason: confirmedReason,
+          error: fresh.error || (confirmedReason === 'host-rebooted'
+            ? '宿主机已重启，后台作业包装进程已退出且未写终态'
+            : '后台作业包装进程已退出且未写终态'),
         });
         save(jobPath, rec);
         rawStatus = statusOfJob(rec);
@@ -538,14 +610,29 @@ export function startBackground(command, cwd = process.cwd()) {
   mkdirSync(runsDir(), { recursive: true });
   const id = `job-${randomUUID()}`, logPath = pathFor(id, 'job.log'), jobPath = pathFor(id, 'job.json');
   const startedAt = Date.now();
-  save(jobPath, { status: 'running', logPath, startedAt });
+  const host = currentHost();
+  const bootAt = currentBootAt();
   const fd = openSync(logPath, 'a', 0o600);
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
-  closeSync(fd); child.unref();
+  let child;
+  try {
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
+  } finally {
+    closeSync(fd);
+  }
+  const initial = {
+    status: 'running',
+    logPath,
+    startedAt,
+    ...(Number.isInteger(child.pid) && child.pid > 0 ? { pid: child.pid } : {}),
+    ...(host ? { host } : {}),
+    ...(bootAt ? { bootAt } : {}),
+  };
+  saveExclusive(jobPath, initial);
+  child.unref();
   child.on('error', error => {
     const current = readJSON(jobPath);
     if (!current || JOB_ACTIVE_STATUSES.has(statusOfJob(current))) {
-      save(jobPath, finalizeJobRecord(current || { logPath, startedAt }, { error: error.message, exitReason: 'spawn-error' }));
+      save(jobPath, finalizeJobRecord(current || initial, { error: error.message, exitReason: 'spawn-error' }));
     }
   });
   return { jobId: id, until: `job:${id}`, logPath };
@@ -553,7 +640,15 @@ export function startBackground(command, cwd = process.cwd()) {
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--job') {
   const [, , , id, cwd, ...command] = process.argv;
   const jobPath = pathFor(id, 'job.json');
-  const base = { ...(readJSON(jobPath) || { logPath: pathFor(id, 'job.log'), startedAt: Date.now() }), status: 'running', pid: process.pid };
+  const host = currentHost();
+  const bootAt = currentBootAt();
+  const base = {
+    ...(readJSON(jobPath) || { logPath: pathFor(id, 'job.log'), startedAt: Date.now() }),
+    status: 'running',
+    pid: process.pid,
+    ...(host ? { host } : {}),
+    ...(bootAt ? { bootAt } : {}),
+  };
   save(jobPath, base);
   let finalized = false;
   let child = null;

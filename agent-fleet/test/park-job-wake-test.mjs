@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -44,6 +48,8 @@ const {
   writeYield,
   readWaitReceipt,
   resolveYield,
+  currentHost,
+  currentBootAt,
 } = await import('../src/yield.mjs');
 const { health } = await import('../src/health.mjs');
 const { runCode } = await import('../src/code-runner.mjs');
@@ -131,11 +137,10 @@ try {
 
   // 5. Writer side: wrapper receives SIGTERM -> writes terminal job.json with wrapper-signal:SIGTERM.
   {
-    const bg = startBackground([process.execPath, '-e', 'setInterval(() => {}, 1000)'], root);
-    const wrapperPid = await waitUntil(() => {
-      const rec = readJob(bg.jobId);
-      return Number.isInteger(rec.pid) && rec.pid > 0 ? rec.pid : null;
-    }, 'wrapper pid written');
+    const bg = startBackground([process.execPath, '-e', 'console.log("ready"); setTimeout(() => {}, 15000)'], root);
+    const wrapperPid = readJob(bg.jobId).pid;
+    assert(Number.isInteger(wrapperPid) && wrapperPid > 0);
+    await waitUntil(() => existsSync(bg.logPath) && readFileSync(bg.logPath, 'utf8').includes('ready'), 'wrapper child started');
     process.kill(wrapperPid, 'SIGTERM');
     const res = await waitUntil(() => localCondition(bg.until, { id: 'p', entry: { at: Date.now() }, cwd: root }), 'wrapper SIGTERM');
     assert.equal(res.status, 'failed');
@@ -151,11 +156,9 @@ try {
 
   // 6. Evaluator side: dead wrapper (SIGKILL/OOM) with status=running is reconciled to failed and wakes!
   {
-    const bg = startBackground([process.execPath, '-e', 'setInterval(() => {}, 1000)'], root);
-    const wrapperPid = await waitUntil(() => {
-      const rec = readJob(bg.jobId);
-      return Number.isInteger(rec.pid) && rec.pid > 0 ? rec.pid : null;
-    }, 'wrapper pid for SIGKILL');
+    const bg = startBackground([process.execPath, '-e', 'setTimeout(() => {}, 5000)'], root);
+    const wrapperPid = readJob(bg.jobId).pid;
+    assert(Number.isInteger(wrapperPid) && wrapperPid > 0);
     // Kill wrapper with SIGKILL (bypassing JS signal handlers) and verify observeJob reconciles it.
     process.kill(wrapperPid, 'SIGKILL');
     const res = await waitUntil(() => localCondition(bg.until, { id: 'p', entry: { at: Date.now() }, cwd: root }), 'dead wrapper reconciled');
@@ -369,7 +372,9 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     const oldMs = Date.now() - 180_000;
     const oldDate = new Date(oldMs);
     const nowIso = new Date().toISOString();
-    const myCmd = execFileSync('/bin/ps', ['-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
+    const myCmd = execFileSync('/bin/ps', ['-ww', '-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
+    const host = currentHost();
+    const bootAt = currentBootAt();
 
     // 11a: Old run parked on job with status=done, endedAt=null, exitCode=null (aged 3m > 60s grace).
     const rNull = '2026-12-06T00-00-01-000Z-detach-null0001';
@@ -384,10 +389,10 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       type: 'park', until: 'job:job-legacy-null', say: 'resume', at: oldMs - 60_000, timeoutMs: 7200_000,
     }));
 
-    // 11b: Old run parked on dead wrapper job (status=running, pid dead).
+    // 11b: Old run parked on dead wrapper job (status=running, same host/bootAt, pid dead).
     const rDead = '2026-12-06T00-00-02-000Z-detach-dead0002';
     writeFileSync(join(watchRuns, 'job-legacy-dead.job.json'), JSON.stringify({
-      status: 'running', pid: 99999998, startedAt: oldMs - 60_000, logPath: '/tmp/ld.log',
+      status: 'running', pid: 99999998, host, ...(bootAt ? { bootAt } : {}), startedAt: oldMs - 60_000, logPath: '/tmp/ld.log',
     }));
     writeFileSync(join(watchRuns, `${rDead}.json`), JSON.stringify({
       runId: rDead, detach: true, status: 'running', pid: process.pid, command: myCmd,
@@ -473,6 +478,270 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     assert.match(JSON.parse(deadInbox[0]).text, /wrapper-exited/);
     assert(nowSec > 0);
     console.log('PASS 11: legacy stuck runs self-heal idempotently via fleet-watch.py');
+  }
+
+  // 12. fleet-watch.py --patrol also runs wake_legacy_job_parks idempotently.
+  {
+    const watchPy = fileURLToPath(new URL('../bin/fleet-watch.py', import.meta.url));
+    const patrolRuns = join(root, 'patrol-runs');
+    const patrolDb = join(root, 'patrol-db');
+    mkdirSync(patrolRuns, { recursive: true });
+    mkdirSync(patrolDb, { recursive: true });
+    const patrolEnv = {
+      ...process.env,
+      AGENT_FLEET_RUNS_DIR: patrolRuns,
+      FLEET_WATCH_DIR: patrolDb,
+      FLEET_STUCK_JOB_GRACE_SECONDS: '60',
+    };
+    const oldMs = Date.now() - 180_000;
+    const oldDate = new Date(oldMs);
+    const nowIso = new Date().toISOString();
+    const myCmd = execFileSync('/bin/ps', ['-ww', '-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
+    const runId = '2026-12-06T00-01-01-000Z-detach-patrol01';
+    const jobFile = join(patrolRuns, 'job-patrol-null.job.json');
+    writeFileSync(jobFile, JSON.stringify({ status: 'done', endedAt: null, exitCode: null, logPath: '/tmp/pn.log' }));
+    utimesSync(jobFile, oldDate, oldDate);
+    writeFileSync(join(patrolRuns, `${runId}.json`), JSON.stringify({
+      runId, detach: true, status: 'running', pid: process.pid, command: myCmd,
+      startedAt: oldDate.toISOString(), heartbeatAt: nowIso, cwd: root,
+    }));
+    writeFileSync(join(patrolRuns, `${runId}.yield`), JSON.stringify({
+      type: 'park', until: 'job:job-patrol-null', say: 'resume via patrol', at: oldMs - 60_000, timeoutMs: 7200_000,
+    }));
+
+    const p1 = spawnSync('python3', [watchPy, '--patrol'], { env: patrolEnv, encoding: 'utf8' });
+    assert.equal(p1.status, 0, p1.stderr);
+    const facts = JSON.parse(p1.stdout);
+    assert(Array.isArray(facts.rows));
+    const backfilled = JSON.parse(readFileSync(jobFile, 'utf8'));
+    assert.equal(backfilled.status, 'done');
+    assert(Number.isFinite(backfilled.endedAt));
+    assert.equal(backfilled.exitReason, 'missing-exit-code');
+    const wake = JSON.parse(readFileSync(join(patrolRuns, `${runId}.wake.json`), 'utf8'));
+    assert.equal(wake.source, 'watch-job-reconcile');
+    assert.equal(readFileSync(join(patrolRuns, `${runId}.inbox`), 'utf8').trim().split('\n').length, 1);
+
+    const p2 = spawnSync('python3', [watchPy, '--patrol'], { env: patrolEnv, encoding: 'utf8' });
+    assert.equal(p2.status, 0, p2.stderr);
+    assert.equal(readFileSync(join(patrolRuns, `${runId}.inbox`), 'utf8').trim().split('\n').length, 1);
+    console.log('PASS 12: fleet-watch.py --patrol runs legacy job self-heal idempotently');
+  }
+
+  // 13. Resident fleet-watch.py cleanly exits with status 0 after finishing cycle when runtime/current switches.
+  {
+    const watchPySrc = fileURLToPath(new URL('../bin/fleet-watch.py', import.meta.url));
+    const srcDir = fileURLToPath(new URL('../src', import.meta.url));
+    const simHome = join(root, 'sim-home');
+    const runtimeDir = join(simHome, '.agent-fleet', 'runtime');
+    const relOld = join(runtimeDir, '111111111111', 'agent-fleet');
+    const relNew = join(runtimeDir, '222222222222', 'agent-fleet');
+    for (const rel of [relOld, relNew]) {
+      mkdirSync(join(rel, 'bin'), { recursive: true });
+      mkdirSync(join(rel, 'src'), { recursive: true });
+      copyFileSync(watchPySrc, join(rel, 'bin', 'fleet-watch.py'));
+      for (const py of readdirSync(srcDir).filter(name => name.endsWith('.py'))) {
+        copyFileSync(join(srcDir, py), join(rel, 'src', py));
+      }
+    }
+    const simRuns = join(simHome, 'runs');
+    const simDb = join(simHome, 'db');
+    mkdirSync(simRuns, { recursive: true });
+    mkdirSync(simDb, { recursive: true });
+    const currentLink = join(runtimeDir, 'current');
+    symlinkSync('111111111111', currentLink);
+
+    // Check runtime_switched() is False before switch and True after switch.
+    const simWatchPy = join(relOld, 'bin', 'fleet-watch.py');
+    const simEnv = {
+      ...process.env,
+      HOME: simHome,
+      AGENT_FLEET_RUNS_DIR: simRuns,
+      FLEET_WATCH_DIR: simDb,
+      FLEET_STUCK_JOB_GRACE_SECONDS: '0',
+    };
+    const checkBefore = spawnSync('python3', ['-c', `import runpy, sys; w = runpy.run_path(sys.argv[1]); print(w['runtime_switched']())`, simWatchPy], { env: simEnv, encoding: 'utf8' });
+    assert.equal(checkBefore.status, 0, checkBefore.stderr);
+    assert.equal(checkBefore.stdout.trim(), 'False');
+
+    // Switch current -> new release and verify resident watcher finishes its cycle then exits 0.
+    unlinkSync(currentLink);
+    symlinkSync('222222222222', currentLink);
+    const checkAfter = spawnSync('python3', ['-c', `import runpy, sys; w = runpy.run_path(sys.argv[1]); print(w['runtime_switched']())`, simWatchPy], { env: simEnv, encoding: 'utf8' });
+    assert.equal(checkAfter.status, 0, checkAfter.stderr);
+    assert.equal(checkAfter.stdout.trim(), 'True');
+
+    const oldMs = Date.now() - 180_000;
+    const oldDate = new Date(oldMs);
+    const nowIso = new Date().toISOString();
+    const myCmd = execFileSync('/bin/ps', ['-ww', '-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
+    const rSwitch = '2026-12-06T00-02-01-000Z-detach-swit0001';
+    writeFileSync(join(simRuns, 'job-switch-done.job.json'), JSON.stringify({ status: 'done', endedAt: oldMs, finishedAt: oldMs, code: 0, exitCode: 0 }));
+    writeFileSync(join(simRuns, `${rSwitch}.json`), JSON.stringify({
+      runId: rSwitch, detach: true, status: 'running', pid: process.pid, command: myCmd,
+      startedAt: oldDate.toISOString(), heartbeatAt: nowIso, cwd: root,
+    }));
+    writeFileSync(join(simRuns, `${rSwitch}.yield`), JSON.stringify({
+      type: 'park', until: 'job:job-switch-done', say: 'resume', at: oldMs - 10_000, timeoutMs: 7200_000,
+    }));
+
+    const resident = spawnSync('python3', [simWatchPy, '--dispatch'], { env: simEnv, encoding: 'utf8', timeout: 8000 });
+    assert.equal(resident.status, 0, `resident should exit 0 after current switch, got status=${resident.status} signal=${resident.signal} stderr=${resident.stderr}`);
+    assert(existsSync(join(simRuns, `${rSwitch}.wake.json`)), 'resident should finish its current cycle before exiting');
+    console.log('PASS 13: resident fleet-watch.py exits cleanly (code 0) after runtime/current switch');
+  }
+
+  // Helper to invoke Python reconcile_job_record directly in isolated runs dir.
+  const watchPyPath = fileURLToPath(new URL('../bin/fleet-watch.py', import.meta.url));
+  const pyReconcile = (dir, jobId, extraEnv = {}) => {
+    const code = `import json, runpy, sys, time
+from pathlib import Path
+w = runpy.run_path(sys.argv[1])
+res = w['reconcile_job_record'](Path(sys.argv[2]), sys.argv[3], time.time())
+print(json.dumps(res))
+`;
+    const r = spawnSync('python3', ['-c', code, watchPyPath, dir, jobId], {
+      env: { ...process.env, ...extraEnv },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim());
+  };
+
+  // 14. Dead-wrapper host guard: foreign host or missing host MUST keep job untouched (Node & Python).
+  {
+    const hostGuardCases = [
+      { id: 'job-foreign-host', rec: { status: 'running', pid: 99999991, host: 'other-machine.local', bootAt: 123456, startedAt: Date.now() - 60_000 } },
+      { id: 'job-missing-host', rec: { status: 'running', pid: 99999992, startedAt: Date.now() - 60_000 } },
+    ];
+    for (const c of hostGuardCases) {
+      const p = join(runs, `${c.id}.job.json`);
+      const raw = JSON.stringify(c.rec);
+      writeFileSync(p, raw);
+      assert.equal(observeJob(c.id), null, `Node observeJob must not kill ${c.id}`);
+      assert.equal(readFileSync(p, 'utf8'), raw, `Node must not rewrite ${c.id}`);
+      assert.equal(pyReconcile(runs, c.id), null, `Python reconcile_job_record must not kill ${c.id}`);
+      assert.equal(readFileSync(p, 'utf8'), raw, `Python must not rewrite ${c.id}`);
+    }
+    console.log('PASS 14: foreign/missing host keeps active job untouched in both Node & Python');
+  }
+
+  // 15. Same-host reboot detection via bootAt converges even without pid or with pid=1 (Node & Python).
+  {
+    const host = currentHost();
+    const bootAt = currentBootAt();
+    assert(typeof host === 'string' && host.length > 0, 'currentHost must be non-empty');
+    assert(typeof bootAt === 'number' && Number.isFinite(bootAt) && bootAt > 0, 'currentBootAt must be positive number on darwin/linux');
+    const staleBootAt = bootAt - 3600;
+    const rebootVariants = [
+      { label: 'no-pid', extra: {} },
+      { label: 'pid-1', extra: { pid: 1 } },
+      { label: 'live-pid', extra: { pid: process.pid } },
+    ];
+    for (const v of rebootVariants) {
+      const nodeId = `job-reboot-node-${v.label}`;
+      writeFileSync(join(runs, `${nodeId}.job.json`), JSON.stringify({
+        status: 'running', host, bootAt: staleBootAt, startedAt: Date.now() - 60_000, ...v.extra,
+      }));
+      const nodeRes = observeJob(nodeId);
+      assert(nodeRes, `Node reboot ${v.label} should converge`);
+      assert.equal(nodeRes.status, 'failed');
+      assert.equal(nodeRes.exitReason, 'host-rebooted');
+      const nodeDisk = readJob(nodeId);
+      assert.equal(nodeDisk.status, 'failed');
+      assert.equal(nodeDisk.exitReason, 'host-rebooted');
+      assert.equal(nodeDisk.exitCode, null);
+
+      const pyId = `job-reboot-py-${v.label}`;
+      writeFileSync(join(runs, `${pyId}.job.json`), JSON.stringify({
+        status: 'running', host, bootAt: staleBootAt, startedAt: Date.now() - 60_000, ...v.extra,
+      }));
+      const pyRes = pyReconcile(runs, pyId);
+      assert(pyRes, `Python reboot ${v.label} should converge`);
+      assert.equal(pyRes.status, 'failed');
+      assert.equal(pyRes.exitReason, 'host-rebooted');
+      const pyDisk = readJob(pyId);
+      assert.equal(pyDisk.status, 'failed');
+      assert.equal(pyDisk.exitReason, 'host-rebooted');
+      assert.equal(pyDisk.exitCode, null);
+    }
+    console.log('PASS 15: same-host reboot via bootAt converges in both Node & Python');
+  }
+
+  // 16. Same host + same bootAt: EPERM pid=1 AND reused pid containing jobId without --job both converge in Node & Python.
+  {
+    const host = currentHost();
+    const bootAt = currentBootAt();
+
+    // 16a: pid=1 (EPERM + ps -ww returns /sbin/launchd or init)
+    for (const [tag, runner] of [['node', id => observeJob(id)], ['py', id => pyReconcile(runs, id)]]) {
+      const id = `job-eperm-pid1-${tag}`;
+      writeFileSync(join(runs, `${id}.job.json`), JSON.stringify({
+        status: 'running', host, bootAt, pid: 1, startedAt: Date.now() - 60_000,
+      }));
+      const res = runner(id);
+      assert(res, `${tag} pid=1 should converge to failed`);
+      assert.equal(res.status, 'failed');
+      assert.equal(res.exitReason, 'wrapper-exited');
+      assert.equal(readJob(id).status, 'failed');
+      assert.equal(readJob(id).exitReason, 'wrapper-exited');
+    }
+
+    // 16b: PID reused by another live process whose args include jobId WITHOUT --job
+    const decoyJobId = 'job-decoy-reuse-check';
+    const decoy = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', decoyJobId], { stdio: 'ignore' });
+    try {
+      assert(Number.isInteger(decoy.pid) && decoy.pid > 0);
+      await delay(100);
+      writeFileSync(join(runs, `${decoyJobId}.job.json`), JSON.stringify({
+        status: 'running', host, bootAt, pid: decoy.pid, startedAt: Date.now() - 60_000,
+      }));
+      const nodeRes = observeJob(decoyJobId);
+      assert(nodeRes, 'Node should reject reused PID missing --job');
+      assert.equal(nodeRes.status, 'failed');
+      assert.equal(nodeRes.exitReason, 'wrapper-exited');
+
+      // Reset file and verify Python produces the exact same decision.
+      writeFileSync(join(runs, `${decoyJobId}.job.json`), JSON.stringify({
+        status: 'running', host, bootAt, pid: decoy.pid, startedAt: Date.now() - 60_000,
+      }));
+      const pyRes = pyReconcile(runs, decoyJobId);
+      assert(pyRes, 'Python should reject reused PID missing --job');
+      assert.equal(pyRes.status, 'failed');
+      assert.equal(pyRes.exitReason, 'wrapper-exited');
+    } finally {
+      try { decoy.kill('SIGKILL'); } catch {}
+    }
+    console.log('PASS 16: EPERM pid=1 and PID reuse without --job converge consistently in Node & Python');
+  }
+
+  // 17. startBackground writes pid/host/bootAt before returning; COLUMNS=40 never falsely kills running job.
+  {
+    const host = currentHost();
+    const bootAt = currentBootAt();
+    const bg = startBackground([process.execPath, '-e', 'console.log("alive"); setTimeout(() => {}, 15000)'], root);
+    const immediate = readJob(bg.jobId);
+    const wrapperPid = immediate.pid;
+    const prevColumns = process.env.COLUMNS;
+    try {
+      assert.equal(immediate.status, 'running');
+      assert(Number.isInteger(immediate.pid) && immediate.pid > 0, 'startBackground must write pid before returning');
+      assert.equal(immediate.host, host, 'startBackground must write host before returning');
+      assert.equal(immediate.bootAt, bootAt, 'startBackground must write bootAt before returning');
+
+      await waitUntil(() => existsSync(bg.logPath) && readFileSync(bg.logPath, 'utf8').includes('alive'), 'live bg job started');
+      process.env.COLUMNS = '40';
+      assert.equal(observeJob(bg.jobId), null, 'Node observeJob under COLUMNS=40 must keep live job running');
+      assert.equal(pyReconcile(runs, bg.jobId, { COLUMNS: '40' }), null, 'Python reconcile under COLUMNS=40 must keep live job running');
+      assert.equal(readJob(bg.jobId).status, 'running');
+    } finally {
+      if (prevColumns === undefined) delete process.env.COLUMNS;
+      else process.env.COLUMNS = prevColumns;
+      if (Number.isInteger(wrapperPid) && wrapperPid > 0) {
+        try { process.kill(wrapperPid, 'SIGTERM'); } catch {}
+        await waitUntil(() => observeJob(bg.jobId), 'cleanup live bg job').catch(() => {});
+      }
+    }
+    console.log('PASS 17: startBackground writes pid/host/bootAt immediately & COLUMNS=40 never falsely kills live job');
   }
 
   console.log('ALL PASS park-job-wake-test');

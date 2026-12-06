@@ -71,7 +71,7 @@ export function prefetchProcessCommands(pids) {
 export function processCommand(pid, { fresh = false } = {}) {
   if (!fresh && snapshot?.has(Number(pid))) return snapshot.get(Number(pid));
   try {
-    return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], {
+    return execFileSync('ps', ['-ww', '-o', 'command=', '-p', String(pid)], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim();
