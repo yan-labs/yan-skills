@@ -705,8 +705,12 @@ def command(meta):
         args.extend(['--type', meta['type']])
     if gateway and meta.get('worktree'):
         args.extend(['--cwd', meta['worktree']['path']])
-    if to == 'gemini' and meta.get('gemini_agent') and meta.get('worktree'):
-        args.extend(['--agent-mode', '--cwd', meta['worktree']['path']])
+    if to == 'gemini' and meta.get('gemini_agent') and not gateway:
+        args.append('--agent-mode')
+        if meta.get('worktree'):
+            args.extend(['--cwd', meta['worktree']['path']])
+        elif not meta.get('temporary_cwd') and (meta.get('cwd_project') or (meta.get('object') or {}).get('repo') or meta.get('project')):
+            args.extend(['--cwd', meta.get('cwd_project') or (meta.get('object') or {}).get('repo') or meta['project']])
     args.extend(['--name', meta['name'], '--report', meta['report']])
     if meta.get('workspace') == 'gcp':
         repo_path = (meta.get('object') or {}).get('repo')
@@ -1439,10 +1443,9 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             label='如确认改在本机执行，可复制修正命令：',
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
-    text_front = meta.get('stage') == 'brief' and not (meta.get('object') or {}).get('repo')
-    if target == 'gemini' and not via_gateway(target, eff_model) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
+    if target == 'gemini' and not via_gateway(target, eff_model) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk'):
         meta['gemini_agent'] = True
-        if worktree_base is None: worktree_base = ''
+        if worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}: worktree_base = ''
     else:
         meta.pop('gemini_agent', None)
     recorded, recorded_location = recorded_worktree(meta)
@@ -1486,7 +1489,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', text, re.M)
     if action_match:
         meta['actions'] = parse_actions(action_match.group(1))
-        meta['temporary_cwd'] = repository_free(text, set(meta['actions'])) and not entry_repo(text)
+        meta['temporary_cwd'] = repository_free(text, set(meta['actions'])) and not entry_repo(text) and not meta.get('explicit_project')
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
     if eff_model:
         meta['model'] = eff_model
@@ -1967,7 +1970,7 @@ def amend(args):
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', path.read_text(), re.M)
     if action_match:
         meta['actions'] = parse_actions(action_match.group(1))
-        meta['temporary_cwd'] = repository_free(original, set(meta['actions'])) and not entry_repo(original)
+        meta['temporary_cwd'] = repository_free(original, set(meta['actions'])) and not entry_repo(original) and not meta.get('explicit_project')
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
     remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
@@ -3151,7 +3154,8 @@ def new(args, prepare=False):
         requested_workspace = 'local'
     workspace = choose_workspace(requested_workspace, pool='code' if '改代码' in parse_actions(actions) else 'light', gcp_enabled=True)
     parameter_paths = [*(mini.expand_path(p) for p in (args.read or [])), *report_writes(args.write, report)]
-    temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo
+    explicit_agent_project = bool(args.project and args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk)
+    temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo and not explicit_agent_project
     if temporary_cwd:
         print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
     task_id = getattr(args, 'task_id', None) or (retry or {}).get('task_id') or inherited_task_id or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
@@ -3166,7 +3170,7 @@ def new(args, prepare=False):
             for_task_id = maker_meta.get('task_id')
         except (ValueError, OSError):
             for_task_id = None
-    meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
+    meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not (args.low or args.high)) else args.xhigh,
@@ -3191,14 +3195,11 @@ def new(args, prepare=False):
         meta['project'] = str(project)
     if scenes:
         meta['scenes'] = [name for name, _, _ in scenes]
-    # 前端单只产出 brief 文本：没有入口仓库时按文本单跑，不为它建 worktree。
-    text_front = meta.get('stage') == 'brief' and not repo
-    if args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk and not text_front:
-        if not repo and not (args.dry_run or args.no_launch or prepare):
-            print('提示：Gemini 非文案任务未指定仓库，跳过自动 worktree 直接派发。', file=sys.stderr)
-        else:
-            meta['gemini_agent'] = True
-            if args.worktree is None: args.worktree = ''
+    # 任务模式与工作树独立：无仓库或只读任务也需要工具。
+    if args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk:
+        meta['gemini_agent'] = True
+        if repo and set(parse_actions(actions)) != {'只读'} and args.worktree is None:
+            args.worktree = ''
     if args.worktree is not None and workspace == 'gcp':
         if args.worktree: meta['gcpx_branch'] = args.worktree
     elif args.worktree is not None and not (args.dry_run or prepare):
