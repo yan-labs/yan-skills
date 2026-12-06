@@ -429,11 +429,11 @@ with tempfile.TemporaryDirectory() as location:
         assert json.loads(brief.with_suffix('.json').read_text())['paths'] == [str(repo)]
 
 with patch.object(fg.mini, 'LOCAL_HOME', '/home/a'), patch.object(fg.mini, 'REMOTE_HOME', '/home/b'), patch.object(fg.mini, 'call') as remote, patch.object(fg.worktree, 'execute', side_effect=AssertionError('local worktree')):
-    remote.side_effect = [subprocess.CompletedProcess([], 0, json.dumps({'roots':['/home/b/repo'], 'writes':['src']}), ''), subprocess.CompletedProcess([], 0, json.dumps({'repo':'/home/b/repo','path':'/home/b/repo-wt/task'}), '')]
+    remote.side_effect = [subprocess.CompletedProcess([], 0, json.dumps({'roots':['/home/b/repo'], 'writes':['src']}), ''), subprocess.CompletedProcess([], 0, json.dumps({'repo':'/home/b/repo','path':'/home/b/.agent-fleet/worktrees/repo/task'}), '')]
     result = fg.prepare_worktree('task', ['/home/a/repo/src'], '', 'mini', '/home/a/repo')
-    assert result['path'] == '/home/b/repo-wt/task'
+    assert result['path'] == '/home/b/.agent-fleet/worktrees/repo/task'
     assert remote.call_args_list[0].args[1]['repo'] == '/home/b/repo'
-    assert remote.call_args_list[1].args[1]['path'] == '/home/b/repo-wt/task'
+    assert remote.call_args_list[1].args[1]['path'] == '/home/b/.agent-fleet/worktrees/repo/task'
 with tempfile.TemporaryDirectory() as d:
     brief = Path(d) / 'tools.brief.md'; brief.write_text('x')
     with patch.object(fg.mini, 'available', return_value=True), patch.object(fg.mini, 'preflight', return_value=mini.TOOLS_MISSING + 'kubectl（x）'), patch.object(fg.subprocess, 'run') as fallback, patch.object(fg.os, 'execvp') as local:

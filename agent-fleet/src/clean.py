@@ -244,7 +244,8 @@ def clean_local(older_than='7d', dry_run=False, home=None, runs=None, location='
     seen = set()
     for p, row in rows:
         wt = row.get('worktree')
-        if not isinstance(wt, dict) or row.get('worktree_location', 'local') != location:
+        wt_loc = row.get('worktree_location') or row.get('worktreeLocation') or 'local'
+        if not isinstance(wt, dict) or wt_loc != location:
             continue
         target = Path(wt.get('path', ''))
         if str(target) in seen or symlink_path(target) or not target.is_dir():
@@ -255,7 +256,7 @@ def clean_local(older_than='7d', dry_run=False, home=None, runs=None, location='
                 raise ValueError('active run')
             if target.is_symlink() or target.stat().st_mtime >= cutoff:
                 raise ValueError('recent worktree')
-            if git(target, 'status', '--porcelain', '--untracked-files=all'):
+            if git(target, 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'):
                 raise ValueError('dirty worktree')
             if git(target, 'symbolic-ref', '--short', 'HEAD') != wt['branch']:
                 raise ValueError('worktree branch changed')
@@ -283,7 +284,11 @@ def clean_local(older_than='7d', dry_run=False, home=None, runs=None, location='
             count = len(children)
             size = sum(c.lstat().st_size for c in children)
             if not dry_run:
-                git(wt['repo'], 'worktree', 'remove', str(target))
+                rm = subprocess.run(['git', '-C', str(wt['repo']), 'worktree', 'remove', str(target)], text=True, capture_output=True)
+                if rm.returncode != 0 and 'working trees containing submodules' in (rm.stderr or ''):
+                    git(wt['repo'], 'worktree', 'remove', '--force', str(target))
+                elif rm.returncode != 0:
+                    raise subprocess.CalledProcessError(rm.returncode, rm.args, rm.stdout, rm.stderr)
                 git(wt['repo'], 'branch', '-D', wt['branch'])
             worktrees.append({'path': str(target), 'files': count, 'bytes': size})
         except (ValueError, KeyError, subprocess.CalledProcessError) as e:

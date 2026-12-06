@@ -180,7 +180,7 @@ print(json.dumps(sorted(set(roots))))
 def worktree_call(data, location):
     if location != 'mini':
         return worktree.execute(data)
-    script = Path(worktree.__file__).read_text() + "\nimport base64,sys\np=json.loads(base64.b64decode(sys.argv[1])); print(json.dumps(execute(p)))"
+    script = mini.PATH_FIX + Path(worktree.__file__).read_text() + "\nimport base64,sys\np=json.loads(base64.b64decode(sys.argv[1])); print(json.dumps(execute(p), ensure_ascii=False))"
     result = mini.call(script, data, timeout=30 if data['action'] == 'aggregate-roots' else 600)
     if result.returncode:
         raise ValueError('Mini worktree 操作失败：' + result.stderr)
@@ -188,7 +188,7 @@ def worktree_call(data, location):
 
 
 def prepare_worktree(name, writes, base, location, repo=None):
-    """worktree 以入口「仓库:」为准（没有才按 --write 推断），不看 cwd；子模块只初始化可写路径所在的那几个。"""
+    """worktree 以入口「仓库:」为准（没有才按 --write 推断），不看 cwd；统一建在 worktree 根目录下 <repo>/<task>，子模块只初始化可写路径所在的那几个。"""
     if not writes and not repo:
         raise ValueError('--worktree 需要入口「仓库: <绝对路径>」或 --write。')
     writes = [path.strip() for part in mini.split_paths(writes) for path in mini.expand_braces(part)]
@@ -217,7 +217,8 @@ print(json.dumps({'roots':roots,'writes':rel}))
         raise ValueError('--worktree 找不到 git 仓库：' + (f'入口「仓库: {repo}」不是 git 仓库。' if repo else '--write 都不在 git 仓库里；请在正文入口写「仓库: <绝对路径>」。'))
     if len(roots) != 1: raise ValueError('--worktree 的 --write 必须属于同一个仓库；或在入口写「仓库: <绝对路径>」指定。')
     root = roots[0]
-    target = str(Path(root).parent / (Path(root).name + '-wt') / name)
+    wt_root = convert(str(worktree.default_root())) if os.environ.get('FLEET_WORKTREE_ROOT', '').strip() else str(worktree.default_root(home=mini.REMOTE_HOME if (location == 'mini' and mini.REMOTE_HOME) else None))
+    target = str(worktree.worktree_path(root, name, root=wt_root))
     adopt = bool(base) and str(base).startswith(('/', '~'))
     if adopt:
         # --worktree <已有路径>：接回本单已有的 worktree，不当成基点。
@@ -236,7 +237,9 @@ def recorded_worktree(meta):
     writes = [Path(path) for path in mini.split_paths(obj.get('writes', []))]
     candidates = {parent for path in writes for parent in (path, *path.parents)
                   if parent.name == meta['name']
-                  and (parent.parent.name.endswith('-wt') or parent.parent.name.startswith('wt-'))}
+                  and (parent.parent.name.endswith('-wt')
+                       or parent.parent.name.startswith('wt-')
+                       or parent.parent.parent.name == 'worktrees')}
     if len(candidates) != 1:
         return None, None
     target = candidates.pop()
@@ -262,7 +265,10 @@ def rewrite_worktree(text, meta, wt, location):
     text = text.replace(marker, 'worktree：' + target + '；分支：' + wt['branch'] + '；基点：' + str(wt.get('base') or '原有 worktree') + '\n\n' + marker, 1)
     is_readonly = bool(meta.get('review')) or (meta.get('auth') == ['review'])
     if not is_readonly:
-        cleanup = f"合回基础分支 {wt['base']} 并推送后，执行者收尾：`git -C {shlex.quote(repo)} worktree remove {shlex.quote(target)}` 并 `git -C {shlex.quote(repo)} branch -D {shlex.quote(wt['branch'])}`；未合回则保留并在报告「收尾」写明释放条件。"
+        task_name = meta.get('name') or wt.get('task') or ''
+        prune_hint = f'`fleet-go worktree prune {shlex.quote(task_name)}`（或 ' if task_name else ''
+        prune_tail = '）' if task_name else ''
+        cleanup = f"合回基础分支 {wt['base']} 并推送后，执行者收尾：{prune_hint}`git -C {shlex.quote(repo)} worktree remove {shlex.quote(target)}` 并 `git -C {shlex.quote(repo)} branch -D {shlex.quote(wt['branch'])}`{prune_tail}；未合回则保留并在报告「收尾」写明释放条件。"
         text = re.sub(r'(^## 验收(?:与报告)?[^\n]*\n)', lambda m: m.group(1) + cleanup + '\n\n', text, count=1, flags=re.M)
     def mapped(value):
         for alias in aliases:
@@ -3755,10 +3761,16 @@ def build_parser():
     p.add_argument('--json', action='store_true', help='输出逐文件明细JSON；默认只输出摘要与聚合待确认清单')
     p.add_argument('--include-backups', nargs='+', default=[], metavar='PATH', help='用户逐项同意后，显式指定待确认的证据/备份路径')
     p.add_argument('--dry-run', action='store_true')
-    p = sub.add_parser('worktree')
-    p.add_argument('operation', choices=['prune', 'recreate'])
+    p = sub.add_parser('worktree', help='管理任务 worktree（prune / recreate / migrate）')
+    p.add_argument('operation', choices=['prune', 'recreate', 'migrate'])
+    p.add_argument('targets', nargs='*', help='任务名（prune/recreate）或仓库路径（migrate）')
     p.add_argument('--base', help='手工 worktree 的原环境分支，如 origin/main')
-    p.add_argument('name')
+    p.add_argument('--all', action='store_true', help='prune 全部已登记且已结单的 fleet worktree')
+    p.add_argument('--apply', action='store_true', help='migrate 时实际执行安全清理（默认 dry-run 只盘点）')
+    p.add_argument('--dry-run', action='store_true', help='仅检查并输出原因，不实际删除')
+    p.add_argument('--no-fetch', action='store_true', help='跳过 git fetch origin --prune')
+    p.add_argument('--on', choices=['mini', 'local'], default=None, help='migrate 执行位置（默认本机）')
+    p.add_argument('--json', action='store_true', help='输出结构化 JSON')
     p = sub.add_parser('read')
     p.add_argument('name')
     group = p.add_mutually_exclusive_group()
@@ -3796,6 +3808,215 @@ def build_parser():
     p.add_argument('--until', help='截止日期（YYYY-MM-DD）')
     p.add_argument('--json', action='store_true', help='输出结构化 JSON')
     return parser
+
+
+def active_worktree_refs(exclude_name=None, location='local'):
+    active_states = ('running', 'queued', 'parked', 'waiting', 'abnormal', 'unreachable')
+    rows = [r for r in running(active_only=True) if r.get('status') in active_states]
+    names = set()
+    refs = []
+    conv = (lambda p: mini.remote_path(mini.expand_path(p))) if location == 'mini' else mini.expand_path
+    for row in rows:
+        r_name = row.get('name') or row.get('runId') or 'unknown'
+        if exclude_name and row.get('name') == exclude_name:
+            continue
+        if row.get('name'):
+            names.add(row['name'])
+        candidates = []
+        if isinstance(row.get('cwd'), str) and row['cwd'].startswith('/'):
+            candidates.append(row['cwd'])
+        wt = row.get('worktree')
+        if isinstance(wt, dict) and isinstance(wt.get('path'), str):
+            candidates.append(wt['path'])
+        brief = row.get('briefPath')
+        if isinstance(brief, str) and brief.endswith('.md'):
+            meta_file = Path(brief[:-3] + '.json')
+            if meta_file.is_file():
+                try:
+                    m = json.loads(meta_file.read_text())
+                except (OSError, ValueError):
+                    m = {}
+                mwt = m.get('worktree')
+                if isinstance(mwt, dict) and isinstance(mwt.get('path'), str):
+                    candidates.append(mwt['path'])
+                for tw in m.get('tracked_worktrees') or []:
+                    if isinstance(tw, str) and tw.startswith('/'):
+                        candidates.append(tw)
+                for wp in (m.get('object') or {}).get('writes') or []:
+                    if isinstance(wp, str) and wp.startswith('/'):
+                        candidates.append(wp)
+        for p in dict.fromkeys(candidates):
+            refs.append((r_name, conv(p)))
+    return names, refs
+
+
+def registered_worktrees():
+    found = []
+    seen = set()
+    sources = []
+    for root in clean.report_roots():
+        if root.is_dir():
+            sources.extend(sorted(root.glob('*/*.brief.json'), reverse=True))
+    runs_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+    if runs_dir.is_dir():
+        sources.extend(sorted(runs_dir.glob('*.json'), reverse=True))
+    for path in sources:
+        if path.name.startswith('.') or path.name.endswith(('.pid.json', '.queue.json')):
+            continue
+        try:
+            row = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get('worktree'), dict):
+            continue
+        wt = row['worktree']
+        if not wt.get('path') or not wt.get('repo'):
+            continue
+        loc = row.get('worktree_location') or row.get('worktreeLocation') or 'local'
+        key = (loc, worktree.canonical_path(wt['path']))
+        if key in seen:
+            continue
+        seen.add(key)
+        name = row.get('name') or wt.get('task') or path.stem
+        found.append({'name': name, 'worktree': wt, 'location': loc})
+    return found
+
+
+def validate_worktree_target(name):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', name) and not name.endswith('.brief.md'):
+        raise ValueError('名称只能包含字母、数字、下划线与连字符。')
+
+
+def print_migrate_report(result):
+    s = result['summary']
+    mode = '已执行安全清理' if result['apply'] else 'dry-run 仅盘点（加 --apply 执行安全清理）'
+    print(f"存量 worktree 迁移盘点 [{mode}]")
+    print(f"扫描仓库 {len(result['repos'])} 个，共 {s['total']} 条登记：可安全删除 {s['safeRemove']}（已删 {s['appliedRemove']}），残留元数据 {s['safePruneMetadata']}（已清 {s['appliedPruneMetadata']}），保留 {s['kept']}。")
+    if result['reclaimed']:
+        header = '已删除：' if result['apply'] else '可安全删除：'
+        print('\n' + header)
+        for item in result['reclaimed']:
+            br = '(detached)' if item['detached'] else (item['branch'] or '-')
+            print(f"  - {item['path']} [{br}] — {item['evidence']}")
+    if result['prunedMetadata']:
+        header = '已清理残留登记：' if result['apply'] else '可清理残留登记（目录已缺失）：'
+        print('\n' + header)
+        for item in result['prunedMetadata']:
+            print(f"  - {item['path']} — {item['evidence']}")
+    if result['kept']:
+        print('\n保留清单：')
+        for item in result['kept']:
+            br = '(detached)' if item['detached'] else (item['branch'] or '-')
+            print(f"  - {item['path']} [{br}] — {'；'.join(item['reasons'])}")
+
+
+def worktree_command(args):
+    if args.operation == 'migrate':
+        location = args.on or 'local'
+        if location == 'mini' and not mini.available():
+            raise ValueError('Mini 不可达，无法在 Mini 执行 worktree migrate。')
+        repos = args.targets or [os.getcwd()]
+        conv = (lambda p: mini.remote_path(mini.expand_path(p))) if location == 'mini' else mini.expand_path
+        _, refs = active_worktree_refs(location=location)
+        result = worktree_call({
+            'action': 'migrate',
+            'repos': [conv(r) for r in repos],
+            'apply': bool(args.apply and not args.dry_run),
+            'no_fetch': bool(args.no_fetch),
+            'active_refs': refs,
+        }, location)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            print_migrate_report(result)
+        return
+
+    if args.operation == 'prune' and (args.all or not args.targets):
+        if args.targets:
+            raise ValueError('prune --all 不接受单独任务名。')
+        items = registered_worktrees()
+        reclaimed, kept = [], []
+        active_by_loc = {}
+        for item in items:
+            loc = item['location']
+            if loc not in active_by_loc:
+                active_by_loc[loc] = active_worktree_refs(location=loc)
+            active_names, refs = active_by_loc[loc]
+            if item['name'] in active_names:
+                kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': ['任务仍在运行或未结单']})
+                continue
+            try:
+                res = worktree_call({
+                    **item['worktree'],
+                    'action': 'prune',
+                    'active_refs': refs,
+                    'dry_run': bool(args.dry_run),
+                    'no_fetch': bool(args.no_fetch),
+                }, loc)
+                if args.dry_run and not res.get('safe', True):
+                    kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': res.get('reasons') or ['不满足回收条件']})
+                else:
+                    reclaimed.append({'name': item['name'], 'path': item['worktree']['path'], 'evidence': res.get('evidence'), 'pruned': bool(res.get('pruned'))})
+            except ValueError as exc:
+                kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': [str(exc)]})
+        out = {'dryRun': bool(args.dry_run), 'reclaimed': reclaimed, 'kept': kept}
+        if args.json:
+            print(json.dumps(out, ensure_ascii=False))
+        else:
+            verb = '可回收' if args.dry_run else '已回收'
+            print(f"已扫描 {len(items)} 条登记 worktree：{verb} {len(reclaimed)}，保留 {len(kept)}。")
+            for r in reclaimed:
+                print(f"  - [{verb}] {r['name']}: {r['path']}（{r.get('evidence') or 'ok'}）")
+            for k in kept:
+                print(f"  - [保留] {k['name']}: {k['path']} — {'；'.join(k['reasons'])}")
+        return
+
+    if len(args.targets) != 1:
+        raise ValueError(f'fleet-go worktree {args.operation} 需要且仅需要一个任务名。')
+    target_name = args.targets[0]
+    validate_worktree_target(target_name)
+    path, meta = locate(target_name)
+    task_name = meta.get('name') or path.name[:-len('.brief.md')]
+    if any(r.get('name') == task_name and r.get('status') in ('running', 'queued', 'parked', 'waiting', 'abnormal', 'unreachable') for r in running(False, name=task_name)):
+        raise ValueError('任务仍在运行。')
+    if args.operation == 'prune':
+        if not meta.get('worktree'):
+            raise ValueError('任务没有登记 worktree。')
+        loc = meta.get('worktree_location', 'local')
+        _, refs = active_worktree_refs(exclude_name=task_name, location=loc)
+        res = worktree_call({
+            **meta['worktree'],
+            'action': 'prune',
+            'active_refs': refs,
+            'dry_run': bool(args.dry_run),
+            'no_fetch': bool(args.no_fetch),
+        }, loc)
+        if args.json:
+            print(json.dumps(res, ensure_ascii=False))
+        elif args.dry_run:
+            if res.get('safe'):
+                print(f"可安全删除 worktree：{meta['worktree']['path']}（{res.get('evidence')}）")
+            else:
+                print(f"保留 worktree：{meta['worktree']['path']} — {'；'.join(res.get('reasons') or [])}")
+        else:
+            print('已删除 worktree；保留重建记录。')
+    else:
+        old, location = recorded_worktree(meta)
+        if not old:
+            raise ValueError('任务没有唯一的已登记 worktree 路径。')
+        base = args.base or old.get('base')
+        if not base:
+            raise ValueError('手工 worktree 未登记基线；请提供 --base <原环境分支>。')
+        created = worktree_call({**old, 'action': 'recreate', 'base': base}, location)
+        original = path.read_text()
+        text = original.replace('；分支：' + old['branch'] + '；', '；分支：' + created['branch'] + '；', 1)
+        text = text.replace('branch -D ' + shlex.quote(old['branch']) + '`',
+                            'branch -D ' + shlex.quote(created['branch']) + '`', 1)
+        if text != original:
+            path.write_text(text)
+        meta.update(worktree=created, worktree_location=location)
+        path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        print(f"已重建 worktree：{created['path']}（{created['branch']}）")
 
 
 def main():
@@ -3855,32 +4076,7 @@ def main():
     elif args.action == 'clean':
         clean.command(args)
     elif args.action == 'worktree':
-        path, meta = locate(args.name)
-        args.name = meta.get('name') or path.name[:-len('.brief.md')]
-        if any(r.get('name') == args.name and r.get('status') in ('running', 'queued', 'parked', 'waiting', 'unreachable') for r in running(False, name=args.name)):
-            raise ValueError('任务仍在运行。')
-        if args.operation == 'prune':
-            if not meta.get('worktree'):
-                raise ValueError('任务没有登记 worktree。')
-            worktree_call({**meta['worktree'], 'action': 'prune'}, meta.get('worktree_location', 'local'))
-            print('已删除 worktree；保留重建记录。')
-        else:
-            old, location = recorded_worktree(meta)
-            if not old:
-                raise ValueError('任务没有唯一的已登记 worktree 路径。')
-            base = args.base or old.get('base')
-            if not base:
-                raise ValueError('手工 worktree 未登记基线；请提供 --base <原环境分支>。')
-            created = worktree_call({**old, 'action': 'recreate', 'base': base}, location)
-            original = path.read_text()
-            text = original.replace('；分支：' + old['branch'] + '；', '；分支：' + created['branch'] + '；', 1)
-            text = text.replace('branch -D ' + shlex.quote(old['branch']) + '`',
-                                'branch -D ' + shlex.quote(created['branch']) + '`', 1)
-            if text != original:
-                path.write_text(text)
-            meta.update(worktree=created, worktree_location=location)
-            path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-            print(f"已重建 worktree：{created['path']}（{created['branch']}）")
+        worktree_command(args)
     elif args.action == 'read':
         rec = mini.find(args.name)
         if not rec or rec.get('local'):

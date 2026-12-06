@@ -420,6 +420,9 @@ r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini'
     m = re.search(r'^runId: (\S+)', p.stdout, re.M)
     if not m: raise ValueError('Mini 启动回执缺少 runId；请先检查 Mini 端状态。')
     rec = {'id': m.group(1), 'name': meta['name'], 'report': meta['report'], 'brief': meta['brief']}
+    if meta.get('worktree'):
+        rec['worktree'] = meta['worktree']
+        rec['worktreeLocation'] = meta.get('worktree_location', 'mini')
     STORE.mkdir(parents=True, exist_ok=True)
     (STORE / (rec['id'] + '.json')).write_text(json.dumps(rec, ensure_ascii=False) + '\n')
     print('Mini runId: ' + rec['id'], flush=True)
