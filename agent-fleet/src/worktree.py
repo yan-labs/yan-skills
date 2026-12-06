@@ -69,6 +69,13 @@ def git_try(cwd, *args):
     )
 
 
+def git_dir_try(git_dir, *args):
+    return subprocess.run(
+        ['git', '--no-optional-locks', '--git-dir', str(git_dir), '--work-tree', str(git_dir), *args],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+
+
 def submodules_for(target, writes):
     """只初始化可写路径落在其中的子模块；默认一个都不拉（大仓全量 init 会卡十几分钟）。"""
     if not writes or not (Path(target) / '.gitmodules').exists():
@@ -521,6 +528,134 @@ def protected_ignored_entries(repo_dir):
     return kept, None
 
 
+def submodule_gitdir_unsafe_reasons(sub_gitdir, rel):
+    """Audit a submodule gitdir (via --git-dir) for stash, unpushed commits, and local branches."""
+    reasons = []
+    stash = git_dir_try(sub_gitdir, 'rev-parse', '--verify', '--quiet', 'refs/stash')
+    if stash.returncode == 0 and stash.stdout.strip():
+        reasons.append(f'子模块存在未清理的 stash：{rel}')
+
+    rem = git_dir_try(sub_gitdir, 'remote')
+    if rem.returncode != 0 or not rem.stdout.strip():
+        reasons.append(f'子模块无远端，无法确认提交安全：{rel}')
+    else:
+        unpushed = git_dir_try(sub_gitdir, 'rev-list', '-n', '1', 'HEAD', '--branches', '--not', '--remotes', '--tags')
+        if unpushed.returncode != 0:
+            reasons.append(f'子模块提交历史检查失败：{rel}')
+        elif unpushed.stdout.strip():
+            reasons.append(f'子模块存在不在远端的提交：{rel} ({unpushed.stdout.strip()[:10]})')
+
+    head_sym = git_dir_try(sub_gitdir, 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    attached_branch = head_sym.stdout.strip() if head_sym.returncode == 0 else None
+    default_sym = git_dir_try(sub_gitdir, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD')
+    default_branch = None
+    if default_sym.returncode == 0 and default_sym.stdout.strip():
+        default_branch = default_sym.stdout.strip().removeprefix('origin/')
+
+    heads = git_dir_try(sub_gitdir, 'for-each-ref', '--format=%(refname:short) %(objectname)', 'refs/heads')
+    if heads.returncode != 0:
+        reasons.append(f'子模块分支检查失败：{rel}')
+    else:
+        unsafe_branches = []
+        for line in heads.stdout.splitlines():
+            if not line.strip():
+                continue
+            br_name, _, br_sha = line.partition(' ')
+            if attached_branch and br_name == attached_branch:
+                unsafe_branches.append(br_name)
+                continue
+            rem_ref = git_dir_try(sub_gitdir, 'rev-parse', '--verify', '--quiet', f'refs/remotes/origin/{br_name}')
+            rem_sha = rem_ref.stdout.strip() if rem_ref.returncode == 0 else None
+            is_clone_default = (
+                attached_branch is None
+                and rem_sha is not None
+                and rem_sha == br_sha
+                and (br_name == default_branch if default_branch else br_name in ('main', 'master'))
+            )
+            if not is_clone_default:
+                unsafe_branches.append(br_name)
+        if unsafe_branches:
+            sample = '、'.join(unsafe_branches[:3]) + (f' 等 {len(unsafe_branches)} 个' if len(unsafe_branches) > 3 else '')
+            reasons.append(f'子模块存在本地分支：{rel} ({sample})')
+    return reasons
+
+
+def find_worktree_gitdir(repo, target):
+    """Locate .git/worktrees/<id> matching target path (even when target directory is missing)."""
+    common = git_try(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if common.returncode != 0 or not common.stdout.strip():
+        return None
+    wt_root = Path(common.stdout.strip()) / 'worktrees'
+    if not wt_root.is_dir():
+        return None
+    target_real = canonical_path(target)
+    try:
+        children = sorted(wt_root.iterdir())
+    except OSError:
+        return None
+    for wt_dir in children:
+        if not wt_dir.is_dir():
+            continue
+        gd_file = wt_dir / 'gitdir'
+        if not gd_file.is_file():
+            continue
+        try:
+            raw = gd_file.read_text(errors='replace').strip()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        gd_path = Path(raw)
+        if not gd_path.is_absolute():
+            gd_path = (wt_dir / gd_path)
+        wt_path = gd_path.parent if gd_path.name == '.git' else gd_path
+        if canonical_path(wt_path) == target_real:
+            return wt_dir
+    return None
+
+
+def discover_submodule_gitdirs(wt_gitdir, prefix=''):
+    """Find all submodule gitdirs under <wt_gitdir>/modules (recursively for nested submodules)."""
+    modules_dir = Path(wt_gitdir) / 'modules'
+    if not modules_dir.is_dir():
+        return []
+    found = []
+
+    def walk(cur_dir, rel_parts):
+        try:
+            entries = sorted(cur_dir.iterdir())
+        except OSError:
+            return
+        for child in entries:
+            if not child.is_dir() or child.is_symlink():
+                continue
+            is_gitdir = (child / 'HEAD').is_file() and (
+                (child / 'objects').is_dir() or (child / 'commondir').is_file()
+            )
+            cur_rel = '/'.join((*rel_parts, child.name))
+            label = f'{prefix}{cur_rel}'
+            if is_gitdir:
+                found.append((label, child))
+                found.extend(discover_submodule_gitdirs(child, prefix=f'{label}/'))
+            else:
+                walk(child, (*rel_parts, child.name))
+
+    walk(modules_dir, ())
+    return found
+
+
+def any_ref_contains(repo, sha):
+    """Return (contained: bool, error: str|None) checking refs/heads, refs/remotes, refs/tags."""
+    res = git_try(repo, 'for-each-ref', '--contains', sha, '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags')
+    if res.returncode != 0:
+        return False, f'无法核验提交引用归属 ({sha[:10]})'
+    refs = [
+        line.strip() for line in res.stdout.splitlines()
+        if line.strip() and not line.strip().endswith('/HEAD')
+    ]
+    return bool(refs), None
+
+
 def submodule_unsafe_reasons(sub_abs, rel):
     """Deep-audit an initialized submodule before allowing --force worktree removal."""
     reasons = []
@@ -777,11 +912,11 @@ def load_github_prs(repo, branch=None, *, runner=None, timeout=None):
 
     cmd = [
         'gh', 'api', 'graphql', '--paginate', '--slurp',
-        '-F', f'owner={owner}', '-F', f'repo={repo_name}',
+        '-f', f'owner={owner}', '-f', f'repo={repo_name}',
         '-f', f'query={query}',
     ]
     if branch:
-        cmd.extend(['-F', f'headRefName={branch}'])
+        cmd.extend(['-f', f'headRefName={branch}'])
 
     run_fn = runner or subprocess.run
     try:
@@ -873,6 +1008,16 @@ def remote_or_pr_safety(repo, head_sha, branch, base, pr_data):
     return False, None, None
 
 
+def remove_missing_worktree(repo, target):
+    """Remove a single verified-safe missing worktree registration without whole-repo prune."""
+    res = subprocess.run(
+        ['git', '-C', str(repo), 'worktree', 'remove', str(target)],
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if res.returncode != 0:
+        raise ValueError(f'清理缺失 worktree 登记失败：{(res.stderr or res.stdout).strip()}')
+
+
 def remove_worktree(repo, target, branch=None, has_submodules=False):
     """Remove a verified-clean, unlocked worktree (including pre-audited ones with submodules)."""
     cmd = ['git', '-C', str(repo), 'worktree', 'remove']
@@ -922,18 +1067,67 @@ def assess_worktree(
         }
 
     if not target.exists():
+        branch = entry.get('branch')
+        detached = bool(entry.get('detached')) or not branch
+        head_sha = entry.get('head')
+
         if entry.get('locked'):
-            return {
-                'repo': str(repo), 'path': str(target), 'branch': entry.get('branch'),
-                'head': entry.get('head'), 'detached': bool(entry.get('detached')),
-                'safe': False, 'action': 'keep', 'reasons': [f'路径已缺失但 worktree 已锁定 ({entry["locked"]})'],
-                'evidence': None, 'has_submodules': False,
-            }
+            reasons.append(f'路径已缺失但 worktree 已锁定 ({entry["locked"]})')
+
+        for ref_label, ref_path in (active_refs or []):
+            if not ref_path:
+                continue
+            if paths_overlap(target_real, ref_path):
+                reasons.append(f'被在途任务引用：{ref_label}')
+                break
+
+        broad = set(BROAD_FACILITY_ROOTS)
+        broad.add(canonical_path(home or Path.home()))
+        fac_hit = None
+        fac_ancestor_hit = None
+        for fac_label, fac_path in (facility_refs or []):
+            if not fac_path:
+                continue
+            fac_real = canonical_path(fac_path)
+            if path_within(target_real, fac_real):
+                fac_hit = fac_label
+                break
+            if fac_ancestor_hit is None and fac_real not in broad and path_within(fac_real, target_real):
+                fac_ancestor_hit = fac_label
+        if fac_hit or fac_ancestor_hit:
+            reasons.append(f'被本机设施引用：{fac_hit or fac_ancestor_hit}')
+
+        if detached:
+            if not head_sha:
+                reasons.append('无法解析已缺失 worktree 的 HEAD 提交')
+            else:
+                contained, ref_err = any_ref_contains(repo, head_sha)
+                if ref_err:
+                    reasons.append(ref_err)
+                elif not contained:
+                    reasons.append(f'已缺失 worktree 的 detached HEAD 提交不被任何本地/远端/标签引用包含 ({head_sha[:10]})')
+
+        wt_gitdir = find_worktree_gitdir(repo, target)
+        if wt_gitdir is None:
+            reasons.append('无法定位已缺失 worktree 的 Git 元数据目录，按 fail-closed 保留')
+        else:
+            sub_gitdirs = discover_submodule_gitdirs(wt_gitdir)
+            has_submodules = bool(sub_gitdirs)
+            for sub_rel, sub_gitdir in sub_gitdirs:
+                reasons.extend(submodule_gitdir_unsafe_reasons(sub_gitdir, sub_rel))
+
+        safe = len(reasons) == 0
         return {
-            'repo': str(repo), 'path': str(target), 'branch': entry.get('branch'),
-            'head': entry.get('head'), 'detached': bool(entry.get('detached')),
-            'safe': True, 'action': 'prune-metadata', 'reasons': [],
-            'evidence': '路径已缺失，可清理 git worktree 残留登记', 'has_submodules': False,
+            'repo': str(repo),
+            'path': str(target),
+            'branch': branch,
+            'head': head_sha,
+            'detached': detached,
+            'safe': safe,
+            'action': 'prune-metadata' if safe else 'keep',
+            'reasons': reasons,
+            'evidence': '路径已缺失且已核验无独有提交与子模块风险，可逐条清理登记' if safe else None,
+            'has_submodules': has_submodules,
         }
 
     if entry.get('locked'):
@@ -1087,7 +1281,7 @@ def migrate_worktrees(
     for repo in discovered:
         entries = list_worktrees(repo)
         has_candidates = any(
-            not e.get('is_main') and not e.get('bare') and Path(e['path']).exists()
+            not e.get('is_main') and not e.get('bare')
             for e in entries
         )
         has_named_candidates = any(
@@ -1095,8 +1289,34 @@ def migrate_worktrees(
             and not e.get('detached') and e.get('branch')
             for e in entries
         )
+        fetch_err = None
         if has_candidates and not no_fetch and has_origin(repo):
-            git_try(repo, 'fetch', 'origin', '--prune')
+            fetch_res = git_try(repo, 'fetch', 'origin', '--prune')
+            if fetch_res.returncode != 0:
+                err_text = (fetch_res.stderr or fetch_res.stdout or '').strip()
+                first_line = err_text.splitlines()[0][:160] if err_text else f'exit {fetch_res.returncode}'
+                fetch_err = f'git fetch origin --prune 失败：{first_line}'
+                errors.append({'path': str(repo), 'error': fetch_err})
+
+        if fetch_err:
+            for entry in entries:
+                target = Path(entry['path'])
+                target_real = canonical_path(target)
+                is_main_or_meta = entry.get('is_main') or entry.get('bare') or '/.git/' in target_real or target_real.endswith('/.git')
+                kept.append({
+                    'repo': str(repo),
+                    'path': str(target),
+                    'branch': entry.get('branch'),
+                    'head': entry.get('head'),
+                    'detached': bool(entry.get('detached')) or not entry.get('branch'),
+                    'safe': False,
+                    'action': 'keep',
+                    'reasons': ['主克隆或 Git 元数据路径，绝不回收'] if is_main_or_meta else [f'fetch origin 失败，本轮保留该仓全部候选：{fetch_err}'],
+                    'evidence': None,
+                    'has_submodules': False,
+                })
+            continue
+
         if has_named_candidates:
             pr_data = pr_lookup(repo) if pr_lookup is not None else load_github_prs(repo)
             pr_err = pr_status_unavailable_reason(repo, pr_data)
@@ -1105,7 +1325,6 @@ def migrate_worktrees(
         else:
             pr_data = {'available': True, 'applicable': False, 'status': 'not_needed', 'truncated': False, 'error': None, 'prs': []}
 
-        need_meta_prune = False
         for entry in entries:
             verdict = assess_worktree(
                 repo,
@@ -1159,15 +1378,22 @@ def migrate_worktrees(
                     verdict['applied'] = False
                     reclaimed.append(verdict)
             elif verdict['action'] == 'prune-metadata':
-                need_meta_prune = True
-                verdict['applied'] = bool(apply)
-                pruned_meta.append(verdict)
+                if apply:
+                    try:
+                        remove_missing_worktree(repo, verdict['path'])
+                        verdict['applied'] = True
+                        pruned_meta.append(verdict)
+                    except ValueError as exc:
+                        verdict['safe'] = False
+                        verdict['action'] = 'keep'
+                        verdict['reasons'].append(str(exc))
+                        errors.append({'path': verdict['path'], 'error': str(exc)})
+                        kept.append(verdict)
+                else:
+                    verdict['applied'] = False
+                    pruned_meta.append(verdict)
             else:
                 kept.append(verdict)
-        if apply and need_meta_prune:
-            res = git_try(repo, 'worktree', 'prune')
-            if res.returncode != 0:
-                errors.append({'path': str(repo), 'error': f'git worktree prune 失败：{(res.stderr or res.stdout).strip()}'})
 
     return {
         'apply': bool(apply),
@@ -1211,19 +1437,43 @@ def execute(p):
     target = Path(p['path']).resolve()
     if action == 'prune':
         if not target.exists():
-            entries = list_worktrees(repo)
-            target_real = canonical_path(target)
-            entry = next((e for e in entries if canonical_path(e['path']) == target_real), None)
-            if entry and not entry.get('locked') and not p.get('dry_run'):
-                other_missing = [
-                    e for e in entries
-                    if canonical_path(e['path']) != target_real and not Path(e['path']).exists()
-                ]
-                if not other_missing:
-                    git_try(repo, 'worktree', 'prune')
-                    return {**p, 'pruned': True, 'safe': True, 'evidence': '路径已缺失，已清理残留登记'}
-                raise ValueError('worktree 路径不存在（同仓另有其他缺失登记，未执行全局 worktree prune）')
-            raise ValueError('worktree 路径不存在')
+            entry = find_worktree_entry(repo, target)
+            if not entry:
+                raise ValueError('worktree 路径不存在')
+            if not p.get('no_fetch') and has_origin(repo):
+                git(repo, 'fetch', 'origin', '--prune')
+            fac_refs = p.get('facility_refs')
+            if fac_refs is None:
+                fac_refs = collect_facility_refs(
+                    home=p.get('home'),
+                    symlink_roots=p.get('symlink_roots'),
+                    crontab_text=p.get('crontab_text'),
+                )
+            verdict = assess_worktree(
+                repo,
+                entry,
+                expected_branch=p.get('branch'),
+                base=p.get('base'),
+                active_refs=p.get('active_refs') or [],
+                facility_refs=fac_refs,
+                proc_cwds=p.get('proc_cwds'),
+                protect_default_branches=False,
+                protect_detached=not bool(p.get('allow_detached')),
+                managed_root=p.get('managed_root') or default_root(home=p.get('home')),
+                min_age_hours=p.get('min_age_hours', 0),
+                home=p.get('home'),
+            )
+            if p.get('dry_run'):
+                return {**p, **verdict, 'pruned': False}
+            if not verdict['safe']:
+                raise ValueError('；'.join(verdict['reasons']))
+            remove_missing_worktree(repo, entry['path'])
+            return {
+                **p,
+                'pruned': True,
+                'safe': True,
+                'evidence': verdict['evidence'] or '路径已缺失，已逐条清理残留登记',
+            }
         if not p.get('no_fetch') and has_origin(target):
             git(target, 'fetch', 'origin', '--prune')
         entry = find_worktree_entry(repo, target)
