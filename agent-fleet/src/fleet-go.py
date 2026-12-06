@@ -1581,7 +1581,7 @@ def quota_fallback(target, review, original):
     raise ValueError('Codex 订阅额度已耗尽，请由派单方改派。')
 
 
-def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False):
+def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None):
     """复用既有 brief 元信息启动；amend 重启与独立 relaunch 共用此入口。"""
     if mini.on_mini() and (on is None or (on == 'local' and not (local_reason or '').strip())):
         if on is None:
@@ -1600,11 +1600,12 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
     target_to = to or old_to
+    eff_model = model if model is not None else (meta.get('model') if target_to == old_to else None)
     gpt_flag = next((k for k, v in (('terra', terra), ('simple', simple), ('sol', sol), ('luna', luna), ('astra', astra)) if v), None)
     target_meta = {
         'to': target_to,
         'tier': (gpt_flag or (raw_gpt_tier(meta) if old_to == 'gpt' else 'sol')) if target_to == 'gpt' else (tier if tier is not None else (meta.get('tier') if target_to == old_to else None)),
-        'model': meta.get('model') if target_to == old_to else None,
+        'model': eff_model,
     }
     refusal_gate(name, meta, target_meta, fresh_brief=False)
     override = override_order or meta.get('order_override')
@@ -1613,9 +1614,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     fallback = dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
     if fallback:
         to = 'openai'
+        eff_model = None
         terra = simple = fast = no_fast = luna = high = xhigh = max = low = sol = astra = False
         meta['fallback_deviation'] = fallback
-    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], None if to and to != meta['to'] else meta.get('model')), override))
+    deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], eff_model), override))
     text = path.read_text()
     if not keep_brief:
         text = refresh_body(path, meta, text)
@@ -1672,6 +1674,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         raise ValueError('--max 仅用于 --to gpt。')
     if (low or high or xhigh) and target not in ('gpt', 'gemini'):
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
+    if model and target not in ('grok', 'gemini'):
+        raise ValueError('--model 仅用于 --to grok|gemini。')
+    if target == 'gemini' and eff_model and not via_gateway(target, eff_model):
+        raise ValueError('--to gemini 的 --model 只接受 Kollab 网关路由名（如 kollab-gateway-neon）；不带 --model 走 agy 订阅。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
@@ -1693,7 +1699,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     text_front = meta.get('stage') == 'brief' and not (meta.get('object') or {}).get('repo')
-    if target == 'gemini' and not via_gateway(target, meta.get('model')) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
+    if target == 'gemini' and not via_gateway(target, eff_model) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk') and not text_front:
         meta['gemini_agent'] = True
         if worktree_base is None: worktree_base = ''
     else:
@@ -1729,7 +1735,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok']),
-                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok']), ('subagents', ['grok']),
+                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
                 meta.pop(option, None)
@@ -1741,6 +1747,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         meta['actions'] = parse_actions(action_match.group(1))
         meta['temporary_cwd'] = repository_free(text, set(meta['actions'])) and not entry_repo(text)
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
+    if eff_model:
+        meta['model'] = eff_model
+    elif target != old_to:
+        meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
     if on == 'local' and '本机执行偏差：' + local_reason.strip() not in path.read_text():
@@ -1775,7 +1785,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         meta['high'] = False
         meta['xhigh'] = False
         meta['max'] = True
-    if target == 'gemini' and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
+    if target == 'gemini' and not via_gateway(target, eff_model) and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
         meta['xhigh'] = True
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
@@ -1980,9 +1990,12 @@ def next_rework_name(name):
     return f'{m.group(1)}-r{int(m.group(2)) + 1}' if m else f'{name}-r2'
 
 
-def rework_command(name, message=None):
+NEON_DISPATCH_ARGS = ('--to', 'gemini', '--model', 'kollab-gateway-neon')
+
+
+def rework_command(name, message=None, extra=None):
     goal = message if message and len(message) <= 200 and '\n' not in message else '<完整的返修要求>'
-    return shlex.join(['fleet-go', 'new', next_rework_name(name), '--rework-of', name, '--goal', goal])
+    return shlex.join(['fleet-go', 'new', next_rework_name(name), '--rework-of', name, *(extra or ()), '--goal', goal])
 
 
 def finished_task_error(name, verdict, message=None):
@@ -2032,12 +2045,15 @@ def last_refusal(name, meta):
         return None, 0
     chain_rows = []
     seen = {name}
+    src_identity = task_identity(meta)
     parent = (meta or {}).get('rework_of')
     while parent and parent not in seen and len(chain_rows) < 2:
         seen.add(parent)
         try:
             _, pmeta = locate(parent)
         except (ValueError, OSError):
+            break
+        if task_identity(pmeta) != src_identity:
             break
         prows = match_rows(parent, pmeta)
         if not prows:
@@ -2065,22 +2081,55 @@ def last_refusal(name, meta):
 
 
 def refusal_gate(name, meta, target_meta, *, fresh_brief=False, message=None):
-    """拒做/疑似拒做后先查原因再派：禁止换执行者或换档绕过；只能同档、全新 brief 重派；同档再拒交回派单方。"""
+    """拒做/疑似拒做门禁：GPT 单拒做或疑似拒做后改派 Neon 一律放行；严禁改派 Claude（任何 tier 及子代理）；
+    GPT 内部换档/降档照旧拦下；同档可全新 brief 重派一次，GPT 同档连续 2 次后直接改派 Neon，非 GPT 交回派单方。"""
     row, count = last_refusal(name, meta)
     if not row:
         return
     kind = row.get('_refusalKind') or 'refusal'
     label = '拒做' if kind == 'refusal' else '疑似拒做（零工具且有文字回复）'
     where = f'runId {row.get("runId")}，报告 {meta.get("report")}'
+    src_id = task_identity(meta)
+    dst_id = task_identity(target_meta)
+    src_is_gpt = (meta or {}).get('to') in ('gpt', 'openai')
+    dst_is_neon = dst_id == 'neon'
+    dst_is_claude = (target_meta or {}).get('to') == 'claude' or routing.vendor(dst_id) == 'anthropic'
+    neon_cmd = rework_command(name, message, extra=NEON_DISPATCH_ARGS)
+
+    if src_is_gpt and dst_is_neon:
+        print(f'提示：{name} 上一轮是{label}（{where}），按规则由 GPT 改派 Neon（--to gemini --model kollab-gateway-neon）。'
+              '若确认属真该拒的安全红线，仍应交回派单方裁定。', file=sys.stderr)
+        return
+
+    if dst_is_claude and dst_id != src_id:
+        extra_hint = f'GPT 拒做或疑似拒做请直接改派 Neon：\n  {neon_cmd}' if src_is_gpt else '同档重派只能用全新 brief，或直接交回派单方裁定。'
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。禁止改派 Claude（任何 tier 及子代理）；'
+                         f'{extra_hint}')
+
     if count >= 2:
+        if src_is_gpt:
+            raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续同档重派。'
+                             f'直接改派 Neon（不改派 Claude）：\n  {neon_cmd}\n若确认属真该拒的安全红线，交回派单方裁定。')
         raise ValueError(f'{name} 同档已连续{label} {count} 次（最近 {where}），不再继续重派：直接交回派单方裁定。')
-    if task_identity(target_meta) != task_identity(meta):
+
+    if dst_id != src_id:
+        if src_is_gpt:
+            raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
+                             '禁止 GPT 内部换档/降档，也禁止改派 Claude（任何 tier 及子代理）或其他非 Neon 执行者；'
+                             f'可同档全新 brief 重派一次，或直接改派 Neon：\n  {neon_cmd}')
         raise ValueError(f'{name} 上一轮是{label}（{where}）。先查原因（区分明确拒做与额度/超时等技术退出）：'
                          '明确拒做或疑似拒做只能同档、全新 brief 重派，写清授权来源、业务目的和边界，禁止换执行者或换档绕过；真该拒的交回派单方裁定。')
+
     if not fresh_brief:
-        raise ValueError(f'{name} 上一轮是{label}（{where}）。拒做或疑似拒做只能同档、全新 brief 重派，不续旧 brief / 旧会话；'
-                         '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message))
-    print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
+        neon_note = f'\n或直接改派 Neon（不改派 Claude）：\n  {neon_cmd}' if src_is_gpt else ''
+        raise ValueError(f'{name} 上一轮是{label}（{where}）。拒做或疑似拒做同档只能全新 brief 重派，不续旧 brief / 旧会话；'
+                         '先查明原因并写清授权来源、业务目的和边界，用返修新单重派：\n  ' + rework_command(name, message) + neon_note)
+
+    if src_is_gpt:
+        print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；'
+              '若同档再拒或空转，直接改派 Neon（--to gemini --model kollab-gateway-neon），不改派 Claude；真该拒的交回派单方裁定。', file=sys.stderr)
+    else:
+        print(f'提示：{name} 上一轮是{label}（{where}）。确认已查明原因并在本单写清授权来源、业务目的和边界；若同档再拒，交回派单方裁定，不再重派。', file=sys.stderr)
 
 
 def apply_rework(args):
@@ -3788,6 +3837,7 @@ def build_parser():
     p.add_argument('--pull', action='store_true')
     p.add_argument('--to', choices=PRODUCTS)
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
+    p.add_argument('--model')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='GPT 任务使用 Sol')
     p.add_argument('--terra', action='store_true', help='简单任务使用 Terra')
@@ -3899,7 +3949,7 @@ def main():
     elif args.action == 'merge-test-pr':
         merge_test_pr(args)
     elif args.action == 'relaunch':
-        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra)
+        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra, model=args.model)
     elif args.action == 'order':
         order.main(args)
     elif args.action == 'review':
