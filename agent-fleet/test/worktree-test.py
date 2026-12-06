@@ -623,6 +623,167 @@ class WorktreeTest(unittest.TestCase):
             self.assertTrue(any('受保护分支' in r for r in kept_by_path[w.canonical_path(wt_prot)]))
             self.assertTrue(any('在途任务' in r for r in kept_by_path[w.canonical_path(wt_active)]))
 
+    def test_missing_worktree_safety_and_per_entry_remove(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo, env = make_repo_with_submodules(root)
+            head_sha = run_git('git', '-C', str(repo), 'rev-parse', 'HEAD').stdout.strip()
+            fake_home = root / 'empty-home'
+            fake_home.mkdir()
+
+            # 1. Missing worktree with unpushed detached HEAD commit (not in any branch/remote/tag) -> MUST KEEP
+            wt_det_unpushed = root / 'missing' / 'det-unpushed'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_det_unpushed), head_sha)
+            run_git('git', '-C', str(wt_det_unpushed), 'commit', '--allow-empty', '-m', 'unique detached commit')
+            unique_sha = run_git('git', '-C', str(wt_det_unpushed), 'rev-parse', 'HEAD').stdout.strip()
+            shutil.rmtree(wt_det_unpushed)
+
+            # 2. Missing worktree whose initialized submodule has unpushed local branch commit -> MUST KEEP
+            wt_sub_unpushed = root / 'missing' / 'sub-unpushed'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_sub_unpushed), head_sha)
+            run_git('git', '-C', str(wt_sub_unpushed), 'submodule', 'update', '--init', '--', 'sub-a', env=env)
+            sub_wt = wt_sub_unpushed / 'sub-a'
+            run_git('git', '-C', str(sub_wt), 'checkout', '-b', 'local-work')
+            run_git('git', '-C', str(sub_wt), 'commit', '--allow-empty', '-m', 'sub local work')
+            sub_unique_sha = run_git('git', '-C', str(sub_wt), 'rev-parse', 'HEAD').stdout.strip()
+            sub_wt_gitdir = w.find_worktree_gitdir(repo, wt_sub_unpushed)
+            self.assertIsNotNone(sub_wt_gitdir)
+            shutil.rmtree(wt_sub_unpushed)
+
+            # 3. Missing worktree whose initialized submodule has a stash -> MUST KEEP
+            wt_sub_stash = root / 'missing' / 'sub-stash'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_sub_stash), head_sha)
+            run_git('git', '-C', str(wt_sub_stash), 'submodule', 'update', '--init', '--', 'sub-a', env=env)
+            (wt_sub_stash / 'sub-a' / 'file.txt').write_text('stashed change\n')
+            run_git('git', '-C', str(wt_sub_stash / 'sub-a'), 'stash', 'push', '-m', 'wip')
+            shutil.rmtree(wt_sub_stash)
+
+            # 4. Missing worktree referenced by in-flight task (via parent dir) -> MUST KEEP
+            wt_active_missing = root / 'inflight-parent' / 'child-wt'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_active_missing), head_sha)
+            shutil.rmtree(wt_active_missing)
+
+            # 5. Missing worktree that IS safe (HEAD contained in origin/main, clean submodule, no active ref) -> PRUNE ONLY THIS ONE
+            wt_safe_missing = root / 'missing' / 'safe-detached'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_safe_missing), head_sha)
+            run_git('git', '-C', str(wt_safe_missing), 'submodule', 'update', '--init', '--', 'sub-a', env=env)
+            shutil.rmtree(wt_safe_missing)
+
+            not_github_pr = {'available': True, 'applicable': False, 'status': 'not_github', 'truncated': False, 'error': None, 'prs': []}
+            res = w.migrate_worktrees(
+                [str(repo)],
+                apply=True,
+                no_fetch=True,
+                active_refs=[('active-task', str(root / 'inflight-parent'))],
+                facility_refs=[],
+                proc_cwds=[],
+                pr_lookup=lambda _: not_github_pr,
+                home=fake_home,
+                min_age_hours=24,
+            )
+            self.assertEqual(res['summary']['errors'], 0)
+            self.assertEqual(res['summary']['safePruneMetadata'], 1)
+            self.assertEqual(res['summary']['appliedPruneMetadata'], 1)
+            self.assertEqual(w.canonical_path(res['prunedMetadata'][0]['path']), w.canonical_path(wt_safe_missing))
+
+            kept_by_path = {w.canonical_path(item['path']): item['reasons'] for item in res['kept']}
+            self.assertTrue(any('detached HEAD' in r and unique_sha[:10] in r for r in kept_by_path[w.canonical_path(wt_det_unpushed)]))
+            self.assertTrue(any('不在远端的提交' in r for r in kept_by_path[w.canonical_path(wt_sub_unpushed)]))
+            self.assertTrue(any('stash' in r for r in kept_by_path[w.canonical_path(wt_sub_stash)]))
+            self.assertTrue(any('在途任务' in r for r in kept_by_path[w.canonical_path(wt_active_missing)]))
+
+            # Verify only wt_safe_missing was removed; all 4 unsafe registrations & gitdirs survive intact!
+            remaining = {w.canonical_path(e['path']) for e in w.list_worktrees(repo)}
+            self.assertNotIn(w.canonical_path(wt_safe_missing), remaining)
+            self.assertIn(w.canonical_path(wt_det_unpushed), remaining)
+            self.assertIn(w.canonical_path(wt_sub_unpushed), remaining)
+            self.assertIn(w.canonical_path(wt_sub_stash), remaining)
+            self.assertIn(w.canonical_path(wt_active_missing), remaining)
+            self.assertTrue((sub_wt_gitdir / 'modules' / 'sub-a').is_dir())
+            sub_gd = sub_wt_gitdir / 'modules' / 'sub-a'
+            check_sub_obj = run_git('git', '--git-dir', str(sub_gd), '--work-tree', str(sub_gd), 'cat-file', '-t', sub_unique_sha)
+            self.assertEqual(check_sub_obj.stdout.strip(), 'commit')
+
+            # Single-task execute(action='prune') on missing worktrees: refuses unsafe, removes only safe sibling
+            with self.assertRaisesRegex(ValueError, 'detached HEAD'):
+                w.execute({
+                    'action': 'prune', 'repo': str(repo), 'path': str(wt_det_unpushed),
+                    'no_fetch': True, 'facility_refs': [], 'active_refs': [],
+                })
+            with self.assertRaisesRegex(ValueError, '在途任务'):
+                w.execute({
+                    'action': 'prune', 'repo': str(repo), 'path': str(wt_active_missing),
+                    'no_fetch': True, 'facility_refs': [], 'active_refs': [('active-task', str(root / 'inflight-parent'))],
+                })
+            wt_safe2 = root / 'missing' / 'safe-single-prune'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_safe2), head_sha)
+            shutil.rmtree(wt_safe2)
+            pruned = w.execute({
+                'action': 'prune', 'repo': str(repo), 'path': str(wt_safe2),
+                'no_fetch': True, 'facility_refs': [], 'active_refs': [],
+            })
+            self.assertTrue(pruned['pruned'])
+            remaining_after = {w.canonical_path(e['path']) for e in w.list_worktrees(repo)}
+            self.assertNotIn(w.canonical_path(wt_safe2), remaining_after)
+            self.assertIn(w.canonical_path(wt_det_unpushed), remaining_after)
+            self.assertIn(w.canonical_path(wt_sub_unpushed), remaining_after)
+
+    def test_migrate_fetch_failure_keeps_all_and_records_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            bare = root / 'origin.git'
+            repo = root / 'repo'
+            fake_home = root / 'empty-home'
+            fake_home.mkdir()
+            run_git('git', 'init', '--bare', str(bare))
+            run_git('git', 'clone', str(bare), str(repo))
+            run_git('git', '-C', str(repo), 'config', 'user.email', 'test@example.com')
+            run_git('git', '-C', str(repo), 'config', 'user.name', 'Test User')
+            (repo / 'README.md').write_text('init\n')
+            run_git('git', '-C', str(repo), 'add', 'README.md')
+            run_git('git', '-C', str(repo), 'commit', '-m', 'init')
+            run_git('git', '-C', str(repo), 'branch', '-M', 'main')
+            run_git('git', '-C', str(repo), 'push', '-u', 'origin', 'main')
+
+            wt = root / 'wt-y'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '-b', 'feat/y', str(wt), 'origin/main')
+            run_git('git', '-C', str(wt), 'commit', '--allow-empty', '-m', 'feature y')
+            run_git('git', '-C', str(wt), 'push', '-u', 'origin', 'feat/y')
+            age_worktree(wt, hours=48)
+
+            # Delete branch on remote, then break origin URL so fetch fails while stale origin/feat/y remains
+            run_git('git', '-C', str(bare), 'branch', '-D', 'feat/y')
+            run_git('git', '-C', str(repo), 'remote', 'set-url', 'origin', str(root / 'nonexistent-remote.git'))
+
+            # Also add a missing worktree in the same repo to verify fetch failure holds everything in that repo
+            wt_miss = root / 'wt-miss'
+            run_git('git', '-C', str(repo), 'worktree', 'add', '--detach', str(wt_miss), 'origin/main')
+            shutil.rmtree(wt_miss)
+
+            not_github_pr = {'available': True, 'applicable': False, 'status': 'not_github', 'truncated': False, 'error': None, 'prs': []}
+            res = w.migrate_worktrees(
+                [str(repo)],
+                apply=True,
+                no_fetch=False,
+                active_refs=[],
+                facility_refs=[],
+                proc_cwds=[],
+                pr_lookup=lambda _: not_github_pr,
+                home=fake_home,
+                min_age_hours=0,
+            )
+            self.assertEqual(res['summary']['safeRemove'], 0)
+            self.assertEqual(res['summary']['appliedRemove'], 0)
+            self.assertEqual(res['summary']['safePruneMetadata'], 0)
+            self.assertEqual(res['summary']['appliedPruneMetadata'], 0)
+            self.assertGreaterEqual(res['summary']['errors'], 1)
+            self.assertTrue(any('fetch origin --prune 失败' in e['error'] for e in res['errors']))
+            self.assertTrue(wt.exists())
+            br_still = run_git('git', '-C', str(repo), 'rev-parse', '--verify', 'refs/heads/feat/y')
+            self.assertTrue(br_still.stdout.strip())
+            remaining = {w.canonical_path(e['path']) for e in w.list_worktrees(repo)}
+            self.assertIn(w.canonical_path(wt_miss), remaining)
+
 
 if __name__ == '__main__':
     unittest.main()
