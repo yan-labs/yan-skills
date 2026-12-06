@@ -1740,7 +1740,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     path.write_text(text)
     if target != meta['to']:
         meta.pop('tier', None)
-        for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok']),
+        for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
                                  ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
@@ -3202,7 +3202,7 @@ def resolve_stage(args):
         if not args.auth:
             args.auth = 'review'
         args.stage_action = '只读'
-        if stage == 'review' and args.to in ('gpt', 'grok'):
+        if stage == 'review':
             args.review = True
     if explicit:
         return info
@@ -3327,7 +3327,7 @@ def new(args, prepare=False):
         for key in ('terra', 'simple', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'low', 'high', 'xhigh', 'max'):
             setattr(args, key, False)
     deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order))
-    for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok']),
+    for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
                              ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
                              ('fast', ['gpt']), ('no_fast', ['gpt']),
@@ -3588,7 +3588,7 @@ def new(args, prepare=False):
             for_task_id = None
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
-            'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': args.review, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
+            'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,

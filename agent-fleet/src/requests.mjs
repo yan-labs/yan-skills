@@ -67,7 +67,7 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
   const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
   if (asks.some(a => a.kind !== 'review' && !replies.has(a.id))) {
     for (const mail of deferredMessages()) {
-      if (mail.runId === id && mail.state === 'acknowledged') replies.add(mail.askId);
+      if ((mail.runId === id || mail.askOwnerId === id) && mail.state === 'acknowledged') replies.add(mail.askId);
     }
   }
   let candidates;

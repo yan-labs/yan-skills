@@ -24,7 +24,7 @@ FIRST_TIER = ('fable', 'neon', 'astra')
 FRONT = ('neon', 'fable')
 FRONT_VENDORS_EXCLUDED = ('openai',)
 REVIEW_FALLBACK = ('sol', 'gemini', 'grok')
-SPOT_CHECK = ('sol', 'gemini')
+SPOT_CHECK = ('neon', 'sol', 'gemini')
 PATROL = ('gemini', 'sol')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
@@ -90,7 +90,7 @@ def _cross_vendor_first(names, avoid_vendors):
 
 
 def review_chain(maker, risk='normal', failed_rounds=0, front=None):
-    """复审顺位。高风险或返修超过两轮：第一梯队在前，其后才是降级候选；普通抽查：Sol、Gemini（agy）在前。
+    """复审顺位。高风险或返修超过两轮：第一梯队在前，其后才是降级候选；普通抽查：Neon、Sol、Gemini（agy）在前。
     永远排除 maker 本人；尽量避开 maker 的厂商和前端提炼者。"""
     escalated = failed_rounds >= ESCALATE_AFTER
     avoid_vendors = {vendor(maker)} - {None}
