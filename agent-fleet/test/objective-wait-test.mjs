@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { renewObjectiveWait } from '../src/yield.mjs';
 
-for (const until of ['job:long-build', 'gh-run:https://github.com/team/repo/actions/runs/42@' + 'a'.repeat(40)]) {
+for (const until of ['gh-run:https://github.com/team/repo/actions/runs/42@' + 'a'.repeat(40)]) {
   const entry = { until, at: 0, timeoutMs: 100 };
   assert.equal(renewObjectiveWait(entry, 99), false);
   for (const now of [100, 201, 302]) {
@@ -9,6 +9,7 @@ for (const until of ['job:long-build', 'gh-run:https://github.com/team/repo/acti
     assert.equal(entry.deadlineAt, now + 100);
   }
 }
+assert.equal(renewObjectiveWait({ until: 'job:long-build', at: 0, timeoutMs: 100 }, 101), false);
 assert.equal(renewObjectiveWait({ until: 'reply', at: 0, timeoutMs: 100 }, 101), false);
 
 import { replacementRun } from '../src/actions-relay.mjs';
@@ -65,7 +66,7 @@ const ownedResult = await observePr(match, desired, async args =>
   args[1] === 'view' ? prHead : [{name:'build',bucket:'pass'}],
   (repo, branch, sha) => repo === 'fork/app' && branch === 'topic' && sha === deployed);
 assert.equal(ownedResult.status,'done');
-assert.equal(renewObjectiveWait({until:'all:["job:a","any:[\\"job:b\\",\\"job:c\\"]"]',at:0,timeoutMs:100},101),true);
+assert.equal(renewObjectiveWait({until:'all:["job:a","any:[\\"job:b\\",\\"job:c\\"]"]',at:0,timeoutMs:100},101),false);
 pod.metadata.ownerReferences = owned('rs');
 pod.spec.containers[0].image = digest;
 tagged.spec.template.spec.containers[0].image = digest;
