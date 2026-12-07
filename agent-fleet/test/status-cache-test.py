@@ -8,6 +8,20 @@ import time
 
 FLEET = Path(__file__).resolve().parents[1] / 'bin' / 'fleet'
 
+# Old cache generations expire without removing a protected current key.
+import runpy
+import sys
+sys.path.insert(0, str(FLEET.parent.parent / 'src'))
+cache_module = runpy.run_path(str(FLEET.parent.parent / 'src/status-cache.py'))
+with tempfile.TemporaryDirectory() as directory:
+    folder = Path(directory)
+    old, keep = folder / 'status-old.json', folder / 'status-keep.json'
+    old.touch(); keep.touch()
+    expired = time.time() - 90000
+    os.utime(old, (expired, expired)); os.utime(keep, (expired, expired))
+    cache_module['expire_caches'](folder, {keep})
+    assert not old.exists() and keep.exists()
+
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     node = root / 'node'

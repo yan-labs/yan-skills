@@ -458,6 +458,8 @@ with tempfile.TemporaryDirectory() as d:
     now = datetime.datetime.now(datetime.timezone.utc)
     iso = lambda minutes: (now - datetime.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
     runs = tmp / '.agent-fleet/runs'; runs.mkdir(parents=True)
+    archive = tmp / '.agent-fleet/runs-archive-fixture'; archive.mkdir()
+    (archive / 'archived.json').write_text('{}')
     # 24 小时内：fleet status 返回；24 小时外：只在 run 文件里。
     listed = [{'runId': 'live', 'status': 'running', 'startedAt': iso(120), 'extra': 'x'},
               {'runId': 'old-listed', 'status': 'done', 'startedAt': iso(300), 'finishedAt': iso(180)}]
@@ -467,7 +469,7 @@ with tempfile.TemporaryDirectory() as d:
     bin_dir = tmp / 'bin'; bin_dir.mkdir()
     fleet = bin_dir / 'fleet'; fleet.write_text('#!/bin/sh\ncat "$LISTED"\n'); fleet.chmod(0o755)
     (tmp / 'listed.json').write_text(json.dumps(listed))
-    recs = [{'id': i, 'name': i, 'brief': 'b'} for i in ('live', 'old-listed', 'old-file', 'recent-file', 'stale-file', 'gone')]
+    recs = [{'id': i, 'name': i, 'brief': 'b'} for i in ('live', 'old-listed', 'old-file', 'recent-file', 'stale-file', 'gone', 'archived')]
     calls = []
     def local_run(script, payload, timeout=30, kill_group=False):
         calls.append(timeout)
@@ -476,10 +478,11 @@ with tempfile.TemporaryDirectory() as d:
         return subprocess.run([sys.executable, '-c', script, data], capture_output=True, text=True, env=env)
     with patch.object(mini, 'REMOTE_BIN', str(bin_dir)), patch.object(mini, 'call', local_run):
         rows, missing = mini.query_all(recs, since=now.timestamp() - 3600, timeout=7)
-        assert sorted(rows) == ['live', 'recent-file', 'stale-file'] and missing == ['gone'], (rows, missing)
+        assert sorted(rows) == ['archived', 'live', 'recent-file', 'stale-file'] and missing == ['gone'], (rows, missing)
+        assert rows['archived']['status'] == 'archived'
         assert set(rows['live']) == set(mini.STATUS_KEYS) and 'extra' not in rows['live']
         rows, missing = mini.query_all(recs)
-        assert sorted(rows) == ['live', 'old-file', 'old-listed', 'recent-file', 'stale-file'] and missing == ['gone']
+        assert sorted(rows) == ['archived', 'live', 'old-file', 'old-listed', 'recent-file', 'stale-file'] and missing == ['gone']
         assert len(calls) == 2 and calls[0] == 7
         fleet.write_text('#!/bin/sh\nexit 1\n')
         try:
@@ -510,13 +513,13 @@ with tempfile.TemporaryDirectory() as d:
     with patch.object(fg.mini, 'records', return_value=many), patch.object(fg.mini, 'call', counted), patch.object(fg.subprocess, 'run', return_value=fake_local):
         got = fg.running(False, status_timeout=5, recent_seconds=3600)
         assert count == [300] and [r['runId'] for r in got] == ['local-1', 'run-7', 'run-8', 'run-9']
-        assert got[1]['location'] == 'mini' and got[1]['briefPath'] == '/b/7' and got[1]['state'] == 'running' and got[3]['status'] == 'unreachable'
-        assert [r['runId'] for r in fg.running(True)] == ['local-1', 'run-7', 'run-9']
+        assert got[1]['location'] == 'mini' and got[1]['briefPath'] == '/b/7' and got[1]['state'] == 'running' and got[3]['status'] == 'missing'
+        assert [r['runId'] for r in fg.running(True)] == ['local-1', 'run-7']
     with patch.object(fg.mini, 'records', return_value=many), patch.object(fg.mini, 'call', lambda *a, **k: done(255, err='x')), patch.object(fg.subprocess, 'run', return_value=fake_local):
         err = io.StringIO()
         with redirect_stderr(err):
             got = fg.running(False, status_timeout=5)
-        assert [r['runId'] for r in got] == ['local-1'] and err.getvalue() == 'Mini 状态未取到：连接失败（exit=255）\n', err.getvalue()
+        assert len(got) == 301 and got[1]['status'] == 'unreachable' and err.getvalue() == 'Mini 状态未取到：连接失败（exit=255）\n', err.getvalue()
         got = fg.running(False)
         assert len(got) == 301 and got[1]['status'] == 'unreachable'
 print('PASS: path rewrite, mini command assembly, unavailable fallback')
@@ -597,3 +600,18 @@ with tempfile.TemporaryDirectory() as tmp_dir:
     preview = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env=env, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
     assert preview.returncode == 0 and '不含 git 提交/推送、部署与线上写入' in preview.stdout, (preview.stdout, preview.stderr)
 print('PASS: mini refresh probe & auto-detect on Mini')
+
+# Bulk dry-run keeps a broken repository and continues to the next entry.
+from types import SimpleNamespace
+items = [{'name': n, 'location': 'local', 'worktree': {'path': '/tmp/' + n, 'repo': '/tmp/' + n}}
+         for n in ('broken', 'healthy')]
+def fake_prune(payload, loc):
+    if payload['repo'].endswith('broken'):
+        raise subprocess.CalledProcessError(128, ['git'])
+    return {'safe': True, 'evidence': 'fixture'}
+args = SimpleNamespace(operation='prune', all=True, targets=[], apply=False, dry_run=True, no_fetch=True, json=True)
+with patch.object(fg, 'registered_worktrees', return_value=items), patch.object(fg, 'active_worktree_refs', return_value=(set(), [])), patch.object(fg, 'worktree_call', side_effect=fake_prune), redirect_stdout(io.StringIO()) as out:
+    fg.worktree_command(args)
+result = json.loads(out.getvalue())
+assert [x['name'] for x in result['kept']] == ['broken']
+assert [x['name'] for x in result['reclaimed']] == ['healthy']

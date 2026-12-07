@@ -76,6 +76,13 @@ def age_worktree(target, hours=48):
 
 
 class WorktreeTest(unittest.TestCase):
+    def test_active_home_does_not_protect_all_descendants(self):
+        home = '/Users/example'
+        target = home + '/projects/worktree'
+        self.assertFalse(w.active_ref_overlaps(target, home, home))
+        self.assertTrue(w.active_ref_overlaps(target, target + '/src', home))
+        self.assertTrue(w.active_ref_overlaps(target, home + '/projects', home))
+
     def test_create_reuse_and_prune(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

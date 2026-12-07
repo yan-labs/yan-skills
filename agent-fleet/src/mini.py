@@ -463,7 +463,8 @@ def query_all(recs, since=None, timeout=20, *, fresh=False):
 p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin'])
 try: live={x.get('runId'):x for x in json.loads(subprocess.run([str(binary),'status','--json',*(['--fresh'] if p['fresh'] else [])],capture_output=True,text=True,check=True).stdout)}
 except Exception: sys.exit(3)
-runs=pathlib.Path.home()/'.agent-fleet/runs'; rows={}; missing=[]
+root=pathlib.Path.home()/'.agent-fleet'; runs=root/'runs'; rows={}; missing=[]
+archives=[d for d in root.glob('runs-archive-*') if d.is_dir()]
 def stamp(row):
     try: return datetime.datetime.fromisoformat((row.get('finishedAt') or row.get('startedAt')).replace('Z','+00:00')).timestamp()
     except Exception: return None
@@ -471,7 +472,11 @@ for i in p['ids']:
     row=live.get(i)
     if row is None:
         try: row=json.loads((runs/(i+'.json')).read_text())
-        except FileNotFoundError: missing.append(i); continue
+        except FileNotFoundError:
+            if any((d/(i+'.json')).is_file() for d in archives):
+                rows[i]={'runId':i,'status':'archived'}
+            else: missing.append(i)
+            continue
         except (OSError,ValueError): sys.exit(4)
     if p['since'] is not None and row.get('status') in ('done','failed','stopped','blocked'):
         t=stamp(row)

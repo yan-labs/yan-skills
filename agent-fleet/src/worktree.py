@@ -125,6 +125,16 @@ def paths_overlap(a, b):
     return path_within(a, b) or path_within(b, a)
 
 
+def active_ref_overlaps(target, ref, home=None):
+    # A generic working directory such as HOME does not imply use of every
+    # descendant checkout; explicit references inside a checkout still do.
+    broad = {canonical_path(p) for p in BROAD_FACILITY_ROOTS}
+    broad.add(canonical_path(home or Path.home()))
+    if canonical_path(ref) in broad and canonical_path(target) != canonical_path(ref):
+        return path_within(target, ref)
+    return paths_overlap(target, ref)
+
+
 def active_process_cwds():
     """Return [(pid, cmd, canonical_cwd), ...] for all visible processes. Fails closed."""
     try:
@@ -1077,7 +1087,7 @@ def assess_worktree(
         for ref_label, ref_path in (active_refs or []):
             if not ref_path:
                 continue
-            if paths_overlap(target_real, ref_path):
+            if active_ref_overlaps(target_real, ref_path, home):
                 reasons.append(f'被在途任务引用：{ref_label}')
                 break
 
@@ -1137,7 +1147,7 @@ def assess_worktree(
     for ref_label, ref_path in (active_refs or []):
         if not ref_path:
             continue
-        if paths_overlap(target_real, ref_path):
+        if active_ref_overlaps(target_real, ref_path, home):
             reasons.append(f'被在途任务引用：{ref_label}')
             break
 

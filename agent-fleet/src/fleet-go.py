@@ -828,13 +828,13 @@ def running(active_only=True, status_timeout=None, recent_seconds=None, name=Non
     except mini.StatusError as error:
         if status_timeout is not None:
             print(f'Mini 状态未取到：{error.reason}', file=sys.stderr)
-        else:
-            rows.extend(unreachable(rec) for rec in recs)
+        rows.extend(unreachable(rec) for rec in recs)
         return rows
     for rec in recs:
         row = summaries.get(rec['id'])
         if rec['id'] in missing:
-            rows.append(unreachable(rec))
+            if not active_only:
+                rows.append({**unreachable(rec), 'status': 'missing', 'state': 'missing'})
         elif row is not None:
             row['briefPath'] = rec['brief']
             row['name'] = rec['name']
@@ -3656,7 +3656,7 @@ def worktree_command(args):
                     kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': res.get('reasons') or ['不满足回收条件']})
                 else:
                     reclaimed.append({'name': item['name'], 'path': item['worktree']['path'], 'evidence': res.get('evidence'), 'pruned': bool(res.get('pruned'))})
-            except ValueError as exc:
+            except (ValueError, subprocess.CalledProcessError, OSError) as exc:
                 kept.append({'name': item['name'], 'path': item['worktree']['path'], 'reasons': [str(exc)]})
         out = {'apply': apply_mode, 'dryRun': dry_run, 'reclaimed': reclaimed, 'kept': kept}
         if args.json:
@@ -3851,7 +3851,7 @@ def main():
             for r in rows:
                 stamp = r.get('finishedAt') or r.get('startedAt')
                 recent = stamp and datetime.datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp() >= cutoff
-                if r.get('state', r.get('status')) not in ('done', 'failed', 'stopped', 'blocked') or recent:
+                if r.get('state', r.get('status')) not in ('done', 'failed', 'stopped', 'blocked', 'missing', 'archived') or recent:
                     selected.append(r)
             rows = selected
         rows.sort(key=lambda r: r.get('startedAt') or '', reverse=True)
