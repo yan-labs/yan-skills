@@ -89,6 +89,15 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
   return rows;
 }
 
+// 仅明确的定时和后台作业等待归组；复合条件及未知状态留在交付中。
+export function statusGroup(row) {
+  if (row.state !== 'parked') return '交付中';
+  try {
+    const y = JSON.parse(readFileSync(`${runsDir()}/${row.runId}.yield`, 'utf8'));
+    return y.type === 'park' && !y.resolvedAt && /^(at|after|job):/.test(y.until || '') ? '定时/后台挂机' : '交付中';
+  } catch { return '交付中'; }
+}
+
 export function formatStatusHuman(rows) {
   if (rows.length === 0) return '没有运行中的任务。\n';
   const lines = rows.map((r) => {

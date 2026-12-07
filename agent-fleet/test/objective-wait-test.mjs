@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
-import { renewObjectiveWait } from '../src/yield.mjs';
+import { renewObjectiveWait, validateCondition } from '../src/yield.mjs';
+
+const validRun = 'gh-run:https://github.com/team/repo/actions/runs/42@' + 'a'.repeat(40);
+for (const invalid of ['gh-run:team/repo#42', 'gh-run:https://github.com/team/repo/actions/runs/42', validRun.slice(0, -1), 'gh-run:https://example.com/team/repo/actions/runs/42@' + 'a'.repeat(40), 'all:' + JSON.stringify([validRun, 'gh-run:team/repo#42'])]) {
+  assert.throws(() => validateCondition(invalid), /gh-run.*格式/);
+}
+assert.doesNotThrow(() => validateCondition(validRun));
 
 for (const until of ['gh-run:https://github.com/team/repo/actions/runs/42@' + 'a'.repeat(40)]) {
   const entry = { until, at: 0, timeoutMs: 100 };

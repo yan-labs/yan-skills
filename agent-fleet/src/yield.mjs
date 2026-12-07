@@ -102,7 +102,7 @@ export function validateCondition(condition) {
   if (kind === 'after') duration(value);
   if (kind === 'at' && !Number.isFinite(Date.parse(value))) throw new Error('at: 需要有效时间。');
   if (kind === 'run' || kind === 'compat-run' || kind === 'job') validId(value);
-  if (kind === 'gh-run' && value.includes('@') && !exactActions.test(value)) throw new Error('gh-run 需要 GitHub Actions URL@完整提交 SHA。');
+  if (kind === 'gh-run' && !exactActions.test(value)) throw new Error('gh-run 格式：gh-run:https://github.com/组织/仓库/actions/runs/运行ID@40位完整提交SHA。');
 }
 export function writeYield(id, entry) {
   validId(id);
