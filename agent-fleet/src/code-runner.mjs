@@ -682,7 +682,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (stopping) { resolveYield(runId, entry, { status: 'stopped' }); return { blocked: true }; }
     metadata.waitMs = waited + Date.now() - parkedAt;
     result ||= parkTimeoutResult(entry);
-    if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager') {
+    if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager' && !entry.until.startsWith('job:')) {
       resolveYield(runId, entry, result);
       writeYield(runId, { type: 'blocked', need: 'input', what: `同条件第二次超时：${entry.until}`, tried: '本地条件等待两次', who: '派单主会话' });
       const blocked = await handleYield();

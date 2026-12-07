@@ -51,6 +51,7 @@ const {
   currentHost,
   currentBootAt,
 } = await import('../src/yield.mjs');
+const { parkSdkTurn } = await import('../src/sdk-park.mjs');
 const { health } = await import('../src/health.mjs');
 const { runCode } = await import('../src/code-runner.mjs');
 const { registerQueue, acquireSlot, queueRecord, setSlotState } = await import('../src/queue.mjs');
@@ -67,6 +68,23 @@ const waitUntil = async (fn, label, timeoutMs = 8000) => {
 };
 
 try {
+  // A pending job must wake at its original deadline, including repeated waits.
+  {
+    const id = 'job-deadline-run';
+    writeFileSync(join(runs, 'job-pending.job.json'), JSON.stringify({ status: 'running', startedAt: Date.now() }));
+    await registerQueue({ runId: id, name: id, model: 'codex' });
+    await acquireSlot(id);
+    const entry = writeYield(id, { type: 'park', until: 'job:job-pending', say: 'check timeout', timeout: '1s' });
+    entry.timeouts = 1;
+    const start = Date.now();
+    const result = await parkSdkTurn({ runId: id, entry, cwd: root, idle: async (ms, fn) => fn ? fn() : delay(ms), pump() {}, messages: [], stopping: () => false });
+    assert.match(result.prompt, /timeout/);
+    assert(Date.now() - start >= 900 && Date.now() - start < 4000);
+    assert.equal(readWaitReceipt(id).status, 'timeout');
+    const missing = writeYield('missing-run', { type: 'park', until: 'job:job-does-not-exist', say: 'check', timeout: '1s' });
+    assert.equal((await localCondition(missing.until, { id: 'missing-run', entry: missing, cwd: root })).reason, 'job-missing');
+    console.log('PASS: pending job deadline and missing job');
+  }
   // 1. Writer side: normal exit 0 writes complete finishedAt/endedAt/code/exitCode/pid.
   {
     const bg = startBackground([process.execPath, '-e', 'console.log("ok-job")'], root);

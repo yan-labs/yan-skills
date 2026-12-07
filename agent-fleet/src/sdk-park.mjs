@@ -36,7 +36,7 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
   }
   if (stopping()) return stopped();
   result ??= parkTimeoutResult(entry);
-  if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager') {
+  if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager' && !entry.until.startsWith('job:')) {
     resolveYield(runId, entry, result);
     const blocked = writeYield(runId, { type: 'blocked', need: 'input', what: `同条件第二次超时：${entry.until}`,
       tried: '本地条件等待两次', who: '派单主会话', external: true });

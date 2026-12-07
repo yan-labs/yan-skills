@@ -114,7 +114,6 @@ export function writeYield(id, entry) {
         const index = condition.indexOf(':');
         return condition.slice(0, index + 1) + JSON.stringify(JSON.parse(condition.slice(index + 1)).map(bind));
       }
-      if (condition.startsWith('job:') && !readJSON(pathFor(condition.slice(4), 'job.json'))) throw new Error('找不到等待目标；请使用 fleet bg 返回的 job:<id>。');
       if (condition === 'review') {
         if (!readJSON(pathFor(id, 'json')) && !readPidRecord(id)) throw new Error('找不到当前作业，review 需要有效 --run <runId>。');
         if (reviewRequestId === undefined) reviewRequestId = reviewAsk(id)?.id || null;
@@ -172,7 +171,7 @@ export function renewObjectiveWait(entry, now = Date.now()) {
   const objective = condition => {
     if (/^(all|any):/.test(condition))
       return JSON.parse(condition.slice(4)).every(objective);
-    return /^(job|deploy|gh-pr):/.test(condition) ||
+    return /^(deploy|gh-pr):/.test(condition) ||
       (condition.startsWith('gh-run:') && exactActions.test(condition.slice(7)));
   };
   if (!objective(entry.until)) return false;
@@ -188,7 +187,7 @@ export function sayWakeStatus(condition) {
   return 'interrupted';
 }
 export function parkTimeoutResult(entry) {
-  return { status: 'timeout', ...(entry.until === 'reply' ? { reason: 'reply-not-received', text: '观察窗已届满且未收到回复；核对真实依赖，不视为授权或验收通过。' } : {}) };
+  return { status: 'timeout', reason: 'timeout', text: '观察窗已超时；核对真实状态。', ...(entry.until === 'reply' ? { reason: 'reply-not-received', text: '观察窗已届满且未收到回复；核对真实依赖，不视为授权或验收通过。' } : {}) };
 }
 // Keep the last exact wait for handoff even after .yield is overwritten by
 // another stage/park. Never serialize shell probe commands or credentials here.
