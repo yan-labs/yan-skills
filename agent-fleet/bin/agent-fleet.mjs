@@ -41,7 +41,7 @@ import { createProgress, runsDir } from '../src/progress.mjs';
 import { tailLatestLog } from '../src/tail-log.mjs';
 import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
-import { collectStatus, deliverSay, formatStatusHuman, requestStop } from '../src/control.mjs';
+import { collectStatus, deliverSay, formatStatusHuman, requestStop, statusGroup } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
@@ -357,9 +357,12 @@ function cmdStatus(argv, cachedRows) {
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
     .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingFor(r.runId, getReviewRecords); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
   process.stdout.write(flags.json ? `${JSON.stringify(selected, null, 2)}\n`
-    : selected.length ? selected.map(r =>
-      `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}  未答=${r.pendingAskCount} 最老=${r.oldestAskAgeMs === null ? '-' : Math.floor(r.oldestAskAgeMs / 1000) + 's'}\n`).join('')
-    : formatStatusHuman(selected));
+    : selected.length ? ['交付中', '定时/后台挂机'].map(group => {
+      const items = selected.filter(r => statusGroup(r) === group);
+      if (!items.length) return '';
+      return `【${group}】\n` + items.map(r =>
+        `${r.name || "(无短名)"}  ${r.runId}  ${r.state}  ${r.duration}${r.launchDetached ? '  ⚠ detached-launch' : ''}  未答=${r.pendingAskCount}\n`).join('');
+    }).join('') : formatStatusHuman(selected));
 }
 
 function cmdSay(argv) {

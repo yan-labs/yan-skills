@@ -39,3 +39,17 @@ indexedRecords(['recent.json'],read,'detached',{active:true});
 assert.deepEqual(reads,[], 'full status does not evict recent terminal projection');
 rmSync(root,{recursive:true,force:true});
 console.log('status index: old terminal cache, long parked, mutation invalidation OK');
+
+const { statusGroup } = await import('../src/control.mjs');
+// 使用独立 runs 目录，覆盖定时、作业、交付等待和已解除等待。
+mkdirSync(process.env.AGENT_FLEET_RUNS_DIR, { recursive: true });
+const ypath = join(process.env.AGENT_FLEET_RUNS_DIR, 'group.yield');
+for (const condition of ['at:2026-12-08T00:00:00Z', 'after:2h', 'job:abc']) {
+  writeFileSync(ypath, JSON.stringify({type:'park', until:condition}));
+  assert.equal(statusGroup({runId:'group', state:'parked'}), '定时/后台挂机');
+}
+writeFileSync(ypath, JSON.stringify({type:'park', until:'file:report.md'}));
+assert.equal(statusGroup({runId:'group', state:'parked'}), '交付中');
+writeFileSync(ypath, JSON.stringify({type:'park', until:'job:abc', resolvedAt:1}));
+assert.equal(statusGroup({runId:'group', state:'parked'}), '交付中');
+rmSync(root, {recursive:true, force:true});
