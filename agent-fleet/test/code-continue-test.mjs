@@ -358,7 +358,9 @@ try {
 
   process.env.FLEET_DETACHED_RUN_ID = 'remote-recovered';
   process.env.TRACE = join(scratch,'remote-resume.trace');
-  const remotePark = writeYield('remote-dead',{type:'park',until:'gh-run:fixture',say:'远程状态恢复',timeout:'1s'});
+  // 模拟升级前持久化的旧条件；新入口已禁止创建这种条件。
+  const remotePark = {type:'park',until:'gh-run:fixture',say:'远程状态恢复',at:Date.now(),timeoutMs:1000};
+  writeFileSync(join(scratch,'remote-dead.yield'), JSON.stringify(remotePark));
   writeFileSync(join(scratch,'remote-dead.wake.json'),JSON.stringify({condition:remotePark.until,at:Date.now(),status:'done'}));
   const remoteRecovery = await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:'remote-dead'});
   assert(remoteRecovery.ok);
