@@ -365,7 +365,7 @@ async function cmdStatus(argv, cachedRows) {
       const items = selected.filter(r => statusGroup(r) === group);
       if (!items.length) return '';
       return `【${group}】\n` + items.map(r =>
-        `${r.name || "(无短名)"}  ${r.runId}  ${r.state}  ${r.duration}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.pendingAskCount}\n`).join('');
+        `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.pendingAskCount}\n`).join('');
     }).join('') : formatStatusHuman(selected));
 }
 
