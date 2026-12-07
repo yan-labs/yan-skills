@@ -23,6 +23,13 @@ try {
   }
   for (const [script, expected, reason] of [
     ['process.exit(0)', 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'NOT READY\\n'.repeat(26)); setTimeout(() => process.exit(1), 80)", 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'READY'); setTimeout(() => process.exit(1), 80)", 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'READY'); setTimeout(() => { require('fs').writeSync(3, ' FAILED\\n'); process.exit(1) }, 80)", 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'x'.repeat(256) + 'READY\\n'); setTimeout(() => process.exit(1), 80)", 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'x'.repeat(300) + '\\nREADY\\n'); setTimeout(() => process.exit(0), 80)", 'done', 'ready-signal'],
+    ["require('fs').writeSync(3, 'READ'); setTimeout(() => { require('fs').writeSync(3, 'Y\\n'); process.exit(0) }, 80)", 'done', 'ready-signal'],
+
     ["require('fs').writeSync(3, 'NOT READY\\n'); process.exit(0)", 'failed', 'exited-before-ready'],
     ["require('fs').writeSync(3, 'READY\\n'); process.exit(0)", 'done', 'ready-signal'],
     ["require('fs').writeSync(3, 'READY\\n'); setTimeout(() => console.log('service still alive'), 1200)", 'done', 'ready-signal'],

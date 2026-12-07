@@ -732,10 +732,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && ['--job', '--job-ready
   child.stdout.on('data', chunk => process.stdout.write(redactEvidence(chunk.toString())));
   child.stderr.on('data', chunk => process.stderr.write(redactEvidence(chunk.toString())));
   if (readyFd) {
-    let buffer = '';
+    // Match bytes from the start of each line; never treat a truncated suffix
+    // or an unfinished line as a readiness signal.
+    const ready = Buffer.from('READY');
+    let matched = 0;
+    let invalid = false;
     child.stdio[3].on('data', chunk => {
-      buffer = (buffer + chunk.toString()).slice(-256);
-      if (buffer.split('\n').includes('READY')) finish({ status: 'done', exitReason: 'ready-signal' });
+      for (const byte of chunk) {
+        if (byte === 10) {
+          if (!invalid && matched === ready.length) finish({ status: 'done', exitReason: 'ready-signal' });
+          matched = 0;
+          invalid = false;
+        } else if (!invalid) {
+          if (matched < ready.length && byte === ready[matched]) matched++;
+          else invalid = true;
+        }
+      }
     });
   }
   const result = await new Promise(resolve => {
