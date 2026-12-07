@@ -21,5 +21,25 @@ try {
     await delay(1700);
     assert.match(readFileSync(job.logPath, 'utf8'), /service alive/);
   }
+  for (const [script, expected, reason] of [
+    ['process.exit(0)', 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'READY\\n'); setTimeout(() => console.log('service still alive'), 1200)", 'done', 'ready-signal'],
+  ]) {
+    const job = startBackground([process.execPath, '-e', script], root, { readyFd: true });
+    let result;
+    for (let i=0; i<100; i++) {
+      result = JSON.parse(readFileSync(join(runs, `${job.jobId}.job.json`)));
+      if (result.status !== 'running') break;
+      await delay(10);
+    }
+    assert.equal(result.status, expected);
+    assert.equal(result.exitReason, reason);
+    if (expected === 'done') {
+      assert.equal(result.code, null);
+      await delay(1400);
+      assert.match(readFileSync(job.logPath, 'utf8'), /service still alive/);
+      assert.equal(JSON.parse(readFileSync(join(runs, `${job.jobId}.job.json`))).status, 'done');
+    }
+  }
   console.log('PASS: child exit finishes job while inherited output stays open');
 } finally { rmSync(root, { recursive: true, force: true }); }

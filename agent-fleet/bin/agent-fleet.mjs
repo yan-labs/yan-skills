@@ -80,7 +80,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet plan --file <阶段计划>   每行范围与完成条件，提交后自动继续
   fleet adopt <旧棒runId>[,...]   新棒接管已结束旧棒的在途子单与未答求助（总管换棒时用）
   fleet handoff --next <第一动作> --file <五项交接单，≤2KB>
-  fleet bg -- <命令> [参数]
+  fleet bg [--ready-fd] -- <命令> [参数]
   本地条件：file:<路径> / run:<本机runId> / job:<jobId> / after:2m / at:<ISO时间> / reply / review
   all:/any: 后接条件 JSON 数组；cmd:<命令> 探测间隔至少 2 分钟。
   Actions 使用 gh-run:<GitHub Actions URL>@<完整 SHA>，runner 对同条件限频读取。
@@ -870,8 +870,10 @@ async function main() {
         break;
       }
       case 'bg': {
-        const args = rest[0] === '--' ? rest.slice(1) : rest;
-        console.log(JSON.stringify(startBackground(args)));
+        const readyFd = rest[0] === '--ready-fd';
+        const remaining = readyFd ? rest.slice(1) : rest;
+        const args = remaining[0] === '--' ? remaining.slice(1) : remaining;
+        console.log(JSON.stringify(startBackground(args, process.cwd(), { readyFd })));
         break;
       }
       case 'wait': {

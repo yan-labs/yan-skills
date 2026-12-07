@@ -24,6 +24,7 @@
 
 - **信箱**：Claude hook 调 `fleet watch hook` 回传本席在途与未读（`fleet watch status|listen|ack`，库在 Mini `~/.agent-fleet/watch/mailbox.sqlite3`）；接班用原 `FLEET_LINE`。
 - **Park**：外部等待先做独立事项，再 `fleet park --until <条件> --timeout <时限> --say <醒后首动作>`（长命令用 `fleet bg` 拿 `job:<id>`，Actions 用 `gh-run:<URL>@<SHA>`）；park 释放槽位，二次超时记受阻。
+- 服务作业可用 `fleet bg --ready-fd -- <命令>`：命令在自己的健康检查通过后向文件描述符 3 写入 `READY` 加换行（例如 `printf 'READY\n' >&3`），作业记为 done、`exitReason=ready-signal`，服务继续运行；就绪前命令退出则记为 failed。此状态证明就绪信号，不代表服务之后永久健康或命令退出成功；不要将 fd 3 暴露给不可信的子进程。
 - **长单换会话与交班**：
   - **Codex 自动换会话**：活跃达 2.5h 或上下文达 160k tokens 时每 5 分钟提醒安全点 `fleet handoff`，自然结束或连提醒 3 次后进入无工具交接回合（写五项交接单并确认无进行中外部写入，再开新 `threadId`；阈值可用 `FLEET_HANDOFF_*` 调）。
   - **Claude / agy / Grok**：约 5 小时且日志/产物停更时发 `fleet say` 要求换班，执行者写 `.checkpoint.md` 后结束本轮，派单方据快照 relaunch（新名接班传 `--task-id` 归并）。
