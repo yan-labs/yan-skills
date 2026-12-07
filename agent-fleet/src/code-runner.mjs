@@ -728,7 +728,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   // Non-manager first-turn zero-tool stalls retain one automatic retry in a fresh session with the exact original brief unchanged.
   let zeroToolStreak = 0, turnReport = '';
   let zeroToolRetried = false;
-  let idleNudged = false;
+  let idleNudged = false, zeroToolNudged = false;
   const currentHold = () => {
     if (!guardEnabled || stopping) return null;
     try { return managerHold(runId); } catch (error) { log(`[codex] 总管守护读取失败：${error.message}`); return null; }
@@ -745,7 +745,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const zeroToolRetryStopReason = '连续两次零工具且报告未更新，疑似拒做，无进展停续做，交派单方裁定';
   const isZeroToolStopReason = reason => reason === zeroToolReason || reason === zeroToolRetryStopReason;
   const zeroToolStop = state => {
-    if (turnUsedTool) idleNudged = false;
+    if (turnUsedTool) { idleNudged = false; zeroToolNudged = false; }
     zeroToolStreak = !turnUsedTool && !state.externalWait?.waiting &&
       state.report === turnReport ? zeroToolStreak + 1 : 0;
     metadata.zeroToolStreak = zeroToolStreak;
@@ -772,13 +772,12 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   };
   // Acknowledgements after real work are not proof of refusal. Give the same
   // thread one chance to act; preserve explicit refusals and genuine blockers.
-  let zeroToolNudged = false;
   const nudgeZeroTool = state => {
     const reply = String(state.finalReply || '').trim();
     if (zeroToolNudged || !metadata.toolCalls || !metadata.threadId || noContinue ||
         process.env.FLEET_NO_CONTINUE === '1' || !reply || state.externalWait?.waiting ||
         /^(?:受阻|阻塞|需裁定|失败)/.test(state.conclusion || '') || reportBlockers(state.report).length ||
-        /(?:安全|政策|拒绝|不予|不能|无法|不可|不可以|不协助|不会协助|违反|权限|授权不足|无权|不允许|can't|cannot|won't|unable|not able|not permitted|prohibited|declin|refus|policy|permission|unauthori[sz]ed)/i.test(reply)) return null;
+        /(?:安全|政策|拒绝|不予|不能(?:帮助|协助|执行|提供|配合|处理|继续)|无法|不可|不可以|不协助|不会协助|违反|权限|授权不足|无权|不允许|can't|cannot|won't|unable|not able|not permitted|prohibited|declin|refus|policy|permission|unauthori[sz]ed)/i.test(reply)) return null;
     zeroToolNudged = true;
     metadata.continueCount++;
     log('[codex] 已执行过工具但本轮仅回复：同线程续做一次，保留所有安全与授权边界');
