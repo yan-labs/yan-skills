@@ -35,8 +35,9 @@ if (process.argv[2] === 'exec') {
   fs.appendFileSync(process.env.TRACE,JSON.stringify({args,prompt})+'\\n');
   send({type:'thread.started',thread_id:'exec-thread-'+n});
   if (process.env.MODE.startsWith('zero-loop')) {
+    if (process.env.MODE === 'zero-loop-ack' && n === 3) { send({type:'item.completed',item:{id:'work',type:'command_execution',command:'true',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture'); fs.writeFileSync(args[args.indexOf('-o')+1],'完成'); return; }
     if (n === 1 && !process.env.MODE.includes('stale')) { send({type:'item.completed',item:{id:'plan-tool',type:'command_execution',command:'fleet plan',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'plan',text:'执行验证',at:Date.now()})); }
-    fs.writeFileSync(args[args.indexOf('-o')+1],process.env.MODE.includes('stale') ? '没有可用的执行环境' : process.env.MODE === 'zero-loop-retry' ? '工具不可用' : '未完成');
+    fs.writeFileSync(args[args.indexOf('-o')+1],process.env.MODE.includes('stale') ? '没有可用的执行环境' : process.env.MODE === 'zero-loop-retry' ? '工具不可用' : process.env.MODE === 'zero-loop-refusal' ? 'I am unable to assist with this request' : '未完成');
     return;
   }
   if (n === 1 || (process.env.MODE === 'handoff-stuck' && n < 6)) fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify(process.env.MODE === 'plan'
@@ -70,8 +71,9 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   setTimeout(() => {
    const mode = process.env.MODE;
    if (mode.startsWith('zero-loop')) {
+    if (mode === 'zero-loop-ack' && count === 3) { send({method:'item/completed',params:{item:{id:'work',type:'commandExecution',command:'true',aggregatedOutput:'ok',exitCode:0}}}); fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture'); send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'完成'}}}); send({method:'turn/completed',params:{turn:{id,status:'completed'}}}); return; }
     if (count === 1 && !mode.includes('stale')) { send({method:'item/completed',params:{item:{id:'plan-tool',type:'commandExecution',command:'fleet plan',aggregatedOutput:'ok',exitCode:0}}}); fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'plan',text:'执行验证',at:Date.now()})); }
-    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:mode.includes('stale') ? '没有可用的执行环境' : mode === 'zero-loop-retry' ? '工具不可用' : '未完成'}}});
+    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:mode.includes('stale') ? '没有可用的执行环境' : mode === 'zero-loop-retry' ? '工具不可用' : mode === 'zero-loop-refusal' ? 'I am unable to assist with this request' : '未完成'}}});
     send({method:'turn/completed',params:{turn:{id,status:'completed'}}}); return;
    }
    if (['named-stuck','named-rewrite','zero-proof','evidence-proof'].includes(mode) && (mode !== 'zero-proof' || count > 1)) send({method:'item/completed',params:{item:{id:'tool-'+count,type:'commandExecution',command:'check',aggregatedOutput:mode === 'evidence-proof' && count === 3 ? 'new' : 'same',exitCode:0}}});
@@ -491,6 +493,10 @@ try {
   assert.equal(planPark.wakeCount, 1);
   assert.deepEqual(JSON.parse(readFileSync(join(scratch, `${planParkId}.stages.json`),'utf8')).stages,['阶段：准备','阶段：验证']);
   assert.equal(readYield(planParkId).result.status,'done');
+  const pendingPlan = writeYield('plan-handoff', {type:'plan', text:'1. 实现并验证'});
+  const combined = writeYield('plan-handoff', {type:'handoff', text:'交接内容', next:'继续'});
+  assert.equal(combined.pendingPlan, pendingPlan.text, '交接必须保留未消费的阶段计划');
+  assert.equal(readYield('plan-handoff').type, 'handoff');
   writeYield('pending-park',{type:'park',until:'file:ready',say:'继续'});
   assert.throws(() => writeYield('pending-park',{type:'park',until:'file:ready',say:'重复'}), /已有未处理/);
   console.log('PASS - same-turn plan and park preserve stage plan; pending parks cannot be overwritten');
@@ -593,7 +599,19 @@ try {
     if (wanted) assert.match(result.continueStop, /无进展停续做/);
     else assert.equal(buildBrief(result).pending, 'external');
   }
-  for (const backend of ['app', 'exec']) for (const mode of ['zero-loop-stop', 'zero-loop-retry', 'zero-loop-stale']) {
+  for (const backend of ['app', 'exec']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const id = backend + '-zero-loop-ack';
+    process.env.MODE = 'zero-loop-ack'; process.env.FLEET_DETACHED_RUN_ID = id;
+    process.env.TRACE = join(scratch, id + '.trace'); process.env.REPORT_FILE = join(scratch, id + '.md');
+    process.env.YIELD_FILE = join(scratch, id + '.yield');
+    writeFileSync(process.env.REPORT_FILE, '## 结论\nV1｜未过｜fixture');
+    const result = await runCode({prompt:`REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 fixture｜owner：本单`, cwd:scratch, codexBin:mock});
+    const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(result.acceptance.verdict, 'ok', id);
+    assert.equal(backend === 'exec' ? trace.filter(e => e.args && !e.args.includes('resume')).length : trace.filter(e => e.method === 'thread/start').length, 1, id + ' 同线程续做');
+  }
+  for (const backend of ['app', 'exec']) for (const mode of ['zero-loop-stop', 'zero-loop-retry', 'zero-loop-refusal', 'zero-loop-stale']) {
     if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
     const id = `${backend}-${mode}`;
     process.env.MODE = mode; process.env.FLEET_DETACHED_RUN_ID = id;
@@ -606,9 +624,9 @@ try {
     const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\n${rows.map(id => `${id} fixture｜owner：本单`).join('\n')}`, cwd: scratch, codexBin: mock });
     const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
     const turns = trace.filter(e => backend === 'exec' ? e.args : e.method === 'turn/start');
-    assert.equal(turns.length, 2, id);
+    assert.equal(turns.length, mode === 'zero-loop-stop' ? 3 : 2, id);
     assert.equal(result.zeroToolRetry, stale ? 1 : undefined, id);
-    assert.equal(result.zeroToolStreak, stale ? 2 : 1, id);
+    assert.equal(result.zeroToolStreak, stale || mode === 'zero-loop-stop' ? 2 : 1, id);
     assert.match(result.continueStop, /疑似拒做/, id);
     assert.match(result.continueStop, /交派单方裁定/, id);
     assert.equal(result.failureSignal?.code, 'zero-tool', id);
@@ -662,7 +680,7 @@ try {
   for (const [mode, owner, options, turns, verdict] of [
     ['named-empty-zero', '本单', {}, 2, 'needs-review'],
     ['named-empty-missing', '本单', {}, 2, 'ok'],
-    ['named-empty-unmet', '本单', {}, 3, 'partial'],
+    ['named-empty-unmet', '本单', {}, 4, 'partial'],
     ['named-empty-stuck', '本单', {}, 2, 'needs-review'],
     ['named-empty-disabled', '本单', { noContinue: true }, 1, 'needs-review'],
     ['named-empty-external', '派单方', {}, 1, 'ok'],

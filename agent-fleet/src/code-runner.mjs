@@ -770,6 +770,21 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     record();
     return true;
   };
+  // Acknowledgements after real work are not proof of refusal. Give the same
+  // thread one chance to act; preserve explicit refusals and genuine blockers.
+  let zeroToolNudged = false;
+  const nudgeZeroTool = state => {
+    const reply = String(state.finalReply || '').trim();
+    if (zeroToolNudged || !metadata.toolCalls || !metadata.threadId || noContinue ||
+        process.env.FLEET_NO_CONTINUE === '1' || !reply || state.externalWait?.waiting ||
+        /^(?:受阻|阻塞|需裁定|失败)/.test(state.conclusion || '') || reportBlockers(state.report).length ||
+        /(?:安全|政策|拒绝|不予|不能|无法|不可|不可以|不协助|不会协助|违反|权限|授权不足|无权|不允许|can't|cannot|won't|unable|not able|not permitted|prohibited|declin|refus|policy|permission|unauthori[sz]ed)/i.test(reply)) return null;
+    zeroToolNudged = true;
+    metadata.continueCount++;
+    log('[codex] 已执行过工具但本轮仅回复：同线程续做一次，保留所有安全与授权边界');
+    record();
+    return '上轮只回复文字，任务仍未达到完成条件。先核对现有工作、外部操作和回执，再在既有授权内继续；已有安全拒绝、权限缺口或不确定的外部写入不得绕过或重复。若确实受阻，请记录具体原因并停止。';
+  };
   const settleZeroTool = () => {
     metadata.continueRequired = true;
     metadata.continueStop = zeroToolRetried ? zeroToolRetryStopReason : zeroToolReason;
@@ -1227,6 +1242,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             record();
           };
           if (stalled && namedZeroPending(state)) {
+            const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;
+            if (nudge) { nextPrompt = nudge; continue; }
             if (retryZeroTool(state)) {
               await startFreshZeroToolRetry();
               continue;
@@ -1262,6 +1279,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           }
           metadata.continueRequired = missing.length > 0;
           if (metadata.continueRequired && stalled) {
+            const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;
+            if (nudge) { nextPrompt = nudge; continue; }
             if (retryZeroTool(state)) {
               await startFreshZeroToolRetry();
               continue;
@@ -1491,6 +1510,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           record();
         };
         if (stalled && namedZeroPending(state)) {
+          const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;
+          if (nudge) { session = metadata.threadId; nextPrompt = nudge; continue; }
           if (retryZeroTool(state)) {
             await startFreshExecZeroToolRetry();
             continue;
@@ -1517,6 +1538,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
         metadata.continueRequired = missing.length > 0;
         if (metadata.continueRequired && stalled) {
+          const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;
+          if (nudge) { session = metadata.threadId; nextPrompt = nudge; continue; }
           if (retryZeroTool(state)) {
             await startFreshExecZeroToolRetry();
             continue;

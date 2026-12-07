@@ -145,8 +145,8 @@ export function writeYield(id, entry) {
       throw new Error('blocked 需要 --need auth|input|access --what --tried --who。');
   } else throw new Error('无效 yield 类型。');
   const previous = readYield(id);
-  // A plan is informational; retain it when the same turn requests a park.
-  const pendingPlan = previous?.type === 'plan' && !previous.resolvedAt && entry.type === 'park' ? previous : null;
+  // A plan is informational; retain it when the same turn parks or hands off.
+  const pendingPlan = previous?.type === 'plan' && !previous.resolvedAt && ['park', 'handoff'].includes(entry.type) ? previous : null;
   if (previous && !previous.resolvedAt && !pendingPlan) throw new Error('已有未处理的 yield。');
   const sameWait = previous?.type === 'park' && previous.until === entry.until;
   const at = Date.now();
