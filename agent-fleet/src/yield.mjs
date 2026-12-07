@@ -104,7 +104,22 @@ export function validateCondition(condition) {
   if (kind === 'run' || kind === 'compat-run' || kind === 'job') validId(value);
   if (kind === 'gh-run' && !exactActions.test(value)) throw new Error('gh-run 格式：gh-run:https://github.com/组织/仓库/actions/runs/运行ID@40位完整提交SHA。');
 }
+// All new writers share a stable inode. The helper takes flock on the open file
+// description, which remains held by this process until its descriptor closes.
+function withYieldLock(id, fn) {
+  mkdirSync(runsDir(), { recursive: true });
+  const fd = openSync(pathFor(validId(id), 'yield.lock'), 'a+', 0o600);
+  try {
+    const lock = spawnSync('python3', ['-c', 'import fcntl; fcntl.flock(3, fcntl.LOCK_EX)'],
+      { stdio: ['ignore', 'ignore', 'pipe', fd], timeout: 10000 });
+    if (lock.status !== 0 || lock.error) throw new Error('无法取得 yield 锁');
+    return fn();
+  } finally { closeSync(fd); }
+}
 export function writeYield(id, entry) {
+  return withYieldLock(id, () => writeYieldLocked(id, entry));
+}
+function writeYieldLocked(id, entry) {
   validId(id);
   let reviewRequestId;
   if (entry.type === 'park') {
@@ -145,14 +160,30 @@ export function writeYield(id, entry) {
       throw new Error('blocked 需要 --need auth|input|access --what --tried --who。');
   } else throw new Error('无效 yield 类型。');
   const previous = readYield(id);
+  const supervisor = entry.type === 'handoff' ? readPidRecord(id) : null;
+  if (supervisor?.yieldHandoffProtocol === 1 && supervisor.finished)
+    throw new Error('任务监督器已结束，不能向旧任务提交交接。');
+  if (entry.type === 'handoff' && previous?.type === 'park' && previous.result?.status === 'resumed')
+    throw new Error('等待已转移到接棒任务，不能向旧任务提交交接。');
+  if (entry.type === 'handoff' && previous?.type === 'park' && previous.resolvedAt &&
+      (previous.result?.status === 'stopped' || (previous.result?.status === 'timeout' && previous.timeouts >= 2 &&
+        previous.auto !== 'manager' && !hasJobCondition(previous.until))))
+    throw new Error('等待已停止或超时阻断，不能交接覆盖。');
   // A plan is informational; retain it when the same turn parks or hands off.
   const pendingPlan = previous?.type === 'plan' && !previous.resolvedAt && ['park', 'handoff'].includes(entry.type) ? previous : null;
+  if (previous?.type === 'park' && !previous.resolvedAt && entry.type === 'handoff' &&
+      supervisor?.yieldHandoffProtocol === 1 && !previous.pendingHandoff) {
+    const combined = { ...previous, pendingHandoff: { ...entry, at: Date.now(), yieldId: randomUUID() } };
+    save(pathFor(id, 'yield'), combined);
+    appendFileSync(pathFor(id, 'log'), fleetEvent('handoff') + '\n');
+    return combined;
+  }
   if (previous && !previous.resolvedAt && !pendingPlan) throw new Error('已有未处理的 yield。');
   const sameWait = previous?.type === 'park' && previous.until === entry.until;
   const at = Date.now();
   const timeoutMs = entry.type === 'park' ? duration(entry.timeout) : undefined;
-  const rec = { ...entry, ...(reviewRequestId !== undefined ? {reviewRequestId} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
-    sourceId: sameWait ? previous.sourceId : undefined, at,
+  const rec = { ...entry, ...(entry.type === 'handoff' && previous?.type === 'park' && previous.resolvedAt ? { completedWait: previous } : {}), ...(entry.type === 'blocked' && previous?.pendingHandoff ? { pendingHandoff: previous.pendingHandoff } : {}), ...(reviewRequestId !== undefined ? {reviewRequestId} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
+    sourceId: sameWait ? previous.sourceId : undefined, yieldId: randomUUID(), at,
     timeoutMs, deadlineAt: timeoutMs === undefined ? undefined : at + timeoutMs,
     timeouts: sameWait ? previous.timeouts || 0 : 0 };
   save(pathFor(id, 'yield'), rec);
@@ -224,9 +255,19 @@ function saveWaitReceipt(id, entry, result) {
   if (receipt) save(pathFor(id, 'wait-receipt.json'), { ...receipt, sourceId: receipt.sourceId || id });
 }
 export function resolveYield(id, entry, result) {
-  saveWaitReceipt(id, entry, result);
-  save(pathFor(id, 'yield'), { ...entry, resolvedAt: Date.now(), result,
-    timeouts: (entry.timeouts || 0) + (result.status === 'timeout' ? 1 : 0) });
+  return withYieldLock(id, () => {
+    const current = readYield(id);
+    const same = current && (entry.yieldId ? current.yieldId === entry.yieldId : current.type === entry.type && current.at === entry.at);
+    if (!same || current.resolvedAt) return current; // Never resurrect a stale observation.
+    saveWaitReceipt(id, current, result);
+    const waitResolved = { ...current, resolvedAt: Date.now(), result,
+      timeouts: (current.timeouts || 0) + (result.status === 'timeout' ? 1 : 0) };
+    const promote = current.type === 'park' && current.pendingHandoff && result.status !== 'stopped' &&
+      !(result.status === 'timeout' && current.timeouts >= 1 && current.auto !== 'manager' && !hasJobCondition(current.until));
+    const next = promote ? { ...current.pendingHandoff, completedWait: waitResolved } : waitResolved;
+    save(pathFor(id, 'yield'), next);
+    return next;
+  });
 }
 export function watchRequest(action, data) {
   const store = fileURLToPath(new URL('./watch-store.py', import.meta.url));
