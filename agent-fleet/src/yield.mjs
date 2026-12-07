@@ -732,7 +732,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
   child.stderr.on('data', chunk => process.stderr.write(redactEvidence(chunk.toString())));
   const result = await new Promise(resolve => {
     child.once('error', error => resolve({ error: error.message, exitReason: 'spawn-error' }));
-    child.once('close', (code, signal) => resolve({ code, signal }));
+    // close waits for all inherited pipes, which long-lived descendants may hold.
+    // Keep draining those pipes, but record the direct command's actual exit now.
+    child.once('exit', (code, signal) => { child = null; resolve({ code, signal }); });
   });
   finish(result);
 }
