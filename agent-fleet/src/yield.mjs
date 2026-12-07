@@ -658,7 +658,7 @@ export function observeJob(jobId) {
     ...(rec.error ? { error: rec.error } : {}),
   };
 }
-export function startBackground(command, cwd = process.cwd()) {
+export function startBackground(command, cwd = process.cwd(), { readyFd = false } = {}) {
   if (!command.length) throw new Error('用法: fleet bg -- <命令> [参数]');
   mkdirSync(runsDir(), { recursive: true });
   const id = `job-${randomUUID()}`, logPath = pathFor(id, 'job.log'), jobPath = pathFor(id, 'job.json');
@@ -668,7 +668,7 @@ export function startBackground(command, cwd = process.cwd()) {
   const fd = openSync(logPath, 'a', 0o600);
   let child;
   try {
-    child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), readyFd ? '--job-ready' : '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
   } finally {
     closeSync(fd);
   }
@@ -690,7 +690,8 @@ export function startBackground(command, cwd = process.cwd()) {
   });
   return { jobId: id, until: `job:${id}`, logPath };
 }
-if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '--job') {
+if (process.argv[1] === fileURLToPath(import.meta.url) && ['--job', '--job-ready'].includes(process.argv[2])) {
+  const readyFd = process.argv[2] === '--job-ready';
   const [, , , id, cwd, ...command] = process.argv;
   const jobPath = pathFor(id, 'job.json');
   const host = currentHost();
@@ -712,29 +713,50 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === '-
   };
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.once(sig, () => {
-      if (child?.pid) try { signalProcessTree(child.pid, sig); } catch {}
+      if (!finalized && child?.pid) try { signalProcessTree(child.pid, sig); } catch {}
       finish({ signal: sig, exitReason: `wrapper-signal:${sig}` });
       process.exit(128 + (osConstants.signals[sig] || 15));
     });
   }
   process.once('uncaughtException', error => {
-    if (child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
+    if (!finalized && child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
     finish({ error: error?.message || String(error), exitReason: 'wrapper-error' });
     process.exit(1);
   });
   process.once('unhandledRejection', error => {
-    if (child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
+    if (!finalized && child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
     finish({ error: error?.message || String(error), exitReason: 'wrapper-error' });
     process.exit(1);
   });
-  child = spawn(command[0], command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  child = spawn(command[0], command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe', ...(readyFd ? ['pipe'] : [])] });
   child.stdout.on('data', chunk => process.stdout.write(redactEvidence(chunk.toString())));
   child.stderr.on('data', chunk => process.stderr.write(redactEvidence(chunk.toString())));
+  if (readyFd) {
+    // Match bytes from the start of each line; never treat a truncated suffix
+    // or an unfinished line as a readiness signal.
+    const ready = Buffer.from('READY');
+    let matched = 0;
+    let invalid = false;
+    child.stdio[3].on('data', chunk => {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          if (!invalid && matched === ready.length) finish({ status: 'done', exitReason: 'ready-signal' });
+          matched = 0;
+          invalid = false;
+        } else if (!invalid) {
+          if (matched < ready.length && byte === ready[matched]) matched++;
+          else invalid = true;
+        }
+      }
+    });
+  }
   const result = await new Promise(resolve => {
     child.once('error', error => resolve({ error: error.message, exitReason: 'spawn-error' }));
-    child.once('close', (code, signal) => resolve({ code, signal }));
+    // close waits for all inherited pipes, which long-lived descendants may hold.
+    // Keep draining those pipes, but record the direct command's actual exit now.
+    child.once('exit', (code, signal) => { child = null; resolve({ code, signal }); });
   });
-  finish(result);
+  finish(readyFd && !result.error ? { ...result, status: 'failed', exitReason: 'exited-before-ready' } : result);
 }
 
 const PLAN_HEADING_RE = /^#{1,6}(?:\s|$)/;
