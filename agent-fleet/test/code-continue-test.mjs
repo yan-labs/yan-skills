@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { writeYield, readYield, ask, watchRequest, localCondition, startBackground, parsePlanStages, normalizeStageState } from '../src/yield.mjs';
+import { writeYield, readYield, resolveYield, ask, watchRequest, localCondition, startBackground, parsePlanStages, normalizeStageState } from '../src/yield.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState } from '../src/queue.mjs';
 import { waitDetached } from '../src/detach.mjs';
 import { readPidRecord } from '../src/pid.mjs';
@@ -33,13 +33,30 @@ if (process.argv[2] === 'exec') {
   fs.writeFileSync(counter,String(n));
   const args = process.argv.slice(2);
   fs.appendFileSync(process.env.TRACE,JSON.stringify({args,prompt})+'\\n');
+  if (process.env.MODE === 'handoff-crash' && n === 2) { fs.writeFileSync(process.env.CRASH_MARKER,String(process.pid)); setInterval(()=>{},1000); return; }
   send({type:'thread.started',thread_id:'exec-thread-'+n});
+  if (process.env.MODE === 'handoff-send-fail') process.exit(1);
+  send({type:'turn.started'});
   if (process.env.MODE.startsWith('zero-loop')) {
     if (process.env.MODE === 'zero-loop-ack-twice' && n === 3) { send({type:'item.completed',item:{id:'work',type:'command_execution',command:'true',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(args[args.indexOf('-o')+1],'进展'); return; }
     if ((process.env.MODE === 'zero-loop-ack' && n === 3 || process.env.MODE === 'zero-loop-ack-twice' && n === 5)) { send({type:'item.completed',item:{id:'work',type:'command_execution',command:'true',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture'); fs.writeFileSync(args[args.indexOf('-o')+1],'完成'); return; }
     if (n === 1 && !process.env.MODE.includes('stale')) { send({type:'item.completed',item:{id:'plan-tool',type:'command_execution',command:'fleet plan',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'plan',text:'执行验证',at:Date.now()})); }
     fs.writeFileSync(args[args.indexOf('-o')+1],process.env.MODE.includes('stale') ? '没有可用的执行环境' : process.env.MODE === 'zero-loop-retry' ? '工具不可用' : process.env.MODE === 'zero-loop-refusal' ? 'I am unable to assist with this request' : process.env.MODE.startsWith('zero-loop-ack') ? '未完成：尚未取得实跑证据，不能提审或放行。' : '未完成');
     return;
+  }
+  if (n === 1 && process.env.MODE === 'park-handoff') {
+    const cli=require('node:child_process').spawnSync;
+    for (const a of [['park','--until','file:ready','--say','核对等待'],['handoff','--next','继续','已完成、决定、外部事项、坑、下一步']]) {
+      const r=cli(process.execPath,[process.env.YIELD_CLI,...a,'--run',process.env.FLEET_DETACHED_RUN_ID],{encoding:'utf8'});
+      if (r.status !== 0) throw new Error(r.stderr || r.stdout);
+    }
+    fs.writeFileSync(args[args.indexOf('-o')+1],'等待'); return;
+  }
+  if (process.env.MODE === 'late-handoff' && n <= 2) {
+    const a = n === 1 ? ['park','--until','file:ready','--say','等待先完成'] : ['handoff','--next','继续','晚到交接'];
+    const r=require('node:child_process').spawnSync(process.execPath,[process.env.YIELD_CLI,...a,'--run',process.env.FLEET_DETACHED_RUN_ID],{encoding:'utf8'});
+    if (r.status !== 0) throw new Error(r.stderr || r.stdout);
+    fs.writeFileSync(args[args.indexOf('-o')+1],'继续'); return;
   }
   if (n === 1 || (process.env.MODE === 'handoff-stuck' && n < 6)) fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify(process.env.MODE === 'plan'
    ? {type:'plan',text:'实现：完成',at:Date.now()}
@@ -54,10 +71,12 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
  if (req.method === 'thread/resume') send({id:req.id,result:{thread:{id:req.params.threadId}}});
  else if (req.method === 'thread/start') send({id:req.id,result:{thread:{id:++threads === 1 ? 'same-thread' : 'next-thread'}}});
  else if (req.method === 'turn/start') {
+  if (process.env.MODE === 'handoff-send-fail') { send({id:req.id,error:{code:-32603,message:'fixture delivery failed'}}); return; }
   // A resumed app-server has a new process, but the mock thread's turn counter persists.
   const counter = process.env.TRACE+'.app-count';
   count = fs.existsSync(counter) ? Number(fs.readFileSync(counter))+1 : 1;
   fs.writeFileSync(counter,String(count));
+  if (process.env.MODE === 'handoff-crash' && count === 2) { fs.writeFileSync(process.env.CRASH_MARKER,String(process.pid)); return; }
   const id = 'turn-' + count;
   send({id:req.id,result:{turn:{id}}});
   send({method:'turn/started',params:{turn:{id}}});
@@ -144,7 +163,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     return;
    }
    if ((mode === 'plan' && count === 1) || (mode === 'replan' && count === 2)) fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'plan',text:'实现：假测试通过\\n验收点：报告完成',at:Date.now()}));
-   if ((mode === 'handoff' && count === 1) || (mode === 'handoff-stuck' && count < 6) || (mode === 'replan' && (count === 1 || count === 3)))
+   if ((['handoff','handoff-crash'].includes(mode) && count === 1) || (mode === 'handoff-stuck' && count < 6) || (mode === 'replan' && (count === 1 || count === 3)))
      fs.writeFileSync(process.env.YIELD_FILE, JSON.stringify({type:'handoff',text:'已完成及证据；决定及理由；未决外部事项；坑勿重做；下一步',next:'继续',at:Date.now()}));
 
    if (count === 1 && mode === 'plan-park') {
@@ -153,6 +172,18 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
       const result = cli(process.execPath,[process.env.YIELD_CLI,...args,'--run',process.env.FLEET_DETACHED_RUN_ID],{encoding:'utf8'});
       if (result.status !== 0) throw new Error(result.stderr || result.stdout);
     }
+   }
+   if (count === 1 && mode === 'park-handoff') {
+    const cli = require('node:child_process').spawnSync;
+    for (const args of [['park','--until','file:ready','--say','核对等待'],['handoff','--next','继续','已完成、决定、外部事项、坑、下一步']]) {
+      const result=cli(process.execPath,[process.env.YIELD_CLI,...args,'--run',process.env.FLEET_DETACHED_RUN_ID],{encoding:'utf8'});
+      if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+    }
+   }
+   if (mode === 'late-handoff' && count <= 2) {
+    const args=count === 1 ? ['park','--until','file:ready','--say','等待先完成'] : ['handoff','--next','继续','晚到交接'];
+    const result=require('node:child_process').spawnSync(process.execPath,[process.env.YIELD_CLI,...args,'--run',process.env.FLEET_DETACHED_RUN_ID],{encoding:'utf8'});
+    if (result.status !== 0) throw new Error(result.stderr || result.stdout);
    }
    if (count === 1 && (mode === 'yield-park' || mode === 'yield-blocked')) {
     fs.writeFileSync(process.env.YIELD_FILE, JSON.stringify(mode === 'yield-park'
@@ -348,6 +379,99 @@ try {
   assert(resumedTrace.some(e=>e.method==='thread/resume' && e.params.threadId==='old-thread'));
   assert.match(resumedTrace.find(e=>e.method==='turn/start').params.input[0].text,/醒来执行指定动作/);
   console.log('PASS - handoff full anchor/new thread and durable park resume');
+  for (const backend of ['app', 'exec']) for (const state of ['pending', 'persisted', 'accepted']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const old = `crash-${backend}-${state}`, id = `recover-${backend}-${state}`;
+    process.env.FLEET_DETACHED_RUN_ID = id;
+    process.env.MODE = 'complete';
+    process.env.TRACE = join(scratch, id + '.trace');
+    process.env.YIELD_FILE = join(scratch, id + '.yield');
+    writeFileSync(process.env.TRACE + '.count', '1');
+    writeFileSync(join(scratch,old+'.stages.json'), JSON.stringify({anchor,stages:['阶段：实现'],stage:0,baton:2,latest:'恢复凭据：交接唯一标记',pendingDelivery:'fixture'}));
+    const handoff = writeYield(old,{type:'handoff',text:'恢复凭据：交接唯一标记',next:'核对作业'});
+    if (state === 'persisted') writeFileSync(join(scratch,old+'.stages.json'), JSON.stringify({anchor,stages:['阶段：实现'],stage:0,baton:2,latest:'恢复凭据：交接唯一标记',lastHandoffId:handoff.yieldId,pendingDelivery:handoff.yieldId}));
+    if (state === 'accepted') resolveYield(old,handoff,{status:'accepted'});
+    await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:old,continuationJudge:async()=>({ok:false})});
+    const trace = readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turn = backend === 'exec' ? trace.find(e=>e.args)?.prompt : trace.find(e=>e.method==='turn/start')?.params.input[0].text;
+    assert.match(turn,/恢复凭据：交接唯一标记/,backend+' '+state);
+    if (backend === 'exec') assert(!trace.find(e=>e.args).args.includes('resume'), '交接恢复应开启新线程');
+    else assert.notEqual(trace.find(e=>e.method==='turn/start').params.threadId,'old-thread', '交接恢复应开启新线程');
+    if (state !== 'accepted') assert.equal(readYield(id).result.status,'accepted');
+    if (state === 'persisted') assert.equal(JSON.parse(readFileSync(join(scratch,id+'.stages.json'),'utf8')).baton,2,'重放交接不得重复推进');
+    assert.equal(JSON.parse(readFileSync(join(scratch,id+'.stages.json'),'utf8')).pendingDelivery,undefined,'会话确认接收后清除待投递标记');
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
+  console.log('PASS - both backends recover pending and accepted handoff after a crash');
+  for (const backend of ['app','exec']) {
+    const old='crash-real-'+backend, id='crash-resumed-'+backend, marker=join(scratch,old+'.marker');
+    const env={...process.env,FLEET_DETACHED_RUN_ID:old,MODE:'handoff-crash',TRACE:join(scratch,old+'.trace'),YIELD_FILE:join(scratch,old+'.yield'),CRASH_MARKER:marker};
+    if (backend === 'exec') env.FLEET_CODEX_BACKEND='exec'; else delete env.FLEET_CODEX_BACKEND;
+    const child=spawn(process.execPath,['--input-type=module','-e',
+      'import {runCode} from '+JSON.stringify(new URL('../src/code-runner.mjs',import.meta.url).href)+'; await runCode({...'+JSON.stringify({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true})+',continuationJudge:async()=>({ok:false})});'],{env,stdio:'ignore'});
+    try {
+      for(let i=0;i<1000 && !existsSync(marker);i++) await delay(10);
+      assert(existsSync(marker),backend+' 到达交接投递前崩溃点');
+      assert(JSON.parse(readFileSync(join(scratch,old+'.stages.json'),'utf8')).pendingDelivery);
+      const exited=new Promise(resolve=>child.once('close',resolve));
+      child.kill('SIGKILL'); await exited;
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      if (existsSync(marker)) { try { process.kill(Number(readFileSync(marker,'utf8')),'SIGKILL'); } catch {} }
+    }
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND='exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    process.env.FLEET_DETACHED_RUN_ID=id; process.env.MODE='complete'; process.env.TRACE=join(scratch,id+'.trace'); process.env.YIELD_FILE=join(scratch,id+'.yield');
+    writeFileSync(process.env.TRACE+'.count','1');
+    await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:old});
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turn=backend === 'exec' ? trace.find(e=>e.args)?.prompt : trace.find(e=>e.method==='turn/start')?.params.input[0].text;
+    assert.match(turn,/已完成及证据/,backend+' 崩溃后重新投递');
+    assert.equal(JSON.parse(readFileSync(join(scratch,id+'.stages.json'),'utf8')).pendingDelivery,undefined);
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
+  console.log('PASS - killed supervisors recover durable handoff on app and exec');
+  for (const backend of ['app','exec']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND='exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const old='delivery-old-'+backend, failed='delivery-failed-'+backend, recovered='delivery-recovered-'+backend;
+    const handoff=writeYield(old,{type:'handoff',text:'持久投递唯一标记',next:'查验状态'});
+    writeFileSync(join(scratch,old+'.stages.json'),JSON.stringify({anchor,stages:['阶段：实现'],stage:0,baton:2,latest:'持久投递唯一标记',pendingDelivery:handoff.yieldId,lastHandoffId:handoff.yieldId}));
+    resolveYield(old,handoff,{status:'accepted'});
+    process.env.FLEET_DETACHED_RUN_ID=failed; process.env.MODE='handoff-send-fail';
+    process.env.TRACE=join(scratch,failed+'.trace'); process.env.YIELD_FILE=join(scratch,failed+'.yield');
+    await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:old});
+    assert.equal(JSON.parse(readFileSync(join(scratch,failed+'.stages.json'),'utf8')).pendingDelivery,handoff.yieldId,'投递失败必须保留待投递状态');
+    process.env.FLEET_DETACHED_RUN_ID=recovered; process.env.MODE='complete';
+    process.env.TRACE=join(scratch,recovered+'.trace'); process.env.YIELD_FILE=join(scratch,recovered+'.yield');
+    writeFileSync(process.env.TRACE+'.count','1');
+    await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:failed});
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turn=backend === 'exec' ? trace.find(e=>e.args)?.prompt : trace.find(e=>e.method==='turn/start')?.params.input[0].text;
+    assert.match(turn,/持久投递唯一标记/,backend);
+    assert.equal(JSON.parse(readFileSync(join(scratch,recovered+'.stages.json'),'utf8')).pendingDelivery,undefined,'确认后清除待投递状态');
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
+  for (const backend of ['app', 'exec']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const old='transfer-old-'+backend, id='transfer-new-'+backend, ready='transfer-ready-'+backend;
+    process.env.FLEET_DETACHED_RUN_ID=id; process.env.MODE='complete';
+    process.env.TRACE=join(scratch,id+'.trace'); process.env.YIELD_FILE=join(scratch,id+'.yield');
+    writeFileSync(process.env.TRACE+'.count','1');
+    writeFileSync(join(scratch,old+'.pid.json'),JSON.stringify({yieldHandoffProtocol:1}));
+    writeYield(old,{type:'park',until:'file:'+ready,say:'恢复等待',timeout:'5s'});
+    const work=runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:old,continuationJudge:async()=>({ok:false})});
+    for (let i=0;i<500 && !existsSync(process.env.YIELD_FILE);i++) await delay(10);
+    assert(existsSync(process.env.YIELD_FILE));
+    writeYield(old,{type:'handoff',text:'转移期间交接',next:'核对凭据'});
+    writeFileSync(join(scratch,ready),'done');
+    await work;
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turn=backend === 'exec' ? trace.find(e=>e.args)?.prompt : trace.find(e=>e.method==='turn/start')?.params.input[0].text;
+    assert.match(turn,/转移期间交接/,backend);
+    assert.equal(readYield(id).type,'handoff');
+    assert.equal(readYield(old).result.status,'resumed');
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
+  console.log('PASS - handoff arriving while a recovered park waits reaches both backends');
   process.env.FLEET_DETACHED_RUN_ID = 'yield-interrupt';
   process.env.TRACE = join(scratch,'yield-interrupt.trace');
   process.env.YIELD_FILE = join(scratch,'yield-interrupt.yield');
@@ -495,6 +619,31 @@ try {
   assert.equal(planPark.wakeCount, 1);
   assert.deepEqual(JSON.parse(readFileSync(join(scratch, `${planParkId}.stages.json`),'utf8')).stages,['阶段：准备','阶段：验证']);
   assert.equal(readYield(planParkId).result.status,'done');
+  for (const backend of ['app','exec']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND='exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const id='park-handoff-'+backend;
+    process.env.MODE='park-handoff'; process.env.FLEET_DETACHED_RUN_ID=id;
+    process.env.TRACE=join(scratch,id+'.trace'); process.env.YIELD_FILE=join(scratch,id+'.yield');
+    const parkHandoff=await runCode({prompt:'等待后交接',cwd:scratch,codexBin:mock,noContinue:true});
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(parkHandoff.wakeCount,1,backend);
+    assert.equal(backend === 'exec' ? trace.filter(e=>e.args && !e.args.includes('resume')).length : trace.filter(e=>e.method==='thread/start').length,2,backend+' 等待后开启新线程');
+    assert.match(JSON.stringify(backend === 'exec' ? trace.at(-1) : trace.filter(e=>e.method==='turn/start').at(-1)),/等待回执/);
+    assert.equal(readYield(id).type,'handoff');
+  }
+  for (const backend of ['app','exec']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND='exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const id='late-handoff-'+backend;
+    process.env.MODE='late-handoff'; process.env.FLEET_DETACHED_RUN_ID=id;
+    process.env.TRACE=join(scratch,id+'.trace'); process.env.YIELD_FILE=join(scratch,id+'.yield');
+    await runCode({prompt:'等待后交接',cwd:scratch,codexBin:mock,noContinue:true,continuationJudge:async()=>({ok:false})});
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turns=trace.filter(e=>backend === 'exec' ? e.args : e.method==='turn/start');
+    assert.equal(turns.length,3,backend+' 迟到交接触发下一棒');
+    assert.match(JSON.stringify(turns[2]),/晚到交接/);
+    assert.equal(readYield(id).result.status,'accepted');
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
   const pendingPlan = writeYield('plan-handoff', {type:'plan', text:'1. 实现并验证'});
   const combined = writeYield('plan-handoff', {type:'handoff', text:'交接内容', next:'继续'});
   assert.equal(combined.pendingPlan, pendingPlan.text, '交接必须保留未消费的阶段计划');

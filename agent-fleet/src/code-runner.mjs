@@ -259,7 +259,13 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   syncStageProgress(stages, initial);
   saveStages(runId, stages);
   const persistStages = () => { saveStages(sourceId, stages); saveStages(runId, stages); };
+  const confirmHandoffDelivery = text => {
+    if (!stages.pendingDelivery || !stages.latest || !String(text || '').includes(stages.latest)) return;
+    delete stages.pendingDelivery;
+    persistStages();
+  };
   const waitResumeNote = () => stages.waitReceipt ? '旧棒保留的等待凭据（历史状态，先只读核对当前终态，不据此重复提交或发布）：' + JSON.stringify(stages.waitReceipt) : '';
+  const recoveredHandoffNote = () => resumedFrom && stages.latest ? '恢复的最新交接单：\n' + stages.latest : '';
   const stageResumeNote = () => {
     if (!stages.stages.length || stages.stage <= 0) return '';
     if (stages.stage < stages.stages.length) {
@@ -277,7 +283,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const identity = taskIdentity({ ...slot, briefPath, review });
   const { env: codexEnv, overrides: commandOverrides } = codexCommandEnvironment();
   const overrides = [...codexSessionOverrides(prompt, identity.auth), ...commandOverrides];
-  const metadata = { ...identity, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
+  const metadata = { ...identity, yieldHandoffProtocol: 1, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
     fallbacks: [], low, high, xhigh, max: false, simple: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
@@ -590,15 +596,25 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       }
     }
     if (entry.type === 'handoff') {
-      resolveYield(runId, entry, { status: 'accepted' });
       entry.text += '\n下一步第一动作：' + entry.next;
-      const { aligned, completed: stageCompleted } = await alignStage(stages, entry.text, 'handoff', continuationJudge, { details: true });
-      stages.latest = entry.text;
-      stages.waitReceipt = readWaitReceipt(runId) || stages.waitReceipt;
-      stages.baton++;
-      if (aligned && stageCompleted) stages.stage++;
-      syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()));
-      persistStages();
+      let aligned = false;
+      if (!entry.yieldId || stages.lastHandoffId !== entry.yieldId) {
+        const result = await alignStage(stages, entry.text, 'handoff', continuationJudge, { details: true });
+        aligned = result.aligned;
+        stages.latest = entry.text;
+        stages.waitReceipt = readWaitReceipt(runId) || stages.waitReceipt;
+        stages.baton++;
+        if (aligned && result.completed) stages.stage++;
+        if (entry.yieldId) stages.lastHandoffId = entry.yieldId;
+        stages.pendingDelivery = entry.yieldId || `legacy:${entry.at}`;
+        syncStageProgress(stages, readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()));
+        persistStages();
+      }
+      if (!stages.pendingDelivery) {
+        stages.pendingDelivery = entry.yieldId || `legacy:${entry.at}`;
+        persistStages();
+      }
+      resolveYield(runId, entry, { status: 'accepted' });
       log(`[codex] 交接自动接力（aligned=${aligned}）：\n${entry.text}`);
       log(fleetEvent('handoff'));
       const handoffStageHint = stageResumeNote();
@@ -608,6 +624,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           stages.anchor,
           '最新交接单：\n' + stages.latest,
           handoffStageHint, waitResumeNote(),
+          entry.completedWait ? '交接关联等待（先核对真实状态）：' + redactEvidence(entry.completedWait) : '',
           '先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。',
         ].filter(Boolean).join('\n\n'),
       };
@@ -697,7 +714,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       await new Promise(resolve => setTimeout(resolve, slotRetryDelay(attempt)));
     }
     metadata.waitMs = waited + Date.now() - parkedAt;
-    resolveYield(runId, entry, result);
+    const resolved = resolveYield(runId, entry, result);
     const replies = offsetQueue.splice(0);
     for (const text of replies) pendingAsks.delete(text);
     metadata.yield = null;
@@ -706,7 +723,38 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     log(fleetEvent(FLEET_EVENTS.WAKE)); record();
     activeSince = Date.now();
     supervision.pause(activeSince);
-    return { parked: true, prompt: `${entry.say}\n条件：${entry.until}\n终态：${JSON.stringify(result)}${replies.length ? '\n答复：' + replies.join('\n\n') : ''}` };
+    const wake = `${entry.say}\n条件：${entry.until}\n终态：${JSON.stringify(result)}${replies.length ? '\n答复：' + replies.join('\n\n') : ''}`;
+    const latest = readYield(runId) || resolved;
+    if (latest?.type === 'handoff' && !latest.resolvedAt) {
+      const handoff = await handleYield();
+      if (handoff?.handoff) return { ...handoff, parked: true, prompt: handoff.prompt + '\n\n等待回执：' + wake };
+    }
+    return { parked: true, prompt: wake };
+  };
+  const recoverYield = async () => {
+    if (!resumedFrom) return null;
+    const pendingYield = readYield(resumedFrom);
+    if (!pendingYield) return stages.pendingDelivery && stages.latest
+      ? { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote()].filter(Boolean).join('\n\n') }
+      : null;
+    if (pendingYield.resolvedAt) {
+      if (pendingYield.type === 'handoff' && pendingYield.result?.status === 'accepted' && stages.pendingDelivery && stages.latest)
+        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote()].filter(Boolean).join('\n\n') };
+      return null;
+    }
+    writeFileSync(base + '.yield', JSON.stringify({ ...pendingYield, sourceId: pendingYield.sourceId || resumedFrom }));
+    let wake = await handleYield();
+    if (wake?.blocked) return wake;
+    const transferred = resolveYield(resumedFrom, pendingYield, { status: 'resumed', runId });
+    if (transferred?.type === 'handoff' && !transferred.resolvedAt) {
+      if (!transferred.yieldId || transferred.yieldId !== stages.lastHandoffId) {
+        writeFileSync(base + '.yield', JSON.stringify(transferred));
+        const handoff = await handleYield();
+        if (handoff?.handoff) wake = { ...handoff, parked: Boolean(wake?.parked), prompt: [handoff.prompt, wake?.prompt].filter(Boolean).join('\n\n') };
+      }
+      resolveYield(resumedFrom, transferred, { status: 'resumed', runId });
+    }
+    return wake;
   };
   let previous, previousHandoff, stagnant = 0;
   let lastAcceptance = initial;
@@ -1064,18 +1112,18 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       try {
         await connectWithRetry(resume);
         const initialStageHint = stageResumeNote();
-        const originalPrompt = [resume ? stages.anchor : fullPrompt, initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+        const originalPrompt = [resume ? stages.anchor : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
         let nextPrompt = originalPrompt;
-        if (resumedFrom) {
-          const pendingYield = readYield(resumedFrom);
-          if (pendingYield && !pendingYield.resolvedAt) {
-            writeFileSync(base + '.yield', JSON.stringify({ ...pendingYield, sourceId: pendingYield.sourceId || resumedFrom }));
-            const wake = await handleYield();
-            if (wake?.blocked) return metadata;
-            if (wake?.prompt) nextPrompt = wakePrompt = wake.prompt;
-            resolveYield(resumedFrom, pendingYield, { status: 'resumed', runId });
-          }
+        const recovered = await recoverYield();
+        if (recovered?.blocked) return metadata;
+        if (recovered?.handoff) {
+          if (!activeChild) await reconnect();
+          await rpc('thread/archive', { threadId: metadata.threadId });
+          const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+          metadata.threadId = metadata.sessionId = fresh.thread.id;
+          archived = false; record();
         }
+        if (recovered?.prompt) nextPrompt = wakePrompt = recovered.prompt;
         threshold = setInterval(() => {
           const elapsed = Date.now() - activeSince; activeSince = Date.now();
           if (!yielding) activeElapsed += elapsed;
@@ -1108,6 +1156,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           let turn;
           try {
             turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(remotePrompt(nextPrompt)), effort, ...(remoteEnvironment ? { environments: [{ environmentId: remoteEnvironment.id, cwd: executionCwd, runtimeWorkspaceRoots: [executionCwd] }] } : {}) });
+            confirmHandoffDelivery(nextPrompt);
           } catch (error) {
             if (!stopping && isCodexTransientNetwork(error) && networkRetries < retryDelays.length) {
               const delayMs = retryDelays[networkRetries++];
@@ -1153,6 +1202,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           if (steerError) throw steerError;
           if (stopping) break;
           if (yielded?.handoff) {
+            // Park shut down the app-server; reconnect before archiving its thread.
+            if (yielded.parked) await reconnect();
             if (checkHandoff(yielded)) {
               // 总管换棒无进展时不判失败：等子单后照常换新会话，交接单与醒来提示一起带过去。
               const held = await holdInstead();
@@ -1329,8 +1380,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       let execNetworkRetries = 0;
       let execUnarchived = false;
       const execStageHint = stageResumeNote();
-      const originalExecPrompt = [fullPrompt, execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
-      let nextPrompt = wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
+      const originalExecPrompt = [fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+      const recovered = await recoverYield();
+      if (recovered?.blocked) return metadata;
+      let nextPrompt = recovered?.prompt || wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
+      if (recovered?.handoff) session = null;
       do {
         resetTurn();
         writeFileSync(resultPath, '');
@@ -1373,6 +1427,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             try {
               const event = JSON.parse(line);
               if (event.type === 'thread.started') { executionStarted = true; metadata.threadId = metadata.sessionId = event.thread_id; record(); schedule(); }
+              if (event.type === 'turn.started' || event.type === 'item.started' || event.type === 'item.completed' || event.type === 'turn.completed') confirmHandoffDelivery(nextPrompt);
               if (['turn.started', 'turn.completed', 'turn.failed'].includes(event.type) ||
                   (event.type?.startsWith('item.') && event.item?.type !== 'error')) executionStarted = true;
               if (event.type?.startsWith('item.') && event.item?.type !== 'error') {
