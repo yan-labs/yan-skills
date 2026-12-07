@@ -1,6 +1,6 @@
 ---
 name: agent-fleet
-description: 用本机 fleet / fleet-go 把编码、只读复核、调研、文案翻译、结构化判断、图片视频生成等任务派给后台执行者（Codex GPT 的 Terra/Sol、Gemini Neon/agy、Claude、Grok、JEV），并覆盖 brief 写法、巡检换班、主会话交班、验收复核、派单复盘和 fleet 产物清理。用户点名 agent-fleet 或 fleet、说“让 Codex/GPT/Gemini/Grok 做某事”、要便宜模型或多模型并行、提到 Nano Banana/nanobanana/香蕉或 Kollab 图片视频音频能力、需要按调遣令和项目场景派单、处理在跑的后台任务，或说“清理一下”“清理 N 天/一周之前的日志/报告/截图”时使用。当前模型直接就能完成、无需派单的任务不触发；用户明确要直接操作 Codex CLI 原生命令（自选 sandbox、codex review、apply、resume）时用 codex；普通配图也可用 imagegen。
+description: 用fleet/fleet-go向后台Codex/GPT/Gemini/Grok/Claude/JEV派单、巡检验收与清理。触发：agent-fleet、让GPT/Gemini/Grok做、并行、香蕉/图视频、调遣令、清理日志。
 allowed-tools: Bash(fleet-go context*)
 ---
 

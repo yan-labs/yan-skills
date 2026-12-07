@@ -1,7 +1,6 @@
 ---
 name: write
-description: |
-  多语言写作与改稿的入口：中文长文与公众号、小红书和口播稿、标题、翻译与摘要、营销文案，以及工具站的站内文案（首页、长尾内页、FAQ、title 与 meta description，中英文都管，写前对照官方要求），交付前都过内置稿件体检。用户要写、改、润色、缩写、翻译任何给人读的文字，或说「读着别扭」「AI 味太重」「读完脑子是乱的」「去 AI 味」「humanize」「rewrite」「proofread」「landing page copy」「写一下这页的文案」时使用，没点名 write 也用；去 AI 味默认走这里。不管：做哪些页和目标词（rankup）、站内 blog、模型页、对比文的资料采集与上线（blog）、点名某人风格的写作（如 tim-mediastorm）、代码注释与提交说明。
+description: 多语言写作改稿：长文/公众号/小红书/口播/营销/站内文案、翻译润色。触发：write、写文案、去AI味、别扭、humanize、rewrite、proofread、landing page copy。
 metadata:
   version: "0.0.1"
 ---
