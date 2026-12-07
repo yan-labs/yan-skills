@@ -503,7 +503,7 @@ with tempfile.TemporaryDirectory() as d:
     assert failing(done(1, err='secret-detail')) == 'Mini 端取数失败（exit=1）'
     assert failing(done(0, out='not json')) == '返回格式错误'
     assert failing(OSError('no mm')) == '连接失败（本机 mm 命令不可用）'
-    # fleet-go.running：300 条记录只调一次 mm；status 模式失败只打印一行原因，其余调用保持 unreachable。
+    # fleet-go.running：300 条记录只调一次 mm；连接失败保留 unreachable，status 模式另打印原因。
     many = [{'id': f'run-{i}', 'name': f'n{i}', 'brief': f'/b/{i}'} for i in range(300)]
     count = []
     def counted(script, payload, timeout=30, kill_group=False):

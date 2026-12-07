@@ -797,7 +797,7 @@ def launch(meta):
 def running(active_only=True, status_timeout=None, recent_seconds=None, name=None, brief=None):
     """读取 fleet 控制面，重启核验需包含 stopped，不能把消失当停止成功。
 
-    Mini 状态一次 ssh 批量取；status_timeout 给定时失败只提示一行，不补 unreachable 行。
+    Mini 状态一次 ssh 批量取；查询失败时保留 unreachable 行，status_timeout 给定时另提示原因。
     recent_seconds 给定时 Mini 端不返回更早结束的终态行。
     name / brief 给定时只查同名（或同 brief）的任务，判重不必取全量状态；
     本机扫描超时由 FLEET_STATUS_TIMEOUT_SECONDS（默认 60）控制，这里多留 10 秒收尾。

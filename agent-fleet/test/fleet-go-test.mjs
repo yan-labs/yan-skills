@@ -1114,24 +1114,26 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       let start=Date.now(), r=run(['status'],opts); assert.equal(r.status,0,r.stderr); assert.ok(Date.now()-start<2000);
       assert.equal(readFileSync(counter,'utf8').trim().split('\n').length,1);
       assert.doesNotMatch(r.stderr,/Mini 状态未取到/); assert.match(r.stdout,/fake-run/);
-      assert.ok(field(r,'mini-live')&&field(r,'mini-file-recent')&&field(r,'mini-gone')); // 非终态、最近结束、记录缺失
+      assert.ok(field(r,'mini-live')&&field(r,'mini-file-recent')&&!field(r,'mini-gone')); // 默认隐藏缺失记录
       assert.ok(!field(r,'mini-listed-old')&&!field(r,'mini-file-old')&&!field(r,'mini-bulk-1'));
       assert.match(r.stdout,/mini-live running .* mini$/m);
       rmSync(counter);
       r=run(['status','--all'],opts); assert.equal(r.status,0,r.stderr);
       assert.equal(readFileSync(counter,'utf8').trim().split('\n').length,1);
       for (const id of ['mini-live','mini-listed-old','mini-file-recent','mini-file-old','mini-bulk-1','mini-bulk-299']) assert.ok(field(r,id),id);
+      assert.match(r.stdout,/mini-gone missing .* mini$/m);
       // 超时：保留本机结果并说明原因。
       writeFileSync(mm,'#!/bin/sh\nsleep 30 &\nexit 0\n',{mode:0o755});
       for (const args of [['status'],['status','--all']]) {
         start=Date.now(); r=spawnSync(script,args,{encoding:'utf8',env:{...env,...opts,FLEET_MINI_STATUS_TIMEOUT:'0.5'},timeout:3000});
         assert.equal(r.status,0,r.stderr); assert.ok(Date.now()-start<3000);
-        assert.match(r.stdout,/fake-run/); assert.match(r.stderr,/Mini 状态未取到：超时/); assert.ok(!field(r,'mini-gone'));
+        assert.match(r.stdout,/fake-run/); assert.match(r.stderr,/Mini 状态未取到：超时/); assert.match(r.stdout,/mini-gone unreachable .* mini$/m);
       }
       // 连接失败：说明原因，不打印远端输出。
       writeFileSync(mm,'#!/bin/sh\necho secret-detail >&2\nexit 255\n',{mode:0o755});
       r=run(['status'],opts); assert.equal(r.status,0,r.stderr);
       assert.match(r.stderr,/Mini 状态未取到：连接失败/); assert.doesNotMatch(r.stderr,/secret-detail/); assert.match(r.stdout,/fake-run/);
+      assert.match(r.stdout,/mini-gone unreachable .* mini$/m);
     } finally { rmSync(records,{recursive:true,force:true}); }
   });
   test('源码不包含真实后台化调用', () => {
