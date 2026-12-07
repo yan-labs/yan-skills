@@ -1,3 +1,4 @@
+import { parkAlert } from './park-alert.mjs';
 import { isOrphan } from './waiters.mjs';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -64,11 +65,12 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
     try { last = Math.max(last, statSync(path).mtimeMs); } catch {}
   }
   last = Math.max(last, pid.supervision?.progressAt || rec.genericSupervision?.progressAt || 0);
-  let category = 'active', conditionResult = null;
+  let category = 'active', conditionResult = null, parkWarning = null;
   const parked = y?.type === 'park' && !y.resolvedAt && (rec.state === 'parked' || rec.status === 'parked');
   if (active && rec.pid && !isRecordedProcessAlive(rec.pid, rec.command) && !(rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) category = 'dead';
   else if (orphan && active) category = 'orphan';
   else if (parked) {
+    parkWarning = await parkAlert({...rec, state:'parked'}, y, {now});
     if (/^(run|compat-run|job|after|at|file|all|any):/.test(y.until) || y.until === 'review') {
       conditionResult = await localCondition(y.until, {id: y.sourceId || rec.runId, entry:y, cwd:rec.cwd || process.cwd()});
     }
@@ -78,6 +80,8 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
     const direct = /^(?:after|at):/.test(String(y.until || ''));
     if (Number.isFinite(targetAt) && now < targetAt) category = 'valid-wait';
     else if (direct && Number.isFinite(targetAt)) category = now >= targetAt + graceMs ? 'stale-wait' : 'valid-wait';
+    else if (/^(?:file|gh-run|job):/.test(y.until)) category = parkWarning ? 'stale-wait' : 'valid-wait';
+    else if (parkWarning) category = 'stale-wait';
     else if (conditionResult?.status) category = 'stale-wait';
     else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
   } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
@@ -96,5 +100,5 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
       panelHints.push('持续无进展');
     }
   }
-  return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, overdue:pending.some(a=>a.overdue), panelHints};
+  return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, parkWarning, overdue:pending.some(a=>a.overdue), panelHints};
 }

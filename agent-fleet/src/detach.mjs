@@ -482,7 +482,7 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
     const state = detachedState(rec);
     const assessment = alertOnHealth ? await health({ ...rec, state }, { overdueMs: Number(process.env.FLEET_ASK_OVERDUE_MS) || 900000 }) : null;
     if (assessment && ['running','queued','parked','waiting','abnormal'].includes(state) && (assessment.overdue || ['stale-wait','dead','no-progress','orphan'].includes(assessment.category))) {
-      if (assessment.overdue || assessment.category !== 'stale-wait' || assessment.conditionResult?.status !== 'done') {
+      if (assessment.overdue || assessment.parkWarning || assessment.category !== 'stale-wait' || assessment.conditionResult?.status !== 'done') {
         process.stdout.write(`[agent-fleet] 异常 ${id}: ${assessment.overdue ? 'ask overdue' : assessment.category}\n`);
         return 3;
       }

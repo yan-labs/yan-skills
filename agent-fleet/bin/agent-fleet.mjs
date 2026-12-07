@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
@@ -345,7 +346,7 @@ function matchCwd(flags) {
   return flags.cwd ? resolvePath(flags.cwd) : process.cwd();
 }
 
-function cmdStatus(argv, cachedRows) {
+async function cmdStatus(argv, cachedRows) {
   const flags = parseFlags(argv);
   const cwd = flags.cwd ? resolvePath(flags.cwd) : undefined;
   let reviewRecords;
@@ -356,12 +357,15 @@ function cmdStatus(argv, cachedRows) {
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
     .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingFor(r.runId, getReviewRecords); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
+  if (!flags.json) await Promise.all(selected.filter(r => r.state === 'parked').map(async r => {
+    try { const y = JSON.parse(readFileSync(join(runsDir(), `${r.runId}.yield`), 'utf8')); r.parkWarning = await parkAlert(r, y); } catch {}
+  }));
   process.stdout.write(flags.json ? `${JSON.stringify(selected, null, 2)}\n`
     : selected.length ? ['交付中', '定时/后台挂机'].map(group => {
       const items = selected.filter(r => statusGroup(r) === group);
       if (!items.length) return '';
       return `【${group}】\n` + items.map(r =>
-        `${r.name || "(无短名)"}  ${r.runId}  ${r.state}  ${r.duration}${r.launchDetached ? '  ⚠ detached-launch' : ''}  未答=${r.pendingAskCount}\n`).join('');
+        `${r.name || "(无短名)"}  ${r.runId}  ${r.state}  ${r.duration}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.pendingAskCount}\n`).join('');
     }).join('') : formatStatusHuman(selected));
 }
 
@@ -997,13 +1001,13 @@ async function main() {
         cmdListModels(rest);
         break;
       case 'status-scan':
-        cmdStatus(rest);
+        await cmdStatus(rest);
         break;
       case 'status-render':
         let input = '';
         process.stdin.setEncoding('utf8');
         for await (const chunk of process.stdin) input += chunk;
-        cmdStatus(rest, JSON.parse(input));
+        await cmdStatus(rest, JSON.parse(input));
         break;
       case 'say':
         cmdSay(rest);
