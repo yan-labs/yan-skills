@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { constants as osConstants, hostname } from 'node:os';
 import { runsDir } from './progress.mjs';
 import { appendInbox } from './inbox.mjs';
-import { readPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
+import { readPidRecord, patchPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records, reviewAsk, linkedReview } from './requests.mjs';
@@ -116,6 +116,15 @@ function withYieldLock(id, fn) {
     return fn();
   } finally { closeSync(fd); }
 }
+// Closing and accepting a handoff must be mutually exclusive across processes.
+export function closeYieldHandoff(id) {
+  return withYieldLock(id, () => {
+    const current = readYield(id);
+    if (current?.type === 'handoff' && !current.resolvedAt) return false;
+    patchPidRecord(id, { yieldHandoffClosed: true });
+    return true;
+  });
+}
 export function writeYield(id, entry) {
   return withYieldLock(id, () => writeYieldLocked(id, entry));
 }
@@ -161,7 +170,7 @@ function writeYieldLocked(id, entry) {
   } else throw new Error('无效 yield 类型。');
   const previous = readYield(id);
   const supervisor = entry.type === 'handoff' ? readPidRecord(id) : null;
-  if (supervisor?.yieldHandoffProtocol === 1 && supervisor.finished)
+  if (supervisor?.yieldHandoffProtocol === 1 && (supervisor.finished || supervisor.yieldHandoffClosed))
     throw new Error('任务监督器已结束，不能向旧任务提交交接。');
   if (entry.type === 'handoff' && previous?.type === 'park' && previous.result?.status === 'resumed')
     throw new Error('等待已转移到接棒任务，不能向旧任务提交交接。');
