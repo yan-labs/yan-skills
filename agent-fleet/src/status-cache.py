@@ -16,6 +16,17 @@ ACTIVE = {'running', 'queued', 'parked', 'waiting', 'abnormal'}
 FILTERS = ('--name', '--brief-path')
 TTL = 15
 LOCK_WAIT = 2
+CACHE_RETENTION = 86400
+
+
+def expire_caches(root, keep):
+    cutoff = time.time() - CACHE_RETENTION
+    for path in root.glob('status-*.json'):
+        try:
+            if path not in keep and path.stat().st_mtime < cutoff:
+                path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def cache_read(cache):
@@ -46,12 +57,16 @@ def recent(snapshot):
 def status_rows(cli, fresh, running, filters=()):
     root = Path.home() / '.agent-fleet'
     scope = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or root / 'runs').resolve()
-    key = hashlib.sha256(os.fsencode(str(cli) + '\0' + str(scope) + ('\0running' if running else '\0all') + ''.join('\0' + part for part in filters))).hexdigest()
+    key = hashlib.sha256(os.fsencode(str(scope) + ('\0running' if running else '\0all'))).hexdigest()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     cache = root / ('status-' + key + '.json')
     # One scan per runs directory, independent of filters and deployed version.
     scope_key = hashlib.sha256(os.fsencode(str(scope))).hexdigest()
     lock_path = root / ('status-scan-' + scope_key + '.lock')
+    expire_caches(root, {cache})
+    # Scoped scans are cheap and must never share their partial result with an
+    # unfiltered scan. Do not retain a cache per arbitrary task name.
+    fresh = fresh or bool(filters)
     snapshot = None if fresh else cache_read(cache)
     if recent(snapshot):
         return use_cache(snapshot)
@@ -83,6 +98,8 @@ def status_rows(cli, fresh, running, filters=()):
         rows = json.loads(raw)
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ValueError('status scan did not return a row array')
+        if filters:
+            return rows
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as temp:
             try:
                 temp.write(raw)

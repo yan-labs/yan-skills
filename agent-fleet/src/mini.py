@@ -471,7 +471,8 @@ for i in p['ids']:
     row=live.get(i)
     if row is None:
         try: row=json.loads((runs/(i+'.json')).read_text())
-        except (OSError,ValueError): missing.append(i); continue
+        except FileNotFoundError: missing.append(i); continue
+        except (OSError,ValueError): sys.exit(4)
     if p['since'] is not None and row.get('status') in ('done','failed','stopped','blocked'):
         t=stamp(row)
         if t is not None and t<p['since']: continue

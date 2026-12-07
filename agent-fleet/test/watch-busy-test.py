@@ -50,6 +50,14 @@ scenario('reconcile')
 scenario('patrol')
 print('PASS bounded reconcile and patrol contention; dispatch proceeds')
 
+# Python 3.9 does not expose sqlite_errorcode on real exceptions.
+db = DB()
+def legacy_busy():
+    raise sqlite3.OperationalError('database is locked')
+with contextlib.redirect_stderr(io.StringIO()):
+    assert watch['bounded_busy'](db, 'legacy', legacy_busy) is None
+assert db.rollbacks == 2
+
 # Errors other than SQLITE_BUSY must reach the caller unchanged.
 def verify_propagates(error):
     db = DB()

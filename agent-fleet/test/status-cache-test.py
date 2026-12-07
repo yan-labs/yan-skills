@@ -69,7 +69,7 @@ case " $* " in *' --name hit '*) printf '%s\\n' '[{"runId":"h","name":"hit","sta
     assert [row['runId'] for row in json.loads(scoped.stdout)] == ['h']
     assert (root / 'node-args').read_text().splitlines()[0].endswith(' status-scan --json --name hit --brief-path /x/hit.brief.md')
     assert [row['runId'] for row in json.loads(status('--fresh', check=True).stdout)] == ['h', 'o']
-    assert len(list((root / '.agent-fleet').glob('status-*.json'))) == 2
+    assert len(list((root / '.agent-fleet').glob('status-*.json'))) == 1
     slow = status('--fresh', '--name', 'hit', extra_env={'SLOW': '1', 'FLEET_STATUS_TIMEOUT_SECONDS': '0.5'})
     assert slow.returncode != 0 and 'FLEET_STATUS_TIMEOUT_SECONDS' in slow.stderr and '0.5 秒' in slow.stderr, slow.stderr
 

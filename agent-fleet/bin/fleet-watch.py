@@ -788,7 +788,8 @@ def bounded_busy(db, label, operation):
             try:
                 return operation()
             except sqlite3.OperationalError as error:
-                if error.sqlite_errorcode != 5:
+                code = getattr(error, 'sqlite_errorcode', None)
+                if code != 5 and not (code is None and str(error) == 'database is locked'):
                     raise
                 db.rollback()
                 if attempt == 1 or time.monotonic() >= deadline:

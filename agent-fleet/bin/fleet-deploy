@@ -131,7 +131,7 @@ def prune(current, previous):
     processes = subprocess.check_output(["ps", "-Aww", "-o", "command="], text=True)
     keep = {name for name in (current, previous) if name}
     for entry in releases:
-        if len(keep) == 5:
+        if len(keep) >= 2:
             break
         keep.add(entry.name)
     for entry in releases:
