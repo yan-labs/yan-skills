@@ -26,8 +26,8 @@ export async function parkAlert(rec, y, { now = Date.now(), fetchRun } = {}) {
     if (!/^[\w.-]+$/.test(id) || id === '.' || id === '..') return null;
     try {
       const job = JSON.parse(readFileSync(join(runsDir(), `${id}.job.json`), 'utf8'));
-      const endedAt = Number(job.endedAt ?? job.finishedAt);
-      if (['done','failed','cancelled','canceled','stopped'].includes(job.status) && Number.isFinite(endedAt) && now - Math.max(y.at, endedAt) >= grace) return '后台作业已终态但尚未唤醒';
+      const endedAt = job.endedAt ?? job.finishedAt;
+      if (['done','failed','cancelled','canceled','stopped','timeout'].includes(job.status) && Number.isFinite(endedAt) && now - Math.max(y.at, endedAt) >= grace) return '后台作业已终态但尚未唤醒';
     } catch {}
     return null; // 长作业允许无限期运行，不用停靠时间推断停滞。
   }

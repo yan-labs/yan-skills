@@ -80,7 +80,8 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
     const direct = /^(?:after|at):/.test(String(y.until || ''));
     if (Number.isFinite(targetAt) && now < targetAt) category = 'valid-wait';
     else if (direct && Number.isFinite(targetAt)) category = now >= targetAt + graceMs ? 'stale-wait' : 'valid-wait';
-    else if (/^(?:file|gh-run|job):/.test(y.until)) category = parkWarning ? 'stale-wait' : 'valid-wait';
+    else if (/^job:/.test(y.until)) category = parkWarning || conditionResult?.status ? 'stale-wait' : 'valid-wait';
+    else if (/^(?:file|gh-run):/.test(y.until)) category = parkWarning ? 'stale-wait' : 'valid-wait';
     else if (parkWarning) category = 'stale-wait';
     else if (conditionResult?.status) category = 'stale-wait';
     else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
