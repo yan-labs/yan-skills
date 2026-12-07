@@ -23,6 +23,8 @@ try {
   }
   for (const [script, expected, reason] of [
     ['process.exit(0)', 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'NOT READY\\n'); process.exit(0)", 'failed', 'exited-before-ready'],
+    ["require('fs').writeSync(3, 'READY\\n'); process.exit(0)", 'done', 'ready-signal'],
     ["require('fs').writeSync(3, 'READY\\n'); setTimeout(() => console.log('service still alive'), 1200)", 'done', 'ready-signal'],
   ]) {
     const job = startBackground([process.execPath, '-e', script], root, { readyFd: true });
@@ -36,6 +38,8 @@ try {
     assert.equal(result.exitReason, reason);
     if (expected === 'done') {
       assert.equal(result.code, null);
+    }
+    if (script.includes('service still alive')) {
       await delay(1400);
       assert.match(readFileSync(job.logPath, 'utf8'), /service still alive/);
       assert.equal(JSON.parse(readFileSync(join(runs, `${job.jobId}.job.json`))).status, 'done');
