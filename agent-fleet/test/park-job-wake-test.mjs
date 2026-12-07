@@ -68,22 +68,34 @@ const waitUntil = async (fn, label, timeoutMs = 8000) => {
 };
 
 try {
-  // A pending job must wake at its original deadline, including repeated waits.
+  // Each wait runs through registration, queue release, wake and receipt.
   {
     const id = 'job-deadline-run';
-    writeFileSync(join(runs, 'job-pending.job.json'), JSON.stringify({ status: 'running', startedAt: Date.now() }));
+    for (const job of ['job-pending', 'job-pending-2'])
+      writeFileSync(join(runs, `${job}.job.json`), JSON.stringify({ status: 'running', startedAt: Date.now() }));
     await registerQueue({ runId: id, name: id, model: 'codex' });
     await acquireSlot(id);
-    const entry = writeYield(id, { type: 'park', until: 'job:job-pending', say: 'check timeout', timeout: '1s' });
-    entry.timeouts = 1;
+    const idle = async (ms, fn) => fn ? fn() : delay(ms);
+    for (const until of ['job:job-pending', `all:${JSON.stringify(['job:job-pending', 'job:job-pending-2'])}`, `any:${JSON.stringify(['job:job-pending', 'job:job-pending-2'])}`]) {
+      for (let i = 0; i < 2; i++) {
+        const entry = writeYield(id, { type: 'park', until, say: 'check timeout', timeout: '200ms' });
+        const start = Date.now();
+        const result = await parkSdkTurn({ runId: id, entry, cwd: root, idle, pump() {}, messages: [], stopping: () => false });
+        assert(Date.now() - start >= 180 && Date.now() - start < 4000);
+        assert.match(result.prompt, /"reason":"timeout"/);
+        const receipt = readWaitReceipt(id);
+        assert.equal(receipt.status, 'timeout');
+        assert.equal(receipt.reason, 'timeout');
+        assert.match(result.prompt, /超时/);
+      }
+    }
+    const missing = writeYield(id, { type: 'park', until: 'job:job-does-not-exist', say: 'check', timeout: '5s' });
     const start = Date.now();
-    const result = await parkSdkTurn({ runId: id, entry, cwd: root, idle: async (ms, fn) => fn ? fn() : delay(ms), pump() {}, messages: [], stopping: () => false });
-    assert.match(result.prompt, /timeout/);
-    assert(Date.now() - start >= 900 && Date.now() - start < 4000);
-    assert.equal(readWaitReceipt(id).status, 'timeout');
-    const missing = writeYield('missing-run', { type: 'park', until: 'job:job-does-not-exist', say: 'check', timeout: '1s' });
-    assert.equal((await localCondition(missing.until, { id: 'missing-run', entry: missing, cwd: root })).reason, 'job-missing');
-    console.log('PASS: pending job deadline and missing job');
+    const result = await parkSdkTurn({ runId: id, entry: missing, cwd: root, idle, pump() {}, messages: [], stopping: () => false });
+    assert(Date.now() - start < 1000);
+    assert.match(result.prompt, /job-missing/);
+    assert.equal(readWaitReceipt(id).reason, 'job-missing');
+    console.log('PASS: SDK repeated single and compound deadlines, missing job');
   }
   // 1. Writer side: normal exit 0 writes complete finishedAt/endedAt/code/exitCode/pid.
   {
@@ -271,6 +283,18 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
   if (q.method === 'turn/start') {
     send({ id: q.id, result: { turn: { id: 'turn' } } });
     send({ method: 'turn/started', params: { turn: { id: 'turn' } } });
+    if (process.env.TEST_REPEAT) {
+      const counter = dir + '/repeat-count';
+      const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter)) + 1 : 1;
+      fs.writeFileSync(counter, String(n));
+      fs.appendFileSync(dir + '/repeat-input', JSON.stringify(q.params) + '\\n');
+      if (n <= Number(process.env.TEST_REPEAT)) {
+        const cli = require('child_process').spawnSync(process.execPath, [process.env.TEST_CLI, 'park', '--until', process.env.TEST_UNTIL, '--timeout', '200ms', '--say', 'check'], {encoding:'utf8'});
+        if (cli.status !== 0) throw new Error(cli.stderr);
+      }
+      send({ method: 'turn/completed', params: { turn: { id: 'turn', status: 'completed' } } });
+      return;
+    }
     if (!fs.existsSync(dir + '/parked-once')) {
       fs.writeFileSync(dir + '/parked-once', 'yes');
       fs.writeFileSync(dir + '/runs/park-job-parent.yield', JSON.stringify({
@@ -345,6 +369,32 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
         expectedStatus: 'done',
       },
     ];
+
+    process.env.TEST_CLI = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
+    for (const [until, repeats, reason] of [
+      ['job:job-pending', 2, 'timeout'],
+      [`all:${JSON.stringify(['job:job-pending','job:job-pending-2'])}`, 2, 'timeout'],
+      ['job:job-never-existed', 1, 'job-missing'],
+    ]) {
+      rmSync(join(root, 'repeat-count'), {force:true});
+      rmSync(join(root, 'repeat-input'), {force:true});
+      rmSync(join(runs, 'park-job-parent.yield'), {force:true});
+      process.env.TEST_UNTIL = until;
+      process.env.TEST_REPEAT = String(repeats);
+      writeFileSync(join(runs, 'park-job-parent.json'), JSON.stringify({runId:'park-job-parent', name:'e2e-worker', pid:process.pid, status:'running', detach:true, model:'gpt-6.1-sol'}));
+      await registerQueue({ runId:'park-job-parent', name:'e2e-worker', model:'codex' });
+      await acquireSlot('park-job-parent');
+      const started = Date.now();
+      await runCode({ prompt:'fixture', cwd:root, codexBin:mock, noContinue:true });
+      const inputs = readFileSync(join(root, 'repeat-input'), 'utf8');
+      assert.equal(Number(readFileSync(join(root, 'repeat-count'), 'utf8')), repeats + 1);
+      assert.equal(inputs.split('\n').filter(line => line.includes(reason)).length, repeats);
+      assert.equal(readWaitReceipt('park-job-parent').reason, reason);
+      if (reason === 'job-missing') assert(Date.now() - started < 2000);
+      await setSlotState('park-job-parent', 'done');
+    }
+    delete process.env.TEST_REPEAT;
+    console.log('PASS: Codex repeated job timeouts and missing job wake');
 
     for (const sc of e2eScenarios) {
       rmSync(join(root, 'parked-once'), { force: true });

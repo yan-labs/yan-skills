@@ -164,6 +164,10 @@ export function writeYield(id, entry) {
 export function parkDeadline(entry) {
   return Number.isFinite(entry.deadlineAt) ? entry.deadlineAt : entry.at + entry.timeoutMs;
 }
+export function hasJobCondition(condition) {
+  if (/^(all|any):/.test(condition)) return JSON.parse(condition.slice(4)).some(hasJobCondition);
+  return condition.startsWith('job:');
+}
 // A quiet observation window is expected for queued external work. Extend only
 // conditions whose probe distinguishes a missing target from a pending target.
 export function renewObjectiveWait(entry, now = Date.now()) {
