@@ -2,7 +2,7 @@ import { execFileSync as gitExec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
 import { resolveCodexModel } from './model-family.mjs';
-import { readJSON, readYield, resolveYield, writeYield, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, renewObjectiveWait, hasJobCondition, sayWakeStatus, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
+import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, renewObjectiveWait, hasJobCondition, sayWakeStatus, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
@@ -283,7 +283,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const identity = taskIdentity({ ...slot, briefPath, review });
   const { env: codexEnv, overrides: commandOverrides } = codexCommandEnvironment();
   const overrides = [...codexSessionOverrides(prompt, identity.auth), ...commandOverrides];
-  const metadata = { ...identity, yieldHandoffProtocol: 1, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
+  const metadata = { ...identity, yieldHandoffProtocol: 1, yieldHandoffClosed: false, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
     fallbacks: [], low, high, xhigh, max: false, simple: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
@@ -576,7 +576,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     const entry = readYield(runId);
     if (!entry || entry.resolvedAt) return null;
     const plan = entry.type === 'plan' ? entry.text : entry.pendingPlan;
-    if (plan) {
+    if (plan && !(entry.type === 'handoff' && entry.yieldId && stages.lastHandoffId === entry.yieldId)) {
       const parsed = parsePlanStages(plan);
       log(`[codex] 阶段计划自动放行（${parsed.length} 阶段）：\n${parsed.join('\n') || plan}`);
       stages.stages = parsed;
@@ -945,10 +945,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     record();
     return Boolean(metadata.continueStop);
   };
-  let outcome, wakePrompt;
+  let outcome, wakePrompt, lateHandoffPrompt, recoveredOnce = false;
   try {
     // 显式接管不完整的新棒不能启动模型并自行宣告完成；走统一失败与清理路径。
     if (adoptionError) throw adoptionError;
+    do {
     if (!stopping && (remoteEnvironment || process.env.FLEET_CODEX_BACKEND !== 'exec')) {
       metadata.backend = 'codex-app-server';
       let finishTurn, turnSubmitted = false;
@@ -1110,11 +1111,12 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       };
       let threshold, checkpointPending = false;
       try {
-        await connectWithRetry(resume);
+        await connectWithRetry(lateHandoffPrompt ? null : resume);
         const initialStageHint = stageResumeNote();
         const originalPrompt = [resume ? stages.anchor : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
-        let nextPrompt = originalPrompt;
-        const recovered = await recoverYield();
+        let nextPrompt = lateHandoffPrompt || originalPrompt;
+        const recovered = recoveredOnce ? null : await recoverYield();
+        recoveredOnce = true;
         if (recovered?.blocked) return metadata;
         if (recovered?.handoff) {
           if (!activeChild) await reconnect();
@@ -1376,14 +1378,15 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (!remoteEnvironment && !stopping && !metadata.yield && !metadata.resumeBlocked && (!outcome ||
         (offsetQueue.length && completed?.status !== 'failed' && outcome.code === 0))) {
       metadata.backend = 'codex-exec';
-      let session = metadata.threadId;
+      let session = lateHandoffPrompt ? null : metadata.threadId;
       let execNetworkRetries = 0;
       let execUnarchived = false;
       const execStageHint = stageResumeNote();
       const originalExecPrompt = [fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
-      const recovered = await recoverYield();
+      const recovered = recoveredOnce ? null : await recoverYield();
+      recoveredOnce = true;
       if (recovered?.blocked) return metadata;
-      let nextPrompt = recovered?.prompt || wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
+      let nextPrompt = recovered?.prompt || lateHandoffPrompt || wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
       if (recovered?.handoff) session = null;
       do {
         resetTurn();
@@ -1619,6 +1622,14 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       } while (true);
       if (outcome.code !== 0 && metadata.resumeCount) fallback('exec resume failed；改方向请用 --restart');
     }
+    lateHandoffPrompt = null;
+    if (stopping || outcome?.error || outcome?.code !== 0 || metadata.yield?.external || metadata.continueStop) break;
+    if (closeYieldHandoff(runId)) { metadata.yieldHandoffClosed = true; break; }
+    const late = await handleYield();
+    if (!late?.handoff) break;
+    lateHandoffPrompt = late.prompt;
+    outcome = undefined;
+    } while (lateHandoffPrompt);
   } catch (error) {
     outcome = { error };
   } finally {

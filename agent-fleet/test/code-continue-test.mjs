@@ -23,7 +23,14 @@ writeFileSync(mock, `#!/usr/bin/env node
 const fs = require('node:fs');
 let count = 0, threads = 0;
 const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
-process.on('SIGINT', () => process.exit(0));
+process.on('SIGINT', () => {
+ if (process.env.MODE === 'late-close' && process.argv[2] === 'app-server' && !fs.existsSync(process.env.TRACE+'.late')) {
+  fs.writeFileSync(process.env.TRACE+'.late','1');
+  const r=require('node:child_process').spawnSync(process.execPath,[process.env.YIELD_CLI,'handoff','--next','继续','结束边界交接','--run',process.env.FLEET_DETACHED_RUN_ID],{encoding:'utf8'});
+  if (r.status !== 0) process.exit(1);
+ }
+ process.exit(0);
+});
 if (process.argv[2] === 'exec') {
  let prompt = '';
  process.stdin.on('data',chunk=>{prompt += chunk;});
@@ -388,8 +395,9 @@ try {
     process.env.YIELD_FILE = join(scratch, id + '.yield');
     writeFileSync(process.env.TRACE + '.count', '1');
     writeFileSync(join(scratch,old+'.stages.json'), JSON.stringify({anchor,stages:['阶段：实现'],stage:0,baton:2,latest:'恢复凭据：交接唯一标记',pendingDelivery:'fixture'}));
+    if (state === 'persisted') writeYield(old,{type:'plan',text:'阶段：实现\n阶段：验证'});
     const handoff = writeYield(old,{type:'handoff',text:'恢复凭据：交接唯一标记',next:'核对作业'});
-    if (state === 'persisted') writeFileSync(join(scratch,old+'.stages.json'), JSON.stringify({anchor,stages:['阶段：实现'],stage:0,baton:2,latest:'恢复凭据：交接唯一标记',lastHandoffId:handoff.yieldId,pendingDelivery:handoff.yieldId}));
+    if (state === 'persisted') writeFileSync(join(scratch,old+'.stages.json'), JSON.stringify({anchor,stages:['阶段：实现','阶段：验证'],stage:1,baton:2,latest:'恢复凭据：交接唯一标记',lastHandoffId:handoff.yieldId,pendingDelivery:handoff.yieldId}));
     if (state === 'accepted') resolveYield(old,handoff,{status:'accepted'});
     await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:old,continuationJudge:async()=>({ok:false})});
     const trace = readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
@@ -398,7 +406,11 @@ try {
     if (backend === 'exec') assert(!trace.find(e=>e.args).args.includes('resume'), '交接恢复应开启新线程');
     else assert.notEqual(trace.find(e=>e.method==='turn/start').params.threadId,'old-thread', '交接恢复应开启新线程');
     if (state !== 'accepted') assert.equal(readYield(id).result.status,'accepted');
-    if (state === 'persisted') assert.equal(JSON.parse(readFileSync(join(scratch,id+'.stages.json'),'utf8')).baton,2,'重放交接不得重复推进');
+    if (state === 'persisted') {
+      const saved=JSON.parse(readFileSync(join(scratch,id+'.stages.json'),'utf8'));
+      assert.equal(saved.baton,2,'重放交接不得重复推进');
+      assert.equal(saved.stage,1,'重放交接不得重置已保存的计划进度');
+    }
     assert.equal(JSON.parse(readFileSync(join(scratch,id+'.stages.json'),'utf8')).pendingDelivery,undefined,'会话确认接收后清除待投递标记');
   }
   delete process.env.FLEET_CODEX_BACKEND;
@@ -472,6 +484,19 @@ try {
   }
   delete process.env.FLEET_CODEX_BACKEND;
   console.log('PASS - handoff arriving while a recovered park waits reaches both backends');
+  {
+    const id='handoff-at-close';
+    process.env.MODE='late-close'; process.env.FLEET_DETACHED_RUN_ID=id;
+    process.env.TRACE=join(scratch,id+'.trace'); process.env.YIELD_FILE=join(scratch,id+'.yield');
+    process.env.YIELD_CLI=new URL('../bin/agent-fleet.mjs',import.meta.url).pathname;
+    await runCode({prompt:anchor,cwd:scratch,codexBin:mock,noContinue:true,continuationJudge:async()=>({ok:false})});
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turns=trace.filter(e=>e.method==='turn/start');
+    assert.equal(turns.length,2,'结束边界写入的交接必须启动下一棒');
+    assert.match(turns[1].params.input[0].text,/结束边界交接/);
+    assert.equal(readYield(id).result.status,'accepted');
+    console.log('PASS - handoff at supervisor shutdown starts a new baton');
+  }
   process.env.FLEET_DETACHED_RUN_ID = 'yield-interrupt';
   process.env.TRACE = join(scratch,'yield-interrupt.trace');
   process.env.YIELD_FILE = join(scratch,'yield-interrupt.yield');

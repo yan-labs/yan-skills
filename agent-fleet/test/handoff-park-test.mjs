@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -59,6 +59,18 @@ try {
     assert.equal(readWaitReceipt(id).condition,observed.until,id);
     assert.equal(readWaitReceipt(id).status,'done',id);
   }
+  for (let i=0;i<12;i++) {
+    const id='close-race-'+i, writer=join(root,id+'.writer'), closer=join(root,id+'.closer');
+    writeFileSync(join(root,id+'.pid.json'), JSON.stringify({yieldHandoffProtocol:1}));
+    await Promise.all([
+      run(`import {writeYield} from ${JSON.stringify(moduleUrl)}; import {writeFileSync} from 'node:fs'; try {writeYield(${JSON.stringify(id)},${JSON.stringify(handoff)});writeFileSync(${JSON.stringify(writer)},'accepted')} catch {writeFileSync(${JSON.stringify(writer)},'rejected')}`),
+      run(`import {closeYieldHandoff} from ${JSON.stringify(moduleUrl)}; import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(closer)},String(closeYieldHandoff(${JSON.stringify(id)})))`),
+    ]);
+    const accepted=readFileSync(writer,'utf8')==='accepted', closed=readFileSync(closer,'utf8')==='true';
+    assert.notEqual(accepted,closed,id+' accepted handoff must prevent closing');
+    if (accepted) assert.equal(readYield(id).type,'handoff');
+  }
+  console.log('PASS - 12 process races atomically arbitrate handoff and supervisor close');
   console.log('PASS - 12 process races preserve handoff and exact wait receipt');
   console.log('PASS - pending handoff preserves wait, stale resolve and legacy boundary');
 } finally { rmSync(root,{recursive:true,force:true}); }
