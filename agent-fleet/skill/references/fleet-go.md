@@ -47,7 +47,7 @@ BRIEF
 
 - **写重叠三解法**：缩到互斥子目录、同仓各建 `--worktree`、或 `--after` 串行。工作树统一建在 `~/.agent-fleet/worktrees/<仓库>/<任务名>`（`FLEET_WORKTREE_ROOT` 可覆写）。合回推送且干净后用 `fleet-go worktree prune <名>` 回收；批量清理须显式 `prune --all`（默认 dry-run，`--apply` 才删）；清理存量用 `worktree migrate`；已清工作树续做用 `worktree recreate`。
 - **重派与修订**：`fleet-go relaunch` 沿用原 brief、报告和有效档位（保留拼装正文用 `--keep-brief`）。`fleet-go amend <名> "<完整最新口径>"` 整节覆盖「当前有效口径」并自动归档旧节（含手写 `主线裁定`/`当前有效口径`）到 `.brief.history.md`；加 `--say` 对在途单插话、对终态单按新口径续派；`--restart` 证实旧 run 退出后再启。已出最终报告的单返修建议用 `fleet-go new <新名> --rework-of <原单名> --goal "<返修要求>"` 开新单（在已结案原单上修订会打一行提示）。
-- **Codex 自动续做**：仅新提交、改文件、产物或等待状态变化算实质进展（改报告不算）；连两轮无进展停续做标 `needs-review`（有效 `park` 豁免），`FLEET_NO_CONTINUE=1` 可关。
+- **Codex 自动续做**：仅新提交、改文件、产物或等待状态变化算实质进展（改报告不算）；连两轮无进展停续做标 `needs-review`（有效 `park` 豁免）；长任务已有工具调用、仅回复文字时同线程提醒续做一次，明确拒绝、权限缺口与重复停手仍停止；`FLEET_NO_CONTINUE=1` 可关。
 
 ## 执行位置、读回与子代理复核登记
 
