@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { constants as osConstants, hostname } from 'node:os';
 import { runsDir } from './progress.mjs';
-import { appendInbox } from './inbox.mjs';
+import { appendInbox, unconsumedReplies, consumeReply } from './inbox.mjs';
 import { readPidRecord, patchPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
@@ -275,6 +275,10 @@ export function resolveYield(id, entry, result) {
       !(result.status === 'timeout' && current.timeouts >= 1 && current.auto !== 'manager' && !hasJobCondition(current.until));
     const next = promote ? { ...current.pendingHandoff, completedWait: waitResolved } : waitResolved;
     save(pathFor(id, 'yield'), next);
+    if (current.until === 'reply' && result.status === 'done') {
+      const ids = result.messageIds || [...String(result.text || '').matchAll(/fleet mailbox ack ([a-f0-9]{64})/g)].map(m => m[1]);
+      for (const messageId of ids) consumeReply(messageId, id);
+    }
     return next;
   });
 }
@@ -343,7 +347,11 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     if (associated) return null;
     return null;
   }
-  if (condition === 'reply') return replies.length ? { status: 'done', text: replies.join('\n\n') } : null;
+  if (condition === 'reply') {
+    if (replies.length) return { status: 'done', text: replies.join('\n\n') };
+    const waiting = unconsumedReplies(id);
+    return waiting.length ? { status:'done', reason:'prior-reply', text:waiting.map(row => row.text).join('\n\n'), messageIds:waiting.map(row => row.id) } : null;
+  }
   const index = condition.indexOf(':'), kind = condition.slice(0, index), value = condition.slice(index + 1);
   if (kind === 'all' || kind === 'any') {
     const results = await Promise.all(JSON.parse(value).map(c => localCondition(c, { id, entry, cwd, replies, signal })));

@@ -27,7 +27,7 @@ export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidat
   const temp = join(dir, randomUUID() + '.tmp');
   const record = { id, runId, taskId: taskId ?? null, baton: baton ?? null, askId: askId ?? null,
     ...(askOwnerId && askOwnerId !== runId ? { askOwnerId } : {}),
-    candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed' };
+    candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed', waitReceiptVersion: 1 };
   const fd = openSync(temp, 'wx', 0o600);
   try {
     try { writeFileSync(fd, JSON.stringify(record) + '\n'); fsyncSync(fd); }
@@ -57,6 +57,17 @@ export function acknowledgeMail(id, runId) {
   const base = join(runsDir(), 'deferred-mail', id);
   if (owner(base + '.claim') !== runId) throw new Error('当前棒未认领该消息');
   mark(base + '.ack', runId);
+}
+
+export function unconsumedReplies(runId) {
+  return deferredMessages().filter(row => row.waitReceiptVersion === 1 && row.state === 'acknowledged' &&
+    row.claimedBy === runId && !owner(join(runsDir(), 'deferred-mail', row.id + '.wait')));
+}
+
+export function consumeReply(id, runId) {
+  if (!/^[a-f0-9]{64}$/.test(id)) return;
+  const base = join(runsDir(), 'deferred-mail', id);
+  if (owner(base + '.claim') === runId) mark(base + '.wait', runId);
 }
 
 function frozenQueueScope(runId) {
