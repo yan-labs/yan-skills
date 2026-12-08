@@ -247,7 +247,7 @@ export async function attemptToolSessionReuse({ evalPage, origin, windowMode, cl
     capture = assertToolsShareAvailable(await evalPage(REUSE_PROBE));
   } catch (error) {
     if (error?.code === 'TOOLS_SHARE_BLOCKED') throw error;
-    if (!/No active session|No tab with given id|session.+not found/i.test(String(error?.message || ''))) throw error;
+    if (!/No active session|No tab with given id|session_not_found|session.+not found/i.test(String(error?.message || ''))) throw error;
     return { reused: false, closed: false, reason: 'no-session', capture: null };
   }
   const decision = reuseDecision(capture, { origin, windowMode });
@@ -324,7 +324,7 @@ async function launchToolInner({
   // 代价：直连拿不到订阅到期与配额（面板才有），state 里这几项为 null，
   // 调用方的 expiryWarning() 因此静默——这是已知取舍，不是 bug。
   const directToken = (process.env[tool.tokenEnv] || '').trim();
-  if (directToken) {
+  if (directToken && !node) {
     const entry = `https://${tool.origin}/home/?__gmitm=${encodeURIComponent(directToken)}`;
     await opencli(['browser', session, 'open', entry], { env, timeoutMs: 90_000 });
     await sleep(Math.max(4, Number(wait)) * 1000);

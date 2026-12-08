@@ -15,14 +15,22 @@ if (flags['check-update']) {
     try { latest = firstJson(npm.stdout); } catch { latest = npm.stdout.replaceAll('"', '').trim(); }
   }
 }
+let doctorJson = null;
+try { doctorJson = JSON.parse(doctor.stdout.trim()); } catch {
+  try { doctorJson = firstJson(doctor.stdout); } catch {}
+}
+const d = doctorJson?.data || null;
+const daemon = d ? Boolean(d.daemonRunning && !d.daemonStale) : /\[OK\] Daemon/.test(doctor.stdout);
+const extension = d ? Boolean(d.extensionConnected) : /\[OK\] Extension/.test(doctor.stdout);
+const connectivity = d ? Boolean(d.connectivity?.ok) : /\[OK\] Connectivity/.test(doctor.stdout);
 const report = {
-  ok: doctor.code === 0 && /\[OK\] Daemon/.test(doctor.stdout) && /\[OK\] Extension/.test(doctor.stdout) && /\[OK\] Connectivity/.test(doctor.stdout),
+  ok: doctor.code === 0 && daemon && extension && connectivity,
   installed,
   latest,
   updateAvailable: Boolean(latest && latest !== installed),
-  daemon: /\[OK\] Daemon/.test(doctor.stdout),
-  extension: /\[OK\] Extension/.test(doctor.stdout),
-  connectivity: /\[OK\] Connectivity/.test(doctor.stdout),
+  daemon,
+  extension,
+  connectivity,
 };
 printJson(report);
 if (!report.ok) process.exitCode = 1;
