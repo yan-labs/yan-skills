@@ -35,17 +35,18 @@ class DeployTest(unittest.TestCase):
         }))
         stack.enter_context(patch.dict(DEPLOY['smoke'].__globals__, {'RUNTIME': self.runtime}))
 
-    def test_prune_keeps_current_previous_and_in_use(self):
+    def test_prune_keeps_current_and_in_use_without_grace(self):
         names = [f'{i:012x}' for i in range(1, 5)]
-        old = time.time() - 90000
         for name in names:
             folder = self.runtime / name
             folder.mkdir()
             (folder / '.fleet-release').write_text(name)
-            os.utime(folder, (old, old))
         with patch('subprocess.check_output', return_value=str(self.runtime / names[2])):
-            DEPLOY['prune'](names[0], names[1])
-        self.assertEqual({p.name for p in self.runtime.iterdir()}, set(names[:3]))
+            DEPLOY['prune'](names[0])
+        self.assertEqual({p.name for p in self.runtime.iterdir()}, {names[0], names[2]})
+        with patch('subprocess.check_output', return_value=''):
+            DEPLOY['prune'](names[0])
+        self.assertEqual({p.name for p in self.runtime.iterdir()}, {names[0]})
 
     def test_smoke_passes_and_real_dispatch_hints_without_blocking(self):
         quota = self.runs / 'codex-quota.json'

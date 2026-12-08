@@ -8,11 +8,11 @@
 - 新会话接手：`fleet status --running --json`，逐单发 `fleet wait <id>`（`run_in_background: true`）；`wait`/`tail` 接受短名、唯一前缀或 `latest`。
 - 杀掉 fleet 外壳不等于杀掉 codex：重派进同 worktree 前先 `pgrep -fl 'codex exec.*<worktree>'`，确认底层进程已退出再重派。
 
-## 发布与回滚
+## 发布
 
 - 改 `agent-fleet` 在独立 worktree 进行，合入 `origin/main` 后两台机器各跑 `fleet-deploy <SHA>`（MacBook 可 `fleet-deploy --host mini <SHA>`；脚本本身有改动时从目标 SHA 源码直接调用）。
-- `.env` 以 `0600` 存在 `~/.agent-fleet/.env`，每次发布复制过去。发布只在新建 `.stage-*` 里 `pnpm install --frozen-lockfile --ignore-workspace`，四项冒烟通过才切 `current`（保留 5 版，在用旧版延后清理）；绝不在发布目录原地装依赖或软链 `node_modules`。
-- 首次发布后将 PATH 里的 `fleet`/`fleet-go`/`fleet-deploy` 和两处 Skill 原子软链到 `~/.agent-fleet/runtime/current/agent-fleet/...`。回滚用 `fleet-deploy --rollback` 或指定 SHA，用 `readlink ~/.agent-fleet/runtime/current` 和 `fleet status --json` 回读。
+- `.env` 以 `0600` 存在 `~/.agent-fleet/.env`，每次发布复制过去。发布只在新建 `.stage-*` 里 `pnpm install --frozen-lockfile --ignore-workspace`，四项冒烟通过才切 `current`；绝不在发布目录原地装依赖或软链 `node_modules`。
+- 首次发布后将 PATH 里的 `fleet`/`fleet-go`/`fleet-deploy` 和两处 Skill 原子软链到 `~/.agent-fleet/runtime/current/agent-fleet/...`。发布时清理未被运行进程引用的旧版本，也可运行 `fleet-deploy --prune` 清理；用 `readlink ~/.agent-fleet/runtime/current` 和 `fleet status --json` 回读。
 
 ## 清理
 

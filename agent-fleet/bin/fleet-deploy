@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 
 HOME = Path.home()
 SOURCE = Path(os.environ.get("FLEET_DEPLOY_SOURCE", str(Path(__file__).resolve().parents[2])))
@@ -120,22 +119,13 @@ def prepare(repo, commit):
     return short
 
 
-def prune(current, previous):
-    releases = sorted(
-        (entry for entry in RUNTIME.iterdir() if RELEASE.fullmatch(entry.name)
-         and not entry.is_symlink() and (entry / ".fleet-release").is_file()),
-        key=lambda entry: entry.stat().st_mtime, reverse=True,
-    )
-    # Keep a grace period for launchers resolving current just before a switch.
-    # A long-lived supervisor or worker has its resolved release in its command line.
+def prune(current):
+    # A running supervisor or worker identifies its resolved release in ps.
     processes = subprocess.check_output(["ps", "-Aww", "-o", "command="], text=True)
-    keep = {name for name in (current, previous) if name}
-    for entry in releases:
-        if len(keep) >= 2:
-            break
-        keep.add(entry.name)
-    for entry in releases:
-        if entry.name in keep or time.time() - entry.stat().st_mtime < 86400 or str(entry) in processes:
+    for entry in RUNTIME.iterdir():
+        if not RELEASE.fullmatch(entry.name) or entry.is_symlink() or not (entry / ".fleet-release").is_file():
+            continue
+        if entry.name == current or str(entry) in processes:
             continue
         shutil.rmtree(entry)
 
@@ -177,12 +167,10 @@ def deploy(args):
     with (RUNTIME / ".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         current = release_at("current")
-        previous = release_at("previous")
-        if args.rollback:
-            if not previous or previous == current:
-                raise ValueError("没有可回滚的上一版")
-            target = previous
-            smoke(RUNTIME / target)
+        if args.prune:
+            if not current:
+                raise ValueError("尚未发布 current，拒绝清理")
+            target = current
         else:
             main = git(args.repo, "ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
             git(args.repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", main)
@@ -190,29 +178,25 @@ def deploy(args):
             if subprocess.run(["git", "-C", args.repo, "merge-base", "--is-ancestor", commit, main]).returncode:
                 raise ValueError("提交必须已进入 origin/main")
             target = prepare(args.repo, commit)
-        if target != current:
-            if current:
-                os.utime(RUNTIME / current)
-                switch_link("previous", current)
-            switch_link("current", target)
-            os.utime(RUNTIME / target)
-            restart_watch()
-        print(f"current: {current or '未发布'} -> {target} ({(RUNTIME / target / '.fleet-release').read_text().strip()})")
-        try:
-            prune(target, current if target != current else previous)
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"fleet-deploy: current 已切换，旧版清理失败：{error}", file=sys.stderr)
+            if target != current:
+                switch_link("current", target)
+                restart_watch()
+        legacy = RUNTIME / "previous"
+        if legacy.is_symlink():
+            legacy.unlink()
+        print(f"current: {current or '未发布'} -> {target} ({(RUNTIME / target / '.fleet-release').read_text().strip()})", flush=True)
+        prune(target)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit", nargs="?", help="origin/main 上的 Git SHA，默认最新 main")
     parser.add_argument("--repo", type=Path, default=SOURCE, help="用于 fetch/archive 的源码仓")
-    parser.add_argument("--rollback", action="store_true")
+    parser.add_argument("--prune", action="store_true", help="仅清理不再使用的旧版本")
     parser.add_argument("--host", choices=["mini"], help="通过 mm 在 Mini 发布")
     args = parser.parse_args()
-    if args.commit and (args.rollback or not SHA.fullmatch(args.commit)):
-        parser.error("提交须为 SHA，且不能与 --rollback 同用")
+    if args.commit and (args.prune or not SHA.fullmatch(args.commit)):
+        parser.error("提交须为 SHA，且不能与 --prune 同用")
     if args.host:
         mini_cfg = {}
         try:
