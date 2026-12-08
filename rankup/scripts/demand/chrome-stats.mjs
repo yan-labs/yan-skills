@@ -197,7 +197,7 @@ async function main() {
   let payload = null;
   try {
     if (route.backend === 'ego') {
-      const poll = `(async()=>{const end=Date.now()+${Math.max(o.timeout, 3000)};let result;do { result=${EXTRACTOR}; if(result.count) return result; await new Promise(r=>setTimeout(r,1200)); } while(Date.now()<end); return result;})()`;
+      const poll = `(async()=>{const end=Date.now()+${Math.max(o.timeout, 3000)};let result;do { result=${EXTRACTOR}; if (/captcha|verify you are human|checking your browser|just a moment|unusual traffic/i.test((result.title || '') + ' ' + (result.text || ''))) throw new Error('site verification encountered; stopping'); if(result.count) return result; await new Promise(r=>setTimeout(r,1200)); } while(Date.now()<end); return result;})()`;
       usedEgo = true; // A thrown ego transport error may still have opened a space.
       const results = await batchBrowser(o.session, [
         { cmd: 'open', args: { url } }, { cmd: 'eval', args: { js: poll } },
@@ -213,7 +213,8 @@ async function main() {
       do {
         await sleep(1200);
         try { payload = jsonFromStdout(await opencli(['browser', '--session', o.session, 'eval', EXTRACTOR])); }
-        catch { payload = null; /* 页面可能还在过 CF 挑战，继续轮询 */ }
+        catch { payload = null; }
+        if (/captcha|verify you are human|checking your browser|just a moment|unusual traffic/i.test((payload?.title || '') + ' ' + (payload?.text || ''))) throw new Error('site verification encountered; stopping');
         if (payload?.count) break;
       } while (Date.now() < deadline);
     }
