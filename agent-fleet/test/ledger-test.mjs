@@ -109,6 +109,9 @@ try {
   assert([['gpt-6.2-astra'], ['gpt-6.1-sol'], ['openai-gpt-terra'], ['gpt-6-luna'], ['grok-cli:grok-4.7'], ['kollab-gateway-copy', 'gemini-4-argon'], ['claude-opus'], ['kollab-gateway-gpt-sol', 'gpt-6-sol']]
     .map(a => L.executorOf(...a)).join() === 'astra,sol,terra,luna,grok,gemini,opus,openai-api', '执行者归并');
   assert(L.executorOf('apily-research', 'grok-4.7') === 'grok-api' && L.executorOf('apily-gpt-sol', 'gpt-6-sol') === 'openai-api', 'Apily 路由保留模型归属');
+  assert(L.executorOf('apily-deepseek', 'deepseek-v4.1-flash') === 'deepseek' && L.executorOf('kollab-gateway-deepseek', 'deepseek-v4.1-flash') === 'deepseek' && L.executorOf('apily-neon', 'gemini-4-neon') === 'gemini', 'DeepSeek 与 Gemini 路由分别归类');
+  const deepseekRow = L.buildRow(rec({ model: 'apily-deepseek', brief: { resolvedModel: 'deepseek-v4.1-flash' } }), new L.LedgerIndex());
+  assert(deepseekRow.executor === 'deepseek', 'Apily DeepSeek 账本记录归属 DeepSeek');
   assert(L.guessMakerName('bsm-r2b-review') === 'bsm-r2b' && L.guessMakerName('editor-parity-review-r3') === 'editor-parity'
     && L.guessMakerName('history-test-fixture-review3-1104') === 'history-test-fixture-1104' && L.guessMakerName('plain-task') === null, '复核单名字推测');
 

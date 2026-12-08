@@ -79,6 +79,7 @@ export function executorOf(model = '', resolved = '') {
   if (/luna/.test(m)) return 'luna';
   if (/astra/.test(m)) return 'astra';
   if (/sol/.test(m)) return 'sol';
+  if (/^(?:(?:apily|kollab-gateway)-)?deepseek(?:[-.\s]|$)/i.test(m)) return 'deepseek';
   if (/^agy(?:\s|$)/.test(m)) return 'gemini-sub';
   if (/grok/.test(m)) return 'grok';
   if (/^apily-|gemini|kollab-gateway-(copy|bulk)|^kollab-gateway\b/.test(m)) return 'gemini';
