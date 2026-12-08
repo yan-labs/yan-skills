@@ -35,14 +35,23 @@ class RoutingTest(unittest.TestCase):
                     self.assertEqual('降级' in text, name not in routing.REVIEW_PRIMARY)
 
     def test_stage_chains_match_final_rules(self):
-        self.assertEqual(routing.review_chain('terra', 'high')[0], ['neon', 'sol', 'terra', 'gemini'])
-        self.assertEqual(routing.review_chain('terra', 'normal')[0], ['neon', 'sol', 'terra', 'gemini'])
-        self.assertEqual(routing.review_chain('sol', 'high')[0], ['neon', 'terra', 'sol', 'gemini'])
-        self.assertEqual(routing.review_chain('neon', 'normal')[0], ['neon', 'sol', 'terra', 'gemini'])
+        self.assertEqual(routing.review_chain('terra', 'high')[0], ['neon', 'neon-kollab', 'sol', 'terra', 'gemini'])
+        self.assertEqual(routing.review_chain('terra', 'normal')[0], ['neon', 'neon-kollab', 'sol', 'terra', 'gemini'])
+        self.assertEqual(routing.review_chain('sol', 'high')[0], ['neon', 'neon-kollab', 'terra', 'sol', 'gemini'])
+        self.assertEqual(routing.review_chain('neon', 'normal')[0], ['neon', 'neon-kollab', 'sol', 'terra', 'gemini'])
         self.assertEqual(routing.stage_chain('brief')[0], ['neon'])
         self.assertFalse([n for n in routing.stage_chain('brief')[0] if routing.vendor(n) == 'openai'], '前端不得出现 GPT 档')
         self.assertEqual(routing.stage_chain('patrol')[0], ['neon', 'gemini', 'sonnet'])
         self.assertFalse([n for n in routing.stage_chain('patrol')[0] if routing.vendor(n) == 'openai'], '巡检不得出现 GPT 档')
+
+    def test_review_falls_back_to_kollab_when_apily_stopped(self):
+        chain, _ = routing.review_chain('terra')
+        selected, _ = routing.pick(chain, lambda n: (n != 'neon', '停用'))
+        self.assertEqual(routing.CANDIDATES[selected]['model'], 'kollab-gateway-neon')
+        selected, _ = routing.pick(chain, lambda n: (n not in ('neon', 'neon-kollab'), '停用'))
+        self.assertEqual(selected, 'sol')
+        selected, _ = routing.pick(chain, lambda n: (True, ''))
+        self.assertEqual(routing.CANDIDATES[selected]['model'], 'apily-neon')
 
     def test_identity_and_risk(self):
         self.assertEqual(routing.identity({'to': 'gpt'}), 'terra')

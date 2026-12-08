@@ -19,11 +19,12 @@ CANDIDATES = {
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
     'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily'},
+    'neon-kollab': {'label': 'Gemini Neon（Kollab）', 'vendor': 'google', 'to': 'gemini', 'model': 'kollab-gateway-neon', 'channel': 'kollab-gateway'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
 # 独立复核主力：优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus。
-REVIEW_PRIMARY = ('neon', 'sol', 'terra')
+REVIEW_PRIMARY = ('neon', 'neon-kollab', 'sol', 'terra')
 REVIEW_FALLBACK = ('gemini',)
 # 理解意图与外援写 brief：仅 Neon；都不可用由主会话自己做，不派 GPT。
 FRONT = ('neon',)
@@ -95,7 +96,7 @@ def review_chain(maker, risk='normal', failed_rounds=0, front=None):
     复核者与 maker 只需不同会话，同模型另开会话也允许。"""
     escalated = failed_rounds >= ESCALATE_AFTER
     gpt_mid = ['terra', 'sol'] if maker == 'sol' else ['sol', 'terra']
-    chain = ['neon', *gpt_mid, *REVIEW_FALLBACK]
+    chain = ['neon', 'neon-kollab', *gpt_mid, *REVIEW_FALLBACK]
     return list(dict.fromkeys(chain)), escalated
 
 
@@ -137,7 +138,7 @@ def explain(stage, name, skipped, *, maker=None, risk=None, risk_reason='', esca
         lines.append(f'原单执行者：{CANDIDATES.get(maker, {}).get("label", maker or "未知")}；风险档：{"高" if risk == "high" else "普通"}（{risk_reason}）。')
         if escalated:
             lines.append(f'已有 {ESCALATE_AFTER} 轮以上复审未过：本轮直接给出完整修复方案。')
-        if name == maker:
+        if name == maker or (name == 'neon-kollab' and maker == 'neon'):
             lines.append('与原单同模型、全新独立会话复核。')
         elif vendor(name) and vendor(name) == vendor(maker):
             lines.append('与原单同一厂商、不同档位：优先顺位候选当前不可用。')
