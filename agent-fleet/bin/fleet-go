@@ -10,6 +10,10 @@ while [ -L "$script" ]; do
 done
 dir=$(CDPATH= cd -P "$(dirname "$script")"; pwd -P)
 if [ -f "$dir/../../.fleet-release" ]; then
-  export PATH="$dir:$PATH"
+  if [ -x "$HOME/.agent-fleet/launcher/fleet" ]; then
+    export PATH="$HOME/.agent-fleet/launcher:$PATH"
+  else
+    export PATH="$dir:$PATH"
+  fi
 fi
 exec python3 "$dir/../src/fleet-go.py" "$@"

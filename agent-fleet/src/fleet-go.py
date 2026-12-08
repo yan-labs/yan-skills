@@ -1226,7 +1226,7 @@ def doctor(root):
             script += """
 bin_path, config, project, cutoff = json.loads(base64.b64decode(sys.argv[1]))
 binary = remote_fleet(bin_path)
-machine_checks(binary.parents[2], config)
+machine_checks(remote_root(binary).parent, config)
 print(json.dumps(sorted(recently_used_scenes(Path(project).resolve() if project else None, cutoff))))
 """
             try:

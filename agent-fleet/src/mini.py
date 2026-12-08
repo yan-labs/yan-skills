@@ -32,11 +32,21 @@ def remote_fleet(configured):
     binary = Path(configured)
     if binary.is_dir():
         binary /= 'fleet'
-    # Migrate legacy transport configuration without changing local config files.
+    # Route managed runtime paths through the stable lease-taking entrypoint.
     runtime = Path.home() / '.agent-fleet/runtime/current/agent-fleet/bin/fleet'
+    launcher = Path.home() / '.agent-fleet/launcher/fleet'
+    if (binary == runtime or binary.parts[-4:] == ('yan-skills', 'agent-fleet', 'bin', 'fleet')) and launcher.is_file():
+        return launcher
     if binary.parts[-4:] == ('yan-skills', 'agent-fleet', 'bin', 'fleet') and runtime.is_file():
         binary = runtime
     return binary.resolve()
+
+def remote_root(binary):
+    from pathlib import Path
+    launcher = Path.home() / '.agent-fleet/launcher/fleet'
+    if binary == launcher:
+        return (Path.home() / '.agent-fleet/runtime/current/agent-fleet').resolve()
+    return binary.resolve().parent.parent
 """
 TOOLS_MISSING = 'Mini 缺命令：'
 # brief 正文出现这些命令即视为需要；其余命令写在「需要命令: a, b」行。
@@ -286,7 +296,7 @@ for record in (pathlib.Path(p['home'])/'.agent-fleet/runs').glob('*.json'):
   finally: os.unlink(tmp)
  except (OSError,ValueError,TypeError): pass
 missing=[x for x in p['paths'] if not pathlib.Path(x).exists()]; tools=[t for t in p.get('commands',[]) if not shutil.which(t)]
-kind=p['kind']; binary=remote_fleet(p['bin']); root=binary.parent.parent; envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY','gemini-api':'KOLLAB_PROD_API_KEY'}
+kind=p['kind']; binary=remote_fleet(p['bin']); root=remote_root(binary); envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY','gemini-api':'KOLLAB_PROD_API_KEY'}
 timed_out=False
 try:
  if kind=='gemini-sub':
@@ -605,7 +615,7 @@ sys.exit(subprocess.run([str(binary), 'watch', '--serve'], input=json.dumps(['wa
 def progress_chunk(rec, row, offset):
     script = PATH_FIX + REMOTE_FLEET + """import base64,json,pathlib,subprocess,sys
 p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin'])
-module=binary.resolve().parent.parent/'src/live-progress.mjs'
+module=remote_root(binary)/'src/live-progress.mjs'
 code="const m=await import(process.argv[1]); const r=m.readProgress(process.argv[2], Number(process.argv[3]), process.argv[4]); r.reports=m.reportProgress(process.argv[5]); console.log(JSON.stringify(r))"
 result=subprocess.run(['node','--input-type=module','-e',code,module.as_uri(),p['log'],str(p['offset']),p['model'],p['report']],capture_output=True,text=True,check=True)
 print(result.stdout,end='')
