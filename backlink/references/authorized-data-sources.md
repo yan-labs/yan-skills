@@ -47,7 +47,7 @@ Entry point, hardcoded because it is a public URL and every owner of this Skill
 lands on their **own** account there:
 
 ```
-https://dash.proxy.example.com/zh-Hans/#/page/m/home
+https://dash.proxy.example.com/zh/#/page/m/home
 ```
 
 `TOOLS_SHARE_DASHBOARD_URL` still overrides it, for anyone on a different panel.
