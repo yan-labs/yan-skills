@@ -27,6 +27,11 @@ oc_session() {
   printf '%s-%s' "$base" "${suffix:-local}"
 }
 
+# 只列本入口命名的空间；失败保留非零退出码，不把未知状态当成空列表。
+oc_ego_spaces() {
+  ego-browser nodejs -e 'console.log(JSON.stringify((await listTaskSpaces()).filter(s => String(s.name || "").startsWith("oc:")).map(s => ({id:s.id,name:s.name,ownership:s.ownership}))))' 2>&1
+}
+
 # 配额站（同时加载会触发上限）收敛成固定会话名，让 daemon 自动把并发排成队。
 # 规则和 opencli-core.mjs 的 QUOTA_SITES 必须一致，改一处要同步另一处。
 oc_session_for() {

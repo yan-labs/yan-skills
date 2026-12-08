@@ -174,7 +174,7 @@ export function captureBrowserScene(session, tag, { bin = 'opencli', windowMode 
   const safe = String(tag).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60) || 'scene';
   const out = { text: null, shot: null, shotError: null };
   try {
-    const r = spawnSync(bin, ['browser', session, '--window', windowMode, 'eval',
+    const r = spawnSync(bin, ['browser', '--session', session, '--window', windowMode, 'eval',
       '(()=>({url:location.href,title:document.title,readyState:document.readyState,' +
       'text:document.body?document.body.innerText.slice(0,30000):null}))()'],
       { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024 });
@@ -188,7 +188,7 @@ export function captureBrowserScene(session, tag, { bin = 'opencli', windowMode 
   try {
     const ev = evEnsure();
     const file = path.join(ev.dir, `${safe}-shot.png`);
-    const r = spawnSync(bin, ['browser', session, '--window', windowMode, 'screenshot', file],
+    const r = spawnSync(bin, ['browser', '--session', session, '--window', windowMode, 'screenshot', file],
       { encoding: 'utf8', timeout: 90000 });
     if (r.status === 0 && fs.existsSync(file)) out.shot = file;
     // 拍不到也是事实：静默 null 会让「这次没拍成」和「没想过要拍」长得一模一样。
@@ -393,6 +393,12 @@ export function probeBrowserBridge(bin = 'opencli', timeoutMs = 4000) {
   const r = spawnSync(bin, ['doctor'], { encoding: 'utf8', timeout: timeoutMs });
   if (r.error || r.status === null) return null; // 调不起来 / 超时
   const out = `${r.stdout || ''}\n${r.stderr || ''}`;
+  try {
+    const parsed = JSON.parse(r.stdout);
+    if (typeof parsed?.data?.connectivity?.ok === 'boolean') return parsed.data.connectivity.ok;
+    if (typeof parsed?.connectivity?.ok === 'boolean') return parsed.connectivity.ok;
+    return null;
+  } catch { /* 旧版 doctor 输出纯文本 */ }
   if (/\[OK\]\s*Connectivity/i.test(out)) return true;
   if (/Connectivity/i.test(out)) return false;
   return null; // 有输出但读不懂，别当成「没连上」

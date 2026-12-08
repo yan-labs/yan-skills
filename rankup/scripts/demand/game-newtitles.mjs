@@ -70,17 +70,15 @@
  *     绝不要用 $$，也绝不要跑 `opencli browser cleanup`。
  */
 
+import { opencli as coreOpencli, firstJson } from '../../../opencli/scripts/opencli-core.mjs';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import {
   sessionName, requireBrowserBridge, initEvidence, saveEvidence, recordSource,
   writeManifest, captureBrowserScene, evidenceDir,
 } from './_lib.mjs';
 
-const execFileP = promisify(execFile);
 
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
@@ -421,24 +419,23 @@ async function sourceItch(o) {
 
   // itch 的公开 JSON 偶发按请求 UA 限流；真实浏览器能读取同一份公开列表。
   const session = sessionName('demand-itch');
-  const run = async (args) => (await execFileP('opencli', args, { maxBuffer: 32 * 1024 * 1024 })).stdout;
+  const run = async (args) => (await coreOpencli(args)).stdout;
   const rows = [];
   const extractor = `(()=>({rows:[...document.querySelectorAll('[data-game_id]')].map((cell)=>{const text=(node)=>node?.textContent?.replace(/\\s+/g,' ').trim()||null;const title=cell.querySelector('.game_title a');const summary=cell.querySelector('.game_text');return {gameId:Number(cell.dataset.game_id)||null,url:title?.href||null,name:text(title),author:text(cell.querySelector('.game_author a')),price:text(cell.querySelector('.price_value')),summary:summary?.getAttribute('title')||text(summary),genre:text(cell.querySelector('.game_genre')),platform:text(cell.querySelector('.game_platform'))}}).filter((row)=>row.url&&row.name)}))()`;
-  const close = async () => { try { await run(['browser', session, 'close']); } catch { /* 已关闭 */ } };
+  const close = async () => { try { await run(['browser', '--session', session, 'close']); } catch { /* 已关闭 */ } };
   requireBrowserBridge();
   try {
     for (let p = 1; p <= o.pages && rows.length < o.count; p++) {
       const sep = path.includes('?') ? '&' : '?';
       const url = `https://itch.io${path}${sep}page=${p}`;
-      await run(['browser', session, '--window', 'isolated', 'open', url]);
+      await run(['browser', '--session', session, '--window', 'dedicated', 'open', url]);
       let payload = null;
       const deadline = Date.now() + 15000;
       do {
         await sleep(800);
         try {
-          const raw = await run(['browser', session, 'eval', extractor]);
-          const start = raw.indexOf('{'), end = raw.lastIndexOf('}');
-          payload = start < 0 ? null : JSON.parse(raw.slice(start, end + 1));
+          const raw = await run(['browser', '--session', session, 'eval', extractor]);
+          payload = firstJson(raw);
         } catch { payload = null; }
       } while (!Array.isArray(payload?.rows) && Date.now() < deadline);
       if (!Array.isArray(payload?.rows)) throw new Error(`浏览器未能读取 itch 列表：${url}`);
@@ -552,7 +549,7 @@ const SDB_EXTRACTOR = `(()=>{
 
 async function sourceSteamdb(o) {
   const url = `https://steamdb.info${o.sdbPath}`;
-  const run = async (args) => (await execFileP('opencli', args, { maxBuffer: 32 * 1024 * 1024 })).stdout;
+  const run = async (args) => (await coreOpencli(args)).stdout;
   // `opencli doctor` 桥没连上也退出码 0，只是文案带 [FAIL]——单纯 catch 从来没生效过。
   // 真正判据在 requireBrowserBridge()：认 `[OK] Connectivity`，探测本身失败/超时就放行。
   requireBrowserBridge();
@@ -562,7 +559,7 @@ async function sourceSteamdb(o) {
   // 截图链路已实盘验证（2026-08-30 重构第二波）。
   const closeTab = async () => {
     if (o.keepOpen) return;
-    try { await run(['browser', o.session, 'close']); } catch { /* 已关 */ }
+    try { await run(['browser', '--session', o.session, 'close']); } catch { /* 已关 */ }
   };
   const bail = async (tag, err, extra = null) => {
     const scene = captureBrowserScene(o.session, tag);
@@ -575,7 +572,7 @@ async function sourceSteamdb(o) {
 
   let payload = null;
   try {
-    await run(['browser', o.session, '--window', 'dedicated', 'open', url]);
+    await run(['browser', '--session', o.session, '--window', 'dedicated', 'open', url]);
   } catch (e) {
     await bail('steamdb-open-failed', `打开 ${url} 失败：${e.message}`);
   }
@@ -584,9 +581,8 @@ async function sourceSteamdb(o) {
   do {
     await sleep(1200);
     try {
-      const out = await run(['browser', o.session, 'eval', SDB_EXTRACTOR]);
-      const i = out.indexOf('{'), j = out.lastIndexOf('}');
-      payload = i < 0 ? null : JSON.parse(out.slice(i, j + 1));
+      const out = await run(['browser', '--session', o.session, 'eval', SDB_EXTRACTOR]);
+      payload = firstJson(out);
     } catch { payload = null; /* CF 挑战期间 eval 可能不回，继续轮询 */ }
     if (payload?.count) break;
   } while (Date.now() < deadline);

@@ -136,16 +136,27 @@ for (const r of data) {
   byWho.set(key, (byWho.get(key) || 0) + 1);
 }
 
+// Older records predate backend tracking; keep them distinct from confirmed
+// OpenCLI calls instead of making up a backend for historical data.
+const byBackend = Object.create(null);
+const fallbackReasons = Object.create(null);
+for (const row of data) {
+  const backend = row.backend || 'unknown';
+  byBackend[backend] = (byBackend[backend] || 0) + 1;
+  if (row.fallbackReason) fallbackReasons[row.fallbackReason] = (fallbackReasons[row.fallbackReason] || 0) + 1;
+}
+
 if (flags.format === 'json' || flags.f === 'json') {
   console.log(JSON.stringify({
     total: data.length, suspicious: suspicious.length,
     routes: routes.map(([k, g]) => ({ route: k, n: g.n, fail: g.fail, quota: g.quota, p50: pct(g.ms, 0.5), p95: pct(g.ms, 0.95) })),
-    byWho: Object.fromEntries(byWho),
+    byWho: Object.fromEntries(byWho), byBackend, fallbackReasons,
   }, null, 2));
   process.exit(0);
 }
 
 console.log(`访问日志 ${path}\n范围 ${data.length} 行${flags.since ? ` (最近 ${flags.since})` : ''}${flags.site ? ` site=${flags.site}` : ''}\n`);
+console.log(`后端：${JSON.stringify(byBackend)}；回退原因：${JSON.stringify(fallbackReasons)}\n`);
 console.log('按路由（决定哪些值得封 adapter）');
 console.log('   次数   失败    p50     p95  配额站  路由');
 for (const [key, g] of routes.slice(0, Number(flags.top || 20))) {

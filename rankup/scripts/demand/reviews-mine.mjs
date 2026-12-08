@@ -75,6 +75,7 @@
  *   - Capterra 的 ld+json 里 reviewBody 只有标题那一句，完整 Pros/Cons 在 DOM 里，
  *     脚本两边都取，DOM 优先。
  */
+import { resolveBrowserWindowArgs, firstJson } from "../../../opencli/scripts/opencli-core.mjs";
 import { execFileSync } from "node:child_process"
 import { writeFileSync, realpathSync } from "node:fs"
 import { pathToFileURL } from "node:url"
@@ -458,7 +459,7 @@ async function getJSON(url) {
 }
 
 function ocli(args) {
-  return execFileSync("opencli", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 })
+  return execFileSync("opencli", resolveBrowserWindowArgs(args), { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 180000 })
 }
 
 /** opencli eval 有时首次返回时页面还没渲染完，重试几次 */
@@ -467,12 +468,9 @@ function ocliEval(session, js, tries) {
   for (let i = 0; i < tries; i++) {
     try {
       const raw = ocli(["browser", session, "eval", js])
-      const start = raw.indexOf("{")
-      if (start >= 0) {
-        const parsed = JSON.parse(raw.slice(start))
-        if (!parsed.error) return parsed
-        last = parsed
-      }
+      const parsed = firstJson(raw)
+      if (!parsed?.error) return parsed
+      last = parsed
     } catch (e) { last = { error: String(e.message || e).slice(0, 200) } }
     sleepSync(6000)
   }

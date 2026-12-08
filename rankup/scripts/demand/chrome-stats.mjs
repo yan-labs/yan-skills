@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { opencli as coreOpencli, firstJson, batchBrowser } from '../../../opencli/scripts/opencli-core.mjs';
+import { resolveBackend } from '../../../opencli/scripts/ego-backend.mjs';
 /**
  * chrome-stats.mjs —— chrome-stats.com 榜单取数（趋势 / 新增 / 已下架）
  *
@@ -43,14 +45,11 @@
  */
 
 import { writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import {
   sessionName, requireBrowserBridge, initEvidence, saveEvidence, recordSource,
   writeManifest, captureBrowserScene, evidenceDir,
 } from './_lib.mjs';
 
-const exec = promisify(execFile);
 
 const LISTS = [
   'trending', 'trending-by-delta',
@@ -124,39 +123,36 @@ function parseArgs(argv) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function opencli(args) {
-  const { stdout } = await exec('opencli', args, { maxBuffer: 32 * 1024 * 1024 });
+  const { stdout } = await coreOpencli(args);
   return stdout;
 }
 
 function jsonFromStdout(stdout) {
-  const i = stdout.indexOf('{');
-  const j = stdout.lastIndexOf('}');
-  if (i < 0 || j < i) throw new Error(`OpenCLI 未返回 JSON:\n${stdout.slice(0, 400)}`);
-  return JSON.parse(stdout.slice(i, j + 1));
+  return firstJson(stdout);
 }
 
 // 在页面里跑的提取器。只用不带 svelte 哈希的基础类名。
 const EXTRACTOR = `(()=>{
   const num = (s) => { if(!s) return null; const m = String(s).replace(/,/g,'').match(/-?\\d+(\\.\\d+)?/); return m ? Number(m[0]) : null; };
   const txt = (el) => el ? el.innerText.trim().replace(/\\s+/g,' ') : null;
-  const cards = [...document.querySelectorAll('.extension-card')];
+  const cards = [...document.querySelectorAll('.extension-card, article.ranking-row')];
   const rows = cards.map((c) => {
-    const link = c.querySelector('.extension-name a') || c.querySelector('a[href^="/d/"]');
+    const link = c.querySelector('.extension-name a, a.listing-name') || c.querySelector('a[href^="/d/"]');
     const href = link ? link.getAttribute('href') : null;
-    const delta = c.querySelector('.delta-info');
+    const delta = c.querySelector('.delta-info, .growth');
     return {
       id: href ? href.split('/').pop() : null,
       name: txt(link),
       path: href,
       rank: num(txt(c.querySelector('.rank'))),
-      author: txt(c.querySelector('.author-link')),
-      summary: txt(c.querySelector('.extension-description')),
-      users: num(txt(c.querySelector('.stats-item.users span'))),
-      rating: num(txt(c.querySelector('.stats-item.rating .rating'))),
-      ratingCount: num(txt(c.querySelector('.stats-item.rating .caption'))),
+      author: txt(c.querySelector('.author-link, .publisher')),
+      summary: txt(c.querySelector('.extension-description, .listing-copy p')),
+      users: num(txt(c.querySelector('.stats-item.users span, .listing-metrics div:nth-child(1) dd'))),
+      rating: num(txt(c.querySelector('.stats-item.rating .rating, .listing-metrics div:nth-child(2) dd'))),
+      ratingCount: num(txt(c.querySelector('.stats-item.rating .caption, .listing-metrics div:nth-child(3) dd'))),
       delta: delta ? num(txt(delta).replace(/\\(.*/,'').replace(/[↑↓]/g,'')) : null,
-      percentChange: delta ? txt(delta.querySelector('.percent-change')) : null,
-      prevUsers: delta ? num(txt(delta.querySelector('.prev-count'))) : null,
+      percentChange: delta ? txt(delta.querySelector('.percent-change, span:not(.baseline)')) : null,
+      prevUsers: delta ? num(txt(delta.querySelector('.prev-count, .baseline')))  : null,
     };
   });
   return { title: document.title, url: location.href, count: cards.length, rows,
@@ -184,35 +180,50 @@ async function main() {
   // 注意：`opencli doctor` 即使桥没连上也照样退出码 0，只是文案里带 [FAIL]——
   // 之前这里 catch 退出码的写法从来没真正生效过。真正的判据在 requireBrowserBridge()
   // 里（认 `[OK] Connectivity`，探测本身失败/超时则放行，不拿它当「没连上」）。
-  requireBrowserBridge();
+  const egoOptions = { egoEligible: !o.keepOpen, egoAllowedHosts: ['chrome-stats.com'] };
+  const route = resolveBackend({ requested: process.env.OPENCLI_BACKEND || 'auto', eligible: egoOptions.egoEligible, allowedHosts: egoOptions.egoAllowedHosts, url, commands: [], toolsShareDomain: process.env.TOOLS_SHARE_DOMAIN });
+  if (route.backend === 'opencli') requireBrowserBridge();
   initEvidence('chrome-stats', { dir: o.evidenceDir });
 
   // 铁律：先取证后死、先取证后关。失败路径先把截图+页面全文落进证据目录，
   // 再决定关不关标签页（--keep-open 连关都不关，留活现场）。
-  const leaveScene = (tag) => captureBrowserScene(o.session, tag);
+  let usedEgo = false;
+  const leaveScene = (tag) => usedEgo ? null : captureBrowserScene(o.session, tag);
   const closeTab = async () => {
-    if (o.keepOpen) return;
-    try { await opencli(['browser', o.session, 'close']); } catch { /* 已关就算了 */ }
+    if (o.keepOpen || usedEgo) return;
+    try { await opencli(['browser', '--session', o.session, 'close']); } catch { /* 已关就算了 */ }
   };
 
   let payload = null;
   try {
-    await opencli(['browser', o.session, '--window', 'dedicated', 'open', url]);
-    // waitFor 不 sleep：在 --timeout 预算内轮询提取器，出卡片就走，不傻等整个预算。
-    const deadline = Date.now() + Math.max(o.timeout, 3000);
-    do {
-      await sleep(1200);
-      try { payload = jsonFromStdout(await opencli(['browser', o.session, 'eval', EXTRACTOR])); }
-      catch { payload = null; /* 页面可能还在过 CF 挑战，继续轮询 */ }
-      if (payload?.count) break;
-    } while (Date.now() < deadline);
+    if (route.backend === 'ego') {
+      const poll = `(async()=>{const end=Date.now()+${Math.max(o.timeout, 3000)};let result;do { result=${EXTRACTOR}; if(result.count) return result; await new Promise(r=>setTimeout(r,1200)); } while(Date.now()<end); return result;})()`;
+      usedEgo = true; // A thrown ego transport error may still have opened a space.
+      const results = await batchBrowser(o.session, [
+        { cmd: 'open', args: { url } }, { cmd: 'eval', args: { js: poll } },
+      ], { ...egoOptions, stopOnError: true });
+      usedEgo = results.some((result) => result.backend === 'ego');
+      const failure = results.find((result) => !result.ok);
+      if (failure) throw new Error(`${failure.error}${failure.egoSpaceId == null ? '' : ` (ego TaskSpace ${failure.egoSpaceId})`}`);
+      payload = results.at(-1)?.result ?? null;
+    } else {
+      await opencli(['browser', '--session', o.session, '--window', 'dedicated', 'open', url]);
+      // waitFor 不 sleep：在 --timeout 预算内轮询提取器，出卡片就走，不傻等整个预算。
+      const deadline = Date.now() + Math.max(o.timeout, 3000);
+      do {
+        await sleep(1200);
+        try { payload = jsonFromStdout(await opencli(['browser', '--session', o.session, 'eval', EXTRACTOR])); }
+        catch { payload = null; /* 页面可能还在过 CF 挑战，继续轮询 */ }
+        if (payload?.count) break;
+      } while (Date.now() < deadline);
+    }
     if (!payload) throw new Error('轮询预算内 eval 一直没有返回 JSON（页面可能没打开/挑战没过）');
   } catch (e) {
     const scene = leaveScene('open-eval-failed');
     recordSource({ source: `chrome-stats:${o.list}`, status: 'browser_error', rawCount: 0, error: String(e.message), scene });
     writeManifest('died: browser_error');
     await closeTab();
-    console.error(`错误: ${e.message}`);
+    console.error(`错误: ${e.message}${e.egoSpaceId == null ? '' : ` (ego TaskSpace ${e.egoSpaceId})`}`);
     console.error(`现场已留（截图+页面文本）：${evidenceDir()}${o.keepOpen ? '，标签页保持打开' : ''}`);
     process.exit(1);
   }

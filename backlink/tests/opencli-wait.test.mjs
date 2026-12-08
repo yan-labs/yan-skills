@@ -19,7 +19,7 @@ test('sleepStep builds a native wait with nonnegative seconds', () => {
 });
 
 test('batch wait sleeps for the requested time', { skip: !available() && 'opencli is not installed' }, async (t) => {
-  const opened = opencli('browser', session, 'open', 'https://example.com');
+  const opened = opencli('browser', '--session', session, 'open', 'https://example.com');
   if (opened.status !== 0) return t.skip('no browser bridge available in this environment');
   try {
     const started = Date.now();
@@ -31,6 +31,6 @@ test('batch wait sleeps for the requested time', { skip: !available() && 'opencl
       `batch wait lasted ${elapsed.toFixed(2)}s for ${REQUESTED_SECONDS}s`,
     );
   } finally {
-    opencli('browser', session, 'close');
+    opencli('browser', '--session', session, 'close');
   }
 });

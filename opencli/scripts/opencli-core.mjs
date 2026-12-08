@@ -12,6 +12,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { compileEgoBatch, resolveBackend } from './ego-backend.mjs';
 import { readFileSync } from 'node:fs';
 import { appendFileSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -228,7 +229,10 @@ export async function run(command, args, options = {}) {
     let stderr = '';
     const timeout = setTimeout(() => {
       child.kill('SIGTERM');
-      reject(new Error(`${command} timed out after ${options.timeoutMs ?? 60_000}ms.`));
+      const error = new Error(`${command} timed out after ${options.timeoutMs ?? 60_000}ms.`);
+      const id = command === 'ego-browser' && `${stdout}\n${stderr}`.match(/(?:^|\n)OPENCLI_EGO_SPACE=(\d+)(?:\n|$)/)?.[1];
+      if (id) error.egoSpaceId = Number(id);
+      reject(error);
     }, options.timeoutMs ?? 60_000);
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
@@ -240,7 +244,12 @@ export async function run(command, args, options = {}) {
       clearTimeout(timeout);
       const result = { code, stdout: stdout.trim(), stderr: stderr.trim() };
       if (code === 0 || options.allowFailure) resolve(result);
-      else reject(new Error(meaningfulStderr(stderr) || stdout.trim() || `${command} exited ${code}.`));
+      else {
+        const error = new Error(meaningfulStderr(stderr) || stdout.trim() || `${command} exited ${code}.`);
+        const id = command === 'ego-browser' && `${stdout}\n${stderr}`.match(/(?:^|\n)OPENCLI_EGO_SPACE=(\d+)(?:\n|$)/)?.[1];
+        if (id) error.egoSpaceId = Number(id);
+        reject(error);
+      }
     });
   });
 }
@@ -416,17 +425,17 @@ export function accessEntry(args, { ms, ok, bytes, error }) {
 }
 
 /** 包一次调用并记账。内部用；`opencli()` 和 `batchBrowser()` 都走它。 */
-async function withAccessLog(args, fn) {
+async function withAccessLog(args, fn, backendInfo = { backend: 'opencli', fallbackReason: null }) {
   const started = Date.now();
   try {
     const result = await fn();
-    logSiteAccess(accessEntry(args, {
+    logSiteAccess({ ...accessEntry(args, {
       ms: Date.now() - started, ok: true,
       bytes: typeof result?.stdout === 'string' ? result.stdout.length : null,
-    }));
+    }), ...backendInfo });
     return result;
   } catch (error) {
-    logSiteAccess(accessEntry(args, { ms: Date.now() - started, ok: false, error: error?.message }));
+    logSiteAccess({ ...accessEntry(args, { ms: Date.now() - started, ok: false, error: error?.message }), ...backendInfo });
     throw error;
   }
 }
@@ -503,7 +512,14 @@ export function firstJson(text) {
     else if (character === '{' || character === '[') stack.push(character);
     else if (character === '}' || character === ']') {
       stack.pop();
-      if (stack.length === 0) return JSON.parse(source.slice(start, index + 1));
+      if (stack.length === 0) {
+        const value = JSON.parse(source.slice(start, index + 1));
+        if (value?.ok === true && Object.hasOwn(value, 'data')) {
+          if (typeof value.data === 'string') { try { return JSON.parse(value.data); } catch { return value.data; } }
+          return value.data;
+        }
+        return value;
+      }
     }
   }
   throw new Error('OpenCLI returned incomplete JSON.');
@@ -594,17 +610,56 @@ export function buildBatchBrowserArgs(session, commands, options = {}) {
 }
 
 export async function batchBrowser(session, commands, options = {}) {
+  const url = commands.find((step) => step.cmd === 'open')?.args?.url;
+  const backendRequested = options.backend || options.env?.OPENCLI_BACKEND || process.env.OPENCLI_BACKEND || 'auto';
+  let route = resolveBackend({ requested: backendRequested, eligible: options.egoEligible === true, allowedHosts: options.egoAllowedHosts, url, commands,
+    toolsShareDomain: options.env?.TOOLS_SHARE_DOMAIN || process.env.TOOLS_SHARE_DOMAIN });
+  if (route.backend === 'ego') {
+    try { await run('ego-browser', ['--version'], { timeoutMs: 5_000 }); }
+    catch { route = resolveBackend({ requested: backendRequested, eligible: true, url, commands, egoAvailable: false,
+      toolsShareDomain: options.env?.TOOLS_SHARE_DOMAIN || process.env.TOOLS_SHARE_DOMAIN }); }
+  }
+  if (route.backend === 'ego') {
+    const started = Date.now();
+    try {
+      const out = await run('ego-browser', ['nodejs', '-e', compileEgoBatch(session, commands, options.egoAllowedHosts)], options);
+      const line = `${out.stdout}\n${out.stderr}`.split('\n').find((item) => item.startsWith('OPENCLI_EGO_RESULT='));
+      const spaceLine = `${out.stdout}\n${out.stderr}`.split('\n').find((item) => item.startsWith('OPENCLI_EGO_SPACE='));
+      if (!line) throw new Error('ego browser returned no result');
+      const results = JSON.parse(line.slice('OPENCLI_EGO_RESULT='.length));
+      if (results.every((item) => item.ok)) {
+        if (!spaceLine) throw new Error('ego browser returned no space id');
+        const spaceId = JSON.parse(spaceLine.slice('OPENCLI_EGO_SPACE='.length));
+        if (!Number.isSafeInteger(spaceId) || spaceId < 0) throw new Error('invalid ego space id');
+        await run('ego-browser', ['nodejs', '-e', `const task = await taskSpace(${spaceId}); await task.finish({keep: []});`], options);
+      }
+      logSiteAccess({ ...accessEntry(['browser', '--session', session, 'open', url],
+        { ms: Date.now() - started, ok: results.every((r) => r.ok) }), backend: 'ego', fallbackReason: null });
+      const spaceId = spaceLine ? JSON.parse(spaceLine.slice('OPENCLI_EGO_SPACE='.length)) : null;
+      return results.map((item) => ({ ...item, backend: 'ego', fallbackReason: null, ...(!item.ok && Number.isSafeInteger(spaceId) ? { egoSpaceId: spaceId } : {}) }));
+    } catch (error) {
+      logSiteAccess({ ...accessEntry(['browser', '--session', session, 'open', url],
+        { ms: Date.now() - started, ok: false, error: 'ego-execution-failed' }), backend: 'ego', fallbackReason: null });
+      throw error; // Never replay a possibly executed browser operation on another backend.
+    }
+  }
   const requested = options.windowMode || options.env?.OPENCLI_WINDOW || process.env.OPENCLI_WINDOW || 'dedicated';
   const windowMode = normalizeWindowMode(requested, 'dedicated');
   const results = [];
   for (let index = 0; index < commands.length; index += 1) {
     const step = commands[index];
+    // OpenCLI 2.0.3 can acknowledge a time wait before the delay has elapsed.
+    if (step.cmd === 'wait' && !Array.isArray(step.args) && step.args?.seconds != null) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(step.args.seconds) || 0) * 1000));
+      results.push({ cmd: step.cmd, index, ok: true, result: null, ...route });
+      continue;
+    }
     const args = stepToBrowserArgv(session, windowMode, step);
     try {
-      const res = await withAccessLog(args, () => run('opencli', args, options));
-      results.push({ cmd: step.cmd, index, ok: true, result: unwrapBrowserOutput(res.stdout) });
+      const res = await withAccessLog(args, () => run('opencli', args, options), route);
+      results.push({ cmd: step.cmd, index, ok: true, result: unwrapBrowserOutput(res.stdout), ...route });
     } catch (error) {
-      results.push({ cmd: step.cmd, index, ok: false, error: String(error?.message || error) });
+      results.push({ cmd: step.cmd, index, ok: false, error: String(error?.message || error), ...route });
       if (options.stopOnError) break;
     }
   }
@@ -622,10 +677,19 @@ export async function openAndEval(session, url, expression, options = {}) {
     ...(wait > 0 ? [sleepStep(wait)] : []),
     { cmd: 'eval', args: { js: expression } },
   ];
-  const results = await batchBrowser(session, commands, options);
+  const results = await batchBrowser(session, commands, { ...options, stopOnError: true });
   const last = results[results.length - 1];
-  if (!last.ok) throw new Error(last.error || 'eval failed in openAndEval');
+  if (!last.ok) {
+    const error = new Error(last.error || 'eval failed in openAndEval');
+    if (last.egoSpaceId != null) error.egoSpaceId = last.egoSpaceId;
+    throw error;
+  }
   return last.result;
+}
+
+/** Open a URL and run a page expression as a single opted-in browser workflow. */
+export async function runBrowserScript(session, url, expression, options = {}) {
+  return openAndEval(session, url, expression, options);
 }
 
 export async function closeSession(session) {
@@ -776,12 +840,19 @@ export async function openAndExtract(session, url, expression, options = {}) {
     const commands = build(navigate);
     let results;
     try {
-      results = await batchBrowser(session, commands, options);
+      results = await batchBrowser(session, commands, { ...options, stopOnError: true });
     } catch (error) {
-      if (attempt === retries) throw error;
+      // The ego operation may have run before transport failure; do not retry it.
+      if (options.egoEligible || attempt === retries) throw error;
       continue;
     }
     const extracted = results.find((r) => r.cmd === 'eval' && r.index === commands.indexOf(evalStep));
+    if (results.some((item) => item.backend === 'ego') && (!extracted?.ok || extracted.result == null)) {
+      const error = new Error(extracted?.error || 'ego extract returned no result');
+      const failure = results.find((item) => !item.ok);
+      if (failure?.egoSpaceId != null) error.egoSpaceId = failure.egoSpaceId;
+      throw error;
+    }
     if (extracted?.ok && extracted.result != null) {
       // 取到内容不等于取到了想要的内容——限流页、设备上限页、降级渲染
       // 全是 HTTP 200 + 有值的 eval 结果，只是内容不对。所以每次成功都要
@@ -791,7 +862,7 @@ export async function openAndExtract(session, url, expression, options = {}) {
       if (verdict.degraded) {
         // 纯观测原则不变：这里不重试、不退避，只是不把它当成功处理——
         // 调用方拿到 degraded 标记自己决定怎么办（换路由、报给人、还是就此放弃）。
-        const sample = await captureSample(session, `openAndExtract degraded (${verdict.kind}): ${url}`);
+        const sample = extracted.backend === 'ego' ? null : await captureSample(session, `openAndExtract degraded (${verdict.kind}): ${url}`);
         let parsedUrl = null;
         try { parsedUrl = new URL(url); } catch { /* 不是合法 URL，site/route 留空 */ }
         logSiteAccess({
