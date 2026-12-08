@@ -166,7 +166,7 @@ class DeployTest(unittest.TestCase):
         fd = os.open(self.root / 'lease', os.O_CREAT | os.O_RDWR, 0o600)
         fake_git = lambda _repo, *args: ('b' * 40 if args[0] in ('ls-remote', 'rev-parse') else '')
         globals_ = DEPLOY['deploy'].__globals__
-        with patch.dict(os.environ, {'FLEET_RUNTIME_LEASE_FD': str(fd)}), patch.dict(globals_, {
+        with patch.dict(os.environ, {'FLEET_RUNTIME_LEASE_FD': f'{os.getpid()}:{fd}'}), patch.dict(globals_, {
             'git': fake_git, 'prepare': lambda *_: new, 'install_launchers': lambda *_: None,
             'migrate_watch': lambda: False, 'restart_watch': lambda **_: True,
         }):
@@ -178,6 +178,29 @@ class DeployTest(unittest.TestCase):
                 with self.assertRaises(OSError):
                     os.fstat(fd)
                 self.assertEqual(os.readlink(self.runtime / 'current'), new)
+
+    def test_inherited_lease_environment_does_not_close_unrelated_fd(self):
+        old, new = 'a' * 12, 'b' * 12
+        for name in (old, new):
+            folder = self.runtime / name
+            folder.mkdir()
+            (folder / '.fleet-release').write_text(name * 3 + name[:4])
+        (self.runtime / 'current').symlink_to(old)
+        (self.runtime / '.prune-enabled').touch()
+        fd = os.open(self.root / 'unrelated', os.O_CREAT | os.O_RDWR, 0o600)
+        fake_git = lambda _repo, *args: ('b' * 40 if args[0] in ('ls-remote', 'rev-parse') else '')
+        try:
+            with patch.dict(os.environ, {'FLEET_RUNTIME_LEASE_FD': f'{os.getpid() + 1}:{fd}'}), patch.dict(DEPLOY['deploy'].__globals__, {
+                'git': fake_git, 'prepare': lambda *_: new, 'install_launchers': lambda *_: None,
+                'migrate_watch': lambda: False, 'restart_watch': lambda **_: True,
+            }):
+                with patch('subprocess.run') as run, patch('os.execv') as execv:
+                    run.return_value.returncode = 0
+                    DEPLOY['deploy'](argparse.Namespace(prune=False, repo=self.root, commit=None))
+                    os.fstat(fd)
+                    execv.assert_called_once()
+        finally:
+            os.close(fd)
 
     def test_watch_bootstrap_retries(self):
         class Result:

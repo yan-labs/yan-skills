@@ -299,7 +299,7 @@ def deploy(args):
         legacy = RUNTIME / "previous"
         if legacy.is_symlink():
             legacy.unlink()
-        print(f"current: {current or '未发布'} -> {target} ({(RUNTIME / target / '.fleet-release').read_text().strip()})")
+        print(f"current: {current or '未发布'} -> {target} ({(RUNTIME / target / '.fleet-release').read_text().strip()})", flush=True)
         try:
             if args.prune:
                 with (RUNTIME / ".switch.lock").open("a") as switch:
@@ -313,9 +313,14 @@ def deploy(args):
     if not args.prune and (RUNTIME / '.prune-enabled').is_file():
         # Re-exec from current after leaving the deploy lock and dropping this
         # process's old-release lease; otherwise it would protect itself.
-        fd = os.environ.pop('FLEET_RUNTIME_LEASE_FD', None)
-        if fd is not None:
-            os.close(int(fd))
+        lease = os.environ.pop('FLEET_RUNTIME_LEASE_FD', None)
+        if lease:
+            pid, _, fd = lease.partition(':')
+            if pid == str(os.getpid()) and fd.isdigit():
+                try:
+                    os.close(int(fd))
+                except OSError:
+                    pass
         launcher = str(RUNTIME.parent / 'launcher/fleet-deploy')
         os.execv(launcher, [launcher, '--prune'])
 

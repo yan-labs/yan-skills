@@ -24,7 +24,7 @@ try:
         fd = os.open(leases / release, os.O_CREAT | os.O_RDWR, 0o600)
         fcntl.flock(fd, fcntl.LOCK_SH)
         os.set_inheritable(fd, True)
-        os.environ["FLEET_RUNTIME_LEASE_FD"] = str(fd)
+        os.environ["FLEET_RUNTIME_LEASE_FD"] = f"{os.getpid()}:{fd}"
     binary = str(path / 'agent-fleet/bin' / command)
     os.execv(binary, [binary, *sys.argv[1:]])
 except (OSError, ValueError) as error:
