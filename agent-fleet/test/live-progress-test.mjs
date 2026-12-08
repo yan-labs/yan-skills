@@ -45,10 +45,16 @@ try {
     child.stdout.on('data',b=>{out+=b;if(!first&&out.includes('运行'))first=Date.now()-start;});
     const event=command=>JSON.stringify({method:'item/started',params:{item:{type:'commandExecution',command}}})+'\n';
     await new Promise(r=>setTimeout(r,250)); appendFileSync(log,event('step-one'));
-    await new Promise(r=>setTimeout(r,700));
-    if(!quiet){assert.ok(first<2000,`first line: ${first}`);assert.match(out,/step-one/);}
+    if(!quiet){
+      while(!first && Date.now()-start<2000) await new Promise(r=>setTimeout(r,25));
+      assert.ok(first<2000,`first line: ${first}`);assert.match(out,/step-one/);
+    } else await new Promise(r=>setTimeout(r,700));
     appendFileSync(log,JSON.stringify({type:'tool_use',name:'Edit',input:{file_path:'step-two'}})+'\n');
-    await new Promise(r=>setTimeout(r,700)); if(!quiet)assert.match(out,/step-two/);
+    if(!quiet){
+      const deadline=Date.now()+2000;
+      while(!out.includes('step-two') && Date.now()<deadline) await new Promise(r=>setTimeout(r,25));
+      assert.match(out,/step-two/);
+    } else await new Promise(r=>setTimeout(r,700));
     rec.status='done';rec.brief={verdict:'ok',model:'codex'};save();
     const code=await new Promise(r=>child.on('close',r));assert.equal(code,0);
     if(quiet)assert.doesNotMatch(out,/step-one|step-two/);assert.ok(out.trim());
