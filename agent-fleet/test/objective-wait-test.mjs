@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { renewObjectiveWait, validateCondition } from '../src/yield.mjs';
+import { localCondition, renewObjectiveWait, validateCondition } from '../src/yield.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const validRun = 'gh-run:https://github.com/team/repo/actions/runs/42@' + 'a'.repeat(40);
 for (const invalid of ['gh-run:team/repo#42', 'gh-run:https://github.com/team/repo/actions/runs/42', validRun.slice(0, -1), 'gh-run:https://example.com/team/repo/actions/runs/42@' + 'a'.repeat(40), 'all:' + JSON.stringify([validRun, 'gh-run:team/repo#42'])]) {
@@ -77,6 +80,23 @@ await assert.rejects(() => observePr(match, deployed, async args => {
   if (args[1] === 'view') return prHead;
   throw Object.assign(new Error('network unavailable'), {stderr:'network unavailable'});
 }), /network unavailable/);
+// Exercise the real gh subprocess adapter, including gh's exit 1 and empty stdout.
+const fixtureDir = mkdtempSync(join(tmpdir(), 'fleet-pr-no-required-'));
+const fixtureBin = join(fixtureDir, 'bin');
+mkdirSync(fixtureBin);
+const oldPath = process.env.PATH, oldRuns = process.env.AGENT_FLEET_RUNS_DIR;
+try {
+  writeFileSync(join(fixtureBin, 'gh'), `#!/bin/sh\nif [ "$2" = view ]; then\n  printf '%s\\n' '{"state":"OPEN","headRefOid":"${deployed}","headRefName":"topic","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"fork"}}'\nelse\n  printf '%s\\n' "no required checks reported on the branch" >&2\n  exit 1\nfi\n`, {mode:0o755});
+  process.env.PATH = fixtureBin + ':' + oldPath;
+  process.env.AGENT_FLEET_RUNS_DIR = fixtureDir;
+  const condition = `gh-pr:https://github.com/team/repo/pull/3@${deployed}`;
+  const observed = await localCondition(condition, {id:'fixture',entry:{at:Date.now()},cwd:fixtureDir});
+  assert.deepEqual(observed, {status:'interrupted',reason:'no-required-checks',sha:deployed});
+} finally {
+  process.env.PATH = oldPath;
+  if (oldRuns === undefined) delete process.env.AGENT_FLEET_RUNS_DIR; else process.env.AGENT_FLEET_RUNS_DIR = oldRuns;
+  rmSync(fixtureDir,{recursive:true,force:true});
+}
 const ownedResult = await observePr(match, desired, async args =>
   args[1] === 'view' ? prHead : [{name:'build',bucket:'pass'}],
   (repo, branch, sha) => repo === 'fork/app' && branch === 'topic' && sha === deployed);
