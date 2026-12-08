@@ -277,6 +277,11 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
 
   return {
     pump,
+    recheckUnacknowledged() {
+      deliveredMail.clear();
+      lastMailCheck = -Infinity;
+      return pump();
+    },
     hasBuffered() {
       return leftover.includes('\n');
     },

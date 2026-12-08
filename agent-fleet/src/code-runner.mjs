@@ -667,6 +667,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     let result;
     let nextConditionCheck = 0;
     let seenReplies = 0;
+    if (entry.until === 'reply' && !offsetQueue.length) inbox.recheckUnacknowledged();
     while (!stopping) {
       inbox.pump();
       // A child waiting for our answer cannot finish the run we parked on.
