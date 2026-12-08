@@ -114,7 +114,8 @@ function isArchivedSessionError(error) {
 
 /** 执行 Codex 任务；自动续做保留 thread，用户插话仍走现有 steer/resume 链路。 */
 const HANDOFF_SECTIONS = ['现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步'];
-const HANDOFF_CHECKPOINT_PROMPT = '已到安全换会话阈值。当前回合已结束；不要调用任何工具或执行操作，只在回复里输出交接（已写过本单 checkpoint 文件的，回复里也要完整给出），必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。逐项写明具体内容，保留原任务和授权边界。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”；否则写明未完成操作，不得声称安全。';
+const HANDOFF_RESUME_SCOPE = '【运行时接棒】这是会话生命周期交接，不是用户叫停，也不改变原 brief。交接时禁止新操作的限制仅限旧棒的交接回合，现已结束。保留真实停止指令、安全拒绝、授权缺口、外部等待和发布门禁；先只读核对已有操作及回执，不重复写入，再按原授权执行未完成事项。';
+const HANDOFF_CHECKPOINT_PROMPT = '已到安全换会话阈值（运行时交接，不是用户叫停）。仅本旧棒交接回合不要调用任何工具或执行操作，只在回复里输出交接（已写过本单 checkpoint 文件的，回复里也要完整给出），必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。逐项写明具体内容，保留原任务和授权边界。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”；否则写明未完成操作，不得声称安全。';
 const HANDOFF_PROMPT_ECHO = /(?:已到安全换会话阈值|必须包含五个标题|只有确认没有进行中的外部写入时才写|不得声称安全|逐项写明具体内容)/;
 
 /** 严格校验五项交接单：须有独立安全点声明行、五个真正标题/字段行且每项含实质内容，不接受提示词复述或顿号罗列。 */
@@ -625,7 +626,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           '最新交接单：\n' + stages.latest,
           handoffStageHint, waitResumeNote(),
           entry.completedWait ? '交接关联等待（先核对真实状态）：' + redactEvidence(entry.completedWait) : '',
-          '先核对原始目标和本阶段边界；交接有偏差或缺项时自行纠正，按下一步第一动作直接继续，不等批准。只有真正的授权或必需输入缺口才停下求助。',
+          HANDOFF_RESUME_SCOPE,
         ].filter(Boolean).join('\n\n'),
       };
     }
@@ -735,11 +736,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     if (!resumedFrom) return null;
     const pendingYield = readYield(resumedFrom);
     if (!pendingYield) return stages.pendingDelivery && stages.latest
-      ? { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote()].filter(Boolean).join('\n\n') }
+      ? { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE].filter(Boolean).join('\n\n') }
       : null;
     if (pendingYield.resolvedAt) {
       if (pendingYield.type === 'handoff' && pendingYield.result?.status === 'accepted' && stages.pendingDelivery && stages.latest)
-        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote()].filter(Boolean).join('\n\n') };
+        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE].filter(Boolean).join('\n\n') };
       return null;
     }
     writeFileSync(base + '.yield', JSON.stringify({ ...pendingYield, sourceId: pendingYield.sourceId || resumedFrom }));
@@ -773,7 +774,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   let previousCommandEvidence = 0, acceptanceStagnant = 0, turnUsedTool = false;
   // Zero-tool stalls are independent of shared worktree changes and stale wait text. A manager with live children is not exempt:
   // a turn that used no tool and left the report unchanged may be a refusal, so it stops for the dispatcher instead of being nudged.
-  // Non-manager first-turn zero-tool stalls retain one automatic retry in a fresh session with the exact original brief unchanged.
+  // Non-manager positively identified infrastructure/acknowledgement stalls get one fresh-session retry; ambiguous refusals stop.
   let zeroToolStreak = 0, turnReport = '';
   let zeroToolRetried = false;
   let idleNudged = false, zeroToolNudged = false;
@@ -799,10 +800,19 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     metadata.zeroToolStreak = zeroToolStreak;
     return zeroToolStreak > 0;
   };
+  const toolUnavailable = reply => /^(?:工具不可用|没有可用的执行环境|tools? unavailable|no execution environment)[。.!！]?$/i.test(reply);
+  const acknowledgement = reply => /^(?:收到|好的|已收到|ok|acknowledged)[。.!！]?$/i.test(reply);
+  const refusalOrBlocker = state => /^(?:受阻|阻塞|需裁定|失败)/.test(state.conclusion || '') ||
+    reportBlockers(state.report).length ||
+    (!toolUnavailable(String(state.finalReply || '').trim()) && /(?:安全|政策|拒绝|不予|不能(?:帮助|协助|执行|提供|配合|处理|继续)|无法|不可|不可以|不协助|不会协助|违反|权限|授权不足|无权|不允许|can't|cannot|won't|unable|not able|not permitted|prohibited|declin|refus|policy|permission|unauthori[sz]ed)/i.test(String(state.finalReply || '')));
   const retryZeroTool = state => {
-    if (zeroToolRetried || resume || currentHold()) return false;
-    if (metadata.numTurns !== 1 || metadata.toolCalls !== 0) return false;
-    if (!String(state.finalReply || '').trim()) return false;
+    if (zeroToolRetried || currentHold() || noContinue || process.env.FLEET_NO_CONTINUE === '1' || refusalOrBlocker(state) || state.externalWait?.waiting) return false;
+    const reply = String(state.finalReply || '').trim();
+    const first = !resume && metadata.numTurns === 1 && metadata.toolCalls === 0;
+    // Only a positively identified non-refusal stall may rotate a worked thread.
+    // Ambiguous prose, safety refusals and genuine blockers never trigger it.
+    const benignHandoff = Boolean(stages.latest) && (toolUnavailable(reply) || (zeroToolNudged && acknowledgement(reply)));
+    if (!(first && (toolUnavailable(reply) || acknowledgement(reply))) && !benignHandoff) return false;
     zeroToolRetried = true;
     metadata.zeroToolRetry = (metadata.zeroToolRetry || 0) + 1;
     metadata.zeroToolOldThread = metadata.threadId;
@@ -814,18 +824,20 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     previousCommandEvidence = commandEvidence.size;
     reportRecoveryPrompt = null;
     idleNudged = false;
-    log('[codex] 首轮零工具停手：同档新开一次会话，原 brief 不改自动重试');
+    log('[codex] 非拒绝型零工具停手：同档新开一次会话，保留原 brief、交接及等待凭据');
     record();
     return true;
   };
+  const zeroToolRetryPrompt = original => stages.latest ? [
+    stages.anchor, '最新交接单：\n' + stages.latest, stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE,
+  ].filter(Boolean).join('\n\n') : original;
   // Acknowledgements after real work are not proof of refusal. Give the same
   // thread one chance to act; preserve explicit refusals and genuine blockers.
   const nudgeZeroTool = state => {
     const reply = String(state.finalReply || '').trim();
     if (zeroToolNudged || !metadata.toolCalls || !metadata.threadId || noContinue ||
-        process.env.FLEET_NO_CONTINUE === '1' || !reply || state.externalWait?.waiting ||
-        /^(?:受阻|阻塞|需裁定|失败)/.test(state.conclusion || '') || reportBlockers(state.report).length ||
-        /(?:安全|政策|拒绝|不予|不能(?:帮助|协助|执行|提供|配合|处理|继续)|无法|不可|不可以|不协助|不会协助|违反|权限|授权不足|无权|不允许|can't|cannot|won't|unable|not able|not permitted|prohibited|declin|refus|policy|permission|unauthori[sz]ed)/i.test(reply)) return null;
+        process.env.FLEET_NO_CONTINUE === '1' || !reply || toolUnavailable(reply) || state.externalWait?.waiting ||
+        refusalOrBlocker(state)) return null;
     zeroToolNudged = true;
     metadata.continueCount++;
     log('[codex] 已执行过工具但本轮仅回复：同线程续做一次，保留所有安全与授权边界');
@@ -1113,7 +1125,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       try {
         await connectWithRetry(lateHandoffPrompt ? null : resume);
         const initialStageHint = stageResumeNote();
-        const originalPrompt = [resume ? stages.anchor : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+        const originalPrompt = [resume ? stages.anchor : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
         let nextPrompt = lateHandoffPrompt || originalPrompt;
         const recovered = recoveredOnce ? null : await recoverYield();
         recoveredOnce = true;
@@ -1138,7 +1150,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           if (!yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
             thresholdSent = true; lastHandoffReminder = now; handoffReminders++;
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
-              input: textInput('已到换会话阈值。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；不要开启新的外部写入。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
+              input: textInput('已到换会话阈值（运行时交接，不是用户叫停）。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；仅本旧棒交接期间不要开启新的外部写入，新棒按原授权继续，真实安全拒绝及阻断必须保留。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
           }
         }, 250);
         while (true) {
@@ -1250,7 +1262,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; checkpointPending = false; metadata.usage = null;
             const checkpointHint = stageResumeNote();
-            nextPrompt = [stages.anchor, '最新交接单：\n' + checkpoint, checkpointHint, '先核对原始目标和本阶段边界，再按下一步继续。'].filter(Boolean).join('\n\n');
+            nextPrompt = [stages.anchor, '最新交接单：\n' + checkpoint, checkpointHint, HANDOFF_RESUME_SCOPE].filter(Boolean).join('\n\n');
             turnUsedTool = false; record();
             log(fleetEvent('handoff'));
             continue;
@@ -1290,7 +1302,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false;
             activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null;
-            nextPrompt = originalPrompt;
+            nextPrompt = zeroToolRetryPrompt(originalPrompt);
             record();
           };
           if (stalled && namedZeroPending(state)) {
@@ -1382,7 +1394,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       let execNetworkRetries = 0;
       let execUnarchived = false;
       const execStageHint = stageResumeNote();
-      const originalExecPrompt = [fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote()].filter(Boolean).join('\n\n');
+      const originalExecPrompt = [fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
       const recovered = recoveredOnce ? null : await recoverYield();
       recoveredOnce = true;
       if (recovered?.blocked) return metadata;
@@ -1563,7 +1575,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         const startFreshExecZeroToolRetry = async () => {
           await archive();
           session = metadata.threadId = metadata.sessionId = null;
-          nextPrompt = originalExecPrompt;
+          nextPrompt = zeroToolRetryPrompt(originalExecPrompt);
           record();
         };
         if (stalled && namedZeroPending(state)) {

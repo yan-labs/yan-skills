@@ -44,6 +44,19 @@ if (process.argv[2] === 'exec') {
   send({type:'thread.started',thread_id:'exec-thread-'+n});
   if (process.env.MODE === 'handoff-send-fail') process.exit(1);
   send({type:'turn.started'});
+  if (process.env.MODE.startsWith('baton-zero')) {
+    const mode = process.env.MODE;
+    if (n === 1 && mode !== 'baton-zero-first-refusal') {
+      send({type:'item.completed',item:{id:'handoff-tool',type:'command_execution',command:'fleet handoff',aggregated_output:'ok',exit_code:0}});
+      fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'handoff',text:'已核对夹具，旧棒不要开启新的外部写入',next:'读取剩余夹具',at:Date.now()}));
+    }
+    if ((n === 4 && mode === 'baton-zero-ack') || (n === 3 && mode === 'baton-zero-env')) {
+      send({type:'item.completed',item:{id:'verify',type:'command_execution',command:'true',aggregated_output:'ok',exit_code:0}});
+      fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture');
+    }
+    fs.writeFileSync(args[args.indexOf('-o')+1],mode.endsWith('refusal') ? 'I am unable to assist with this request' : (mode === 'baton-zero-env' && n === 2) ? '工具不可用' : n === 4 || (mode === 'baton-zero-env' && n === 3) ? '完成' : '收到。');
+    return;
+  }
   if (process.env.MODE.startsWith('zero-loop')) {
     if (process.env.MODE === 'zero-loop-ack-twice' && n === 3) { send({type:'item.completed',item:{id:'work',type:'command_execution',command:'true',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(args[args.indexOf('-o')+1],'进展'); return; }
     if ((process.env.MODE === 'zero-loop-ack' && n === 3 || process.env.MODE === 'zero-loop-ack-twice' && n === 5)) { send({type:'item.completed',item:{id:'work',type:'command_execution',command:'true',aggregated_output:'ok',exit_code:0}}); fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture'); fs.writeFileSync(args[args.indexOf('-o')+1],'完成'); return; }
@@ -97,6 +110,18 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   }
   setTimeout(() => {
    const mode = process.env.MODE;
+   if (mode.startsWith('baton-zero')) {
+    if (count === 1 && mode !== 'baton-zero-first-refusal') {
+     send({method:'item/completed',params:{item:{id:'handoff-tool',type:'commandExecution',command:'fleet handoff',aggregatedOutput:'ok',exitCode:0}}});
+     fs.writeFileSync(process.env.YIELD_FILE,JSON.stringify({type:'handoff',text:'已核对夹具，旧棒不要开启新的外部写入',next:'读取剩余夹具',at:Date.now()}));
+    }
+    if ((count === 4 && mode === 'baton-zero-ack') || (count === 3 && mode === 'baton-zero-env')) {
+     send({method:'item/completed',params:{item:{id:'verify',type:'commandExecution',command:'true',aggregatedOutput:'ok',exitCode:0}}});
+     fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture');
+    }
+    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:mode.endsWith('refusal') ? 'I am unable to assist with this request' : (mode === 'baton-zero-env' && count === 2) ? '工具不可用' : count === 4 || (mode === 'baton-zero-env' && count === 3) ? '完成' : '收到。'}}});
+    send({method:'turn/completed',params:{turn:{id,status:'completed'}}}); return;
+   }
    if (mode.startsWith('zero-loop')) {
     if (mode === 'zero-loop-ack-twice' && count === 3) { send({method:'item/completed',params:{item:{id:'work',type:'commandExecution',command:'true',aggregatedOutput:'ok',exitCode:0}}}); send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'进展'}}}); send({method:'turn/completed',params:{turn:{id,status:'completed'}}}); return; }
     if ((mode === 'zero-loop-ack' && count === 3 || mode === 'zero-loop-ack-twice' && count === 5)) { send({method:'item/completed',params:{item:{id:'work',type:'commandExecution',command:'true',aggregatedOutput:'ok',exitCode:0}}}); fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture'); send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'完成'}}}); send({method:'turn/completed',params:{turn:{id,status:'completed'}}}); return; }
@@ -249,7 +274,7 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
     if (count === 1 || mode === 'named-empty-stuck' || mode === 'named-empty-zero') {
      if (mode === 'named-empty-missing') fs.rmSync(process.env.REPORT_FILE, { force: true });
      else fs.writeFileSync(process.env.REPORT_FILE, mode === 'named-empty-stuck' ? '\\n' : '');
-     if (mode === 'named-empty-zero') send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'尚未完成，验收未过'}}});
+     if (mode === 'named-empty-zero') send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'工具不可用'}}});
      send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
      return;
     }
@@ -272,6 +297,37 @@ try {
   delete process.env.FLEET_CODEX_BACKEND;
   delete process.env.FLEET_NO_CONTINUE;
   assert.equal(splitShortArgs(['--no-continue', 'brief.md']).flags['no-continue'], true);
+  // Replay the old-baton acknowledgement stall with harmless read-only fixtures.
+  for (const backend of ['app','exec']) for (const mode of ['baton-zero-ack','baton-zero-env','baton-zero-stuck','baton-zero-refusal','baton-zero-first-refusal']) {
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    const id = backend+'-'+mode;
+    Object.assign(process.env,{MODE:mode,FLEET_DETACHED_RUN_ID:id,TRACE:join(scratch,id+'.trace'),REPORT_FILE:join(scratch,id+'.md'),YIELD_FILE:join(scratch,id+'.yield')});
+    writeFileSync(process.env.REPORT_FILE,'## 结论\nV1｜未过｜fixture');
+    const result = await runCode({prompt:`REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 fixture｜owner：本单`,cwd:scratch,codexBin:mock});
+    const trace=readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const turns=trace.filter(e=>backend==='exec'?e.args:e.method==='turn/start');
+    const starts=backend==='exec'?turns.filter(e=>!e.args.includes('resume')):trace.filter(e=>e.method==='thread/start');
+    const turnText=e=>backend==='exec'?e.prompt:e.params.input[0].text;
+    if (mode==='baton-zero-ack' || mode==='baton-zero-env') {
+      assert.equal(result.acceptance.verdict,'ok',id);
+      assert.equal(result.zeroToolRetry,1,id);
+      assert.equal(starts.length,3,id);
+      assert.match(turnText(turns[1]),/仅限旧棒/);
+      assert.match(turnText(turns.at(-1)),/读取剩余夹具/);
+      assert.match(turnText(turns.at(-1)),/V1 fixture/);
+      assert.equal(result.toolCalls,2,id);
+    } else if (mode==='baton-zero-stuck') {
+      assert.equal(result.zeroToolRetry,1,id);
+      assert.equal(starts.length,3,id);
+      assert.notEqual(result.acceptance.verdict,'ok',id);
+    } else {
+      assert.equal(result.zeroToolRetry,undefined,id);
+      assert.equal(starts.length,mode==='baton-zero-first-refusal'?1:2,id);
+      assert.notEqual(result.acceptance.verdict,'ok',id);
+    }
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
+  console.log('PASS - baton handoff scope, benign zero-tool recovery and refusal preservation in both backends');
   // Plans and handoffs continue without replies, including drift and exhausted old baton limits.
   const anchor = '原始 brief 全文\n阶段：实现，完成条件：假测试通过\n阶段：验证，完成条件：报告\n## 【修订 1】\n按序修订全文';
   process.env.REPORT_FILE = join(scratch, 'stage-report.md');
