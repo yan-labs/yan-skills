@@ -47,7 +47,7 @@ function loadSkillEnv() {
 }
 loadSkillEnv();
 
-export const DEFAULT_DASHBOARD = process.env.TOOLS_SHARE_DOMAIN ? `https://dash.${process.env.TOOLS_SHARE_DOMAIN}/zh-Hans/#/page/m/home` : '';
+export const DEFAULT_DASHBOARD = process.env.TOOLS_SHARE_DOMAIN ? `https://dash.${process.env.TOOLS_SHARE_DOMAIN}/zh/#/page/m/home` : '';
 
 export const TOOLS = {
   similarweb: { label: /PRO\s*全球版|similarweb/i, origin: process.env.TOOLS_SHARE_DOMAIN ? `sim.${process.env.TOOLS_SHARE_DOMAIN}` : '', name: 'Similarweb PRO', tokenEnv: 'SIM_GMITM' },

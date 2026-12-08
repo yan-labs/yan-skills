@@ -99,7 +99,7 @@ test('restarts are bounded: one probe, at most one close per attempt, no self-re
 });
 
 test('a session parked off the tool origin still falls through to the full launch, without a close', async () => {
-  const s = fakeSession({ url: 'https://dash.proxy.example.com/zh-Hans/#/page/m/home' });
+  const s = fakeSession({ url: 'https://dash.proxy.example.com/zh/#/page/m/home' });
   const got = await attemptToolSessionReuse({ ...s, origin: ORIGIN, windowMode: 'foreground' });
   assert.equal(got.reused, false);
   assert.equal(got.closed, false);
