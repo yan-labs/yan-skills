@@ -619,6 +619,7 @@ export async function batchBrowser(session, commands, options = {}) {
     catch { route = resolveBackend({ requested: backendRequested, eligible: true, url, commands, egoAvailable: false,
       toolsShareDomain: options.env?.TOOLS_SHARE_DOMAIN || process.env.TOOLS_SHARE_DOMAIN }); }
   }
+  options.onBackend?.(route);
   if (route.backend === 'ego') {
     const started = Date.now();
     try {
