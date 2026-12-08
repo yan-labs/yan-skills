@@ -615,8 +615,8 @@ export async function batchBrowser(session, commands, options = {}) {
   let route = resolveBackend({ requested: backendRequested, eligible: options.egoEligible === true, allowedHosts: options.egoAllowedHosts, url, commands,
     toolsShareDomain: options.env?.TOOLS_SHARE_DOMAIN || process.env.TOOLS_SHARE_DOMAIN });
   if (route.backend === 'ego') {
-    try { await run('ego-browser', ['--version'], { timeoutMs: 5_000 }); }
-    catch { route = resolveBackend({ requested: backendRequested, eligible: true, url, commands, egoAvailable: false,
+    try { await run('ego-browser', ['nodejs', '-e', 'await listTaskSpaces();'], { timeoutMs: 5_000, env: options.env }); }
+    catch { route = resolveBackend({ requested: backendRequested, eligible: true, allowedHosts: options.egoAllowedHosts, url, commands, egoAvailable: false,
       toolsShareDomain: options.env?.TOOLS_SHARE_DOMAIN || process.env.TOOLS_SHARE_DOMAIN }); }
   }
   options.onBackend?.(route);
