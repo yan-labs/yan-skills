@@ -132,6 +132,10 @@ function writeYieldLocked(id, entry) {
   validId(id);
   let reviewRequestId;
   if (entry.type === 'park') {
+    if (entry.askId && (entry.until !== 'reply' || !/^[\w-]+$/.test(entry.askId) ||
+        !readFileSync(pathFor(id, 'asks'), 'utf8').split('\n').some(line => {
+          try { return JSON.parse(line).id === entry.askId; } catch { return false; }
+        }))) throw new Error('reply 的 --ask 必须是本任务的完整信号 ID。');
     validateCondition(entry.until);
     const bind = condition => {
       if (condition.startsWith('all:') || condition.startsWith('any:')) {
@@ -349,7 +353,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   }
   if (condition === 'reply') {
     if (replies.length) return { status: 'done', text: replies.join('\n\n') };
-    const waiting = unconsumedReplies(id);
+    const waiting = unconsumedReplies(id, entry.askId);
     return waiting.length ? { status:'done', reason:'prior-reply', text:waiting.map(row => row.text).join('\n\n'), messageIds:waiting.map(row => row.id) } : null;
   }
   const index = condition.indexOf(':'), kind = condition.slice(0, index), value = condition.slice(index + 1);

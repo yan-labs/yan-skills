@@ -59,9 +59,10 @@ export function acknowledgeMail(id, runId) {
   mark(base + '.ack', runId);
 }
 
-export function unconsumedReplies(runId) {
+export function unconsumedReplies(runId, askId) {
+  if (!askId) return [];
   return deferredMessages().filter(row => row.waitReceiptVersion === 1 && row.state === 'acknowledged' &&
-    row.claimedBy === runId && !owner(join(runsDir(), 'deferred-mail', row.id + '.wait')));
+    row.claimedBy === runId && row.askId === askId && !owner(join(runsDir(), 'deferred-mail', row.id + '.wait')));
 }
 
 export function consumeReply(id, runId) {

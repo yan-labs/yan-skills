@@ -74,7 +74,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet signal --kind resource|decision|challenge "说明"
   fleet review-request --repo owner/repo --range base..head [--range base..head] --focus "重点"
   fleet heavy [--gcp] -- <命令> [参数]
-  fleet park --until <条件> --timeout 2h --item V1 --say <醒来做什么>
+  fleet park --until <条件> --timeout 2h --item V1 --say <醒来做什么> [--ask <完整信号ID>]
   fleet blocked --need auth|input|access --what <缺口> --tried <查过哪里> --who <谁能给>
   fleet ask --kind help|shared|decision "问题" [--wait] [--timeout 30m]
   fleet plan --file <阶段计划>   每行范围与完成条件，提交后自动继续
@@ -834,7 +834,7 @@ async function main() {
         const { flags, positionals } = splitShortArgs(rest);
         const id = currentRun(flags);
         const result = command === 'ask' ? ask(id, { kind: flags.kind, text: positionals.join(' '), wait: flags.wait, timeout: flags.timeout })
-          : writeYield(id, command === 'plan' ? { type: 'plan', text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'handoff' ? { type: 'handoff', next: flags.next, text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'park' ? { type: 'park', until: flags.until, timeout: flags.timeout, item: flags.item, say: flags.say }
+          : writeYield(id, command === 'plan' ? { type: 'plan', text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'handoff' ? { type: 'handoff', next: flags.next, text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'park' ? { type: 'park', until: flags.until, timeout: flags.timeout, item: flags.item, say: flags.say, askId: flags.ask }
             : { type: 'blocked', need: flags.need, what: flags.what, tried: flags.tried, who: flags.who });
         console.log(JSON.stringify(result));
         break;
