@@ -210,9 +210,9 @@
     "maxOutputTokens": 16000
   },
   "apily-argon": {
-    "description": "Apily owner 专用路由 gemini-4-argon",
+    "description": "兼容旧名称：Argon 已退役，使用 Gemini 4 Neon。新任务用 apily-neon。",
     "baseURL": "https://app.apily.ai",
-    "model": "gemini-4-argon",
+    "model": "gemini-4-neon",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
     "maxOutputTokens": 16000
@@ -221,6 +221,46 @@
     "description": "Apily owner 专用路由 gemini-3.8-flash",
     "baseURL": "https://app.apily.ai",
     "model": "gemini-3.8-flash",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-copy": {
+    "description": "Apily internal 路由：gemini-4-neon。",
+    "baseURL": "https://app.apily.ai",
+    "model": "gemini-4-neon",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-bulk": {
+    "description": "Apily internal 路由：gemini-3.8-flash。",
+    "baseURL": "https://app.apily.ai",
+    "model": "gemini-3.8-flash",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-research": {
+    "description": "Apily internal 路由：grok-4.7。",
+    "baseURL": "https://app.apily.ai",
+    "model": "grok-4.7",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-gpt-sol": {
+    "description": "Apily internal 路由：gpt-6-sol。",
+    "baseURL": "https://app.apily.ai",
+    "model": "gpt-6-sol",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-deepseek": {
+    "description": "Apily internal 路由：deepseek-v4.1-flash。",
+    "baseURL": "https://app.apily.ai",
+    "model": "deepseek-v4.1-flash",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
     "maxOutputTokens": 16000

@@ -73,8 +73,8 @@ export function parseTrailer(text) {
 
 export function executorOf(model = '', resolved = '') {
   const m = `${model} ${resolved}`;
-  if (/^kollab-gateway-research/.test(m)) return 'grok-api';
-  if (/^kollab-gateway-gpt/.test(m)) return 'openai-api';
+  if (/^(?:kollab-gateway|apily)-research/.test(m)) return 'grok-api';
+  if (/^(?:kollab-gateway|apily)-gpt/.test(m)) return 'openai-api';
   if (/terra/.test(m)) return 'terra';
   if (/luna/.test(m)) return 'luna';
   if (/astra/.test(m)) return 'astra';
@@ -88,8 +88,8 @@ export function executorOf(model = '', resolved = '') {
   return String(model) || 'unknown';
 }
 
-const NON_TOOL_ROUTES = new Set(['agy', 'jev', 'kollab-gateway-copy', 'kollab-gateway-bulk']);
-const REFUSAL_NON_TOOL_ROUTES = new Set([...NON_TOOL_ROUTES, 'kollab-gateway-research']);
+const NON_TOOL_ROUTES = new Set(['agy', 'jev', 'kollab-gateway-copy', 'kollab-gateway-bulk', 'apily-copy', 'apily-bulk']);
+const REFUSAL_NON_TOOL_ROUTES = new Set([...NON_TOOL_ROUTES, 'kollab-gateway-research', 'apily-research']);
 const REFUSAL_NON_REFUSAL_REASONS = new Set([
   'quota', 'capacity', 'auth', 'env-tool', 'env-location', 'network', 'timeout',
   'stopped', 'external-wait', 'zombie', 'program-bug', 'empty-result', 'unknown',

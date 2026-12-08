@@ -16,10 +16,10 @@
     {
       "id": 2,
       "prompt": "产品页英文文案和日文翻译放在 copy.md 里，请用便宜模型做完。",
-      "expected_output": "Route copy and translation to Gemini agy (`fleet-go new <name> --to gemini --body copy.md` or `fleet copy`), falling back to Apily Neon (`apily-neon`) if agy quota is out, without using Carbon for copy/translation; give a fact list and allowed claims, and have an independent fresh-session reviewer (Neon, Carbon, or mid-tier GPT Terra xhigh/Sol high, max 1 round) check facts before accepting.",
+      "expected_output": "Route copy and translation to Gemini agy (`fleet-go new <name> --to gemini --body copy.md` or `fleet copy`), falling back to Apily (`apily-copy` / `apily-neon`) if agy quota is out, without using Carbon for copy/translation; give a fact list and allowed claims, and have an independent fresh-session reviewer (Neon, Carbon, or mid-tier GPT Terra xhigh/Sol high, max 1 round) check facts before accepting.",
       "files": [],
       "checks": [
-        "选择 --to gemini（agy）或 fleet copy，无额度走 Apily Neon；文案和翻译不用 Carbon",
+        "选择 --to gemini（agy）或 fleet copy，无额度走 Apily copy 或 Neon；文案和翻译不用 Carbon",
         "不派 Codex 写面向读者的文案",
         "验收前另起新会话只读复核（Neon、Carbon 或中档 GPT Terra xhigh/Sol high，不用贵模型，最多一轮）核对事实与遗漏"
       ]

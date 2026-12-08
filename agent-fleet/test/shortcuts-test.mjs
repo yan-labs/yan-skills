@@ -26,6 +26,7 @@ try {
   assert(prepareCopyPrompt({friendlyModel: 'apily-flash', prompt: '文案'}).includes('COPY VOICE'), 'Flash 文案路由注入语气');
   assert(prepareCopyPrompt({friendlyModel: 'apily-flash', prompt: '文案', noVoice: true}) === '文案', 'Flash 可显式跳过语气');
   assert(prepareCopyPrompt({friendlyModel: 'apily-neon', prompt: '文案', copyVoice: true}).includes('COPY VOICE'), '明确文案任务注入语气');
+  assert(prepareCopyPrompt({friendlyModel: 'apily-copy', prompt: '文案'}).includes('COPY VOICE'), 'Apily copy 注入文案语气');
   const ambition = '## 许愿式高目标\nmake this 100x faster';
   assert(withAmbition('任务', ambition) === `任务\n\n${ambition}`, '直接派单默认附加许愿块');
   assert(withAmbition('任务', ambition, true) === '任务', '显式关闭许愿块');
@@ -37,6 +38,9 @@ try {
   const models = JSON.parse(readFileSync(join(root, 'models.config.json'), 'utf8'));
   assert(models['kollab-gateway-argon'].model === 'gemini-4-neon', '已弃用别名指向 Neon');
   assert(models['kollab-gateway-neon'].model === 'gemini-4-neon', 'Neon 网关路由');
+  for (const [route, model] of Object.entries({'apily-copy':'gemini-4-neon','apily-bulk':'gemini-3.8-flash','apily-research':'grok-4.7','apily-gpt-sol':'gpt-6-sol','apily-deepseek':'deepseek-v4.1-flash','apily-argon':'gemini-4-neon'})) {
+    assert(models[route].model === model && models[route].baseURL === 'https://app.apily.ai' && models[route].apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY', `${route} 配置正确`);
+  }
   const brief = join(scratch, 'brief.md');
   writeFileSync(brief, '来自文件的任务');
   for (const [alias, model] of Object.entries({

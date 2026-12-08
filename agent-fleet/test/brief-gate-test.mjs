@@ -142,6 +142,10 @@ try {
     assert.match(down.stderr, /自动选 Gemini（agy）/);
     assert.match(down.stdout, /- 降级：Neon 与中档 GPT 当前都不可用，改由 Gemini（agy） 承担。报告里注明这次是降级。/);
     setOrder([['apily', '停用'], ['codex', '停用'], ['gemini-sub', '停用']]);
+    const last = review('rv-last', 'mk-risky');
+    assert.equal(last.status, 0, last.stderr);
+    assert.match(last.stderr, /自动选 Gemini Neon（Kollab）/);
+    setOrder([['apily', '停用'], ['codex', '停用'], ['gemini-sub', '停用'], ['kollab-gateway', '停用']]);
     const none = review('rv-none', 'mk-risky');
     assert.equal(none.status, 1);
     assert.match(none.stderr, /自动选人失败，顺位里的候选都不可用/);
@@ -194,6 +198,9 @@ try {
     setOrder([['apily', '停用'], ['gemini-sub', '停用']]);
     assert.match(go(['new', 'patrol-sonnet', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n').stderr, /巡检自动选 Claude Sonnet/);
     setOrder([['apily', '停用'], ['gemini-sub', '停用'], ['claude-api', '停用']]);
+    const patrolLast = go(['new', 'patrol-last', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n');
+    assert.match(patrolLast.stderr, /巡检自动选 Gemini Neon（Kollab）/);
+    setOrder([['apily', '停用'], ['gemini-sub', '停用'], ['claude-api', '停用'], ['kollab-gateway', '停用']]);
     const patrolNone = go(['new', 'patrol-none', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n');
     assert.equal(patrolNone.status, 1, '巡检绝不降级到 GPT');
     assert.doesNotMatch(patrolNone.stderr, /GPT/);

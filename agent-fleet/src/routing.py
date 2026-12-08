@@ -24,13 +24,13 @@ CANDIDATES = {
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
 # 独立复核主力：优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus。
-REVIEW_PRIMARY = ('neon', 'neon-kollab', 'sol', 'terra')
-REVIEW_FALLBACK = ('gemini',)
+REVIEW_PRIMARY = ('neon', 'sol', 'terra')
+REVIEW_FALLBACK = ('gemini', 'neon-kollab')
 # 理解意图与外援写 brief：仅 Neon；都不可用由主会话自己做，不派 GPT。
 FRONT = ('neon',)
 FRONT_VENDORS_EXCLUDED = ('openai',)
 # 巡检：Gemini Neon 或 Claude，不派 GPT。
-PATROL = ('neon', 'gemini', 'sonnet')
+PATROL = ('neon', 'gemini', 'sonnet', 'neon-kollab')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
 ESCALATE_AFTER = 2
@@ -96,7 +96,7 @@ def review_chain(maker, risk='normal', failed_rounds=0, front=None):
     复核者与 maker 只需不同会话，同模型另开会话也允许。"""
     escalated = failed_rounds >= ESCALATE_AFTER
     gpt_mid = ['terra', 'sol'] if maker == 'sol' else ['sol', 'terra']
-    chain = ['neon', 'neon-kollab', *gpt_mid, *REVIEW_FALLBACK]
+    chain = ['neon', *gpt_mid, *REVIEW_FALLBACK]
     return list(dict.fromkeys(chain)), escalated
 
 

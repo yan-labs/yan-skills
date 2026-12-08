@@ -41,7 +41,7 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 
 `brief.md` 也可以直接写成任务文本；默认当前目录、不限轮数、安静模式。`--verbose` 显示进度。短命令和模型对应关系见 [skill](skill/SKILL.md)。
 
-`fleet copy` 与 `fleet copy --model apily-flash` 自动原样前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block；文件或块缺失会报错。brief 仍须提供事实清单、禁止项与输出格式。仅纯机械改写可用 `fleet copy brief.md --no-voice`（长命令同样支持）跳过语气块，其他通道保持不变。
+`fleet copy` 默认走 agy 订阅；`fleet copy --model apily-copy` 和 `fleet bulk --model apily-bulk` 可显式走 Apily，Kollab 只作最后备用。`fleet copy` 与 `fleet copy --model apily-copy`、`fleet copy --model apily-flash` 自动原样前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block；文件或块缺失会报错。brief 仍须提供事实清单、禁止项与输出格式。仅纯机械改写可用 `fleet copy brief.md --no-voice`（长命令同样支持）跳过语气块，其他通道保持不变。
 
 ## 失败上报与路由分工指针
 
@@ -132,7 +132,7 @@ Agent 能力去驱动它们的模型——你拿到的不是"一问一答",而�
 | `deepseek-v4.1-flash` | DeepSeek | 同上,`model: "deepseek-flash"` | 同一端点的 V4.1 Flash 稳定别名,快、便宜,适合调研/头脑风暴/大批量任务 |
 | `kimi` | Moonshot(Kimi) | `https://api.moonshot.cn/anthropic`,`Authorization: Bearer` 鉴权 | 官方 Anthropic 兼容端点(中国站)。国际站把 `baseURL` 换成 `https://api.moonshot.ai/anthropic` 即可,鉴权方式不变 |
 | `gemini` | Google | **没有官方端点** | 见下方说明,需要你自备网关 |
-| `apily-neon` / `apily-carbon` / `apily-argon` / `apily-flash` | Apily | `https://app.apily.ai`，Anthropic Messages | 对应 Gemini 4 Neon、Carbon、Argon 和 Gemini 3.8 Flash；专用密钥只从 `~/.config/agent-fleet/apily.env` 读取 |
+| `apily-neon` / `apily-copy` / `apily-bulk` / `apily-research` / `apily-gpt-sol` / `apily-deepseek` | Apily | `https://app.apily.ai`，Anthropic Messages | Neon、Neon、3.8 Flash、Grok 4.7、GPT 6 Sol、DeepSeek V4.1 Flash；专用密钥只从 `~/.config/agent-fleet/apily.env` 读取；`apily-argon` 兼容名走 Neon |
 | `kollab-gateway-*` | Kollab | 历史显式路由 | 留供旧任务使用，不参与新任务默认选人 |
 | `jev` | Typesafe(JEV / System One) | `https://api.typesafe.ai/v1/systemone`,`Authorization: Bearer` 鉴权(`protocol: "typesafe-systemone"`,**不是** Anthropic Messages/OpenAI 协议) | ⚠️ **不支持 `run`/`run-many`**——它是结构化决策 API,不生成文本、不支持多轮工具调用,只能用下面「JEV / `judge` 子命令」一节的方式调用 |
 
