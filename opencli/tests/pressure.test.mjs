@@ -12,13 +12,19 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import {
   assessPressure, atLimit, scrubUrl, ownerOf, siteOf, normalizeSessions,
-  renderText, gatherLocks, formatDuration, EXIT_CODES, QUOTA_TAB_LIMIT,
+  renderText, gatherLocks, formatDuration, EXIT_CODES, QUOTA_TAB_LIMIT, includeEgoStatus,
 } from '../scripts/pressure.mjs';
 
 process.env.TOOLS_SHARE_DOMAIN = 'proxy.example.com';
 
 const SUFFIX = 'convabc123';
 const mine = (base) => `${base}-${SUFFIX}`;
+test('ego listing is informational and does not change the quota verdict', () => {
+  const report = { verdict: 'go', reasons: ['没有到线的配额站，也没有活着的锁'], actions: ['go'] };
+  assert.deepEqual(includeEgoStatus(report, { ok: false, list: null }), { ...report, egoSpaces: { ok: false, list: null } });
+  assert.equal(includeEgoStatus(report, { ok: true, list: [] }).verdict, 'go');
+  assert.equal(includeEgoStatus({ ...report, verdict: 'wait' }, { ok: false }).verdict, 'wait');
+});
 const tab = (session, url = '') => ({ session, url });
 const idle = (tool) => ({ tool, held: false, pid: null, startedAt: null, heldMs: null, alive: null, path: `/tmp/${userInfo().username}-tools-share-${tool}.lock`, kind: 'tool' });
 const heldBy = (tool, pid, alive, heldMs = 223_000) => ({ tool, held: true, pid, startedAt: '2026-08-28T10:00:00.000Z', heldMs, alive, path: `/tmp/${userInfo().username}-tools-share-${tool}.lock`, kind: 'tool' });

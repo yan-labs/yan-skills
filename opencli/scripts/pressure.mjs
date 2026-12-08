@@ -76,7 +76,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  QUOTA_SITES, quotaSiteOf, defaultSession, opencli, firstJson, parseFlags, printJson,
+  QUOTA_SITES, quotaSiteOf, defaultSession, opencli, run, firstJson, parseFlags, printJson,
 } from './opencli-core.mjs';
 
 /* ------------------------------------------------------------------ *
@@ -249,7 +249,7 @@ export function assessPressure({
   }
   if (verdict === 'go') {
     reasons.push('没有到线的配额站，也没有活着的锁');
-    actions.push('→ 可以动手。配额站仍然走固定会话名 + `openAndExtract` 的原子 batch，采集写成顺序循环。');
+    actions.push('→ 配额站使用固定会话名并由调用方持锁，采集写成顺序循环。');
   }
 
   return { verdict, sessionsOk, tabs, locks, saturated, reasons, actions, tabLimit };
@@ -284,6 +284,21 @@ export async function gatherSessions() {
     return { ok: true, list: firstJson(out.stdout) };
   } catch (error) {
     return { ok: false, error: `会话列表不是合法 JSON：${String(error?.message || error)}` };
+  }
+}
+
+// Names are reported only for our own convention; other task details and URLs
+// may belong to unrelated work. This is observation, not a cross-browser lock.
+export async function gatherEgoSpaces() {
+  try {
+    const output = await run('ego-browser', ['nodejs', '-e',
+      'console.log(JSON.stringify((await listTaskSpaces()).filter(s => String(s.name || "").startsWith("oc:")).map(s => ({id:s.id,name:s.name,ownership:s.ownership}))))'], { timeoutMs: 10_000 });
+    const list = firstJson(output.stdout || output.stderr);
+    if (!Array.isArray(list)) throw new Error('invalid space list');
+    return { ok: true, installed: true, list };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ok: true, installed: false, list: [] };
+    return { ok: false, installed: true, list: null };
   }
 }
 
@@ -342,6 +357,9 @@ export async function gatherLocks({ lockRoot = tmpdir(), tool = null, now = Date
 
 export function renderText(report) {
   const lines = [];
+  if (report.egoSpaces) {
+    lines.push(report.egoSpaces.installed === false ? 'ego 未安装' : report.egoSpaces.ok ? `ego oc: 空间 ${report.egoSpaces.list.length} 个（不代表跨浏览器账号互斥）` : 'ego 空间状态未知（不是 0）');
+  }
   const { tabs } = report;
   if (!report.sessionsOk) {
     lines.push('标签页 ??? 个 —— 会话列表拿不到，这不是 0');
@@ -368,6 +386,10 @@ export function renderText(report) {
 
 export const EXIT_CODES = { go: 0, wait: 2, 'stale-lock': 3, unknown: 4 };
 
+export function includeEgoStatus(report, egoSpaces) {
+  return { ...report, egoSpaces };
+}
+
 /* ------------------------------------------------------------------ *
  * CLI
  * ------------------------------------------------------------------ */
@@ -377,11 +399,12 @@ export async function main(argv = process.argv.slice(2)) {
   const tool = typeof flags.tool === 'string' ? flags.tool.toLowerCase() : null;
   const lockRoot = typeof flags['lock-root'] === 'string' ? flags['lock-root'] : tmpdir();
 
-  const [sessions, locks] = await Promise.all([
+  const [sessions, locks, egoSpaces] = await Promise.all([
     gatherSessions(),
     gatherLocks({ lockRoot, tool }),
+    gatherEgoSpaces(),
   ]);
-  const report = assessPressure({ sessions, locks, suffix: currentSuffix() });
+  const report = includeEgoStatus(assessPressure({ sessions, locks, suffix: currentSuffix() }), egoSpaces);
 
   if (flags.json) printJson(report);
   else process.stdout.write(`${renderText(report)}\n`);

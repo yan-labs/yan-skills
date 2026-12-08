@@ -131,7 +131,9 @@ function sessionUsedBy(relScript, args) {
   const line = readFileSync(log, 'utf8').split('\n')
     .find((l) => l.startsWith('browser ') && !/^browser (sessions|cleanup)\b/.test(l));
   assert.ok(line, `${relScript} 没有向 opencli 发出任何 browser 命令——参数表可能过时了，先修参数再谈会话名`);
-  return line.split(/\s+/)[1];
+  const argv = line.split(/\s+/);
+  const sessionIndex = argv.indexOf('--session');
+  return sessionIndex >= 0 ? argv[sessionIndex + 1] : argv[1];
 }
 
 test('每个驱动配额站的脚本都在表里——新增一个就必须在这里表态', () => {

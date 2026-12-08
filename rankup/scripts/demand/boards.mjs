@@ -99,6 +99,7 @@
  *     绝对不要跑 `opencli browser cleanup`，会关掉别人的标签页。
  */
 
+import { resolveBrowserWindowArgs, firstJson } from "../../../opencli/scripts/opencli-core.mjs";
 import { regDomain } from "./_chatgpt_web.mjs";
 import { spawnSync } from "node:child_process";
 import { readFileSync, existsSync, realpathSync } from "node:fs";
@@ -228,7 +229,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 // 会话名纪律见 _lib.sessionName()：绝不能是字面常量，后缀取真正会并发的那个单位。
 
 function opencli(args, timeoutMs = 180000) {
-  const r = spawnSync("opencli", args, { encoding: "utf8", timeout: timeoutMs });
+  const r = spawnSync("opencli", resolveBrowserWindowArgs(args), { encoding: "utf8", timeout: timeoutMs });
   if (r.error) throw new Error(`opencli 调不起来（装了吗？）：${r.error.message}`);
   if (r.status !== 0) {
     throw new Error(`opencli ${args.slice(0, 3).join(" ")} 失败：${(r.stderr || r.stdout || "").trim().slice(-500)}`);
@@ -238,11 +239,7 @@ function opencli(args, timeoutMs = 180000) {
 
 function browserEval(session, code) {
   const out = opencli(["browser", session, "--window", "dedicated", "eval", code]);
-  const i = out.indexOf("{");
-  const j = out.indexOf("[");
-  const start = i < 0 ? j : j < 0 ? i : Math.min(i, j);
-  if (start < 0) return null;
-  return JSON.parse(out.slice(start));
+  return firstJson(out);
 }
 
 /** 打开页面并等它真的 ready；返回最终 URL（跟完重定向后的）。 */

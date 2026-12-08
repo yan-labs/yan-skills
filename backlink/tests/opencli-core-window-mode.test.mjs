@@ -5,9 +5,38 @@
  */
 import { strict as assert } from 'node:assert';
 import test from 'node:test';
+import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, delimiter } from 'node:path';
 import {
-  ALLOWED_WINDOW_MODES, firstJson, normalizeWindowMode, resolveBrowserWindowArgs,
+  ALLOWED_WINDOW_MODES, firstJson, normalizeWindowMode, resolveBrowserWindowArgs, opencli,
 } from '../scripts/opencli-core.mjs';
+
+test('CLI boundary translates legacy windows and preserves native modes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'backlink-cli-boundary-'));
+  const previous = process.env.OPENCLI_ACCESS_LOG;
+  try {
+    const stub = join(dir, 'opencli');
+    await writeFile(stub, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const i = args.indexOf('--window');
+if (i >= 0 && !['foreground', 'background', 'dedicated'].includes(args[i + 1])) process.exit(1);
+console.log(JSON.stringify(args));
+`);
+    await chmod(stub, 0o755);
+    process.env.OPENCLI_ACCESS_LOG = '0';
+    const out = await opencli(['browser', 'fixture-session', '--window', 'isolated', 'eval', '1'], { env: { PATH: `${dir}${delimiter}${process.env.PATH}` } });
+    assert.deepEqual(JSON.parse(out.stdout), ['browser', '--session', 'fixture-session', '--window', 'dedicated', 'eval', '1']);
+    for (const mode of ['active', 'foreground', 'background', 'dedicated']) {
+      const result = await opencli(['browser', 'fixture-session', 'eval', '1'], { windowMode: mode, env: { PATH: `${dir}${delimiter}${process.env.PATH}` } });
+      const args = JSON.parse(result.stdout);
+      assert.equal(args[args.indexOf('--window') + 1], mode === 'active' ? 'dedicated' : mode);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.OPENCLI_ACCESS_LOG; else process.env.OPENCLI_ACCESS_LOG = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('normalizeWindowMode passes through all four opencli-recognised modes', () => {
   for (const mode of ['foreground', 'active', 'background', 'isolated']) {
@@ -74,6 +103,11 @@ test('resolveBrowserWindowArgs: an explicit --window already in args is left com
 test('resolveBrowserWindowArgs: sessions/cleanup are bare subcommands, never get --window spliced in', () => {
   assert.deepEqual(resolveBrowserWindowArgs(['browser', 'sessions', '-f', 'json'], { windowMode: 'active' }), ['browser', 'sessions', '-f', 'json']);
   assert.deepEqual(resolveBrowserWindowArgs(['browser', 'cleanup'], { windowMode: 'active' }), ['browser', 'cleanup']);
+});
+
+test('explicit 2.x session flag remains paired with its value', () => {
+  assert.deepEqual(resolveBrowserWindowArgs(['browser', '--session', 'fixture', 'close']),
+    ['browser', '--window', 'dedicated', '--session', 'fixture', 'close']);
 });
 
 test('firstJson unwraps OpenCLI 2 eval envelopes and preserves older results', () => {

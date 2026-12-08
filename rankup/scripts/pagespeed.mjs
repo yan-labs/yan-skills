@@ -105,6 +105,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { newEvidenceDir, captureScene, writeManifest, msleep } from "./lib-scene.mjs";
+import { resolveBrowserWindowArgs } from "../../opencli/scripts/opencli-core.mjs";
 
 const WEB = "https://pagespeed.web.dev/analysis";
 const OPENCLI = process.env.PAGESPEED_OPENCLI ?? "opencli";
@@ -280,12 +281,23 @@ function defaultSession() {
 }
 
 function cli(session, args, { timeout = 120_000 } = {}) {
-  return execFileSync(OPENCLI, ["browser", session, ...args], {
+  const output = execFileSync(OPENCLI, resolveBrowserWindowArgs(["browser", session, ...args]), {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
     timeout,
   });
+  try {
+    const envelope = JSON.parse(output);
+    if (envelope && typeof envelope === "object" && typeof envelope.ok === "boolean") {
+      if (!envelope.ok) throw new Error(envelope.error?.message || envelope.error?.code || "OpenCLI failed");
+      const data = envelope.data;
+      return typeof data === "string" ? data : JSON.stringify(data ?? null);
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return output;
 }
 
 function openSession(session, url, foreground) {

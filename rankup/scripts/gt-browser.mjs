@@ -113,7 +113,7 @@ function opencliRaw(args, opts = {}) {
   if (args[0] === "browser") {
     args = ["browser", "--session", args[1], ...args.slice(2)];
     const i = args.indexOf("--window");
-    if (i >= 0 && !["foreground", "background"].includes(args[i + 1])) args[i + 1] = "background";
+    if (i >= 0 && !["foreground", "background", "dedicated"].includes(args[i + 1])) args[i + 1] = "background";
   }
   return execFileSync(OPENCLI, args, {
     encoding: "utf8",
@@ -201,14 +201,13 @@ function evidenceScene(dir, session) {
     tag: "final",
     screenshot: (p) => {
       if (!openAttempted) return;
-      execFileSync(OPENCLI, ["browser", session, "screenshot", p], { stdio: ["ignore", "pipe", "pipe"], timeout: 90_000 });
+      opencliRaw(["browser", session, "screenshot", p], { timeout: 90_000 });
     },
     pageText: () => {
       if (!openAttempted) return "";
-      return execFileSync(
-        OPENCLI,
+      return opencliRaw(
         ["browser", session, "eval", "(()=>{try{return document.body?document.body.innerText.slice(0,20000):''}catch(e){return 'PAGE_TEXT_FAILED:'+e}})()"],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 },
+        { timeout: 60_000 },
       );
     },
   });

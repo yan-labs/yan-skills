@@ -129,19 +129,25 @@ export async function main(argv = process.argv.slice(2)) {
   const out = f['out-dir'] ? resolve(String(f['out-dir'])) : null;
   if (out) mkdirSync(out, { recursive: true });
   const results = [];
+  let usedOpencli = false;
   try {
     for (const url of urls) {
       let result;
       try {
-        let page = await openAndExtract(session, url, EXTRACT, { windowMode: 'dedicated', settleSeconds: 4, timeoutMs: 60000 });
+        let page = await openAndExtract(session, url, EXTRACT, {
+          windowMode: 'dedicated', settleSeconds: 4, timeoutMs: 60000,
+          egoEligible: report === 'overview' && ownsSession,
+          egoAllowedHosts: ['app.appfigures.com'],
+          onBackend: ({ backend }) => { if (backend === 'opencli') usedOpencli = true; },
+        });
         if (typeof page === 'string') page = JSON.parse(page);
         result = page.degraded ? { sourceUrl: url, status: page.kind, evidence: page.evidence } : report === 'keywords' ? parseKeywords(page) : parseProfile(page);
         if (!page.degraded && !matchesReportUrl(result.sourceUrl, url)) result.status = 'page_mismatch';
-      } catch (e) { result = { sourceUrl: url, status: 'navigation_or_extract_error', error: e.message }; }
+      } catch (e) { result = { sourceUrl: url, status: 'navigation_or_extract_error', error: e.message, ...(e.egoSpaceId != null ? { egoSpaceId: e.egoSpaceId } : {}) }; }
       results.push(result);
       if (out) writeFileSync(join(out, `${url.match(/app-profile\/(\d+)/)[1]}.json`), JSON.stringify(result, null, 2) + '\n');
     }
-  } finally { if (ownsSession) await closeSession(session); }
+  } finally { if (ownsSession && usedOpencli) await closeSession(session); }
   if (out) writeFileSync(join(out, 'results.json'), JSON.stringify(results, null, 2) + '\n');
   console.log(JSON.stringify(results, null, 2));
   if (results.some(r => !['ok', 'partial', 'not_available'].includes(r.status))) process.exitCode = 2;
