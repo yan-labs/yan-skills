@@ -12,16 +12,26 @@ import {
   ALLOWED_WINDOW_MODES, firstJson, normalizeWindowMode, resolveBrowserWindowArgs, opencli,
 } from '../scripts/opencli-core.mjs';
 
-test('CLI boundary converts legacy session syntax without changing explicit window', async () => {
+test('CLI boundary translates legacy windows and preserves native modes', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'backlink-cli-boundary-'));
   const previous = process.env.OPENCLI_ACCESS_LOG;
   try {
     const stub = join(dir, 'opencli');
-    await writeFile(stub, '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n');
+    await writeFile(stub, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const i = args.indexOf('--window');
+if (i >= 0 && !['foreground', 'background', 'dedicated'].includes(args[i + 1])) process.exit(1);
+console.log(JSON.stringify(args));
+`);
     await chmod(stub, 0o755);
     process.env.OPENCLI_ACCESS_LOG = '0';
     const out = await opencli(['browser', 'fixture-session', '--window', 'isolated', 'eval', '1'], { env: { PATH: `${dir}${delimiter}${process.env.PATH}` } });
-    assert.deepEqual(JSON.parse(out.stdout), ['browser', '--session', 'fixture-session', '--window', 'isolated', 'eval', '1']);
+    assert.deepEqual(JSON.parse(out.stdout), ['browser', '--session', 'fixture-session', '--window', 'dedicated', 'eval', '1']);
+    for (const mode of ['active', 'foreground', 'background', 'dedicated']) {
+      const result = await opencli(['browser', 'fixture-session', 'eval', '1'], { windowMode: mode, env: { PATH: `${dir}${delimiter}${process.env.PATH}` } });
+      const args = JSON.parse(result.stdout);
+      assert.equal(args[args.indexOf('--window') + 1], mode === 'active' ? 'dedicated' : mode);
+    }
   } finally {
     if (previous === undefined) delete process.env.OPENCLI_ACCESS_LOG; else process.env.OPENCLI_ACCESS_LOG = previous;
     await rm(dir, { recursive: true, force: true });

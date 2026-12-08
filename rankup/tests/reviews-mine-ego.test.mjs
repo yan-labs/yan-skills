@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/demand/reviews-mine.mjs', import.meta.url));
 for (const mode of ['success', 'verification', 'fallback', 'session', 'keep', 'multipage']) {
   test(`Trustpilot ${mode} preserves routing and evidence`, () => {
-    const dir = mkdtempSync(path.join(process.env.TMPDIR || '/tmp/ego-first-b01/', 'reviews-test-'));
+    const dir = mkdtempSync(path.join(tmpdir(), 'reviews-test-'));
     try {
       const ego = `#!/bin/sh\nprintf '%s\n' "$3" >> "$TRACE_EGO"\ncase "$3" in\n *'await listTaskSpaces()'*) [ "$MODE" != fallback ]; exit $?;;\n *OPENCLI_EGO_RESULT*) if [ "$MODE" = verification ]; then printf 'OPENCLI_EGO_SPACE=123\\nOPENCLI_EGO_RESULT=[{"cmd":"open","ok":true},{"cmd":"eval","ok":false,"error":"site verification encountered; stopping"}]\\n'; else printf 'OPENCLI_EGO_SPACE=123\\nOPENCLI_EGO_RESULT=[{"cmd":"open","ok":true},{"cmd":"eval","ok":true,"result":{"items":[{"rating":1,"text":"test"}]}}]\\n'; fi;;\nesac\n`;
       writeFileSync(path.join(dir,'ego-browser'),ego,{mode:0o755});

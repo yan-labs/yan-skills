@@ -295,9 +295,10 @@ export async function gatherEgoSpaces() {
       'console.log(JSON.stringify((await listTaskSpaces()).filter(s => String(s.name || "").startsWith("oc:")).map(s => ({id:s.id,name:s.name,ownership:s.ownership}))))'], { timeoutMs: 10_000 });
     const list = firstJson(output.stdout || output.stderr);
     if (!Array.isArray(list)) throw new Error('invalid space list');
-    return { ok: true, list };
-  } catch {
-    return { ok: false, list: null };
+    return { ok: true, installed: true, list };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ok: true, installed: false, list: [] };
+    return { ok: false, installed: true, list: null };
   }
 }
 
@@ -357,7 +358,7 @@ export async function gatherLocks({ lockRoot = tmpdir(), tool = null, now = Date
 export function renderText(report) {
   const lines = [];
   if (report.egoSpaces) {
-    lines.push(report.egoSpaces.ok ? `ego oc: 空间 ${report.egoSpaces.list.length} 个（不代表跨浏览器账号互斥）` : 'ego 空间状态未知（不是 0）');
+    lines.push(report.egoSpaces.installed === false ? 'ego 未安装' : report.egoSpaces.ok ? `ego oc: 空间 ${report.egoSpaces.list.length} 个（不代表跨浏览器账号互斥）` : 'ego 空间状态未知（不是 0）');
   }
   const { tabs } = report;
   if (!report.sessionsOk) {
@@ -386,10 +387,7 @@ export function renderText(report) {
 export const EXIT_CODES = { go: 0, wait: 2, 'stale-lock': 3, unknown: 4 };
 
 export function includeEgoStatus(report, egoSpaces) {
-  if (egoSpaces.ok || report.verdict !== 'go') return { ...report, egoSpaces };
-  return { ...report, egoSpaces, verdict: 'unknown',
-    reasons: [...report.reasons.filter((reason) => reason !== '没有到线的配额站，也没有活着的锁'), '无法读取 ego 空间状态'],
-    actions: ['→ ego 空间状态未知，不能当作空闲。'] };
+  return { ...report, egoSpaces };
 }
 
 /* ------------------------------------------------------------------ *

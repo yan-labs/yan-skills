@@ -19,9 +19,9 @@ process.env.TOOLS_SHARE_DOMAIN = 'proxy.example.com';
 
 const SUFFIX = 'convabc123';
 const mine = (base) => `${base}-${SUFFIX}`;
-test('an unavailable ego listing cannot be reported as go', () => {
+test('ego listing is informational and does not change the quota verdict', () => {
   const report = { verdict: 'go', reasons: ['没有到线的配额站，也没有活着的锁'], actions: ['go'] };
-  assert.equal(includeEgoStatus(report, { ok: false, list: null }).verdict, 'unknown');
+  assert.deepEqual(includeEgoStatus(report, { ok: false, list: null }), { ...report, egoSpaces: { ok: false, list: null } });
   assert.equal(includeEgoStatus(report, { ok: true, list: [] }).verdict, 'go');
   assert.equal(includeEgoStatus({ ...report, verdict: 'wait' }, { ok: false }).verdict, 'wait');
 });

@@ -95,7 +95,7 @@ const ALLOWED_ONE_SIDED = [
 const KNOWN_DRIFT = [
   { name: 'ALLOWED_WINDOW_MODES', canonicalHash: 'ed9423cfe15c43e6', vendoredHash: '7ef4371357581f90', reason: 'backlink 的历史窗口契约保留 active 和 isolated，不能在本次迁移中改变。' },
   { name: 'resolveBrowserWindowArgs', canonicalHash: '685fe3fdf27ade76', vendoredHash: '3d392d8961712f3b', reason: 'backlink 保留旧窗口参数的构造方式，实际 CLI 边界再转换会话参数。' },
-  { name: 'opencli', canonicalHash: '2d7661becf273fd7', vendoredHash: '74d916bc8310511f', reason: 'backlink 兼容历史位置会话参数并在实际 CLI 边界转换为 2.x 格式。' },
+  { name: 'opencli', canonicalHash: '2d7661becf273fd7', vendoredHash: '63083fec83e567ad', reason: 'backlink 兼容历史位置会话参数并在实际 CLI 边界转换为 2.x 格式。' },
   { name: 'batchBrowser', canonicalHash: '23bde14d8b89bccc', vendoredHash: '9f855d7aaac8634c', reason: 'backlink 保留独立窗口及原有批处理命令契约；后续需统一能力后消除此分叉。' },
 ];
 

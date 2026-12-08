@@ -488,6 +488,13 @@ export async function opencli(args, options = {}) {
       !BARE_BROWSER_SUBCOMMANDS.has(resolved[1])) {
     resolved.splice(1, 1, '--session', resolved[1]);
   }
+  if (resolved[0] === 'browser') {
+    const winIdx = resolved.indexOf('--window');
+    if (winIdx >= 0 && resolved[winIdx + 1] && !['foreground', 'background', 'dedicated'].includes(resolved[winIdx + 1])) {
+      resolved = [...resolved];
+      resolved[winIdx + 1] = 'dedicated';
+    }
+  }
   // Default `state` snapshots to AX (accessibility-tree) format — compact,
   // fewer tokens than the full DOM tree.  Callers can still override with an
   // explicit `--source dom`.
