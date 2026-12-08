@@ -26,7 +26,7 @@ const {deliverSay}=await import('../src/control.mjs');
 for (const condition of ['run:child','review','say','after:2s','file:ready','cmd:sleep 1']) {
   rmSync(join(runs,'parent.inbox'),{force:true});
   process.env.TEST_CONDITION=condition === 'say' ? 'run:child' : condition; try {rmSync(join(dir,'started'));}catch{};
-  writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',taskId:condition==='review'?'maker-line':null,name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
+  writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',taskId:condition==='review'?'maker-line':condition==='say'?'say-line':null,cwd:dir,name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
   writeFileSync(join(dir,'review.brief.json'),JSON.stringify({for:'maker'}));
   writeFileSync(join(runs,'parent.asks'), JSON.stringify({id:'request-1',kind:'review',at:new Date(Date.now()-2000).toISOString(),review:{ranges:['base..'+'b'.repeat(40)]}}));
   const child={review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'request-1',runId:'child',name:'checker',status:'running',detach:true,startedAt:new Date(Date.now()-1000).toISOString(),briefPath:join(dir,'review.brief.md'),reportPath:'/review'};

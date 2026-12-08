@@ -92,6 +92,17 @@ try {
   const condition = `gh-pr:https://github.com/team/repo/pull/3@${deployed}`;
   const observed = await localCondition(condition, {id:'fixture',entry:{at:Date.now()},cwd:fixtureDir});
   assert.deepEqual(observed, {status:'interrupted',reason:'no-required-checks',sha:deployed});
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    const entry = {at: now};
+    assert.equal((await localCondition(condition, {id:'interval',entry,cwd:fixtureDir})).reason, 'no-required-checks');
+    now += 44_999;
+    assert.equal(await localCondition(condition, {id:'interval',entry,cwd:fixtureDir}), null);
+    now += 1;
+    assert.equal((await localCondition(condition, {id:'interval',entry,cwd:fixtureDir})).reason, 'no-required-checks');
+  } finally { Date.now = originalNow; }
 } finally {
   process.env.PATH = oldPath;
   if (oldRuns === undefined) delete process.env.AGENT_FLEET_RUNS_DIR; else process.env.AGENT_FLEET_RUNS_DIR = oldRuns;

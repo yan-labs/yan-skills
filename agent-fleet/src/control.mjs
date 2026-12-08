@@ -148,7 +148,7 @@ function resolvePendingAsk(runId, askId) {
 }
 
 /** say 以 detach 的监督状态判断存活，收件箱始终绑定精确 runId。 */
-export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
+export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAsk } = {}) {
   if (!text) throw new Error('缺少消息。用法: agent-fleet say <run-id|latest> "<消息>"');
   const selected = spec === 'latest' ? collectStatus({ cwd: cwd ?? process.cwd() }).find(row => ['running', 'parked', 'waiting'].includes(row.state))?.runId : spec;
   const runId = resolveRunId(selected && selected !== 'latest' ? resolveDetached(selected, cwd) : spec, cwd);
@@ -170,8 +170,8 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     }
     const resolvedAsk = resolvePendingAsk(runId, askId);
     const forwarded = `（原发给已结束的旧棒 ${runId}${resolvedAsk ? `，答复其信号 ${resolvedAsk.id}` : ''}）\n${text}`;
-    const result = deliverSay(successor, forwarded, { cwd, urgent });
-    if (resolvedAsk && result.delivered) appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: resolvedAsk.id });
+    const result = deliverSay(successor, forwarded, { cwd, urgent, inheritedAsk: resolvedAsk });
+    if (resolvedAsk && result.delivered && !result.messageId) appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: resolvedAsk.id, auditOnly:true });
     return { ...result, redirectedFrom: runId };
   }
   // 没有在跑的接收者时消息落盘保存，同一任务的下一棒启动时认领，不因监督器退出而丢失。
@@ -181,12 +181,13 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
   function enqueue() {
-    const resolvedAsk = resolvePendingAsk(runId, askId);
+    const resolvedAsk = inheritedAsk || resolvePendingAsk(runId, askId);
     const canonicalAskId = resolvedAsk?.id;
-    appendInbox(runId, { type: 'say', text, askId: canonicalAskId, ...(urgent ? { urgent: true } : {}) });
-    if (resolvedAsk && resolvedAsk.ownerId !== runId) {
-      appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: canonicalAskId });
+    const rec = appendInbox(runId, { type: 'say', text, askId: canonicalAskId, askOwnerId: resolvedAsk?.ownerId, ...(urgent ? { urgent: true } : {}) });
+    if (!rec.messageId && resolvedAsk && resolvedAsk.ownerId !== runId) {
+      appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: canonicalAskId, auditOnly:true });
     }
+    return rec.messageId;
   }
   if (detached && (detached.taskId || detached.status !== 'running') && !isLiveRecord(detached)) {
     const resolvedAsk = resolvePendingAsk(runId, askId);
@@ -200,8 +201,8 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
     const state = detachedState(detached);
     if (!['running', 'parked', 'waiting'].includes(state)) return keep(detached);
     if (state === 'parked') {
-      enqueue();
-      return { runId, delivered: true };
+      const messageId = enqueue();
+      return { runId, delivered: true, ...(messageId ? { messageId } : {}) };
     }
     if (!isRecordedProcessAlive(detached.childPid, detached.childCommand)) throw new Error(`任务 ${runId} 的监督器仍在运行，但执行器尚未就绪或已退出，无法投递插话。`);
     // 嵌套 fleet 的历史记录可能覆盖 finished/pid；真正监听此收件箱的是监督器的执行子进程。
@@ -216,8 +217,8 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false } = {}) {
   if (rec.finished || !isRecordedProcessAlive(rec.pid, rec.command)) {
     return keep(detached || rec);
   }
-  enqueue();
-  return { runId, delivered: true, mode: codex ? rec.backend === 'codex-app-server' && !rec.resumeBlocked ? 'steer' : 'resume' : undefined };
+  const messageId = enqueue();
+  return { runId, delivered: true, ...(messageId ? { messageId } : {}), mode: codex ? rec.backend === 'codex-app-server' && !rec.resumeBlocked ? 'steer' : 'resume' : undefined };
 }
 
 function sleep(ms) {

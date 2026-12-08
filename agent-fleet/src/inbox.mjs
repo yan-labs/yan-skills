@@ -18,11 +18,11 @@ export function inboxPath(runId) {
 // Terminal deliveries without a live, verified recipient are retained, never
 // automatically injected as execution instructions. A separate directory keeps
 // these receipts out of the old run inbox and its implicit reply semantics.
-export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidateSha, auth, actions, text }) {
+export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidateSha, auth, actions, text, nonce }) {
   const dir = join(runsDir(), 'deferred-mail');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const safe = redactEvidence(text);
-  const id = createHash('sha256').update(JSON.stringify([runId, taskId ?? null, askId ?? null, candidateSha ?? null, safe])).digest('hex');
+  const id = createHash('sha256').update(JSON.stringify([runId, taskId ?? null, askId ?? null, candidateSha ?? null, safe, ...(nonce ? [nonce] : [])])).digest('hex');
   const target = join(dir, id + '.json');
   const temp = join(dir, randomUUID() + '.tmp');
   const record = { id, runId, taskId: taskId ?? null, baton: baton ?? null, askId: askId ?? null,
@@ -92,7 +92,8 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
     grants(rec.auth) === grants(row.auth) && grants(rec.actions) === grants(row.actions);
   for (const row of pending) {
     let source = all.find(item => item.runId === row.runId);
-    if (!source || alive(source) || !matchesRecipient(source,row) || !matchesRecipient(target,row)) continue;
+    const sameRun = source?.runId === runId;
+    if (!source || (!sameRun && alive(source)) || !matchesRecipient(source,row) || !matchesRecipient(target,row)) continue;
     if (!row.taskId) {
       if (source.taskId) continue;
       const scope = frozenQueueScope(runId);
@@ -119,7 +120,7 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
     if (owner(claim) !== runId && !mark(claim, runId)) continue;
     if (owner(join(runsDir(), 'deferred-mail', row.id + '.ack'))) continue;
     delivered?.add(row.id);
-    onEntry({type:'say', text: '旧棒 ' + row.runId + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
+    onEntry({type:'say', text: (sameRun ? '本棒' : '旧棒 ' + row.runId) + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
       ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
   }
 }
@@ -153,7 +154,7 @@ export function parseInboxLine(line) {
   } catch {
     return null;
   }
-  if (!['say', 'stop', 'ask'].includes(obj?.type)) return null;
+  if (!['say', 'stop', 'ask', 'mail'].includes(obj?.type)) return null;
   const graceRaw = obj.grace;
   const grace = graceRaw === undefined || graceRaw === null ? undefined : Number(graceRaw);
   return {
@@ -174,6 +175,16 @@ export function ensureInbox(runId) {
 /** 追加一条收件箱记录。调用方(say/stop 子命令)用。 */
 export function appendInbox(runId, entry) {
   ensureInbox(runId);
+  let identity;
+  try { identity = JSON.parse(readFileSync(join(runsDir(), runId + '.json'), 'utf8')); } catch { /* legacy inbox */ }
+  if (entry.type === 'say' && identity?.detach && identity.taskId && !entry.auditOnly) {
+    const mail = deferMessage({ runId, taskId: identity.taskId, candidateSha: identity.candidateSha,
+      auth: identity.auth, actions: identity.actions, baton: identity.baton,
+      askId: entry.askId, askOwnerId: entry.askOwnerId, text: entry.text, nonce: randomUUID() });
+    const rec = { type:'mail', messageId:mail.id, at:entry.at ?? new Date().toISOString() };
+    appendFileSync(inboxPath(runId), `${JSON.stringify(rec)}\n`);
+    return rec;
+  }
   const rec = {
     type: entry.type,
     ...(entry.type === 'ask' ? { id: entry.id, runId: entry.runId, kind: entry.kind } : {}),
@@ -240,7 +251,12 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
     const result = readInboxSince(path, offset, leftover);
     offset = result.offset;
     leftover = result.leftover;
-    for (const entry of result.entries) onEntry(entry);
+    for (const entry of result.entries) {
+      if (entry.type === 'mail') {
+        lastMailCheck = Date.now();
+        claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
+      } else onEntry(entry);
+    }
     return result.entries;
   };
 

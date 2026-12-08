@@ -391,7 +391,9 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const path = pathFor(id, probeKey() + '.json');
     const previous = readJSON(path);
     const at = Date.now();
-    if (previous?.start === entry.at && at - previous.at < 120_000) return null;
+    // Leave room for the two bounded gh subprocesses within the two-minute
+    // wake target, rather than spending the entire budget between probes.
+    if (previous?.start === entry.at && at - previous.at < 45_000) return null;
     const state = { start: entry.at, at, head: previous?.start === entry.at ? previous.head : value.match(prCondition)[3] };
     save(path, state);
     const gh = async args => {
