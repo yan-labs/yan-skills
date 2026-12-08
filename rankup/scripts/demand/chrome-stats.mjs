@@ -92,7 +92,7 @@ function parseArgs(argv) {
   const o = {
     list: 'trending-week', path: null, platform: 'chrome',
     minUsers: 0, maxRating: 5, limit: Infinity,
-    session: sessionName('demand-chrome-stats'), keepOpen: false, timeout: 9000, debug: false,
+    session: sessionName('demand-chrome-stats'), explicitSession: false, keepOpen: false, timeout: 9000, debug: false,
     json: false, jsonl: false, out: null, evidenceDir: null, help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -105,7 +105,7 @@ function parseArgs(argv) {
       case '--min-users': o.minUsers = Number(next()); break;
       case '--max-rating': o.maxRating = Number(next()); break;
       case '--limit': o.limit = Number(next()); break;
-      case '--session': o.session = next(); break;
+      case '--session': o.session = next(); o.explicitSession = true; break;
       case '--keep-open': o.keepOpen = true; break;
       case '--timeout': o.timeout = Number(next()); break;
       case '--debug': o.debug = true; break;
@@ -180,7 +180,7 @@ async function main() {
   // 注意：`opencli doctor` 即使桥没连上也照样退出码 0，只是文案里带 [FAIL]——
   // 之前这里 catch 退出码的写法从来没真正生效过。真正的判据在 requireBrowserBridge()
   // 里（认 `[OK] Connectivity`，探测本身失败/超时则放行，不拿它当「没连上」）。
-  const egoOptions = { egoEligible: !o.keepOpen, egoAllowedHosts: ['chrome-stats.com'] };
+  const egoOptions = { egoEligible: !o.keepOpen && !o.explicitSession, egoAllowedHosts: ['chrome-stats.com'] };
   const route = resolveBackend({ requested: process.env.OPENCLI_BACKEND || 'auto', eligible: egoOptions.egoEligible, allowedHosts: egoOptions.egoAllowedHosts, url, commands: [], toolsShareDomain: process.env.TOOLS_SHARE_DOMAIN });
   if (route.backend === 'opencli') requireBrowserBridge();
   initEvidence('chrome-stats', { dir: o.evidenceDir });
