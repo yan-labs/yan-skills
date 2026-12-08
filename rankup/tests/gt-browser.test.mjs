@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -143,6 +143,12 @@ try {
 
   const close = run(["close", "--session", "gt-browser-test"]);
   assert.equal(close.status, 0, close.stderr);
+
+  const calls = (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse);
+  const browserCalls = calls.filter((args) => args[0] === "browser");
+  assert.ok(browserCalls.every((args) => args[1] === "--session" && args[2] === "gt-browser-test"), "所有浏览器调用包括取证都应使用 2.x 会话参数");
+  assert.ok(browserCalls.some((args) => args.includes("screenshot")), "失败现场应尝试截图");
+  assert.ok(browserCalls.some((args) => args.includes("--window") && args[args.indexOf("--window") + 1] === "dedicated"), "保留 dedicated 窗口");
 
   console.log("gt-browser: PASS");
 } finally {

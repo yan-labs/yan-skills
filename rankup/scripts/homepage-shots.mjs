@@ -21,6 +21,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { opencli, firstJson } from "../../opencli/scripts/opencli-core.mjs";
 
 const BROWSER = process.env.AGENT_BROWSER_BIN ?? "agent-browser";
 const PATH_APP = /\/(?:app|chat|workspace|dashboard|login|log-in|signin|sign-in|auth|home|blank)(?:\/|$)/i;
@@ -84,7 +85,7 @@ function browser(options, session) {
     );
   }
   return async (command, args = [], timeout = 60000) => checked(
-    await runCommand("opencli", ["browser", session, "--window", options.window, command, ...args], timeout), `${command} ${args[0] || ""}`,
+    await opencli(["browser", "--session", session, "--window", options.window, command, ...args], { timeoutMs: timeout }), `${command} ${args[0] || ""}`,
   );
 }
 
@@ -148,7 +149,7 @@ const EXTRACT_SCRIPT = `(() => {
 })()`;
 
 function parseEval(output) {
-  let parsed = JSON.parse(output);
+  let parsed = firstJson(output);
   if (typeof parsed === "string") parsed = JSON.parse(parsed);
   if (!parsed || typeof parsed !== "object" || !parsed.finalUrl) throw new Error(`Incomplete browser metadata: ${output.slice(0, 200)}`);
   return parsed;
@@ -188,7 +189,7 @@ async function readRoutes(filename) {
 async function inspectPage(run, options, url) {
   try {
     if (options.engine === "agent-browser") await run("open", [url]);
-    else await run("open", [url, "--timeout", "30000"]);
+    else await run("open", [url], 30000);
   } catch (error) {
     // Navigation may time out on pages that keep loading; the DOM can still be usable.
     if (!/timed out/i.test(error.message)) throw error;
