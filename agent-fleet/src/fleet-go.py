@@ -663,18 +663,18 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
 
 
 def via_gateway(to, model):
-    """--to gemini 且指定了 Kollab 网关路由（Neon 等）：走网关而不是 agy 订阅。"""
+    """--to gemini 指定网关路由时走对应网关，不走 agy 订阅。"""
     return bool(routing.gateway_route(to, model))
 
 
 def order_key(to, model=None):
-    """调遣令按通道管：经 Kollab 网关走独立通道 kollab-gateway，agy 订阅查 gemini-sub。"""
-    return 'kollab-gateway' if via_gateway(to, model) else to
+    """调遣令按 Apily、旧 Kollab 网关和 agy 订阅各自通道管理。"""
+    return ('apily' if str(model).startswith('apily-') else 'kollab-gateway') if via_gateway(to, model) else to
 
 
 def default_gemini_model(to, model, override_order=None):
     """--to gemini 未指定 --model 且调遣令停用 gemini-sub 时，
-    若 Kollab 网关通道（kollab-gateway）与全局均未停用，自动改走 kollab-gateway-neon；gemini-sub 可用时保持原行为。"""
+    若 Apily 通道与全局均未停用，自动改走 apily-neon；gemini-sub 可用时保持原行为。"""
     if to != 'gemini' or model or override_order:
         return None
     now = order.now_local()
@@ -685,12 +685,12 @@ def default_gemini_model(to, model, override_order=None):
     sub = orders.get('gemini-sub')
     if not (sub and sub.active(now) and sub.state == '停用'):
         return None
-    for channel in ('kollab-gateway', '全局'):
+    for channel in ('apily', '全局'):
         blocked = orders.get(channel)
         if blocked and blocked.active(now) and blocked.state == '停用':
             return None
-    print(f'提示：调遣令停用 gemini-sub（有效至 {sub.until_raw or order.NO_LIMIT}），--to gemini 自动改走 kollab-gateway-neon。', file=sys.stderr)
-    return 'kollab-gateway-neon'
+    print(f'提示：调遣令停用 gemini-sub（有效至 {sub.until_raw or order.NO_LIMIT}），--to gemini 自动改走 apily-neon。', file=sys.stderr)
+    return 'apily-neon'
 
 
 def command(meta):
@@ -1422,7 +1422,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if model and target not in ('grok', 'gemini'):
         raise ValueError('--model 仅用于 --to grok|gemini。')
     if target == 'gemini' and eff_model and not via_gateway(target, eff_model):
-        raise ValueError('--to gemini 的 --model 只接受 Kollab 网关路由名（如 kollab-gateway-neon）；不带 --model 走 agy 订阅。')
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）；不带 --model 走 agy 订阅。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
@@ -2949,7 +2949,7 @@ def new(args, prepare=False):
         if sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
     if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model):
-        raise ValueError('--to gemini 的 --model 只接受 Kollab 网关路由名（如 kollab-gateway-neon）；不带 --model 走 agy 订阅。')
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）；不带 --model 走 agy 订阅。')
     if args.make == 'video' and args.to != 'grok':
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):

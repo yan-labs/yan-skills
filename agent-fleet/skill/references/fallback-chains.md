@@ -1,6 +1,6 @@
 # 执行者不可用时的换手
 
-谁接替谁以 `~/.agent-fleet/README.md` 为唯一真源（速查见[执行者与选人](executors.md)）；本页只讲换手时怎么做。订阅 CLI 失败直接报错，由派单方按顺位改派；除 Gemini 顺位里写明的 Kollab 中转外，只有显式指定 `kollab-gateway-*` 模型才使用 Kollab（`kollab-gateway` 调遣令通道独立于 `gemini`/`gemini-sub`）。先读调遣令和全局索引。新任务按当前顺位换手，用 `fleet-go relaunch` 保留原 brief 与验收（若另起新名改派，给 `fleet-go new` 传 `--task-id <原单 task_id>` 归并账本任务）。正在运行的任务继续到明确交接点。遇到网络抖动先查目标，确认可安全重试再同档试一次。
+谁接替谁以 `~/.agent-fleet/README.md` 为唯一真源（速查见[执行者与选人](executors.md)）；本页只讲换手时怎么做。订阅 CLI 失败直接报错，由派单方按顺位改派；Apily 的 `apily` 调遣令通道独立于 `gemini`/`gemini-sub`。先读调遣令和全局索引。新任务按当前顺位换手，用 `fleet-go relaunch` 保留原 brief 与验收（若另起新名改派，给 `fleet-go new` 传 `--task-id <原单 task_id>` 归并账本任务）。正在运行的任务继续到明确交接点。遇到网络抖动先查目标，确认可安全重试再同档试一次。
 
 | 信号 | 动作 |
 |---|---|

@@ -192,5 +192,37 @@
     "apiKeyEnv": "KOLLAB_PROD_API_KEY",
     "authHeader": "x-api-key",
     "subagentModel": "deepseek-v4.1-flash"
+  },
+  "apily-neon": {
+    "description": "Apily owner 专用路由 gemini-4-neon",
+    "baseURL": "https://app.apily.ai",
+    "model": "gemini-4-neon",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-carbon": {
+    "description": "Apily owner 专用路由 gemini-4-carbon",
+    "baseURL": "https://app.apily.ai",
+    "model": "gemini-4-carbon",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-argon": {
+    "description": "Apily owner 专用路由 gemini-4-argon",
+    "baseURL": "https://app.apily.ai",
+    "model": "gemini-4-argon",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
+  },
+  "apily-flash": {
+    "description": "Apily owner 专用路由 gemini-3.8-flash",
+    "baseURL": "https://app.apily.ai",
+    "model": "gemini-3.8-flash",
+    "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
+    "authHeader": "x-api-key",
+    "maxOutputTokens": 16000
   }
 }

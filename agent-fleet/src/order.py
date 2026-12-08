@@ -16,13 +16,13 @@ import subprocess
 import sys
 import tempfile
 
-EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'kollab-gateway', 'jev', '全局')
+EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'kollab-gateway', 'apily', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
            'global': '全局'}
 STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
 # gemini 是 agy 订阅通道；kollab-gateway 是 Kollab 网关通道（kollab-gateway-*），独立于 gemini / gemini-sub 停用状态。
-TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-api': 'gemini', 'kollab-gateway': 'kollab-gateway', 'jev': 'jev'}
+TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-api': 'gemini', 'apily': 'apily', 'kollab-gateway': 'kollab-gateway', 'jev': 'jev'}
 NO_LIMIT = '用户另说'
 HEADER = ('执行者', '状态', '有效至', '原因与用户原话')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
@@ -39,7 +39,7 @@ def is_kollab_gateway_model(model):
 # order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
 ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
-                  (r'^agy', 'gemini-sub'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$', 'kollab-gateway'), (r'gemini', 'gemini'), (r'^jev', 'jev')]
+                  (r'^agy', 'gemini-sub'), (r'^apily-', 'apily'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$', 'kollab-gateway'), (r'gemini', 'gemini'), (r'^jev', 'jev')]
 QUOTA_RULES = {
     'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
     'openai-api': {'reset': ['fields', 'try_again', 'none'], 'label': 'OpenAI API 额度'},
@@ -49,6 +49,7 @@ QUOTA_RULES = {
     'gemini-sub': {'reset': ['est:5h'], 'label': 'agy 额度'},
     'gemini': {'reset': ['fields', 'est:hour'], 'label': 'Gemini API 预算'},
     'kollab-gateway': {'reset': ['fields', 'est:hour'], 'label': 'Kollab 网关预算'},
+    'apily': {'reset': ['fields', 'est:hour'], 'label': 'Apily 网关预算'},
 }
 ESTIMATES = {'5h': '按 5 小时估计', '24h': '按 24 小时估计', 'week': '按周重置估计（7 天）', 'month': '按每月 1 日 00:00 UTC 重置估计',
              'hour': '按网关下一整点（UTC）估计'}
@@ -194,7 +195,7 @@ def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), 
     """调遣令检查（仅提示，不拦截）：显式指定 kollab-gateway-* 走独立通道 kollab-gateway，
     停用或省着用只打一行提示，始终放行（不再要求 --override-order）。"""
     now = now or now_local()
-    executor = 'kollab-gateway' if is_kollab_gateway_model(model) else TO_EXECUTOR[to]
+    executor = 'apily' if str(model or '').startswith('apily-') else 'kollab-gateway' if is_kollab_gateway_model(model) else TO_EXECUTOR[to]
     try:
         orders, _ = load(order_path(), now)
     except FileNotFoundError:

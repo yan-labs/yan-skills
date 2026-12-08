@@ -38,6 +38,10 @@ const { assert, assertThrows, finish } = createAsserter('安全单元测试');
 const FAKE_TASK_KEY = 'fake-task-key-not-a-real-credential';
 const FAKE_HOST_KEY = 'fake-host-oauth-not-a-real-credential';
 
+assertThrows(() => resolveModel('untrusted', { untrusted: {
+  baseURL: 'https://example.invalid', model: 'gemini-4-neon', apiKeyEnv: 'APILY_AGENT_FLEET_API_KEY',
+} }), 'Apily 托管凭据只能用于', '托管 Apily 密钥不能被自定义端点取走');
+
 // ---------------------------------------------------------------------------
 // 1. 环境隔离:宿主进程的凭据类变量不能跟着这次任务跑出去
 // ---------------------------------------------------------------------------

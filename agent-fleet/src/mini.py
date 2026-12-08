@@ -259,7 +259,7 @@ def probe_kind(meta):
     """远端就绪检查按通道探测：agy 订阅单探 agy；经 Kollab 网关的 Gemini 单只看网关凭据在不在，不要求远端装了 agy。"""
     if meta.get('to') != 'gemini':
         return meta.get('to')
-    return 'gemini-api' if routing.gateway_route('gemini', meta.get('model')) else 'gemini-sub'
+    return ('apily' if str(meta.get('model') or '').startswith('apily-') else 'gemini-api') if routing.gateway_route('gemini', meta.get('model')) else 'gemini-sub'
 
 
 def preflight(meta, paths):
@@ -286,7 +286,7 @@ for record in (pathlib.Path(p['home'])/'.agent-fleet/runs').glob('*.json'):
   finally: os.unlink(tmp)
  except (OSError,ValueError,TypeError): pass
 missing=[x for x in p['paths'] if not pathlib.Path(x).exists()]; tools=[t for t in p.get('commands',[]) if not shutil.which(t)]
-kind=p['kind']; binary=remote_fleet(p['bin']); root=binary.parent.parent; envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY','gemini-api':'KOLLAB_PROD_API_KEY'}
+kind=p['kind']; binary=remote_fleet(p['bin']); root=binary.parent.parent; envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY','gemini-api':'KOLLAB_PROD_API_KEY','apily':'APILY_AGENT_FLEET_API_KEY'}
 timed_out=False
 try:
  if kind=='gemini-sub':
@@ -294,8 +294,8 @@ try:
  elif kind=='claude':
   cmd=['claude','auth','status']
  elif kind in envnames:
-  js="import {loadEnvFile} from './src/env.mjs'; loadEnvFile('.env'); process.exit(process.env[process.argv[1]] ? 0 : 1)"
-  cmd=['node','--input-type=module','-e',js,envnames[kind]]
+  js="import {loadModelsConfig,resolveModel} from './src/config.mjs'; import {loadRuntimeEnv} from './src/env.mjs'; loadRuntimeEnv(process.cwd(), process.argv[2]); try { if (process.argv[1] === 'APILY_AGENT_FLEET_API_KEY') resolveModel('apily-neon',loadModelsConfig()); else if (!process.env[process.argv[1]]) process.exit(1); } catch { process.exit(1); }"
+  cmd=['node','--input-type=module','-e',js,envnames[kind],p['home']]
  elif kind in ('gpt','grok'):
   cmd=['codex','login','status'] if kind=='gpt' else ['grok','models']
  else: cmd=None

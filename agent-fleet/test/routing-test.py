@@ -77,9 +77,9 @@ class RoutingTest(unittest.TestCase):
 
     def test_neon_is_routed_with_own_identity_and_channel(self):
         neon, agy = routing.CANDIDATES['neon'], routing.CANDIDATES['gemini']
-        self.assertEqual((neon['to'], neon['model'], neon['channel']), ('gemini', 'kollab-gateway-neon', 'kollab-gateway'))
+        self.assertEqual((neon['to'], neon['model'], neon['channel']), ('gemini', 'apily-neon', 'apily'))
         self.assertEqual((agy['to'], agy.get('model'), agy['channel']), ('gemini', None, 'gemini-sub'))
-        for route in ('kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon'):
+        for route in ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon'):
             self.assertEqual(routing.identity({'to': 'gemini', 'model': route}), 'neon')
         self.assertEqual(routing.identity({'to': 'gemini'}), 'gemini')
         self.assertEqual(routing.identity({'to': 'gemini', 'model': 'kollab-gateway-copy'}), 'gemini')

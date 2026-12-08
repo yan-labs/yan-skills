@@ -8,6 +8,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -259,7 +260,22 @@ export function resolveModel(friendlyName, config) {
     throw new ConfigError(hint);
   }
 
-  const apiKey = process.env[def.apiKeyEnv];
+  // Apily 的专用凭据只在该路由解析时读取，不放进全局环境供其他执行器继承。
+  let apiKey;
+  if (def.apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY') {
+    if (def.baseURL !== 'https://app.apily.ai') {
+      throw new ConfigError('Apily 托管凭据只能用于 https://app.apily.ai');
+    }
+    const path = join(homedir(), '.config', 'agent-fleet', 'apily.env');
+    try {
+      const line = readFileSync(path, 'utf8').split(/\r?\n/).find(line => line.startsWith('APILY_AGENT_FLEET_API_KEY='));
+      apiKey = line?.slice('APILY_AGENT_FLEET_API_KEY='.length).trim();
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+  } else {
+    apiKey = process.env[def.apiKeyEnv];
+  }
   if (!apiKey) {
     throw new ConfigError(
       `环境变量 ${def.apiKeyEnv} 没有设置(models.config.json 里 "${friendlyName}" 的 apiKeyEnv 指向它)。\n` +

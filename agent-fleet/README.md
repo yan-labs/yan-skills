@@ -34,14 +34,14 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 | `gpt` | 编码修复与中档复核：默认 Terra（`xhigh`），复杂重要用 `--sol`（`high`），fast 默认关；Luna 停派 | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 编码与修复也可用 Neon |
 | `claude` | 子代理写 brief/拆解、决策辅助（Fable/Opus）、UI 次选（Sonnet）、画布上传（Haiku） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | 贵模型不做独立复核 |
 | `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、社媒调研 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | — |
-| `gemini` | 文案、Skill 与规则（`agy` 订阅）；没额度或意图/编码/决策/UI/巡检/复核用 Kollab 网关 Neon（`--model kollab-gateway-neon`）；批量 `--bulk` | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | `kollab-gateway` 通道独立于 `gemini`/`gemini-sub`；文案和翻译不用 Carbon |
+| `gemini` | 文案、Skill 与规则（`agy` 订阅）；没额度或意图/编码/决策/UI/巡检/复核用 Apily Neon（`--model apily-neon`）；批量 `--bulk` | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | `apily` 通道独立于 `gemini`/`gemini-sub`；文案和翻译不用 Carbon |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
 
 `--to` 指定产品；GPT 默认 Terra 普通模式（默认 `xhigh`），`--sol` 选 Sol（默认 `high`）、`--astra` 选 Astra（仅兼容，默认 `medium`），`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（Gemini `agy` 默认 `xhigh`，Neon 默认 `high`）。模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本，仅配置兜底保留具体型号。其他参数与现行分工见 `~/.agent-fleet/README.md`、[Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)。
 
 `brief.md` 也可以直接写成任务文本；默认当前目录、不限轮数、安静模式。`--verbose` 显示进度。短命令和模型对应关系见 [skill](skill/SKILL.md)。
 
-`fleet copy` 与 `fleet run --model kollab-gateway-copy` 自动原样前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block；文件或块缺失会报错。brief 仍须提供事实清单、禁止项与输出格式。仅纯机械改写可用 `fleet copy brief.md --no-voice`（长命令同样支持）跳过语气块，其他通道保持不变。
+`fleet copy` 与 `fleet copy --model apily-flash` 自动原样前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block；文件或块缺失会报错。brief 仍须提供事实清单、禁止项与输出格式。仅纯机械改写可用 `fleet copy brief.md --no-voice`（长命令同样支持）跳过语气块，其他通道保持不变。
 
 ## 失败上报与路由分工指针
 
@@ -57,7 +57,7 @@ fleet grok-cli brief.md --review --cwd /path/to/project
 fleet-go new demo-grok --to grok --auth local --goal "完成编码任务" --body brief.md --dry-run
 ```
 
-`grok-cli` 使用本机 xAI 完整编码 Agent；`fleet grok` 仍使用 Kollab 网关单轮模型。先 `grok login --oauth`，模型默认取 `grok models`，可用 `--model` 覆盖。runner 解析 streaming-json，保存 sessionId、stopReason、usage；简报 cost/turns 为 Grok 自报。非 end_turn（尤其工具批准被取消的 cancelled）判 fail，无明确最终结论判 suspect。写任务和 review 都自动批准；本机沙箱实测不生效，review 只读靠 brief 约定，允许联网、临时脚本和测试，不因文件变化判 suspect。支持 `fleet say <任务> "新指令"` / `fleet-go amend --say` / `fleet resume <任务>` 以 sessionId 续跑。代理变量 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY（含小写）原样透传，Rust Grok 不认 NODE_USE_ENV_PROXY。默认禁止子代理，详见 [Grok CLI](skill/references/grok-cli.md)。
+`grok-cli` 使用本机 xAI 完整编码 Agent；`fleet grok` 使用同一本机 Grok CLI。先 `grok login --oauth`，模型默认取 `grok models`，可用 `--model` 覆盖。runner 解析 streaming-json，保存 sessionId、stopReason、usage；简报 cost/turns 为 Grok 自报。非 end_turn（尤其工具批准被取消的 cancelled）判 fail，无明确最终结论判 suspect。写任务和 review 都自动批准；本机沙箱实测不生效，review 只读靠 brief 约定，允许联网、临时脚本和测试，不因文件变化判 suspect。支持 `fleet say <任务> "新指令"` / `fleet-go amend --say` / `fleet resume <任务>` 以 sessionId 续跑。代理变量 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY（含小写）原样透传，Rust Grok 不认 NODE_USE_ENV_PROXY。默认禁止子代理，详见 [Grok CLI](skill/references/grok-cli.md)。
 
 ## 默认独立运行：跨会话接续
 
@@ -92,8 +92,7 @@ Codex app-server 任务运行中仍显示在 Codex APP，结束后自动归档�
 
 认证优先用 `KOLLAB_API_KEY` 或 `KOLLAB_STANDALONE_API_KEY`（可用 `kollab api-key create` 创建），其次用进程级 `KOLLAB_API_TOKEN` 或已有 `kollab login` 会话。连接 TEST 必须显式设置 `KOLLAB_API_URL`，不要复用生产 profile。密钥只通过环境变量传给本机 `kollab`，无需厂商 key。
 
-文字 Agent 可继续用现有 `kollab-gateway*` 配置走 Kollab `/api/llm`；按当前配置对应的环境变量提供 standalone key，即可用 `fleet run --model kollab-gateway --prompt "任务"`。查询全部文字模型用 `fleet media models`（或 `--source openrouter --search 关键词`），一次性文字调用用 `kollab model run --model <目录中的 id> --prompt "任务"`。
-
+文字 Agent 默认走 Apily，配置与模型映射见下方；Kollab 多模态能力仍使用现有 media 接口。
 ```bash
 fleet media list
 fleet media models --source openrouter --search vision
@@ -113,9 +112,7 @@ kollab model run --model google/gemini-3.1-flash-image --prompt "一只猫" --ou
 
 **本地编排,模型来源你自己选**:Agent 的读写文件、跑命令、多轮工具调用全部在这台机器上进行,不
 经过任何托管的编排基础设施。模型请求接的是**你自己的** API key——可以是 DeepSeek、Moonshot/Kimi
-官方端点,可以是你自己搭的任何 Anthropic 兼容端点,也可以是 `kollab-gateway`:Kollab 自己的公开
-LLM 网关(`POST /api/llm`),用你账号自助生成、随时可吊销的 `kollab_live_*` standalone key 鉴权,
-费用从对应 Space 的额度里扣,不需要再单独去 DeepSeek/Moonshot 官网申请 key 就能先跑起来。
+官方端点，也可以是 Apily 的 Anthropic Messages 兼容端点；用本人专用 Key 记账。
 
 ## 它是怎么做到"一个工具接多个模型"的
 
@@ -135,13 +132,8 @@ Agent 能力去驱动它们的模型——你拿到的不是"一问一答",而�
 | `deepseek-v4.1-flash` | DeepSeek | 同上,`model: "deepseek-flash"` | 同一端点的 V4.1 Flash 稳定别名,快、便宜,适合调研/头脑风暴/大批量任务 |
 | `kimi` | Moonshot(Kimi) | `https://api.moonshot.cn/anthropic`,`Authorization: Bearer` 鉴权 | 官方 Anthropic 兼容端点(中国站)。国际站把 `baseURL` 换成 `https://api.moonshot.ai/anthropic` 即可,鉴权方式不变 |
 | `gemini` | Google | **没有官方端点** | 见下方说明,需要你自备网关 |
-| `kollab-gateway` | Kollab 自己的公开 LLM 网关 | `https://kollab.im/api/llm`(生产环境),`x-api-key` 鉴权，使用已有 `KOLLAB_PROD_API_KEY` | 不需要申请任何第三方官方 key,模型范围不限白名单。默认模型是 `gemini-4-neon`(2026-12-06 起;Argon 已下线。**故意不用** `claude-sonnet-4-6`——那样账单虽然走 Kollab 自己的 Space 额度,但底层实际还在消耗 Claude,没有分担成本的效果);已做过真实端到端验证,见下方「验证情况」。费用从这把 key 绑定的 Kollab Space 额度实时扣除,当前配置已使用生产环境 |
-| `kollab-gateway-neon` | 同上 | 同上,`model: "gemini-4-neon"` | Gemini 4 Neon，独立调遣令通道 `kollab-gateway`：意图理解、写 brief、编码、决策、UI、复核、15 分钟巡检及 `agy` 无额度兜底。Google Gemini API 标准价($3/$15/百万,缓存读 $0.15)按 Kollab 毛利扣 Space 积分。`kollab-gateway-argon` 是已弃用的兼容别名，同样指向 Neon |
-| `kollab-gateway-copy` | 同上 | 同上,`model: "gemini-4-hydrogen"` | 便宜的日常文案与批量处理 |
-| `kollab-gateway-research` | 同上 | 同上,`model: "grok-4.7"` | 通用调研摘要用途 |
-| `kollab-gateway-bulk` | 同上 | 同上,`model: "gemini-3.5-flash-lite"` | 批量翻译/格式转换等机械任务用途,目录里响应最快的免费档模型之一 |
-| `kollab-gateway-gpt-sol` | Kollab | 线上托管网关，`model: "sol"` | Sol |
-| `kollab-gateway-deepseek` | Kollab | 同上，`model: "deepseek-v4.1-flash"` | DeepSeek V4.1 Flash；无需第三方 Key |
+| `apily-neon` / `apily-carbon` / `apily-argon` / `apily-flash` | Apily | `https://app.apily.ai`，Anthropic Messages | 对应 Gemini 4 Neon、Carbon、Argon 和 Gemini 3.8 Flash；专用密钥只从 `~/.config/agent-fleet/apily.env` 读取 |
+| `kollab-gateway-*` | Kollab | 历史显式路由 | 留供旧任务使用，不参与新任务默认选人 |
 | `jev` | Typesafe(JEV / System One) | `https://api.typesafe.ai/v1/systemone`,`Authorization: Bearer` 鉴权(`protocol: "typesafe-systemone"`,**不是** Anthropic Messages/OpenAI 协议) | ⚠️ **不支持 `run`/`run-many`**——它是结构化决策 API,不生成文本、不支持多轮工具调用,只能用下面「JEV / `judge` 子命令」一节的方式调用 |
 
 **关于 Gemini 的如实说明**:查证下来,Google 官方**没有**为 Gemini 提供 Anthropic Messages 协议
@@ -202,18 +194,12 @@ node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-fi
 
 | 任务类型 | 推荐模型 / 友好名字 | 理由 |
 |---|---|---|
-| 写代码 / 修 bug / 补测试 | GPT（默认 Terra `xhigh`，复杂重要用 `--sol` `high`）或 `kollab-gateway-neon` | 详见 `~/.agent-fleet/README.md` |
-| 文案 / 翻译 / Skill 与规则 | `agy`（`fleet copy`）；无额度时走 `kollab-gateway-neon`（`gemini-4-neon`）；文案和翻译不用 Carbon | 便宜的日常与批量活用 `kollab-gateway-copy`（`gemini-4-hydrogen`）；批量用 `fleet bulk`。**注意：实测 `gemini-3.8-flash` 做多文件代码改动容易跑满轮数零产出，不要派它写代码** |
-| 批量翻译 / 格式转换 | `deepseek-v4.1-flash`(需配 `DEEPSEEK_API_KEY`)或 `kollab-gateway-bulk`(`gemini-3.5-flash-lite`,即用免配置) | 官方 Flash 档更便宜;没有 DeepSeek key 时 `kollab-gateway-bulk` 是免第三方审批的平替 |
-| 简单调研摘要 | `kimi`(需配 `MOONSHOT_API_KEY`,自带联网搜索)或 `kollab-gateway-research`(`grok-4.7`,即用免配置) | Kimi 官方端点自带联网检索能力,适合真正需要查资料的调研;不想等 key 审批时用 `kollab-gateway-research` 顶上 |
+| 写代码 / 修 bug / 补测试 | GPT 或 `apily-neon` | 详见全局分工 |
+| 文案 / 翻译 / Skill 与规则 | `agy`，不可用时 `apily-neon`；批量可显式选 `apily-flash` | 文案和翻译不用 Carbon |
+| 简单调研摘要 | `kimi` 或 `apily-neon` | 选择以现行分工为准 |
 | 高质量单次产出(长文案定稿、复杂推理) | `deepseek-v4-pro`(需配 `DEEPSEEK_API_KEY`) | DeepSeek 官方 Opus 档位映射目标,适合一次成型、不想反复返工的任务 |
 | 自动化流程里的判断/路由节点(分类、打分、二元判断、"下一步选哪个候选") | `jev`(**走 `judge` 子命令,不是 `run`**) | 结构化决策 API,不生成文本、极便宜(≈$0.042/百万 input token,output 免费)、同一输入多次调用高度稳定,没有裸 tool-call 控制 token 这类失败模式(协议本身不返回自由文本)。详见上面「JEV / `judge` 子命令」一节的实测结论表 |
 | Kimi/DeepSeek/Qwen 家族、多轮工具调用容错要求高的任务 | 不建议派给这几个家族的第三方模型,改派 `fleet code`(Codex Sol);失败时按全局规则停下告知用户,不静默转给 Claude | 这几个家族的模型已知存在 tool-calling 可靠性问题,有时会把裸的 tool-call 控制 token 当成普通文本吐出来而不是走结构化 `tool_use`,造成"进程正常退出但其实是假成功"——这是模型生成层面的问题,agent-fleet 的 harness 补不了,只能靠不把这类任务派给它们来规避。任何第三方模型只要某次实际输出里出现裸 tool-call 控制 token,那一次就要判定失败——不能因为路由到它就放松这条判定标准 |
-
-**关于 Qwen**:调研建议里提过可以考虑 Qwen,但截至本次核对(2026-09,TEST 环境
-`kollab model list`),Kollab 网关目录里**没有**收录任何 Qwen 系列模型 id,所以上面没有把 Qwen
-列进 `kollab-gateway-*` 条目;如果之后网关目录新增了 Qwen,再重新跑一遍 `kollab model list`
-确认 `paidOnly` 状态后补充。
 
 **关于裸 tool-call 控制 token**:通过 `kollab-gateway` 系列条目调用第三方模型时,如果返回结果里
 出现类似 `<minimax:tool_call>`、`<|tool_calls_section_begin|>` 这类未被正确解析成 `tool_use`
@@ -474,10 +460,7 @@ ANTHROPIC_DEFAULT_SONNET_MODEL=<subagentModel 的值>
 
 ## 接下来你需要做的事
 
-0. 想先跑起来、不想等第三方 key 审批:直接用 `kollab-gateway` 系列——`kollab api-key create --name <你的名字>`
-   生成一把 `kollab_live_*` key,填进 `.env` 的 `KOLLAB_LIVE_API_KEY`,四个条目(`kollab-gateway`、
-   `kollab-gateway-copy`、`kollab-gateway-research`、`kollab-gateway-bulk`)都已经验证过真实可用
-   (见上一节第 0 条),按「任务类型 → 推荐模型」表按用途直接选对应条目名即可。
+0. Apily 路由使用本人托管配置 `~/.config/agent-fleet/apily.env`；文件为 0600，勿将密钥写入命令、报告或 Git。
 1. 去 DeepSeek(<https://platform.deepseek.com>)和/或 Moonshot(<https://platform.moonshot.cn>)
    生成真实 API key,填进 `.env`。
 2. 如果要用 Gemini,自己搭一个 Anthropic 兼容网关,把地址和它认的模型 ID 填进

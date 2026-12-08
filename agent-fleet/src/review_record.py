@@ -98,7 +98,7 @@ def canonical_family(value):
     match = FAMILY_RE.fullmatch(s)
     if match:
         return match.group(1)
-    if s in ('kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon', 'neon', 'gemini-neon'):
+    if s in ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon', 'neon', 'gemini-neon'):
         return 'neon'
     if s.startswith('agy') or s in ('gemini', 'gemini-sub'):
         return 'gemini'

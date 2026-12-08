@@ -6,7 +6,7 @@
 
 `new` 用 `--to gpt|openai|claude|grok|gemini|jev` 指定执行者。三类角色可省略 `--to`，由 `fleet-go` 按[执行者与选人](executors.md)和调遣令自动选：前端单 `--stage brief`（Neon，不派 GPT）、独立复核 `--for <原单名>`（一律新会话，Neon → 与编码同档的中档 GPT Terra `xhigh`/Sol `high`，不用贵模型，`--risk high|normal` 调档）、快照巡检 `--scene snapshot-patrol`（15 分钟巡检优先 Neon，不派 GPT）。执行单可用 `--brief-from <前端单名>` 关联出处。
 
-GPT 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）互斥，fast 默认关（`--fast`/`--no-fast`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档（`agy` 默认 `xhigh`，Neon 默认 `high`）。Claude 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；Gemini 批量 `--bulk`，文案 `--type copy`，`agy` 停用时 `--to gemini` 自动走 `kollab-gateway-neon`（独立通道 `kollab-gateway`）。`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
+GPT 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）互斥，fast 默认关（`--fast`/`--no-fast`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档（`agy` 默认 `xhigh`，Neon 默认 `high`）。Claude 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；Gemini 批量 `--bulk`，文案 `--type copy`，`agy` 停用时 `--to gemini` 自动走 `apily-neon`（独立通道 `apily`）。`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
 
 ## 授权与动作
 
@@ -40,7 +40,7 @@ BRIEF
 ## 无拦截原则与脱敏
 
 **派单工具不设拦截，问题在执行中就地修。**
-- **调遣令**：`停用`/`省着用` 只用于自动选人跳过与打一行提示；显式点名谁就派谁。`kollab-gateway` 通道与 `gemini`/`gemini-sub` 独立。`--override-order`、`--no-lint`、`--force` 仅保留为无操作兼容参数。
+- **调遣令**：`停用`/`省着用` 只用于自动选人跳过与打一行提示；显式点名谁就派谁。`apily` 通道与 `gemini`/`gemini-sub` 独立。`--override-order`、`--no-lint`、`--force` 仅保留为无操作兼容参数。
 - **无 brief 预检拦截**：缺分支/仓库/可写路径、动作与授权组合、续做节、叫停语等一律不拦；检测到疑似密钥字面量会在派发前自动替换为 `[REDACTED]` 并打一行提示。仅真正跑不起来的 CLI 参数错误（如未知授权块、无效任务名、`--body` 传非文件、同名 brief/报告已占用）会报错退出并给出修正命令。
 
 ## 工作树、重派与续做

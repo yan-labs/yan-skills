@@ -9,16 +9,16 @@
 import re
 
 # to 为 None 表示这条路由还没上线：照常排在顺位里，选人时跳过并说明原因。
-# Neon 只走 Kollab 网关（fleet copy --model kollab-gateway-neon）；'gemini' 是 agy 订阅通道。两者同属 --to gemini，靠 model 区分。
-# channel 是调遣令里管这条通道的执行者名：Neon 走独立通道 kollab-gateway，不受 gemini / gemini-sub 停用令影响。
-NEON_ROUTES = ('kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon')
+# Neon 默认走 Apily；'gemini' 是 agy 订阅通道。两者同属 --to gemini，靠 model 区分。
+# channel 是调遣令里的独立通道名；Apily 不受 gemini / gemini-sub 停用令影响。
+NEON_ROUTES = ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon')
 CANDIDATES = {
     'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
     'sonnet': {'label': 'Claude Sonnet', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'sonnet'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
-    'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'kollab-gateway-neon', 'channel': 'kollab-gateway'},
+    'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
@@ -42,8 +42,8 @@ def gateway_route(to, model):
     其余按 fleet copy 的规则：路由名以 kollab-gateway- 开头才走网关。"""
     if to != 'gemini':
         return None
-    route = 'kollab-gateway-neon' if model in NEON_ROUTES else str(model or '')
-    return route if route.startswith('kollab-gateway-') else None
+    route = 'kollab-gateway-neon' if model in NEON_ROUTES and model != 'apily-neon' else str(model or '')
+    return route if route.startswith(('kollab-gateway-', 'apily-')) else None
 
 
 def identity(meta):

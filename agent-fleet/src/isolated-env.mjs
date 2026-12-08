@@ -36,7 +36,7 @@ import { join } from 'node:path';
  *   - CLAUDE_CONFIG_DIR:把子进程指回宿主的配置目录,那里面存着宿主的登录态。
  * 整族剥离之后,再由我们显式设回本次任务真正需要的那几个,确定性远高于维护一张名单。
  */
-const PREFIXES_TO_STRIP = ['ANTHROPIC_', 'CLAUDE_'];
+const PREFIXES_TO_STRIP = ['ANTHROPIC_', 'CLAUDE_', 'APILY_'];
 
 /**
  * 子 agent 模型映射用的固定档位别名。

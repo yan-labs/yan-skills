@@ -27,11 +27,11 @@ allowed-tools: Bash(fleet-go context*)
 
 | 任务 | 参数 |
 |---|---|
-| 编码与修复 | `--to gpt`（默认 Terra `xhigh`，复杂重要 `--sol` `high`；fast 默认关）或 `--to gemini --model kollab-gateway-neon` |
+| 编码与修复 | `--to gpt`（默认 Terra `xhigh`，复杂重要 `--sol` `high`；fast 默认关）或 `--to gemini --model apily-neon` |
 | 独立复核 | `fleet-go new <名> --for <原单名>`（新会话，用 Neon、Carbon 或中档 GPT Terra `xhigh`/Sol `high`，不用贵模型，最多一轮） |
 | 理解意图 / 写 brief 拆解 | 理解意图：当前对话或 Neon；写 brief/拆解：Neon、Carbon（`agy`）或 Claude 子代理（`--stage brief`，不派 GPT） |
 | 决策方案 / UI | 决策：Neon、Carbon 或再加 Fable/Opus（不用 GPT）；UI：Neon 再 Sonnet（画布由 Haiku 子代理上传） |
-| 文案、Skill 与规则 | `--to gemini`（`agy`，没额度走 Kollab 网关 `kollab-gateway-neon`；文案和翻译不用 Carbon；批量 `--bulk`） |
+| 文案、Skill 与规则 | `--to gemini`（`agy`，没额度走 Apily `apily-neon`；文案和翻译不用 Carbon；批量 `--bulk`） |
 | 15 分钟巡检 | `fleet-go new <名> --scene snapshot-patrol`（派 Neon，不派 GPT） |
 | 视频、图片、社媒调研 | `--to grok`（媒体加 `--make image|video`） |
 | 结构化判断 / OpenAI API | `--to jev`（`fleet judge`）/ `--to openai`（仅用户点名用） |

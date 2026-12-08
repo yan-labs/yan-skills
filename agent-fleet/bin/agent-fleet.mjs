@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 
 import { loadRuntimeEnv } from '../src/env.mjs';
-import { loadModelsConfig, defaultConfigPath, ConfigError } from '../src/config.mjs';
+import { loadModelsConfig, defaultConfigPath, resolveModel, ConfigError } from '../src/config.mjs';
 import { runTask, resolveTaskEffort } from '../src/run-task.mjs';
 import { runMany } from '../src/run-many.mjs';
 import { judgeTask } from '../src/judge-task.mjs';
@@ -583,7 +583,11 @@ function cmdListModels(argv) {
     const def = config[name];
     // 只报告密钥是否存在(present/missing),绝不打印密钥本身的值——即便是本地工具,
     // 也不应该把真实密钥回显到终端历史或日志里。
-    const keyStatus = process.env[def.apiKeyEnv] ? 'present' : 'missing';
+    let keyPresent = Boolean(process.env[def.apiKeyEnv]);
+    if (def.apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY') {
+      try { keyPresent = Boolean(resolveModel(name, config).apiKey); } catch { keyPresent = false; }
+    }
+    const keyStatus = keyPresent ? 'present' : 'missing';
     const gatewayNote = def.requiresGateway && !def.baseURL ? ' [需要自备网关,baseURL 未填]' : '';
     const protocolNote = def.protocol === 'typesafe-systemone' ? ' [typesafe-systemone 协议,只能用 judge,不支持 run/run-many]' : '';
     console.log(`- ${name}${gatewayNote}${protocolNote}`);
@@ -630,8 +634,8 @@ function flagArgs(flags, omitted = []) {
 
 async function cmdShortRun(command, argv) {
   const options = shortRunOptions(command, argv);
-  if (options.flags.model?.startsWith('kollab-gateway-')) {
-    await cmdRun(['--model', options.model, '--prompt', options.prompt, ...flagArgs(options.flags, ['model', 'prompt'])]);
+  if (options.flags.model?.startsWith('kollab-gateway-') || options.flags.model?.startsWith('apily-')) {
+    await cmdRun(['--model', options.model, '--prompt', options.prompt, ...flagArgs(options.flags, ['model', 'prompt'])], { copyVoice: command === 'copy' && !options.flags.review });
     return;
   }
   if (command === 'grok') return cmdGrok(argv);
