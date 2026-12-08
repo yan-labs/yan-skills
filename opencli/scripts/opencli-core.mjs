@@ -880,11 +880,13 @@ export async function openAndExtract(session, url, expression, options = {}) {
           script: entryScript(),
           tag: process.env.OPENCLI_ACCESS_TAG || null,
           pid: process.pid,
+          backend: extracted.backend,
+          fallbackReason: extracted.fallbackReason,
           degraded_kind: verdict.kind,
           evidence: verdict.evidence,
           ...(sample ? { sample } : {}),
         });
-        return { degraded: true, kind: verdict.kind, evidence: verdict.evidence, result: extracted.result };
+        return { degraded: true, kind: verdict.kind, evidence: verdict.evidence, result: extracted.result, backend: extracted.backend, fallbackReason: extracted.fallbackReason };
       }
       return extracted.result;
     }

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+
+const requireLog = (file) => readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
 
 for (const relative of ['../scripts/opencli-core.mjs', '../../backlink/scripts/opencli-core.mjs']) {
   test(`${relative} falls back before navigation when ego service is unavailable`, () => {
@@ -28,6 +30,25 @@ for (const relative of ['../scripts/opencli-core.mjs', '../../backlink/scripts/o
     try {
       const p = spawnSync(process.execPath,['--input-type=module','-e',js],{encoding:'utf8',timeout:15000,env:{...process.env,PATH:dir+path.delimiter+process.env.PATH,OPENCLI_ACCESS_LOG:'0',OPENCLI_MARKER:marker}});
       assert.equal(p.status,0,p.stderr); assert.equal(existsSync(marker),false);
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  });
+}
+
+for (const relative of ['../scripts/opencli-core.mjs', '../../backlink/scripts/opencli-core.mjs']) {
+  test(`${relative} retains backend attribution on degraded extract`, () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'ego-degraded-'));
+    const binary = '#!/bin/sh\ncase "$3" in\n  *"OPENCLI_EGO_RESULT"*) printf \'OPENCLI_EGO_SPACE=123\\nOPENCLI_EGO_RESULT=[{"cmd":"open","index":0,"ok":true,"result":null},{"cmd":"eval","index":1,"ok":true,"result":"rate limit exceeded"}]\\n\';;\nesac\n';
+    writeFileSync(path.join(dir, 'ego-browser'), binary, {mode:0o755});
+    const moduleUrl = pathToFileURL(fileURLToPath(new URL(relative, import.meta.url))).href;
+    const js = `import {openAndExtract} from ${JSON.stringify(moduleUrl)}; const r=await openAndExtract('ego-test','http://127.0.0.1/','document.body.innerText',{egoEligible:true,egoAllowedHosts:['127.0.0.1'],settleSeconds:0}); console.log(JSON.stringify(r));`;
+    try {
+      const p = spawnSync(process.execPath,['--input-type=module','-e',js],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:dir,PATH:dir+path.delimiter+process.env.PATH,OPENCLI_ACCESS_LOG:'1'}});
+      assert.equal(p.status,0,p.stderr);
+      const result = JSON.parse(p.stdout);
+      assert.equal(result.degraded,true); assert.equal(result.backend,'ego'); assert.equal(result.fallbackReason,null);
+      const records = requireLog(path.join(dir,'.opencli','logs','site-access.jsonl'));
+      const degraded = records.find(row => row.degraded_kind);
+      assert.equal(degraded.backend,'ego'); assert.equal(degraded.fallbackReason,null);
     } finally {rmSync(dir,{recursive:true,force:true});}
   });
 }
