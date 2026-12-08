@@ -12,21 +12,20 @@
 
 | 用户大概会这么说 | 该走哪条 | 为什么 |
 |---|---|---|
-| 「测试/验收自己的网站」「跑 E2E」「截图比对」 | 本地或预览页用 ego（SKILL.md「零」）；要登录态的线上站才**用**（`opencli browser`，dedicated 窗口） | 本地页不需要用户身份，ego 后台跑不抢前台 |
-| 「帮我登录后台查一下」「看我的 GSC / 数据面板」 | **用**（`opencli browser`） | 需要身份。沙箱浏览器要么跳登录页，要么以匿名身份返回**更少的字段、更低的配额** |
-| 「这个站没有 API，把表格给我」 | **用**，但先看第四节有没有 adapter | adapter 里封装过的坑，现场驱动要重踩一遍 |
-| 「填一下这个表单」「帮我提交」 | **用**，但提交动作归业务 Skill 管 | 本 Skill 只负责把浏览器开对；能不能按提交见 `backlink` 的三道闸 |
-| 「打开这个页面看看写了什么」（公开页） | **先不用** | 先问有没有 `curl` / 公开 API。只为读一段公开文本开浏览器是浪费 |
-| 「帮我调研一下 X」「搜搜大家怎么说」 | **不用** → `agent-reach` | 它已经做好多平台路由。本 Skill 不做「找信息」，只做「把数据取回来」 |
-| 「查这个词的搜索量 / 难度」「看看竞品外链」 | **不用直接开浏览器** → 先进 `rankup` / `backlink` | 那两个 Skill 里已经有现成脚本，直接跑；现写等价实现是本阶梯第 1 级明令禁止的 |
-| 「Semrush / Similarweb 上帮我看个数」 | **用，但先读配额纪律** | 见下面「配额站」一节：固定会话名 + 整轮持机器级工具锁。先跑 `node <opencli-skill-dir>/scripts/pressure.mjs --tool semrush` |
-| 「开十个 agent 一起抓」 | **不要** | 扇出的单位是 agent，资源却是标签页。采集落盘（`scripts/receiver.mjs`），N 个 agent 读文件，站点侧并发度 0 |
-| 「我的标签页被别人抢了」「读回来的页面不对」 | **用本 Skill 排障** | 先怀疑会话撞名，见第三节四条法律 |
-| 「浏览器连不上 / doctor 报红 / 命令行为和文档不符」 | **用本 Skill 排障** | 第二节：先看扩展版本，商店版会让每条规则都对不上 |
-| 「过一下验证码」 | **半自动** | 把前面全部做完，只把那一下点击留给用户，见第八节 |
+| 「测试/验收自己的网站」「跑 E2E」「截图比对」「网页自动化」 | **默认用 ego lite**（见 SKILL.md「一、选后端与三步路由」）；仅当命中 Chrome 扩展、adapter 或未迁移的 Chrome 登录态时兜底 `opencli browser --window dedicated` | ego 后台隐藏跑不抢前台、支持多 TaskSpace 并发、可信输入/IME/CPU 降速/控制台与登录态 |
+| 「帮我登录后台查一下」「看我的 GSC / 数据面板」 | 已迁入 ego 的登录态用 **ego**；尚未迁入 ego 的 Chrome 登录态或共享配额面板用 **`opencli browser`** | 需要真实登录身份；沙箱浏览器会跳登录页或以匿名返回更少字段/更低配额 |
+| 「这个站没有 API，把表格给我」 | 先查 `opencli list` 有无 adapter；无 adapter 时 ego 优先，未迁移或共享账号站走 `opencli browser` | adapter 封装过的坑，现场驱动要重踩一遍 |
+| 「填一下这个表单」「帮我提交」 | **用本 Skill**，但提交动作归业务 Skill 管 | 本 Skill 只负责把浏览器开对；能不能按提交见 `backlink` 的三道闸 |
+| 「打开这个页面看看写了什么」（公开页） | **先不用浏览器** | 先用 `pagesift` / `curl` / 公开 API。只为读公开文本开浏览器是浪费 |
+| 「帮我调研一下 X」「搜搜大家怎么说」 | **不用** → `agent-reach`（单帖/搜索用 FxTwitter API） | 它已经做好多平台路由。本 Skill 不做「找信息」，只做「把页面操作和数据取回来」 |
+| 「查这个词的搜索量 / 难度」「看看竞品外链」 | **不用直接开浏览器** → 先进 `rankup` / `backlink` | 那两个 Skill 里已经有现成脚本，直接跑；现写等价实现是明令禁止的 |
+| 「Semrush / Similarweb 上帮我看个数」 | **用 `opencli` 兜底，并先读配额纪律** | 共享账号配额站钉在 `opencli`（严禁 Chrome 与 ego 双活）：固定会话名 + 整轮持机器级工具锁。先跑 `node <opencli-skill-dir>/scripts/pressure.mjs --tool semrush` |
+| 「开十个 agent 一起抓」 | **不要对同一配额站扇出** | 采集落盘（`scripts/receiver.mjs` 或 ego `download.saveAs`），N 个 agent 读文件，站点侧并发度 0 |
+| 「我的标签页被别人抢了」「读回来的页面不对」 | **用本 Skill 排障** | 先怀疑会话/TaskSpace 撞名，见 SKILL.md「三」与 `session-laws.md` |
+| 「浏览器连不上 / doctor 报红 / 命令行为和文档不符」 | **用本 Skill 排障** | ego 跑 `scripts/ego/ensure-ego.sh` / `probe.sh`；opencli 跑 `opencli doctor` 先看扩展版本 |
+| 「过一下验证码」 | **半自动** | 把前面全部做完，只把最后一下留给本人（ego `handOff()` / opencli `--window foreground`），见 SKILL.md「五」 |
 
-**一句话判据**：*无痕窗口打开它，还是不是同一个东西？* 不是 → 必须走用户真实的
-Chrome（也就是本 Skill）；是 → 先找 API 或现成脚本。
+**一句话判据**：*公开静态文本能否靠 `pagesift`/`curl`/API 直接拿到？* 能 → 不开浏览器；需要真实浏览器交互/渲染/登录态 → **ego 优先**，仅 ego 做不到、配额站或同会话混用链才兜底 `opencli`（真实 Chrome）。
 沙箱浏览器（Playwright / agent-browser / headless）在本机不作为选项，只有用户明确点名时才用。
 
 最小操作示例（登录态站点；`state` 返回的输入框引用也可替代 CSS 选择器）：
@@ -131,6 +130,36 @@ backlink Skill 的 `one-collector-per-quota-tool`（`backlink/SKILL.md`，实现
 背景模式跑的是用户真实的、已登录的 Chrome：`navigator.webdriver` 为 `false`、
 UA 不含 `Headless`、`plugins.length` 为 5。
 **「后台模式会被反爬识破」不是真问题**，每一项无头特征都是负的。
+
+## 2.0 变更与 1.x 历史细节（原 SKILL.md 归档）
+
+> 以下记录从主 `SKILL.md` 下沉，供排查旧脚本、维护 1.x 环境或追溯实测依据时查阅；现行入口规则见 [`../SKILL.md`](../SKILL.md)。
+
+### 已移除的 1.x 子命令、标志与语法差异
+
+| 1.x 写法 / 能力 | 2.0.3 现行状态与替代 |
+|---|---|
+| `opencli browser <session> <cmd>`（位置参数会话名） | 改为显式 `--session <name>`（前置或后置均可）。`2.0.3-custom.1` 仅对裸形式 `opencli browser <session> <子命令>` 保留临时兼容改写；`<session>` 与子命令之间带 `--window` 等标志、或会话名与子命令重名时会直接报 `unknown command` |
+| `opencli browser batch` | 已移除。固定序列改用带 `--session "$S"` 的顺序命令，或在 JS 中调用 `opencli-core.mjs` 的 `batchBrowser()`（ego 后端单进程编译，opencli 后端顺序执行并保持 `{cmd,index,ok,result?,error?}` 契约）；CDP 连续操作可用 `scripts/cdp.mjs --run` |
+| `opencli browser cleanup` | 已移除。按 `opencli browser sessions` 逐个 `opencli browser --session <name> close`（父级用 `reconcileSessions(before, { prefix })` 差集回收） |
+| `opencli browser sessions -f json` | 2.0 的 `opencli browser` 子命令默认直接输出 JSON 信封 `{"ok":true,"data":...}`，不接受 `-f json` |
+| `opencli browser viewport set\|reset` | 已移除。持续视口覆盖走 `scripts/cdp.mjs`（`Emulation.setDeviceMetricsOverride`）或 ego `page.cdp(...)`；一次性截图宽度用 `screenshot --width <n> --height <n>`；`accept.mjs` 在探测不到 `viewport` 子命令时回退同源 iframe 并记录原因 |
+| `opencli browser window status\|relayout`、`--window-slot` / `--window-bounds` / `--window-display` / `--half`、`--window active\|isolated` | 已移除。2.0 `--window` 仅接受 `dedicated` / `background` / `foreground`；查窗口与会话改用 `opencli browser sessions` 与 `opencli browser chrome call windows.getAll '[{"populate":true}]'` |
+| `OPENCLI_INFLIGHT_MAX_MS`、`--idle-timeout`、`OPENCLI_BROWSER_IDLE_TIMEOUT=never` | 前两者已移除；2.0.3 的 `OPENCLI_BROWSER_IDLE_TIMEOUT` 仅接受正整数秒数（`daemon-client` 层也接受 `-1`），**不接受 `never`**（非数字会被忽略回退默认 10 分钟）；取消空闲回收用 `--keep-alive`（传 `idleTimeout: -1`，优先于环境变量） |
+| `opencli browser frames --debug` | 已移除 `--debug`；`eval` 保留 `--frame <index>` |
+| `opencli daemon logs` | 已移除（`opencli daemon` 仅保留 `status` / `stop` / `restart`）；直接读 `~/.opencli/logs/*.log` 或 `curl -H 'X-OpenCLI: 1' http://127.0.0.1:19825/logs` |
+| `Emulation.setCPUThrottlingRate` / `Input.imeSetComposition` / `console` | 2.0.3-custom.1 守护拒绝前两条且 `console` 读不到消息（2026-12-03 实测）；CPU 降速、IME、控制台读取一律走 ego |
+| `PUBLIC` / `LOCAL` 命令加 `--window` | 实测 342 个 `PUBLIC` + 25 个 `LOCAL` adapter 命令不开浏览器，传 `--window` 会直接报 `unknown option '--window'` |
+| `opencli browser auto` | 截至 2026-09-26 仅在尚未合入 `fork/main` 的 `feat/jev-auto` 分支；先跑 `opencli browser --help` 核对，勿当作已发布能力，详见 [`model-driven.md`](model-driven.md) |
+
+### 会话排队、焦点实测与历史事故
+
+- **守护进程同会话并发写排队（OpenCLI 1.8.7 起）**：同一 `profile + surface + session` 的第二个并发写留在本机排队，每 2 秒检查一次，前一个结束后自动继续（不向 agent 抛 `session_busy`）；默认最多等 10 分钟，超时说明命令未发往 Chrome/目标站。读操作可并行；含任一写操作的混合 batch 整体按写处理。这只串行化并发写，不改变同名共用同一标签页的单页语义，也不管站点账号并发与限速。
+- **Bash `$$` 事故（2026-08-23）**：sub agent 在 Claude Code Bash tool 里用 `S="naver-bs-$$"` 连续调用 OpenCLI，每次 Bash tool 都是新进程、PID 不同，每条命令开了新空白标签页、遗弃前一页，以为页面未加载不断重试，最终泄漏 9 个会话。同月 2026-08-28 实测另有 31 个标签页靠 idle alarm 才掉，验证了父级 `reconcileSessions(before, { prefix })` 差集回收比等 idle 更干净。
+- **焦点实测（2026-08-23，macOS + Chrome）**：后台模式下 `open`/`eval`/`screenshot`/`click`/`type` 全程用户窗口活动标签页索引不变、`document.hasFocus()` 恒 `false`、`visibilityState` 恒 `hidden`；同一机器换 `--window foreground`，活动标签页立刻从第 1 个跳到第 3 个（2026-09-13 实测建租约调用 `chrome.windows.update({focused:true})` 会反复抬前台）。此实测推翻了 2026-08-22 前「两种模式都不抢焦点」的旧结论（旧测量只查了最前端应用，漏查活动标签页轴）。详见 [`session-laws.md`](session-laws.md)。
+- **2.0.3 + 扩展 1.7.x `dedicatedBounds` 布局细节**：扩展仅使用非主屏（无可用非主屏时才用主屏），按 `workArea` 分辨率自动切格（目标约 1280×900，最小 900×620，最大优先 1600×1100；如 3024×1868 为 2×2 格、1512×934）。新建专用窗口前按所有非最小化 Chrome 窗口的实际位置计算格内覆盖率，避开已占格子（含 macOS 台前调度/Stage Manager 将最左列右移约 224px 后的偏移位置与其他非 dedicated 窗口），确保并行专用窗口互不完全遮挡、保持 `visible`；格满后在自动化屏内按 80×60 步长层叠。
+
+---
 
 ## 专用窗口与旧版可见性方案（历史记录：仅 1.x CLI）
 

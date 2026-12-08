@@ -356,13 +356,26 @@ async function skillMapCoverage(skillText) {
   };
 }
 
+async function readSkillMapText() {
+  const skillText = await readFile(path.join(skillRoot, "SKILL.md"), "utf8");
+  assert.ok(
+    skillText.includes("references/skill-inventory.md"),
+    "SKILL.md 必须指向 references/skill-inventory.md",
+  );
+  const inventoryText = await readFile(
+    path.join(skillRoot, "references", "skill-inventory.md"),
+    "utf8",
+  );
+  return `${skillText}\n${inventoryText}`;
+}
+
 test("每个 scripts/ 入口都被 SKILL.md 提到（扫目录，不是写死清单）", async () => {
-  const text = await readFile(path.join(skillRoot, "SKILL.md"), "utf8");
+  const text = await readSkillMapText();
   const { names, missing } = await skillMapCoverage(text);
   // 扫描本身坏掉时（改了后缀、挪了目录）会一个文件都扫不到，那样这条检查
   // 会「全绿地什么也没测」。先给扫描结果本身设一个下界。
   assert.ok(names.length >= 20, `scripts/ 扫描只找到 ${names.length} 个入口，扫描逻辑可能坏了`);
-  assert.deepEqual(missing, [], `这些脚本没有出现在 SKILL.md 里:\n${missing.join("\n")}`);
+  assert.deepEqual(missing, [], `这些脚本没有出现在 SKILL.md / references/skill-inventory.md 里:\n${missing.join("\n")}`);
 
   for (const [name, reason] of SKILL_MAP_EXEMPT) {
     assert.ok(names.includes(name), `豁免清单里的 ${name} 已经不存在了，删掉这条豁免（理由曾是：${reason}）`);
@@ -372,13 +385,13 @@ test("每个 scripts/ 入口都被 SKILL.md 提到（扫目录，不是写死清
 // 变异测试：把某个脚本的提及从 SKILL.md 文本里删掉，上面那条检查必须变红。
 // 没有这一条，覆盖检查可能因为某个恒真的写法而永远通过。
 test("SKILL.md 覆盖检查会因为漏掉一个脚本而变红", async () => {
-  const text = await readFile(path.join(skillRoot, "SKILL.md"), "utf8");
+  const text = await readSkillMapText();
   const { missing: baseline } = await skillMapCoverage(text);
   assert.deepEqual(baseline, [], "变异测试的基线必须是干净的");
 
   for (const victim of ["semrush-traffic.mjs", "harvest.browser.js"]) {
     const mutated = text.split(victim).join("REMOVED-BY-MUTATION-TEST");
-    assert.ok(!mutated.includes(victim), `变异没生效：SKILL.md 里本来就没有 ${victim}`);
+    assert.ok(!mutated.includes(victim), `变异没生效：SKILL.md / references/skill-inventory.md 里本来就没有 ${victim}`);
     const { missing } = await skillMapCoverage(mutated);
     assert.deepEqual(missing, [victim], `删掉 ${victim} 的提及之后，覆盖检查还是绿的`);
   }
