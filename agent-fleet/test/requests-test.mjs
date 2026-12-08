@@ -49,6 +49,10 @@ consume([old,next],unexpected);
 
 const queued = deliverSay('old','verify exact remote state');
 assert.equal(queued.deferred,true);
+put('stale-target.json',{...old,runId:'stale-target',taskId:'other-line'});
+const stale = deliverSay('stale-target','stale signal still arrives',{askId:'already-answered'});
+assert.equal(stale.deferred,true);
+assert.equal(deferredMessages().find(r => r.id === stale.messageId).text, 'stale signal still arrives');
 put('next.json',{...next,pid:process.pid});
 const crashingReader = spawnSync(process.execPath,['--input-type=module','-e',
   `import { watchInbox } from ${JSON.stringify(new URL('../src/inbox.mjs', import.meta.url).href)};
@@ -56,12 +60,27 @@ const crashingReader = spawnSync(process.execPath,['--input-type=module','-e',
   {env:process.env,timeout:5000});
 assert.equal(crashingReader.status,23);
 const { watchInbox } = await import('../src/inbox.mjs');
-watchInbox('next',unexpected).stop();
+let redelivered = 0;
+watchInbox('next',entry => { if (entry.text.includes(queued.messageId)) redelivered++; }).stop();
+assert.equal(redelivered,1,'a restarted recipient recovers an unacknowledged claim');
 assert.equal(deferredMessages().find(r=>r.id===queued.messageId).state,'awaiting-receipt');
 const ack = spawnSync(process.execPath,[new URL('../bin/agent-fleet.mjs',import.meta.url).pathname,
   'mailbox','ack',queued.messageId],{env:{...process.env,FLEET_SLOT_RUN_ID:'next'}});
 assert.equal(ack.status,0);
 watchInbox('next',unexpected).stop();
+
+const transfer = deferMessage({...old,text:'recover after baton crash'});
+consume([old,next],entry => assert(entry.text.includes(transfer.id)));
+const last = {...next,runId:'last'};
+put('last.json',last);
+const deadNext = {...next,status:'done'};
+const seenLast = new Set();
+claimMail('last',unexpected,()=>[old,deadNext,{...last,auth:['different']}],r=>r.status==='running',seenLast);
+let recovered = 0;
+claimMail('last',entry=>{assert(entry.text.includes(transfer.id)); recovered++;},()=>[old,deadNext,last],r=>r.status==='running',seenLast);
+claimMail('last',unexpected,()=>[old,deadNext,last],r=>r.status==='running',seenLast);
+assert.equal(recovered,1,'dead predecessor claim transfers once to same-scope successor');
+acknowledgeMail(transfer.id,'last');
 
 put('maker.json',maker);
 const parked = writeYield('maker', {type:'park',until:'reply',say:'检查依赖',timeout:'5s'});

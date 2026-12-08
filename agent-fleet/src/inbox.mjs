@@ -68,14 +68,15 @@ function frozenQueueScope(runId) {
   } catch { return undefined; }
 }
 
-export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord) {
+export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord, delivered = null) {
   if (!existsSync(join(runsDir(), 'deferred-mail'))) return;
   const targetPath = join(runsDir(), runId + '.json');
   let identity;
   try { identity = JSON.parse(readFileSync(targetPath, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   if (!identity.taskId) return;
-  const pending = deferredMessages().filter(row => (row.taskId === identity.taskId || !row.taskId) && row.state === 'unclaimed');
+  const pending = deferredMessages().filter(row => (row.taskId === identity.taskId || !row.taskId) &&
+    (row.state === 'unclaimed' || (delivered && row.state === 'awaiting-receipt' && !delivered.has(row.id))));
   if (!pending.length) return;
   const all = getRecords();
   const target = all.find(row => row.runId === runId);
@@ -106,7 +107,18 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
       if (source?.runId !== runId) continue;
     } else if (source.taskId !== target.taskId ||
         JSON.stringify(source.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null)) continue;
-    if (!mark(join(runsDir(), 'deferred-mail', row.id + '.claim'), runId)) continue;
+    const claim = join(runsDir(), 'deferred-mail', row.id + '.claim');
+    if (row.claimedBy && row.claimedBy !== runId) {
+      const prior = all.find(item => item.runId === row.claimedBy);
+      if (!prior || alive(prior) || prior.taskId !== target.taskId ||
+          !matchesRecipient(prior, row) || JSON.stringify(prior.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null)) continue;
+      // Only a dead, same-scope predecessor can release an unacknowledged claim.
+      if (owner(claim) !== row.claimedBy) continue;
+      unlinkSync(claim);
+    }
+    if (owner(claim) !== runId && !mark(claim, runId)) continue;
+    if (owner(join(runsDir(), 'deferred-mail', row.id + '.ack'))) continue;
+    delivered?.add(row.id);
     onEntry({type:'say', text: '旧棒 ' + row.runId + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
       ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
   }
@@ -216,13 +228,14 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
   let offset = 0;
   let leftover = '';
   let stopped = false;
+  const deliveredMail = new Set();
 
   let lastMailCheck = -Infinity;
   const pump = () => {
     if (stopped) return [];
     if (Date.now() - lastMailCheck >= 15000) {
       lastMailCheck = Date.now();
-      claimMail(runId, onEntry);
+      claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
     }
     const result = readInboxSince(path, offset, leftover);
     offset = result.offset;

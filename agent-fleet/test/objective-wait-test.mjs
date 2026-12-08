@@ -68,6 +68,15 @@ pod.metadata.ownerReferences = owned('foreign');
 assert.equal(await observeDeployment(spec, inspect), null);
 
 const prHead = {state:'OPEN',headRefOid:deployed,headRefName:'topic',headRepository:{name:'app'},headRepositoryOwner:{login:'fork'}};
+const noRequired = await observePr(match, deployed, async args => {
+  if (args[1] === 'view') return prHead;
+  throw Object.assign(new Error('gh failed'), {stderr:"no required checks reported on the branch"});
+});
+assert.deepEqual(noRequired, {status:'interrupted',reason:'no-required-checks',sha:deployed});
+await assert.rejects(() => observePr(match, deployed, async args => {
+  if (args[1] === 'view') return prHead;
+  throw Object.assign(new Error('network unavailable'), {stderr:'network unavailable'});
+}), /network unavailable/);
 const ownedResult = await observePr(match, desired, async args =>
   args[1] === 'view' ? prHead : [{name:'build',bucket:'pass'}],
   (repo, branch, sha) => repo === 'fork/app' && branch === 'topic' && sha === deployed);

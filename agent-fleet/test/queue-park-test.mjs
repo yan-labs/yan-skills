@@ -23,7 +23,8 @@ process.env.FLEET_CODEX_BIN=mock;
 const {runCode}=await import('../src/code-runner.mjs');
 const {registerQueue, acquireSlot, queueRecord, setSlotState}=await import('../src/queue.mjs');
 const {deliverSay}=await import('../src/control.mjs');
-for (const condition of ['run:child','review','say']) {
+for (const condition of ['run:child','review','say','after:2s','file:ready','cmd:sleep 1']) {
+  rmSync(join(runs,'parent.inbox'),{force:true});
   process.env.TEST_CONDITION=condition === 'say' ? 'run:child' : condition; try {rmSync(join(dir,'started'));}catch{};
   writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',taskId:condition==='review'?'maker-line':null,name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
   writeFileSync(join(dir,'review.brief.json'),JSON.stringify({for:'maker'}));
@@ -55,7 +56,7 @@ for (const condition of ['run:child','review','say']) {
         return result;
       };
       syncBuiltinESMExports();
-      deliverSay('parent','continue now');
+      deliverSay('parent','continue now',{askId:'expired-signal'});
       for (let i=0; i<200 && !contended; i++) await delay(25);
       assert(contended,'wake must contend for the held lock');
       assert.equal(queueRecord('parent')?.state,'parked');
@@ -65,14 +66,15 @@ for (const condition of ['run:child','review','say']) {
       syncBuiltinESMExports();
     }
   }
-  else writeFileSync(join(runs,'child.json'),JSON.stringify({...child,status:'done',finishedAt:new Date().toISOString()}));
+  else if (condition === 'file:ready') writeFileSync(join(dir,'ready'),'ready');
+  else if (condition === 'run:child' || condition === 'review') writeFileSync(join(runs,'child.json'),JSON.stringify({...child,status:'done',finishedAt:new Date().toISOString()}));
   await pending;
   const result=JSON.parse(readFileSync(join(runs,'parent.yield'),'utf8')).result;
   assert.equal(result.status,condition==='say'?'interrupted':'done',condition);
   if(condition==='say') { assert.match(result.text,/continue now/); assert(Date.now()-notifiedAt<4000); }
-  else assert.equal(result.reportPath,'/review');
+  else if (condition === 'run:child' || condition === 'review') assert.equal(result.reportPath,'/review');
   assert.equal(queueRecord('parent')?.state,'running');
   await setSlotState('parent','done');
   rmSync(join(runs,'parent.yield'),{force:true});
 }
-rmSync(dir,{recursive:true,force:true});console.log('PASS run/review parked wake');
+rmSync(dir,{recursive:true,force:true});console.log('PASS run/review/say/time/file/cmd parked wake');

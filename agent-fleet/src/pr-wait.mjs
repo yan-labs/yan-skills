@@ -23,7 +23,16 @@ export async function observePr(match, previous, gh, ownsPush = () => false) {
     return { status: 'interrupted', reason: 'pr-head-changed', sha: head, pusher: pusher || '未确认' };
   }
   const args = ['pr', 'checks', number, '--repo', repo, '--json', 'name,bucket'];
-  const rows = await gh(check ? args : [...args, '--required']);
+  let rows;
+  try {
+    rows = await gh(check ? args : [...args, '--required']);
+  } catch (error) {
+    // gh exits 1, without JSON, when the branch has no required checks.
+    // That is not proof of a passing gate, but waiting forever cannot help.
+    if (!check && /no required checks reported/i.test(error.stderr || ''))
+      return { status: 'interrupted', reason: 'no-required-checks', sha: head };
+    throw error;
+  }
   const final = await view();
   if (final.state !== 'OPEN') return { status: 'failed', reason: 'pr-closed', sha: final.headRefOid };
   if (final.headRefOid !== head) return { head };

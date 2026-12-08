@@ -143,7 +143,8 @@ function resolvePendingAsk(runId, askId) {
   if (exact.length > 1) throw new Error(`未答信号 ID 匹配不唯一 ${query}。`);
   if (prefixed.length === 1) return prefixed[0];
   if (prefixed.length > 1) throw new Error(`未答信号 ID 前缀不唯一 ${query}；请提供更长前缀或完整 ID。`);
-  throw new Error('找不到该未答信号 ID。');
+  console.warn(`未找到未答信号 ${query}，按普通消息投递；不会关闭其他信号。`);
+  return null;
 }
 
 /** say 以 detach 的监督状态判断存活，收件箱始终绑定精确 runId。 */
