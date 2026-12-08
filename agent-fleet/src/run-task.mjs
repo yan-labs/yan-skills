@@ -18,7 +18,7 @@ import { createPromptStream, ensureInbox, watchInbox } from './inbox.mjs';
 import { patchPidRecord, processCommand, readPidRecord, runIdFromLogPath, writePidRecord } from './pid.mjs';
 import { onProcessSignal } from './signals.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
-import { prepareCopyPrompt, COPY_VOICE_PATH } from './copy-voice.mjs';
+import { prepareCopyPrompt, COPY_VOICE_PATH, COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
   NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
@@ -143,7 +143,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
 export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null, queryImpl = null }) {
   const startedAt = Date.now();
   const effectiveEffort = resolveTaskEffort({ effort, friendlyModel, config });
-  const effectiveTemplate = promptTemplate ?? ((copyVoice || ['copy', 'kollab-gateway-copy'].includes(friendlyModel)) ? (noVoice ? 'copy/no-voice' : 'copy/voice') : null);
+  const effectiveTemplate = promptTemplate ?? ((copyVoice || COPY_VOICE_MODELS.has(friendlyModel)) ? (noVoice ? 'copy/no-voice' : 'copy/voice') : null);
 
   // 进度输出对象:调用方(bin 的 run、run-many)注入,各自决定 quiet 和 label;以库方式
   // 直接调用且没传时,退化成一个只写日志文件、不打扰 stderr 的静默进度——日志文件这一层
@@ -170,7 +170,7 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
   try {
     const preparedPrompt = prepareCopyPrompt({ friendlyModel, prompt, noVoice, copyVoice });
     if (preparedPrompt !== prompt) output.log(`copy-voice: injected Paste-ready block from ${COPY_VOICE_PATH}`);
-    else if (noVoice && (copyVoice || ['copy', 'kollab-gateway-copy'].includes(friendlyModel))) output.log('copy-voice: skipped (--no-voice)');
+    else if (noVoice && (copyVoice || COPY_VOICE_MODELS.has(friendlyModel))) output.log('copy-voice: skipped (--no-voice)');
     const inner = await runTaskInner({
       friendlyModel,
       prompt: preparedPrompt,

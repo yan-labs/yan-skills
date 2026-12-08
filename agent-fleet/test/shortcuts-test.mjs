@@ -11,6 +11,7 @@ import { createAsserter } from './assert-helper.mjs';
 import { MODEL_ALIASES, resolveBrief, shortRunOptions, splitShortArgs, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, reviewPrompt } from '../src/code-runner.mjs';
 import { DEFAULT_EXECUTOR_SYSTEM_PROMPT } from '../src/run-task.mjs';
+import { prepareCopyPrompt } from '../src/copy-voice.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const { assert, finish } = createAsserter('短命令单测');
@@ -19,6 +20,12 @@ const priorRunsDir = process.env.AGENT_FLEET_RUNS_DIR;
 const priorBackend = process.env.FLEET_CODEX_BACKEND;
 process.env.AGENT_FLEET_RUNS_DIR = scratch;
 try {
+  for (const route of ['apily-neon', 'kollab-gateway-neon']) {
+    assert(prepareCopyPrompt({friendlyModel: route, prompt: '技术任务'}) === '技术任务', `${route} 技术任务不注入文案语气`);
+  }
+  assert(prepareCopyPrompt({friendlyModel: 'apily-flash', prompt: '文案'}).includes('COPY VOICE'), 'Flash 文案路由注入语气');
+  assert(prepareCopyPrompt({friendlyModel: 'apily-flash', prompt: '文案', noVoice: true}) === '文案', 'Flash 可显式跳过语气');
+  assert(prepareCopyPrompt({friendlyModel: 'apily-neon', prompt: '文案', copyVoice: true}).includes('COPY VOICE'), '明确文案任务注入语气');
   const ambition = '## 许愿式高目标\nmake this 100x faster';
   assert(withAmbition('任务', ambition) === `任务\n\n${ambition}`, '直接派单默认附加许愿块');
   assert(withAmbition('任务', ambition, true) === '任务', '显式关闭许愿块');

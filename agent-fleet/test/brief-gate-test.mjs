@@ -25,6 +25,15 @@ try {
   const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n`;
   const goodWish = '## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
 
+  test('Apily 文案类型传入执行器，技术单不伪装为文案', () => {
+    const copy = go(['new', 'apily-copy', '--to', 'gemini', '--model', 'apily-neon', '--type', 'copy', '--goal', '写文案', '--dry-run']);
+    assert.equal(copy.status, 0, copy.stderr);
+    assert.match(copy.stderr, /将执行：fleet copy [^\n]*--type copy/);
+    const tech = go(['new', 'apily-tech', '--to', 'gemini', '--model', 'apily-neon', '--type', 'work', '--goal', '检查代码', '--dry-run']);
+    assert.equal(tech.status, 0, tech.stderr);
+    assert.doesNotMatch(tech.stderr, /将执行：fleet copy [^\n]*--type copy/);
+  });
+
   test('派单工具不设 brief 预检与拦截：仓库路径、续做节、动作、部署授权一律放行且无预检提示；密钥字面量自动脱敏为 [REDACTED]', () => {
     const cases = [
       '动作: 改代码\n## 入口\n仓库: relative/repo\n',

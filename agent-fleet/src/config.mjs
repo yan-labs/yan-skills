@@ -277,6 +277,9 @@ export function resolveModel(friendlyName, config) {
     apiKey = process.env[def.apiKeyEnv];
   }
   if (!apiKey) {
+    if (def.apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY') {
+      throw new ConfigError('未找到 Apily 托管凭据：请检查 ~/.config/agent-fleet/apily.env（权限 0600）；不读取全局 .env 或 shell 环境变量。');
+    }
     throw new ConfigError(
       `环境变量 ${def.apiKeyEnv} 没有设置(models.config.json 里 "${friendlyName}" 的 apiKeyEnv 指向它)。\n` +
         `把真实 key 填进 .env 里的这一行,或者在当前 shell 里 export ${def.apiKeyEnv}=...`,

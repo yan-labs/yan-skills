@@ -701,7 +701,7 @@ def command(meta):
     if to == 'jev':
         args.append(meta['questions'])
     gateway = via_gateway(to, meta.get('model'))
-    if to == 'gemini' and meta.get('type') and not gateway:
+    if to == 'gemini' and meta.get('type') and (not gateway or meta['type'] in ('copy', 'translation')):
         args.extend(['--type', meta['type']])
     if gateway and meta.get('worktree'):
         args.extend(['--cwd', meta['worktree']['path']])

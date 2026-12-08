@@ -721,13 +721,14 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     const autoMetaPath = join(rvHome, '.agent-fleet', 'reports', spawnSync('sh', ['-c', `ls ${rvHome}/.agent-fleet/reports`], { encoding: 'utf8' }).stdout.trim(), 'rv-auto-neon.brief.json');
     const autoMeta = JSON.parse(readFileSync(autoMetaPath, 'utf8'));
     assert.equal(autoMeta.to, 'gemini');
-    assert.equal(autoMeta.model, 'kollab-gateway-neon');
+    assert.equal(autoMeta.model, 'apily-neon');
     assert.equal(autoMeta.review, true, '自动选中 Neon 复核单必须记 review=true');
     assert.equal(taskIdentity({ briefPath: autoMeta.brief }).review, true);
 
     // 6b. 显式指定 --to gemini --model kollab-gateway-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。
     for (const [rvName, extraArgs] of [
       ['rv-explicit-neon', ['--to', 'gemini', '--model', 'kollab-gateway-neon']],
+      ['rv-explicit-apily-neon', ['--to', 'gemini', '--model', 'apily-neon']],
       ['rv-explicit-claude', ['--to', 'claude', '--tier', 'sonnet']],
       ['rv-explicit-gpt', ['--to', 'gpt', '--sol']],
     ]) {

@@ -11,6 +11,7 @@ import { timelineFile } from './timeline.mjs';
 import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
 import { NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
+import { COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   FAILURE_CATEGORIES,
   VALID_FAILURE_CODES,
@@ -390,8 +391,8 @@ function resolvePromptTemplate(rec, brief, meta) {
     } catch { /* ignore */ }
   }
   const route = rec.route ?? brief.route ?? rec.model ?? '';
-  if (route === 'agy' || route === 'kollab-gateway-copy') return 'copy/voice';
   if (rec.review) return 'direct/review';
+  if (route === 'agy' || COPY_VOICE_MODELS.has(route)) return 'copy/voice';
   return null;
 }
 

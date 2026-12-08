@@ -199,7 +199,7 @@ async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
   const effort = resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: flags.model, config });
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
-  const result = await runTask({ friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice']), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
+  const result = await runTask({ friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
     attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
@@ -635,7 +635,7 @@ function flagArgs(flags, omitted = []) {
 async function cmdShortRun(command, argv) {
   const options = shortRunOptions(command, argv);
   if (options.flags.model?.startsWith('kollab-gateway-') || options.flags.model?.startsWith('apily-')) {
-    await cmdRun(['--model', options.model, '--prompt', options.prompt, ...flagArgs(options.flags, ['model', 'prompt'])], { copyVoice: command === 'copy' && !options.flags.review });
+    await cmdRun(['--model', options.model, '--prompt', options.prompt, ...flagArgs(options.flags, ['model', 'prompt'])], { copyVoice: !options.flags.review && ['copy', 'translation'].includes(options.flags.type) });
     return;
   }
   if (command === 'grok') return cmdGrok(argv);

@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const COPY_VOICE_PATH = fileURLToPath(new URL('../skill/references/copy-voice.md', import.meta.url));
+export const COPY_VOICE_MODELS = new Set(['copy', 'kollab-gateway-copy', 'apily-flash']);
 
 export function prepareCopyPrompt({ friendlyModel, prompt, noVoice = false, copyVoice = false, referencePath = COPY_VOICE_PATH }) {
-  if (noVoice || (!copyVoice && !['copy', 'kollab-gateway-copy'].includes(friendlyModel))) return prompt;
+  if (noVoice || (!copyVoice && !COPY_VOICE_MODELS.has(friendlyModel))) return prompt;
   let reference;
   try {
     reference = readFileSync(referencePath, 'utf8');

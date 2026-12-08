@@ -41,6 +41,20 @@ const FAKE_HOST_KEY = 'fake-host-oauth-not-a-real-credential';
 assertThrows(() => resolveModel('untrusted', { untrusted: {
   baseURL: 'https://example.invalid', model: 'gemini-4-neon', apiKeyEnv: 'APILY_AGENT_FLEET_API_KEY',
 } }), 'Apily 托管凭据只能用于', '托管 Apily 密钥不能被自定义端点取走');
+{
+  const savedHome = process.env.HOME;
+  const savedApily = process.env.APILY_AGENT_FLEET_API_KEY;
+  const emptyHome = mkdtempSync(join(tmpdir(), 'fleet-apily-empty-'));
+  try {
+    process.env.HOME = emptyHome;
+    process.env.APILY_AGENT_FLEET_API_KEY = 'fake-env-key';
+    assertThrows(() => resolveModel('apily', { apily: { baseURL: 'https://app.apily.ai', model: 'gemini-4-neon', apiKeyEnv: 'APILY_AGENT_FLEET_API_KEY' } }), '~/.config/agent-fleet/apily.env', '缺托管文件时忽略环境变量并提示正确路径');
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome;
+    if (savedApily === undefined) delete process.env.APILY_AGENT_FLEET_API_KEY; else process.env.APILY_AGENT_FLEET_API_KEY = savedApily;
+    rmSync(emptyHome, { recursive: true, force: true });
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 1. 环境隔离:宿主进程的凭据类变量不能跟着这次任务跑出去
