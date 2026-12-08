@@ -46,8 +46,14 @@ async function waitForPage(url, selector = 'body', framed = false, timeoutMs = 1
       const d = w?.document;
       const el = d?.querySelector(${JSON.stringify(selector)});
       const visible = el && el.getClientRects().length > 0 && w.getComputedStyle(el).visibility !== 'hidden';
+      const imagesReady = d && [...d.images].every(img => {
+        if (img.complete) return true;
+        if (img.loading !== 'lazy') return false;
+        const r = img.getBoundingClientRect();
+        return r.bottom <= 0 || r.right <= 0 || r.top >= w.innerHeight || r.left >= w.innerWidth;
+      });
       if (w?.location.href === ${JSON.stringify(url)} && visible && d.readyState === 'complete'
-          && d.fonts.status === 'loaded' && [...d.images].every(img => img.complete)) {
+          && d.fonts.status === 'loaded' && imagesReady) {
         await d.fonts.ready;
         return { ready: true, url: w.location.href };
       }
