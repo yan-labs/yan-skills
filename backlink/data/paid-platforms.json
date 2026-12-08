@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-09-12T08:15:50.249Z",
+  "updatedAt": "2026-12-08T10:00:00.000Z",
   "note": "被观察到用于投放的平台登记表；sitesHit 越高越说明它真的在被使用",
   "platforms": {
     "microlaunch.net": {
@@ -2945,6 +2945,62 @@
           "capturedAt": "2026-09-09"
         }
       ]
+    },
+    "boringlaunch.com": {
+      "tier": "link-package",
+      "price": "Basic $149 (was $299, 50+ platforms in 7 days); Not Boring $249 (was $499, 100+ AI startup platforms in 7 days); Priority $649 (was $999, 50-60 platforms starting within 24h)",
+      "priceCheckedAt": "2026-12-08",
+      "notes": "Done-for-you directory submission package for SaaS and AI startups. First-party homepage pricing lists three one-time tiers ($149 / $249 / $649) with detailed submission report and 7-day turnaround.",
+      "observedSites": [],
+      "placements": [],
+      "totalUrls": 0,
+      "observedPrice": {
+        "what": "First-party homepage pricing section: Basic $149 (was $299, suitable for SaaS, submit to 50+ platforms in 7 days, detailed submission report); Not Boring $249 (was $499, suitable for AI startups, submit to 100+ platforms in 7 days); Priority $649 (was $999, start within 24h, submit to 50-60 platforms in 7 days).",
+        "sourceUrl": "https://www.boringlaunch.com/",
+        "checkedAt": "2026-12-08"
+      }
+    },
+    "buybacklinks.dev": {
+      "tier": "link-package",
+      "price": "Credit packs $59/60 ($0.98/verified), $129/150 ($0.86/verified), $299/400 ($0.75/verified); Fixed plans $79 (100+ verified), $149 (200+), $249 (all matches); Monthly $29/mo (1 product, 40 credits), $79/mo (5 products, 150 credits)",
+      "priceCheckedAt": "2026-12-08",
+      "notes": "Directory submission service for AI tools and SaaS covering a catalog of 444 free directories (397 EN + 47 ZH, excluding paid listings and reciprocal-link directories). Charges only for verified/already-listed submissions (skipped or unfinished cost $0), provides per-directory screenshots (kept 30 days) and hands over created accounts. Offers 1 free submission without sign-up; explicitly makes no ranking, DR, or dofollow promise.",
+      "observedSites": [],
+      "placements": [],
+      "totalUrls": 0,
+      "observedPrice": {
+        "what": "First-party homepage pricing section: Credit packs $59 (60 credits), $129 (150 credits), $299 (400 credits, 365d validity, 30d refund on unspent); Fixed plans Launch $79 (100+ verified), Growth $149 (200+ verified), Max $249 (every match); Monthly Starter $29/mo (1 product, 40 credits), Pro $79/mo (5 products, 150 credits). Catalog states 444 free directories (397 EN, 47 ZH) and 1 free directory submission with no sign-up.",
+        "sourceUrl": "https://buybacklinks.dev/",
+        "checkedAt": "2026-12-08"
+      }
+    },
+    "listingbott.com": {
+      "tier": "link-package",
+      "price": "$299 one-time (discounted from $499) for 100 hand-picked directory listings",
+      "priceCheckedAt": "2026-12-08",
+      "notes": "Done-for-you directory submission service by John Rush covering 100 hand-picked listings from a 10k+ database. 1-month delivery pace, user can approve/decline proposed directories before submission, full report provided, user owns listings.",
+      "observedSites": [],
+      "placements": [],
+      "totalUrls": 0,
+      "observedPrice": {
+        "what": "First-party homepage pricing section: $299 discounted price (crossed out $499; also shows staged tiers $299 / $399 / $499 / $999 after beta) for 100 hand-picked listings from a 10k+ directory database, 1-month delivery time, moderation before submission, full report, and listing ownership.",
+        "sourceUrl": "https://listingbott.com/",
+        "checkedAt": "2026-12-08"
+      }
+    },
+    "submitjuice.com": {
+      "tier": "link-package",
+      "price": "$197 (was $297, 20 directories); Premium $297 (was $397, 50 directories; +$197 add-on for 100+ directories); Premium Plus $983 (was $1,083)",
+      "priceCheckedAt": "2026-12-08",
+      "notes": "Done-for-you startup directory submission packages with optional DA-growth tier. First-party homepage shows three main one-time tiers ($197 / $297 / $983) plus a +$197 add-on to expand to 100+ directories and blogs.",
+      "observedSites": [],
+      "placements": [],
+      "totalUrls": 0,
+      "observedPrice": {
+        "what": "First-party homepage pricing section: $197 (was $297, submission to curated list of 20 directories); Premium $297 (was $397, submission to 50 directories, optional +$197 extra for 100+ directories & blogs); Premium Plus $983 (was $1,083, software/SaaS DA 40+ service).",
+        "sourceUrl": "https://www.submitjuice.com/",
+        "checkedAt": "2026-12-08"
+      }
     }
   }
 }
