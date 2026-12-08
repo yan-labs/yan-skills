@@ -29,7 +29,7 @@ export function resolveBackend({ requested = 'auto', eligible = false, url, comm
   // Without the shared-service domain we cannot prove arbitrary hosts are
   // unrelated to it. Only audited public workflows and loopback fixtures
   // may opt in until the domain is configured.
-  if (!domain && [...hosts, ...allowed].some((host) => !['app.appfigures.com', 'chrome-stats.com', '127.0.0.1', 'localhost'].includes(host))) {
+  if (!domain && [...hosts, ...allowed].some((host) => !['app.appfigures.com', 'chrome-stats.com', 'www.trustpilot.com', '127.0.0.1', 'localhost'].includes(host))) {
     return { backend: 'opencli', fallbackReason: 'shared-domain-unconfigured' };
   }
   if (!allowed.length || hosts.some((host) => !allowed.includes(host))) return { backend: 'opencli', fallbackReason: 'target-not-allowlisted' };

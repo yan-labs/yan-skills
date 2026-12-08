@@ -75,7 +75,8 @@
  *   - Capterra 的 ld+json 里 reviewBody 只有标题那一句，完整 Pros/Cons 在 DOM 里，
  *     脚本两边都取，DOM 优先。
  */
-import { resolveBrowserWindowArgs, firstJson } from "../../../opencli/scripts/opencli-core.mjs";
+import { resolveBrowserWindowArgs, firstJson, batchBrowser } from "../../../opencli/scripts/opencli-core.mjs";
+import { randomUUID } from "node:crypto"
 import { execFileSync } from "node:child_process"
 import { writeFileSync, realpathSync } from "node:fs"
 import { pathToFileURL } from "node:url"
@@ -117,6 +118,7 @@ opt = {
   maxRating: 2,
   limit: 200,
   session: null,
+  explicitSession: false,
   keepSession: false,
   json: false,
   out: null,
@@ -132,7 +134,7 @@ for (let i = 0; i < argv.length; i++) {
   if (a === "--stars" && argv[i + 1]) { opt.stars = argv[++i]; continue }
   if (a === "--max-rating" && argv[i + 1]) { opt.maxRating = Number(argv[++i]); continue }
   if (a === "--limit" && argv[i + 1]) { opt.limit = Number(argv[++i]); continue }
-  if (a === "--session" && argv[i + 1]) { opt.session = argv[++i]; continue }
+  if (a === "--session" && argv[i + 1]) { opt.session = argv[++i]; opt.explicitSession = true; continue }
   if (a === "--keep-session") { opt.keepSession = true; continue }
   if (a === "--json") { opt.json = true; continue }
   if (a === "--out" && argv[i + 1]) { opt.out = argv[++i]; continue }
@@ -142,7 +144,8 @@ for (let i = 0; i < argv.length; i++) {
 if (!opt.source) fail("缺少 --source")
 if (!SOURCES.includes(opt.source)) fail(`--source 只能是 ${SOURCES.join("|")}`)
 if (!opt.target) fail("缺少 --target")
-if (!opt.session) opt.session = `demand-reviews-${opt.source}`
+if (!opt.session) opt.session = opt.source === "trustpilot" && opt.pages === 1 && !opt.keepSession
+  ? `demand-reviews-${opt.source}-${randomUUID()}` : `demand-reviews-${opt.source}`
 initEvidence("reviews-mine", { dir: opt.evidenceDir || null })
 
 // ── 主流程 ────────────────────────────────────────────────
@@ -177,6 +180,7 @@ if (manifestPath) process.stderr.write(`manifest：${manifestPath}\n`)
 async function run() {
   if (opt.source === "appstore") return await appstore()
   if (opt.source === "gplay") return await gplay()
+  if (opt.source === "trustpilot" && opt.pages === 1 && !opt.explicitSession && !opt.keepSession) return await trustpilotSinglePage()
   return browserSource()
 }
 
@@ -327,6 +331,37 @@ async function gplay() {
 }
 
 // ── 需要真实浏览器的三个源 ────────────────────────────────
+// The self-owned single-page workflow has no cross-call session dependency.
+// Multi-page, explicit-session and keep-session workflows retain OpenCLI.
+async function trustpilotSinglePage() {
+  const url = pageUrls()[0]
+  const expression = `(()=>{const text=document.body?.innerText || ""; if (/captcha|verify you are human|checking your browser|just a moment|unusual traffic/i.test((document.title || "") + " " + text.slice(0,2000))) throw new Error("site verification encountered; stopping"); const data=${extractor()}; if(data.error) throw new Error(data.error); return data;})()`
+  let backend = null
+  try {
+    const results = await batchBrowser(opt.session, [
+      {cmd:"open", args:{url}}, {cmd:"wait", args:{seconds:3}}, {cmd:"eval", args:{js:expression}},
+    ], {egoEligible:true, egoAllowedHosts:["www.trustpilot.com"], stopOnError:true,
+      onBackend: route => { backend = route.backend }} )
+    const failed = results.find(r => !r.ok)
+    if (failed) {
+      const error = new Error(failed.error || "browser extraction failed")
+      if (failed.egoSpaceId != null) error.egoSpaceId = failed.egoSpaceId
+      throw error
+    }
+    const raw = results.at(-1)?.result
+    if (!raw || raw.error) throw new Error(raw?.error || "empty extraction")
+    recordSource({source:`trustpilot:${url}`, status:"ok", rawCount:(raw.items || []).length, backend})
+    return (raw.items || []).map(r => ({source:opt.source,target:opt.target,...r}))
+  } catch (e) {
+    recordSource({source:`trustpilot:${url}`, status:"extract_failed", rawCount:0, backend,
+      error:String(e.message), ...(e.egoSpaceId != null ? {egoSpaceId:e.egoSpaceId} : {})})
+    process.stderr.write(`[warn] trustpilot: ${e.message}${e.egoSpaceId == null ? "" : ` (ego TaskSpace ${e.egoSpaceId})`}\n`)
+    return []
+  } finally {
+    if (backend === "opencli") try { ocli(["browser", opt.session, "close"]) } catch {}
+  }
+}
+
 function browserSource() {
   // trustpilot / g2 / capterra 都走这里（appstore / gplay 不经过这个函数）。
   // 桥没连上时原来会在下面的 ocli() 上无声挂到 execFileSync 的 timeout（180s）
