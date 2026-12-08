@@ -2,7 +2,7 @@
 
 有人问「为什么不用 X」，或者 OpenCLI 这条路确实走不通时读这一篇。
 
-结论先给：**要登录态的页面 OpenCLI 是默认，包括快速看一眼页面这种活儿；自己项目的本地或预览页用 ego lite（SKILL.md「零」）。**
+结论先给：**网页自动化统一走 `opencli` Skill，默认 ego lite 优先、OpenCLI（真实 Chrome）兜底**（见 [`../SKILL.md`](../SKILL.md#一选后端与三步路由)）。ego 能做的（TaskSpace 并发、后台不抢前台、已迁入登录态、验收/E2E/IME/性能/控制台）一律用 ego；ego 做不到（Chrome 扩展注入面板、160+ 站点 adapter、尚未迁入 ego 的 Chrome 登录态、共享账号配额站、同会话混用链）才兜底走 OpenCLI。以下说明 OpenCLI 与另外两个旧 driver 各自的代价。
 
 ---
 
@@ -81,20 +81,20 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 
 ## 沙箱浏览器（运行环境自带的那个）
 
-要登录态的浏览器动作默认走 OpenCLI（`opencli browser --session <描述性会话名> --window dedicated`，结束后 `close`），自己项目的本地或预览页走 ego。
+网页自动化统一走 `opencli` Skill（**ego 优先、OpenCLI 兜底**）。
 沙箱浏览器，包括 agent-browser、Playwright、Chrome for Testing 和 headless，
 不再是可选项；只有用户明确点名时才用。
 
-**需要登录态的一切都不能用它。** 它是一个干净的独立实例，没有用户的 cookie 和会话，
+**需要登录态的一切都不能用无痕沙箱。** 它是一个干净的独立实例，没有用户的 cookie 和会话，
 所以所有要登录的目标要么直接跳登录页，要么以匿名身份返回
 **看起来正常但内容不同**的结果——配额更低、字段更少、国家库不同。
 
 这种失败会伪装成「这个工具没有这项数据」，而正确的结论其实是「你没登录」。
 
 **判据：这个页面如果用无痕窗口打开，还是不是同一个东西？**
-答案是「不是」，就必须走用户的浏览器。
+答案是「不是」，就必须走带登录态的 ego Profile 或 OpenCLI（真实 Chrome）。
 
-只读公开文本用 `curl` 或公开 API；需要浏览器呈现或操作时用 OpenCLI。
+只读公开静态文本用 `pagesift` / `curl` / 公开 API；需要浏览器呈现或操作时按下面选表走。
 
 ---
 
@@ -102,9 +102,8 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 
 | 任务 | 用什么 |
 |---|---|
-| 需要用户的登录态 | **OpenCLI** |
-| 要能被脚本 / 别的运行时重放 | **OpenCLI** |
-| 多个 agent 并行操作页面 | **OpenCLI** + 每个 agent 一个显式会话名 |
-| 测试/验收自己项目的本地或预览页、E2E、IME、性能测量 | **ego lite**（各开 TaskSpace，见 SKILL.md「零」） |
-| 验收要登录态的线上站、截图、支付测试 | **OpenCLI**（dedicated 窗口 + 描述性会话名，结束 `close`） |
-| 只是读一段公开文本 | `curl` / 公开 API，**不要开浏览器** |
+| 只是读一段公开静态文本 / PDF / 批量爬站 | `pagesift` / `curl` / 公开 API，**不要开浏览器** |
+| 常规网页自动化、验收、E2E、IME、性能测量、读控制台、可信输入、已迁入 ego 的登录态站点 | **ego lite（默认优先）**，每任务独立 TaskSpace，用完 `finish({ keep: [] })` |
+| 依赖 Chrome 扩展注入面板（如 AITDK）或 `opencli <site> <cmd>` 站点 adapter | **OpenCLI（真实 Chrome 兜底）** |
+| 共享账号配额站（Semrush / Similarweb / `dash.proxy.example.com`）、尚未迁入 ego 的 Chrome 登录态、同会话混用链 | **OpenCLI（真实 Chrome 兜底）**，配额站固定会话名 + 工具锁，禁与 ego 双活 |
+| 要能被脚本 / 别的运行时重放 | **统一走 `opencli` Skill（`opencli-core.mjs` + `ego-backend.mjs`）** |

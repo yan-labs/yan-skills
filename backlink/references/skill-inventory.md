@@ -23,6 +23,9 @@ backlink/
 │   ├── self-test.mjs               end-to-end smoke over the core scripts
 │   ├── health.mjs                  run before ANY browser task
 │   ├── opencli-core.mjs            ★ defaultSession(), batchBrowser(), openAndEval(), run(), closeSession()
+│   ├── ego-backend.mjs             vendored copy of opencli/scripts/ego-backend.mjs: opt-in ego routing
+│   │                               (`resolveBackend()`, `compileEgoBatch()`); keeps shared-account quota tools
+│   │                               pinned to opencli and never replays after ego execution starts
 │   ├── lib-automation-window.mjs   ★ virtual-display strategy for visibility-dependent reports
 │   │                               (2026-09-14). launchTool({window:'virtual-display'}) holds the tool lock,
 │   │                               detects a non-primary screen whose name matches /虚拟|Virtual/ (override:
@@ -357,7 +360,12 @@ backlink/
 │   │                               or-later AND rejected excluded, no flag needed;
 │   │                               --include-rejected to reopen a dead one on purpose)
 │   ├── paid-platform-registry.mjs  merge a harvest into the paid registry
-│   ├── harvest-*.{sh,mjs}          bulk table extraction from logged-in dashboards
+│   ├── harvest-collect.sh          scroll + collect raw table snapshots from logged-in dashboards
+│   ├── harvest-merge.mjs           merge harvested table chunks and dedupe rows
+│   ├── harvest-paginated.mjs       paginated large-table harvest with per-page evidence, resume state,
+│   │                               conservative `--max-pages` cap (default 5), and row-count check
+│   ├── lib-pagination.mjs         ★ pure offline logic for harvest-paginated.mjs: pager parsing, page plans,
+│   │                               resume state machine, row-count verification, Y-axis cell clustering
 │   └── harvest.browser.js          generic virtual-scroll table extractor: rebuilds rows
 │                                   by Y-coordinate clustering, adapts to column drift.
 │                                   NOTE the dot — the harvest-* glob above does NOT match it.
