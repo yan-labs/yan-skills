@@ -4,14 +4,12 @@ import argparse
 import fcntl
 import json
 import os
-import plistlib
 from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import sys
-import time
 import tempfile
 
 HOME = Path.home()
@@ -121,54 +119,15 @@ def prepare(repo, commit):
     return short
 
 
-def install_launchers(release):
-    """Install stable launchers before redirecting managed public links."""
-    directory = RUNTIME.parent / 'launcher'
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    source = release / 'agent-fleet/bin/fleet-launch'
-    for name in ('fleet', 'fleet-go', 'fleet-deploy', 'gcpx'):
-        fd, tmp = tempfile.mkstemp(prefix='.launcher-', dir=directory)
-        try:
-            with os.fdopen(fd, 'wb') as output, source.open('rb') as data:
-                shutil.copyfileobj(data, output)
-            os.chmod(tmp, 0o755)
-            os.replace(tmp, directory / name)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-    for folder in dict.fromkeys(os.environ.get('PATH', os.defpath).split(os.pathsep)):
-        if not folder:
-            continue
-        for name in ('fleet', 'fleet-go', 'fleet-deploy', 'gcpx'):
-            link = Path(folder) / name
-            if not link.is_symlink():
-                continue
-            legacy = RUNTIME / 'current/agent-fleet/bin' / name
-            if os.readlink(link) != str(legacy):
-                continue
-            with tempfile.TemporaryDirectory(prefix='.fleet-link-', dir=link.parent) as tmp:
-                replacement = Path(tmp) / name
-                replacement.symlink_to(directory / name)
-                os.replace(replacement, link)
-
-
 def prune(current):
-    # Detached Node/Python children can close inherited lease FDs. Their
-    # concrete runtime paths in ps protect them after the launcher exits.
+    # A running supervisor or worker identifies its resolved release in ps.
     processes = subprocess.check_output(["ps", "-Aww", "-o", "command="], text=True)
     for entry in RUNTIME.iterdir():
         if not RELEASE.fullmatch(entry.name) or entry.is_symlink() or not (entry / ".fleet-release").is_file():
             continue
         if entry.name == current or str(entry) in processes:
             continue
-        leases = RUNTIME / ".leases"
-        leases.mkdir(mode=0o700, exist_ok=True)
-        with (leases / entry.name).open("a") as lease:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                continue
-            shutil.rmtree(entry)
+        shutil.rmtree(entry)
 
 
 def resolve_watch_label(home):
@@ -187,86 +146,18 @@ def resolve_watch_label(home):
     return None
 
 
-def migrate_watch():
-    """Point the managed launchd watcher at the stable launcher."""
-    home = Path(os.path.expanduser('~'))
-    label = resolve_watch_label(home)
-    if RUNTIME != home / ".agent-fleet/runtime" or not label:
-        return False
-    plist = home / f'Library/LaunchAgents/{label}.plist'
-    content = plist.read_bytes()
-    data = plistlib.loads(content)
-    args = data.get('ProgramArguments', [])
-    legacy = str(RUNTIME / 'current/agent-fleet/bin/fleet-watch.py')
-    fleet = str(RUNTIME / 'current/agent-fleet/bin/fleet')
-    launcher = str(RUNTIME.parent / 'launcher/fleet')
-    if len(args) >= 2 and args[1] == legacy and Path(args[0]).name.startswith('python'):
-        data['ProgramArguments'] = [launcher, 'watch', *args[2:]]
-    elif args and args[0] == fleet:
-        data['ProgramArguments'] = [launcher, *args[1:]]
-    elif any(str(RUNTIME / 'current') in str(arg) for arg in args):
-        raise ValueError('watch 启动入口无法自动迁移')
-    else:
-        return False
-    fd, temp = tempfile.mkstemp(prefix='.fleet-watch-', dir=plist.parent)
-    try:
-        with os.fdopen(fd, 'wb') as target:
-            target.write(plistlib.dumps(data))
-        os.chmod(temp, plist.stat().st_mode & 0o777)
-        os.replace(temp, plist)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-    return (plist, content)
-
-
-def bootstrap_watch(domain, plist):
-    result = None
-    for attempt in range(4):
-        result = subprocess.run(['/bin/launchctl', 'bootstrap', domain, str(plist)],
-                                check=False, capture_output=True, timeout=10)
-        if result.returncode == 0:
-            return True
-        if attempt < 3:
-            time.sleep(0.2 * (attempt + 1))
-    return False
-
-
-def restart_watch(reload=None):
+def restart_watch():
     home = Path(os.path.expanduser("~"))
     label = resolve_watch_label(home)
     if RUNTIME != home / ".agent-fleet/runtime" or not label:
         return False
     try:
-        if reload:
-            domain = f"gui/{os.getuid()}"
-            subprocess.run(["/bin/launchctl", "bootout", f"{domain}/{label}"], check=False, capture_output=True, timeout=10)
-            if not bootstrap_watch(domain, home / f"Library/LaunchAgents/{label}.plist"):
-                raise ValueError("watch bootstrap 失败")
-            return True
         subprocess.run(
             ["/bin/launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
             check=False, capture_output=True, timeout=10,
         )
         return True
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        if reload:
-            plist, original = reload
-            fd, temp = tempfile.mkstemp(prefix='.fleet-watch-restore-', dir=plist.parent)
-            try:
-                with os.fdopen(fd, 'wb') as target:
-                    target.write(original)
-                os.chmod(temp, plist.stat().st_mode & 0o777)
-                os.replace(temp, plist)
-            finally:
-                if os.path.exists(temp):
-                    os.unlink(temp)
-            try:
-                restored = bootstrap_watch(f'gui/{os.getuid()}', plist)
-            except (OSError, subprocess.SubprocessError):
-                restored = False
-            state = '旧配置已恢复并重新加载' if restored else '旧配置已恢复，watch 是否运行未确认'
-            raise ValueError(f'watch 迁移失败，{state}：{error}') from error
+    except (OSError, subprocess.SubprocessError) as error:
         print(f"fleet-deploy: current 已切换，重启 watch 失败（非致命）：{error}", file=sys.stderr)
         return False
 
@@ -287,42 +178,14 @@ def deploy(args):
             if subprocess.run(["git", "-C", args.repo, "merge-base", "--is-ancestor", commit, main]).returncode:
                 raise ValueError("提交必须已进入 origin/main")
             target = prepare(args.repo, commit)
-            install_launchers(RUNTIME / target)
-            watch_changed = migrate_watch()
             if target != current:
-                with (RUNTIME / ".switch.lock").open("a") as switch:
-                    fcntl.flock(switch, fcntl.LOCK_EX)
-                    switch_link("current", target)
-                restart_watch(reload=watch_changed)
-            elif watch_changed:
-                restart_watch(reload=watch_changed)
+                switch_link("current", target)
+                restart_watch()
         legacy = RUNTIME / "previous"
         if legacy.is_symlink():
             legacy.unlink()
         print(f"current: {current or '未发布'} -> {target} ({(RUNTIME / target / '.fleet-release').read_text().strip()})", flush=True)
-        try:
-            if args.prune:
-                with (RUNTIME / ".switch.lock").open("a") as switch:
-                    fcntl.flock(switch, fcntl.LOCK_EX)
-                prune(target)
-                (RUNTIME / ".prune-enabled").touch()
-        except (OSError, subprocess.SubprocessError) as error:
-            print(f"fleet-deploy: 旧版清理失败：{error}", file=sys.stderr)
-            raise
-
-    if not args.prune and (RUNTIME / '.prune-enabled').is_file():
-        # Re-exec from current after leaving the deploy lock and dropping this
-        # process's old-release lease; otherwise it would protect itself.
-        lease = os.environ.pop('FLEET_RUNTIME_LEASE_FD', None)
-        if lease:
-            pid, _, fd = lease.partition(':')
-            if pid == str(os.getpid()) and fd.isdigit():
-                try:
-                    os.close(int(fd))
-                except OSError:
-                    pass
-        launcher = str(RUNTIME.parent / 'launcher/fleet-deploy')
-        os.execv(launcher, [launcher, '--prune'])
+        prune(target)
 
 
 def main():

@@ -12,7 +12,7 @@
 
 - 改 `agent-fleet` 在独立 worktree 进行，合入 `origin/main` 后两台机器各跑 `fleet-deploy <SHA>`（MacBook 可 `fleet-deploy --host mini <SHA>`；脚本本身有改动时从目标 SHA 源码直接调用）。
 - `.env` 以 `0600` 存在 `~/.agent-fleet/.env`，每次发布复制过去。发布只在新建 `.stage-*` 里 `pnpm install --frozen-lockfile --ignore-workspace`，四项冒烟通过才切 `current`；绝不在发布目录原地装依赖或软链 `node_modules`。
-- 发布会将托管的命令入口迁至 `~/.agent-fleet/launcher/`，启动时持版本租约。兼容发布不清理，旧入口退出并经独立复核后使用 `fleet-deploy --prune` 清理无引用版本并启用以后每次发布的清理；用 `readlink ~/.agent-fleet/runtime/current` 和 `fleet status --json` 回读。
+- 首次发布后将 PATH 里的 `fleet`/`fleet-go`/`fleet-deploy` 和两处 Skill 原子软链到 `~/.agent-fleet/runtime/current/agent-fleet/...`。发布时清理未被运行进程引用的旧版本，也可运行 `fleet-deploy --prune` 清理；用 `readlink ~/.agent-fleet/runtime/current` 和 `fleet status --json` 回读。
 
 ## 清理
 

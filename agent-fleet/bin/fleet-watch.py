@@ -749,7 +749,7 @@ def dispatch(db, now, fleet=None):
     if fleet is None:
         # Newly started jobs use current; a resident watcher exits cleanly after a switch.
         runtime = (Path.home() / '.agent-fleet/runtime').resolve()
-        fleet = (runtime.parent / 'launcher/fleet'
+        fleet = (runtime / 'current/agent-fleet/bin/fleet'
                  if FLEET.parent.parent == runtime else FLEET / 'bin/fleet')
     timers = db.execute('SELECT * FROM timers WHERE due<=? ORDER BY due,id', (now,)).fetchall()
     for timer in timers:
@@ -827,7 +827,7 @@ class GcpxIdleSupervisor:
         if now < self.next_at: return
         self.next_at = now + 60
         runtime = Path.home() / '.agent-fleet/runtime'
-        gcpx = (runtime.parent / 'launcher/gcpx'
+        gcpx = (runtime / 'current/agent-fleet/bin/gcpx'
                 if FLEET.parent.parent == runtime else FLEET / 'bin/gcpx')
         try:
             self.child_output = tempfile.TemporaryFile(mode='w+b')

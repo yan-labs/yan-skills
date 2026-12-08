@@ -1,7 +1,7 @@
 {
   "remote_home": "/Users/<remote-user>",
   "local_home": "/Users/<local-user>",
-  "bin": "/Users/<remote-user>/.agent-fleet/launcher/fleet",
+  "bin": "/Users/<remote-user>/.agent-fleet/runtime/current/agent-fleet/bin/fleet",
   "mm": "/Users/<local-user>/.claude/skills/remote-host/scripts/mm",
   "hostname": "<remote-host>",
   "ssh_host": "<remote-ssh-alias>",

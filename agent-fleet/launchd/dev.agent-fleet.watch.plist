@@ -6,7 +6,7 @@
   <string>dev.agent-fleet.watch</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/ABSOLUTE/PATH/TO/.agent-fleet/launcher/fleet</string>
+    <string>/ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet</string>
     <string>watch</string>
     <string>--dispatch</string>
   </array>
