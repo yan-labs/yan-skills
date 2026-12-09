@@ -65,15 +65,6 @@ export function consumeReply(id, runId) {
   if (owner(base + '.claim') === runId) mark(base + '.wait', runId);
 }
 
-function frozenQueueScope(runId) {
-  try {
-    const rec = JSON.parse(readFileSync(join(runsDir(), runId + '.queue.json'), 'utf8'));
-    if (!Object.hasOwn(rec, 'object')) return undefined;
-    const obj = rec.object;
-    return JSON.stringify(obj ? [obj.repo, [...obj.writes].sort(), obj.environment || '', obj.window || ''] : null);
-  } catch { return undefined; }
-}
-
 export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord, delivered = null) {
   if (!existsSync(join(runsDir(), 'deferred-mail'))) return;
   const targetPath = join(runsDir(), runId + '.json');
@@ -100,25 +91,25 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
     let source = all.find(item => item.runId === row.runId);
     const sameRun = source?.runId === runId;
     if (!source || (!sameRun && alive(source)) || !matchesRecipient(source,row) || !matchesRecipient(target,row)) continue;
-    if (!row.taskId) {
-      if (source.taskId) continue;
-      const scope = frozenQueueScope(runId);
-      if (scope === undefined) continue;
+    const onChain = (origin) => {
       const seen = new Set();
-      while (source && source.runId !== runId) {
-        if (seen.has(source.runId) || alive(source) || (source.taskId && source.taskId !== target.taskId) ||
-            !matchesRecipient(source,row) || frozenQueueScope(source.runId) !== scope) break;
-        seen.add(source.runId);
-        source = all.find(item => item.runId === source.successorRunId);
+      let current = origin;
+      while (current && current.runId !== runId) {
+        if (seen.has(current.runId) || alive(current) || current.taskId !== target.taskId ||
+            !matchesRecipient(current, row) ||
+            JSON.stringify(current.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null)) return false;
+        seen.add(current.runId);
+        current = all.find(item => item.runId === current.successorRunId);
       }
-      if (source?.runId !== runId) continue;
-    } else if (source.taskId !== target.taskId ||
-        JSON.stringify(source.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null)) continue;
+      return current?.runId === runId;
+    };
+    if (!sameRun && (!row.taskId || row.taskId !== target.taskId || !onChain(source))) continue;
+    if (sameRun && row.taskId && row.taskId !== target.taskId) continue;
     const claim = join(runsDir(), 'deferred-mail', row.id + '.claim');
     if (row.claimedBy && row.claimedBy !== runId) {
       const prior = all.find(item => item.runId === row.claimedBy);
       if (!prior || alive(prior) || prior.taskId !== target.taskId ||
-          !matchesRecipient(prior, row) || JSON.stringify(prior.scopeObject ?? null) !== JSON.stringify(target.scopeObject ?? null)) continue;
+          !matchesRecipient(prior, row) || !onChain(prior)) continue;
       // Only a dead, same-scope predecessor can release an unacknowledged claim.
       if (owner(claim) !== row.claimedBy) continue;
       unlinkSync(claim);
