@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as directory:
     node.write_text("""#!/bin/sh
 echo scan >> "$HOME/scans"
 if [ -e "$HOME/fail" ]; then exit 4; fi
-case " $* " in *' --running ') printf '%s\\n' '[{"runId":"a","state":"running"}]';; *) printf '%s\\n' '[{"runId":"a","state":"running"},{"runId":"b","state":"done"}]';; esac
+case " $* " in *' --running '*) printf '%s\\n' '[{"runId":"a","state":"running"}]';; *) printf '%s\\n' '[{"runId":"a","state":"running"},{"runId":"b","state":"done"}]';; esac
 """)
     node.chmod(0o700)
     env = dict(os.environ, HOME=directory, PATH=directory + ':' + os.environ['PATH'],
@@ -50,6 +50,22 @@ case " $* " in *' --running ') printf '%s\\n' '[{"runId":"a","state":"running"}]
     caches = list((root / '.agent-fleet').glob('status-*.json'))
     assert len(caches) == 2
     cache = next(path for path in caches if len(json.loads(path.read_text())) == 2)
+    wire = cache.with_suffix('.json.wire')
+    assert wire.exists()
+    cached_rows = json.loads(status(check=True).stdout)
+    assert all(row.get('statusCachedAt') for row in cached_rows)
+    # Corrupt only the derived wire projection; authoritative raw cache
+    # still serves the same rows and timestamp without a fresh scan.
+    wire.write_bytes(wire.read_bytes() + b'invalid')
+    assert json.loads(status(check=True).stdout) == cached_rows
+    assert scans.read_text().splitlines() == ['scan'] * 2
+    # A legacy process may replace raw cache without touching the projection.
+    legacy = cache.with_suffix('.legacy')
+    legacy.write_text('[{"runId":"legacy","state":"done"}]')
+    os.replace(legacy, cache)
+    result = status(check=True)
+    assert ids(result) == ['legacy'], (result.stdout, result.stderr, cache.name, [(p.name,p.read_text()) for p in caches], scans.read_text())
+    assert scans.read_text().splitlines() == ['scan'] * 2
     old = time.time() - 16
     os.utime(cache, (old, old))
     (root / 'fail').touch()
@@ -61,6 +77,10 @@ case " $* " in *' --running ') printf '%s\\n' '[{"runId":"a","state":"running"}]
     assert ids(status(check=True)) == ['a', 'b']
     assert ids(status('--fresh', check=True)) == ['a', 'b']
     assert scans.read_text().splitlines() == ['scan'] * 6
+    # Full rows retain the pre-upgrade cache key; compact does not overwrite it.
+    assert ids(status('--full', check=True)) == ['a', 'b']
+    assert len(list((root / '.agent-fleet').glob('status-*.json'))) == 3
+    assert ids(status(check=True)) == ['a', 'b']
 
 # 派单判重只查同名：--name/--brief-path 原样交给扫描进程，缓存与全量分开；扫描超时给出可调的环境变量。
 with tempfile.TemporaryDirectory() as directory:
@@ -81,7 +101,7 @@ case " $* " in *' --name hit '*) printf '%s\\n' '[{"runId":"h","name":"hit","sta
 
     scoped = status('--fresh', '--name', 'hit', '--brief-path', '/x/hit.brief.md', check=True)
     assert [row['runId'] for row in json.loads(scoped.stdout)] == ['h']
-    assert (root / 'node-args').read_text().splitlines()[0].endswith(' status-scan --json --name hit --brief-path /x/hit.brief.md')
+    assert (root / 'node-args').read_text().splitlines()[0].endswith(' status-scan --json --compact --name hit --brief-path /x/hit.brief.md')
     assert [row['runId'] for row in json.loads(status('--fresh', check=True).stdout)] == ['h', 'o']
     assert len(list((root / '.agent-fleet').glob('status-*.json'))) == 1
     slow = status('--fresh', '--name', 'hit', extra_env={'SLOW': '1', 'FLEET_STATUS_TIMEOUT_SECONDS': '0.5'})

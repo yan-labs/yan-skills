@@ -203,7 +203,7 @@ def registered_repair(db,issue,run_name):
 def dispatch_triage(db,rows):
     queued=db.execute("SELECT * FROM pending ORDER BY since").fetchall()
     if not queued: return
-    runs=json.loads(subprocess.check_output(["fleet","status","--json"],text=True))
+    runs=json.loads(subprocess.check_output(["fleet","status","--json","--full"],text=True))
     active={"running","queued","parked","waiting","abnormal","unreachable"}
     by_name={r.get("name"):r for r in runs}
     ready=[]

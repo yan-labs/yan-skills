@@ -67,6 +67,8 @@ fleet copy brief.md  # grok / bulk / gpt / run / run-many 同样默认独立运�
 fleet code brief.md --no-wait  # 就绪后立即返回 runId 和文件路径
 fleet code brief.md --attach  # 旧前台行为，随派发者进程组结束
 fleet status --running --json
+# 完整执行器详情（默认 JSON 仅返回控制状态与未答计数）
+fleet status --json --full
 fleet wait demo  # 也支持完整 runId、唯一前缀、latest
 fleet tail demo --follow
 fleet stop latest

@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import uuid
 from contextlib import contextmanager
@@ -106,13 +107,83 @@ def capacity_state():
             delta = sum(counts) - old[1]
             if delta >= 0:
                 paging = delta / (now - old[0])
-        # At most one point per five seconds; serialized by allocation_guard.
+        # At most one point per five seconds; serialized by the sampling lock.
         if not samples or now - samples[-1][0] >= 5:
             samples.append([now, sum(counts)])
-        history.write_text(json.dumps(samples))
+        temp = history.with_name(f"{history.name}.{os.getpid()}.{uuid.uuid4().hex}")
+        try:
+            temp.write_text(json.dumps(samples))
+            os.replace(temp, history)
+        finally:
+            temp.unlink(missing_ok=True)
         return capacity_decision(cpu, pressure, paging)
     except (OSError, ValueError, IndexError, TypeError, subprocess.SubprocessError):
         return None
+
+
+def sampled_capacity():
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    cache = ROOT / 'heavy-capacity.json'
+    fd = os.open(ROOT / 'heavy-capacity-sample', os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            value = json.loads(cache.read_text())
+            if 0 <= time.monotonic() - value['at'] < 5 and value['state'] in (True, False, None):
+                return value['state']
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        state = capacity_state()
+        temp = cache.with_name(f'{cache.name}.{os.getpid()}.{uuid.uuid4().hex}')
+        try:
+            temp.write_text(json.dumps({'at': time.monotonic(), 'state': state}))
+            os.replace(temp, cache)
+        finally:
+            temp.unlink(missing_ok=True)
+        return state
+    finally:
+        os.close(fd)
+
+
+def write_lease_record(fd, record):
+    # The lease inode must never be replaced. Readers that need a coherent
+    # terminal record take the lease lock before reading it.
+    data = json.dumps(record).encode()
+    os.pwrite(fd, data, 0)
+    os.ftruncate(fd, len(data))
+
+
+def run_heavy_with_lease(fd, command, owner):
+    # The supervisor alone owns the flock. A subprocess that starts a daemon
+    # cannot keep the slot locked once the foreground command has exited.
+    child = None
+    interrupted = None
+    code = 1
+    def forward(signum, _frame):
+        nonlocal interrupted
+        interrupted = signum
+        if child is not None and child.poll() is None:
+            try:
+                os.killpg(child.pid, signum)
+            except ProcessLookupError:
+                pass
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    old = {sig: signal.signal(sig, forward) for sig in signals}
+    try:
+        child = subprocess.Popen(command, start_new_session=True, close_fds=True)
+        if interrupted is not None:
+            forward(interrupted, None)
+        code = child.wait()
+        return 128 - code if code < 0 else code
+    finally:
+        try:
+            exit_code = 128 - code if code < 0 else code
+            write_lease_record(fd, {**owner, 'status': 'done' if code == 0 else 'failed',
+                                    'finishedAt': time.time(), 'exitCode': exit_code})
+        finally:
+            os.close(fd)
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
 
 
 @contextmanager
@@ -192,9 +263,9 @@ def heavy(args):
     next_notice = 0
     try:
         while True:
+            state = sampled_capacity()
             with allocation_guard():
                 active = active_leases()
-                state = capacity_state()
                 allowed = state is True or (state is None and not active)
                 if cap is not None and len(active) >= cap:
                     allowed = False
@@ -204,9 +275,9 @@ def heavy(args):
                         number += 1
                     fd = try_lease(f'heavy-{number}')
                     if fd is not None:
-                        owner = {'pid': os.getpid(), 'command': Path(command[0]).name}
-                        os.ftruncate(fd, 0)
-                        os.write(fd, json.dumps(owner).encode())
+                        owner = {'pid': os.getpid(), 'command': Path(command[0]).name,
+                                 'status': 'running', 'startedAt': time.time()}
+                        write_lease_record(fd, owner)
                         ticket.unlink(missing_ok=True)
                         os.close(ticket_fd)
                         ticket_fd = None
@@ -225,7 +296,7 @@ def heavy(args):
                 print(f'[fleet heavy] waiting FIFO | active={active} capacity={state}', file=sys.stderr, flush=True)
                 next_notice = now + 30
             time.sleep(1)
-        exec_with_lease(fd, command)
+        return run_heavy_with_lease(fd, command, owner)
     finally:
         ticket.unlink(missing_ok=True)
         if ticket_fd is not None:

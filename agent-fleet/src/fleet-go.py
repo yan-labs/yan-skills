@@ -806,7 +806,7 @@ def running(active_only=True, status_timeout=None, recent_seconds=None, name=Non
     scoped = name is not None or brief is not None
     limit = float(os.environ.get('FLEET_STATUS_TIMEOUT_SECONDS', '60'))
     try:
-        result = subprocess.run(['fleet', 'status', *(['--running'] if active_only else []), '--json',
+        result = subprocess.run(['fleet', 'status', *(['--running'] if active_only else []), '--json', '--full',
                                  *(['--fresh'] if fresh else []), *(['--name', name] if name else []),
                                  *(['--brief-path', brief] if brief else [])],
                                 capture_output=True, text=True, timeout=limit + 10)

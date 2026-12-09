@@ -177,6 +177,7 @@ rmSync(join(root,'previous.json'));
 put('review.brief.json',{review:true,for:'work',for_task_id:'maker-line',candidate_sha:'b'.repeat(40),review_request_id:'b'});
 put('review.json',{detach:true,runId:'review',review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'b',name:'later',briefPath:join(root,'review.brief.md'),startedAt:'2026-01-01T00:00:02.000Z',status:'running'});
 assert.equal(linkedReview({...review,id:'another'},maker),null);
+assert.equal(linkedReview(review, {...maker, taskId: null}, () => assert.fail('unbound ask must not scan reviews')), null);
 assert.equal(linkedReview({...review,review:{ranges:['base..'+'a'.repeat(40)]}},maker),null);
 assert.equal(linkedReview(review,maker).runId,'review');
 assert.equal(linkedReview(review, {...maker, taskId:'different-task'}), null, 'modern line must not match another project by name');
@@ -284,6 +285,23 @@ try {
   fs.readdirSync = originalReaddir;
   syncBuiltinESMExports();
 }
+
+// The short shell entry must apply the same home configuration and redaction
+// as the full command graph; compare actual rows rather than timing guesses.
+const envHome = join(root, 'query-home');
+const { mkdirSync } = await import('node:fs');
+mkdirSync(join(envHome, '.agent-fleet'), { recursive: true });
+const fixtureSecret = 'fake-secret-only-in-test-dotenv';
+writeFileSync(join(envHome, '.agent-fleet', '.env'), `FLEET_FIXTURE_TOKEN=${fixtureSecret}\n`);
+put('redaction-fixture.asks', {id:'redaction-fixture', runId:'redaction-fixture', kind:'decision', at:new Date().toISOString(), text:`example ${fixtureSecret}`});
+const queryEnv = {...process.env, HOME:envHome};
+const shell = spawnSync(new URL('../bin/fleet', import.meta.url).pathname, ['asks','--pending'], {env:queryEnv,encoding:'utf8'});
+const direct = spawnSync(process.execPath, [new URL('../bin/agent-fleet.mjs', import.meta.url).pathname,'asks','--pending'], {env:queryEnv,encoding:'utf8'});
+assert.equal(shell.status,0,shell.stderr);
+assert.equal(direct.status,0,direct.stderr);
+assert.ok(!shell.stdout.includes(fixtureSecret), 'fast path must redact configured credentials');
+const stripAge = text => JSON.parse(text).map(({ageMs, ...row}) => row);
+assert.deepEqual(stripAge(shell.stdout),stripAge(direct.stdout));
 
 rmSync(root,{recursive:true,force:true});
 console.log('requests tests passed');

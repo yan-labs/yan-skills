@@ -3,7 +3,7 @@ import { isOrphan } from './waiters.mjs';
 import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
-import { redactEvidence } from './brief.mjs';
+import { redactEvidence } from './redact-evidence.mjs';
 import { isRunStateFile } from './pid.mjs';
 import { indexedRecords } from './status-index.mjs';
 
@@ -48,12 +48,12 @@ export function reviewAsk(id, requestId) {
   const reviews = lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review');
   return requestId === undefined ? reviews.at(-1) : reviews.find(a => a.id === requestId);
 }
-export function linkedReview(ask, maker, reviewRecords = records(), readMeta = json) {
+export function linkedReview(ask, maker, reviewRecords = records, readMeta = json) {
   const heads = (ask.review?.ranges || []).map(range => range.split('..').at(-1)?.toLowerCase());
   const sha = heads[0] || maker?.candidateSha;
   if (!ask.id || !maker?.taskId || !/^[a-f0-9]{40}$/.test(sha || '') ||
       heads.some(head => head !== sha) || (maker.candidateSha && maker.candidateSha !== sha)) return null;
-  return reviewRecords.filter(r => {
+  return (typeof reviewRecords === 'function' ? reviewRecords() : reviewRecords).filter(r => {
     if (!(Date.parse(r.startedAt) >= Date.parse(ask.at))) return false;
     return r.review && r.forTaskId === maker.taskId && r.reviewRequestId === ask.id && r.candidateSha === sha;
   }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
@@ -63,7 +63,7 @@ export function linkedReview(ask, maker, reviewRecords = records(), readMeta = j
 // still take a fresh snapshot.
 function acknowledgedByRun() {
   const index = new Map();
-  for (const mail of deferredMessages()) {
+  for (const mail of deferredMessages(Date.now(), { acknowledgedOnly: true })) {
     if (mail.state !== 'acknowledged') continue;
     for (const id of new Set([mail.runId, mail.askOwnerId])) {
       if (!id) continue;
@@ -86,7 +86,7 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
   let candidates;
   return asks.filter(a => {
     if (!a.id || !a.at || expired.has(a.id)) return false;
-    if (a.kind === 'review') return !linkedReview(a, maker ??= json(join(root, `${id}.json`)), candidates ??= getReviewRecords(), readMeta);
+    if (a.kind === 'review') return !linkedReview(a, maker ??= json(join(root, `${id}.json`)), () => candidates ??= getReviewRecords(), readMeta);
     return !replies.has(a.id);
   }).map(a => ({ ...a, text: redactEvidence(a.text || '') }));
 }
@@ -107,6 +107,13 @@ export function allPending() {
   const pending = createPendingReader();
   return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pending(n.slice(0, -5)))
     .sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || String(a.at).localeCompare(String(b.at)));
+}
+
+export function pendingRows() {
+  return allPending().map(a => {
+    const ageMs = Math.max(0, Date.now() - Date.parse(a.at));
+    return { ...a, ageMs, status: ageMs >= 900000 ? 'overdue' : 'pending' };
+  });
 }
 
 export function expireAsks(olderMs, now = Date.now()) {
