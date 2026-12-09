@@ -427,6 +427,39 @@ process.stdout.write('agy 正常结果\\n');
   }
   console.log('PASS - runTask（Gateway/SDK）ECONNRESET 退避重试、工具后 resume 续接、上限判 network 与非网络错不重试');
 
+  // Confirmed SDK output ceiling: bounded same-session resume, no replays,
+  // no retry on policy refusal, mixed error, or missing session.
+  {
+    const err = "Claude Code returned an error result: API Error: Claude's response exceeded the 16000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
+    for (const mode of ['recover', 'exhaust', 'refusal', 'mixed', 'missing-session', 'normal-text']) {
+      const calls = [];
+      const queryImpl = ({ prompt, options }) => ({
+        async interrupt() {},
+        async *[Symbol.asyncIterator]() {
+          const text = await readFirstInputText(prompt);
+          calls.push({ text, resume: options.resume });
+          if (mode !== 'missing-session') yield { type: 'system', subtype: 'init', session_id: 'out-limit-1' };
+          if (mode === 'refusal') yield { type: 'assistant', message: { id: 'refuse', stop_reason: 'refusal', content: [{type:'text',text:'refused'}] } };
+          if (mode === 'normal-text' || (mode === 'recover' && calls.length === 2)) {
+            yield { type: 'result', subtype: 'success', is_error: false, session_id: 'out-limit-1', result: mode === 'normal-text' ? err : 'done', num_turns: 1, duration_ms: 5 };
+            return;
+          }
+          throw new Error(mode === 'mixed' ? err + ' content_policy refusal' : err);
+        },
+      });
+      const res = await runTask({ friendlyModel: 'test-gw', prompt: '原始任务', cwd: scratch, config: sdkConfig, queryImpl });
+      assert.equal(calls.length, ['recover','exhaust'].includes(mode) ? 2 : 1, mode);
+      if (['recover','exhaust'].includes(mode)) {
+        assert.equal(calls[1].resume, 'out-limit-1');
+        assert.notEqual(calls[1].text, '原始任务');
+      }
+      assert.equal(res.ok, ['recover','normal-text'].includes(mode), mode);
+      if (mode === 'exhaust') assert.equal(res.failureSignal?.category, 'env-tool');
+      if (mode === 'refusal' || mode === 'mixed') assert.equal(res.failureSignal?.code, 'refusal');
+    }
+    console.log('PASS - SDK output ceiling bounded same-session continuation and explicit refusal/unknown-session boundaries');
+  }
+
   // ── 5. fleet resume（Anthropic/Gateway SDK）+ park gh-run + watch 追踪与唤醒 ──
   // 5a. 完整 CLI 端到端：kollab-gateway-neon（Anthropic 协议，无 openai-responses bridge）
   //     fleet resume 必须走 detach、保留短名与报告路径、纳入 fleet-watch 追踪、park 在 gh-run 上显示 parked、

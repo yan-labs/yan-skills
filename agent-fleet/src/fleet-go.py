@@ -2235,7 +2235,7 @@ def infer_failure_category(row):
         return 'quota'
     if reason == 'auth':
         return 'auth'
-    if reason in ('env-tool', 'env-location', 'network', 'timeout'):
+    if reason in ('env-tool', 'env-location', 'network', 'timeout', 'output-limit'):
         return 'env-tool'
     if reason == 'external-wait':
         return 'external-wait'

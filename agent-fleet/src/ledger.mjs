@@ -92,7 +92,7 @@ export function executorOf(model = '', resolved = '') {
 const NON_TOOL_ROUTES = new Set(['agy', 'jev', 'kollab-gateway-copy', 'kollab-gateway-bulk', 'apily-copy', 'apily-bulk']);
 const REFUSAL_NON_TOOL_ROUTES = new Set([...NON_TOOL_ROUTES, 'kollab-gateway-research', 'apily-research']);
 const REFUSAL_NON_REFUSAL_REASONS = new Set([
-  'quota', 'capacity', 'auth', 'env-tool', 'env-location', 'network', 'timeout',
+  'quota', 'capacity', 'auth', 'env-tool', 'env-location', 'network', 'timeout', 'output-limit',
   'stopped', 'external-wait', 'zombie', 'program-bug', 'empty-result', 'unknown',
 ]);
 const TOOL_ITEM_RE = /^(?:commandExecution|mcpToolCall|dynamicToolCall|fileChange|webSearch|collabAgentToolCall|command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/;

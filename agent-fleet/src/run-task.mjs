@@ -21,7 +21,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH, COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
-  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
+  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError,
 } from './failure-signal.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -463,6 +463,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
 
   const commandObserver = createCommandObserver();
   let finalResult = null;
+  let outputLimitRetries = 0;
+  let explicitRefusal = false;
   let assistantText = { messageId: null, text: '' };
   let toolCalls = 0;
   let assistantTurnMessages = 0;
@@ -483,6 +485,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   };
   const consumeQuery = async () => {
     for await (const message of q) {
+      if (message.stop_reason === 'refusal' || message.message?.stop_reason === 'refusal') explicitRefusal = true;
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
@@ -623,6 +626,27 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
           log(`[image-recovery] unable to safely recover session: ${oneLine(error.message, 120)}`);
         }
       }
+      // A confirmed SDK output ceiling is a local execution error, not a
+      // reason to switch providers or replay the original task. Resume once
+      // in the existing session; preserve stops, holds and explicit refusals.
+      const outputError = sdkError?.message ?? (finalResult?.is_error && finalResult.subtype === 'error_during_execution'
+        ? (finalResult.errors ?? []).join('; ') : '');
+      if (!stopping() && !explicitRefusal && !pendingYield() && lastSessionId &&
+          outputLimitRetries === 0 && !sdkError?.status && !sdkError?.statusCode && !finalResult?.http_status &&
+          !sdkError?.stderr && !sdkError?.error && !sdkError?.code && !sdkError?.type && !finalResult?.error &&
+          process.env.FLEET_NO_CONTINUE !== '1' && isSdkOutputLimitError(outputError)) {
+        inbox?.pump();
+        if (stopping() || pendingYield()) {
+          if (sdkError) throw sdkError;
+          break;
+        }
+        outputLimitRetries++;
+        log('[output-limit] SDK output ceiling reached; resuming existing session once');
+        finalResult = null;
+        assistantText = { messageId: null, text: '' };
+        startQuery('上一轮因单次输出长度上限中断。核对既有进展，只续写未完成部分；分段输出，不重复已经完成的外部操作，保留原授权、停止或拒绝决定。', lastSessionId);
+        continue;
+      }
       if (!stopping() && networkRetries < retryDelays.length) {
         let netSignal = null;
         if (sdkError) {
@@ -674,6 +698,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       : `调用 Claude Agent SDK 失败: ${err.message}`;
     const failureSignal = stopped
       ? makeFailureSignal({ code: 'stopped', raw: errMsg, source: 'run-task' })
+      : explicitRefusal ? makeFailureSignal({ code: 'refusal', raw: 'SDK refusal', source: 'run-task' })
       : classifyRunnerErrorChannel({
           source: 'run-task',
           errorChannel: [err.message, err.stderr].filter(Boolean).join('\n'),

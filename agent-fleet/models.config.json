@@ -6,7 +6,8 @@
     "model": "deepseek-v4-pro",
     "apiKeyEnv": "DEEPSEEK_API_KEY",
     "authHeader": "x-api-key",
-    "subagentModel": "deepseek-v4-pro"
+    "subagentModel": "deepseek-v4-pro",
+    "maxOutputTokens": 64000
   },
   "deepseek-v4.1-flash": {
     "description": "DeepSeek 官方 Anthropic 兼容端点,V4.1 Flash 档位,速度快、成本低。适合调研、头脑风暴、大批量任务。官方兼容端点仍使用稳定模型 ID deepseek-flash。",
@@ -14,7 +15,8 @@
     "model": "deepseek-flash",
     "apiKeyEnv": "DEEPSEEK_API_KEY",
     "authHeader": "x-api-key",
-    "subagentModel": "deepseek-flash"
+    "subagentModel": "deepseek-flash",
+    "maxOutputTokens": 64000
   },
   "kimi": {
     "description": "Moonshot Kimi 官方 Anthropic 兼容端点(中国站 api.moonshot.cn)。国际站把 baseURL 换成 https://api.moonshot.ai/anthropic 即可,鉴权方式不变。模型 ID 会迭代,当前列出的是官方文档示例里出现的最新旗舰型号,建议定期核对 https://platform.kimi.com/docs/api/list-models 获取当前实际可用的模型 ID。",
@@ -22,7 +24,8 @@
     "model": "kimi-k3",
     "apiKeyEnv": "MOONSHOT_API_KEY",
     "authHeader": "auth-token",
-    "subagentModel": "kimi-k3"
+    "subagentModel": "kimi-k3",
+    "maxOutputTokens": 64000
   },
   "gemini": {
     "description": "警告:Google 官方目前没有提供 Anthropic 兼容端点(不像 DeepSeek/Moonshot 那样有官方 /anthropic 路径)。要接入 Gemini,你必须自己准备一个能把 Anthropic Messages 协议转换成 Gemini 请求的网关(例如自建 LiteLLM proxy、社区维护的兼容代理,或任何等价方案),把网关地址填进下面的 baseURL,把网关认的模型 ID 填进 model。在你填之前,选这个模型会直接报错退出,不会静默发到一个不存在的官方地址。",
@@ -103,7 +106,8 @@
     "headerEnvs": {
       "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
     },
-    "subagentModel": "haiku"
+    "subagentModel": "haiku",
+    "maxOutputTokens": 64000
   },
   "claude-sonnet": {
     "description": "Anthropic 官方端点直连,走 Max/Team 每月 API 额度(需 Console 组织关联订阅,key 放 ANTHROPIC_CREDIT_API_KEY)。Sonnet:需要判断力的实现、调研、review。额度用完且无充值时请求会被拒,不会扣订阅;失败只如实上报给派用者，由派用者自行判断并用 relaunch --to 重派。",
@@ -114,7 +118,8 @@
     "headerEnvs": {
       "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
     },
-    "subagentModel": "sonnet"
+    "subagentModel": "sonnet",
+    "maxOutputTokens": 64000
   },
   "claude-opus": {
     "description": "Anthropic 官方端点直连,走 Max/Team 每月 API 额度(需 Console 组织关联订阅,key 放 ANTHROPIC_CREDIT_API_KEY)。Opus:深度判断,谨慎使用。额度用完且无充值时请求会被拒,不会扣订阅;失败只如实上报给派用者，由派用者自行判断并用 relaunch --to 重派。",
@@ -125,7 +130,8 @@
     "headerEnvs": {
       "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
     },
-    "subagentModel": "opus"
+    "subagentModel": "opus",
+    "maxOutputTokens": 64000
   },
   "claude-fable": {
     "description": "Anthropic 官方端点直连,走 Max/Team 每月 API 额度(需 Console 组织关联订阅,key 放 ANTHROPIC_CREDIT_API_KEY)。Fable:方向不明时的顾问判断,谨慎使用。额度用完且无充值时请求会被拒,不会扣订阅;失败只如实上报给派用者，由派用者自行判断并用 relaunch --to 重派。",
@@ -136,7 +142,8 @@
     "headerEnvs": {
       "anthropic-workspace-id": "ANTHROPIC_WORKSPACE_ID"
     },
-    "subagentModel": "fable"
+    "subagentModel": "fable",
+    "maxOutputTokens": 64000
   },
   "openai-gpt-sol": {
     "description": "OpenAI 官方 Responses API，关联 ChatGPT 订阅的 API 组织额度；经本机协议适配复用 Claude Agent SDK 工具与会话，不走 Codex。须先激活组织 grant；额度不足可继续消耗已购买 API 余额，实际以平台账单为准。",
@@ -146,7 +153,7 @@
     "apiKeyEnv": "OPENAI_CREDIT_API_KEY",
     "authHeader": "bearer-raw",
     "subagentModel": "sol",
-    "maxOutputTokens": 16000,
+    "maxOutputTokens": 64000,
     "fallbackModel": "gpt-6.2-sol"
   },
   "openai-gpt-terra": {
@@ -157,7 +164,7 @@
     "apiKeyEnv": "OPENAI_CREDIT_API_KEY",
     "authHeader": "bearer-raw",
     "subagentModel": "sol",
-    "maxOutputTokens": 16000,
+    "maxOutputTokens": 64000,
     "fallbackModel": "gpt-6.2-sol"
   },
   "$codexFallbacks": {
@@ -199,7 +206,7 @@
     "model": "gemini-4-neon",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   },
   "apily-carbon": {
     "description": "Apily owner 专用路由 gemini-4-carbon",
@@ -207,7 +214,7 @@
     "model": "gemini-4-carbon",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 32000
   },
   "apily-argon": {
     "description": "兼容旧名称：Argon 已退役，使用 Gemini 4 Neon。新任务用 apily-neon。",
@@ -215,7 +222,7 @@
     "model": "gemini-4-neon",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   },
   "apily-flash": {
     "description": "Apily owner 专用路由 gemini-3.8-flash",
@@ -223,7 +230,7 @@
     "model": "gemini-3.8-flash",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   },
   "apily-copy": {
     "description": "Apily internal 路由：gemini-4-neon。",
@@ -231,7 +238,7 @@
     "model": "gemini-4-neon",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   },
   "apily-bulk": {
     "description": "Apily internal 路由：gemini-3.8-flash。",
@@ -239,7 +246,7 @@
     "model": "gemini-3.8-flash",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   },
   "apily-research": {
     "description": "Apily internal 路由：grok-4.7。",
@@ -255,7 +262,7 @@
     "model": "gpt-6-sol",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   },
   "apily-deepseek": {
     "description": "Apily internal 路由：deepseek-v4.1-flash。",
@@ -263,6 +270,6 @@
     "model": "deepseek-v4.1-flash",
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
-    "maxOutputTokens": 16000
+    "maxOutputTokens": 64000
   }
 }
