@@ -26,7 +26,7 @@
 3. 结束（完成/失败/叫停/等裁定）时按 [`maintenance.md`](maintenance.md) 走轻量或五步收尾，最后覆盖「接力」并同步 `plan.md` 与根层 `portfolio.md` / `projects.json`。
 4. 写完 `grep -n "下一条要执行的动作" .rankup/INDEX.md` 确认落盘；「接力」只留当前状态，历史进 `journal/`。
 
-**新会话怎么接（「继续」）**：定位项目（工作区根优先看 `portfolio.md` / `projects.json` 的 `last_activity`）→ 读 `INDEX.md` 顶部与「接力」→ 查后台任务结果与 `git status` → 按 [`playbooks/resume.md`](playbooks/resume.md) 做三方对账（doctor 免对账）→ 确认未过期后直接执行「下一条要执行的动作」，不问要不要继续。压缩/换会话前核对目标、限制、产物、在途任务与下一动作（只存事实与指针）。
+**新会话怎么接（「继续」）**：定位项目（工作区根优先看 `portfolio.md` / `projects.json` 的 `last_activity`）→ 读 `INDEX.md` 顶部与「接力」→ 先读线状态文件的方向锚，再对 worklist → 查后台任务结果与 `git status` → 按 [`playbooks/resume.md`](playbooks/resume.md) 做三方对账（doctor 免对账）→ 确认未过期后直接执行「下一条要执行的动作」，不问要不要继续。压缩/换会话前核对目标、限制、产物、在途任务与下一动作（只存事实与指针）。
 
 ## `INDEX.md`：任何人一分钟内看懂项目现在在哪
 
