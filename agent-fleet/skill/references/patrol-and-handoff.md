@@ -20,6 +20,8 @@
 
 自动监督重点核查五项：① **未答信号**（`challenge`/`decision` 超 10 分钟急报、超 15 分钟 `overdue`）；② **无进展打转**（`no-progress`，重复命令或活跃 60 分钟无新产物自动提醒，持续无进展安全停手交回）；③ **等待异常**（`after:`/`at:` 未到点算正常 `valid-wait`，到点未醒或超时算 `stale-wait`）；④ **死进程/孤儿**；⑤ **评审团建议**（`patrol --summary` 对活跃 ≥3h、累计 `challenge` ≥2 次或持续 `no-progress` 的非豁免单只提建议，交主线程按[评审团](review-panel.md)拍板）。用 `fleet watch patrol --record-reviews` 写回裁定避免重复查。
 
+**逐单读挂起项（每轮必做）**：对 status 里每张非 running 的单（parked、blocked、waiting），都读它最新的 `.asks` 和 `.yield`，不论问题是什么时候提的；凡是在等派单方回复（`who` 是派单主会话、ask 未答、yield 无 `resolvedAt`）的，当轮裁定并用 `fleet say … --ask <id>` 回复；blocked 或墙钟近 3 小时的，直接 `stop` 再 `amend` 续做，写明「不必等回复」。只扫最近 15 分钟新冒出来的 ask 会漏掉早先没答的问题（2026-12-09 一张单因此卡了近 3 小时）。
+
 ## 席位信箱、Park 与长单换会话
 
 - **信箱**：Claude hook 调 `fleet watch hook` 回传本席在途与未读（`fleet watch status|listen|ack`，库在 Mini `~/.agent-fleet/watch/mailbox.sqlite3`）；接班用原 `FLEET_LINE`。
