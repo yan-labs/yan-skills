@@ -1,5 +1,5 @@
 // Machine-local admission state. Supervisors wait here without starting a model.
-import { closeSync, openSync, existsSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, existsSync, linkSync, rmdirSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { hostname } from 'node:os';
@@ -79,33 +79,257 @@ async function withFileLock(lock, fn) {
   } finally { closeSync(fd); }
 }
 
-async function locked(fn) {
-  mkdirSync(runsDir(), { recursive: true });
-  const lock = join(runsDir(), '.queue-lock');
-  for (;;) {
-    try { mkdirSync(lock); break; }
-    catch (err) {
-      if (err.code !== 'EEXIST') throw err;
-      let owner;
-      try { owner = read(join(lock, 'owner.json')); }
-      catch (err) {
-        // Only the regular file installed after draining selects flock.
-        if (err.code === 'ENOTDIR' && statSync(lock).isFile()) return withFileLock(lock, fn);
-        throw err;
+let ownCommand;
+function currentProcessCommand() {
+  return ownCommand || (ownCommand = processCommand(process.pid));
+}
+function ownerlessStaleMs() {
+  const raw = Number(process.env.FLEET_QUEUE_LOCK_STALE_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+}
+function pidExistsOrPermitted(pid) {
+  const n = Number(pid);
+  if (!pid || !Number.isFinite(n)) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+function readOwner(ownerPath) {
+  try {
+    const data = JSON.parse(readFileSync(ownerPath, 'utf8'));
+    if (data && typeof data === 'object' && Number.isFinite(Number(data.pid))) {
+      return { status: 'ok', owner: data };
+    }
+    return { status: 'corrupt', owner: null };
+  } catch (err) {
+    if (err.code === 'ENOENT') return { status: 'missing', owner: null };
+    if (err instanceof SyntaxError) return { status: 'corrupt', owner: null };
+    throw err;
+  }
+}
+function reapOwnerlessLock(lock, ownerPath, staleIno) {
+  let current;
+  try { current = statSync(lock, { bigint: true }); }
+  catch (err) { if (err.code === 'ENOENT') return true; throw err; }
+  if (current.isFile() || current.ino !== staleIno) return false;
+  let ownerState;
+  try { ownerState = readOwner(ownerPath); }
+  catch (err) { if (err.code === 'ENOTDIR') return false; throw err; }
+  if (ownerState.status === 'ok') return false;
+
+  if (ownerState.status === 'missing') {
+    try {
+      // rmdir only succeeds on an empty directory, so it can never remove a live lock with owner.json.
+      rmdirSync(lock);
+      return true;
+    } catch (err) {
+      if (err.code === 'ENOENT') return true;
+      if (err.code === 'ENOTDIR') return false;
+      if (err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST') throw err;
+    }
+    // Non-empty without owner.json: either owner.json just appeared, or a crashed legacy writer
+    // left owner.json.tmp (or stray temp entry) inside this aged directory.
+    try {
+      const after = statSync(lock, { bigint: true });
+      if (after.isFile() || after.ino !== staleIno) return false;
+      if (readOwner(ownerPath).status === 'ok') return false;
+      const entries = readdirSync(lock);
+      if (entries.includes('owner.json')) return false;
+      if (entries.includes('owner.json.tmp')) {
+        const tmpState = readOwner(join(lock, 'owner.json.tmp'));
+        if (tmpState.status === 'ok' && isRecordedProcessAlive(tmpState.owner.pid, tmpState.owner.command)) {
+          return false;
+        }
       }
-      if (!owner) {
-        let age;
-        try { age = Date.now() - statSync(lock).mtimeMs; } catch (err) { if (err.code === 'ENOENT') continue; throw err; }
-        if (age > 15000) throw new Error('槽位锁缺少持有者记录；请由协调者清理 .queue-lock 后重试。');
+      for (const entry of entries) {
+        if (entry === 'owner.json') return false;
+        const check = statSync(lock, { bigint: true });
+        if (check.ino !== staleIno || existsSync(ownerPath)) return false;
+        rmSync(join(lock, entry), { recursive: true, force: true });
       }
-      if (owner && !isRecordedProcessAlive(owner.pid, owner.command)) { rmSync(lock, { recursive: true, force: true }); continue; }
-      await new Promise(r => setTimeout(r, 20));
+      rmdirSync(lock);
+      return true;
+    } catch (err) {
+      if (err.code === 'ENOENT') return true;
+      if (['ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes(err.code)) return false;
+      throw err;
     }
   }
+
+  // status === 'corrupt': aged directory with truncated/invalid owner.json.
+  try {
+    const check = statSync(lock, { bigint: true });
+    if (check.isFile() || check.ino !== staleIno) return false;
+    if (readOwner(ownerPath).status !== 'corrupt') return false;
+    const trash = join(dirname(lock), `.queue-reap-${process.pid}-${randomUUID()}`);
+    renameSync(lock, trash);
+    rmSync(trash, { recursive: true, force: true });
+    return true;
+  } catch (err) {
+    if (err.code === 'ENOENT') return true;
+    if (err.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+function reapDeadOwnerLock(lock, ownerPath, deadIno, expectedOwner) {
+  try {
+    const current = statSync(lock, { bigint: true });
+    if (current.isFile() || current.ino !== deadIno) return false;
+    const ownerState = readOwner(ownerPath);
+    if (ownerState.status !== 'ok') return false;
+    const cur = ownerState.owner;
+    if (cur.pid !== expectedOwner.pid || cur.command !== expectedOwner.command || cur.token !== expectedOwner.token) {
+      return false;
+    }
+    const trash = join(dirname(lock), `.queue-reap-${process.pid}-${randomUUID()}`);
+    renameSync(lock, trash);
+    rmSync(trash, { recursive: true, force: true });
+    return true;
+  } catch (err) {
+    if (err.code === 'ENOENT') return true;
+    if (err.code === 'ENOTDIR') return false;
+    throw err;
+  }
+}
+function releaseLock(lock, ownerPath, token) {
+  try {
+    const current = readOwner(ownerPath);
+    if (current.status !== 'ok' || current.owner.token !== token) return;
+    // Move the directory aside atomically so release never exposes a transient empty .queue-lock.
+    const trash = join(dirname(lock), `.queue-release-${process.pid}-${token}`);
+    try {
+      renameSync(lock, trash);
+      rmSync(trash, { recursive: true, force: true });
+    } catch (err) {
+      if (err.code === 'ENOENT') return;
+      if (readOwner(ownerPath).owner?.token === token) {
+        rmSync(lock, { recursive: true, force: true });
+      }
+    }
+  } catch (err) {
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') throw err;
+  }
+}
+
+async function locked(fn) {
+  const dir = runsDir();
+  mkdirSync(dir, { recursive: true });
+  const lock = join(dir, '.queue-lock');
+  if (statSync(lock, { throwIfNoEntry: false })?.isFile()) return withFileLock(lock, fn);
+
   const ownerPath = join(lock, 'owner.json');
-  writeFileSync(ownerPath + '.tmp', JSON.stringify({ pid: process.pid, command: processCommand(process.pid) }));
-  renameSync(ownerPath + '.tmp', ownerPath);
-  try { return await fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
+  const command = currentProcessCommand();
+  const token = randomUUID();
+  const stageOwner = join(dir, `.queue-owner-${process.pid}-${token}.tmp`);
+  let staged = false;
+  let acquired = false;
+  const cleanupStage = () => {
+    if (!staged) return;
+    staged = false;
+    try { unlinkSync(stageOwner); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  };
+
+  try {
+    let attempt = 0;
+    let lastLockIno = null;
+    let lastCheckedKey = '';
+    let lastCheckedAt = 0;
+
+    for (;;) {
+      if (!staged) {
+        writeFileSync(stageOwner, JSON.stringify({ pid: process.pid, command, token }), { mode: 0o600, flag: 'wx' });
+        staged = true;
+      }
+      let created = false;
+      try {
+        mkdirSync(lock);
+        created = true;
+      } catch (err) {
+        if (err.code !== 'EEXIST') throw err;
+      }
+
+      if (created) {
+        try {
+          // Single atomic hard-link of pre-written owner record: zero ps/write latency in the
+          // empty-dir window, and EEXIST/ENOENT/ENOTDIR immediately detects if a stalled acquire lost the lock.
+          linkSync(stageOwner, ownerPath);
+          cleanupStage();
+          acquired = true;
+          break;
+        } catch (err) {
+          if (['ENOENT', 'EEXIST', 'ENOTDIR'].includes(err.code)) {
+            attempt = 0;
+            continue;
+          }
+          try { rmdirSync(lock); } catch {}
+          throw err;
+        }
+      }
+
+      let ownerState;
+      try { ownerState = readOwner(ownerPath); }
+      catch (err) {
+        // Only the regular file installed after draining selects flock.
+        if (err.code === 'ENOTDIR' && statSync(lock, { throwIfNoEntry: false })?.isFile()) {
+          cleanupStage();
+          return withFileLock(lock, fn);
+        }
+        throw err;
+      }
+
+      let st;
+      try { st = statSync(lock, { bigint: true }); }
+      catch (err) {
+        if (err.code === 'ENOENT') { attempt = 0; continue; }
+        throw err;
+      }
+      if (st.isFile()) {
+        cleanupStage();
+        return withFileLock(lock, fn);
+      }
+      if (st.ino !== lastLockIno) {
+        lastLockIno = st.ino;
+        attempt = 0;
+      }
+
+      const age = Date.now() - Number(st.mtimeMs);
+      if (ownerState.status !== 'ok') {
+        if (age > ownerlessStaleMs() && reapOwnerlessLock(lock, ownerPath, st.ino)) {
+          attempt = 0;
+          continue;
+        }
+      } else {
+        const owner = ownerState.owner;
+        const key = `${st.ino}:${owner.pid}:${owner.command || ''}`;
+        const now = Date.now();
+        let alive;
+        if (!pidExistsOrPermitted(owner.pid)) {
+          alive = false;
+        } else if ((attempt === 0 && age < 500) || (key === lastCheckedKey && now - lastCheckedAt < 1000)) {
+          alive = true;
+        } else {
+          alive = isRecordedProcessAlive(owner.pid, owner.command);
+          if (alive) { lastCheckedKey = key; lastCheckedAt = now; }
+        }
+        if (!alive && reapDeadOwnerLock(lock, ownerPath, st.ino, owner)) {
+          attempt = 0;
+          continue;
+        }
+      }
+
+      const waitMs = Math.min(200, 20 * 2 ** Math.min(attempt, 3)) + Math.floor(Math.random() * 25);
+      await new Promise(r => setTimeout(r, waitMs));
+      attempt++;
+    }
+
+    return await fn();
+  } finally {
+    cleanupStage();
+    if (acquired) releaseLock(lock, ownerPath, token);
+  }
 }
 // Keep immutable terminal records hot in each long-lived supervisor, but
 // validate their identity on every admission. Legacy writers do not know
@@ -199,7 +423,7 @@ export async function registerQueue(rec, warn = console.error) {
       const identity = taskIdentity(rec);
       if (rec.taskId) identity.taskId = rec.taskId;
       delete identity.firstAttemptId; delete identity.firstRoute;
-      const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: processCommand(process.pid),
+      const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: currentProcessCommand(),
         machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
         watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
         createdAt: Date.now(), state: 'queued' };
@@ -322,7 +546,7 @@ export async function releaseParentSlot(id = process.env.FLEET_SLOT_RUN_ID || pr
   const released = await locked(() => {
     const row = queueRecord(id);
     if (!row || row.readonly || !['running', 'waiting'].includes(row.state)) return false;
-    row.waiters = [...(row.waiters || []), { token, pid: process.pid, command: processCommand(process.pid) }];
+    row.waiters = [...(row.waiters || []), { token, pid: process.pid, command: currentProcessCommand() }];
     row.state = 'waiting'; write(row); return true;
   });
   return async () => {
