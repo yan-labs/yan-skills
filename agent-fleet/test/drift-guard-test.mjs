@@ -16,11 +16,16 @@ try {
   row('same','stopped',3); row('same','done',4);
   row('review','done',5,{review:true}); ask(row('foreign','blocked',6,{watchLine:'b'}));
   ask(row('unhandled','failed',7)); ask(row('blocked','blocked',8));
+  const future=row('parked-future','parked',9);
+  writeFileSync(join(runs,future.runId+'.yield'),JSON.stringify({type:'park',until:'at:2099-01-01T00:00:00Z',at:Date.now()}));
+  const past=row('parked-past','parked',0);
+  writeFileSync(join(runs,past.runId+'.yield'),JSON.stringify({type:'park',until:'at:2000-01-01T00:00:00Z',at:Date.now()-3600000}));
   const anchor=join(root,'anchor.md'); writeFileSync(anchor,'## 方向锚\n- A1 test — new｜在途｜下次必动时间=2000-01-01T00:00:00Z\n- E1 future｜未派｜下次必动时间=2099-01-01T00:00:00Z\n');
   const snapshot=()=>Object.fromEntries(readdirSync(runs).map(n=>[n,readFileSync(join(runs,n)).toString('hex')]));
   const before=snapshot();
   const out=execFileSync(process.execPath,[new URL('../bin/fleet-line-check.mjs',import.meta.url).pathname,'--line','a','--anchor',anchor],{env:{...process.env,AGENT_FLEET_RUNS_DIR:runs,AGENT_FLEET_HOME:root},encoding:'utf8'});
   assert.match(out,/blocked.*blocked/); assert.match(out,/ask-blocked/); assert.match(out,/unhandled.*failed/); assert.doesNotMatch(out,/ask-unhandled|old｜|same.*stopped|review｜|foreign/);
+  assert.match(out,/parked-future.*valid-wait/); assert.match(out,/parked-past.*stale-wait/);
   assert.match(out,/A1｜逾期/); assert.match(out,/E1｜未派/); assert.deepEqual(snapshot(),before);
   const transcript=join(root,'session.jsonl');
   writeFileSync(transcript,[
