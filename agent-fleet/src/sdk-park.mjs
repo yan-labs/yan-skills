@@ -1,12 +1,11 @@
+import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { acquireSlot, queueRecord, setSlotState } from './queue.mjs';
-import { duration, localCondition, resolveYield, writeYield, parkDeadline, renewObjectiveWait, hasJobCondition, sayWakeStatus, parkTimeoutResult } from './yield.mjs';
+import { localCondition, resolveYield, writeYield, parkDeadline, renewObjectiveWait, hasJobCondition, sayWakeStatus, parkTimeoutResult } from './yield.mjs';
 
 // At an SDK turn boundary, Fleet owns the wait. Don't start another query or
 // deliver a wake prompt until the slot is back in running.
 export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping }) {
   const parkedAt = Date.now();
-  const target = entry.until.startsWith('after:') ? entry.at + duration(entry.until.slice(6))
-    : entry.until.startsWith('at:') ? Date.parse(entry.until.slice(3)) : Infinity;
   const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000;
   const stopped = () => {
     resolveYield(runId, entry, { status: 'stopped' });
@@ -14,26 +13,31 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
   };
   await setSlotState(runId, 'parked');
   let result;
-  while (!stopping()) {
-    pump();
-    if (stopping()) break;
-    if (messages.length) {
-      result = messages.some(message => message.type === 'ask')
-        ? { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' }
-        : { status: sayWakeStatus(entry.until), reason: 'say' };
-      break;
+  const events = parkEvents(entry, runId, cwd);
+  try {
+    while (!stopping()) {
+      events.changed();
+      pump();
+      if (stopping()) break;
+      if (messages.length) {
+        result = messages.some(message => message.type === 'ask')
+          ? { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' }
+          : { status: sayWakeStatus(entry.until), reason: 'say' };
+        break;
+      }
+      const checkedAt = Date.now();
+      renewObjectiveWait(entry, checkedAt);
+      const deadline = parkDeadline(entry);
+      result = await idle(Math.max(0, deadline - checkedAt), signal =>
+        localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd, signal }));
+      pump();
+      if (stopping()) break;
+      if (messages.length) continue; // a reply during a probe takes precedence
+      if (result || (Date.now() >= deadline && !renewObjectiveWait(entry))) break;
+      const ms = Math.max(0, Math.min(checkedAt + interval, nextTimerAt(entry, checkedAt), deadline) - Date.now());
+      await idle(ms, signal => events.wait(ms, signal));
     }
-    const checkedAt = Date.now();
-    renewObjectiveWait(entry, checkedAt);
-    const deadline = parkDeadline(entry);
-    result = await idle(Math.max(0, deadline - checkedAt), signal =>
-      localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd, signal }));
-    pump();
-    if (stopping()) break;
-    if (messages.length) continue; // a reply during a probe takes precedence
-    if (result || (Date.now() >= deadline && !renewObjectiveWait(entry))) break;
-    await idle(Math.max(0, Math.min(checkedAt + interval, target, deadline) - Date.now()));
-  }
+  } finally { events.close(); }
   if (stopping()) return stopped();
   result ??= parkTimeoutResult(entry);
   if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager' && !hasJobCondition(entry.until)) {

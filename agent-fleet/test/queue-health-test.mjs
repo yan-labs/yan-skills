@@ -48,6 +48,18 @@ put('wait-all.yield', { type: 'park', until: 'all:' + JSON.stringify(['after:2h'
 assert.equal((await health({ runId: 'wait-all', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 45 * 60_000 })).category, 'valid-wait');
 put('wait-all-past.yield', { type: 'park', until: 'all:' + JSON.stringify(['after:10m', 'file:nonexistent']), at: longParkBase, timeoutMs: 7200_000, say: '组合等待' });
 assert.equal((await health({ runId: 'wait-all-past', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(longParkBase).toISOString() }, { now: longParkBase + 20 * 60_000 })).category, 'valid-wait', '组合等待过了时间点仍按普通 30 分钟规则');
+// Mixed reply/timer waits have a real observation window; an alternative
+// that already completed or an expired explicit deadline must not be hidden.
+const mixedBase = Date.now() - 45 * 60_000;
+const mixedRec = {runId:'wait-mixed',state:'parked',status:'running',pid:process.pid,startedAt:new Date(mixedBase).toISOString(),cwd:dir};
+const mixed = {type:'park',until:'any:'+JSON.stringify(['reply','after:2h']),at:mixedBase,timeoutMs:3*3600_000,say:'reply or timer'};
+put('wait-mixed.yield',mixed);
+assert.equal((await health(mixedRec)).category,'valid-wait');
+put('wait-mixed.yield',{...mixed,deadlineAt:mixedBase+10*60_000});
+assert.equal((await health(mixedRec)).category,'stale-wait','explicit expired deadline takes priority');
+put('complete.job.json',{status:'done'});
+put('wait-mixed.yield',{...mixed,until:'any:'+JSON.stringify(['job:complete','after:2h'])});
+assert.equal((await health(mixedRec)).category,'stale-wait','completed alternative must not be hidden by future timer');
 // 评审团触发提示：活跃 >=3h、累计 challenge >=2、no-progress >=1h 提示，valid-wait/dead/purge 豁免
 const panelNow = at + 4 * 3600_000;
 const slow = await health({ runId: 'slow-task', name: 'search-prod', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 3.5 * 3600_000).toISOString() }, { now: panelNow });

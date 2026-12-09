@@ -150,11 +150,22 @@ try {
     assert(!familyTrace.some(q => q.method === 'turn/steer' && q.params.input[0].text.includes('父子回归问题')),'挂起父任务的 ask 通过新回合处理');
   }
   }
+  // A terminal supervisor cannot leave a live park behind for a later run.
+  run(['code','park fixture','--cwd',scratch,'--name','stop-parked','--no-wait'],local);
+  const stopParked = states().find(s => s.name === 'stop-parked');
+  await waitFor(() => existsSync(join(scratch,`${stopParked.runId}.queue.json`)) &&
+    JSON.parse(readFileSync(join(scratch,`${stopParked.runId}.queue.json`),'utf8')).state === 'parked');
+  run(['stop',stopParked.runId,'--grace','0'],local);
+  const stopYield = JSON.parse(readFileSync(join(scratch,`${stopParked.runId}.yield`),'utf8'));
+  assert(stopYield.resolvedAt && stopYield.result.status === 'stopped', 'terminal park was closed');
   // 监督器活着但没有执行器时，应报告具体问题，不误报整个任务已退出。
   const selfCommand = execFileSync('ps', ['-o', 'command=', '-p', String(process.pid)], { encoding: 'utf8' }).trim();
   const broken = { ...outer, runId: 'broken', name: 'broken', status: 'running', pid: process.pid, command: selfCommand, childPid: null, heartbeatAt: new Date().toISOString() };
   writeFileSync(join(scratch, 'broken.json'), JSON.stringify(broken));
   assert.throws(() => run(['say', 'broken', '要求']), error => /监督器仍在运行.*执行器/.test(error.stderr));
+  writeFileSync(join(scratch, 'broken.queue.json'), JSON.stringify({runId:'broken',state:'running'}));
+  assert.throws(() => run(['say', 'broken', 'startup receipt']), error =>
+    error.status === 2 && /已保存待投递消息/.test(error.stdout));
   console.log('PASS - detach 短名/runId 插话实际进入 turn/steer、嵌套身份隔离、历史污染兼容及明确失败说明');
 } finally {
   for (const state of states()) {

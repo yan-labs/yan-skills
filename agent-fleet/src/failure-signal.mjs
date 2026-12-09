@@ -27,6 +27,7 @@ export const FAILURE_CODES = Object.freeze([
   'env-tool',
   'network',
   'timeout',
+  'output-limit',
   'external-wait',
   'brief-unclear',
   'acceptance-gap',
@@ -63,7 +64,7 @@ export function categoryForCode(code) {
   if (c === 'program-bug' || c === 'zombie') return 'program-bug';
   if (c === 'quota' || c === 'capacity') return 'quota';
   if (c === 'auth') return 'auth';
-  if (c === 'env-tool' || c === 'env-location' || c === 'network' || c === 'timeout') return 'env-tool';
+  if (c === 'env-tool' || c === 'env-location' || c === 'network' || c === 'timeout' || c === 'output-limit') return 'env-tool';
   if (c === 'external-wait') return 'external-wait';
   if (c === 'brief-unclear') return 'brief-unclear';
   if (CAPABILITY_CODES.has(c)) return 'executor-capability';
@@ -314,6 +315,11 @@ export function classifyAgyFailureChannel(errChannel, { exitCode = null, timedOu
   return makeFailureSignal({ code: 'unknown', raw: rawSummary, source: 'agy-runner', httpStatus });
 }
 
+// Exact Claude Code SDK API error (including the SDK wrapper prefix), not model prose.
+export function isSdkOutputLimitError(text) {
+  return /^(?:Claude Code returned an error result: )?API Error: Claude's response exceeded the (?:[0-9]+ )?output token maximum\. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable\.$/.test(String(text ?? '').trim());
+}
+
 const HTTP_402_RE = /(?:status|http|code)["\s:=]{0,4}402\b|\b402\s+payment|\bapi error:\s*402\b/i;
 const RUNNER_QUOTA_RE = new RegExp(
   'usage[_ ]limits?|hit your usage|weekly (?:usage|limit)|monthly (?:usage|limit)|周用量|额度已用尽|额度用尽|' +
@@ -384,6 +390,10 @@ export function classifyRunnerErrorChannel({
     return makeFailureSignal({ code: machineCode, raw, source, httpStatus, ...extra });
   }
 
+  if (source === 'run-task' && !httpStatus && !RUNNER_AUTH_RE.test(combined) && !RUNNER_REFUSAL_RE.test(combined) && isSdkOutputLimitError(errText)) {
+    return makeFailureSignal({ code: 'output-limit', raw, source });
+  }
+
   // 2. runner 自身错误通道文本（仅在明确失败时、绝不含 stdout/正文/工具输出）
   if (combined) {
     if (RUNNER_QUOTA_RE.test(combined)) {
@@ -391,6 +401,12 @@ export function classifyRunnerErrorChannel({
     }
     if (RUNNER_CAPACITY_RE.test(combined)) {
       return makeFailureSignal({ code: 'capacity', raw, source, httpStatus });
+    }
+    // Routing discovery is transport initialization, not a task execution
+    // deadline. Keep authorization and provider refusal ahead of retry.
+    if (/\bworkspace routing discovery timed out\b/i.test(combined) &&
+        !RUNNER_AUTH_RE.test(combined) && !RUNNER_REFUSAL_RE.test(combined)) {
+      return makeFailureSignal({ code: 'network', raw, source, httpStatus });
     }
     if (RUNNER_TIMEOUT_RE.test(combined)) {
       return makeFailureSignal({ code: 'timeout', raw, source, httpStatus });
@@ -412,7 +428,7 @@ export function classifyRunnerErrorChannel({
   return makeFailureSignal({ code: 'unknown', raw: raw || 'unknown runner error', source, httpStatus });
 }
 
-export const DEFAULT_NETWORK_RETRY_DELAYS_MS = [2000, 5000, 10000];
+export const DEFAULT_NETWORK_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000];
 export const NETWORK_RETRY_CONTINUE_PROMPT = '上一轮请求因网络瞬断中断。请检查当前状态与已完成进展，继续完成剩余任务，不要重复已完成的外部操作。';
 
 /** 解析瞬时网络错误的递增退避间隔（毫秒）；允许用环境变量覆盖以便测试。 */

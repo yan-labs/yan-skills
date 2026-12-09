@@ -7,6 +7,18 @@ const root = mkdtempSync(join(tmpdir(), 'fleet-job-pipe-'));
 const runs = join(root, 'runs'); mkdirSync(runs);
 process.env.AGENT_FLEET_RUNS_DIR = runs;
 const { startBackground } = await import('../src/yield.mjs');
+// Under contention the descendant may be scheduled after the direct process
+// exits. Observe the actual inherited-pipe output, not a fixed 200ms margin.
+async function expectLog(path, pattern) {
+  const deadline = Date.now() + 5000;
+  let text;
+  do {
+    text = readFileSync(path, 'utf8');
+    if (pattern.test(text)) return;
+    await delay(25);
+  } while (Date.now() < deadline);
+  assert.match(text, pattern);
+}
 try {
   for (const code of [0, 7]) {
     const job = startBackground([process.execPath, '-e', `const {spawn}=require('child_process'); const p=spawn(process.execPath,['-e','setTimeout(()=>console.log("service alive"),1500)'],{stdio:['ignore','inherit','inherit']}); p.unref(); process.exit(${code})`], root);
@@ -18,8 +30,7 @@ try {
     }
     assert.equal(result.status, code === 0 ? 'done' : 'failed');
     assert.equal(result.code, code);
-    await delay(1700);
-    assert.match(readFileSync(job.logPath, 'utf8'), /service alive/);
+    await expectLog(job.logPath, /service alive/);
   }
   for (const [script, expected, reason] of [
     ['process.exit(0)', 'failed', 'exited-before-ready'],
@@ -47,8 +58,7 @@ try {
       assert.equal(result.code, null);
     }
     if (script.includes('service still alive')) {
-      await delay(1400);
-      assert.match(readFileSync(job.logPath, 'utf8'), /service still alive/);
+      await expectLog(job.logPath, /service still alive/);
       assert.equal(JSON.parse(readFileSync(join(runs, `${job.jobId}.job.json`))).status, 'done');
     }
   }

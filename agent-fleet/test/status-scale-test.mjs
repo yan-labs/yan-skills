@@ -73,6 +73,10 @@ try {
 
   const full = status();
   assert.deepEqual(full.rows.map(r => r.runId).sort(), [...active, ...recent, foreground].sort(), '全量只含活跃任务和 24 小时内终态');
+  assert.equal(full.rows.find(r => r.runId === recent[0]).brief, undefined, '默认 JSON 不传执行器详情');
+  const detailed = status('--full').rows;
+  assert.deepEqual(detailed.map(r => r.runId).sort(), full.rows.map(r => r.runId).sort(), 'compact/full 行集合一致');
+  assert.equal(detailed.find(r => r.runId === recent[0]).brief, pad, '--full 保留完整详情');
   const fullBest = best();
   console.log(`status 最快一次 ${fullBest.toFixed(0)}ms`);
   assert.ok(fullBest <= maxMs, `status ${fullBest.toFixed(0)}ms 超过 ${maxMs}ms`);
@@ -87,7 +91,7 @@ try {
     put(id + '.asks', JSON.stringify({id: 'review-' + n, runId: id, kind:'review', at: new Date(now - 86_400_000).toISOString(), text:'review requested'}) + '\n');
   }
   const askBegin = performance.now();
-  const asks = spawnSync(process.execPath, [cli, 'asks', '--pending'], {encoding:'utf8', env});
+  const asks = spawnSync(join(root, 'bin/fleet'), ['asks', '--pending'], {encoding:'utf8', env});
   const askMs = performance.now() - askBegin;
   assert.equal(asks.status,0,asks.stderr);
   assert.equal(JSON.parse(asks.stdout).length,active.length);

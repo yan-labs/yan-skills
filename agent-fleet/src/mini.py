@@ -400,7 +400,7 @@ transfer_lock.parent.mkdir(parents=True,exist_ok=True)
 lock=transfer_lock.open('a')
 fcntl.flock(lock,fcntl.LOCK_EX)
 if any(pathlib.Path(name).exists() for name in p['files']):
- state=subprocess.run([p['args'][0],'status','--json','--fresh'],capture_output=True,text=True,check=True)
+ state=subprocess.run([p['args'][0],'status','--json','--full','--fresh'],capture_output=True,text=True,check=True)
  for row in json.loads(state.stdout):
   if row.get('status') not in ('running','queued','parked','waiting','abnormal'): continue
   brief=row.get('briefPath')
@@ -434,7 +434,7 @@ STATUS_KEYS = ('runId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 
 
 def query(rec, timeout=20, kill_group=False, *, passive=False):
     script = PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys
-p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin']); r=subprocess.run([str(binary),'status','--json',*([] if p['passive'] else ['--fresh'])],capture_output=True,text=True,check=True); rows=json.loads(r.stdout); row=next((x for x in rows if x.get('runId')==p['id']),None)
+p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin']); r=subprocess.run([str(binary),'status','--json','--full',*([] if p['passive'] else ['--fresh'])],capture_output=True,text=True,check=True); rows=json.loads(r.stdout); row=next((x for x in rows if x.get('runId')==p['id']),None)
 if row is None: row=json.loads((pathlib.Path.home()/'.agent-fleet/runs'/(p['id']+'.json')).read_text())
 output={k:row.get(k) for k in p['keys']}
 brief=row.get('brief'); output['usage']=brief.get('usage') if isinstance(brief,dict) else None
@@ -461,7 +461,7 @@ def query_all(recs, since=None, timeout=20, *, fresh=False):
     """
     script = PATH_FIX + REMOTE_FLEET + '''import base64,datetime,json,pathlib,subprocess,sys
 p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin'])
-try: live={x.get('runId'):x for x in json.loads(subprocess.run([str(binary),'status','--json',*(['--fresh'] if p['fresh'] else [])],capture_output=True,text=True,check=True).stdout)}
+try: live={x.get('runId'):x for x in json.loads(subprocess.run([str(binary),'status','--json','--full',*(['--fresh'] if p['fresh'] else [])],capture_output=True,text=True,check=True).stdout)}
 except Exception: sys.exit(3)
 root=pathlib.Path.home()/'.agent-fleet'; runs=root/'runs'; rows={}; missing=[]
 archives=[d for d in root.glob('runs-archive-*') if d.is_dir()]

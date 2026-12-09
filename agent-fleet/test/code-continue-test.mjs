@@ -1560,7 +1560,10 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     writeFileSync(relaunchReport, '## 结论\n部分完成\n阶段 1｜已完成｜基线\n');
     writeFileSync(relaunchCheckpoint, '# checkpoint\n已完成：阶段 1–2\n未完成：阶段 3–4\n');
     writeFileSync(relaunchBrief, `REPORT: ${relaunchReport}\n## 验收\nV1 全部完成｜owner：本单\n`);
-    writeFileSync(relaunchBrief.replace(/\.md$/, '.json'), JSON.stringify({ previous_stages_run_id: prevRunId }));
+    const waitRunId = 'prev-relaunch-wait-only';
+    const oldReceipt = { condition:'job:historical-fixture', status:'pending', sourceId:waitRunId };
+    writeFileSync(join(scratch, `${waitRunId}.wait-receipt.json`), JSON.stringify(oldReceipt));
+    writeFileSync(relaunchBrief.replace(/\.md$/, '.json'), JSON.stringify({ previous_stages_run_id: prevRunId, previous_wait_run_id:waitRunId }));
     process.env.FLEET_DETACHED_RUN_ID = nextRunId;
     process.env.MODE = 'resume-unfinished-stage';
     process.env.TRACE = join(scratch, `${nextRunId}.trace`);
@@ -1580,6 +1583,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     const savedStages2 = JSON.parse(readFileSync(join(scratch, `${nextRunId}.stages.json`), 'utf8'));
     assert.equal(savedStages2.stages.length, 4, '继承并清理了旧 stages.json 中的 # 阶段计划');
     assert.equal(savedStages2.stage, 4, '完成后 stage 指针到达末尾');
+    assert.deepEqual(savedStages2.waitReceipt,oldReceipt);
+    assert.match(trace2[0].params.input[0].text,/旧棒保留的等待凭据.*job:historical-fixture/);
+    assert.equal(readYield(nextRunId),null,'仅继承历史回执，不恢复旧 park');
     const stageStateSync = { stages: ['# 阶段计划', ...staticStages], stage: 0 };
     const synced = syncStageProgress(stageStateSync, {
       report: readFileSync(relaunchReport, 'utf8'),

@@ -3,7 +3,7 @@ import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
-import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
+import { pendingRows, pendingFor, createPendingReader, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
@@ -97,7 +97,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quiet、--max-turns、--cwd、
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
---name 短名、--report 路径；status [--running] [--json]；wait/tail 支持短名或 runId 前缀。
+--name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
 code 默认 Terra 普通模式（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium），--fast 开启 fast，--no-fast 保持普通模式；Luna 已停派。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
@@ -346,21 +346,32 @@ function matchCwd(flags) {
   return flags.cwd ? resolvePath(flags.cwd) : process.cwd();
 }
 
+// The default machine-readable status is a control-plane summary, not a
+// transfer of every executor transcript. Keep identity, state, task/queue
+// scope, wait receipts, paths and ask counts; full rows remain available.
+const STATUS_DETAIL_FIELDS = new Set([
+  'brief', 'continuation', 'continuationChecks', 'output', 'stderr', 'supervision',
+  'genericSupervision', 'usage', 'pendingSignals',
+]);
+function compactStatus(row) {
+  return Object.fromEntries(Object.entries(row).filter(([key]) => !STATUS_DETAIL_FIELDS.has(key)));
+}
+
 async function cmdStatus(argv, cachedRows) {
   const flags = parseFlags(argv);
   const cwd = flags.cwd ? resolvePath(flags.cwd) : undefined;
   let reviewRecords;
   const rows = cachedRows ? cachedRows.filter(r => !cwd || sameCwd(r.cwd, cwd)) : collectStatus({ cwd, active: Boolean(flags.running), onDetached: records => { reviewRecords = records.filter(r => r.detach && r.runId); } });
-  const getReviewRecords = () => reviewRecords ??= requestRecords();
+  const pendingForStatus = createPendingReader(() => reviewRecords ??= requestRecords());
   // --name / --brief-path 只留同名或同 brief 的行(派单判重用),先过滤再算未答信号。
   const byName = typeof flags.name === 'string' ? flags.name : null;
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
-    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingFor(r.runId, getReviewRecords); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
+    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingForStatus(r.runId); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
   if (!flags.json) await Promise.all(selected.filter(r => r.state === 'parked').map(async r => {
     try { const y = JSON.parse(readFileSync(join(runsDir(), `${r.runId}.yield`), 'utf8')); r.parkWarning = await parkAlert(r, y); } catch {}
   }));
-  process.stdout.write(flags.json ? `${JSON.stringify(selected, null, 2)}\n`
+  process.stdout.write(flags.json ? `${JSON.stringify(flags.compact ? selected.map(compactStatus) : selected, null, 2)}\n`
     : selected.length ? ['交付中', '定时/后台挂机'].map(group => {
       const items = selected.filter(r => statusGroup(r) === group);
       if (!items.length) return '';
@@ -857,7 +868,7 @@ async function main() {
         break;
       }
       case 'asks': {
-        const rows = allPending().map(a => { const ageMs = Math.max(0, Date.now() - Date.parse(a.at)); return { ...a, ageMs, status: ageMs >= 900000 ? 'overdue' : 'pending' }; });
+        const rows = pendingRows();
         console.log(JSON.stringify(rows, null, 2));
         break;
       }

@@ -4,7 +4,7 @@
 
 import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync, mkdirSync, readdirSync, readFileSync, linkSync, unlinkSync, fsyncSync, symlinkSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { redactEvidence } from './brief.mjs';
+import { redactEvidence } from './redact-evidence.mjs';
 import { join } from 'node:path';
 
 import { records } from './requests.mjs';
@@ -122,10 +122,13 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   }
 }
 
-export function deferredMessages(now = Date.now()) {
+export function deferredMessages(now = Date.now(), { acknowledgedOnly = false } = {}) {
   const dir = join(runsDir(), 'deferred-mail');
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).map(name => {
+  const names = readdirSync(dir);
+  const acked = acknowledgedOnly ? new Set(names.filter(name => /^[a-f0-9]{64}\.ack$/.test(name))) : null;
+  return names.filter(name => /^[a-f0-9]{64}\.json$/.test(name) &&
+    (!acked || acked.has(name.slice(0, -5) + '.ack'))).map(name => {
     try {
       const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
       if (row.id + '.json' !== name || typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) || typeof row.text !== 'string' ||
@@ -261,9 +264,12 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
 
   let watcher = null;
   try {
-    watcher = watch(path, () => {
-      pump();
+    // Watch the parent so atomic creation/replacement and appends on macOS
+    // both produce a notification. Polling still covers missed events.
+    watcher = watch(runsDir(), (_event, filename) => {
+      if (filename == null || String(filename) === runId + '.inbox') pump();
     });
+    watcher.on('error', () => { watcher?.close(); watcher = null; });
     watcher.unref?.();
   } catch {
     watcher = null;

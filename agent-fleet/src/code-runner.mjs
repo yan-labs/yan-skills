@@ -1,3 +1,4 @@
+import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { execFileSync as gitExec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
@@ -256,6 +257,14 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     } else {
       stages = stageState(sourceId, prompt);
     }
+  }
+  // Fresh relaunches can have a historical receipt even without a
+  // stage plan. This is evidence only, never an instruction to repark
+  // or repeat the previous run's external operation.
+  const prevWaitId = briefMetaInit?.previous_wait_run_id;
+  if (!resumedFrom && typeof prevWaitId === 'string' && /^[\w-]+$/.test(prevWaitId)) {
+    const historical = readWaitReceipt(prevWaitId);
+    if (historical?.condition && typeof historical.condition === 'string') stages.waitReceipt = historical;
   }
   syncStageProgress(stages, initial);
   saveStages(runId, stages);
@@ -668,36 +677,40 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     let nextConditionCheck = 0;
     let seenReplies = 0;
     if (entry.until === 'reply' && !offsetQueue.length) inbox.recheckUnacknowledged();
-    while (!stopping) {
-      inbox.pump();
-      // A child waiting for our answer cannot finish the run we parked on.
-      if (offsetQueue.some(text => pendingAsks.has(text))) {
-        result = { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' };
-        break;
-      }
-      if (offsetQueue.length) {
-        result = { status: sayWakeStatus(entry.until), reason: 'say', text: offsetQueue.join('\n\n') };
-        break;
-      }
-      if (Date.now() >= nextConditionCheck || Date.now() >= parkDeadline(entry) || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {
-        metadata.pollCount = (metadata.pollCount ?? 0) + 1;
-        metadata.waitMs = waited + Date.now() - parkedAt;
-        if (metadata.pollCount === 1 || metadata.pollCount % 20 === 0) record();
-        seenReplies = offsetQueue.length;
-        const interruptedProbe = Symbol('inbox');
-        const wake = new Promise(resolve => { wakeParkProbe = () => resolve(interruptedProbe); });
-        try {
-          result = await Promise.race([localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd: workdir, replies: offsetQueue }), wake]);
-        } finally { wakeParkProbe = null; }
-        if (result === interruptedProbe) { result = null; continue; }
-        nextConditionCheck = Date.now() + (/^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000);
+    const events = parkEvents(entry, runId, workdir);
+    try {
+      while (!stopping) {
+        const changed = events.changed();
         inbox.pump();
-        // A reply may arrive while a condition probe is awaiting external I/O.
-        if (offsetQueue.length !== seenReplies) { result = null; continue; }
+        // A child waiting for our answer cannot finish the run we parked on.
+        if (offsetQueue.some(text => pendingAsks.has(text))) {
+          result = { status: 'ask', text: '先处理子任务求助，再决定是否继续等待原条件。' };
+          break;
+        }
+        if (offsetQueue.length) {
+          result = { status: sayWakeStatus(entry.until), reason: 'say', text: offsetQueue.join('\n\n') };
+          break;
+        }
+        if (changed || Date.now() >= nextConditionCheck || Date.now() >= parkDeadline(entry) || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {
+          metadata.pollCount = (metadata.pollCount ?? 0) + 1;
+          metadata.waitMs = waited + Date.now() - parkedAt;
+          if (metadata.pollCount === 1 || metadata.pollCount % 20 === 0) record();
+          seenReplies = offsetQueue.length;
+          const interruptedProbe = Symbol('inbox');
+          const wake = new Promise(resolve => { wakeParkProbe = () => resolve(interruptedProbe); });
+          try {
+            result = await Promise.race([localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd: workdir, replies: offsetQueue }), wake]);
+          } finally { wakeParkProbe = null; }
+          if (result === interruptedProbe) { result = null; continue; }
+          nextConditionCheck = Math.min(nextTimerAt(entry), Date.now() + (/^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000));
+          inbox.pump();
+          // A reply may arrive while a condition probe is awaiting external I/O.
+          if (offsetQueue.length !== seenReplies) { result = null; continue; }
+        }
+        if (result || (Date.now() >= parkDeadline(entry) && !renewObjectiveWait(entry))) break;
+        await events.wait(Math.max(0, Math.min(250, nextConditionCheck - Date.now(), nextTimerAt(entry) - Date.now(), parkDeadline(entry) - Date.now())));
       }
-      if (result || (Date.now() >= parkDeadline(entry) && !renewObjectiveWait(entry))) break;
-      await new Promise(resolve => setTimeout(resolve, Math.min(250, Math.max(0, parkDeadline(entry) - Date.now()))));
-    }
+    } finally { events.close(); }
     if (stopping) { resolveYield(runId, entry, { status: 'stopped' }); return { blocked: true }; }
     metadata.waitMs = waited + Date.now() - parkedAt;
     result ||= parkTimeoutResult(entry);

@@ -107,12 +107,52 @@ async function locked(fn) {
   renameSync(ownerPath + '.tmp', ownerPath);
   try { return await fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
 }
+// Keep immutable terminal records hot in each long-lived supervisor, but
+// validate their identity on every admission. Legacy writers do not know
+// this cache exists; atomic replacement, in-place writes and removal must
+// all remain visible. Never cache mutable or unreadable queue records.
+let queueCacheRoot;
+const terminalQueueCache = new Map();
+function scanQueueRows() {
+  const root = runsDir();
+  if (queueCacheRoot !== root) { terminalQueueCache.clear(); queueCacheRoot = root; }
+  if (!existsSync(root)) { terminalQueueCache.clear(); return []; }
+  const names = readdirSync(root).filter(n => n.endsWith('.queue.json'));
+  const present = new Set(names);
+  for (const name of terminalQueueCache.keys()) {
+    if (!present.has(name)) terminalQueueCache.delete(name);
+  }
+  const signature = path => {
+    try {
+      const st = statSync(path, { bigint: true });
+      return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
+    }
+  };
+  return names.flatMap(name => {
+    const path = join(root, name);
+    const before = signature(path);
+    const cached = terminalQueueCache.get(name);
+    if (before && cached?.signature === before) return [cached.row];
+    terminalQueueCache.delete(name);
+    const row = read(path);
+    if (!row) return [];
+    if (!live.has(row.state) && before && before === signature(path)) {
+      terminalQueueCache.set(name, { signature: before, row });
+    }
+    return [row];
+  });
+}
 export function queueRows() {
-  if (!existsSync(runsDir())) return [];
-  return readdirSync(runsDir()).filter(n => n.endsWith('.queue.json')).map(n => read(join(runsDir(), n))).filter(Boolean);
+  // Preserve the public API: callers may modify returned records without
+  // altering the cache or another consumer's admission decision.
+  return scanQueueRows().map(row => structuredClone(row));
 }
 function refreshedRows() {
-  const rows = queueRows();
+  // Only live (uncached) records are modified by admission reconciliation.
+  const rows = scanQueueRows();
   prefetchProcessCommands(rows.filter(row => live.has(row.state)).flatMap(row => [row.pid, ...(row.waiters || []).map(w => w.pid)]));
   return rows.map(row => {
     if (!live.has(row.state)) return row;

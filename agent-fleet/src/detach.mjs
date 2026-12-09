@@ -6,7 +6,7 @@ import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
 import { isCodexModel } from './model-family.mjs';
-import { dispatchSession, watchBinding, watchRequest } from './yield.mjs';
+import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield } from './yield.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -439,6 +439,14 @@ export async function supervise(cli) {
     clearInterval(timer);
     clearTimeout(killTimer);
     rec.finishedAt = new Date().toISOString();
+    try {
+      const pending = readYield(rec.runId);
+      if (pending?.type === 'park' && !pending.resolvedAt) {
+        resolveYield(rec.runId, pending, { status: 'stopped', reason: 'supervisor-terminal', terminalStatus: rec.status });
+      }
+    } catch (error) {
+      console.error('[agent-fleet] 终态 park 收口失败：' + redactEvidence(error.message));
+    }
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);

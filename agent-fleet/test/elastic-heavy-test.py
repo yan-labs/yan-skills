@@ -1,6 +1,9 @@
 import contextlib
 import importlib.util
 import io
+import json
+import signal
+import sys
 import os
 from pathlib import Path
 import subprocess
@@ -24,7 +27,7 @@ class ElasticHeavyTests(unittest.TestCase):
     def test_more_than_three_at_low_load(self):
         leases = [mod.try_lease('heavy-%d' % i) for i in range(1, 4)]
         try:
-            with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=True), patch.object(mod, 'exec_with_lease', side_effect=RuntimeError('executed')) as run, contextlib.redirect_stderr(io.StringIO()):
+            with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=True), patch.object(mod, 'run_heavy_with_lease', side_effect=RuntimeError('executed')) as run, contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, 'executed'):
                     mod.heavy(['--', 'true'])
                 self.assertEqual(mod.active_leases(), [1, 2, 3, 4])
@@ -32,7 +35,7 @@ class ElasticHeavyTests(unittest.TestCase):
         finally:
             for fd in leases: os.close(fd)
     def test_overload_routes_gcp_without_local_execution(self):
-        with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=False), patch.object(mod, 'overflow_to_gcpx', side_effect=RuntimeError('remote')) as remote, patch.object(mod, 'exec_with_lease') as local:
+        with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=False), patch.object(mod, 'overflow_to_gcpx', side_effect=RuntimeError('remote')) as remote, patch.object(mod, 'run_heavy_with_lease') as local:
             with self.assertRaisesRegex(RuntimeError, 'remote'): mod.heavy(['--gcp', '--', 'true'])
             remote.assert_called_once_with(['true'])
             local.assert_not_called()
@@ -42,7 +45,7 @@ class ElasticHeavyTests(unittest.TestCase):
             with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=None), patch.object(mod, 'overflow_to_gcpx', return_value=False), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(mod.heavy(['--gcp','--','true']), 75)
         finally: os.close(fd)
-        with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=None), patch.object(mod, 'exec_with_lease', side_effect=RuntimeError('one')) as run, contextlib.redirect_stderr(io.StringIO()):
+        with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=None), patch.object(mod, 'run_heavy_with_lease', side_effect=RuntimeError('one')) as run, contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, 'one'): mod.heavy(['--','true'])
             os.close(run.call_args.args[0])
     def test_fifo_and_stale_ticket(self):
@@ -76,6 +79,63 @@ class ElasticHeavyTests(unittest.TestCase):
             raise OSError('vm_stat unavailable')
         with patch.object(mod.sys, 'platform', 'darwin'), patch.object(mod.subprocess, 'check_output', side_effect=output):
             self.assertFalse(mod.capacity_state())
+
+    def test_sample_cache_and_allocation_guard_independent(self):
+        def sample():
+            fd = mod.try_lease('heavy-allocation')
+            self.assertIsNotNone(fd, 'slow sampler held allocation lock')
+            os.close(fd)
+            return True
+        with patch.object(mod, 'capacity_state', side_effect=sample) as read:
+            self.assertTrue(mod.sampled_capacity())
+            self.assertTrue(mod.sampled_capacity())
+            self.assertEqual(read.call_count, 1)
+
+    def test_command_exit_releases_lease_even_with_live_descendant(self):
+        pidfile = mod.ROOT / 'child.pid'
+        script = ('import subprocess,sys; '
+                  'p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"], '
+                  'stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); '
+                  'open(sys.argv[1],"w").write(str(p.pid)); sys.exit(7)')
+        fd = mod.try_lease('heavy-1')
+        try:
+            result = mod.run_heavy_with_lease(fd, [sys.executable, '-c', script, str(pidfile)],
+                                              {'pid': os.getpid(), 'command': 'fixture'})
+            self.assertEqual(result, 7)
+            self.assertEqual(mod.active_leases(), [])
+            record = json.loads((mod.ROOT / 'heavy-1').read_text())
+            self.assertEqual(record['exitCode'], 7)
+            self.assertEqual(record['status'], 'failed')
+            self.assertTrue(record['finishedAt'])
+        finally:
+            if pidfile.exists():
+                try: os.kill(int(pidfile.read_text()), signal.SIGTERM)
+                except ProcessLookupError: pass
+
+    def test_signal_forwarded_and_terminal_written(self):
+        ready = mod.ROOT / 'ready'
+        launcher = ('import runpy, pathlib, sys; '
+                    'm=runpy.run_path(sys.argv[1]); '
+                    'm["try_lease"].__globals__["ROOT"]=pathlib.Path(sys.argv[2]); '
+                    'fd=m["try_lease"]("heavy-1"); '
+                    'sys.exit(m["run_heavy_with_lease"](fd, [sys.executable,"-c",sys.argv[3],sys.argv[4]], {"command":"fixture"}))')
+        payload = 'import pathlib, sys, time; pathlib.Path(sys.argv[1]).touch(); time.sleep(60)'
+        proc = subprocess.Popen([sys.executable, '-c', launcher, str(path), str(mod.ROOT), payload, str(ready)])
+        try:
+            import time
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists())
+            self.assertEqual(mod.active_leases(), [1])
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=5), 143)
+            self.assertEqual(mod.active_leases(), [])
+            self.assertEqual(json.loads((mod.ROOT / 'heavy-1').read_text())['exitCode'], 143)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
 
     def test_capacity_metrics(self):
         for cpu, pressure, paging, expected in [

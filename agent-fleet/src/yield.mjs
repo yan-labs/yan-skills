@@ -194,7 +194,20 @@ function writeYieldLocked(id, entry) {
   if (previous && !previous.resolvedAt && !pendingPlan) throw new Error('已有未处理的 yield。');
   const sameWait = previous?.type === 'park' && previous.until === entry.until;
   const at = Date.now();
-  const timeoutMs = entry.type === 'park' ? duration(entry.timeout) : undefined;
+  // Default observation windows must cover explicitly scheduled timers.
+  // An explicitly supplied timeout remains authoritative.
+  const timerTarget = condition => {
+    if (/^(all|any):/.test(condition)) {
+      const targets = JSON.parse(condition.slice(4)).map(timerTarget).filter(Number.isFinite);
+      return targets.length ? (condition.startsWith('all:') ? Math.max(...targets) : Math.min(...targets)) : NaN;
+    }
+    if (condition.startsWith('after:')) return at + duration(condition.slice(6));
+    if (condition.startsWith('at:')) return Date.parse(condition.slice(3));
+    return NaN;
+  };
+  const scheduled = entry.type === 'park' ? timerTarget(entry.until) : NaN;
+  const timeoutMs = entry.type === 'park' ? Math.max(duration(entry.timeout),
+    entry.timeout == null && Number.isFinite(scheduled) ? scheduled - at + 300000 : 0) : undefined;
   const rec = { ...entry, ...(entry.type === 'handoff' && previous?.type === 'park' && previous.resolvedAt ? { completedWait: previous } : {}), ...(entry.type === 'blocked' && previous?.pendingHandoff ? { pendingHandoff: previous.pendingHandoff } : {}), ...(reviewRequestId !== undefined ? {reviewRequestId} : {}), ...(pendingPlan ? { pendingPlan: pendingPlan.text } : {}), ...(entry.type === 'park' ? { owner: entry.owner || '本单' } : {}),
     sourceId: sameWait ? previous.sourceId : undefined, yieldId: randomUUID(), at,
     timeoutMs, deadlineAt: timeoutMs === undefined ? undefined : at + timeoutMs,

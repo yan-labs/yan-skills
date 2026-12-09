@@ -195,6 +195,23 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAs
     // or close the source ask. An operator can reconcile the target and SHA.
     const mail = deferMessage({ runId, taskId: detached.taskId, candidateSha: detached.candidateSha, auth: detached.auth, actions: detached.actions, baton: detached.baton,
       askId: resolvedAsk?.id, askOwnerId: resolvedAsk?.ownerId, text });
+    // Keep original ownership and explicit claim/ack semantics. Notify only
+    // the verified successor of a scoped task; the inbox consumer performs
+    // the full predecessor chain and scope check again before delivery.
+    if (detached.taskId && detached.successorRunId) {
+      const recipient = resolveSuccessor(runId);
+      const target = recipient !== runId && readState(recipient);
+      const equalGrants = key => JSON.stringify([...(detached[key] || [])].sort()) === JSON.stringify([...(target?.[key] || [])].sort());
+      if (target && target.taskId === detached.taskId && target.cwd === detached.cwd &&
+          Boolean(target.review) === Boolean(detached.review) &&
+          (target.candidateSha || null) === (detached.candidateSha || null) &&
+          (target.forTaskId || null) === (detached.forTaskId || null) &&
+          (target.reviewRequestId || null) === (detached.reviewRequestId || null) &&
+          equalGrants('auth') && equalGrants('actions') &&
+          JSON.stringify(target.scopeObject ?? null) === JSON.stringify(detached.scopeObject ?? null)) {
+        appendInbox(recipient, { type:'mail', text:'' });
+      }
+    }
     return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
   if (detached?.status === 'running') {
@@ -204,7 +221,10 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAs
       const messageId = enqueue();
       return { runId, delivered: true, ...(messageId ? { messageId } : {}) };
     }
-    if (!isRecordedProcessAlive(detached.childPid, detached.childCommand)) throw new Error(`任务 ${runId} 的监督器仍在运行，但执行器尚未就绪或已退出，无法投递插话。`);
+    if (!isRecordedProcessAlive(detached.childPid, detached.childCommand)) {
+      if (['running', 'queued', 'waiting'].includes(queueRecord(runId)?.state)) return keep(detached);
+      throw new Error(`任务 ${runId} 的监督器仍在运行，但执行器尚未就绪或已退出，无法投递插话。`);
+    }
     // 嵌套 fleet 的历史记录可能覆盖 finished/pid；真正监听此收件箱的是监督器的执行子进程。
     rec = { ...rec, ...detached, pid: detached.childPid, command: detached.childCommand, finished: false };
   }

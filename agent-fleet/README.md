@@ -67,6 +67,8 @@ fleet copy brief.md  # grok / bulk / gpt / run / run-many 同样默认独立运�
 fleet code brief.md --no-wait  # 就绪后立即返回 runId 和文件路径
 fleet code brief.md --attach  # 旧前台行为，随派发者进程组结束
 fleet status --running --json
+# 完整执行器详情（默认 JSON 仅返回控制状态与未答计数）
+fleet status --json --full
 fleet wait demo  # 也支持完整 runId、唯一前缀、latest
 fleet tail demo --follow
 fleet stop latest
@@ -308,7 +310,7 @@ agent-fleet resume <run-id> "接着把剩下的做完"
 - `--expect-changes`:声明任务需要改文件;运行期间零提交、零改动时 `verdict=suspect`
 - `--judge`:进程内调 JEV,问「最终回复是否满足任务要求」;置信度 < 0.55 → `needs-review`;无 `TYPESAFE_API_KEY` 则跳过并在简报注明
 
-`models.config.json` 的可选字段 `maxOutputTokens` 必须是正整数，限制该模型每次请求的最大输出 token 数；fleet 将它传为 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，未配置则沿用默认值。Kollab 网关条目统一设为 16000。
+`models.config.json` 的可选字段 `maxOutputTokens` 必须是正整数，限制该模型每次请求的最大输出 token 数；fleet 将它传为 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，未配置则沿用默认值。已停用的 Kollab 网关保留原预算上限；Apily Neon/Flash 等 SDK 路由使用 64000，Carbon 使用保守的 32000（兼容非流式上游限制）。这些是客户端单请求上限，实际网关限制仍由提供方决定。SDK 明确输出超限且已有会话时，至多在原会话续一次，要求分段输出；不重投原任务、不换提供方，拒绝、授权错误和停止保持原判。
 Kollab 网关 402 会话预算：本小时预算按首次请求时的余额定死，充值后要到下一个整点（UTC）才放开；期间用 `maxOutputTokens` 限制即可通过（仍须有足够预算）。
 
 ### 自定义请求头(只有自备网关才会用到)

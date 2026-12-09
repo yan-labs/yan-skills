@@ -33,7 +33,7 @@ export function scheduledWaitTarget(until, entryAt) {
   if (idx < 1) return null;
   const kind = raw.slice(0, idx), value = raw.slice(idx + 1);
   if (kind === 'after') {
-    try { return Number(entryAt) + duration(value); } catch { return null; }
+    try { return (typeof entryAt === 'string' && !Number.isFinite(Number(entryAt)) ? Date.parse(entryAt) : Number(entryAt)) + duration(value); } catch { return null; }
   }
   if (kind === 'at') {
     const ts = Date.parse(value);
@@ -48,7 +48,10 @@ export function scheduledWaitTarget(until, entryAt) {
         const finite = targets.filter(Number.isFinite);
         return finite.length ? Math.max(...finite) : null;
       }
-      return targets.every(Number.isFinite) ? Math.min(...targets) : null;
+      // Non-time branches (e.g. reply) can resolve sooner, but do not
+      // invalidate a scheduled observation window.
+      const finite = targets.filter(Number.isFinite);
+      return finite.length ? Math.min(...finite) : null;
     } catch { return null; }
   }
   return null;
@@ -78,7 +81,14 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
     const graceMs = 300000;
     const targetAt = scheduledWaitTarget(y.until, y.at);
     const direct = /^(?:after|at):/.test(String(y.until || ''));
-    if (Number.isFinite(targetAt) && now < targetAt) category = 'valid-wait';
+    // An explicit timeout or an already-resolved alternative takes
+    // precedence over a future timer; otherwise mixed any: waits would
+    // hide a genuinely stuck wakeup until the timer fires.
+    const composite = /^(?:all|any):/.test(String(y.until || ''));
+    const deadline = Number.isFinite(y.deadlineAt) ? y.deadlineAt : y.at + y.timeoutMs;
+    if (Number.isFinite(deadline) && now >= deadline + graceMs) category = 'stale-wait';
+    else if (composite && conditionResult?.status && Number.isFinite(targetAt) && now < targetAt) category = 'stale-wait';
+    else if (Number.isFinite(targetAt) && now < targetAt) category = 'valid-wait';
     else if (direct && Number.isFinite(targetAt)) category = now >= targetAt + graceMs ? 'stale-wait' : 'valid-wait';
     else if (/^job:/.test(y.until)) category = parkWarning || conditionResult?.status ? 'stale-wait' : 'valid-wait';
     else if (/^(?:file|gh-run):/.test(y.until)) category = parkWarning ? 'stale-wait' : 'valid-wait';

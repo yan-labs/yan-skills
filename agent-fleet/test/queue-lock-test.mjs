@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { acquireSlot, registerQueue, queueRecord, setSlotState } from '../src/queue.mjs';
+import { acquireSlot, registerQueue, queueRecord, queueRows, setSlotState } from '../src/queue.mjs';
 
 const root = process.argv[2] ? null : fs.mkdtempSync(join(process.env.TMPDIR || '/tmp', 'fleet-lock-test-'));
 if (root) process.env.AGENT_FLEET_RUNS_DIR = root;
@@ -48,6 +48,25 @@ try {
     syncBuiltinESMExports();
     await registerQueue(record('crash'));
   } else {
+    // Old binaries write the same files with no cache protocol. Terminal
+    // cache hits must not mask replacement, in-place edits, corruption or deletion.
+    const cachedPath = join(runs, 'cached.queue.json');
+    const cachedRow = { runId:'cached', name:'old', state:'done', object:{ writes:['/a'] } };
+    fs.writeFileSync(cachedPath, JSON.stringify(cachedRow));
+    queueRows()[0].object.writes.push('/mutated');
+    assert.deepEqual(queueRows()[0], cachedRow);
+    const tmp = cachedPath + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({...cachedRow, state:'queued'}));
+    fs.renameSync(tmp, cachedPath);
+    assert.equal(queueRows()[0].state,'queued');
+    fs.writeFileSync(cachedPath, JSON.stringify(cachedRow));
+    assert.equal(queueRows()[0].name,'old');
+    fs.writeFileSync(cachedPath, JSON.stringify({...cachedRow,name:'new'}));
+    assert.equal(queueRows()[0].name,'new');
+    fs.writeFileSync(cachedPath, '{');
+    assert.throws(() => queueRows(), /JSON 损坏/);
+    fs.unlinkSync(cachedPath);
+    assert.deepEqual(queueRows(), []);
     const dead = spawnSync(process.execPath, [self,'dead-owner'], {timeout:5000});
     assert.equal(dead.signal,'SIGKILL');
     assert.equal(JSON.parse(fs.readFileSync(join(lock,'owner.json'))).pid,dead.pid);

@@ -2,6 +2,7 @@
 import math
 import os
 import signal
+import select
 import sys
 import threading
 import time
@@ -74,6 +75,8 @@ def guarded_main(worker, timeout, message):
         os.close(write_fd)
         write_fd = None
         os.set_blocking(read_fd, False)
+        completion = select.poll()
+        completion.register(read_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
 
         def kill_and_reap():
             try:
@@ -85,11 +88,13 @@ def guarded_main(worker, timeout, message):
                 except ProcessLookupError:
                     pass
             end = time.monotonic() + 1
+            delay = 0.001
             while time.monotonic() < end:
                 done, status = os.waitpid(pid, os.WNOHANG)
                 if done:
                     return status
-                time.sleep(0.02)
+                time.sleep(delay)
+                delay = min(0.02, delay * 2)
             return None
 
         while True:
@@ -97,10 +102,14 @@ def guarded_main(worker, timeout, message):
                 kill_and_reap()
                 print(message, file=sys.stderr, flush=True)
                 return 128 + interrupted if interrupted else 124
+            # Wake on the worker's exit receipt instead of imposing a
+            # 50ms polling floor on every short query. Keep the same bounded
+            # parent/deadline observation interval.
+            if not completion.poll(min(50, max(0, math.ceil((deadline - time.monotonic()) * 1000)))):
+                continue
             try:
                 result = os.read(read_fd, 1)
             except BlockingIOError:
-                time.sleep(0.05)
                 continue
             # A byte means normal completion; EOF means the worker crashed.
             # In both cases kill before reaping, while PID ownership is certain.

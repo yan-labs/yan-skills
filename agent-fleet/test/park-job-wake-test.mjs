@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -51,6 +52,7 @@ const {
   currentHost,
   currentBootAt,
 } = await import('../src/yield.mjs');
+const { parkEvents, nextTimerAt } = await import('../src/park-events.mjs');
 const { parkSdkTurn } = await import('../src/sdk-park.mjs');
 const { health } = await import('../src/health.mjs');
 const { runCode } = await import('../src/code-runner.mjs');
@@ -68,6 +70,35 @@ const waitUntil = async (fn, label, timeoutMs = 8000) => {
 };
 
 try {
+  // Notifications are hints: an atomic replacement wakes a waiter before its
+  // long fallback timer; localCondition must still verify the new receipt.
+  {
+    const id = 'event-park-run';
+    const entry = { at: Date.now(), until: 'job:event-receipt' };
+    const events = parkEvents(entry, id, root);
+    try {
+      const timer = setTimeout(() => {
+        writeFileSync(join(runs, 'event-receipt.tmp'), JSON.stringify({status:'done', exitCode:0, finishedAt:Date.now()}));
+        const published = join(runs,'event-receipt.job.json');
+        // Atomic state writers replace the file, rather than modifying its inode.
+        renameSync(join(runs,'event-receipt.tmp'), published);
+      }, 100);
+      const start = Date.now();
+      await events.wait(5000);
+      const ms = Date.now() - start - 100;
+      clearTimeout(timer);
+      assert(events.changed(), 'durable file event marks wait dirty');
+      assert(ms < 1000, 'did not wait for fallback timer');
+      assert.equal((await localCondition(entry.until, {id,entry,cwd:root})).status, 'done');
+      console.log('PASS: event-driven job notification latency ~' + ms + 'ms');
+    } finally { events.close(); }
+    const timerEntry = writeYield(id, {type:'park', until:'any:["reply","after:3h"]',say:'check'});
+    assert(timerEntry.deadlineAt >= timerEntry.at + 3 * 3600000);
+    assert.equal(nextTimerAt(timerEntry, timerEntry.at), timerEntry.at + 3 * 3600000);
+    const explicit = writeYield('short-timer', {type:'park',until:'after:3h',say:'check', timeout:'1s'});
+    assert.equal(explicit.deadlineAt, explicit.at + 1000);
+    console.log('PASS: default deadline covers scheduled timer; explicit deadline preserved');
+  }
   // Each wait runs through registration, queue release, wake and receipt.
   {
     const id = 'job-deadline-run';
