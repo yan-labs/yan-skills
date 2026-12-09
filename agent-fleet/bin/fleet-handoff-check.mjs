@@ -19,8 +19,9 @@ for (const [i, raw] of readFileSync(path,'utf8').split('\n').entries()) {
   }
   for (const b of [...blocks, ...(['function_call','custom_tool_call'].includes(m.type) ? [m] : [])]) {
     if (!['tool_use','function_call','custom_tool_call'].includes(b.type)) continue;
-    const cmd=JSON.stringify(b.input ?? b.arguments ?? '');
-    for (const match of cmd.matchAll(/\bfleet-go\s+(?:new|relaunch)\s+([^\s;|&]+)/g)) {
+    const payload=b.input ?? b.arguments ?? '';
+    const cmd=typeof payload==='string' ? payload : payload.command || payload.cmd || JSON.stringify(payload);
+    for (const match of cmd.matchAll(/\bfleet-go\s+(?:new|relaunch)\s+([^\s;|&<>]+)/g)) {
       commands++;
       const name=match[1].replace(/^['"]|['"]$/g,'');
       if (/^[\w.-]+$/.test(name) && !name.startsWith('-')) dispatch.set(name,i+1); else dynamic.add(i+1);
