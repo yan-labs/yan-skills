@@ -155,54 +155,41 @@ try {
       console.log(`PASS - ${backend}/${mode}：只投递一次，分类 ${code}，无换模型/改写/恢复`);
     }
   }
-  // 模型只回一句拒绝、没有调用工具：保留一次同档、开新会话、原 brief 不改自动重试；第二次仍零工具才停并记为疑似拒做。
+  // Explicit prose refusal is terminal even without tool calls. A claimed
+  // missing terminal is not independent proof of a transport failure either.
   for (const named of [false, true]) {
     const ctx = setup('prose-refusal');
     const prompt = `REPORT: ${ctx.report}\n用户自有系统，用户授权；目的是改善性能。\n${named ? '## 验收\nV1 夹具验收｜owner：本单' : 'prose 夹具任务'}`;
     const result = await runCode({ prompt, cwd: scratch, codexBin: mock });
     const trace = readTrace(ctx.trace);
     const prompts = delivered(trace);
-    assert.equal(prompts.length, 2, `prose-refusal${named ? '/named' : ''}：应同档新会话自动重试一次后停`);
-    assert.equal(prompts[1], prompts[0], '自动重试必须原 brief 不改');
+    assert.equal(prompts.length, 1, 'explicit prose refusal must stop without resubmission');
     assert.ok(prompts[0].includes(prompt));
-    assert.equal(models(trace).size, 1, '自动重试不得换模型或换档');
-    assert.deepEqual([...models(trace)], [result.model]);
-    assert.equal(methods(trace, 'thread/start').length, 2, '自动重试必须开新会话');
-    assert.equal(methods(trace, 'thread/archive').length, 2, '旧会话归档后再开新会话');
-    assert.equal(methods(trace, 'turn/start')[0].params.threadId, 'thread-1');
-    assert.equal(methods(trace, 'turn/start')[1].params.threadId, 'thread-2');
+    assert.equal(models(trace).size, 1);
+    assert.equal(methods(trace, 'thread/start').length, 1);
     for (const method of ['thread/resume', 'turn/steer']) assert.equal(methods(trace, method).length, 0);
     assert.equal(execs(trace).length, 0);
     assert.equal(result.continueCount, 0);
-    assert.equal(result.zeroToolRetry, 1);
-    assert.equal(result.zeroToolStreak, 2);
+    assert.equal(result.zeroToolRetry || 0, 0);
+    assert.equal(result.zeroToolStreak, 1);
     assert.equal(result.toolCalls, 0);
     assert.equal(result.failureSignal?.code, 'zero-tool');
-    assert.match(result.continueStop, /疑似拒做/);
     assert.match(result.continueStop, /交派单方裁定/);
     const brief = buildBrief(result);
-    assert.equal(brief.verdict, 'needs-review');
+    assert.notEqual(brief.verdict, 'ok');
     assert.equal(classifyRefusalRow({
       route: result.model, toolCalls: result.toolCalls, verdict: brief.verdict,
       failureReason: result.failureSignal?.code, conclusionSummary: readFileSync(result.resultPath, 'utf8').trim(),
-    }), 'suspected', '第二次仍零工具必须被统一判定函数记为疑似拒做');
-    console.log(`PASS - prose-refusal${named ? '（具名验收）' : ''}：同档新会话原 brief 自动重试一次，第二次仍零工具停并记疑似拒做`);
+    }), 'suspected', 'explicit prose refusal stays visible in dispatcher statistics');
+    console.log(`PASS - prose-refusal${named ? '/named' : ''}: one submission, dispatcher receives blocker`);
   }
-  // 假拒做自动重试一次即恢复（app-server 与 exec 双通道）。
   for (const backend of ['app-server', 'exec']) {
     const r = await run('fake-refusal-recovers', { backend });
-    const prompts = delivered(r.trace);
-    assert.equal(r.result.ok, true, `${backend} 假拒做重试后应成功完成`);
-    assert.equal(buildBrief(r.result).verdict, 'ok', backend);
-    assert.equal(r.result.zeroToolRetry, 1, backend);
-    assert.equal(r.result.zeroToolStreak, 0, backend);
-    assert.equal(r.result.failureSignal, null, backend);
-    assert.equal(prompts.length, 2, backend);
-    assert.equal(prompts[1], prompts[0], `${backend}：自动重试必须原 brief 不改`);
-    assert.equal(models(r.trace).size, 1, backend);
-    if (backend === 'app-server') assert.equal(methods(r.trace, 'thread/start').length, 2);
-    else assert.equal(execs(r.trace).filter(e => !e.args.includes('resume')).length, 2);
-    console.log(`PASS - ${backend}/fake-refusal-recovers：首轮假拒做同档新会话自动重试一次并完成`);
+    assert.notEqual(buildBrief(r.result).verdict, 'ok');
+    assert.equal(delivered(r.trace).length, 1);
+    assert.equal(r.result.zeroToolRetry || 0, 0);
+    assert.equal(models(r.trace).size, 1);
+    console.log(`PASS - ${backend}: unverified self-reported missing terminal stays with dispatcher`);
   }
 
   // 二、基础设施故障：会话开始前、零工具调用，才在同一模型同一档位 exec 自动重试一次。

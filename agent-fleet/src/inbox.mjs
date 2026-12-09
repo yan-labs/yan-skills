@@ -261,9 +261,12 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
 
   let watcher = null;
   try {
-    watcher = watch(path, () => {
-      pump();
+    // Watch the parent so atomic creation/replacement and appends on macOS
+    // both produce a notification. Polling still covers missed events.
+    watcher = watch(runsDir(), (_event, filename) => {
+      if (filename == null || String(filename) === runId + '.inbox') pump();
     });
+    watcher.on('error', () => { watcher?.close(); watcher = null; });
     watcher.unref?.();
   } catch {
     watcher = null;

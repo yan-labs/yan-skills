@@ -41,6 +41,7 @@ try {
 
   for (const sample of [
     'workspace routing discovery failed',
+    'workspace routing discovery timed out',
     'API Error: Connection dropped (ECONNRESET)',
     'responseStreamDisconnected: stream disconnected',
   ]) {
@@ -48,6 +49,10 @@ try {
     assert.equal(sig.code, 'network', `${sample} 归类为 network`);
     assert.equal(isTransientNetworkFailure(sig), true, `${sample} 应可退避重试`);
   }
+  const blocked = classifyRunnerErrorChannel({
+    source: 'code-runner', errorChannel: 'workspace routing discovery timed out; content_policy refusal',
+  });
+  assert.equal(isTransientNetworkFailure(blocked), false, 'mixed refusal evidence must not trigger network retry');
   const certSig = classifyRunnerErrorChannel({ source: 'run-task', errorChannel: 'TLS certificate hostname mismatch' });
   assert.equal(certSig.code, 'network');
   assert.equal(isTransientNetworkFailure(certSig), false, '证书配置错误不视作瞬时网络错误');
@@ -163,7 +168,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     if (mode === 'connect-net-recover') {
       st.connectFails++;
       writeState(st);
-      if (st.connectFails <= 2) return send({ id: req.id, error: { code: -32000, message: 'workspace routing discovery failed' } });
+      if (st.connectFails <= 2) return send({ id: req.id, error: { code: -32000, message: 'workspace routing discovery timed out' } });
       return send({ id: req.id, result: { thread: { id: req.params.threadId } } });
     }
     return send({ id: req.id, result: { thread: { id: req.params.threadId } } });
@@ -179,13 +184,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       if (mode === 'turn-net-recover' && st.turnFails < 2) {
         st.turnFails++;
         writeState(st);
-        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'failed', error: { message: 'workspace routing discovery failed' } } } });
+        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'failed', error: { message: 'workspace routing discovery timed out' } } } });
         return;
       }
       if (mode === 'turn-net-exhaust') {
         st.turnFails++;
         writeState(st);
-        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'failed', error: { message: 'workspace routing discovery failed' } } } });
+        send({ method: 'turn/completed', params: { threadId: tid, turn: { id: turnId, status: 'failed', error: { message: 'workspace routing discovery timed out' } } } });
         return;
       }
       send({ method: 'item/completed', params: { threadId: tid, item: { type: 'agentMessage', phase: 'final_answer', text: '续跑完成' } } });

@@ -33,7 +33,7 @@ export function scheduledWaitTarget(until, entryAt) {
   if (idx < 1) return null;
   const kind = raw.slice(0, idx), value = raw.slice(idx + 1);
   if (kind === 'after') {
-    try { return Number(entryAt) + duration(value); } catch { return null; }
+    try { return (typeof entryAt === 'string' && !Number.isFinite(Number(entryAt)) ? Date.parse(entryAt) : Number(entryAt)) + duration(value); } catch { return null; }
   }
   if (kind === 'at') {
     const ts = Date.parse(value);

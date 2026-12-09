@@ -392,6 +392,12 @@ export function classifyRunnerErrorChannel({
     if (RUNNER_CAPACITY_RE.test(combined)) {
       return makeFailureSignal({ code: 'capacity', raw, source, httpStatus });
     }
+    // Routing discovery is transport initialization, not a task execution
+    // deadline. Keep authorization and provider refusal ahead of retry.
+    if (/\bworkspace routing discovery timed out\b/i.test(combined) &&
+        !RUNNER_AUTH_RE.test(combined) && !RUNNER_REFUSAL_RE.test(combined)) {
+      return makeFailureSignal({ code: 'network', raw, source, httpStatus });
+    }
     if (RUNNER_TIMEOUT_RE.test(combined)) {
       return makeFailureSignal({ code: 'timeout', raw, source, httpStatus });
     }
@@ -412,7 +418,7 @@ export function classifyRunnerErrorChannel({
   return makeFailureSignal({ code: 'unknown', raw: raw || 'unknown runner error', source, httpStatus });
 }
 
-export const DEFAULT_NETWORK_RETRY_DELAYS_MS = [2000, 5000, 10000];
+export const DEFAULT_NETWORK_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000];
 export const NETWORK_RETRY_CONTINUE_PROMPT = '上一轮请求因网络瞬断中断。请检查当前状态与已完成进展，继续完成剩余任务，不要重复已完成的外部操作。';
 
 /** 解析瞬时网络错误的递增退避间隔（毫秒）；允许用环境变量覆盖以便测试。 */

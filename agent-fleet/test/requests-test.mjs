@@ -61,6 +61,22 @@ const crashingReader = spawnSync(process.execPath,['--input-type=module','-e',
   {env:process.env,timeout:5000});
 assert.equal(crashingReader.status,23);
 const { watchInbox } = await import('../src/inbox.mjs');
+// A reply to a modern predecessor notifies the live same-scope successor
+// immediately, while remaining pending until acknowledged by the recipient.
+put('old.asks',{id:'notify-ask',at:new Date().toISOString(),kind:'decision'});
+const noticed = [];
+const watcher = watchInbox('next',entry=>noticed.push(entry.text),{pollMs:10000});
+try {
+  const sent = deliverSay('old','notify successor now',{askId:'notify-ask'});
+  assert.equal(sent.deferred,true);
+  const until = Date.now()+2000;
+  while (!noticed.some(text=>text.includes(sent.messageId)) && Date.now()<until)
+    await new Promise(resolve=>setTimeout(resolve,20));
+  assert(noticed.some(text=>text.includes(sent.messageId)), 'mail notification did not wait for polling');
+  assert.equal(pendingFor('old').length,1,'notification does not fake acknowledgment');
+  acknowledgeMail(sent.messageId,'next');
+  assert.equal(pendingFor('old').length,0);
+} finally { watcher.stop(); }
 const live = {detach:true,runId:'ordinary',taskId:'ordinary-line',cwd:root,status:'running',pid:process.pid,heartbeatAt:new Date().toISOString(),auth:['test'],actions:['code']};
 put('ordinary.json',live);
 put('ordinary.queue.json',{state:'parked',object:{repo:root,writes:[root]}});
