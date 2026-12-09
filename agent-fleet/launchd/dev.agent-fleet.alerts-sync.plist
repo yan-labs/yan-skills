@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>dev.agent-fleet.alerts-sync</string>
+<key>ProgramArguments</key><array><string>__HOME__/.agent-fleet/runtime/current/agent-fleet/bin/fleet</string><string>alerts</string><string>sync</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>__PATH__</string></dict>
+<key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer>
+<key>StandardOutPath</key><string>__HOME__/.config/alert-hub/sync.log</string>
+<key>StandardErrorPath</key><string>__HOME__/.config/alert-hub/sync.log</string>
+</dict></plist>
