@@ -10,12 +10,14 @@ import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield } 
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
 import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { admitTask, startTask, stopTask } from './task-admission.mjs';
 import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
@@ -99,7 +101,7 @@ export function resolveDetached(spec, cwd = process.cwd()) {
     if (records.some(r => r.runId === spec)) return spec;
     const matches = records.filter(r => r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
     if (matches.length === 1) return matches[0].runId;
-    const hasResumeChain = matches.some(r => r.resumedFrom);
+    const hasResumeChain = matches.some(r => r.resumedFrom || r.autoFallbackPending) || (matches[0]?.taskId && matches.every(r => r.taskId === matches[0].taskId));
     if (matches.length > 1 && matches.every(r => r.name === spec && (r.model?.startsWith('grok-cli:') || isCodexModel(r.model) || hasResumeChain))) {
       const active = matches.filter(r => ['running', 'queued', 'parked', 'waiting'].includes(detachedState(r)));
       if (active.length === 1) return active[0].runId;
@@ -114,7 +116,7 @@ export function resolveDetached(spec, cwd = process.cwd()) {
   return rec.runId;
 }
 
-export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null }) {
+export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null }) {
   const launcherParent = process.ppid;
   const claudeTool = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
   mkdirSync(runsDir(), { recursive: true });
@@ -122,8 +124,13 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   if (timerRun && !/^timer-[a-f0-9]{64}$/.test(timerRun)) throw new Error('无效的定时 runId');
   const runId = timerRun || `${new Date().toISOString().replace(/[:.]/g, '-')}-detach-${randomUUID().slice(0, 8)}`;
   const base = join(runsDir(), runId);
-  const identity = taskIdentity({ briefPath, review, auth, actions });
-  const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, detach: true, runId, status: 'running', pid: null, childPid: null,
+  const identity = taskIdentity({ briefPath, review, auth, actions, taskId });
+  if (process.env.FLEET_DISPATCH_TASK && identity.taskId !== process.env.FLEET_DISPATCH_TASK) throw new Error('派单 taskId 与 brief 元数据不一致');
+  if (process.env.FLEET_DISPATCH_ATTEMPT && briefPath) {
+    const meta = JSON.parse(readFileSync(briefPath.replace(/\.md$/, '.json'), 'utf8'));
+    if (meta.attemptId !== process.env.FLEET_DISPATCH_ATTEMPT) throw new Error('派单 attemptId 已变更，拒绝过期启动');
+  }
+  const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, dispatchAttempt: process.env.FLEET_DISPATCH_ATTEMPT || null, detach: true, runId, status: 'running', pid: null, childPid: null,
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
     exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
     ...(resumedFrom ? { resumedFrom } : {}),
@@ -268,7 +275,15 @@ export async function supervise(cli) {
   rec = { ...payload.rec, pid: process.pid, command: processCommand(process.pid) };
   process.env.FLEET_SLOT_RUN_ID = rec.runId;
   const beat = () => { rec.heartbeatAt = new Date().toISOString(); writeState(rec); };
-  beat();
+  try {
+    await admitTask(rec, () => beat(), { autoSource: process.env.FLEET_AUTO_FALLBACK_SOURCE });
+  } catch (err) {
+    if (process.connected) process.send({ ready: false, error: '[fleet-queue-rejected] ' + redactEvidence(err.message) });
+    return;
+  }
+  delete process.env.FLEET_AUTO_FALLBACK_SOURCE;
+  delete process.env.FLEET_DISPATCH_TASK;
+  delete process.env.FLEET_DISPATCH_ATTEMPT;
   process.on('message', msg => {
     if (!msg.launchDetached || rec.launchDetached) return;
     rec.launchDetached = true;
@@ -350,55 +365,63 @@ export async function supervise(cli) {
         if (!stopping && await acquireSlot(rec.runId)) break;
       }
     }
-    if (stopping) throw new Error('排队任务已停止。');
-    if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
-    child = spawn(process.execPath, [cli, ...payload.args], {
-      detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-      env: { ...process.env, FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '' },
-    });
-    child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
-    rec.stderr = '';
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
-    child.on('message', msg => {
-      if (msg.brief) {
-        summary = msg.brief;
-        if (!Array.isArray(summary)) {
-          rec.model = summary.model ?? rec.model;
-          if (summary.route) rec.route = summary.route;
-          if (Number.isFinite(summary.toolCalls)) rec.toolCalls = summary.toolCalls;
-          if (summary.externalWait) rec.externalWait = summary.externalWait;
-          if (summary.promptTemplate) rec.promptTemplate = summary.promptTemplate;
-          if (summary.reroute) rec.reroute = summary.reroute;
-          if (summary.acceptanceCounts) rec.acceptance = { verdict: summary.verdict, pending: summary.pending, counts: summary.acceptanceCounts };
-          if (isFailureSignal(summary.failureSignal) && (!isFailureSignal(rec.failureSignal) || rec.failureSignal.code === 'unknown')) {
-            rec.failureSignal = summary.failureSignal;
+    let outcome;
+    await startTask(rec, () => {
+      if (existsSync(stopPath(rec.runId))) stopping = true;
+      if (stopping) throw new Error('排队任务已停止。');
+      if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
+      child = spawn(process.execPath, [cli, ...payload.args], {
+        detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        env: { ...process.env, FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+      });
+      child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
+      rec.stderr = '';
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
+      child.on('message', msg => {
+        if (msg.executionReady && rec.taskId && child.connected) {
+          if (stopping || existsSync(stopPath(rec.runId))) stop();
+          else child.send({ executionAdmitted: true });
+        }
+        if (msg.brief) {
+          summary = msg.brief;
+          if (!Array.isArray(summary)) {
+            rec.model = summary.model ?? rec.model;
+            if (summary.route) rec.route = summary.route;
+            if (Number.isFinite(summary.toolCalls)) rec.toolCalls = summary.toolCalls;
+            if (summary.externalWait) rec.externalWait = summary.externalWait;
+            if (summary.promptTemplate) rec.promptTemplate = summary.promptTemplate;
+            if (summary.reroute) rec.reroute = summary.reroute;
+            if (summary.acceptanceCounts) rec.acceptance = { verdict: summary.verdict, pending: summary.pending, counts: summary.acceptanceCounts };
+            if (isFailureSignal(summary.failureSignal) && (!isFailureSignal(rec.failureSignal) || rec.failureSignal.code === 'unknown')) {
+              rec.failureSignal = summary.failureSignal;
+            }
           }
         }
-      }
-      if (msg.externalObservation && genericWatch) {
-        genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
-      }
-      if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
-        const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
-        if (msg.sdkMetadata && meta.externalWait) genericWatch?.pause(Date.now());
-        const prevSig = rec.failureSignal;
-        Object.assign(rec, meta);
-        if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;
-        beat();
-      }
-      if (msg.output !== undefined) output = msg.output;
-      if (msg.resultText !== undefined) writeFileSync(rec.resultPath, msg.resultText);
+        if (msg.externalObservation && genericWatch) {
+          genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
+        }
+        if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
+          const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
+          if (msg.sdkMetadata && meta.externalWait) genericWatch?.pause(Date.now());
+          const prevSig = rec.failureSignal;
+          Object.assign(rec, meta);
+          if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;
+          beat();
+        }
+        if (msg.output !== undefined) output = msg.output;
+        if (msg.resultText !== undefined) writeFileSync(rec.resultPath, msg.resultText);
+      });
+      outcome = new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code, signal) => resolve({ code, signal }));
+      });
+      rec.childPid = child.pid;
+      rec.childCommand = processCommand(child.pid);
+      beat();
+      if (admitted) acknowledge();
+      if (stopping) stop();
     });
-    const outcome = new Promise((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', (code, signal) => resolve({ code, signal }));
-    });
-    rec.childPid = child.pid;
-    rec.childCommand = processCommand(child.pid);
-    beat();
-    if (admitted) acknowledge();
-    if (stopping) stop();
     const { code, signal } = await outcome;
     const fallbackSig = isFailureSignal(rec.failureSignal)
       ? rec.failureSignal
@@ -426,6 +449,7 @@ export async function supervise(cli) {
     rec.status = stopping ? 'stopped' : blocked ? 'blocked' : rec.verdict === 'ok' ? 'done' : 'failed';
     if (stopping || (!blocked && rec.verdict === 'ok' && rec.pending === 'none')) forceStop();
   } catch (err) {
+    if (existsSync(stopPath(rec.runId))) stopping = true;
     if (stopping && child?.pid) forceStop();
     rec.status = stopping ? 'stopped' : 'failed';
     rec.verdict = stopping ? 'stopped' : 'fail';
@@ -454,6 +478,7 @@ export async function supervise(cli) {
     } catch (error) {
       console.error('[agent-fleet] 终态 park 收口失败：' + redactEvidence(error.message));
     }
+    rec.autoFallbackPending = Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
@@ -466,6 +491,19 @@ export async function supervise(cli) {
       }
     } catch (err) { appendFileSync(rec.logPath, `[agent-fleet] 自动收尾失败：${err.message}\n`); appendResidual(rec, [`清理失败：${err.message}`]); }
     await setSlotState(rec.runId, rec.status);
+    rec.admissionReleased = true;
+    beat();
+    if (rec.autoFallbackPending) {
+      const fallbackLog = openSync(rec.logPath, 'a');
+      try {
+        const handoff = spawn('python3', [fileURLToPath(new URL('./auto-fallback.py', import.meta.url)), rec.runId],
+          { detached: true, stdio: ['ignore', fallbackLog, fallbackLog] });
+        rec.autoFallbackPid = handoff.pid;
+        beat();
+        handoff.on('error', error => appendFileSync(rec.logPath, `[agent-fleet] 自动换线启动失败: ${redactEvidence(error.message)}\n`));
+        handoff.unref();
+      } finally { closeSync(fallbackLog); }
+    }
     appendFileSync(rec.logPath, `[agent-fleet] done ${rec.status === 'done' ? 'ok' : 'error'}\n`);
     if (process.connected) process.disconnect();
   }
@@ -519,6 +557,22 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       process.stdout.write(`[agent-fleet] 【心跳异常】${id} 仍有存活进程；wait 继续等待终态，可用 fleet status / fleet stop 检查处理。\n`);
       warnedAbnormal = true;
     }
+    if (terminal && rec.autoFallbackPending) {
+      const path = join(runsDir(), `${id}.auto-fallback`);
+      let handoff;
+      try { handoff = JSON.parse(readFileSync(path, 'utf8')); } catch { /* writer may still be starting */ }
+      if ((!handoff && (isRecordedProcessAlive(rec.pid, rec.command) || isPidAlive(rec.autoFallbackPid))) ||
+          (handoff?.state === 'starting' && isPidAlive(handoff.pid))) {
+        if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error(`等待 ${id} 超时；自动换线继续运行。`);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        continue;
+      }
+      if (handoff?.state === 'finished') {
+        if (!quiet) progress.finish();
+        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}\n`);
+        return handoff.exitCode === 0 ? 0 : 1;
+      }
+    }
     if (terminal) {
       if (!quiet) progress.finish();
       const brief = state === 'abnormal' ? buildBrief({ ...failureFacts(rec), ok: false,
@@ -544,6 +598,21 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
 }
 
 export async function stopDetached(rec) {
+  return stopTask(rec, r => r.detach ? stopSingleDetached(r) : stopAttachedReservation(r));
+}
+async function stopAttachedReservation(rec) {
+  if (!isRecordedProcessAlive(rec.pid, rec.command)) return { runId: rec.runId, signaled: false, exited: true };
+  const check = assertSafeToSignal(rec);
+  if (!check.ok) throw new Error(check.reason);
+  signalProcessTree(rec.pid, 'SIGTERM');
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && isRecordedProcessAlive(rec.pid, rec.command)) await new Promise(resolve => setTimeout(resolve, 100));
+  if (isRecordedProcessAlive(rec.pid, rec.command) && assertSafeToSignal(rec).ok) signalProcessTree(rec.pid, 'SIGKILL');
+  return { runId: rec.runId, signaled: true, exited: !isRecordedProcessAlive(rec.pid, rec.command) };
+}
+async function stopSingleDetached(rec) {
+  rec = readState(rec.runId) ?? rec;
+  writeFileSync(stopPath(rec.runId), 'stop');
   if (!isRecordedProcessAlive(rec.pid, rec.command)) {
     if (!isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
       const latest = reconcileDetached(rec, { status: 'stopped', reason: '收到停止请求时监督进程与执行进程均已不存在；按停止结束记录' });

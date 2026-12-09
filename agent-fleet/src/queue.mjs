@@ -60,7 +60,7 @@ export function taskIdentity(rec) {
   const isReview = Boolean(rec.review || meta?.review || (meta?.for && grants.includes('review')));
   const readonly = !writing && (list.length > 0 || isReview ||
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-test', 'deploy-prod', 'paid'].includes(a))));
-  return { reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id ? { taskId: meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
+  return { ...(meta?.first_attempt_id && meta.first_attempt_id === meta.attemptId && meta.attemptId === process.env.FLEET_DISPATCH_ATTEMPT && meta.task_id === process.env.FLEET_DISPATCH_TASK ? { firstAttemptId: meta.first_attempt_id, firstRoute: Object.fromEntries(['task_id','attemptId','first_attempt_id','to','model','tier','review','type','stage','workspace','rework_of','adopt_runs'].map(k => [k, meta[k]])) } : {}), reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id || rec.taskId ? { taskId: rec.taskId || meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
 }
 // Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
 export function slotRetryDelay(attempt) {
@@ -197,6 +197,8 @@ export async function registerQueue(rec, warn = console.error) {
       const rows = refreshedRows();
       const object = taskObject(rec.briefPath);
       const identity = taskIdentity(rec);
+      if (rec.taskId) identity.taskId = rec.taskId;
+      delete identity.firstAttemptId; delete identity.firstRoute;
       const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: processCommand(process.pid),
         machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
         watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
@@ -210,7 +212,7 @@ export async function registerQueue(rec, warn = console.error) {
       const outputs = artifacts(row.briefPath, rec.reportPath);
       for (const other of rows) {
         if (!live.has(other.state) || other.runId === row.runId) continue;
-        const sameName = row.name && row.name === other.name;
+        const sameName = (row.taskId && row.taskId === other.taskId) || (row.name && row.name === other.name);
         const previousReport = outputs.length && (other.reportPath ?? read(join(runsDir(), other.runId + '.json'))?.reportPath);
         if (sameName || (outputs.length && artifacts(other.briefPath, previousReport).some(path => outputs.includes(path)))) {
           category = 'artifact-conflict';

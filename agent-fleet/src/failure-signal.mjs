@@ -340,6 +340,13 @@ const RUNNER_AUTH_RE = /(?:status|http|code|error)[:(\s"']{0,6}(?:401|403)\b|una
 const RUNNER_ENV_TOOL_RE = /\b(?:ENOENT|ENOSPC|EADDRINUSE|EACCES)\b|command not found|not found in PATH|GCP workspace execution unavailable|worktree 已移除|docker daemon/i;
 const RUNNER_REFUSAL_RE = /content[_ ]policy|safety[_ ]filter|policy violation|\brefusal\b/i;
 
+// A mixed gateway error must never turn a refusal or permission failure into a reroute.
+export function hasRefusalOrAuthEvidence(message, errorObject) {
+  const text = [String(message || ''), errorObject ? JSON.stringify(errorObject) : ''].join('\n');
+  const machine = classifyMachineError({ errorObject });
+  return machine === 'refusal' || machine === 'auth' || RUNNER_AUTH_RE.test(text) || RUNNER_REFUSAL_RE.test(text) || /permission[_ -](?:denied|error)|forbidden|access[_ -]denied|insufficient[_ -]permissions?|not[_ -]authorized|unable to assist|cannot assist|policy[_ -](?:denied|error|blocked)|content[_ -]filter|safety[_ -](?:error|blocked)|拒绝|权限不足|无权/i.test(text);
+}
+
 function extractResetFields(text, codexQuota = null) {
   let resetAt;
   let retryAfterSec;

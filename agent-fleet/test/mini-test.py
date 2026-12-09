@@ -336,6 +336,19 @@ pathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))
     for configured in (status_bin, status_fleet):
         with patch.object(mini, 'REMOTE_BIN', str(configured)), patch.object(mini, 'call', local_call):
             assert mini.query({'id':'old-run'})['status'] == 'done'
+            # The exact remote script reads the durable handoff, even if status cache is stale.
+            fixture_home = tmp / 'fallback-home'
+            raw = fixture_home / '.agent-fleet/runs/old-run.json'
+            raw.parent.mkdir(parents=True, exist_ok=True)
+            marker = raw.with_suffix('.auto-fallback')
+            marker.unlink(missing_ok=True)
+            with patch.dict(os.environ, {'HOME':str(fixture_home)}):
+                raw.write_text(json.dumps({'status':'failed','autoFallbackPending':True,'pid':os.getpid()}))
+                assert mini.query({'id':'old-run'})['autoFallback']['active'] is True
+                marker.write_text(json.dumps({'state':'starting','pid':os.getpid(),'candidate':'next'}))
+                assert mini.query({'id':'old-run'})['autoFallback']['active'] is True
+                marker.write_text(json.dumps({'state':'finished','exitCode':0,'candidate':'next'}))
+                assert mini.query({'id':'old-run'})['autoFallback'] == {'active':False,'state':'finished','candidate':'next','exitCode':0}
     bin = tmp/'bin'; bin.mkdir()
     fleet = bin/'fleet'
     fleet.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --report ]; then shift; mkdir -p "$(dirname "$1")"; echo result > "$1"; break; fi; shift; done\n')
@@ -618,3 +631,12 @@ with patch.object(fg, 'registered_worktrees', return_value=items), patch.object(
 result = json.loads(out.getvalue())
 assert [x['name'] for x in result['kept']] == ['broken']
 assert [x['name'] for x in result['reclaimed']] == ['healthy']
+
+# The original failed run remains nonterminal to remote wait while successor runs.
+for state, code, expected in [('finished', 0, 0), ('finished', 1, 1), ('skipped', None, 1)]:
+    row = {'status':'failed', 'verdict':'fail', 'exitCode':1, 'autoFallbackPending':True}
+    rec = {'id':'fixture','report':'/fixture/report.md'}
+    with patch.object(mini,'query',side_effect=[{**row,'autoFallback':{'active':True,'state':'starting'}},{**row,'autoFallback':{'active':False,'state':state,'exitCode':code,'candidate':'fixture-next'}}]) as query, patch.object(mini.time,'sleep'), patch.object(mini,'record_quota_order') as quota, patch.dict(os.environ,{'FLEET_PULL_REPORTS':'0'}), redirect_stdout(io.StringIO()):
+        assert mini._wait(rec,quiet=True) == expected
+        assert query.call_count == 2 and quota.call_count == 1
+print('PASS - Mini wait follows auto fallback active, success, failure and skipped')

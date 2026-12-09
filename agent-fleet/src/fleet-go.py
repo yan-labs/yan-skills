@@ -751,7 +751,7 @@ def launch(meta):
         Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
         started = int(time.time() * 1000)
         try:
-            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_LINE': meta['watchLine'] or ''})
+            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_LINE': meta['watchLine'] or '', 'FLEET_DISPATCH_ATTEMPT': meta.get('attemptId') or '', 'FLEET_DISPATCH_TASK': meta.get('task_id') or ''})
             runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
             admitted = False
             if result.returncode:
@@ -767,7 +767,7 @@ def launch(meta):
                     except (OSError, ValueError, TypeError):
                         admitted = True
                         break
-                if not admitted:
+                if not admitted and json.loads(Path(meta['brief']).with_suffix('.json').read_text()).get('attemptId') == meta.get('attemptId'):
                     meta['execution'] = 'failed'
                     meta['launch_exit'] = result.returncode
                     Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
@@ -1356,7 +1356,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
     target_to = to or old_to
-    eff_model = model if model is not None else (meta.get('model') if target_to == old_to else None)
+    eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
     override = override_order or meta.get('order_override')
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
@@ -1513,7 +1513,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
     if eff_model:
         meta['model'] = eff_model
-    elif target != old_to:
+    elif target != old_to or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
@@ -3204,6 +3204,10 @@ def new(args, prepare=False):
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    # A new, locally launched task without inherited history can establish a
+    # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
+    if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull or workspace == 'gcp'):
+        meta['first_attempt_id'] = args.attempt_id
     meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or '').strip() or None
     if not meta['watchLine']:
         print('提示：未指定 --line / FLEET_LINE，本单 watchLine 为空；巡检需按锚核归属。', file=sys.stderr)

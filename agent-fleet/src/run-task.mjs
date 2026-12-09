@@ -21,7 +21,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH, COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
-  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError,
+  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError, hasRefusalOrAuthEvidence,
 } from './failure-signal.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -201,12 +201,24 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
       errCode: err?.code,
       errorInstance: err,
     });
-    const failed = { ok: false, model: friendlyModel, route: friendlyModel, toolCalls: 0, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), cwd, error: err.message, failureSignal, durationMs: wallClockDurationMs(startedAt), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
+    const failed = { ok: false, model: friendlyModel, route: friendlyModel, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), cwd, error: err.message, failureSignal, durationMs: wallClockDurationMs(startedAt), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts({ ...failed, httpStatus: err.status ?? err.statusCode, errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr }, output.logPath, inspectGit(cwd, gitBefore));
   } finally {
     markPidFinished(runId);
     output.stop();
   }
+}
+
+
+// Only the first provider request can prove this session has not executed work.
+// An SDK tool hook and the assistant stream both invalidate this narrow proof.
+export function firstRequest402Evidence({ status, error, message, failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) {
+  if (status !== 402 || failureSignal?.code !== 'quota' || explicitRefusal || preToolObserved ||
+      toolCalls !== 0 || assistantTurnMessages !== 0 || queryCount !== 1 || resume || resumedFrom) return false;
+  // A structured HTTP status alone is not enough if the error payload does
+  // not affirm a billing failure. Unknown provider responses fail closed.
+  const billing = /payment required|credit[_ ]balance[_ ]exhausted|insufficient[_ ](?:quota|credits?|balance)|billing[_ ]hard[_ ]limit|balance (?:exhausted|insufficient)|credits? remaining|credit balance is too low|not enough (?:credits?|balance)|quota[_ ]exceeded|(?:exceeded|out of|over)[_ ]?(?:your |the |current |monthly |daily |max )?budget|budget(?:[_ ]limit)?[_ ](?:exceeded|exhausted|reached)|额度耗尽|余额不足/i;
+  return billing.test([message, JSON.stringify(error ?? {})].join(' ')) && !hasRefusalOrAuthEvidence(message, error);
 }
 
 export const STOP_USER_MESSAGE = '请立即收尾：停止新工作，简要写出当前进度与结果';
@@ -317,6 +329,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     for (const name of Object.keys(options.env)) if (name.startsWith('OPENAI_')) delete options.env[name];
   }
 
+  let preToolObserved = false;
+  options.hooks.PreToolUse = [{ hooks: [async () => { preToolObserved = true; return {}; }] }];
   const query = queryImpl ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
   const readReport = () => readOptionalText(cwd, reportPath);
   const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';
@@ -334,7 +348,9 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const retryDelays = networkRetryDelays();
   let networkRetries = 0;
   let imageRecoveryCount = 0;
+  let queryCount = 0;
   const startQuery = (input, session) => {
+    queryCount += 1;
     currentInput = input;
     currentSession = session;
     resumeMissing = false;
@@ -468,7 +484,20 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let assistantText = { messageId: null, text: '' };
   let toolCalls = 0;
   let assistantTurnMessages = 0;
-  const providerRequestCount = () => bridge ? bridge.getMessageRequests() : assistantTurnMessages;
+  let syntheticErrors = 0;
+  // The real SDK emits a synthetic assistant error and an error result, then
+  // throws errorClass=error_result without a numeric status field. Only that
+  // corroborated SDK error channel may supply a missing 402 (never model text).
+  const sdkHttpStatus = (raw, result, err) => {
+    if (raw !== undefined && raw !== null) return raw;
+    if (syntheticErrors !== 1 || assistantTurnMessages !== 0 || preToolObserved ||
+        toolCalls !== 0 || queryCount !== 1 || resume || resumedFrom || !result?.is_error) return undefined;
+    const text = typeof result.result === 'string' ? result.result : '';
+    if (!/^API Error:\s*402\b/i.test(text)) return undefined;
+    if (err && (err.errorClass !== 'error_result' || err.message !== 'Claude Code returned an error result: ' + text)) return undefined;
+    return 402;
+  };
+  const providerRequestCount = () => bridge ? bridge.getMessageRequests() : assistantTurnMessages + syntheticErrors;
   let reportedSessionId = null;
   if ((resumedFrom || resume) && process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
     process.send?.({ sdkMetadata: { ...(resumedFrom ? { resumedFrom } : {}), ...(resume ? { sessionId: resume } : {}) } });
@@ -489,8 +518,13 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
+      if (message.type !== 'result' && !(message.type === 'system' && message.subtype === 'init') && message.type !== 'assistant') preToolObserved = true;
+      if (message.type === 'assistant' && message.parent_tool_use_id) preToolObserved = true;
       if (message.type === 'assistant' && !message.parent_tool_use_id) {
-        assistantTurnMessages += 1;
+        if (message.message?.model === '<synthetic>' && message.error) {
+          syntheticErrors += 1;
+          if (syntheticErrors > 1 || hasRefusalOrAuthEvidence(message.error, message.message?.content)) preToolObserved = true;
+        } else assistantTurnMessages += 1;
         if (message.message?.model) resolved.actualModel = message.message.model;
         // The provider was contacted; no checkpoint replay is safe past here.
         if (wakeAttempt && providerRequestCount() > wakeAttempt.requestCount) flushWakeMessages();
@@ -696,13 +730,14 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     const errMsg = signalName
       ? `被外部信号 ${signalName} 终止: ${err.message}`
       : `调用 Claude Agent SDK 失败: ${err.message}`;
+    const httpStatus = sdkHttpStatus(err.status ?? err.statusCode, finalResult, err);
     const failureSignal = stopped
       ? makeFailureSignal({ code: 'stopped', raw: errMsg, source: 'run-task' })
       : explicitRefusal ? makeFailureSignal({ code: 'refusal', raw: 'SDK refusal', source: 'run-task' })
       : classifyRunnerErrorChannel({
           source: 'run-task',
           errorChannel: [err.message, err.stderr].filter(Boolean).join('\n'),
-          httpStatus: err.status ?? err.statusCode,
+          httpStatus,
           errorObject: err.error ?? { code: err.code, type: err.type, message: err.message },
           errCode: err.code,
           errorInstance: err,
@@ -718,9 +753,10 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       progress: { phase: 'SDK 执行', assistantText: assistantText.text },
       error: errMsg,
       failureSignal,
-      httpStatus: err.status ?? err.statusCode,
+      httpStatus,
       errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr,
       toolCalls,
+      ...(!stopped && firstRequest402Evidence({ status: httpStatus, error: err.error ?? {code: err.code, type: err.type}, message: [err.message, err.stderr].filter(Boolean).join('\n'), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
       durationMs: wallClockDurationMs(startedAt),
       stopped,
       signal: signalName,
@@ -766,6 +802,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const errorText = joinedErrors || (typeof finalResult.result === 'string' ? finalResult.result : '');
   const wasStopped = stopRequested || Boolean(signalName);
   let failureSignal = null;
+  const httpStatus = sdkHttpStatus(finalResult.http_status, finalResult);
   if (finalResult.is_error) {
     log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}${errorText ? ` ${oneLine(errorText, 160)}` : ''}`);
     if (finalResult.subtype === 'error_max_turns') {
@@ -776,7 +813,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       failureSignal = classifyRunnerErrorChannel({
         source: 'run-task',
         errorChannel: errorText,
-        httpStatus: finalResult.http_status,
+        httpStatus,
         errorObject: finalResult.error,
       });
     }
@@ -817,6 +854,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     errors: finalResult.errors ?? [],
     ...(finalResult.is_error ? { error: errorText } : {}),
     failureSignal,
+    ...(!wasStopped && finalResult.is_error && firstRequest402Evidence({ status: httpStatus, error: finalResult.error, message: [errorText, finalResult.result].filter(x => typeof x === 'string').join(' '), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
     stopped: wasStopped,
     signal: signalName,
     ...(resumedFrom ? { resumedFrom } : {}),
