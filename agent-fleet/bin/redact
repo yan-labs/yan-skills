@@ -5,7 +5,8 @@ import re
 import subprocess
 import sys
 
-SENSITIVE = re.compile(r'password|passwd|pwd|secret|token|api_?key|access_key|private_key|credential|auth|requirepass|redis[_.-]?pass$', re.I)
+SENSITIVE = re.compile(r'password|passwd|pwd|secret|token|api_?key|access_?key|private_key|credential|auth|requirepass|redis[_.-]?pass$', re.I)
+FALLBACK = re.compile(r'''(?P<prefix>(?<![\w])(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*[^\r\n,;]+?[ \t]*(?:\?\?|\|\|)[ \t]*)(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')''', re.I)
 ASSIGNMENT = re.compile(
     r'''(?P<prefix>(?<![\w])(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*)'''
     r'''(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|Bearer[ \t]+[^\s,;}]+|[^\s,;}]+)''', re.I)
@@ -36,9 +37,17 @@ PEM_END = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 def assignment(match):
     key, value = match['key'], match['value']
     kind = SENSITIVE.search(key)
-    if not kind or value.startswith('<redacted:'):
+    if not kind or value.lstrip("\"'").startswith('<redacted:'):
         return match[0]
     quote = value[0] if value[0] in "\"'" else ''
+    return match['prefix'] + quote + '<redacted:' + kind[0].lower() + '>' + quote
+
+
+def fallback(match):
+    kind = SENSITIVE.search(match['key'])
+    if not kind:
+        return match[0]
+    quote = match['value'][0]
     return match['prefix'] + quote + '<redacted:' + kind[0].lower() + '>' + quote
 
 
@@ -85,6 +94,10 @@ def redact_lines(lines):
             suffix = line[end.end():] if end else ('\r\n' if line.endswith('\r\n') else '\n' if line.endswith('\n') else '')
             in_private_key = end is None
             line = prefix + '<redacted:private_key>' + suffix
+        line = CLOUD_KEY.sub(lambda m: '<redacted:' + {'aws': 'aws_access_key',
+                                  'aliyun': 'aliyun_access_key',
+                                  'tencent': 'tencent_secret_id'}[m.lastgroup] + '>', line)
+        line = FALLBACK.sub(fallback, line)
         line = ASSIGNMENT.sub(assignment, line)
         line = REDIS_DIRECTIVE.sub(redis_value, line)
         if REDIS_ACL_LINE.search(line):
@@ -93,9 +106,6 @@ def redact_lines(lines):
         if REDIS_CLI_LINE.search(line):
             line = REDIS_CLI_PASS.sub(redis_value, line)
         line = URL_AUTH.sub(r'\1<redacted:password>@', line)
-        line = CLOUD_KEY.sub(lambda m: '<redacted:' + {'aws': 'aws_access_key',
-                                  'aliyun': 'aliyun_access_key',
-                                  'tencent': 'tencent_secret_id'}[m.lastgroup] + '>', line)
         line = BEARER.sub(r'\1<redacted:bearer>', line)
         line = JWT.sub('<redacted:jwt>', line)
         yield RANDOM.sub(random_secret, line)
