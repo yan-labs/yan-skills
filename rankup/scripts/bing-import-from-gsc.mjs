@@ -167,10 +167,10 @@ function selectOnly(missing) {
   const wanted = new Set(missing)
   let rows = selectedSites()
   if (!rows || missing.some(site => !rows.some(row => row.domain === site))) {
-    throw new Error(`导入预览缺少目标站点；停止：${JSON.stringify(rows)}`)
+    throw new Error("导入预览缺少目标站点；停止")
   }
   for (const row of rows) {
-    if (!row.domain) throw new Error(`无法辨认预览站点；停止：${JSON.stringify(row)}`)
+    if (!row.domain) throw new Error("无法辨认预览站点；停止")
     const shouldCheck = wanted.has(row.domain)
     if ((row.checked === "true") === shouldCheck) continue
     const marked = evalJs(`const d=[...document.querySelectorAll('[role=dialog]')]
@@ -185,7 +185,7 @@ function selectOnly(missing) {
   rows = selectedSites()
   if (!rows || rows.some(row => (row.checked === "true") !== wanted.has(row.domain)) ||
     missing.some(site => !rows.some(row => row.domain === site && row.checked === "true"))) {
-    throw new Error(`导入预览勾选与目标站点不一致；停止：${JSON.stringify(rows)}`)
+    throw new Error("导入预览勾选与目标站点不一致；停止")
   }
   console.log(`Bing 预览已逐项核对，仅导入 ${missing.join(", ")}`)
 }
@@ -262,7 +262,11 @@ try {
   }
   click(siteSelector)
   const existing = listedSites()
-  const missing = sites.filter(site => !existing.has(site))
+  // An existing selector entry may be unverified. Treat that target as eligible
+  // for GSC import; never consider unrequested selector entries.
+  const missing = sites.filter(site => !existing.has(site) || evalJs(
+    `return /verifySite/i.test([...document.querySelectorAll('a[role=option][aria-label]')].find(e=>e.getAttribute('aria-label').toLowerCase()===${JSON.stringify(site)})?.getAttribute('href') || '')`
+  ) === "true")
   if (verifyMode === "cname") {
     for (const domain of sites) await addByCname(domain)
   } else if (!missing.length) {

@@ -11,6 +11,16 @@ description: 当用户要求生成图片、动图、GIF、gif 图、配图、插
 
 图像生成**不是 CLI 子命令**（没有 `codex image`；`codex exec --image` 是把图当输入附上）。它是 Codex agent 的内置工具 `image_gen`。不要翻 `codex --help` 找 flag，找不到就下结论"不能生图"——这个结论是错的。描述你要的图，让 agent 自己选方法。
 
+## Nano Banana 3 原生透明图层
+
+需要 Google NB3 原生透明时，在 Mini 使用已配置 AI Studio 凭据的 `gemini-api`；MacBook 可通过 `mm` 执行同一条命令。模型 ID 是 `gemini-nano-banana-3`，与默认的 2.1 不同。每张独立图层各调用一次，固定比例和画布并用参考图维持构图；这不是一次调用返回多个可编辑图层。示例输出路径需按任务替换：
+
+```sh
+gemini-api image 'One isolated foreground object, true transparent background, no text' --model gemini-nano-banana-3 --body '{"response_format":{"type":"image","background":"transparent","mime_type":"image/png","aspect_ratio":"16:9","image_size":"4K"}}' --out /tmp/layer.png
+```
+
+Mini 实测原始返回 5440×3060 RGBA、alpha 0–255；4K 是请求档位，不保证恰好 3840×2160。用 `file` 与 Pillow 检查模式及 alpha 极值。图层处理入口 `~/.agents/skills/nano-banana-parallax/scripts/layer_pipeline.mjs`，支持 `generate --prompt ... --out ... --background transparent --size 4K --ratio 16:9`、重复 `--ref`、`inspect-alpha` 和 `clean-rgba`；脚本生成使用 `GEMINI_API_KEY` 或 `GOOGLE_API_KEY` 环境变量，CLI 的 Keychain 配置不会自动传给脚本。`generate` 会把 16:9 4K 调整至 3840×2160，故需区分原始输出与处理后尺寸。勿打印密钥。该脚本包含重试，多次请求可能计费；有限预算优先用上述 CLI 单次请求。
+
 ## 启动命令
 
 ```bash

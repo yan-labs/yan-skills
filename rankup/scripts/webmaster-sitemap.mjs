@@ -300,6 +300,13 @@ if (!anchor) {
   1. 在浏览器里手动打开 ${urls[platform]} 确认能看到站点地图列表
   2. 属性 ID / 站点源是否与后台里的完全一致（核对 ID，不要核对名字）`, { url: urls[platform] })
 }
+// A visible sitemap navigation shell does not prove that a Bing site is verified.
+function assertSiteAuthorized() {
+  if (platform === "bing" && /User is unauthorized to access the site|not authorized to access (?:the|this) site|无权访问(?:该|此|这个)?网站|未经授权访问/i.test(pageText(20000))) {
+    bail("site-unauthorized", "Bing 当前身份无该站点管理权限；停止读表或提交，不视为没有 sitemap。")
+  }
+}
+assertSiteAuthorized()
 scene("01-opened", { url: urls[platform], anchor })
 
 /**
@@ -367,6 +374,7 @@ const URL_LINE = /^https?:\/\/\S+/
 const STOP_LINE = /^(\d+\s*rows?|每页行数|第\s*[\d-]+\s*行.*|Rows per page.*)$/i
 
 function printTable() {
+  assertSiteAuthorized()
   const lines = pageText(20000).split("\n").map((l) => l.trim()).filter(Boolean)
 
   // 汇总计数器：标签与数值也是相邻两行。有就打，没有就跳过。

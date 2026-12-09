@@ -77,7 +77,9 @@ export async function runFixedScript({ args, numbers, domain, url, prompts }) {
   };
   try {
     const doctor = oc(['doctor'], { timeoutS: 30 });
-    if (doctor.status !== 0 || !['Daemon', 'Extension', 'Connectivity'].every(x => new RegExp(`\\[OK\\] ${x}:`).test(doctor.stdout))) throw new Error('opencli doctor 未通过');
+    let doctorJson; try { doctorJson = JSON.parse(doctor.stdout); } catch {}
+    const doctorOk = doctor.status === 0 && (doctorJson ? doctorJson.ok === true && doctorJson.data?.daemonRunning === true && doctorJson.data?.extensionConnected === true && doctorJson.data?.connectivity?.ok === true : ['Daemon', 'Extension', 'Connectivity'].every(x => new RegExp(`\\[OK\\] ${x}:`).test(doctor.stdout)));
+    if (!doctorOk) throw new Error('opencli doctor 未通过');
     data.status = 'running'; delete data.stopReason; save();
     for (const [p, prompt] of prompts.entries()) for (let rep = 1; rep <= numbers.reps; rep++) {
       const id = `${p + 1}-${rep}`;

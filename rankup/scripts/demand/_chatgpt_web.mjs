@@ -109,7 +109,7 @@ export function sessionHealthState() {
     || !!document.querySelector('[data-testid="login-button"],[data-testid="signup-button"],a[href*="/auth/login"],a[href*="/auth/signup"]')
     || [...document.querySelectorAll('button,a')].some(el => /^(登录|登入|注册|免费注册|Log in|Sign in|Sign up|Sign up for free)$/i.test((el.innerText || '').trim()));
   return {text, login,
-    loggedIn: !login && (!!document.querySelector('[data-testid="accounts-profile-button"],[data-testid="user-menu-button"]')
+    loggedIn: !login && (!!document.querySelector('[data-testid="accounts-profile-button"],[data-testid="user-menu-button"],button[aria-label="打开个人资料菜单"],button[aria-label*="profile menu" i]')
       || !!document.querySelector('nav a[href^="/c/"],aside a[href^="/c/"],[data-testid="history"] a[href^="/c/"]'))};
 }
 
