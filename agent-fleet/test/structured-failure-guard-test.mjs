@@ -252,7 +252,7 @@ mini.record_quota_order({'id': 'g2', 'name': 'guard'}, {'verdict': 'fail', 'stat
   check(readOrder() === ORDER_SEED, 'mini.record_quota_order 无结构化信号时不扫日志/结果、不改调遣令');
 
   // 7. 机器字段 + runner 分类器自检
-  for (const httpStatus of [400, 403, 429]) {
+  for (const httpStatus of [400, 402, 403, 429]) {
     const signal = classifyRunnerErrorChannel({
       source: 'code-runner', httpStatus, errorObject: { error: { code: 'content_policy_violation' } },
     });
