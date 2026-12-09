@@ -70,16 +70,6 @@ class FleetAlertsTest(unittest.TestCase):
                 self.assertEqual(args[args.index("--write")+1:args.index("--goal")],[str(repo.resolve()/x) for x in registry['apily']['auto_fix'][0]['paths']])
                 self.assertIn("--worktree",args)
 
-    def test_project_fields_only_update_differences(self):
-        fields={"Status":{"id":"s","options":[{"id":"t","name":"Todo"},{"id":"p","name":"In Progress"},{"id":"d","name":"Done"}]},"Product":{"id":"p"},"Severity":{"id":"v"},"Responsible run":{"id":"r"}}
-        item={"id":"i","content":{"number":47,"state":"OPEN","repository":{"nameWithOwner":alerts.REPO},"labels":{"nodes":[{"name":"product:apily"},{"name":"severity:warning"}]}},"fieldValues":{"nodes":[{"field":{"name":"Product"},"text":"apily"},{"field":{"name":"Status"},"optionId":"t"}]}}
-        self.assertEqual(alerts.project_field_updates(item,fields,{47:"fix-47"}),[("s",{"singleSelectOptionId":"p"}),("v",{"text":"warning"}),("r",{"text":"fix-47"})])
-        item["content"]["state"]="CLOSED"
-        item["fieldValues"]["nodes"] += [{"field":{"name":"Severity"},"text":"warning"},{"field":{"name":"Responsible run"},"text":"fix-47"}]
-        self.assertEqual(alerts.project_field_updates(item,fields,{47:"fix-47"}),[("s",{"singleSelectOptionId":"d"}),("r",None)])
-        item["content"]["repository"]["nameWithOwner"]="other/repo"
-        self.assertEqual(alerts.project_field_updates(item,fields,{}),[])
-
     def test_empty_dispatch_zero_models(self):
         with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory, patch.object(alerts.subprocess,"check_output") as spawn:
             db=alerts.db_open(Path(directory))

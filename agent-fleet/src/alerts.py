@@ -285,59 +285,6 @@ def daily(config, cursor):
     if result.get("code",result.get("StatusCode"))!=0: raise ValueError("summary delivery failed")
     cursor["summary_day"]=day
 
-PROJECT_QUERY = """query($number:Int!,$after:String){organization(login:"next-space"){projectV2(number:$number){id title fields(first:30){nodes{... on ProjectV2Field{id name} ... on ProjectV2SingleSelectField{id name options{id name}}}} items(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id content{... on Issue{number state repository{nameWithOwner} labels(first:30){nodes{name}}}} fieldValues(first:30){nodes{... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2Field{id name}}} ... on ProjectV2ItemFieldSingleSelectValue{optionId field{... on ProjectV2SingleSelectField{id name}}}}}}}}}}"""
-PROJECT_UPDATE = """mutation($project:ID!,$item:ID!,$field:ID!,$value:ProjectV2FieldValue!){updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:$value}){projectV2Item{id}}}"""
-PROJECT_CLEAR = """mutation($project:ID!,$item:ID!,$field:ID!){clearProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field}){projectV2Item{id}}}"""
-
-def graphql(query, variables):
-    result=api("graphql","POST",{"query":query,"variables":variables})
-    if result.get("errors"): raise ValueError("GitHub Project GraphQL request failed")
-    return result["data"]
-
-def project_field_updates(item, fields, pending):
-    content=item.get("content") or {}
-    if (content.get("repository") or {}).get("nameWithOwner")!=REPO: return []
-    labels={l["name"] for l in content["labels"]["nodes"]}
-    prod=next((l[8:] for l in sorted(labels) if l.startswith("product:")),None)
-    severity=next((l[9:] for l in sorted(labels) if l.startswith("severity:")),None)
-    if not prod or not severity: return []
-    run=pending.get(content["number"]) if content["state"]=="OPEN" else None
-    state="Done" if content["state"]=="CLOSED" else ("In Progress" if run or "status:claimed" in labels else "Todo")
-    desired={"Status":state,"Product":prod,"Severity":severity,"Responsible run":run}
-    current={v["field"]["name"]:v for v in item["fieldValues"]["nodes"] if v and v.get("field",{}).get("name")}
-    updates=[]
-    for name,value in desired.items():
-        field=fields[name]
-        if value is None:
-            if name in current: updates.append((field["id"],None))
-            continue
-        if "options" in field:
-            option=next((o["id"] for o in field["options"] if o["name"].casefold()==value.casefold()),None)
-            if option is None: raise ValueError("Project field option missing: "+name)
-            if current.get(name,{}).get("optionId")!=option: updates.append((field["id"],{"singleSelectOptionId":option}))
-        elif current.get(name,{}).get("text")!=value:
-            updates.append((field["id"],{"text":value}))
-    return updates
-
-def sync_project(number,db):
-    # Native project workflows add incoming issues and move closed items to Done.
-    # Reconcile fields on existing items; update only actual differences.
-    pending={r["issue"]:r["run"] for r in db.execute("SELECT issue,run FROM pending WHERE run IS NOT NULL")}
-    after=None
-    while True:
-        data=graphql(PROJECT_QUERY,{"number":number,"after":after})["organization"]["projectV2"]
-        if not data or data["title"]!="Alerts": raise ValueError("Alerts Project not found")
-        fields={f["name"]:f for f in data["fields"]["nodes"] if f and f.get("name")}
-        if not {"Status","Product","Severity","Responsible run"}<=fields.keys(): raise ValueError("Alerts Project fields missing")
-        for item in data["items"]["nodes"]:
-            for field,value in project_field_updates(item,fields,pending):
-                args={"project":data["id"],"item":item["id"],"field":field}
-                if value is None: graphql(PROJECT_CLEAR,args)
-                else: graphql(PROJECT_UPDATE,{**args,"value":value})
-        info=data["items"]["pageInfo"]
-        if not info["hasNextPage"]: break
-        after=info["endCursor"]
-
 def sync(base=None):
     base=base or BASE
     os.umask(0o077)
@@ -366,11 +313,6 @@ def sync(base=None):
         daily(config,cursor)
         save(state,cursor)
         print("synced",n,"cursor",cursor["seq"])
-        # Project availability must not stall ingestion or dispatch.
-        if config.get("project_number") is not None:
-            try: sync_project(int(config["project_number"]),db)
-            except (OSError,KeyError,ValueError,subprocess.CalledProcessError) as e:
-                print("project sync failed:",type(e).__name__,file=sys.stderr)
 
 def onboard_product(a):
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}",a.product): raise ValueError("invalid product")
