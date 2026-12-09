@@ -45,7 +45,13 @@ def main():
     onboard=sub.add_parser("onboard")
     onboard.add_argument("product")
     onboard.add_argument("--rotate",action="store_true")
+    migrate=sub.add_parser("migrate")
+    migrate.add_argument("repo")
+    migrate.add_argument("--dry-run",action="store_true")
     args=p.parse_args()
+    if args.action=="migrate":
+        import subprocess
+        return subprocess.call([sys.executable,str(Path(__file__).with_name("alerts-migrate.py")),args.repo]+(["--dry-run"] if args.dry_run else []))
     try:
         conf=config()
         if args.action=="onboard":
