@@ -17,6 +17,9 @@
  * 验证：2026-11-13 在两个模板站跑通。
  */
 import { execFileSync } from "node:child_process";
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs";
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, cur, i, arr) => {
   if (cur.startsWith("--")) acc.push([cur.slice(2), arr[i + 1]?.startsWith("--") || arr[i + 1] === undefined ? "true" : arr[i + 1]]);
@@ -26,20 +29,14 @@ if (!args.url) { console.error("缺 --url"); process.exit(1); }
 const session = args.session || "ga4-attribution-probe";
 const from = args.from || "https://www.bing.com/";
 const waitSec = Number(args.wait || 20);
-const run = (...a) => execFileSync("opencli", ["browser", "--session", session, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-const evalJson = (js) => {
-  const out = run("eval", js).trim();
-  const m = out.match(/\{[\s\S]*\}|\[[\s\S]*\]|"[\s\S]*"/);
-  let v = JSON.parse(m ? m[0] : out);
-  if (typeof v === "string") { try { v = JSON.parse(v); } catch {} }
-  return v;
-};
+const run = (...a) => execFileSync("opencli", ["browser", "--session", session, "--window", "dedicated", ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const evalJson = (js) => unwrapOpencliEval(run("eval", js), { parseJson: true, label: "opencli eval" });
 
 try {
   run("open", from);
-  run("wait", "time", "2");
+  sleep(2000);
   run("eval", `location.href = ${JSON.stringify(args.url)}; "ok"`);
-  run("wait", "time", "3");
+  sleep(3000);
   try { run("scroll", "down"); } catch {}
   const read = () => evalJson(`JSON.stringify({
     landing: location.href,
@@ -51,7 +48,7 @@ try {
   })`);
   let result = read();
   for (let waited = 3; !result.hits?.length && waited < waitSec; waited += 2) {
-    run("wait", "time", "2");
+    sleep(2000);
     result = read();
   }
   console.log(JSON.stringify(result, null, 2));

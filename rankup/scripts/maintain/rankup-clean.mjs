@@ -1247,10 +1247,10 @@ export async function planTrash(includeBackups = [], olderThan = "7d") {
   return { toClean, cleanFilesCount: toClean.length, cleanBytes: toClean.reduce((n, e) => n + e.size, 0), skipped, pendingConfirmation, pendingGroups: groupPending(pendingConfirmation, trashDir) };
 }
 
-const isMain = process.argv[1] && (
-  import.meta.url === `file://${process.argv[1]}` ||
-  process.argv[1].endsWith("rankup-clean.mjs")
-);
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
 
 if (isMain) {
   let opts;

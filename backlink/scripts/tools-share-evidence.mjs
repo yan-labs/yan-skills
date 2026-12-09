@@ -29,7 +29,7 @@
  * node scripts/tools-share-evidence.mjs --self-test
  */
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -315,5 +315,12 @@ async function main() {
   printJson(receipt);
   if (!receipt.bundleComplete) process.exitCode = 1;
 }
-const invokedAsScript = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedAsScript = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (invokedAsScript) main().catch((error) => { console.error(cleanText(error?.message || error)); process.exitCode = 1; });

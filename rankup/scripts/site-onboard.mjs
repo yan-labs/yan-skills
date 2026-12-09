@@ -15,6 +15,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { cfAuthHeaders, resolveCfAccountId } from "./lib-cf-auth.mjs"
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs"
 
 const argv = process.argv.slice(2)
 if (argv.includes("--help") || argv.includes("-h")) {
@@ -116,13 +117,14 @@ async function wireAnalytics() {
 }
 function existingAnalyticsId(name, code) {
   const currentSession = `${session}-${name}`
-  const window = name === "ga4" ? ["--window", "dedicated", "--window-slot", "ga4-setup"] : ["--window", "dedicated"]
+  const window = ["--window", "dedicated"]
   try {
     run(`${name}-setup`, "status", ...(name === "ga4" ? ["--domain", domain] : []), ...browser(name), "--keep-session")
-    return execFileSync("opencli", ["browser", currentSession, ...window, "eval", code],
+    const raw = execFileSync("opencli", ["browser", "--session", currentSession, ...window, "eval", code],
       { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"] }).trim()
+    return unwrapOpencliEval(raw).trim()
   } finally {
-    try { execFileSync("opencli", ["browser", currentSession, ...window, "close"], { stdio: "ignore", timeout: 10000 }) } catch {}
+    try { execFileSync("opencli", ["browser", "--session", currentSession, ...window, "close"], { stdio: "ignore", timeout: 10000 }) } catch {}
   }
 }
 function ga4Scope() {

@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { unwrapOpencliEval, unwrapOpencliJson } from './lib-opencli-envelope.mjs'
 
 const args = process.argv.slice(2)
 const opt = {}
@@ -33,40 +34,52 @@ const d8 = (s) => s.replace(/-/g, '')
 const sleep = (s) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, s * 1000)
 
 function oc(...a) {
-  const r = spawnSync('opencli', ['browser', "--session", session, ...a], { encoding: 'utf8', timeout: 120000 })
-  return (r.stdout || '') + (r.stderr || '')
+  const r = spawnSync('opencli', ['browser', "--session", session, '--window', 'dedicated', ...a], { encoding: 'utf8', timeout: 120000 })
+  return r.stdout || r.stderr || ''
+}
+function evalJs(js) {
+  return unwrapOpencliEval(oc('eval', js))
+}
+function findRef(...flags) {
+  const raw = oc('find', ...flags)
+  try {
+    const parsed = unwrapOpencliJson(raw, 'opencli find')
+    const ref = parsed?.entries?.[0]?.ref
+    if (ref != null) return String(ref)
+  } catch {}
+  return /"ref":\s*(\d+)/.exec(raw)?.[1] || null
 }
 function extractContent() {
   const raw = oc('extract')
-  const i = raw.indexOf('{'), j = raw.lastIndexOf('}')
-  if (i < 0) return ''
-  try { return JSON.parse(raw.slice(i, j + 1)).content.replace(/\n\s*\n/g, '\n') } catch { return '' }
+  try {
+    const data = unwrapOpencliJson(raw, 'opencli extract')
+    return String(data?.content || '').replace(/\n\s*\n/g, '\n')
+  } catch { return '' }
 }
 const hashOf = (report, coll, a, b) =>
   `#/a${opt.account}p${opt.property}/reports/explorer?params=_u..nav%3Dmaui%26_u.date00%3D${a}%26_u.date01%3D${b}&r=${report}&collectionId=${coll}`
 function gotoHash(h) { oc('eval', `location.hash='${h}'; 'ok'`) }
 function clickText(text) {
-  return oc('eval', `(()=>{const els=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&e.textContent.trim()==='${text}');els.forEach(e=>e.click());return els.length})()`)
+  return evalJs(`(()=>{const els=[...document.querySelectorAll('*')].filter(e=>e.children.length===0&&e.textContent.trim()==='${text}');els.forEach(e=>e.click());return els.length})()`)
 }
 
 // 进入目标媒体资源（通用选择器搜 property id）
 function enterProperty() {
   oc('open', `https://analytics.google.com/analytics/web/#/a${opt.account}p${opt.property}/reports/intelligenthome`)
   sleep(9)
-  const cur = oc('eval', 'location.hash')
+  const cur = evalJs('location.hash')
   if (cur.includes(`p${opt.property}`)) return true
   oc('click', 'button[aria-label*=通用选择器]')
   sleep(2)
-  const find = oc('find', '--css', 'input.gmp-search-input')
-  const ref = /"ref":\s*(\d+)/.exec(find)?.[1]
+  const ref = findRef('--css', 'input.gmp-search-input')
   if (!ref) return false
   oc('type', ref, opt.property)
   sleep(3)
-  const link = /"ref":\s*(\d+)/.exec(oc('find', '--css', `a[href*=p${opt.property}]`))?.[1]
+  const link = findRef('--css', `a[href*=p${opt.property}]`)
   if (!link) return false
   oc('click', link)
   sleep(9)
-  return oc('eval', 'location.hash').includes(`p${opt.property}`)
+  return evalJs('location.hash').includes(`p${opt.property}`)
 }
 
 // 解析 explorer 表：返回 {total:[..], rows:[[idx,name,...]]}
@@ -123,7 +136,7 @@ try {
       sleep(6)
     }
     // 把每页行数调大（默认 10 行会截断来源/国家等长表）；找不到控件时保持原样并在输出里标记 rowsClick
-    const rp = oc('eval', `(()=>{const sel=[...document.querySelectorAll('mat-select,ga-paginator mat-select,[aria-label*="每页行数"]')].find(e=>/每页行数|10/.test((e.getAttribute('aria-label')||'')+e.textContent));if(!sel)return 'no-select';sel.click();return 'opened'})()`)
+    const rp = evalJs(`(()=>{const sel=[...document.querySelectorAll('mat-select,ga-paginator mat-select,[aria-label*="每页行数"]')].find(e=>/每页行数|10/.test((e.getAttribute('aria-label')||'')+e.textContent));if(!sel)return 'no-select';sel.click();return 'opened'})()`)
     result.rowsClick = rp.trim().slice(0, 40)
     if (rp.includes('opened')) {
       sleep(1)

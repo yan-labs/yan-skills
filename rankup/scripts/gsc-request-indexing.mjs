@@ -163,6 +163,7 @@ import { realpath } from "node:fs/promises"
 import { dirname, resolve as resolvePath } from "node:path"
 import { pathToFileURL } from "node:url"
 import { newEvidenceDir, captureScene, writeManifest, sessionSuffix } from "./lib-scene.mjs"
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs"
 
 /* ── 参数（延到 main() 里解析，见文件末尾的 invokedAsScript 守卫：
  * 纯函数导出给测试 import 时不能触发真的参数校验/浏览器调用） ────── */
@@ -397,7 +398,7 @@ function cli(action, { timeout = 60000 } = {}) {
   }
 }
 /** eval 的 JS 一律包成 IIFE：本环境 eval 上下文跨调用持续，重复声明会抛错。 */
-function evalJs(js) { return cli(`eval ${shq(`(()=>{${js}})()`)}`) }
+function evalJs(js) { return unwrapOpencliEval(cli(`eval ${shq(`(()=>{${js}})()`)}`)) }
 function open(url) { cli(`open ${shq(url)}`) }
 function typeInto(target, text) { cli(`type --nth 0 ${shq(target)} ${shq(text)}`) }
 function pressKey(k) { cli(`keys ${shq(k)}`) }

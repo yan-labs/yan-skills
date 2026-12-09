@@ -16,6 +16,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { unwrapOpencliEval } from './lib-opencli-envelope.mjs'
 
 const args = process.argv.slice(2)
 const opt = {}
@@ -33,12 +34,11 @@ mkdirSync(out, { recursive: true })
 const sleep = (s) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, s * 1000)
 const oc = (...a) => {
   const r = spawnSync('opencli', ['browser', "--session", session, '--window', 'dedicated', ...a], { encoding: 'utf8', timeout: 120000 })
-  return (r.stdout || '') + (r.stderr || '')
+  return r.stdout || r.stderr || ''
 }
 const bodyText = () => {
   const raw = oc('eval', 'document.body.innerText')
-  const i = raw.indexOf('"'), j = raw.lastIndexOf('"')
-  try { return JSON.parse(raw.slice(i, j + 1)) } catch { return raw.replace(/\\n/g, '\n') }
+  return unwrapOpencliEval(raw)
 }
 const dateQ = encodeURIComponent(`Last ${days} days`)
 const base = `https://clarity.microsoft.com/projects/view/${opt.project}`

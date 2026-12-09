@@ -85,6 +85,7 @@ import { realpath } from "node:fs/promises"
 import { readFileSync, existsSync } from "node:fs"
 import { newEvidenceDir, captureScene, writeManifest, sessionSuffix } from "./lib-scene.mjs"
 import { cfAuthHeaders as sharedCfAuthHeaders } from "./lib-cf-auth.mjs"
+import { unwrapOpencliJson } from "./lib-opencli-envelope.mjs"
 
 const BASE = "https://webmaster.yandex.com"
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
@@ -276,7 +277,7 @@ function waitPageReady(seconds = 20) {
 /** opencli browser network，JSON 输出。第 6 条坑：判据是网络请求，不是页面文案。 */
 function networkSince(seconds) {
   const raw = cli(`network --since ${seconds}s`, { timeout: 15000 })
-  try { return JSON.parse(raw) } catch { return { entries: [] } }
+  try { return unwrapOpencliJson(raw, "opencli network") || { entries: [] } } catch { return { entries: [] } }
 }
 
 /* ── 取证 ─────────────────────────────────────────────────── */

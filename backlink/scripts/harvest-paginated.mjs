@@ -47,7 +47,7 @@
  *         2 = 一页都没采到（首屏始终未就绪 / 分页器认不出）；
  *         3 = 落点被接管、会话故障等失败（现场已落盘）。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -703,7 +703,14 @@ async function main() {
   process.exitCode = exitCode;
 }
 
-const invokedAsScript = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedAsScript = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (invokedAsScript) {
   main().catch((error) => {
     console.error(redactSecrets(error?.stack || error?.message || String(error)));

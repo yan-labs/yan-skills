@@ -50,6 +50,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs";
 
 const pExecFile = promisify(execFile);
 
@@ -124,13 +125,13 @@ async function opencli(args, { timeout = 120000 } = {}) {
  */
 export async function ensureOrigin(session) {
   try {
-    const out = await opencli(["browser", session, "eval", "location.origin"], { timeout: 20000 });
+    const out = unwrapOpencliEval(await opencli(["browser", "--session", session, "eval", "location.origin"], { timeout: 20000 }));
     if (out.includes("new.web.cafe")) return false;
   } catch {
     /* 会话还不存在，往下开 */
   }
   // 显式 dedicated：在专用窗口开标签页，不借用用户当前窗口。
-  await opencli(["browser", session, "--window", "dedicated", "open", BASE + "/"]);
+  await opencli(["browser", "--session", session, "--window", "dedicated", "open", BASE + "/"]);
   await sleep(2500);
   return true;
 }
@@ -151,15 +152,13 @@ export async function browserGet(path, { session, accept = "application/json", r
   const expr =
     `(async()=>{const r=await fetch(${JSON.stringify(url)},{headers:${JSON.stringify(headers)},credentials:"include"});` +
     `const t=await r.text();return JSON.stringify({status:r.status,text:t});})()`;
-  const out = await opencli(["browser", session, "eval", expr]);
-  const trimmed = out.trim();
-  const start = trimmed.indexOf("{");
-  if (start === -1) throw new Error(`浏览器返回的不是 JSON 信封：${trimmed.slice(0, 200)}`);
+  const out = await opencli(["browser", "--session", session, "eval", expr]);
   let env;
   try {
-    env = JSON.parse(trimmed.slice(start));
+    env = unwrapOpencliEval(out, { parseJson: true, label: "opencli eval" });
+    if (!env || typeof env !== "object") throw new Error("非对象载荷");
   } catch (e) {
-    throw new Error(`解析浏览器信封失败（${e.message}）：${trimmed.slice(0, 200)}`);
+    throw new Error(`解析浏览器信封失败（${e.message}）：${String(out).trim().slice(0, 200)}`);
   }
   return { status: env.status, text: env.text, ok: env.status >= 200 && env.status < 300 };
 }
@@ -182,11 +181,9 @@ export async function browserPost(path, body, { session } = {}) {
     `headers:{"content-type":"application/json",accept:"application/json"},` +
     `credentials:"include",body:${JSON.stringify(JSON.stringify(body))}});` +
     `const t=await r.text();return JSON.stringify({status:r.status,text:t});})()`;
-  const out = await opencli(["browser", session, "eval", expr]);
-  const trimmed = out.trim();
-  const start = trimmed.indexOf("{");
-  if (start === -1) throw new Error(`浏览器返回的不是 JSON 信封：${trimmed.slice(0, 200)}`);
-  const env = JSON.parse(trimmed.slice(start));
+  const out = await opencli(["browser", "--session", session, "eval", expr]);
+  const env = unwrapOpencliEval(out, { parseJson: true, label: "opencli eval" });
+  if (!env || typeof env !== "object") throw new Error(`浏览器返回的不是 JSON 信封：${String(out).trim().slice(0, 200)}`);
   return { status: env.status, text: env.text, ok: env.status >= 200 && env.status < 300 };
 }
 
@@ -293,7 +290,7 @@ export async function getHtml(path, { transport = "http", session, rsc = false, 
  */
 export async function navGet(path, { session, settleMs = 2500 } = {}) {
   if (!session) throw new Error("navGet 需要 session");
-  await opencli(["browser", session, "--window", "dedicated", "open", abs(path)]);
+  await opencli(["browser", "--session", session, "--window", "dedicated", "open", abs(path)]);
   await sleep(settleMs);
   // 从活着的页面里取 flight。这里不能读 document.body.innerText——那样会丢掉
   // markdown 的原始格式（代码块、链接、层级），而我们要的正是原文。
@@ -301,17 +298,16 @@ export async function navGet(path, { session, settleMs = 2500 } = {}) {
     `(()=>{const f=(self.__next_f||[]).map(x=>Array.isArray(x)?x[1]:null)` +
     `.filter(t=>typeof t==="string").join("");` +
     `return JSON.stringify({url:location.href,flight:f});})()`;
-  const out = await opencli(["browser", session, "eval", expr]);
-  const i = out.indexOf("{");
-  if (i === -1) throw new Error(`导航后读不到 flight：${out.slice(0, 160)}`);
-  const env = JSON.parse(out.slice(i));
+  const out = await opencli(["browser", "--session", session, "eval", expr]);
+  const env = unwrapOpencliEval(out, { parseJson: true, label: "opencli eval" });
+  if (!env || typeof env !== "object") throw new Error(`导航后读不到 flight：${String(out).slice(0, 160)}`);
   return { html: env.flight, url: env.url, status: 200, transport: "nav" };
 }
 
 /** 会话用完必须还回去；崩溃时不会自动清理。**绝不要用 cleanup**（那会关掉别人的标签页）。 */
 export async function closeSession(session) {
   try {
-    await opencli(["browser", session, "close"], { timeout: 20000 });
+    await opencli(["browser", "--session", session, "close"], { timeout: 20000 });
   } catch {
     /* 本来就没开就算了 */
   }
@@ -346,8 +342,8 @@ export async function ensureLoggedIn(session, { timeout = 20000 } = {}) {
   //     background → 弹窗打不开        isolated → 一次就开
   // 后台标签页被浏览器节流，水合根本没跑完，点击落在一个还没挂上处理函数的按钮上。
   // isolated 开在独立窗口里，不抢用户正在看的标签页，又不受节流——两头都要的那个选项。
-  // 取数使用 dedicated 专用窗口；登录保留已实测的 isolated 独立窗口。
-  await opencli(["browser", loginSession, "--window", "isolated", "open", BASE + "/"]);
+  // 取数与登录统一使用 OpenCLI 2.0 支持的 dedicated 专用窗口（isolated 已在 2.0 移除）。
+  await opencli(["browser", "--session", loginSession, "--window", "dedicated", "open", BASE + "/"]);
   // **还要等够水合。** 实测 3 秒和 9 秒都不行、30 秒一次就中：页面还在水合时，
   // 「登 录」按钮已经在 DOM 里但处理函数还没挂上，这时候的点击**返回成功、毫无效果**。
   // 这类失败最难查——点击报 hit、按钮也确实存在，只是什么都没发生。
@@ -365,20 +361,20 @@ export async function ensureLoggedIn(session, { timeout = 20000 } = {}) {
   // 所以要重试，并且每次都重新确认弹窗真的开了。
   // 先看弹窗是不是已经开着（上一次尝试可能已经把它点开了）。
   // 不先看就直接点，会在弹窗已开时点到弹窗里的按钮上，选择器歧义导致 click 直接报错。
-  let tagged = await opencli(["browser", loginSession, "eval", tag]);
+  let tagged = unwrapOpencliEval(await opencli(["browser", "--session", loginSession, "eval", tag]));
   for (let attempt = 1; attempt <= 3 && !tagged.includes("ok"); attempt++) {
     try {
-      await opencli(["browser", loginSession, "click", "button.inline-flex.w-full.justify-center"]);
+      await opencli(["browser", "--session", loginSession, "click", "button.inline-flex.w-full.justify-center"]);
     } catch (e) {
       // 点击本身失败（选择器没匹配上/匹配到多个）不该终止整轮——下一次循环会重新判断。
       console.error(`  （第 ${attempt} 次点「登 录」失败：${String(e.message).split("\n")[0].slice(0, 80)}）`);
     }
     await sleep(3000 * attempt);
-    tagged = await opencli(["browser", loginSession, "eval", tag]);
+    tagged = unwrapOpencliEval(await opencli(["browser", "--session", loginSession, "eval", tag]));
   }
   if (!tagged.includes("ok")) throw new Error("点了三次「登 录」，弹窗里始终没有「使用 Google 登录」按钮");
 
-  await opencli(["browser", loginSession, "click", "[data-cc-login]"]);
+  await opencli(["browser", "--session", loginSession, "click", "[data-cc-login]"]);
 
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {

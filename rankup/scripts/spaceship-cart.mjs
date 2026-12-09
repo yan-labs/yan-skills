@@ -12,24 +12,21 @@
 //  - 价格是人民币，首年有折扣，抽屉里「详情」展开后有「1 年 注册」「自动续费 开」。
 //  - 会话用完要 close；脚本结束自动 close。
 import { execFileSync } from 'node:child_process';
+import { unwrapOpencliEval, unwrapOpencliJson } from './lib-opencli-envelope.mjs';
 
 const session = process.env.SPACESHIP_SESSION || 'spaceship-cart';
 const oc = (...args) => {
   try {
-    return execFileSync('opencli', ['browser', session, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
+    return execFileSync('opencli', ['browser', '--session', session, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
   } catch (e) {
     return (e.stdout || '') + (e.stderr || '');
   }
 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const evalJs = js => {
-  const out = oc('eval', js);
-  return out.split('\n').filter(l => !/Update available|npm install|^\s*$/.test(l)).join('\n').trim();
-};
+const evalJs = js => unwrapOpencliEval(oc('eval', js));
 const refOf = (name, nth = 0, onlyVisible = true) => {
-  const out = oc('find', '--name', name);
-  const json = out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1);
-  const entries = JSON.parse(json).entries.filter(e => !onlyVisible || e.visible);
+  const data = unwrapOpencliJson(oc('find', '--name', name), 'opencli find');
+  const entries = (data?.entries || []).filter(e => !onlyVisible || e.visible);
   return entries[nth]?.ref;
 };
 
@@ -55,9 +52,12 @@ async function add(domain) {
 }
 
 const findAll = (...flags) => {
-  const out = oc('find', ...flags);
-  const a = out.indexOf('{'), b = out.lastIndexOf('}');
-  return a < 0 ? [] : (JSON.parse(out.slice(a, b + 1)).entries || []);
+  try {
+    const data = unwrapOpencliJson(oc('find', ...flags), 'opencli find');
+    return data?.entries || [];
+  } catch {
+    return [];
+  }
 };
 
 async function readDrawer() {

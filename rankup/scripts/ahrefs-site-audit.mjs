@@ -107,6 +107,7 @@ import { dirname, resolve as resolvePath } from "node:path";
 import { realpath } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { newEvidenceDir, captureScene, writeManifest, msleep } from "./lib-scene.mjs";
+import { unwrapOpencliEval, unwrapOpencliJson } from "./lib-opencli-envelope.mjs";
 
 const BASE = "https://app.ahrefs.com/site-audit";
 const SCRIPT = "ahrefs-site-audit";
@@ -256,10 +257,12 @@ function scene(o, tag, extra) {
     tag,
     screenshot: (p) => browser(o.session, ["screenshot", p], 90_000),
     pageText: () =>
-      browser(o.session, [
-        "eval",
-        `(()=>{try{return document.body?document.body.innerText:''}catch(e){return 'PAGE_TEXT_FAILED:'+e}})()`,
-      ]),
+      unwrapOpencliEval(
+        browser(o.session, [
+          "eval",
+          `(()=>{try{return document.body?document.body.innerText:''}catch(e){return 'PAGE_TEXT_FAILED:'+e}})()`,
+        ]),
+      ),
     extra,
   });
 }
@@ -292,41 +295,33 @@ function bail(o, stopReason, msg, extra) {
   process.exit(1);
 }
 
-// 一次访问打包成一个 batch：含写操作的 batch 整体按写处理，别人插不进来。
+// OpenCLI 2.0 已移除 batch 子命令，拆为顺序 open + eval 并解包 {ok, data} 信封。
 function openAndEval(o, url, js) {
   const maxAttempts = Math.max(1, (Number(o.retries) || 0) + 1);
   let lastOpenError = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    let raw;
+    let openRaw;
     try {
-      raw = browser(o.session, [
-        "batch",
-        "--commands",
-        JSON.stringify([{ cmd: "open", args: { url } }, { cmd: "eval", args: { js } }]),
-      ]);
+      openRaw = browser(o.session, ["--window", "dedicated", "open", url]);
+      unwrapOpencliJson(openRaw, "opencli open");
     } catch (e) {
-      // batch 本身没跑起来（daemon 掉线 / 超时），此时可能连会话都没有，
-      // 截图多半也采不到——captureScene 会把这一点如实记进 manifest。
-      bail(o, "opencli-failed", `opencli batch 失败：${String(e?.stderr || e?.message || e).slice(0, 400)}`, { url });
-    }
-    const arr = JSON.parse(raw.slice(raw.indexOf("[")));
-    const open = arr.find((x) => x.cmd === "open");
-    if (!open?.ok) {
-      const errText = JSON.stringify(open?.error);
-      // 间歇性 "Navigation rejected" 一类瞬时拒绝（浏览器扩展/CDP 层面，不是站点真的
-      // 打不开）：实测原样重跑一次往往就好（分诊阶梯第 1 层）。命中就重试，不命中
-      // （比如登录态失效、目标本来就不存在）直接 bail，不浪费时间重试注定失败的事。
+      const errText = String(e?.stderr || e?.stdout || e?.message || e).slice(0, 400);
       if (attempt < maxAttempts && isTransientOpenError(errText)) {
         lastOpenError = errText;
         console.error(`打开 ${url} 遇到疑似瞬时错误（第 ${attempt}/${maxAttempts} 次）：${errText}，2 秒后重试。`);
         msleep(2000);
         continue;
       }
-      bail(o, "open-failed", `打开失败（已尝试 ${attempt} 次）：${errText}`, { url, steps: arr, lastOpenError });
+      bail(o, "open-failed", `打开失败（已尝试 ${attempt} 次）：${errText}`, { url, lastOpenError });
     }
-    const ev = arr.find((x) => x.cmd === "eval");
-    if (!ev?.ok) bail(o, "eval-failed", `读取失败：${JSON.stringify(ev?.error)}`, { url, steps: arr });
-    return JSON.parse(ev.result);
+    let evalRaw;
+    try {
+      evalRaw = browser(o.session, ["--window", "dedicated", "eval", js]);
+      return unwrapOpencliEval(evalRaw, { parseJson: true, label: "opencli eval" });
+    } catch (e) {
+      const errText = String(e?.stderr || e?.stdout || e?.message || e).slice(0, 400);
+      bail(o, "eval-failed", `读取失败：${errText}`, { url });
+    }
   }
   // 理论上到不了这里（循环内要么 return 要么 bail/continue），留一个防御性出口。
   bail(o, "open-retries-exhausted", `打开 ${url} 重试 ${maxAttempts} 次仍失败：${lastOpenError}`, { url });

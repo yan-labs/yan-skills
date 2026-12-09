@@ -142,7 +142,7 @@ function dumpAndDie(ctx, stopReason, msg, payload) {
       dir,
       tag: `fail-${stopReason}`,
       screenshot: ctx?.session
-        ? (p) => execFileSync("opencli", ["browser", ctx.session, "screenshot", p], { stdio: ["ignore", "pipe", "pipe"], timeout: 90_000 })
+        ? (p) => execFileSync("opencli", ["browser", "--session", ctx.session, "screenshot", p], { stdio: ["ignore", "pipe", "pipe"], timeout: 90_000 })
         : undefined,
       extra: payload,
     });

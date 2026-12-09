@@ -124,6 +124,7 @@ import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs"
 
 // ───────────────────────── 参数解析 ─────────────────────────
 
@@ -193,14 +194,14 @@ function usage() {
 
 function cli(args, { timeout = 30000 } = {}) {
   try {
-    return execFileSync("opencli", ["browser", opt.session, "--window", "dedicated", ...args],
+    return execFileSync("opencli", ["browser", "--session", opt.session, "--window", "dedicated", ...args],
       { encoding: "utf8", timeout, stdio: ["pipe", "pipe", "pipe"] }).trim()
   } catch (e) {
     const err = (e.stderr?.toString() || e.stdout?.toString() || e.message || "").trim()
     throw new Error(`opencli 失败 (${args[0]}): ${err.slice(0, 800)}`)
   }
 }
-function evalJs(js) { return cli(["eval", `(()=>{${DOM}${js}})()`], { timeout: 45000 }) }
+function evalJs(js) { return unwrapOpencliEval(cli(["eval", `(()=>{${DOM}${js}})()`], { timeout: 45000 })) }
 function pageText(max = 6000) {
   try { return JSON.parse(evalJs(`return JSON.stringify((document.body.innerText||"").slice(0,${max}))`)) }
   catch { return evalJs(`return (document.body.innerText||"").slice(0,${max})`) }

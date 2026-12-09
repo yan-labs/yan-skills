@@ -11,7 +11,9 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,7 +21,13 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SKIP_DIRS = new Set(['node_modules', 'opencli-workspace', '.git']);
 
 // 拆开写，免得本文件自己命中自己要找的模式。
-const BROKEN_GUARD = 'import.meta.url === `file://' + '${process.argv[1]}`';
+const BROKEN_FILE_URL_GUARD = 'import.meta.url === `file://' + '${process.argv[1]}`';
+const BROKEN_RESOLVE_GUARDS = [
+  'path.resolve(process.' + 'argv[1]) === fileURLToPath(import.meta.url)',
+  'resolve(process.' + 'argv[1]) === fileURLToPath(import.meta.url)',
+  'import.meta.url === pathToFileURL(resolve(process.' + 'argv[1])).href',
+  'import.meta.url === pathToFileURL(path.resolve(process.' + 'argv[1])).href',
+];
 
 function* mjsFiles(dir) {
   for (const name of readdirSync(dir)) {
@@ -34,13 +42,44 @@ function* mjsFiles(dir) {
 test('没有 .mjs 再使用对符号链接失效的入口守卫', () => {
   const offenders = [];
   for (const file of mjsFiles(REPO_ROOT)) {
-    if (readFileSync(file, 'utf8').includes(BROKEN_GUARD)) {
+    const src = readFileSync(file, 'utf8');
+    if (src.includes(BROKEN_FILE_URL_GUARD)) {
       offenders.push(relative(REPO_ROOT, file));
+    }
+  }
+  for (const dir of ['rankup/scripts', 'backlink/scripts', 'opencli/scripts']) {
+    for (const file of mjsFiles(join(REPO_ROOT, dir))) {
+      const src = readFileSync(file, 'utf8');
+      if (BROKEN_RESOLVE_GUARDS.some((pattern) => src.includes(pattern))) {
+        offenders.push(relative(REPO_ROOT, file));
+      }
     }
   }
   assert.deepEqual(
     offenders,
     [],
-    `这些文件仍在用 \`file://\${process.argv[1]}\` 入口守卫（符号链接下 main 永不执行）：\n  ${offenders.join('\n  ')}`,
+    `这些文件仍在使用未做 realpath 的入口守卫（符号链接下 main 永不执行）：\n  ${offenders.join('\n  ')}`,
   );
+});
+
+test('backlink 与 opencli 已收敛的脚本经符号链接目录调用时正常执行入口', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'skills-symlink-entry-'));
+  const backlinkLink = join(tmp, 'backlink-scripts');
+  const opencliLink = join(tmp, 'opencli-scripts');
+  symlinkSync(join(REPO_ROOT, 'backlink', 'scripts'), backlinkLink);
+  symlinkSync(join(REPO_ROOT, 'opencli', 'scripts'), opencliLink);
+  try {
+    for (const [scriptPath, args, pattern] of [
+      [join(backlinkLink, 'harvest-paginated.mjs'), ['--help'], /harvest-paginated\.mjs/],
+      [join(backlinkLink, 'semrush-traffic.mjs'), ['--help'], /semrush-traffic\.mjs/],
+      [join(backlinkLink, 'tools-share-evidence.mjs'), ['--help'], /tools-share-evidence\.mjs/],
+      [join(opencliLink, 'appfigures.mjs'), ['--help'], /appfigures\.mjs/],
+    ]) {
+      const r = spawnSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8', timeout: 10000 });
+      assert.equal(r.status, 0, `${scriptPath} via symlink exited ${r.status}: ${r.stderr}`);
+      assert.match(r.stdout, pattern, `${scriptPath} via symlink produced no expected output`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

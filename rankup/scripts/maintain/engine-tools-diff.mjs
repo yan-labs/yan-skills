@@ -11,6 +11,7 @@
 // （2026-11-27 按引擎源码核对：同目录其他文件里的预置提示词等也用 name 字段，不能全扫）。
 // 退出码：0 一致；1 有差异；2 参数或读取错误。只读，不改任何文件。
 
+import { realpathSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,7 +77,12 @@ export function diff(engine, doc) {
   return { engineCount: engine.size, docCount: doc.size, added, missing };
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("engine-tools-diff.mjs")) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (isMain()) {
   let opts;
   try {
     opts = parseArgs(process.argv.slice(2));

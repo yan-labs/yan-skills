@@ -27,6 +27,7 @@
 import { spawnSync } from 'node:child_process'
 import { writeFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { unwrapOpencliEval } from './lib-opencli-envelope.mjs'
 
 const argv = process.argv.slice(2)
 const flag = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined }
@@ -40,28 +41,12 @@ const URL = 'https://app.anyway.sh/checkout-sessions'
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
 function oc(parts, timeout = 90000) {
-  const r = spawnSync('opencli', ['browser', SESSION, '--window', 'dedicated', ...parts], { encoding: 'utf8', timeout, maxBuffer: 50 * 1024 * 1024 })
+  const r = spawnSync('opencli', ['browser', '--session', SESSION, '--window', 'dedicated', ...parts], { encoding: 'utf8', timeout, maxBuffer: 50 * 1024 * 1024 })
   if (r.status !== 0) throw new Error(`opencli ${parts[0]} failed: ${(r.stderr || r.stdout || '').slice(0, 300)}`)
   return r.stdout
 }
-function firstJson(text) {
-  const s = String(text)
-  const start = [...s].findIndex((c) => c === '{' || c === '[')
-  if (start < 0) return null
-  let depth = 0, q = false, esc = false
-  for (let i = start; i < s.length; i++) {
-    const c = s[i]
-    if (q) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') q = false; continue }
-    if (c === '"') q = true
-    else if (c === '{' || c === '[') depth++
-    else if (c === '}' || c === ']') { depth--; if (depth === 0) return JSON.parse(s.slice(start, i + 1)) }
-  }
-  return null
-}
 function ev(js, timeout) {
-  const out = oc(['eval', js], timeout).split('\n').filter((l) => !/^\s*(Update available|Run: npm)/.test(l)).join('\n').trim()
-  try { return JSON.parse(out) } catch { /* 非纯 JSON，退回首个 JSON 片段或原文 */ }
-  return firstJson(out) ?? out
+  return unwrapOpencliEval(oc(['eval', js], timeout), { parseJson: true, label: 'opencli eval' })
 }
 const mask = (v) => String(v).replace(/([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+)/g, '$1***@$2')
 
@@ -135,7 +120,7 @@ try {
   // 关闭详情
   try { ev(`(()=>{const b=Array.from(document.querySelectorAll('button')).find(b=>b.getAttribute('aria-label')==='关闭');if(b)b.click();return true})()`) } catch {}
 } finally {
-  spawnSync('opencli', ['browser', SESSION, 'close'], { encoding: 'utf8', timeout: 20000 })
+  spawnSync('opencli', ['browser', '--session', SESSION, 'close'], { encoding: 'utf8', timeout: 20000 })
   mkdirSync(dirname(OUT), { recursive: true })
   writeFileSync(OUT, JSON.stringify(result, null, 2))
   process.stderr.write(`wrote ${OUT}: ${result.rows.length} rows\n`)

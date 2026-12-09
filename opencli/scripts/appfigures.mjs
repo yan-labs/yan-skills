@@ -5,10 +5,10 @@
  * data API needs licensed access; no undocumented endpoints or auth bypass.
  * A repo script reuses opencli-core instead of duplicating a private adapter.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseFlags, guardSessionName, openAndExtract, closeSession } from './opencli-core.mjs';
 
 export function profileUrl(input, dates = 'last-month', report = 'overview') {
@@ -152,4 +152,12 @@ export async function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify(results, null, 2));
   if (results.some(r => !['ok', 'partial', 'not_available'].includes(r.status))) process.exitCode = 2;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(e => { console.error(e.message); process.exitCode = 1; });
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isMain()) main().catch(e => { console.error(e.message); process.exitCode = 1; });

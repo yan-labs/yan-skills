@@ -43,6 +43,7 @@ import { execSync } from "node:child_process"
 import { readFileSync, existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { newEvidenceDir, captureScene, writeManifest, sessionSuffix } from "./lib-scene.mjs"
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs"
 
 // ── 按钮文案（中文 GSC） ──────────────────────────────────
 // GSC 页面语言跟 Google 账号语言走。如需其他语言，改这里。
@@ -108,7 +109,7 @@ function usage() {
 
 // ── OpenCLI 封装 ─────────────────────────────────────────
 function cli(action, { timeout = 15000 } = {}) {
-  const cmd = `opencli browser --session "${session}" ${action}`
+  const cmd = `opencli browser --session "${session}" --window dedicated ${action}`
   try {
     return execSync(cmd, { encoding: "utf-8", timeout, stdio: ["pipe", "pipe", "pipe"] }).trim()
   } catch (e) {
@@ -116,6 +117,10 @@ function cli(action, { timeout = 15000 } = {}) {
     const stdout = e.stdout ? e.stdout.toString().trim() : ""
     throw new Error(`opencli 失败: ${action}\n  ${stderr || stdout || e.message}`)
   }
+}
+
+function evalJs(js, opts) {
+  return unwrapOpencliEval(cli(`eval '${js.replace(/'/g, "'\\''")}'`, opts))
 }
 
 function waitText(text, timeout = 15000) {
@@ -148,7 +153,7 @@ function scene(tag, extra) {
     dir: evidenceDir(),
     tag,
     screenshot: (p) => cli(`screenshot "${p}"`, { timeout: 90000 }),
-    pageText: () => cli(`eval '(()=>{try{return document.body?document.body.innerText.slice(0,20000):""}catch(e){return "PAGE_TEXT_FAILED:"+e}})()'`),
+    pageText: () => evalJs(`(()=>{try{return document.body?document.body.innerText.slice(0,20000):""}catch(e){return "PAGE_TEXT_FAILED:"+e}})()`),
     extra,
   })
 }
@@ -179,7 +184,7 @@ if (dryRun) {
 // 1. 打开 GSC 移除页面
 const gscUrl = `https://search.google.com/search-console/removals?resource_id=${encodeURIComponent(property)}`
 console.log(`打开 GSC 移除页面...`)
-cli(`open "${gscUrl}" --window dedicated`)
+cli(`open "${gscUrl}"`)
 
 try {
   waitText(L.submittedList, 20000)
@@ -221,7 +226,7 @@ for (let i = 0; i < urls.length; i++) {
       inp.dispatchEvent(new Event('change', {bubbles:true}));
       return 'OK';
     })()`
-    const fillResult = cli(`eval '${fillJs.replace(/'/g, "'\\''")}'`)
+    const fillResult = evalJs(fillJs)
     if (fillResult.includes("NO_INPUT")) {
       throw new Error("找不到 URL 输入框")
     }

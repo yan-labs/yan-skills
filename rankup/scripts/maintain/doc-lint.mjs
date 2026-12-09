@@ -23,6 +23,7 @@
 // 退出码：0 无断链；1 有断链；2 参数错误。只读，不改任何文件。
 // 已验证：2026-09-30 在本 Skill 全量文档上运行。
 
+import { realpathSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -243,7 +244,12 @@ function render(r) {
   return out.join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("doc-lint.mjs")) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (isMain()) {
   let opts;
   try {
     opts = parseArgs(process.argv.slice(2));

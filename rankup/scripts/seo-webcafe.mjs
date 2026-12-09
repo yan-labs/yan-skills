@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { newEvidenceDir, writeManifest } from "./lib-scene.mjs";
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs";
 
 const BASE = "https://seo.web.cafe";
 const WEBCAFE_SESSION = "webcafe-nav";
@@ -185,7 +186,7 @@ function opencliAvailable() {
 const browserOpenedTools = new Set();
 function opencliOpenTool(tool) {
   if (browserOpenedTools.has(tool)) return;
-  execFileSync("opencli", ["browser", WEBCAFE_SESSION, "open", `${BASE}/${tool}/`], {
+  execFileSync("opencli", ["browser", "--session", WEBCAFE_SESSION, "--window", "dedicated", "open", `${BASE}/${tool}/`], {
     encoding: "utf8",
     timeout: 30000,
   });
@@ -194,7 +195,7 @@ function opencliOpenTool(tool) {
 
 /** 在已打开的工具页里跑一段 eval，返回其 stdout（opencli 把结果 JSON 打到 stdout，警告走 stderr）。 */
 function opencliEval(code) {
-  return execFileSync("opencli", ["browser", WEBCAFE_SESSION, "eval", code], {
+  return execFileSync("opencli", ["browser", "--session", WEBCAFE_SESSION, "--window", "dedicated", "eval", code], {
     encoding: "utf8",
     timeout: 30000,
   }).trim();
@@ -230,7 +231,8 @@ async function browserRequest(spec, a) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(out);
+    parsed = unwrapOpencliEval(out, { parseJson: true, label: "opencli eval" });
+    if (!parsed || typeof parsed !== "object") throw new Error("non-object payload");
   } catch {
     throw new Error(`opencli eval 返回的不是预期 JSON：${out.slice(0, 300)}`);
   }

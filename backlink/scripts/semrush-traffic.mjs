@@ -106,6 +106,7 @@ import { DEEP_DOM_JS, scrollThroughSegments } from './lib-deep-dom.mjs';
 // 2026-08-30 双证人化：失败路径在退出前 captureScene（穿透 census + 截图）成对
 // 落盘，unavailable 输出带 evidence 字段。截图链路已实盘验证。
 import { captureScene, defaultSceneDir } from './lib-evidence-scene.mjs';
+import { realpathSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 
 import path from 'node:path';
@@ -815,5 +816,12 @@ async function main() {
 // **导入这个模块不许启动 CLI。** 解析函数是可单测的纯函数，验证方要能
 // `import { parseTrafficSummary }` 而不意外开一个浏览器会话——2026-08-28 就真的
 // 因为没有这道守卫开了一个。写法照抄同目录的 tools-share-evidence.mjs。
-const invokedAsScript = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const invokedAsScript = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(path.resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
 if (invokedAsScript) main().catch((error) => { console.error(redactSecrets(error?.message || String(error))); process.exitCode = 1; });

@@ -55,6 +55,7 @@
  */
 import { execSync } from "node:child_process"
 import { newEvidenceDir, captureScene, writeManifest } from "./lib-scene.mjs"
+import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs"
 
 // ── 参数 ──────────────────────────────────────────────────
 const argv = process.argv.slice(2)
@@ -109,7 +110,7 @@ const encodedSiteUrl = encodeURIComponent(siteUrl)
 // ── OpenCLI 封装 ──────────────────────────────────────────
 function cli(action_, { timeout = 30000 } = {}) {
   try {
-    return execSync(`opencli browser "${session}" --window dedicated ${action_}`,
+    return execSync(`opencli browser --session "${session}" --window dedicated ${action_}`,
       { encoding: "utf-8", timeout, stdio: ["pipe", "pipe", "pipe"] }).trim()
   } catch (e) {
     const err = (e.stderr?.toString() || e.stdout?.toString() || e.message).trim()
@@ -117,7 +118,7 @@ function cli(action_, { timeout = 30000 } = {}) {
   }
 }
 // 2026-10-03：片段里含 await 时必须包 async IIFE，否则 SyntaxError（status 的 /api-board/list 读取一直报这个）。
-function evalJs(js) { const head = /\bawait\b/.test(js) ? "(async()=>{" : "(()=>{"; return cli(`eval '${`${head}${js}})()`.replace(/'/g, "'\\''")}'`) }
+function evalJs(js) { const head = /\bawait\b/.test(js) ? "(async()=>{" : "(()=>{"; return unwrapOpencliEval(cli(`eval '${`${head}${js}})()`.replace(/'/g, "'\\''")}'`)) }
 function open(url) { cli(`open "${url}"`) }
 function pageText(max = 4000) {
   return evalJs(`return (document.querySelector('main')||document.body).innerText.replace(/\\n{2,}/g,'\\n').slice(0,${max})`)
