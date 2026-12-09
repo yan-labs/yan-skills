@@ -47,8 +47,14 @@ def select(rec, meta, rows, orders, now):
     for name in chain[chain.index(source) + 1:]:
         candidate = routing.CANDIDATES[name]
         channel = candidate.get('channel') or order.TO_EXECUTOR.get(candidate['to'])
-        item = orders.get(channel)
-        if channel != source_channel and item and not item.bad_until and item.active(now) and item.state in ('正常', '优先'):
+        # Sonnet patrol uses the paid Claude API, not the subscription.
+        # Match the dispatch restrictions on both channels; unknown API order
+        # is not permission to spend.
+        channels = [channel, 'claude-api'] if candidate['to'] == 'claude' else [channel]
+        if source_channel not in channels and all(
+            (item := orders.get(c)) and not item.bad_until and item.active(now) and item.state in ('正常', '优先')
+            for c in channels
+        ):
             return candidate
     return None
 
@@ -66,7 +72,10 @@ def current_candidate(run_id, current_run=None):
     rows = []
     for path_row in root.glob('*.json'):
         if path_row.name.count('.') == 1 or path_row.name.endswith('.queue.json'):
-            row = json.loads(path_row.read_text())
+            try:
+                row = json.loads(path_row.read_text())
+            except FileNotFoundError:
+                continue  # archived concurrently
             if isinstance(row, dict) and row.get('runId') and row.get('runId') != current_run:
                 rows.append(row)
     now = order.now_local()

@@ -433,13 +433,37 @@ r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini'
     print('Mini runId: ' + rec['id'], flush=True)
     return wait(rec, meta.get('pull', False), '--quiet' in argv)
 
-STATUS_KEYS = ('runId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 'startedAt', 'finishedAt', 'model', 'duration', 'heartbeatAt', 'launchDetached', 'activeMs', 'waitMs', 'pollCount', 'pending')
+STATUS_KEYS = ('runId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 'startedAt', 'finishedAt', 'model', 'duration', 'heartbeatAt', 'launchDetached', 'activeMs', 'waitMs', 'pollCount', 'pending', 'autoFallbackPending')
 
 def query(rec, timeout=20, kill_group=False, *, passive=False):
     script = PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys
 p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin']); r=subprocess.run([str(binary),'status','--json','--full',*([] if p['passive'] else ['--fresh'])],capture_output=True,text=True,check=True); rows=json.loads(r.stdout); row=next((x for x in rows if x.get('runId')==p['id']),None)
-if row is None: row=json.loads((pathlib.Path.home()/'.agent-fleet/runs'/(p['id']+'.json')).read_text())
+runs=pathlib.Path.home()/'.agent-fleet/runs'
+raw_path=runs/(p['id']+'.json')
+try: raw=json.loads(raw_path.read_text())
+except FileNotFoundError: raw=None
+if row is None:
+    if raw is None: raise FileNotFoundError(raw_path)
+    row=raw
+# The passive status index may be stale at the exact failed->handoff boundary.
+if raw and raw.get('autoFallbackPending'): row=raw
 output={k:row.get(k) for k in p['keys']}
+if row.get('autoFallbackPending'):
+    import os
+    def alive(pid, command=None):
+        if not isinstance(pid,int) or isinstance(pid,bool) or pid<=0: return False
+        try: os.kill(pid,0)
+        except ProcessLookupError: return False
+        except PermissionError: return True
+        if not command: return True
+        ps=subprocess.run(['ps','-p',str(pid),'-o','command='],capture_output=True,text=True)
+        current=ps.stdout.strip()
+        return not current or current==command
+    try: handoff=json.loads((runs/(p['id']+'.auto-fallback')).read_text())
+    except (OSError,ValueError): handoff=None
+    active=(not handoff and (alive(row.get('pid'),row.get('command')) or alive(row.get('autoFallbackPid')))) or (handoff and handoff.get('state')=='starting' and alive(handoff.get('pid')))
+    output['autoFallback']={'active':bool(active),**{k:(handoff or {}).get(k) for k in ('state','candidate','exitCode')}}
+
 brief=row.get('brief'); output['usage']=brief.get('usage') if isinstance(brief,dict) else None
 print(json.dumps(output))
 '''
@@ -653,6 +677,9 @@ def _wait(rec, pull=False, quiet=False):
                     else: omitted += 1
             disconnected = False
             terminal = row.get('status') not in ('running', 'queued', 'parked', 'waiting', 'abnormal')
+            handoff = row.get('autoFallback') or {}
+            if terminal and row.get('autoFallbackPending') and handoff.get('active'):
+                terminal = False
             try:
                 for summary in ([] if quiet else wait_events(rec['id'], terminal)):
                     print(f"[agent-fleet] 【待答复 ask】runId={rec['id']} {summary}，用 fleet say {rec['id']} 回复。", flush=True)
@@ -665,6 +692,12 @@ def _wait(rec, pull=False, quiet=False):
                     if count < 300: emit(f'           [progress] 同类事件另有 {repeated} 条')
                     else: omitted += repeated
                 if omitted: emit(f'           [progress] 超出上限，省略 {omitted} 条事件')
+                if row.get('autoFallbackPending') and handoff.get('state') == 'finished':
+                    record_quota_order(rec, row)
+                    print(f"[agent-fleet] 自动换线 {handoff.get('candidate')} 终态 exit={handoff.get('exitCode')}", flush=True)
+                    if pull or os.environ.get('FLEET_PULL_REPORTS') == '1':
+                        if read(rec, 'report', pull=True, row=row): return 1
+                    return 0 if handoff.get('exitCode') == 0 else 1
                 break
         except (ConnectionError, OSError, subprocess.TimeoutExpired, ValueError):
             if not disconnected: print('Mini 连接中断，等待重连…', file=sys.stderr, flush=True)

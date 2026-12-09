@@ -30,6 +30,19 @@ class Handoff(unittest.TestCase):
         self.assertIsNone(self.pick())
         del self.orders['codex']
         self.assertIsNone(self.pick())
+    def test_patrol_claude_api_order(self):
+        self.meta.update(review=False, stage='patrol')
+        for channel in ('claude-sub', 'claude-api'):
+            self.orders[channel] = order.Order(channel, '正常', order.NO_LIMIT, '', self.now)
+        self.assertEqual(self.pick()['tier'], 'sonnet')
+        self.orders['claude-api'].state = '停用'
+        self.assertIsNone(self.pick())
+        del self.orders['claude-api']
+        self.assertIsNone(self.pick())
+        self.orders['claude-api'] = order.Order('claude-api', '正常', order.NO_LIMIT, '', self.now)
+        self.orders['claude-sub'].state = '停用'
+        self.assertIsNone(self.pick())
+
     def test_gateway_failure_to_next_executor(self):
         with tempfile.TemporaryDirectory() as temp:
             rootdir = Path(temp); runs = rootdir / 'runs'; runs.mkdir()
