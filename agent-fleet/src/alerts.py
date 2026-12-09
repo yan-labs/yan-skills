@@ -42,10 +42,34 @@ def main():
         if name != "show":
             s.add_argument("--note",default="")
             s.add_argument("--run",default="")
+    onboard=sub.add_parser("onboard")
+    onboard.add_argument("product")
+    onboard.add_argument("--rotate",action="store_true")
     args=p.parse_args()
     try:
         conf=config()
-        if args.action=="list":
+        if args.action=="onboard":
+            import re
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}",args.product) or args.product=="operator":
+                raise ValueError("invalid product")
+            folder=Path.home()/".config/alert-hub"
+            folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+            target=folder/(args.product+".json")
+            if target.exists() and not args.rotate:
+                raise ValueError("product config already exists")
+            result=call(conf,"/v1/products",{"product":args.product,"rotate":args.rotate})
+            tmp=folder/("."+args.product+".new")
+            with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:
+                json.dump({"url":conf["url"],"token":result["token"]},f)
+                f.flush();os.fsync(f.fileno())
+            os.replace(tmp,target)
+            print("Product:",args.product,"key suffix:",result["suffix"],"private config:",target)
+            print("POST",conf["url"].rstrip("/")+"/v1/ingest/generic")
+            print("curl example (use private config; never print token):")
+            print("python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(\"Authorization: Bearer \"+c[\"token\"])' "+str(target)+" | curl --header @- --header 'Content-Type: application/json' --data '{\"product\":\""+args.product+"\",\"environment\":\"test\",\"check\":\"example\",\"severity\":\"info\",\"summary\":\"example\",\"event\":\"firing\",\"event_id\":\"example-1\"}' "+conf["url"].rstrip("/")+"/v1/ingest/generic")
+            print("SNS: subscribe the authenticated Lambda relay to the configured topic; forward to the same endpoint.")
+            print("Feishu: replace sender with authenticated JSON POST using stable check and event_id, not a bare webhook URL swap.")
+        elif args.action=="list":
             results=[]; query={"status":args.status}
             if args.product: query["product"]=args.product
             if args.severity: query["severity"]=args.severity
