@@ -26,7 +26,8 @@ const anchors = block.split('\n').filter(s => /^- [ACE]\w*\s/.test(s)).map(raw =
     handled: names(fields.find(s => s.startsWith('已处置='))?.split('=')[1])};
 });
 const all = records();
-const explicit = new Set(anchors.flatMap(a => [...a.tasks, ...a.replaced, ...a.handled]));
+const legacy = args.includes('--legacy-names') ? readFileSync(opt('--legacy-names'),'utf8').split(/\r?\n/).filter(n=>/^[\w.-]+$/.test(n)) : [];
+const explicit = new Set([...anchors.flatMap(a => [...a.tasks, ...a.replaced, ...a.handled]), ...legacy]);
 const selected = r => r.watchLine === line || (!r.watchLine && explicit.has(r.name));
 const ids = new Set(all.filter(selected).map(r => r.taskId).filter(Boolean));
 const scoped = all.filter(r => selected(r) || (!r.watchLine && r.taskId && ids.has(r.taskId)))

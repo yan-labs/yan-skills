@@ -32,6 +32,6 @@ try {
     {type:'assistant',message:{role:'assistant',content:[{type:'tool_use',input:{command:'fleet-go new new; fleet-go relaunch unseen'}}]}}
   ].map(x=>JSON.stringify(x)).join('\n'));
   const handoff=execFileSync(process.execPath,[new URL('../bin/fleet-handoff-check.mjs',import.meta.url).pathname,transcript,anchor],{encoding:'utf8'});
-  assert.match(handoff,/用户原话 2 条；派单名 2 个/); assert.match(handoff,/new goal/); assert.match(handoff,/unseen/); assert.doesNotMatch(handoff,/not user|skill/);
+  assert.match(handoff,/用户原话 2 条；派单名 2 个/); assert.match(handoff,/5｜原话未逐字命中/); assert.match(handoff,/unseen/); assert.doesNotMatch(handoff,/not user|skill/);
   console.log('drift guard fixture PASS');
 } finally { rmSync(root,{recursive:true,force:true}); }
