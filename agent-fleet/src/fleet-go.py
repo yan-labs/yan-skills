@@ -743,13 +743,15 @@ def launch(meta):
     if meta.get('workspace') == 'gcp' and (os.environ.get('FLEET_GCP_WORKSPACE_EXPERIMENTAL') != '1' or meta.get('to') != 'gpt'):
         raise ValueError('GCP 工作区连接及控制面尚未完成；禁止降级到本机工作区。')
     location = meta.get('on') or 'mini'
+    # Relaunch follows its recorded line; pre-line legacy briefs can inherit the current seat's line.
+    meta['watchLine'] = meta.get('watchLine') or os.environ.get('FLEET_LINE', '').strip() or None
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
         Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
         started = int(time.time() * 1000)
         try:
-            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or ''})
+            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_LINE': meta['watchLine'] or ''})
             runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
             admitted = False
             if result.returncode:
@@ -3202,6 +3204,9 @@ def new(args, prepare=False):
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or '').strip() or None
+    if not meta['watchLine']:
+        print('提示：未指定 --line / FLEET_LINE，本单 watchLine 为空；巡检需按锚核归属。', file=sys.stderr)
     if rework:
         meta['rework_of'] = rework['name']
     if getattr(args, 'adopt', None):
@@ -3355,6 +3360,7 @@ def build_parser():
     parser = DispatchParser(description='fleet-go：短参数组装标准 brief；前台执行 fleet。')
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new')
+    p.add_argument('--line', help='巡检方向线名（默认 FLEET_LINE；缺省仅提醒）')
     p.add_argument('--no-ambition', action='store_true', help='纯机械或单步发布单关闭许愿块')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')

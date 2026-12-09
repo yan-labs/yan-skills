@@ -33,7 +33,7 @@ writeFileSync(states, '[]');
 writeFileSync(join(bin, 'fleet'), `#!${process.execPath}
 const fs = require('fs');
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.CALLS, JSON.stringify({args, pid:process.pid, cwd:process.cwd()})+'\\n');
+fs.appendFileSync(process.env.CALLS, JSON.stringify({args, pid:process.pid, cwd:process.cwd(), watchLine:process.env.FLEET_LINE})+'\\n');
 if(args[0]==='status' && process.env.STATUS_FAIL) { console.error('fleet status: '+process.env.STATUS_FAIL); process.exit(1); }
 if(args[0]==='status') { const rows=JSON.parse(fs.readFileSync(process.env.STATES,'utf8')); console.log(JSON.stringify(args.includes('--running')?rows.filter(r=>['running','parked'].includes(r.status)):rows)); }
 if(args[0]==='stop') fs.writeFileSync(process.env.STATES,JSON.stringify(JSON.parse(fs.readFileSync(process.env.STATES,'utf8')).map(r=>r.runId===args[1]?{...r,status:'stopped'}:r)));
@@ -125,6 +125,26 @@ try {
   // 使用输出的 REPORT 路径，避免日期 locale 与时区差异。
   const report = brief.match(/^REPORT: (.+)$/m)[1];
   const path = report.replace(/\.md$/,'.brief.md');
+  test('line: explicit > env, missing only warns, local launch and relaunch retain metadata', () => {
+    for (const [name, flags, envLine, expected] of [
+      ['line-explicit',['--line','main-thread'],'other','main-thread'],
+      ['line-env',[],'environment-thread','environment-thread'],
+      ['line-missing',[],'',null]
+    ]) {
+      reset();
+      const r=run(['new',name,'--to','gpt','--goal','line test',...flags],{FLEET_LINE:envLine});
+      assert.equal(r.status,7,r.stderr); // fixture runner, no real task
+      const launch=history().find(x=>x.args[0]==='code');
+      assert.equal(launch.watchLine,expected||'');
+      assert.equal(JSON.parse(readFileSync(launch.args[1].replace(/\.md$/,'.json'),'utf8')).watchLine,expected);
+      if (!expected) assert.match(r.stderr,/未指定 --line \/ FLEET_LINE/);
+      else assert.doesNotMatch(r.stderr,/未指定 --line \/ FLEET_LINE/);
+    }
+    reset();
+    const again=run(['relaunch','line-explicit'],{FLEET_LINE:'different'});
+    assert.equal(again.status,7,again.stderr);
+    assert.equal(history().find(x=>x.args[0]==='code').watchLine,'main-thread');
+  });
   test('启动器运行时失败后允许同名重试并记录退出码', () => {
     const args=['new','runtime-retry','--to','gpt','--goal','retry'];
     assert.equal(run(args).status,7);

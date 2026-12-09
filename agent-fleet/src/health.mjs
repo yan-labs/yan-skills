@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { readJSON, localCondition, duration } from './yield.mjs';
-import { pendingFor } from './requests.mjs';
+import { pendingFor, records } from './requests.mjs';
 import { isRecordedProcessAlive, readPidRecord } from './pid.mjs';
 
 export const PANEL_ACTIVE_MS = 3 * 3600_000;
@@ -57,10 +57,10 @@ export function scheduledWaitTarget(until, entryAt) {
   return null;
 }
 
-export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {}) {
+export async function health(rec, { now = Date.now(), overdueMs = 900000, readOnly = false, reviewRecords = records } = {}) {
   const pid = readPidRecord(rec.runId) || {};
   const y = readJSON(join(runsDir(), `${rec.runId}.yield`));
-  const pending = pendingFor(rec.runId).map(a => ({ ...a, ageMs: now - Date.parse(a.at), overdue: now - Date.parse(a.at) >= overdueMs }));
+  const pending = pendingFor(rec.runId, readOnly ? reviewRecords : undefined).map(a => ({ ...a, ageMs: now - Date.parse(a.at), overdue: now - Date.parse(a.at) >= overdueMs }));
   const active = ['running','queued','parked','waiting','abnormal'].includes(rec.state || rec.status);
   const orphan = isOrphan(rec, now);
   let last = Date.parse(rec.startedAt) || now;
@@ -73,9 +73,9 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000 } = {})
   if (active && rec.pid && !isRecordedProcessAlive(rec.pid, rec.command) && !(rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) category = 'dead';
   else if (orphan && active) category = 'orphan';
   else if (parked) {
-    parkWarning = await parkAlert({...rec, state:'parked'}, y, {now});
+    parkWarning = await parkAlert({...rec, state:'parked'}, y, {now, readOnly});
     if (/^(run|compat-run|job|after|at|file|all|any):/.test(y.until) || y.until === 'review') {
-      conditionResult = await localCondition(y.until, {id: y.sourceId || rec.runId, entry:y, cwd:rec.cwd || process.cwd()});
+      conditionResult = await localCondition(y.until, {id: y.sourceId || rec.runId, entry:y, cwd:rec.cwd || process.cwd(), readOnly});
     }
     // 定时等待（after:/at:）到点前一律算有效等待；到点后给唤醒器留 5 分钟余量再判 stale。
     const graceMs = 300000;

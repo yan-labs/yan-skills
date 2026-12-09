@@ -22,7 +22,7 @@
 
 关联单名放在 ` — ` 后、`｜` 前，使用顿号分隔；修正可指向其他锚项 ID。已交付、已移交（写接收方）、用户取消、已落实、已作废（写理由）可移至下方流水。每项下次必动时间用带时区的 ISO 时间；到点没动置顶标红。对不同名不同 taskId 的明确接替，在新锚项末尾加 `｜已接替=旧单名、旧单名`；其他终态单结论归属写一句并用 `｜已处置=单名` 标识，不新建台账、不要求手工 close。
 
-线名由派单方确定，换班沿用原线名；`fleet-go new --line` 透传在第二阶段发布前，先用锚及历史回放显式单名归属。Mini 运行 `node ~/.agent-fleet/runtime/current/agent-fleet/bin/fleet-line-check.mjs --line <线名> --anchor <状态文件>`，只读三表：在途、待处置（含活跃未答 ask）、零进展或逾期。旧 run 仅按锚内明确单名及 taskId 兜底，不能把同仓其他线混进来；交班回溯缺名补锚；一次性历史回放可用 MacBook 回溯脚本末尾加 `--names-only` 输出单名临时文件，Mini 对账加 `--legacy-names <文件>`（不作为台账，回放后删除）。同 taskId 或同名单的新 run 自动消旧 failed/stopped；done 复核无未答自行消单；parked 沿用 valid-wait/stale-wait，读取已记录的运行状态、等待条件与 observation，不刷新探针；终态不列旧 ask，剩余终态/研究单核结论去向。首次出方案、受阻、满 1h 抽核方向一致性，不每轮逐单重审方案。
+派单 `fleet-go new <名> --line <线名>`，或设置 `FLEET_LINE`；换班沿用原线名，重派保留原线名，缺省仅提醒。Mini 运行 `node ~/.agent-fleet/runtime/current/agent-fleet/bin/fleet-line-check.mjs --line <线名> --anchor <状态文件>`，只读三表：在途、待处置（含活跃未答 ask）、零进展或逾期。旧 run 仅按锚内明确单名及 taskId 兜底，不能把同仓其他线混进来；交班回溯缺名补锚；一次性历史回放可用 MacBook 回溯脚本末尾加 `--names-only` 输出单名临时文件，Mini 对账加 `--legacy-names <文件>`（不作为台账，回放后删除）。同 taskId 或同名单的新 run 自动消旧 failed/stopped；done 复核无未答自行消单；parked 沿用 valid-wait/stale-wait，读取已记录的运行状态、等待条件与 observation，不刷新探针；终态不列旧 ask，剩余终态/研究单核结论去向。首次出方案、受阻、满 1h 抽核方向一致性，不每轮逐单重审方案。
 
 巡检提示词仅写：先读锚，按锚逐行念进度，未派和逾期置顶。对账输出发现缺口，当轮裁定或在锚写去向及下次必动时间。
 

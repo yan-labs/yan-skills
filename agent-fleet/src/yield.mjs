@@ -352,7 +352,7 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
   appendFileSync(pathFor(id, 'log'), fleetEvent('ask') + '\n');
   return rec;
 }
-export async function localCondition(condition, { id, entry, cwd, replies = [], signal }) {
+export async function localCondition(condition, { id, entry, cwd, replies = [], signal, readOnly = false }) {
   if (signal?.aborted) return null;
   if (condition === 'review') {
     const maker = readJSON(pathFor(id, 'json')) || readPidRecord(id);
@@ -370,7 +370,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   }
   const index = condition.indexOf(':'), kind = condition.slice(0, index), value = condition.slice(index + 1);
   if (kind === 'all' || kind === 'any') {
-    const results = await Promise.all(JSON.parse(value).map(c => localCondition(c, { id, entry, cwd, replies, signal })));
+    const results = await Promise.all(JSON.parse(value).map(c => localCondition(c, { id, entry, cwd, replies, signal, readOnly })));
     if (kind === 'any') {
       if (results.some(r => r?.status === 'done')) return { status: 'done', results };
       return results.find(r => r && r.status !== 'done') || null;
@@ -381,7 +381,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   }
   if (kind === 'file') return existsSync(resolve(cwd, value)) ? { status: 'done', path: value } : null;
   if (kind === 'after' || kind === 'at') return Date.now() >= (kind === 'after' ? entry.at + duration(value) : Date.parse(value)) ? { status: 'done' } : null;
-  if (kind === 'job') return observeJob(value);
+  if (kind === 'job') return observeJob(value, {readOnly});
   if (kind === 'run' || kind === 'compat-run') {
     const exact = readJSON(pathFor(value, 'json')) || readPidRecord(value);
     const matches = !exact ? records().filter(r => r.runId === value || r.name === value || r.runId.startsWith(value)) : [];
@@ -395,6 +395,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   const actions = kind === 'gh-run' && value.match(exactActions);
   if (wake?.condition === condition && ['done', 'failed'].includes(wake.status) &&
       wake.at >= entry.at && !actions) return wake;
+  if (readOnly) return null; // external conditions are observed by the runtime, not patrol readers
   const probeKey = () => `probe-${createHash('sha256').update(condition).digest('hex')}`;
   if (kind === 'deploy') {
     const path = pathFor(id, probeKey() + '.json');
@@ -620,7 +621,7 @@ export function finalizeJobRecord(previous, outcome = {}, now = Date.now()) {
     ...(exitReason ? { exitReason } : {}),
   };
 }
-export function observeJob(jobId) {
+export function observeJob(jobId, {readOnly = false} = {}) {
   const jobPath = pathFor(validId(jobId), 'job.json');
   let rec;
   try {
@@ -660,7 +661,7 @@ export function observeJob(jobId) {
             ? '宿主机已重启，后台作业包装进程已退出且未写终态'
             : '后台作业包装进程已退出且未写终态'),
         });
-        save(jobPath, rec);
+        if (!readOnly) save(jobPath, rec);
         rawStatus = statusOfJob(rec);
       }
     } else {

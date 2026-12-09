@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 const dir = mkdtempSync(join(tmpdir(), 'park-alert-'));
@@ -19,6 +19,9 @@ assert.equal(await parkAlert(rec,y,{now:at+200*60000,fetchRun:async()=>{throw Er
 run = {...run, status:'completed', conclusion:'success'};
 assert.equal(await check(at + 201*60000), null);
 assert.match(await check(at + 207*60000), /已终态/);
+const before=Object.fromEntries(readdirSync(dir).map(n=>[n,readFileSync(join(dir,n)).toString('hex')]));
+assert.match(await parkAlert(rec,y,{now:at+208*60000,readOnly:true,fetchRun:async()=>{throw Error('must not query')}}),/已终态/);
+assert.deepEqual(Object.fromEntries(readdirSync(dir).map(n=>[n,readFileSync(join(dir,n)).toString('hex')])),before);
 run = {...run, conclusion:'cancelled'};
 assert.equal(await check(at + 220*60000), null);
 const file = {...y, until:'file:result'};
