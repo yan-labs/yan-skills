@@ -2,6 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+import tempfile
+import sqlite3
 from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location("alerts",Path(__file__).with_name("alerts.py"))
@@ -18,37 +20,45 @@ class FleetAlertsTest(unittest.TestCase):
             self.assertIn("comments",args[-1])
 
     def test_claim(self):
-        with patch.object(alerts,"gh",return_value=json.dumps({"state":"OPEN"})) as gh, patch.object(alerts,"status") as status:
+        with patch.object(alerts,"gh",return_value=json.dumps({"state":"OPEN"})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
             self.assertEqual(alerts.main(["claim","12","--run","fix-apily"]),0)
             status.assert_called_once_with(12,"claimed")
             self.assertIn("负责单: fix-apily",gh.call_args.args)
 
     def test_close_with_merged_pr(self):
         url="https://github.com/yan-labs/api-platform/pull/123"
-        with patch.object(alerts,"gh",return_value=json.dumps({"state":"MERGED","mergedAt":"2026-12-09","url":url})) as gh, patch.object(alerts,"status") as status:
-            self.assertEqual(alerts.main(["close","12","--pr",url]),0)
+        with patch.object(alerts,"gh",return_value=json.dumps({"state":"MERGED","mergedAt":"2026-12-09","url":url})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
+            self.assertEqual(alerts.main(["close","12","--pr",url,"--evidence","health=200"]),0)
             status.assert_called_once_with(12,"closed")
-            self.assertIn("Merged PR: "+url,gh.call_args.args)
+            self.assertIn("Merged PR: "+url,gh.call_args.args[-1])
 
     def test_sync_lifecycle_and_retry(self):
-        rows=[]
+        rows={}
         def api(path, method="GET", data=None):
-            if method=="GET": return rows
             if method=="POST":
-                rows.append(dict(data,number=1,state="open",labels=[{"name":l} for l in data["labels"]]))
-            else:
-                rows[0].update(dict(data,labels=[{"name":l} for l in data["labels"]]))
+                return dict(data,number=1,state="open",labels=[{"name":l} for l in data["labels"]])
+            self.assertEqual(method,"PATCH")
+            return dict(rows[1],**dict(data,labels=[{"name":l} for l in data["labels"]]))
         e=dict(product="apily",environment="test",check="ops/site",severity="warning",fingerprint="a"*64,received="time",event="firing",seq=1)
-        with patch.object(alerts,"api",side_effect=api),patch.object(alerts,"ensure_label"):
-            alerts.apply_event(e)
-            alerts.apply_event(e)
-            alerts.apply_event(dict(e,seq=2))
-            self.assertIn("- Occurrences: 2",rows[0]["body"])
-            alerts.apply_event(dict(e,seq=3,event="resolved"))
-            self.assertEqual(rows[0]["state"],"closed")
-            alerts.apply_event(dict(e,seq=4))
-            self.assertEqual(rows[0]["state"],"open")
-            self.assertIn("- Occurrences: 3",rows[0]["body"])
+        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory, patch.object(alerts,"api",side_effect=api),patch.object(alerts,"ensure_label"):
+            db=alerts.db_open(Path(directory))
+            alerts.apply_event(e,db,rows)
+            alerts.apply_event(e,db,rows)
+            alerts.apply_event(dict(e,seq=2),db,rows)
+            self.assertIn("- Occurrences: 2",rows[1]["body"])
+            self.assertFalse(any(l["name"].startswith("fingerprint:") for l in rows[1]["labels"]))
+            alerts.apply_event(dict(e,seq=3,event="resolved"),db,rows)
+            self.assertEqual(rows[1]["state"],"closed")
+            alerts.apply_event(dict(e,seq=4),db,rows)
+            self.assertEqual(rows[1]["state"],"open")
+            self.assertIn("- Occurrences: 3",rows[1]["body"])
             self.assertEqual(len(rows),1)
+            self.assertEqual(db.execute("SELECT issue FROM mapping").fetchone()[0],1)
+
+    def test_empty_dispatch_zero_models(self):
+        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory, patch.object(alerts.subprocess,"check_output") as spawn:
+            db=alerts.db_open(Path(directory))
+            alerts.dispatch_triage(db,{})
+            spawn.assert_not_called()
 
 if __name__=="__main__": unittest.main()
