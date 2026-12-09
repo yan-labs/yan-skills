@@ -94,6 +94,18 @@ try {
   assert(stopped.exited === true && stopped.signaled === false, '停止已死任务不发信号');
   assert(readState('stop-dead').status === 'stopped' && readState('stop-dead').verdict === 'stopped', '已死任务被 stop 后记为 stopped');
   assert(detachedState(readState('stop-dead')) === 'stopped', 'detachedState 读到终态');
+  for (const state of ['blocked', 'parked']) {
+    const id = `stop-dead-${state}`;
+    writeState(detachedRec(id, { status: state }));
+    if (state === 'parked') writeFileSync(join(scratch, `${id}.yield`), JSON.stringify({ type: 'park', until: 'at:2099-01-01T00:00:00Z', at: Date.now(), yieldId: 'test' }));
+    const result = await stopDetached(readState(id));
+    assert(result.exited && !result.signaled && readState(id).status === 'stopped', `${state} 无进程时 stop 写入 stopped`);
+    if (state === 'parked') assert(JSON.parse(readFileSync(join(scratch, `${id}.yield`), 'utf8')).result?.status === 'stopped', '停止已死 parked 同时关闭等待');
+    const liveId = `stop-live-${state}`;
+    writeState(detachedRec(liveId, { status: state, childPid: process.pid, childCommand: selfCommand }));
+    const liveResult = await stopDetached(readState(liveId));
+    assert(!liveResult.exited && !liveResult.signaled && readState(liveId).status === state, `${state} 执行器仍在时不伪造终态`);
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

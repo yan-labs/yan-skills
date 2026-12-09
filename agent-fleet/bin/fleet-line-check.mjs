@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Read-only line reconciliation. No status reconciliation, ask expiration or ledger.
 import { readFileSync } from 'node:fs';
-import { records, pendingFor } from '../src/requests.mjs';
+import { records } from '../src/requests.mjs';
+import { deferredMessages } from '../src/inbox.mjs';
 import { health } from '../src/health.mjs';
 import { detachedState } from '../src/detach.mjs';
 import { redactEvidence } from '../src/brief.mjs';
@@ -26,6 +27,16 @@ const anchors = block.split('\n').filter(s => /^- [ACE]\w*\s/.test(s)).map(raw =
     handled: names(fields.find(s => s.startsWith('已处置='))?.split('=')[1])};
 });
 const all = records();
+// Delivery and receipt are separate: count a persisted reply as answered in
+// this report, while retaining its unacknowledged mailbox delivery state.
+const replied = new Map();
+for (const mail of deferredMessages()) {
+  if (mail.state === 'corrupt' || !mail.askId) continue;
+  const owner = mail.askOwnerId || mail.runId;
+  if (!owner) continue;
+  if (!replied.has(owner)) replied.set(owner, new Set());
+  replied.get(owner).add(mail.askId);
+}
 const legacy = args.includes('--legacy-names') ? readFileSync(opt('--legacy-names'),'utf8').split(/\r?\n/).filter(n=>/^[\w.-]+$/.test(n)) : [];
 const explicit = new Set([...anchors.flatMap(a => [...a.tasks, ...a.replaced, ...a.handled]), ...legacy]);
 const selected = r => r.watchLine === line || (!r.watchLine && explicit.has(r.name));
@@ -43,11 +54,11 @@ for (let i=0; i<scoped.length; i++) {
     if (handled.has(r.name)) continue;
     if (['failed','stopped'].includes(state) && (replaced.has(r.name) ||
         scoped.slice(i+1).some(n => n.name === r.name || (r.taskId && n.taskId === r.taskId)))) continue;
-    if (state === 'done' && r.review && !pendingFor(r.runId, () => all).length) continue;
+    if (state === 'done' && r.review) continue;
     todo.push(`${label}｜结论去向未登记`); continue; // never enumerate terminal asks
   }
   const h = await health({...r,state}, {readOnly:true,reviewRecords:()=>all});
-  const asks = h.pending;
+  const asks = h.pending.filter(a => !replied.get(r.runId)?.has(a.id));
   if (['dead','no-progress','orphan','stale-wait'].includes(h.category) || (h.category !== 'valid-wait' && h.lastProgressMs >= 3600000)) unhealthy.add(r.name);
   live.push(`${label}｜${h.category}｜未答 ${asks.length}｜距进展 ${Math.floor(h.lastProgressMs/60000)}m`);
   if (state === 'blocked' || ['stale-wait','dead','orphan','no-progress'].includes(h.category) || asks.length) {
