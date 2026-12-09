@@ -3,7 +3,7 @@ import { isOrphan } from './waiters.mjs';
 import { existsSync, readFileSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
-import { redactEvidence } from './redact-evidence.mjs';
+import { redactEvidence, createEvidenceRedactor } from './redact-evidence.mjs';
 import { isRunStateFile } from './pid.mjs';
 import { indexedRecords } from './status-index.mjs';
 
@@ -34,10 +34,10 @@ export function records() {
 }
 // Review matching only needs runId/start time/brief path, so reuse the persistent
 // status projection; full records() remains available to yield/manager callers.
-export function reviewRecords() {
+export function reviewRecords(names) {
   const root = runsDir();
   if (!existsSync(root)) return [];
-  return indexedRecords(readdirSync(root).filter(isRunStateFile), n => {
+  return indexedRecords((names ?? readdirSync(root)).filter(isRunStateFile), n => {
     try {
       const r = JSON.parse(readFileSync(join(root,n),'utf8'));
       return r?.detach && r.runId ? r : null;
@@ -48,15 +48,27 @@ export function reviewAsk(id, requestId) {
   const reviews = lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review');
   return requestId === undefined ? reviews.at(-1) : reviews.find(a => a.id === requestId);
 }
+function reviewKey(taskId, askId, sha) { return JSON.stringify([taskId, askId, sha]); }
+function reviewIndex(rows) {
+  const index = new Map();
+  for (const r of rows) {
+    if (!r.review || !r.forTaskId || !r.reviewRequestId || !r.candidateSha) continue;
+    const k = reviewKey(r.forTaskId, r.reviewRequestId, r.candidateSha);
+    if (!index.has(k)) index.set(k, []);
+    index.get(k).push(r);
+  }
+  return index;
+}
 export function linkedReview(ask, maker, reviewRecords = records, readMeta = json) {
   const heads = (ask.review?.ranges || []).map(range => range.split('..').at(-1)?.toLowerCase());
   const sha = heads[0] || maker?.candidateSha;
   if (!ask.id || !maker?.taskId || !/^[a-f0-9]{40}$/.test(sha || '') ||
       heads.some(head => head !== sha) || (maker.candidateSha && maker.candidateSha !== sha)) return null;
-  return (typeof reviewRecords === 'function' ? reviewRecords() : reviewRecords).filter(r => {
-    if (!(Date.parse(r.startedAt) >= Date.parse(ask.at))) return false;
-    return r.review && r.forTaskId === maker.taskId && r.reviewRequestId === ask.id && r.candidateSha === sha;
-  }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
+  const source = typeof reviewRecords === 'function' ? reviewRecords() : reviewRecords;
+  const candidates = source instanceof Map ? source.get(reviewKey(maker.taskId, ask.id, sha)) ?? [] : source;
+  const at = Date.parse(ask.at);
+  return candidates.filter(r => r.review && r.forTaskId === maker.taskId && r.reviewRequestId === ask.id && r.candidateSha === sha && Date.parse(r.startedAt) >= at)
+    .sort((a,b) => String(a.startedAt).localeCompare(String(b.startedAt)))[0] || null;
 }
 // Acknowledgments are indexed by both the delivery run and the original ask
 // owner. Build this snapshot once per aggregate query; standalone readers
@@ -73,7 +85,7 @@ function acknowledgedByRun() {
   }
   return index;
 }
-export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json, getAcknowledged = acknowledgedByRun) {
+export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json, getAcknowledged = acknowledgedByRun, redact = redactEvidence) {
   const root = runsDir();
   const asks = lines(join(root, `${id}.asks`));
   if (!asks.length) return [];
@@ -88,7 +100,7 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
     if (!a.id || !a.at || expired.has(a.id)) return false;
     if (a.kind === 'review') return !linkedReview(a, maker ??= json(join(root, `${id}.json`)), () => candidates ??= getReviewRecords(), readMeta);
     return !replies.has(a.id);
-  }).map(a => ({ ...a, text: redactEvidence(a.text || '') }));
+  }).map(a => ({ ...a, text: redact(a.text || '') }));
 }
 // Batch readers share one acknowledgment/review snapshot for the entire
 // command, not across commands. This also removes the same quadratic scan
@@ -96,16 +108,18 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
 export function createPendingReader(getReviewRecords = reviewRecords) {
   let candidates, acknowledgments;
   const meta = new Map();
+  const redact = createEvidenceRedactor();
   const readMeta = path => {
     if (!meta.has(path)) meta.set(path, json(path));
     return meta.get(path);
   };
-  return id => pendingFor(id, () => candidates ??= getReviewRecords(), readMeta, () => acknowledgments ??= acknowledgedByRun());
+  return id => pendingFor(id, () => candidates ??= reviewIndex(getReviewRecords()), readMeta, () => acknowledgments ??= acknowledgedByRun(), redact);
 }
 export function allPending() {
   if (!existsSync(runsDir())) return [];
-  const pending = createPendingReader();
-  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pending(n.slice(0, -5)))
+  const names = readdirSync(runsDir());
+  const pending = createPendingReader(() => reviewRecords(names));
+  return names.filter(n => n.endsWith('.asks')).flatMap(n => pending(n.slice(0, -5)))
     .sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || String(a.at).localeCompare(String(b.at)));
 }
 
