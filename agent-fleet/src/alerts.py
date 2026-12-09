@@ -15,6 +15,7 @@ from pathlib import Path
 REPO = "next-space/alerts"
 API = "repos/" + REPO
 BASE = Path.home()/".config/alert-hub"
+CLIENT_UA = "alert-hub-client/1"
 
 def gh(*args, capture=False):
     command = ["gh", *args]
@@ -76,9 +77,11 @@ def onboard_product(a):
         products[a.product]=entry
         api(API+"/contents/products.yaml","PUT",{"message":"Register "+a.product,"sha":sha,"content":base64.b64encode(json.dumps(products,ensure_ascii=False,indent=2).encode()).decode()})
     event={"product":a.product,"environment":"test","check":"onboarding/selfcheck","severity":"info","event":"firing","summary":"onboard selfcheck","event_id":"onboard-"+str(int(time.time()))}
-    req=urllib.request.Request(config["url"]+"/v1/ingest/generic",data=json.dumps(event).encode(),headers={"Authorization":"Bearer "+config["token"],"Content-Type":"application/json","User-Agent":"fleet-alerts-onboard/1"})
+    req=urllib.request.Request(config["url"]+"/v1/ingest/generic",data=json.dumps(event).encode(),headers={"Authorization":"Bearer "+config["token"],"Content-Type":"application/json","User-Agent":CLIENT_UA})
     with urllib.request.build_opener(NoRedirect).open(req,timeout=20) as r: print("selfcheck receipt",json.load(r))
     print("POST "+config["url"]+"/v1/ingest/generic; private producer configuration:",path)
+    print("Required request headers: User-Agent: "+CLIENT_UA+"; Authorization: Bearer <private product key>; Content-Type: application/json")
+    print("Example: curl --fail-with-body -X POST "+config["url"]+"/v1/ingest/generic -H 'User-Agent: "+CLIENT_UA+"' -H \"Authorization: Bearer $ALERT_HUB_TOKEN\" -H 'Content-Type: application/json' --data-binary @event.json")
 
 def merged_pr(url):
     if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+",url):

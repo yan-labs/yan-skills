@@ -1,5 +1,8 @@
 import importlib.util
 import json
+import io
+import tempfile
+import contextlib
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -47,5 +50,22 @@ class FleetAlertsTest(unittest.TestCase):
             self.assertEqual(alerts.main(["reopen","12","--evidence","status=503"]),0)
             status.assert_called_once_with(12,"pending")
             self.assertIn("Reopened: status=503",gh.call_args.args[-1])
+
+    def test_onboard_uses_and_documents_client_ua(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory:
+            base=Path(directory)
+            (base/"sync.json").write_text(json.dumps({"url":"https://hub.example"}))
+            path=base/"apily.json"
+            path.write_text(json.dumps({"url":"https://hub.example","token":"synthetic-test-key"}))
+            path.chmod(0o600)
+            mock_result=SimpleNamespace(returncode=0)
+            with patch.object(alerts,"BASE",base), patch.object(alerts,"registry",return_value=({"apily":{"repo":"example/product"}},"sha")), patch.object(alerts.subprocess,"run",return_value=mock_result), patch.object(alerts.urllib.request,"build_opener") as opener, contextlib.redirect_stdout(io.StringIO()) as output:
+                opener.return_value.open.return_value=io.BytesIO(b'{"accepted":true}')
+                self.assertEqual(alerts.main(["onboard","apily"]),0)
+                req=opener.return_value.open.call_args.args[0]
+                self.assertEqual(req.get_header("User-agent"),"alert-hub-client/1")
+                self.assertIn("User-Agent: alert-hub-client/1",output.getvalue())
+                self.assertNotIn("synthetic-test-key",output.getvalue())
 
 if __name__=="__main__": unittest.main()
