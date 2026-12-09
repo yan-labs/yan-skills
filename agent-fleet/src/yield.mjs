@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { constants as osConstants, hostname } from 'node:os';
 import { runsDir } from './progress.mjs';
-import { appendInbox, unconsumedReplies, consumeReply } from './inbox.mjs';
+import { appendInbox, consumeReply } from './inbox.mjs';
 import { readPidRecord, patchPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
@@ -353,8 +353,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
   }
   if (condition === 'reply') {
     if (replies.length) return { status: 'done', text: replies.join('\n\n') };
-    const waiting = unconsumedReplies(id, entry.askId);
-    return waiting.length ? { status:'done', reason:'prior-reply', text:waiting.map(row => row.text).join('\n\n'), messageIds:waiting.map(row => row.id) } : null;
+    return null;
   }
   const index = condition.indexOf(':'), kind = condition.slice(0, index), value = condition.slice(index + 1);
   if (kind === 'all' || kind === 'any') {

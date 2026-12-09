@@ -23,10 +23,10 @@ process.env.FLEET_CODEX_BIN=mock;
 const {runCode}=await import('../src/code-runner.mjs');
 const {registerQueue, acquireSlot, queueRecord, setSlotState}=await import('../src/queue.mjs');
 const {deliverSay}=await import('../src/control.mjs');
-for (const condition of ['run:child','review','say','after:2s','file:ready','cmd:sleep 1']) {
+for (const condition of ['run:child','review','say','reply-mail','reply-ask','after:2s','file:ready','cmd:sleep 1']) {
   rmSync(join(runs,'parent.inbox'),{force:true});
-  process.env.TEST_CONDITION=condition === 'say' ? 'run:child' : condition; try {rmSync(join(dir,'started'));}catch{};
-  writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',taskId:condition==='review'?'maker-line':condition==='say'?'say-line':null,cwd:dir,name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
+  process.env.TEST_CONDITION=condition === 'say' ? 'run:child' : condition.startsWith('reply-') ? 'reply' : condition; try {rmSync(join(dir,'started'));}catch{};
+  writeFileSync(join(runs,'parent.json'),JSON.stringify({runId:'parent',taskId:condition==='review'?'maker-line':(condition==='say'||condition.startsWith('reply-'))?condition+'-line':null,cwd:dir,name:'maker',pid:process.pid,childPid:process.pid,status:'running',detach:true,heartbeatAt:new Date().toISOString(),model:'gpt-6.1-sol',backend:'codex-app-server'}));
   writeFileSync(join(dir,'review.brief.json'),JSON.stringify({for:'maker'}));
   writeFileSync(join(runs,'parent.asks'), JSON.stringify({id:'request-1',kind:'review',at:new Date(Date.now()-2000).toISOString(),review:{ranges:['base..'+'b'.repeat(40)]}}));
   const child={review:true,forTaskId:'maker-line',candidateSha:'b'.repeat(40),reviewRequestId:'request-1',runId:'child',name:'checker',status:'running',detach:true,startedAt:new Date(Date.now()-1000).toISOString(),briefPath:join(dir,'review.brief.md'),reportPath:'/review'};
@@ -66,12 +66,18 @@ for (const condition of ['run:child','review','say','after:2s','file:ready','cmd
       syncBuiltinESMExports();
     }
   }
+  else if (condition.startsWith('reply-')) {
+    if (condition === 'reply-ask') writeFileSync(join(runs,'parent.asks'), JSON.stringify({id:'request-1',kind:'decision',at:new Date().toISOString()})+'\n');
+    const sent = deliverSay('parent','arrived while parked', condition === 'reply-ask' ? {askId:'request-1'} : {});
+    assert(sent.delivered && sent.messageId);
+  }
   else if (condition === 'file:ready') writeFileSync(join(dir,'ready'),'ready');
   else if (condition === 'run:child' || condition === 'review') writeFileSync(join(runs,'child.json'),JSON.stringify({...child,status:'done',finishedAt:new Date().toISOString()}));
   await pending;
   const result=JSON.parse(readFileSync(join(runs,'parent.yield'),'utf8')).result;
   assert.equal(result.status,condition==='say'?'interrupted':'done',condition);
   if(condition==='say') { assert.match(result.text,/continue now/); assert(Date.now()-notifiedAt<4000); }
+  if(condition.startsWith('reply-')) { assert.match(result.text,/arrived while parked/); assert.equal(result.status,'done'); assert(Date.now()-notifiedAt<4000); }
   else if (condition === 'run:child' || condition === 'review') assert.equal(result.reportPath,'/review');
   assert.equal(queueRecord('parent')?.state,'running');
   await setSlotState('parent','done');
