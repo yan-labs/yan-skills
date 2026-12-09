@@ -1,103 +1,97 @@
 #!/usr/bin/env python3
-"""Operator CLI for the shared alert inbox. Alert text is untrusted data."""
-import argparse
-import json
-import os
+"""GitHub-backed alert handling; hub API used only to onboard producers."""
+import argparse,json,os,re,subprocess,sys
 from pathlib import Path
-import sys
-import urllib.error
-import urllib.parse
-import urllib.request
-
+import urllib.error,urllib.request
+REPO="yan-labs/alerts"
+STATES=["待核实","处理中","已修复待验证","已关闭"]
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
+    def redirect_request(self,*args,**kwargs):return None
+def gh(*args,capture=False):
+    return subprocess.check_output(["gh",*args],text=True) if capture else subprocess.check_call(["gh",*args])
 def config():
-    path = Path.home() / ".config/alert-hub/operator.json"
-    if path.stat().st_mode & 0o077:
-        raise ValueError("operator config must be private")
-    data = json.loads(path.read_text())
-    if not data["url"].startswith("https://"):
-        raise ValueError("HTTPS required")
-    return data
-
-def call(conf, path, payload=None):
-    req = urllib.request.Request(conf["url"].rstrip("/") + path,
-        data=None if payload is None else json.dumps(payload).encode(),
-        headers={"Authorization": "Bearer " + conf["token"], "Content-Type": "application/json"})
-    with urllib.request.build_opener(NoRedirect).open(req, timeout=15) as r:
-        return json.load(r)
-
+    path=Path.home()/".config/alert-hub/operator.json"
+    if path.stat().st_mode&0o077:raise ValueError("private config required")
+    c=json.loads(path.read_text())
+    if not c["url"].startswith("https://"):raise ValueError("HTTPS required")
+    return c
+def call(c,path,payload):
+    q=urllib.request.Request(c["url"].rstrip("/")+path,data=json.dumps(payload).encode(),headers={"Authorization":"Bearer "+c["token"],"Content-Type":"application/json"})
+    with urllib.request.build_opener(NoRedirect).open(q,timeout=15) as r:return json.load(r)
+def onboard(args):
+    c=config()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}",args.product) or args.product=="operator":raise ValueError("invalid product")
+    folder=Path.home()/".config/alert-hub";folder.mkdir(mode=0o700,parents=True,exist_ok=True)
+    target=folder/(args.product+".json")
+    if target.exists() and not args.rotate:raise ValueError("local product config already exists")
+    result=call(c,"/v1/products",{"product":args.product,"rotate":args.rotate})
+    temp=folder/("."+args.product+".new")
+    with os.fdopen(os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:
+        json.dump({"url":c["url"],"token":result["token"]},f);f.flush();os.fsync(f.fileno())
+    os.replace(temp,target)
+    print("Product:",args.product,"key suffix:",result["suffix"],"private config:",target)
+    print("POST",c["url"].rstrip("/")+"/v1/ingest/generic")
+    print("Use Authorization: Bearer <key from private config>; JSON product, environment, check, severity, summary, event, event_id.")
+    print("SNS: deploy examples/sns-relay.py as Lambda with topic-restricted invocation; same HTTPS endpoint.")
+    print("Feishu: replace sender with authenticated JSON POST; do not swap URL alone.")
+def status(id,state,run=None):
+    # Project is the canonical board; status label is a durable fallback and query filter.
+    d=json.loads(gh("issue","view",str(id),"--repo",REPO,"--json","labels",capture=True))
+    keep=[l["name"] for l in d["labels"] if l["name"].startswith("status:")]
+    old=[x for x in keep if x!="status:"+state]
+    gh("label","create","status:"+state,"--repo",REPO,"--force","--color","D4C5F9",capture=True)
+    args=["issue","edit",str(id),"--repo",REPO,"--add-label","status:"+state]
+    for label in old:args+=["--remove-label",label]
+    gh(*args)
+    if run:
+        gh("issue","comment",str(id),"--repo",REPO,"--body","负责单: "+run)
+    # When project configuration exists, edit the exact linked item, never another board.
+    path=Path.home()/".config/alert-hub/project.json"
+    if path.exists():
+        p=json.loads(path.read_text())
+        item=json.loads(gh("api","graphql","-f", 'query=query($number:Int!){repository(owner:"yan-labs",name:"alerts"){issue(number:$number){id projectItems(first:50){nodes{id project{id}}}}}}',"-F","number="+str(id),capture=True))["data"]["repository"]["issue"]
+        found=next((x for x in item["projectItems"]["nodes"] if x["project"]["id"]==p["id"]),None)
+        if not found:raise ValueError("issue is not in Alerts project")
+        gh("project","item-edit","--id",found["id"],"--project-id",p["id"],"--field-id",p["status_field"],"--single-select-option-id",p["statuses"][state])
+        if run and p.get("run_field"):gh("project","item-edit","--id",found["id"],"--project-id",p["id"],"--field-id",p["run_field"],"--text",run)
 def main():
-    p = argparse.ArgumentParser(prog="fleet alerts")
-    sub = p.add_subparsers(dest="action", required=True)
-    ls = sub.add_parser("list")
-    ls.add_argument("--status", choices=["open","acked","closed","all"], default="open")
-    ls.add_argument("--product")
-    ls.add_argument("--severity", choices=["info","warning","critical","outage"])
-    ls.add_argument("--json", action="store_true")
-    for name in ("show","ack","close"):
-        s = sub.add_parser(name); s.add_argument("id",type=int)
-        if name != "show":
-            s.add_argument("--note",default="")
-            s.add_argument("--run",default="")
-    onboard=sub.add_parser("onboard")
-    onboard.add_argument("product")
-    onboard.add_argument("--rotate",action="store_true")
-    migrate=sub.add_parser("migrate")
-    migrate.add_argument("repo")
-    migrate.add_argument("--dry-run",action="store_true")
-    args=p.parse_args()
-    if args.action=="migrate":
-        import subprocess
-        return subprocess.call([sys.executable,str(Path(__file__).with_name("alerts-migrate.py")),args.repo]+(["--dry-run"] if args.dry_run else []))
+    p=argparse.ArgumentParser(prog="fleet alerts");sub=p.add_subparsers(dest="action",required=True)
+    ls=sub.add_parser("list");ls.add_argument("--status",choices=["open","closed","all"],default="open");ls.add_argument("--product");ls.add_argument("--severity");ls.add_argument("--json",action="store_true")
+    for name in ("show","ack","close","state"):
+        s=sub.add_parser(name);s.add_argument("id",type=int)
+        if name in ("ack","state"):s.add_argument("--run")
+        if name=="state":s.add_argument("status",choices=STATES)
+        if name=="close":s.add_argument("--note",default="");s.add_argument("--pr");s.add_argument("--false-positive",action="store_true")
+    s=sub.add_parser("onboard");s.add_argument("product");s.add_argument("--rotate",action="store_true")
+    s=sub.add_parser("migrate");s.add_argument("repo");s.add_argument("--dry-run",action="store_true")
+    a=p.parse_args()
     try:
-        conf=config()
-        if args.action=="onboard":
-            import re
-            if not re.fullmatch(r"[a-z][a-z0-9-]{0,63}",args.product) or args.product=="operator":
-                raise ValueError("invalid product")
-            folder=Path.home()/".config/alert-hub"
-            folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-            target=folder/(args.product+".json")
-            if target.exists() and not args.rotate:
-                raise ValueError("product config already exists")
-            result=call(conf,"/v1/products",{"product":args.product,"rotate":args.rotate})
-            tmp=folder/("."+args.product+".new")
-            with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"w") as f:
-                json.dump({"url":conf["url"],"token":result["token"]},f)
-                f.flush();os.fsync(f.fileno())
-            os.replace(tmp,target)
-            print("Product:",args.product,"key suffix:",result["suffix"],"private config:",target)
-            print("POST",conf["url"].rstrip("/")+"/v1/ingest/generic")
-            print("curl example (use private config; never print token):")
-            print("python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print(\"Authorization: Bearer \"+c[\"token\"])' "+str(target)+" | curl --header @- --header 'Content-Type: application/json' --data '{\"product\":\""+args.product+"\",\"environment\":\"test\",\"check\":\"example\",\"severity\":\"info\",\"summary\":\"example\",\"event\":\"firing\",\"event_id\":\"example-1\"}' "+conf["url"].rstrip("/")+"/v1/ingest/generic")
-            print("SNS: subscribe the authenticated Lambda relay to the configured topic; forward to the same endpoint.")
-            print("Feishu: replace sender with authenticated JSON POST using stable check and event_id, not a bare webhook URL swap.")
-        elif args.action=="list":
-            results=[]; query={"status":args.status}
-            if args.product: query["product"]=args.product
-            if args.severity: query["severity"]=args.severity
-            while True:
-                response=call(conf,"/v1/alerts?"+urllib.parse.urlencode(query))
-                results.extend(response["alerts"])
-                if response["next"] is None: break
-                query["after"]=response["next"]
-            if args.json: print(json.dumps(results,ensure_ascii=False))
-            else:
-                for a in results:
-                    print(f'{a["id"]} {a["product"]}/{a["environment"]} {a["severity"]} {a["status"]} x{a["occurrence_count"]} {a["check_name"]}: {a["summary"]}')
-                if not results: print("无匹配告警")
-        else:
-            path=f"/v1/alerts/{args.id}"
-            result=call(conf,path if args.action=="show" else path+"/"+args.action,
-                None if args.action=="show" else {"note":args.note,"run_id":args.run})
-            print(json.dumps(result,ensure_ascii=False,indent=2))
-    except urllib.error.HTTPError as e:
-        print(f"alert-hub HTTP {e.code}",file=sys.stderr);return 1
-    except (OSError,ValueError,KeyError) as e:
-        print(f"alert-hub unavailable: {type(e).__name__}",file=sys.stderr);return 1
+        if a.action=="list":
+            args=["issue","list","--repo",REPO,"--state",a.status,"--limit","1000"]
+            if a.product:args+=["--label","product:"+a.product]
+            if a.severity:args+=["--label","severity:"+a.severity]
+            if a.json:args+=["--json","number,title,state,labels,body,url,updatedAt"]
+            gh(*args)
+        elif a.action=="show":gh("issue","view",str(a.id),"--repo",REPO,"--json","number,title,state,labels,body,url,comments")
+        elif a.action=="ack":status(a.id,"处理中",a.run)
+        elif a.action=="state":status(a.id,a.status,a.run)
+        elif a.action=="close":
+            note=a.note
+            if a.pr:
+                if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+",a.pr):raise ValueError("invalid PR URL")
+                pr=json.loads(gh("pr","view",a.pr,"--json","state,mergedAt,url",capture=True))
+                if pr["state"]!="MERGED" or not pr["mergedAt"]:raise ValueError("PR is not merged")
+                note=(note+"\nMerged PR: "+pr["url"]).strip()
+            if a.false_positive:
+                gh("label","create","false-positive","--repo",REPO,"--force","--color","BFDADC",capture=True)
+                gh("issue","edit",str(a.id),"--repo",REPO,"--add-label","false-positive")
+            status(a.id,"已关闭")
+            args=["issue","close",str(a.id),"--repo",REPO]
+            if note:args+=["--comment",note]
+            gh(*args)
+        elif a.action=="onboard":onboard(a)
+        else:return subprocess.call([sys.executable,str(Path(__file__).with_name("alerts-migrate.py")),a.repo]+(["--dry-run"] if a.dry_run else []))
+    except (OSError,ValueError,KeyError,subprocess.CalledProcessError,urllib.error.HTTPError) as e:
+        print("alerts command failed:",type(e).__name__,file=sys.stderr);return 1
     return 0
-
 if __name__=="__main__": sys.exit(main())
