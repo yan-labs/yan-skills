@@ -236,5 +236,38 @@ let reviewDeliveries = 0;
 consume([rvSource,{...next,review:true,reviewRequestId:'A',forTaskId:'makerA'}],()=>reviewDeliveries++);
 assert.equal(reviewDeliveries,1);
 
+// Aggregated pending reads must retain delivery/owner matching and only
+// suppress acknowledged (not merely claimed) deferred replies.
+const aggregateAsk = {id:'aggregate',at:new Date().toISOString(),kind:'decision'};
+for (const id of ['aggregate-owner','aggregate-delivery','aggregate-unrelated']) {
+  put(id+'.asks', {...aggregateAsk,runId:id});
+}
+const aggregateMail = deferMessage({runId:'aggregate-delivery',askOwnerId:'aggregate-owner',askId:aggregateAsk.id,text:'aggregate receipt'});
+const aggregateIds = () => allPending().filter(a=>a.id===aggregateAsk.id).map(a=>a.runId).sort();
+assert.deepEqual(aggregateIds(), ['aggregate-delivery','aggregate-owner','aggregate-unrelated']);
+const { symlinkSync } = await import('node:fs');
+symlinkSync('aggregate-delivery',join(root,'deferred-mail',aggregateMail.id+'.claim'));
+assert.deepEqual(aggregateIds(), ['aggregate-delivery','aggregate-owner','aggregate-unrelated']);
+acknowledgeMail(aggregateMail.id,'aggregate-delivery');
+assert.deepEqual(aggregateIds(), ['aggregate-unrelated']);
+// Guard the actual root cause: a batch with many asks must read the
+// deferred mailbox directory once, not once per pending request.
+const fs = (await import('node:fs')).default;
+const { syncBuiltinESMExports } = await import('node:module');
+const originalReaddir = fs.readdirSync;
+let mailboxScans = 0;
+fs.readdirSync = (path,...args) => {
+  if (String(path) === join(root,'deferred-mail')) mailboxScans++;
+  return originalReaddir(path,...args);
+};
+syncBuiltinESMExports();
+try {
+  assert.deepEqual(aggregateIds(), ['aggregate-unrelated']);
+  assert.equal(mailboxScans,1);
+} finally {
+  fs.readdirSync = originalReaddir;
+  syncBuiltinESMExports();
+}
+
 rmSync(root,{recursive:true,force:true});
 console.log('requests tests passed');

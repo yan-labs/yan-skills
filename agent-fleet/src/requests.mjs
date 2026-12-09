@@ -58,7 +58,22 @@ export function linkedReview(ask, maker, reviewRecords = records(), readMeta = j
     return r.review && r.forTaskId === maker.taskId && r.reviewRequestId === ask.id && r.candidateSha === sha;
   }).sort ( (a,b) => String(a.startedAt).localeCompare(String(b.startedAt)) )[0] || null;
 }
-export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json) {
+// Acknowledgments are indexed by both the delivery run and the original ask
+// owner. Build this snapshot once per aggregate query; standalone readers
+// still take a fresh snapshot.
+function acknowledgedByRun() {
+  const index = new Map();
+  for (const mail of deferredMessages()) {
+    if (mail.state !== 'acknowledged') continue;
+    for (const id of new Set([mail.runId, mail.askOwnerId])) {
+      if (!id) continue;
+      if (!index.has(id)) index.set(id, new Set());
+      index.get(id).add(mail.askId);
+    }
+  }
+  return index;
+}
+export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json, getAcknowledged = acknowledgedByRun) {
   const root = runsDir();
   const asks = lines(join(root, `${id}.asks`));
   if (!asks.length) return [];
@@ -66,9 +81,7 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
   let maker;
   const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
   if (asks.some(a => a.kind !== 'review' && !replies.has(a.id))) {
-    for (const mail of deferredMessages()) {
-      if ((mail.runId === id || mail.askOwnerId === id) && mail.state === 'acknowledged') replies.add(mail.askId);
-    }
+    for (const askId of getAcknowledged().get(id) || []) replies.add(askId);
   }
   let candidates;
   return asks.filter(a => {
@@ -77,16 +90,22 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
     return !replies.has(a.id);
   }).map(a => ({ ...a, text: redactEvidence(a.text || '') }));
 }
-export function allPending() {
-  if (!existsSync(runsDir())) return [];
-  let candidates;
+// Batch readers share one acknowledgment/review snapshot for the entire
+// command, not across commands. This also removes the same quadratic scan
+// from full status, which annotates every run with its pending requests.
+export function createPendingReader(getReviewRecords = reviewRecords) {
+  let candidates, acknowledgments;
   const meta = new Map();
   const readMeta = path => {
     if (!meta.has(path)) meta.set(path, json(path));
     return meta.get(path);
   };
-  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n =>
-    pendingFor(n.slice(0, -5), () => candidates ??= reviewRecords(), readMeta))
+  return id => pendingFor(id, () => candidates ??= getReviewRecords(), readMeta, () => acknowledgments ??= acknowledgedByRun());
+}
+export function allPending() {
+  if (!existsSync(runsDir())) return [];
+  const pending = createPendingReader();
+  return readdirSync(runsDir()).filter(n => n.endsWith('.asks')).flatMap(n => pending(n.slice(0, -5)))
     .sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || String(a.at).localeCompare(String(b.at)));
 }
 

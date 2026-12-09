@@ -3,7 +3,7 @@ import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
-import { allPending, pendingFor, reviewRecords as requestRecords } from '../src/requests.mjs';
+import { allPending, pendingFor, createPendingReader, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
@@ -351,12 +351,12 @@ async function cmdStatus(argv, cachedRows) {
   const cwd = flags.cwd ? resolvePath(flags.cwd) : undefined;
   let reviewRecords;
   const rows = cachedRows ? cachedRows.filter(r => !cwd || sameCwd(r.cwd, cwd)) : collectStatus({ cwd, active: Boolean(flags.running), onDetached: records => { reviewRecords = records.filter(r => r.detach && r.runId); } });
-  const getReviewRecords = () => reviewRecords ??= requestRecords();
+  const pendingForStatus = createPendingReader(() => reviewRecords ??= requestRecords());
   // --name / --brief-path 只留同名或同 brief 的行(派单判重用),先过滤再算未答信号。
   const byName = typeof flags.name === 'string' ? flags.name : null;
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
-    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingFor(r.runId, getReviewRecords); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
+    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingForStatus(r.runId); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
   if (!flags.json) await Promise.all(selected.filter(r => r.state === 'parked').map(async r => {
     try { const y = JSON.parse(readFileSync(join(runsDir(), `${r.runId}.yield`), 'utf8')); r.parkWarning = await parkAlert(r, y); } catch {}
   }));
