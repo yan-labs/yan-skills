@@ -21,7 +21,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH, COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
-  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError,
+  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError, hasRefusalOrAuthEvidence,
 } from './failure-signal.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -201,12 +201,24 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
       errCode: err?.code,
       errorInstance: err,
     });
-    const failed = { ok: false, model: friendlyModel, route: friendlyModel, toolCalls: 0, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), cwd, error: err.message, failureSignal, durationMs: wallClockDurationMs(startedAt), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
+    const failed = { ok: false, model: friendlyModel, route: friendlyModel, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), cwd, error: err.message, failureSignal, durationMs: wallClockDurationMs(startedAt), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts({ ...failed, httpStatus: err.status ?? err.statusCode, errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr }, output.logPath, inspectGit(cwd, gitBefore));
   } finally {
     markPidFinished(runId);
     output.stop();
   }
+}
+
+
+// Only the first provider request can prove this session has not executed work.
+// An SDK tool hook and the assistant stream both invalidate this narrow proof.
+export function firstRequest402Evidence({ status, error, message, failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) {
+  if (status !== 402 || failureSignal?.code !== 'quota' || explicitRefusal || preToolObserved ||
+      toolCalls !== 0 || assistantTurnMessages !== 0 || queryCount !== 1 || resume || resumedFrom) return false;
+  // A structured HTTP status alone is not enough if the error payload does
+  // not affirm a billing failure. Unknown provider responses fail closed.
+  const billing = /payment required|credit[_ ]balance[_ ]exhausted|insufficient[_ ](?:quota|credits?|balance)|billing[_ ]hard[_ ]limit|balance (?:exhausted|insufficient)|额度耗尽|余额不足/i;
+  return billing.test([message, JSON.stringify(error ?? {})].join(' ')) && !hasRefusalOrAuthEvidence(message, error);
 }
 
 export const STOP_USER_MESSAGE = '请立即收尾：停止新工作，简要写出当前进度与结果';
@@ -317,6 +329,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     for (const name of Object.keys(options.env)) if (name.startsWith('OPENAI_')) delete options.env[name];
   }
 
+  let preToolObserved = false;
+  options.hooks.PreToolUse = [{ hooks: [async () => { preToolObserved = true; return {}; }] }];
   const query = queryImpl ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
   const readReport = () => readOptionalText(cwd, reportPath);
   const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';
@@ -334,7 +348,9 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const retryDelays = networkRetryDelays();
   let networkRetries = 0;
   let imageRecoveryCount = 0;
+  let queryCount = 0;
   const startQuery = (input, session) => {
+    queryCount += 1;
     currentInput = input;
     currentSession = session;
     resumeMissing = false;
@@ -489,6 +505,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
+      if (message.type !== 'result' && !(message.type === 'system' && message.subtype === 'init') && message.type !== 'assistant') preToolObserved = true;
+      if (message.type === 'assistant' && message.parent_tool_use_id) preToolObserved = true;
       if (message.type === 'assistant' && !message.parent_tool_use_id) {
         assistantTurnMessages += 1;
         if (message.message?.model) resolved.actualModel = message.message.model;
@@ -721,6 +739,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       httpStatus: err.status ?? err.statusCode,
       errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr,
       toolCalls,
+      ...(!stopped && firstRequest402Evidence({ status: err.status ?? err.statusCode, error: err.error ?? {code: err.code, type: err.type}, message: [err.message, err.stderr].filter(Boolean).join('\n'), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
       durationMs: wallClockDurationMs(startedAt),
       stopped,
       signal: signalName,
@@ -817,6 +836,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     errors: finalResult.errors ?? [],
     ...(finalResult.is_error ? { error: errorText } : {}),
     failureSignal,
+    ...(!wasStopped && finalResult.is_error && firstRequest402Evidence({ status: finalResult.http_status, error: finalResult.error, message: [errorText, finalResult.result].filter(x => typeof x === 'string').join(' '), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
     stopped: wasStopped,
     signal: signalName,
     ...(resumedFrom ? { resumedFrom } : {}),

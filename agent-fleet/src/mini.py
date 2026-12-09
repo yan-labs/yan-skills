@@ -379,6 +379,8 @@ def launch(meta, argv):
     repo = remote_path(match.group(1)) if match else ''
     payload = {'files': files, 'args': args, 'cwd': remote_path(os.getcwd()), 'repo': repo, 'report': remote_path(meta['report']), 'home': REMOTE_HOME, 'temporary_cwd': meta.get('temporary_cwd', False)}
     payload['name'] = meta['name']
+    payload['attempt'] = meta.get('attemptId') or ''
+    payload['task_id'] = meta.get('task_id') or ''
     payload['strict'] = os.environ.get('FLEET_STRICT', '')
     payload['seat'] = meta.get('watch_seat') or ''
     payload['line'] = meta.get('watchLine') or ''
@@ -410,7 +412,7 @@ if any(pathlib.Path(name).exists() for name in p['files']):
 for name,text in p['files'].items():
  f=pathlib.Path(name); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(text)
 pathlib.Path(p['report']).parent.mkdir(parents=True,exist_ok=True)
-r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini','FLEET_STRICT':p['strict'],'FLEET_SEAT':p['seat'],'FLEET_LINE':p['line'],'FLEET_DISPATCH_SESSION':p['session'],'FLEET_PARENT_RUN_ID':p['parent']},capture_output=True,text=True); print(r.stdout,end=''); print(r.stderr,end='',file=sys.stderr); sys.exit(r.returncode)
+r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini','FLEET_STRICT':p['strict'],'FLEET_SEAT':p['seat'],'FLEET_LINE':p['line'],'FLEET_DISPATCH_SESSION':p['session'],'FLEET_PARENT_RUN_ID':p['parent'],'FLEET_DISPATCH_ATTEMPT':p['attempt'],'FLEET_DISPATCH_TASK':p['task_id']},capture_output=True,text=True); print(r.stdout,end=''); print(r.stderr,end='',file=sys.stderr); sys.exit(r.returncode)
 '''
     p = call(script, payload)
     if p.returncode and '[fleet-queue-rejected]' in (p.stderr or ''):

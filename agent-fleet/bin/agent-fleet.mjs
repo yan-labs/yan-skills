@@ -43,11 +43,13 @@ import { tailLatestLog } from '../src/tail-log.mjs';
 import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
 import { collectStatus, deliverSay, formatStatusHuman, requestStop, statusGroup } from '../src/control.mjs';
-import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd } from '../src/pid.mjs';
+import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
+import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
+import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, reconcileDetached, detachedState } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { runAgy } from '../src/agy-runner.mjs';
@@ -463,7 +465,7 @@ async function cmdResume(argv) {
       return;
     }
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd: flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd(), model: `grok-cli:${model}`,
-      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name: flags.name ?? rec.name, reportPath: flags.report ?? rec.reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
+      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, taskId: rec.taskId, briefPath: rec.briefPath, name: flags.name ?? rec.name, reportPath: flags.report ?? rec.reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
     if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
     return;
   }
@@ -503,7 +505,7 @@ async function cmdResume(argv) {
     }
     const resumedModel = resolveCodexModel(resumeFamily, { log: () => {} });
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd, model: resumedModel,
-      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
+      review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, taskId: rec.taskId, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
     if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
     return;
   }
@@ -516,12 +518,13 @@ async function cmdResume(argv) {
     throw new Error('旧任务仍在运行；请用 fleet say 插话，未启动重复续跑。');
   }
   // Recover inherited metadata when resuming a legacy pid-only run created by an older CLI.
-  let inherited = { name: rec.name, reportPath: rec.reportPath, briefPath: rec.briefPath, auth: rec.auth, actions: rec.actions, review: rec.review };
+  let inherited = { taskId: rec.taskId, name: rec.name, reportPath: rec.reportPath, briefPath: rec.briefPath, auth: rec.auth, actions: rec.actions, review: rec.review };
   let ancestorId = rec.resumedFrom;
   const seenAncestors = new Set([runId]);
   for (let hops = 0; ancestorId && hops < 8 && !seenAncestors.has(ancestorId); hops++) {
     seenAncestors.add(ancestorId);
     const anc = { ...readState(ancestorId), ...readPidRecord(ancestorId) };
+    inherited.taskId ??= anc.taskId;
     inherited.name ??= anc.name;
     inherited.reportPath ??= anc.reportPath;
     inherited.briefPath ??= anc.briefPath;
@@ -557,7 +560,7 @@ async function cmdResume(argv) {
   if (flags['brief-lines'] !== undefined) args.push('--brief-lines', String(flags['brief-lines']));
   if (flags.attach) {
     args.push('--attach');
-    const finish = await enterAttachedSlot({ ...rec, review: Boolean(inherited.review || flags.review), auth: inherited.auth, actions: inherited.actions, briefPath: inherited.briefPath, name, reportPath });
+    const finish = await enterAttachedSlot({ ...rec, review: Boolean(inherited.review || flags.review), auth: inherited.auth, actions: inherited.actions, taskId: inherited.taskId, briefPath: inherited.briefPath, name, reportPath });
     try { await cmdRun(args.slice(1)); } catch (err) { process.exitCode = 1; throw err; } finally { await finish(); }
     return;
   }
@@ -567,6 +570,7 @@ async function cmdResume(argv) {
     review: Boolean(inherited.review || flags.review),
     auth: inherited.auth,
     actions: inherited.actions,
+    taskId: inherited.taskId,
     briefPath: inherited.briefPath,
     name,
     reportPath,
@@ -670,7 +674,11 @@ async function enterAttachedSlot(options) {
   const id = `attach-${randomUUID()}`;
   const binding = watchBinding({ ...options, parentRunId: process.env.FLEET_SLOT_RUN_ID });
   const watchSeat = watchRequest('bind', { run: id, ...binding });
-  await registerQueue({ ...options, runId: id, watchSeat, parentRunId: binding.parent });
+  const rec = { ...options, ...taskIdentity(options), runId: id, pid: process.pid, command: processCommand(process.pid), dispatchAttempt: process.env.FLEET_DISPATCH_ATTEMPT || null, watchSeat, parentRunId: binding.parent };
+  if (process.env.FLEET_DISPATCH_TASK && process.env.FLEET_DISPATCH_TASK !== rec.taskId) throw new Error('派单 taskId 与 brief 元数据不一致');
+  await admitTask(rec, () => registerQueue(rec));
+  delete process.env.FLEET_DISPATCH_ATTEMPT;
+  delete process.env.FLEET_DISPATCH_TASK;
   for (let attempt = 0; !(await acquireSlot(id)); attempt++) await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
   const previous = process.env.FLEET_SLOT_RUN_ID;
   process.env.FLEET_SLOT_RUN_ID = id;
@@ -1055,4 +1063,4 @@ async function main() {
   }
 }
 
-main().finally(() => { if (process.env.FLEET_DETACHED_RUN_ID && process.connected) process.disconnect(); });
+awaitWorkerAdmission().then(main).catch(err => { console.error(err.message); process.exitCode = 1; }).finally(() => { if (process.env.FLEET_DETACHED_RUN_ID && process.connected) process.disconnect(); });
