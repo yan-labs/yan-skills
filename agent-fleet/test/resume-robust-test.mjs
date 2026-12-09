@@ -431,7 +431,7 @@ process.stdout.write('agy 正常结果\\n');
   // no retry on policy refusal, mixed error, or missing session.
   {
     const err = "Claude Code returned an error result: API Error: Claude's response exceeded the 16000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.";
-    for (const mode of ['recover', 'exhaust', 'refusal', 'mixed', 'missing-session', 'normal-text']) {
+    for (const mode of ['recover', 'long-output', 'exhaust', 'refusal', 'refusal-result', 'mixed', 'missing-session', 'normal-text']) {
       const calls = [];
       const queryImpl = ({ prompt, options }) => ({
         async interrupt() {},
@@ -439,23 +439,30 @@ process.stdout.write('agy 正常结果\\n');
           const text = await readFirstInputText(prompt);
           calls.push({ text, resume: options.resume });
           if (mode !== 'missing-session') yield { type: 'system', subtype: 'init', session_id: 'out-limit-1' };
-          if (mode === 'refusal') yield { type: 'assistant', message: { id: 'refuse', stop_reason: 'refusal', content: [{type:'text',text:'refused'}] } };
-          if (mode === 'normal-text' || (mode === 'recover' && calls.length === 2)) {
+          // Simulate a long streamed reply before the SDK reports its ceiling.
+          // These are fixture words, not a claim about provider tokenization.
+          if (mode === 'long-output' && calls.length === 1) yield { type: 'assistant', message: { id: 'long', content: [{type:'text', text:'word '.repeat(17000)}] } };
+          if (mode === 'refusal' || mode === 'refusal-result') yield { type: 'assistant', message: { id: 'refuse', stop_reason: 'refusal', content: [{type:'text',text:'refused'}] } };
+          if (mode === 'normal-text' || (['recover', 'long-output'].includes(mode) && calls.length === 2)) {
             yield { type: 'result', subtype: 'success', is_error: false, session_id: 'out-limit-1', result: mode === 'normal-text' ? err : 'done', num_turns: 1, duration_ms: 5 };
+            return;
+          }
+          if (mode === 'refusal-result') {
+            yield { type: 'result', subtype: 'error_during_execution', is_error: true, http_status: 402, errors: ['Payment Required'], session_id: 'out-limit-1' };
             return;
           }
           throw new Error(mode === 'mixed' ? err + ' content_policy refusal' : err);
         },
       });
       const res = await runTask({ friendlyModel: 'test-gw', prompt: '原始任务', cwd: scratch, config: sdkConfig, queryImpl });
-      assert.equal(calls.length, ['recover','exhaust'].includes(mode) ? 2 : 1, mode);
-      if (['recover','exhaust'].includes(mode)) {
+      assert.equal(calls.length, ['recover','long-output','exhaust'].includes(mode) ? 2 : 1, mode);
+      if (['recover','long-output','exhaust'].includes(mode)) {
         assert.equal(calls[1].resume, 'out-limit-1');
         assert.notEqual(calls[1].text, '原始任务');
       }
-      assert.equal(res.ok, ['recover','normal-text'].includes(mode), mode);
+      assert.equal(res.ok, ['recover','long-output','normal-text'].includes(mode), mode);
       if (mode === 'exhaust') assert.equal(res.failureSignal?.category, 'env-tool');
-      if (mode === 'refusal' || mode === 'mixed') assert.equal(res.failureSignal?.code, 'refusal');
+      if (mode === 'refusal' || mode === 'refusal-result' || mode === 'mixed') assert.equal(res.failureSignal?.code, 'refusal');
     }
     console.log('PASS - SDK output ceiling bounded same-session continuation and explicit refusal/unknown-session boundaries');
   }

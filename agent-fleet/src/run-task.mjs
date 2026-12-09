@@ -770,7 +770,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}${errorText ? ` ${oneLine(errorText, 160)}` : ''}`);
     if (finalResult.subtype === 'error_max_turns') {
       failureSignal = makeFailureSignal({ code: 'max-turns', raw: errorText || 'error_max_turns', source: 'run-task' });
-    } else if (finalResult.stop_reason === 'refusal') {
+    } else if (finalResult.stop_reason === 'refusal' || explicitRefusal) {
       failureSignal = makeFailureSignal({ code: 'refusal', raw: errorText || 'refusal', source: 'run-task' });
     } else {
       failureSignal = classifyRunnerErrorChannel({

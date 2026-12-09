@@ -56,11 +56,13 @@ export function detachedState(rec) {
  * status 默认 failed;用户要求停止一个已死任务时传 'stopped'。返回最新记录。
  */
 export function reconcileDetached(rec, { status = 'failed', reason } = {}) {
-  if (!rec || rec.status !== 'running') return rec;
+  const eligible = r => r && (r.status === 'running' || (status === 'stopped' && ['blocked', 'parked'].includes(r.status)));
+  if (!eligible(rec)) return rec;
   if (isRecordedProcessAlive(rec.pid, rec.command)) return rec;
   if (rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand)) return rec;
   const fresh = readState(rec.runId);
-  if (!fresh || fresh.status !== 'running') return fresh ?? rec;
+  if (!eligible(fresh) || isRecordedProcessAlive(fresh.pid, fresh.command) ||
+      (fresh.childPid && isRecordedProcessAlive(fresh.childPid, fresh.childCommand))) return fresh ?? rec;
   const stopped = status === 'stopped';
   const error = reason ?? `监督进程与执行进程均已不存在，任务异常终止；最后心跳 ${fresh.heartbeatAt}`;
   const finishedAt = Number.isFinite(Date.parse(fresh.heartbeatAt ?? '')) ? fresh.heartbeatAt : new Date().toISOString();
@@ -75,6 +77,11 @@ export function reconcileDetached(rec, { status = 'failed', reason } = {}) {
     if (next.resultPath && !existsSync(next.resultPath)) writeFileSync(next.resultPath, `${error}\n`);
     if (next.logPath && existsSync(next.logPath)) appendFileSync(next.logPath, `[agent-fleet] done error ${status} (reconciled)\n`);
   } catch { /* 结果/日志文件写不了不影响补写终态 */ }
+  if (stopped) {
+    const pending = readYield(fresh.runId);
+    if (pending?.type === 'park' && !pending.resolvedAt)
+      resolveYield(fresh.runId, pending, { status: 'stopped', reason: 'stop-dead', terminalStatus: 'stopped' });
+  }
   writeState(next);
   return next;
 }
@@ -538,10 +545,12 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
 
 export async function stopDetached(rec) {
   if (!isRecordedProcessAlive(rec.pid, rec.command)) {
-    if (rec.status !== 'running' || !isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
-      reconcileDetached(rec, { status: 'stopped', reason: '收到停止请求时监督进程与执行进程均已不存在；按停止结束记录' });
-      return { runId: rec.runId, signaled: false, exited: true };
+    if (!isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
+      const latest = reconcileDetached(rec, { status: 'stopped', reason: '收到停止请求时监督进程与执行进程均已不存在；按停止结束记录' });
+      const alive = latest && (isRecordedProcessAlive(latest.pid, latest.command) || isRecordedProcessAlive(latest.childPid, latest.childCommand));
+      return { runId: rec.runId, signaled: false, exited: !alive };
     }
+    if (rec.status !== 'running') return { runId: rec.runId, signaled: false, exited: false };
     const worker = readPidRecord(rec.runId);
     const record = worker?.pid === rec.childPid ? worker : { pid: rec.childPid, command: rec.childCommand };
     if (!record.command) throw new Error('监督进程已死，缺少执行器身份记录，拒绝误杀。');
