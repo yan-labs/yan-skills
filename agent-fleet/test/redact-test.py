@@ -25,6 +25,12 @@ def run(text, *args):
 
 def main():
     secret = 'fake' + '-value-for-redaction'
+    for text in ('accessKeyId: "' + secret + '",',
+                 'password: process.env.PASSWORD ?? "' + secret + '",',
+                 'password: process.env.PASSWORD || "' + secret + '",'):
+        check(secret not in run(text).stdout, 'camel-case access key and fallback masked')
+    check(run('label: value ?? "visible"').stdout == 'label: value ?? "visible"',
+          'ordinary fallback preserved')
     keys = ['password', 'passwd', 'pwd', 'secret', 'token', 'apikey', 'api_key',
             'access_key', 'private_key', 'credential', 'auth']
     lines = []
