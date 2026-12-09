@@ -1384,24 +1384,42 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if verdict:
         print(f'提示：{name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(name)}）；按要求继续重派。', file=sys.stderr)
     prev_stages_run_id = None
+    prev_wait_run_id = None
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
     for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True):
         run_id = str(previous.get('runId') or '').strip()
-        if not run_id:
+        if not re.fullmatch(r'[\w-]+', run_id):
             continue
+        # Wait receipts are written independently of stage planning. A
+        # relaunch must not revive an old yield; pass an exact historical
+        # receipt to the new runner for read-only reconciliation instead.
+        old_task = previous.get('taskId')
+        task_id = meta.get('task_id')
+        same_task = (old_task == task_id if old_task and task_id
+                     else previous.get('briefPath') == str(path))
+        if prev_wait_run_id is None and same_task:
+            try:
+                receipt = json.loads((runs_root / f'{run_id}.wait-receipt.json').read_text())
+                if isinstance(receipt, dict) and receipt.get('condition'):
+                    prev_wait_run_id = run_id
+            except (OSError, ValueError):
+                pass
         stages_file = runs_root / f'{run_id}.stages.json'
-        if stages_file.is_file():
+        if prev_stages_run_id is None and stages_file.is_file():
             try:
                 stages_data = json.loads(stages_file.read_text())
                 if isinstance(stages_data, dict) and stages_data.get('stages'):
                     prev_stages_run_id = run_id
-                    break
             except (OSError, ValueError):
                 pass
     if prev_stages_run_id:
         meta['previous_stages_run_id'] = prev_stages_run_id
     else:
         meta.pop('previous_stages_run_id', None)
+    if prev_wait_run_id:
+        meta['previous_wait_run_id'] = prev_wait_run_id
+    else:
+        meta.pop('previous_wait_run_id', None)
     target = to or meta['to']
     if tier and target != 'claude':
         raise ValueError('--tier 仅用于 --to claude。')

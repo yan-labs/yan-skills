@@ -258,6 +258,14 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       stages = stageState(sourceId, prompt);
     }
   }
+  // Fresh relaunches can have a historical receipt even without a
+  // stage plan. This is evidence only, never an instruction to repark
+  // or repeat the previous run's external operation.
+  const prevWaitId = briefMetaInit?.previous_wait_run_id;
+  if (!resumedFrom && typeof prevWaitId === 'string' && /^[\w-]+$/.test(prevWaitId)) {
+    const historical = readWaitReceipt(prevWaitId);
+    if (historical?.condition && typeof historical.condition === 'string') stages.waitReceipt = historical;
+  }
   syncStageProgress(stages, initial);
   saveStages(runId, stages);
   const persistStages = () => { saveStages(sourceId, stages); saveStages(runId, stages); };

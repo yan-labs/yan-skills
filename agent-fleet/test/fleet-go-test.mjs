@@ -1385,12 +1385,20 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       stage: 0,
       baton: 1,
     }));
-    writeFileSync(states, JSON.stringify([{ runId: 'prev-stage-run', name: 'one', status: 'stopped', startedAt: '2026-12-01T10:00:00Z' }]));
+    writeFileSync(join(isolatedRuns, 'prev-wait-run.wait-receipt.json'), JSON.stringify({condition:'job:fixture', status:'pending'}));
+    writeFileSync(join(isolatedRuns, 'foreign-wait-run.wait-receipt.json'), JSON.stringify({condition:'job:foreign', status:'pending'}));
+    const originalMeta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
+    writeFileSync(states, JSON.stringify([
+      { runId: 'foreign-wait-run', name: 'one', briefPath: '/different/one.brief.md', taskId:'foreign-task', status: 'stopped', startedAt: '2026-12-03T10:00:00Z' },
+      { runId: 'prev-wait-run', name: 'one', briefPath: path, taskId:originalMeta.task_id, status: 'stopped', startedAt: '2026-12-02T10:00:00Z' },
+      { runId: 'prev-stage-run', name: 'one', status: 'stopped', startedAt: '2026-12-01T10:00:00Z' }
+    ]));
     reset();
     const r = run(['relaunch', 'one'], { AGENT_FLEET_RUNS_DIR: isolatedRuns });
     assert.equal(r.status, 7, r.stderr);
     const meta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
     assert.equal(meta.previous_stages_run_id, 'prev-stage-run');
+    assert.equal(meta.previous_wait_run_id, 'prev-wait-run');
     writeFileSync(states, '[]');
   });
   test('worktree 统一根目录命名、run 登记、prune --all 与 migrate dry-run/apply', () => {
