@@ -182,8 +182,10 @@ def registered_repair(db,issue,run_name):
     # scope IDs can select a local repair. Model text never supplies commands.
     result_path=BASE/"triage"/(run_name+".result.json")
     if not result_path.exists(): return None
-    verdicts=json.loads(result_path.read_text())
-    row=next((r for r in verdicts if r.get("issue")==issue["number"]),None)
+    try: verdicts=json.loads(result_path.read_text())
+    except (OSError,ValueError): return None
+    if not isinstance(verdicts,list): return None
+    row=next((r for r in verdicts if isinstance(r,dict) and r.get("issue")==issue["number"]),None)
     if not row or row.get("disposition")!="repair" or not row.get("evidence"): return None
     product=next((l["name"][8:] for l in issue["labels"] if l["name"].startswith("product:")),None)
     products,_=registry();entry=products.get(product,{})
@@ -329,7 +331,7 @@ def onboard_product(a):
         products[a.product]=entry
         api(API+"/contents/products.yaml","PUT",{"message":"Register "+a.product,"sha":sha,"content":base64.b64encode(json.dumps(products,ensure_ascii=False,indent=2).encode()).decode()})
     event={"product":a.product,"environment":"test","check":"onboarding/selfcheck","severity":"info","event":"firing","summary":"onboard selfcheck","event_id":"onboard-"+str(int(time.time()))}
-    req=urllib.request.Request(config["url"]+"/v1/ingest/generic",data=json.dumps(event).encode(),headers={"Authorization":"Bearer "+config["token"],"Content-Type":"application/json"})
+    req=urllib.request.Request(config["url"]+"/v1/ingest/generic",data=json.dumps(event).encode(),headers={"Authorization":"Bearer "+config["token"],"Content-Type":"application/json","User-Agent":"fleet-alerts-onboard/1"})
     with urllib.request.build_opener(NoRedirect).open(req,timeout=20) as r: print("selfcheck receipt",json.load(r))
     print("POST "+config["url"]+"/v1/ingest/generic; private producer configuration:",path)
 
