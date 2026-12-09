@@ -703,7 +703,7 @@ def command(meta):
     gateway = via_gateway(to, meta.get('model'))
     if to == 'gemini' and meta.get('type') and (not gateway or meta['type'] in ('copy', 'translation')):
         args.extend(['--type', meta['type']])
-    if gateway and meta.get('worktree'):
+    if (gateway or to == 'gpt') and meta.get('worktree'):
         args.extend(['--cwd', meta['worktree']['path']])
     if to == 'gemini' and meta.get('gemini_agent') and not gateway:
         args.append('--agent-mode')
