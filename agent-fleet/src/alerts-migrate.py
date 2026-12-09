@@ -23,9 +23,17 @@ def convert(name,text):
     except SyntaxError: return text,[]
     lines=text.splitlines(keepends=True)
     replacements=[]
+    # Do not infer a business notification is an operational alert just because it uses Feishu.
+    if re.search(r"pay|payment|order|billing|checkout|invoice|customer|receipt|business",name,re.I):
+        return text,[]
     for n in ast.walk(tree):
         if not isinstance(n,ast.Expr) or not isinstance(n.value,ast.Call): continue
         c=n.value
+        parents=[f for f in ast.walk(tree) if isinstance(f,(ast.FunctionDef,ast.AsyncFunctionDef)) and f.lineno<=n.lineno<=f.end_lineno]
+        owner=min(parents,key=lambda f:f.end_lineno-f.lineno).name if parents else ""
+        context=name+" "+owner
+        if not re.search(r"alert|alarm|watchdog|monitor|health|ops",context,re.I) or re.search(r"pay|order|billing|checkout|invoice|customer|receipt|business",context,re.I):
+            continue
         if not (isinstance(c.func,ast.Attribute) and isinstance(c.func.value,ast.Name) and c.func.value.id=="requests" and c.func.attr=="post" and len(c.args)==1): continue
         if not re.search(r"feishu|lark",ast.unparse(c.args[0]),re.I): continue
         kwargs={k.arg:k.value for k in c.keywords}
@@ -65,7 +73,7 @@ def main():
         base=git(out,"branch","--show-current")
         branch="alert-hub-migration-"+os.urandom(4).hex()
         git(out,"switch","-c",branch)
-        report=["# Alert hub migration review","", "Only standalone Python requests.post JSON text sends are transformed.",
+        report=["# Alert hub migration review","", "Only operational Python requests.post JSON text sends with no receipt dependency are transformed; payment/business paths remain untouched.",
                 "Set ALERT_HUB_PRODUCT, ALERT_HUB_ENV, ALERT_HUB_URL, ALERT_HUB_TOKEN via private deployment configuration.",
                 "Review check identity, severity and recovery; other paths below need explicit mapping.",""]
         touched=0
