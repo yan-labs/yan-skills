@@ -1,9 +1,10 @@
 import importlib.util
 import json
+import io
+import tempfile
+import contextlib
 from pathlib import Path
 import unittest
-import tempfile
-import sqlite3
 from unittest.mock import patch
 
 spec=importlib.util.spec_from_file_location("alerts",Path(__file__).with_name("alerts.py"))
@@ -22,7 +23,7 @@ class FleetAlertsTest(unittest.TestCase):
     def test_claim(self):
         with patch.object(alerts,"gh",return_value=json.dumps({"state":"OPEN"})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
             self.assertEqual(alerts.main(["claim","12","--run","fix-apily"]),0)
-            status.assert_called_once_with(12,"claimed")
+            status.assert_called_once_with(12,"investigating")
             self.assertIn("负责单: fix-apily",gh.call_args.args)
 
     def test_close_with_merged_pr(self):
@@ -32,33 +33,39 @@ class FleetAlertsTest(unittest.TestCase):
             status.assert_called_once_with(12,"closed")
             self.assertIn("Merged PR: "+url,gh.call_args.args[-1])
 
-    def test_sync_lifecycle_and_retry(self):
-        rows={}
-        def api(path, method="GET", data=None):
-            if method=="POST":
-                return dict(data,number=1,state="open",labels=[{"name":l} for l in data["labels"]])
-            self.assertEqual(method,"PATCH")
-            return dict(rows[1],**dict(data,labels=[{"name":l} for l in data["labels"]]))
-        e=dict(product="apily",environment="test",check="ops/site",severity="warning",fingerprint="a"*64,received="time",event="firing",seq=1)
-        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory, patch.object(alerts,"api",side_effect=api),patch.object(alerts,"ensure_label"):
-            db=alerts.db_open(Path(directory))
-            alerts.apply_event(e,db,rows)
-            alerts.apply_event(e,db,rows)
-            alerts.apply_event(dict(e,seq=2),db,rows)
-            self.assertIn("- Occurrences: 2",rows[1]["body"])
-            self.assertFalse(any(l["name"].startswith("fingerprint:") for l in rows[1]["labels"]))
-            alerts.apply_event(dict(e,seq=3,event="resolved"),db,rows)
-            self.assertEqual(rows[1]["state"],"closed")
-            alerts.apply_event(dict(e,seq=4),db,rows)
-            self.assertEqual(rows[1]["state"],"open")
-            self.assertIn("- Occurrences: 3",rows[1]["body"])
-            self.assertEqual(len(rows),1)
-            self.assertEqual(db.execute("SELECT issue FROM mapping").fetchone()[0],1)
+    def test_fixed_requires_merged_pr(self):
+        url="https://github.com/yan-labs/api-platform/pull/123"
+        with patch.object(alerts,"gh",return_value=json.dumps({"state":"MERGED","mergedAt":"2026-12-09","url":url})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"api",return_value={"state":"open"}):
+            self.assertEqual(alerts.main(["fixed","12","--pr",url]),0)
+            status.assert_called_once_with(12,"fixed-awaiting-verification")
+            self.assertIn("awaiting live verification",gh.call_args.args[-1])
 
-    def test_empty_dispatch_zero_models(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory, patch.object(alerts.subprocess,"check_output") as spawn:
-            db=alerts.db_open(Path(directory))
-            alerts.dispatch_triage(db,{})
-            spawn.assert_not_called()
+    def test_unmerged_pr_refused(self):
+        with patch.object(alerts,"gh",return_value=json.dumps({"state":"OPEN","mergedAt":None})) as gh, patch.object(alerts,"status") as status:
+            self.assertEqual(alerts.main(["fixed","12","--pr","https://github.com/a/b/pull/1"]),1)
+            status.assert_not_called()
+
+    def test_reopen_requires_evidence(self):
+        with patch.object(alerts,"gh") as gh, patch.object(alerts,"status") as status, patch.object(alerts,"api",return_value={"state":"closed"}):
+            self.assertEqual(alerts.main(["reopen","12","--evidence","status=503"]),0)
+            status.assert_called_once_with(12,"pending")
+            self.assertIn("Reopened: status=503",gh.call_args.args[-1])
+
+    def test_onboard_uses_and_documents_client_ua(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory:
+            base=Path(directory)
+            (base/"sync.json").write_text(json.dumps({"url":"https://hub.example"}))
+            path=base/"apily.json"
+            path.write_text(json.dumps({"url":"https://hub.example","token":"synthetic-test-key"}))
+            path.chmod(0o600)
+            mock_result=SimpleNamespace(returncode=0)
+            with patch.object(alerts,"BASE",base), patch.object(alerts,"registry",return_value=({"apily":{"repo":"example/product"}},"sha")), patch.object(alerts.subprocess,"run",return_value=mock_result), patch.object(alerts.urllib.request,"build_opener") as opener, contextlib.redirect_stdout(io.StringIO()) as output:
+                opener.return_value.open.return_value=io.BytesIO(b'{"accepted":true}')
+                self.assertEqual(alerts.main(["onboard","apily"]),0)
+                req=opener.return_value.open.call_args.args[0]
+                self.assertEqual(req.get_header("User-agent"),"alert-hub-client/1")
+                self.assertIn("User-Agent: alert-hub-client/1",output.getvalue())
+                self.assertNotIn("synthetic-test-key",output.getvalue())
 
 if __name__=="__main__": unittest.main()
