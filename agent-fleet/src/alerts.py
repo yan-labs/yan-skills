@@ -27,9 +27,11 @@ def api(path, method="GET", data=None):
                             text=True, capture_output=True, check=True)
     return json.loads(result.stdout) if result.stdout.strip() else None
 
-_labels=set()
+_labels=None
 def ensure_label(name):
-    # gh label create --force is idempotent; no project or new credential.
+    global _labels
+    if _labels is None:
+        _labels={x["name"] for x in json.loads(gh("label","list","--limit","1000","--json","name","--repo",REPO,capture=True))}
     if name not in _labels:
         gh("label","create",name,"--color","d4c5f9","--force","--repo",REPO)
         _labels.add(name)
