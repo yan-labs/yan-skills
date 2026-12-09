@@ -35,6 +35,21 @@ class DeployTest(unittest.TestCase):
         }))
         stack.enter_context(patch.dict(DEPLOY['smoke'].__globals__, {'RUNTIME': self.runtime}))
 
+    def test_source_resolution_for_checkout_runtime_stdin_and_override(self):
+        resolve = DEPLOY['source_repo']
+        checkout = self.root / 'checkout'
+        script = checkout / 'agent-fleet/bin/fleet-deploy'
+        script.parent.mkdir(parents=True)
+        script.touch()
+        (checkout / '.git').write_text('gitdir: elsewhere')  # worktree
+        self.assertEqual(resolve(script, self.root), checkout.resolve())
+        runtime_script = self.root / 'runtime/0123456789ab/agent-fleet/bin/fleet-deploy'
+        runtime_script.parent.mkdir(parents=True)
+        runtime_script.touch()
+        self.assertEqual(resolve(runtime_script, self.root), self.root / 'PROJECT/yan-skills')
+        self.assertEqual(resolve('<stdin>', self.root), self.root / 'PROJECT/yan-skills')
+        self.assertEqual(resolve(runtime_script, self.root, '/custom/repo'), Path('/custom/repo'))
+
     def test_prune_keeps_current_and_in_use_without_grace(self):
         names = [f'{i:012x}' for i in range(1, 5)]
         for name in names:

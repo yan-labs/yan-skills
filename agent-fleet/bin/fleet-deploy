@@ -13,7 +13,20 @@ import sys
 import tempfile
 
 HOME = Path.home()
-SOURCE = Path(os.environ.get("FLEET_DEPLOY_SOURCE", str(Path(__file__).resolve().parents[2])))
+
+
+def source_repo(script, home, override=None):
+    if override:
+        return Path(override)
+    if script == "<stdin>":
+        return home / "PROJECT/yan-skills"
+    checkout = Path(script).resolve().parents[2]
+    # Runtime releases are git archives, and the remote --host entrypoint
+    # runs from stdin. Neither is a source checkout.
+    return checkout if (checkout / ".git").exists() else home / "PROJECT/yan-skills"
+
+
+SOURCE = source_repo(__file__, HOME, os.environ.get("FLEET_DEPLOY_SOURCE"))
 RUNTIME = HOME / ".agent-fleet/runtime"
 RELEASE = re.compile(r"[0-9a-f]{12}")
 SHA = re.compile(r"[0-9a-f]{7,40}")
