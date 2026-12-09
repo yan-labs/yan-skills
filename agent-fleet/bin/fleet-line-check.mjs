@@ -1,14 +1,8 @@
 #!/usr/bin/env node
 // Read-only line reconciliation. No status reconciliation, ask expiration or ledger.
-import { readFileSync, statSync, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { records, pendingFor } from '../src/requests.mjs';
-import { scheduledWaitTarget } from '../src/health.mjs';
-import { runsDir } from '../src/progress.mjs';
-import { isRecordedProcessAlive, readPidRecord } from '../src/pid.mjs';
-import { isOrphan } from '../src/waiters.mjs';
-import { parkAlert } from '../src/park-alert.mjs';
+import { health } from '../src/health.mjs';
 import { detachedState } from '../src/detach.mjs';
 import { redactEvidence } from '../src/brief.mjs';
 
@@ -42,60 +36,6 @@ const replaced = new Set(anchors.flatMap(a => a.replaced));
 const handled = new Set(anchors.flatMap(a => [...a.handled, ...(a.closed ? a.tasks : [])]));
 const terminal = new Set(['done','failed','stopped','cancelled','canceled','timeout']);
 const live = [], todo = [], issues = [], unhealthy = new Set();
-const read = path => {try {return JSON.parse(readFileSync(path,'utf8'));} catch {return null;}};
-const now = Date.now();
-// Do not invoke fleet status/patrol/health: those may reconcile dead runs,
-// build persistent indexes or refresh park observations. Use their raw inputs,
-// the existing scheduled-target/park-alert rules, and stored GH observations.
-async function readonlyHealth(r,state) {
-  const pid = readPidRecord(r.runId) || {};
-  const y = read(join(runsDir(),r.runId+'.yield'));
-  const pending = pendingFor(r.runId,()=>all).map(a=>({...a,overdue:now-Date.parse(a.at)>=900000}));
-  let last = Date.parse(r.startedAt)||now;
-  for (const path of [r.reportPath,r.resultPath,...(pid.artifacts||[])].filter(Boolean)) {
-    try { last=Math.max(last,statSync(path).mtimeMs); } catch {}
-  }
-  last=Math.max(last,pid.supervision?.progressAt||r.genericSupervision?.progressAt||0);
-  let category='active';
-  const condition = y?.until || '';
-  const target = scheduledWaitTarget(condition,y?.at);
-  const terminalCondition = c => {
-    if (/^(after|at):/.test(c)) return now>=scheduledWaitTarget(c,y.at);
-    if (c.startsWith('file:')) return existsSync(resolve(r.cwd||process.cwd(),c.slice(5)));
-    if (c.startsWith('job:')) {
-      const job=read(join(runsDir(),c.slice(4)+'.job.json'));
-      return !job || terminal.has(job.status);
-    }
-    if (/^(run|compat-run):/.test(c)) {
-      const key=c.slice(c.indexOf(':')+1);
-      const matches=all.filter(x=>x.runId===key||x.name===key||x.runId.startsWith(key));
-      return matches.length>1 || (matches.length===1&&terminal.has(matches[0].status));
-    }
-    if (/^(all|any):/.test(c)) {
-      try { const a=JSON.parse(c.slice(c.indexOf(':')+1)); return c.startsWith('all:')?a.every(terminalCondition):a.some(terminalCondition); } catch { return false; }
-    }
-    return false;
-  };
-  if (r.pid&&!isRecordedProcessAlive(r.pid,r.command)&&!(r.childPid&&isRecordedProcessAlive(r.childPid,r.childCommand))) category='dead';
-  else if (isOrphan(r,now)) category='orphan';
-  else if (state==='parked'&&y?.type==='park'&&!y.resolvedAt) {
-    const direct=/^(after|at):/.test(condition);
-    let warning=false;
-    if (/^(file|job):/.test(condition)) warning=Boolean(await parkAlert({...r,state},y,{now}));
-    if (condition.startsWith('gh-run:')) {
-      const key=createHash('sha256').update(condition).digest('hex');
-      const observation=read(join(runsDir(),r.runId+'.park-observation-'+key+'.json'));
-      if (observation?.start===y.at && now-observation.observedAt<=30*60000) {
-        warning=now-observation.changedAt >= (observation.state.startsWith('completed:')?300000:90*60000);
-      }
-    }
-    if (Number.isFinite(target)&&now<target) category='valid-wait';
-    else if (direct&&Number.isFinite(target)) category=now>=target+300000?'stale-wait':'valid-wait';
-    else if (/^(file|gh-run):/.test(condition)) category=warning?'stale-wait':'valid-wait';
-    else category=warning||terminalCondition(condition)||( !condition.startsWith('job:')&&now-Math.max(y.at,last)>=1800000 )?'stale-wait':'valid-wait';
-  } else if ((pid.supervision||r.genericSupervision)?.hits?.some(hit=>['repeat','stalled'].includes(hit))) category='no-progress';
-  return {category,pending,lastProgressMs:Math.max(0,now-last)};
-}
 for (let i=0; i<scoped.length; i++) {
   const r = scoped[i], state = detachedState(r);
   const label = `${r.name}｜${r.runId}｜${state}`;
@@ -106,7 +46,7 @@ for (let i=0; i<scoped.length; i++) {
     if (state === 'done' && r.review && !pendingFor(r.runId, () => all).length) continue;
     todo.push(`${label}｜结论去向未登记`); continue; // never enumerate terminal asks
   }
-  const h = await readonlyHealth(r,state);
+  const h = await health({...r,state}, {readOnly:true,reviewRecords:()=>all});
   const asks = h.pending;
   if (['dead','no-progress','orphan','stale-wait'].includes(h.category) || (h.category !== 'valid-wait' && h.lastProgressMs >= 3600000)) unhealthy.add(r.name);
   live.push(`${label}｜${h.category}｜未答 ${asks.length}｜距进展 ${Math.floor(h.lastProgressMs/60000)}m`);

@@ -32,7 +32,10 @@ if (process.argv[2] === '__supervise') {
   try {
     const options = { cwd: root, model: 'gpt-test', noWait: true };
     process.env.MOCK_SLOW_START = '1';
+    process.env.FLEET_LINE='nextspace-main';
     const slow = await launchDetached(self, ['execute'], { ...options, name: 'slow' });
+    assert.equal(readState(slow).watchLine,'nextspace-main');
+    delete process.env.FLEET_LINE;
     assert.ok(readState(slow).readyAt, 'slow boot must have a durable admission receipt');
     delete process.env.MOCK_SLOW_START;
     process.env.MOCK_LOST_READY = '1';

@@ -8,7 +8,7 @@ import { runsDir } from './progress.mjs';
 const exec = promisify(execFile);
 const grace = 300_000, stagnant = 90 * 60_000;
 const actions = /^gh-run:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)@([a-f0-9]{40})$/i;
-export async function parkAlert(rec, y, { now = Date.now(), fetchRun } = {}) {
+export async function parkAlert(rec, y, { now = Date.now(), fetchRun, readOnly = false } = {}) {
   if (rec.state !== 'parked' || y?.type !== 'park' || y.resolvedAt || !Number.isFinite(y.at)) return null;
   const condition = y.until || '';
   if (condition.startsWith('file:')) {
@@ -35,6 +35,15 @@ export async function parkAlert(rec, y, { now = Date.now(), fetchRun } = {}) {
   const match = condition.match(actions);
   if (!match) return '无效 gh-run 条件，无法探测';
   const [, repo, runId, sha] = match;
+  const key = createHash('sha256').update(condition).digest('hex');
+  const path = join(runsDir(), `${rec.runId}.park-observation-${key}.json`);
+  if (readOnly) {
+    let previous; try { previous = JSON.parse(readFileSync(path, 'utf8')); } catch {}
+    if (previous?.start !== y.at || now - previous.observedAt > 30 * 60_000 || !previous.state) return null;
+    if (previous.state === 'completed:cancelled') return null;
+    if (previous.state.startsWith('completed:')) return now - previous.changedAt >= grace ? 'Actions 已终态但尚未唤醒' : null;
+    return now - previous.changedAt >= stagnant ? 'Actions 状态 90 分钟未变，待核查' : null;
+  }
   let run;
   try {
     run = fetchRun ? await fetchRun(repo, runId) : JSON.parse((await exec('gh', ['api', '--cache', '90s', `repos/${repo}/actions/runs/${runId}`], {timeout: 8000})).stdout);
@@ -42,8 +51,6 @@ export async function parkAlert(rec, y, { now = Date.now(), fetchRun } = {}) {
   if (run.head_sha?.toLowerCase() !== sha.toLowerCase() || !run.status) return null;
   // Cancelled PR runs can have a replacement: let the existing relay resolve it.
   if (run.status === 'completed' && run.conclusion === 'cancelled') return null;
-  const key = createHash('sha256').update(condition).digest('hex');
-  const path = join(runsDir(), `${rec.runId}.park-observation-${key}.json`);
   let previous; try { previous = JSON.parse(readFileSync(path, 'utf8')); } catch {}
   const state = `${run.status}:${run.conclusion || ''}`;
   const changedAt = previous?.start === y.at && previous.state === state && now - previous.observedAt <= 30 * 60_000 ? previous.changedAt : now;

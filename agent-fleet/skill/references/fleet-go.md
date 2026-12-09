@@ -24,6 +24,8 @@ GPT 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）�
 
 `## 入口` 下写 `仓库:` 与 `可写路径:`（支持 `/` 或 `~/`，只读单省后者）；`--body -` 读 stdin，`--skill <名>` 注入 Skill 指针。`fleet-go context` 看调遣令、索引、项目总则和场景；`fleet-go doctor` 查记忆 lint、调遣令、凭据忽略与 Skill 链接。
 
+方向线归属：`fleet-go new <名> --line <线名>`（显式参数优先于 `FLEET_LINE`）；写入 run `watchLine` 并透传 Mini，缺省只提示，重派沿用已记录线名。
+
 `fleet-go new` 向上找到最近含 `.agent-fleet/` 或 `.rankup/` 的项目根（遇 `$HOME` 停），只把路径写进 `## 开工前先看`（仓库文档、项目 README/handbook、`.rankup` 索引、全局/项目 `context-map.json`、`--skill`）。场景按「源码样板 → 全局 → `.rankup/dispatch-scenes/` → 项目 `.agent-fleet/scenes/`」覆盖，可用 `--scene a,b` 或 `--scene none`。
 
 `--dry-run` 预览 brief（stderr 输出样板占比、将执行命令与提示）；`--no-launch` 只落盘；`fleet-go lint` 补全归类/REPORT 并自动脱敏密钥字面量；`fleet-go batch` 输出路径重叠矩阵。下面示例供测试读取：

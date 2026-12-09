@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory() as d:
 with tempfile.TemporaryDirectory() as d:
     tmp = Path(d)
     brief = tmp / 'brief.md'; brief.write_text('REPORT: /home/a/a\n/read /home/a/b')
-    meta = {'brief': str(brief), 'report': '/home/a/report.md', 'name': 'unit'}
+    meta = {'brief': str(brief), 'report': '/home/a/report.md', 'name': 'unit', 'watchLine': 'nextspace-main'}
     mini.STORE = tmp / 'records'
     got = {}
     def call(script, payload, timeout=30):
@@ -164,6 +164,7 @@ with tempfile.TemporaryDirectory() as d:
         return subprocess.CompletedProcess([], 0, 'runId: run-123\n', '')
     with patch.object(mini, 'call', call), patch.object(mini, 'wait', return_value=0):
         assert mini.launch(meta, ['fleet','code',str(brief),'--report',meta['report']]) == 0
+    assert got['line'] == 'nextspace-main'
     assert got['args'] == [mini.REMOTE_BIN,'code',str(brief),'--report','/home/b/report.md','--no-wait']
     assert '/home/b/a' in got['files'][str(brief)]
     assert mini.find('run-123')['name'] == 'unit'
@@ -214,11 +215,13 @@ echo '[{"runId":"old-run","status":"done"}]'
         return subprocess.run([sys.executable, '-c', script, data], capture_output=True, text=True)
     launch_bin = tmp/'launch-bin'; launch_bin.mkdir()
     launch_fleet = launch_bin/'fleet'
-    launch_fleet.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\necho "runId: directory-run"\n')
+    line_record = tmp / 'line-env'
+    launch_fleet.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\nprintf "%s" "$FLEET_LINE" > {line_record}\necho "runId: directory-run"\n')
     launch_fleet.chmod(0o755)
     for configured in (launch_bin, launch_fleet):
         with patch.object(mini, 'REMOTE_BIN', str(configured)), patch.object(mini, 'call', local_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)):
             assert mini.launch({**meta, 'report': str(tmp/'report.md')}, ['fleet', 'code', str(brief), '--report', str(tmp/'report.md')]) == 0
+            assert line_record.read_text() == 'nextspace-main'
             assert mini.forward(['status']) == 0
     cwd_record = tmp / 'readonly-cwd'
     launch_fleet.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\npwd > {cwd_record}\necho "runId: readonly-run"\n')
