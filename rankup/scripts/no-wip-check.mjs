@@ -2,7 +2,7 @@
 // 构建期用户文案检查：零依赖，可单文件拷贝；无登录态依赖。
 // 输入为已渲染 HTML、sitemap/feed XML 或 llms.txt，不扫描组件源码或 JS bundle。
 // 静态 HTML 不能证明水合后文案与功能闭环，仍需逐入口回读。验证日期：2026-10-03。
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -85,7 +85,12 @@ export function scanDocument(source, { format = 'html' } = {}) {
   return hits;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (isMain()) {
   const args = process.argv.slice(2);
   if (args.includes('--help') || !args.length) {
     console.log('用法：node no-wip-check.mjs <渲染产物目录或 HTML/XML/TXT 文件...>\n退出码：0 零命中；1 命中；2 输入错误。placeholder 属性、注释、JS/CSS 不检查。\n自测：node no-wip-check.mjs --self-test\n构建后执行；SSR/动态路由先导出 HTML，水合后文案另行回读。');

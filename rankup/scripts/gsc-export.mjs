@@ -7,7 +7,7 @@
  * 支持中英文界面。兼容 OpenCLI 2.0 JSON 信封（{ok,data}）及旧版裸 JSON。验证日期：2026-12-02。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -408,4 +408,9 @@ console.log(`汇总：成功 ${results.filter(x => x.ok).length}，失败 ${resu
 if (results.some(x => !x.ok)) process.exitCode = 1
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
+function isMain() {
+  if (!process.argv[1]) return false
+  try { return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false }
+}
+
+if (isMain()) main()

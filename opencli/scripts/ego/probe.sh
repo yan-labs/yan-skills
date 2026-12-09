@@ -5,7 +5,7 @@
 #        CPU 降速生效（Emulation.setCPUThrottlingRate）、读到页面 console、前台应用不变。
 # 验证：2026-12-03 Mini，ego lite 0.6.4.28 全部通过。
 set -u
-DIR="${0:A:h}"; OUT="${1:-/tmp/ego-probe-$(date +%Y%m%d-%H%M%S)}"; mkdir -p "$OUT"
+DIR="$(dirname "$(realpath "$0" 2>/dev/null || perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$0")")"; OUT="${1:-/tmp/ego-probe-$(date +%Y%m%d-%H%M%S)}"; mkdir -p "$OUT"
 "$DIR/ensure-ego.sh" >/dev/null || { echo "{\"ok\":false,\"error\":\"ensure-ego failed\"}"; exit 3; }
 cp "$DIR/probe-page.html" "$OUT/index.html"
 PORT=$(python3 -c "import socket;s=socket.socket();s.bind((\"127.0.0.1\",0));print(s.getsockname()[1])")

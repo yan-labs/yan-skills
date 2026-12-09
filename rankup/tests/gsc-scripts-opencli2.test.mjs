@@ -1,5 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   defaultSessionName,
   isTruthyEval,
@@ -167,3 +172,24 @@ test('parseDailyContent 兼容无“每页行数”页脚与无数据空态', ()
   assert.match(emptyParsed.note, /无按日数据/)
   assert.equal(parseDailyDate('11/30/2026'), '2026-11-30')
 })
+
+test('gsc-export、gsc-daily-readback 与 no-wip-check 经符号链接目录调用时正常执行入口', () => {
+  const scriptsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
+  const tmp = mkdtempSync(join(tmpdir(), 'rankup-symlink-entry-'))
+  const linkDir = join(tmp, 'scripts-link')
+  symlinkSync(scriptsDir, linkDir)
+  try {
+    for (const [file, args, pattern] of [
+      ['gsc-export.mjs', ['--help'], /用法：node gsc-export\.mjs/],
+      ['gsc-daily-readback.mjs', ['--help'], /用法：node gsc-daily-readback\.mjs/],
+      ['no-wip-check.mjs', ['--self-test'], /PASS/],
+    ]) {
+      const r = spawnSync(process.execPath, [join(linkDir, file), ...args], { encoding: 'utf8', timeout: 10000 })
+      assert.equal(r.status, 0, `${file} via symlink exited ${r.status}: ${r.stderr}`)
+      assert.match(r.stdout, pattern, `${file} via symlink produced no expected output`)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+

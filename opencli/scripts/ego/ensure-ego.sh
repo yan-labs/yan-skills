@@ -15,7 +15,7 @@ BID="com.citrolabs.ego.lite"
 EGO="$HOME/.local/bin/ego-browser"
 LABEL="${EGO_LAUNCHD_LABEL:-dev.ego-ensure}"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-SELF="${0:A}"
+SELF="$(realpath "$0" 2>/dev/null || perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$0")"
 
 front() { osascript -l JavaScript -e "ObjC.import(\"AppKit\"); \$.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier.js" 2>/dev/null; }
 hide_and_restore() { # $1 = 需要还回前台的 bundle id

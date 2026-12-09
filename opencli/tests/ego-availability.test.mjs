@@ -52,3 +52,17 @@ for (const relative of ['../scripts/opencli-core.mjs', '../../backlink/scripts/o
     } finally {rmSync(dir,{recursive:true,force:true});}
   });
 }
+
+test('ensure-ego.sh and probe.sh are compatible with both bash and zsh under set -u', () => {
+  const egoDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'ego');
+  for (const name of ['ensure-ego.sh', 'probe.sh']) {
+    const script = path.join(egoDir, name);
+    const src = readFileSync(script, 'utf8');
+    assert.doesNotMatch(src, /\$\{0:A/, `${name} must not use zsh-only \${0:A...} expansion`);
+    for (const shell of ['/bin/bash', '/bin/zsh']) {
+      const r = spawnSync(shell, ['-n', script], { encoding: 'utf8', timeout: 5000 });
+      assert.equal(r.status, 0, `${shell} -n ${name} failed: ${r.stderr}`);
+    }
+  }
+});
+
