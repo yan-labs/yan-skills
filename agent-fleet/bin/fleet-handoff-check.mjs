@@ -5,7 +5,7 @@ const [path, anchorPath, mode] = process.argv.slice(2);
 if (!path || !anchorPath) { console.error('用法: fleet-handoff-check.mjs <会话.jsonl> <线状态文件>'); process.exit(2); }
 const anchor = readFileSync(anchorPath,'utf8').split(/^## 方向锚[^\n]*\n/m)[1]?.split(/^## |^> /m)[0];
 if (!anchor) throw Error('缺方向锚');
-const user = [], dispatch = new Map(), dynamic = new Set(); let commands=0;
+const user = [], inherited = [], dispatch = new Map(), dynamic = new Set(); let commands=0;
 const ignored = /^(?:\s*(?:【15 分钟巡检】|<system-reminder>|<local-command-|<command-name>|<task-notification>|<context-summary>|<skill|This session is being continued|Message Type:|# AGENTS\.md instructions|【行动共识】))/i;
 for (const [i, raw] of readFileSync(path,'utf8').split('\n').entries()) {
   if (!raw.trim()) continue;
@@ -15,6 +15,7 @@ for (const [i, raw] of readFileSync(path,'utf8').split('\n').entries()) {
   const blocks=typeof m.content==='string' ? [{type:'text',text:m.content}] : m.content || [];
   if ((r.type==='user' && m.role==='user') || (r.type==='response_item' && m.type==='message' && m.role==='user')) {
     const text=blocks.filter(b=>['text','input_text'].includes(b.type)).map(b=>b.text).join('\n').trim();
+    if (text && r.turnOrigin === 'host_synthetic' && /^Background \(from the session that started this one\):/.test(text)) inherited.push(i+1);
     if (text && (!r.turnOrigin || r.turnOrigin === 'human') && (!r.origin?.kind || r.origin.kind === 'human') && r.promptSource !== 'system' && !blocks.some(b=>b.type==='tool_result') && !ignored.test(text)) user.push([i+1,text]);
   }
   for (const b of [...blocks, ...(['function_call','custom_tool_call'].includes(m.type) ? [m] : [])]) {
@@ -24,7 +25,7 @@ for (const [i, raw] of readFileSync(path,'utf8').split('\n').entries()) {
     for (const match of cmd.matchAll(/\bfleet-go\s+(?:new|relaunch)\s+([^\s;|&<>]+)/g)) {
       commands++;
       const name=match[1].replace(/^['"]|['"]$/g,'');
-      if (/^[\w.-]+$/.test(name) && !name.startsWith('-')) dispatch.set(name,i+1); else dynamic.add(i+1);
+      if (/^[\w.-]+$/.test(name) && !name.startsWith('-')) dispatch.set(name,[...(dispatch.get(name)||[]),i+1]); else dynamic.add(i+1);
     }
   }
 }
@@ -33,5 +34,7 @@ console.log(`用户原话 ${user.length} 条；派单名 ${dispatch.size} 个（
 console.log('## 用户原话未逐字命中锚（语义归属须人工核，不等于已遗漏）');
 for (const [i,s] of user) if (!anchor.includes(s)) console.log(`${i}｜原话未逐字命中（${s.length} 字；在原 JSONL 核语义，不输出可能含秘密的原文）`);
 console.log('## 派单名未归入锚');
-for (const [name,i] of dispatch) if (!anchor.includes(name)) console.log(`${i}｜${name}`);
+const tokens = new Set(anchor.match(/[\w.-]+/g) || []);
+for (const [name,lines] of dispatch) if (!tokens.has(name)) console.log(`${[...new Set(lines)].join(',')}｜${name}`);
+if (inherited.length) console.log('继承的初始说明行（不计用户原话，需对 A 项）：'+inherited.join('、'));
 if (dynamic.size) console.log('动态派单候选行：'+[...dynamic].join('、'));
