@@ -3204,6 +3204,10 @@ def new(args, prepare=False):
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    # A new, locally launched task without inherited history can establish a
+    # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
+    if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull or workspace == 'gcp'):
+        meta['first_attempt_id'] = args.attempt_id
     meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or '').strip() or None
     if not meta['watchLine']:
         print('提示：未指定 --line / FLEET_LINE，本单 watchLine 为空；巡检需按锚核归属。', file=sys.stderr)

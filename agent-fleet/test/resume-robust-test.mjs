@@ -19,6 +19,7 @@ import { continuationRules } from '../src/code-continue.mjs';
 import { runCode } from '../src/code-runner.mjs';
 import { runAgy } from '../src/agy-runner.mjs';
 import { runTask } from '../src/run-task.mjs';
+import { buildBrief } from '../src/brief.mjs';
 import { createProgress } from '../src/progress.mjs';
 import { registerQueue, acquireSlot, queueRecord, taskIdentity } from '../src/queue.mjs';
 import { writeYield } from '../src/yield.mjs';
@@ -466,6 +467,21 @@ process.stdout.write('agy 正常结果\\n');
     }
     console.log('PASS - SDK output ceiling bounded same-session continuation and explicit refusal/unknown-session boundaries');
   }
+
+  // First request 402 proof comes from the actual runner, not the outer catch.
+  for (const mode of ['402', 'auth', 'refusal', 'tool', 'history']) {
+    const queryImpl = ({options}) => ({ async interrupt() {}, async *[Symbol.asyncIterator]() {
+      if (mode === 'tool') await options.hooks.PreToolUse[0].hooks[0]();
+      if (mode === 'refusal') yield {type:'assistant', message:{stop_reason:'refusal', content:[]}};
+      const err = new Error(mode === 'auth' ? 'permission denied' : 'Payment Required');
+      err.status = 402;
+      throw err;
+    }});
+    const result = await runTask({friendlyModel:'test-gw', prompt:'test', cwd:scratch, config:sdkConfig, queryImpl, ...(mode === 'history' ? {resume:'old-session'} : {})});
+    assert.equal(result.firstRequest402 === true, mode === '402', mode);
+    assert.equal(buildBrief(result).firstRequest402 === true, mode === '402', mode);
+  }
+  console.log('PASS - SDK initial 402 proof and denial, tool, resume boundaries');
 
   // ── 5. fleet resume（Anthropic/Gateway SDK）+ park gh-run + watch 追踪与唤醒 ──
   // 5a. 完整 CLI 端到端：kollab-gateway-neon（Anthropic 协议，无 openai-responses bridge）

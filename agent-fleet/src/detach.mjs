@@ -10,6 +10,7 @@ import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield } 
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
 import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
@@ -454,6 +455,7 @@ export async function supervise(cli) {
     } catch (error) {
       console.error('[agent-fleet] 终态 park 收口失败：' + redactEvidence(error.message));
     }
+    rec.autoFallbackPending = Boolean(rec.status === 'failed' && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping);
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
@@ -466,6 +468,18 @@ export async function supervise(cli) {
       }
     } catch (err) { appendFileSync(rec.logPath, `[agent-fleet] 自动收尾失败：${err.message}\n`); appendResidual(rec, [`清理失败：${err.message}`]); }
     await setSlotState(rec.runId, rec.status);
+    if (rec.autoFallbackPending) {
+      const fallbackLog = openSync(rec.logPath, 'a');
+      try {
+        const handoff = spawn('python3', [fileURLToPath(new URL('./auto-fallback.py', import.meta.url)), rec.runId],
+          { detached: true, stdio: ['ignore', fallbackLog, fallbackLog] });
+        rec.autoFallbackPid = handoff.pid;
+        rec.autoFallbackCommand = processCommand(handoff.pid);
+        beat();
+        handoff.on('error', error => appendFileSync(rec.logPath, `[agent-fleet] 自动换线启动失败: ${redactEvidence(error.message)}\n`));
+        handoff.unref();
+      } finally { closeSync(fallbackLog); }
+    }
     appendFileSync(rec.logPath, `[agent-fleet] done ${rec.status === 'done' ? 'ok' : 'error'}\n`);
     if (process.connected) process.disconnect();
   }
@@ -518,6 +532,22 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
     if (!quiet && state === 'abnormal' && !warnedAbnormal) {
       process.stdout.write(`[agent-fleet] 【心跳异常】${id} 仍有存活进程；wait 继续等待终态，可用 fleet status / fleet stop 检查处理。\n`);
       warnedAbnormal = true;
+    }
+    if (terminal && rec.autoFallbackPending) {
+      const path = join(runsDir(), `${id}.auto-fallback`);
+      let handoff;
+      try { handoff = JSON.parse(readFileSync(path, 'utf8')); } catch { /* writer may still be starting */ }
+      if ((!handoff && (isRecordedProcessAlive(rec.pid, rec.command) || isRecordedProcessAlive(rec.autoFallbackPid, rec.autoFallbackCommand))) ||
+          (handoff?.state === 'starting' && isPidAlive(handoff.pid))) {
+        if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error(`等待 ${id} 超时；自动换线继续运行。`);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        continue;
+      }
+      if (handoff?.state === 'finished') {
+        if (!quiet) progress.finish();
+        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}\n`);
+        return handoff.exitCode === 0 ? 0 : 1;
+      }
     }
     if (terminal) {
       if (!quiet) progress.finish();

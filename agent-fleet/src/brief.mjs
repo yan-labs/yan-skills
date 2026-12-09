@@ -240,6 +240,7 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
     ...(result?.billingProvider === 'openai-api' ? { billingProvider: result.billingProvider, providerUsage: result.providerUsage } : {}),
     numTurns: result?.numTurns ?? null,
     ...(Number.isFinite(result?.toolCalls) ? { toolCalls: result.toolCalls } : {}),
+    ...(result?.firstRequest402 === true ? { firstRequest402: true } : {}),
     ...(result?.externalWait ? { externalWait: result.externalWait } : {}),
     ...(result?.promptTemplate ? { promptTemplate: result.promptTemplate } : {}),
     ...(result?.reroute ? { reroute: result.reroute } : {}),

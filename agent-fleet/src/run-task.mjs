@@ -21,7 +21,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH, COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
-  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError,
+  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError, hasRefusalOrAuthEvidence,
 } from './failure-signal.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -209,6 +209,15 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
   }
 }
 
+
+// Only the first provider request can prove this session has not executed work.
+// An SDK tool hook and the assistant stream both invalidate this narrow proof.
+export function firstRequest402Evidence({ status, error, message, failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) {
+  if (status !== 402 || failureSignal?.code !== 'quota' || explicitRefusal || preToolObserved ||
+      toolCalls !== 0 || assistantTurnMessages !== 0 || queryCount !== 1 || resume || resumedFrom) return false;
+  return !hasRefusalOrAuthEvidence(message, error);
+}
+
 export const STOP_USER_MESSAGE = '请立即收尾：停止新工作，简要写出当前进度与结果';
 const RESULT_CLOSE_GRACE_MS = 2000;
 
@@ -317,6 +326,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     for (const name of Object.keys(options.env)) if (name.startsWith('OPENAI_')) delete options.env[name];
   }
 
+  let preToolObserved = false;
+  options.hooks.PreToolUse = [{ hooks: [async () => { preToolObserved = true; return {}; }] }];
   const query = queryImpl ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
   const readReport = () => readOptionalText(cwd, reportPath);
   const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';
@@ -334,7 +345,9 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const retryDelays = networkRetryDelays();
   let networkRetries = 0;
   let imageRecoveryCount = 0;
+  let queryCount = 0;
   const startQuery = (input, session) => {
+    queryCount += 1;
     currentInput = input;
     currentSession = session;
     resumeMissing = false;
@@ -721,6 +734,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
       httpStatus: err.status ?? err.statusCode,
       errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr,
       toolCalls,
+      ...(firstRequest402Evidence({ status: err.status ?? err.statusCode, error: err.error, message: [err.message, err.stderr].filter(Boolean).join('\n'), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
       durationMs: wallClockDurationMs(startedAt),
       stopped,
       signal: signalName,
@@ -817,6 +831,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     errors: finalResult.errors ?? [],
     ...(finalResult.is_error ? { error: errorText } : {}),
     failureSignal,
+    ...(finalResult.is_error && firstRequest402Evidence({ status: finalResult.http_status, error: finalResult.error, message: errorText, failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
     stopped: wasStopped,
     signal: signalName,
     ...(resumedFrom ? { resumedFrom } : {}),
