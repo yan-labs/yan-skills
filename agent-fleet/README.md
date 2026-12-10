@@ -31,13 +31,13 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 
 | 让谁做 | 适合什么 | 命令示例 | 说明 |
 |---|---|---|---|
-| `gpt` | 编码修复与中档复核：默认 Terra（`xhigh`），复杂重要用 `--sol`（`high`），fast 默认关；Luna 停派 | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 编码与修复也可用 Neon |
-| `claude` | 子代理写 brief/拆解、决策辅助（Fable/Opus）、UI 次选（Sonnet）、画布上传（Haiku） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | 贵模型不做独立复核 |
+| `gemini`（默认） | 编码、文案、复核、巡检、决策全主力（`agy` 订阅，默认并发 10）；没额度自动落到 Apily Neon（`--model apily-neon --xhigh`）；批量 `--bulk` | `fleet-go new fix --auth local --goal "修复问题" --body task.md` | 省略 `--to` 即自动选 `agy` → `apily-neon --xhigh`；`apily` 通道独立于 `gemini-sub` |
+| `claude` | UI 设计与实现（MacBook 子代理）、重大决策辅助（Fable/Opus） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | 贵模型不做独立复核 |
 | `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、社媒调研 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | — |
-| `gemini` | 文案、Skill 与规则（`agy` 订阅）；没额度或意图/编码/决策/UI/巡检/复核用 Apily Neon（`--model apily-neon`）；批量 `--bulk` | `fleet-go new copy --to gemini --goal "写页面文案" --body task.md` | `apily` 通道独立于 `gemini`/`gemini-sub`；文案和翻译不用 Carbon |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
+| `gpt` | Codex（仅显式点名兼容，不再进自动选人顺位） | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 显式点名默认 Terra `xhigh`、`--sol` `high` |
 
-`--to` 指定产品；GPT 默认 Terra 普通模式（默认 `xhigh`），`--sol` 选 Sol（默认 `high`）、`--astra` 选 Astra（仅兼容，默认 `medium`），`--no-fast` 关闭 fast（与 `--fast` 互斥）；已停派 Luna（`--luna`），传入会提示并改用 Sol。GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（Gemini `agy` 默认 `xhigh`，Neon 默认 `high`）。模型按族从 Codex 缓存或 OpenAI 模型列表选择最新版本，仅配置兜底保留具体型号。其他参数与现行分工见 `~/.agent-fleet/README.md`、[Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)。
+省略 `--to` 按顺位自动选 `agy` → `apily-neon --xhigh`；GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 默认 `xhigh`，自动兜底的 `apily-neon` 也默认 `xhigh`）。其他参数与现行分工见 `~/.agent-fleet/README.md`、[Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)。
 
 `brief.md` 也可以直接写成任务文本；默认当前目录、不限轮数、安静模式。`--verbose` 显示进度。短命令和模型对应关系见 [skill](skill/SKILL.md)。
 

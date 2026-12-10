@@ -100,7 +100,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
-code 默认 Terra 普通模式（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium），--fast 开启 fast，--no-fast 保持普通模式；Luna 已停派。
+code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --terra/--sol/--astra/--fast/--no-fast 或 fleet gpt 时走 Codex。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -631,11 +631,11 @@ async function cmdTeam() {
     ? '可用/已登录' : r.error?.code === 'ETIMEDOUT' ? '检查超时（未确认）' : '登录检查失败（未确认）';
   const key = name => process.env[name] ? '已配置' : '未配置';
   console.log('产品  | 擅长 | 派用者重派顺位 | 当前可用性');
-  console.log(`gpt   | 编码、调研、只读复核 | 失败由派单方改派 | Codex ${available(codex)}`);
+  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | agy 订阅 CLI（默认并发 10）；没额度自动落到 apily-neon --xhigh');
+  console.log(`gpt   | Codex（仅显式点名使用，不再自动选） | 失败由派单方改派 | Codex ${available(codex)}`);
   console.log(`openai| ChatGPT API组织额度，默认 Sol | 官方 Responses API + 原 Agent SDK | OPENAI_CREDIT_API_KEY ${key('OPENAI_CREDIT_API_KEY')}`);
   console.log(`claude| 官方端点，每月 API 赠送额度 | ANTHROPIC_CREDIT_API_KEY ${key('ANTHROPIC_CREDIT_API_KEY')}`);
   console.log(`grok  | 视频与图片、X 平台、编码、检索调研、成人题材 | 由派用者决定 | grok models ${available(grok)}`);
-  console.log('gemini| 文案、调研、编码及批量 | agy 订阅 CLI，失败由派单方改派');
   console.log(`jev   | 结构化判断 | 无 | TYPESAFE_API_KEY ${key('TYPESAFE_API_KEY')}`);
   console.log('GPT 档含本机 code 与网关 kollab-gateway-gpt-sol；失败只上报事实，派用者自行判断并用 relaunch --to 重派；状态只检查登录/凭据存在。');
   console.log('中途插话：fleet say <任务> "新指令" / fleet-go amend <名字> --say；gpt 同轮 steer，grok 同会话续跑；Codex review 同样支持 steer/resume。');
@@ -654,7 +654,7 @@ async function cmdShortRun(command, argv) {
     return;
   }
   if (command === 'grok') return cmdGrok(argv);
-  if (command === 'gpt') return cmdCode(argv);
+  if (command === 'gpt') return cmdCode(argv, { forceCodex: true });
   if (['copy', 'bulk'].includes(command)) {
     const result = await runAgy({
       prompt: options.prompt,
@@ -698,7 +698,54 @@ async function enterAttachedSlot(options) {
   };
 }
 
-async function cmdCode(argv) {
+function hasCodexCodeFlags(flags) {
+  return Boolean(
+    flags.terra || flags.simple || flags.sol || flags.luna || flags.astra
+    || flags.fast || flags['no-fast'] || flags.max
+    || flags.workspace === 'gcp' || flags['resume-session'],
+  );
+}
+
+function queryDefaultGeminiRoute() {
+  try {
+    const res = spawnSync('python3', [join(PKG_ROOT, 'src/order.py'), 'default-gemini'], {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    if (res.status === 0 && res.stdout.trim()) return JSON.parse(res.stdout.trim());
+  } catch { /* fall back to agy */ }
+  return { route: 'agy', model: null, effort: null, reason: null };
+}
+
+function resolveCodeRoute(flags, { forceCodex = false } = {}) {
+  if (forceCodex || hasCodexCodeFlags(flags)) {
+    return {
+      kind: 'codex',
+      model: resolveCodexModel(flags.astra ? 'astra' : flags.sol || flags.luna ? 'sol' : 'terra', { log: () => {} }),
+      effort: resolveEffortFlag(flags),
+    };
+  }
+  const explicitEffort = resolveEffortFlag(flags);
+  if (flags.model) {
+    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', effort: explicitEffort || 'xhigh' };
+    if (flags.model.startsWith('apily-') || flags.model.startsWith('kollab-gateway-')) {
+      return { kind: 'gateway', model: flags.model, effort: explicitEffort };
+    }
+  }
+  const auto = queryDefaultGeminiRoute();
+  if (auto.route && auto.route !== 'agy') {
+    return {
+      kind: 'gateway',
+      model: auto.model || auto.route,
+      effort: explicitEffort || auto.effort || 'xhigh',
+      reason: auto.reason,
+      autoFallback: true,
+    };
+  }
+  return { kind: 'agy', model: 'agy', effort: explicitEffort || 'xhigh' };
+}
+
+async function cmdCode(argv, { forceCodex = false } = {}) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
   if (flags.workspace && !['local', 'gcp'].includes(flags.workspace)) throw new Error('无效工作区。');
@@ -707,6 +754,36 @@ async function cmdCode(argv) {
   const originalPrompt = resolveBrief(source);
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), flags['no-ambition']);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
+  const route = resolveCodeRoute(flags, { forceCodex });
+  if (route.kind === 'agy') {
+    const result = await runAgy({
+      prompt,
+      cwd: sourceCwd,
+      noVoice: true,
+      effort: route.effort,
+      agent: true,
+      taskType: flags.review ? 'review' : (flags.type || 'work'),
+      reportPath: flags.report,
+      attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined,
+    });
+    if (result) {
+      result.reportPath = flags.report;
+      const config = loadModelsConfig(flags['models-config'] ? resolvePath(flags['models-config']) : undefined);
+      await printRunResult(result, outputOptions(flags, config));
+      process.exitCode = buildBrief(result, outputOptions(flags, config)).verdict === 'ok' ? 0 : 1;
+      return;
+    }
+    throw new Error('agy 不可用，请由派单方改派');
+  }
+  if (route.kind === 'gateway') {
+    if (route.autoFallback && !process.env.FLEET_DETACHED_RUN_ID) {
+      console.error(`提示：${route.reason || '调遣令停用 gemini-sub'}，fleet code 自动改走 ${route.model}${route.effort ? `（${route.effort}）` : ''}。`);
+    }
+    const passFlags = flagArgs(flags, ['model', 'prompt', 'no-ambition', 'no-continue', 'workspace', 'low', 'high', 'xhigh', 'max']);
+    if (route.effort) passFlags.push(`--${route.effort}`);
+    await cmdRun(['--model', route.model, '--prompt', prompt, ...passFlags], { copyVoice: false });
+    return;
+  }
   let workspace;
   let result;
   try {
@@ -827,14 +904,22 @@ async function main() {
       const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
       const isCodeCmd = ['code', 'gpt'].includes(command);
-      const retiredCodexFlag = isCodeCmd && flags.luna;
+      const codeRoute = isCodeCmd ? resolveCodeRoute(flags, { forceCodex: command === 'gpt' }) : null;
+      const retiredCodexFlag = isCodeCmd && codeRoute?.kind === 'codex' && flags.luna;
       if (retiredCodexFlag && !flags.attach) {
         if (flags.luna) console.error('提示：已停派 Luna，改用 Sol。');
       }
-      const launchArgs = retiredCodexFlag
+      if (codeRoute?.autoFallback && !flags.attach) {
+        console.error(`提示：${codeRoute.reason || '调遣令停用 gemini-sub'}，fleet code 自动改走 ${codeRoute.model}${codeRoute.effort ? `（${codeRoute.effort}）` : ''}。`);
+      }
+      let launchArgs = retiredCodexFlag
         ? [...args.filter(a => !['--terra', '--simple', '--luna'].includes(a)), '--sol']
-        : args;
-      const selectedModel = isCodeCmd ? resolveCodexModel(flags.astra ? 'astra' : flags.sol || flags.luna ? 'sol' : 'terra', { log: () => {} }) : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
+        : [...args];
+      if (codeRoute && codeRoute.kind !== 'codex') {
+        if (!flags.model) launchArgs.push('--model', codeRoute.model);
+        if (codeRoute.effort && !resolveEffortFlag(flags)) launchArgs.push(`--${codeRoute.effort}`);
+      }
+      const selectedModel = isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,
@@ -842,7 +927,7 @@ async function main() {
         briefPath: brief && existsSync(brief) ? resolvePath(brief) : null,
         name: flags.name ?? text.match(/^归类[^\r\n]*/m)?.[0],
         reportPath: flags.report || text.match(/^REPORT:\s*(.+)$/m)?.[1]?.trim(),
-        effort: resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: selectedModel }),
+        effort: resolveTaskEffort({ effort: resolveEffortFlag(flags) ?? codeRoute?.effort, friendlyModel: selectedModel }),
         noWait: Boolean(flags['no-wait']),
       };
       if (flags.attach) {

@@ -48,8 +48,11 @@ export function readState(id) {
 }
 export function detachedState(rec) {
   if (rec.status !== 'running') return rec.status;
+  if (!isRecordedProcessAlive(rec.pid, rec.command) || Date.now() - Date.parse(rec.heartbeatAt) >= 90_000) return 'abnormal';
   const queueState = queueRecord(rec.runId)?.state;
-  return isRecordedProcessAlive(rec.pid, rec.command) && Date.now() - Date.parse(rec.heartbeatAt) < 90_000 ? (['queued', 'parked', 'waiting'].includes(queueState) ? queueState : 'running') : 'abnormal';
+  if (['queued', 'parked', 'waiting'].includes(queueState)) return queueState;
+  if (rec.agyQueue?.waiting) return 'queued';
+  return 'running';
 }
 /**
  * 状态还写着 running,但监督进程和执行进程都已不在(含 pid 被别的进程复用):没人会再写终态了,
@@ -303,7 +306,7 @@ export async function supervise(cli) {
   const sampleExternal = () => {
     if (!genericWatch || rec.status !== 'running') return;
     const at = Date.now(), state = queueRecord(rec.runId)?.state;
-    if (['parked', 'queued', 'waiting'].includes(state)) { genericWatch.pause(at); return; }
+    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting) { genericWatch.pause(at); return; }
     try {
       const fd = openSync(rec.logPath, 'r');
       try {
@@ -403,7 +406,7 @@ export async function supervise(cli) {
         }
         if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
           const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
-          if ((msg.sdkMetadata || msg.agyMetadata) && meta.externalWait) genericWatch?.pause(Date.now());
+          if ((msg.sdkMetadata || msg.agyMetadata) && (meta.externalWait || meta.agyQueue?.waiting)) genericWatch?.pause(Date.now());
           const prevSig = rec.failureSignal;
           Object.assign(rec, meta);
           if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;

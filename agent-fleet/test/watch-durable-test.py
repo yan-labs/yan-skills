@@ -145,7 +145,7 @@ kill -KILL "$PPID"
     with closing(store['connect']()) as db, db:
         db.execute('INSERT INTO timers VALUES (?,?,?,?,?,?)',
                    ('fixture', seat, 'once', 'Asia/Taipei',
-                    json.dumps(dict(argv=['code', 'fixture brief'], cwd=str(repo))), due))
+                    json.dumps(dict(argv=['code', 'fixture brief', '--terra'], cwd=str(repo))), due))
     script = """
 from contextlib import closing
 from pathlib import Path
@@ -191,7 +191,7 @@ def verify_lines(root, runs, repo, seat):
         hook_for(session, 'SessionStart', context)
         assert f'export FLEET_DISPATCH_SESSION={session}' in env_file.read_text()
         context['FLEET_DISPATCH_SESSION'] = session
-        reply = run([fleet, 'code', 'fixture', '--no-wait'], cwd=repo, env=context, check=True)
+        reply = run([fleet, 'code', 'fixture', '--terra', '--no-wait'], cwd=repo, env=context, check=True)
         run_id = next(line.split()[1] for line in reply.stdout.splitlines() if line.startswith('runId: '))
         run([fleet, 'wait', run_id], env=context, check=True)
         saved = json.loads((runs / (run_id + '.json')).read_text())

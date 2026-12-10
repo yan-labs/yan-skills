@@ -780,15 +780,15 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
       `动作: 改代码\n## 入口\n仓库: ${rvRepo}\n## 正文\n只整理一个本地工具函数。\n## 许愿目标\n希望：工具函数耗时降到现在的 1/2，先测基线。\n验收：实测耗时达标且单测全过。\n`);
     assert.equal(mk.status, 0, mk.stderr);
 
-    // 6a. 省略 --to 自动选复审者：常规复核首选 Neon，且 meta.review === true、命令带 --review、taskIdentity().review === true。
-    const autoRv = go(['new', 'rv-auto-neon', '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--no-launch']);
+    // 6a. 省略 --to 自动选复审者：常规复核首选 agy，且 meta.review === true、命令带 --review、taskIdentity().review === true。
+    const autoRv = go(['new', 'rv-auto-agy', '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--no-launch']);
     assert.equal(autoRv.status, 0, autoRv.stderr);
-    assert.match(autoRv.stderr, /自动选 Gemini Neon/, '常规复核应首选 Neon');
-    const autoMetaPath = join(rvHome, '.agent-fleet', 'reports', spawnSync('sh', ['-c', `ls ${rvHome}/.agent-fleet/reports`], { encoding: 'utf8' }).stdout.trim(), 'rv-auto-neon.brief.json');
+    assert.match(autoRv.stderr, /自动选 Gemini（agy）/, '常规复核应首选 agy');
+    const autoMetaPath = join(rvHome, '.agent-fleet', 'reports', spawnSync('sh', ['-c', `ls ${rvHome}/.agent-fleet/reports`], { encoding: 'utf8' }).stdout.trim(), 'rv-auto-agy.brief.json');
     const autoMeta = JSON.parse(readFileSync(autoMetaPath, 'utf8'));
     assert.equal(autoMeta.to, 'gemini');
-    assert.equal(autoMeta.model, 'apily-neon');
-    assert.equal(autoMeta.review, true, '自动选中 Neon 复核单必须记 review=true');
+    assert.equal(autoMeta.model, null);
+    assert.equal(autoMeta.review, true, '自动选中 agy 复核单必须记 review=true');
     assert.equal(taskIdentity({ briefPath: autoMeta.brief }).review, true);
 
     // 6b. 显式指定 --to gemini --model kollab-gateway-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。

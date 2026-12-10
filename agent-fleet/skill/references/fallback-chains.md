@@ -4,12 +4,12 @@
 
 | 信号 | 动作 |
 |---|---|
-| Codex 额度达到配置阈值或确认耗尽 | 查调遣令，按分工换 Neon 或按实际授权换手 |
-| 容量不足或并发满 | 依全局路由排队，或用同能力的可用通道 |
+| `agy` 额度耗尽（自动暂停约 5 小时） | 调遣令自动停用 `gemini-sub`，新派单自动落到 Apily Neon（`--model apily-neon --xhigh`）；在途失败单用 `fleet-go relaunch` 改走 Apily Neon |
+| 容量不足或并发满 | `agy` 默认并发 10（`FLEET_AGY_MAX_PARALLEL`）；席位满时自动排队、打明确提示并在 `fleet status` 显示 `queued`，急单可改派 `--to gemini --model apily-neon --xhigh` |
 | 402 与限流 | 先区分账户额度、模型过载、请求预算和并发限制。额度更新写调遣令，短时限流按通道容量处理 |
 | 应用内代理后台失败 | 检查最后的证据和产物。原会话恢复后可用 `SendMessage` 接续 |
 | 必需工具不可用 | 换能取得同等证据的通道，否则按实际缺口交回 |
-| 执行者拒做或空转 | 关旧会话开新会话重派，先提高思考档，再升级模型（Terra 换 Sol），还不行换 Neon；细则见[派单纪律](dispatch-discipline.md#常见授权与边界写法) |
+| 执行者拒做或空转 | 关旧会话开新会话重派，先提高思考档，还不行在 `agy` 和 Apily Neon 之间换；细则见[派单纪律](dispatch-discipline.md#常见授权与边界写法) |
 
 `fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
 

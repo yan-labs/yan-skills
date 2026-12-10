@@ -772,7 +772,10 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.equal(r.status,0,r.stderr); assert.ok(r.stderr.includes('fleet '+entry+' '));
       for(const opt of opts.filter(x=>x.startsWith('--')&&!['--bulk','--type'].includes(x))) assert.ok(r.stderr.includes(opt));
     }
-    assert.notEqual(run(['new','missing','--goal','任务','--dry-run']).status,0);
+    const autoDefault = run(['new','auto-default','--goal','任务','--dry-run']);
+    assert.equal(autoDefault.status, 0, autoDefault.stderr);
+    assert.match(autoDefault.stderr, /选人：默认执行自动选 Gemini（agy）/);
+    assert.ok(autoDefault.stderr.includes('fleet copy '));
     const old=run(['new','old','--kind','code']); assert.equal(old.status,1); assert.match(old.stderr,/--to/); assert.match(old.stderr,/修改后重跑：fleet-go new/);
     assert.equal(run(['new','bad','--to','gpt','--tier','opus','--goal','任务','--dry-run']).status,1);
   });

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 // These names are shared with future queue/yield implementations.
 export const FLEET_EVENTS = Object.freeze({ QUEUED: 'queued', STEER: 'steer', HANDOFF: 'handoff', BLOCKED: 'blocked', PARK: 'park', WAKE: 'wake', ASK: 'ask' });
-export const fleetEvent = event => JSON.stringify({ method: `fleet/${event}`, emittedAtMs: Date.now() });
+export const fleetEvent = (event, extra = undefined) => JSON.stringify({ method: `fleet/${event}`, emittedAtMs: Date.now(), ...(extra && typeof extra === 'object' ? extra : {}) });
 export const isWaitCommand = command => /\b(?:sleep|fleet(?:-go)?\s+wait|fleet-go\s+new|write_stdin)\b/i.test(command || '');
 
 export function grokTimelineEvent(event, receivedAt, id) {

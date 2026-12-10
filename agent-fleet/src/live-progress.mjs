@@ -11,7 +11,7 @@ export function progressLine(line, model = 'fleet') {
   const name = item.name || item.toolName || '';
   let text, label = /codex|gpt/i.test(model) ? 'codex' : /grok/i.test(model) ? 'grok' : String(model).replace(/[^\w.-]/g, '-');
   if (/^fleet\/(park|wake|queued)$/.test(event.method || '')) {
-    label = event.method.slice(6); text = { park: '等待外部条件', wake: '已唤醒', queued: '等待执行槽位' }[label];
+    label = event.method.slice(6); text = (typeof event.detail === 'string' && event.detail.trim()) || { park: '等待外部条件', wake: '已唤醒', queued: '等待执行槽位' }[label];
   } else if ((event.method === 'item/started' || event.type === 'item.started') && /commandExecution|command_execution/.test(kind)) {
     text = `运行 ${item.command || ''}`;
   } else if ((event.method === 'item/started' || event.type === 'item.completed') && /fileChange|file_change/.test(kind)) {

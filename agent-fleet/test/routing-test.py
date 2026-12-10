@@ -1,7 +1,8 @@
-"""角色选人顺位属性检查（2026-12-06 晚定稿）：
-- 独立复核一律新会话：优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus，允许同模型新会话；
-- 前端单仅 Neon，不派 GPT；
-- 巡检（含 snapshot-patrol）仅 Gemini Neon / Gemini（agy） / Claude Sonnet，不派 GPT。
+"""角色选人顺位属性检查（2026-12-10 定稿）：
+- 默认执行（不点名）：agy 优先，没额度落到 Apily Neon（xhigh），不再自动选 Codex/GPT；
+- 独立复核一律新会话：agy 优先，没额度落到 Apily Neon（xhigh），不用 GPT/Fable/Astra/Opus，允许同模型新会话；
+- 前端单：agy 优先，没额度落到 Apily Neon，不派 GPT；
+- 巡检（含 snapshot-patrol）：agy 优先，没额度落到 Apily Neon，再 Claude Sonnet，不派 GPT。
 """
 import itertools
 import sys
@@ -16,12 +17,13 @@ ROUTABLE = [name for name, c in routing.CANDIDATES.items() if c.get('to')]
 
 
 class RoutingTest(unittest.TestCase):
-    def test_review_chain_never_uses_expensive_models_and_always_explains(self):
+    def test_review_chain_never_uses_expensive_or_gpt_models_and_always_explains(self):
         for maker, risk, rounds in itertools.product(MAKERS, ['high', 'normal'], [0, 1, 2, 3]):
             chain, escalated = routing.review_chain(maker, risk, rounds)
-            self.assertEqual(chain[0], 'neon')
+            self.assertEqual(chain[0], 'gemini')
+            self.assertEqual(chain[1], 'neon')
             self.assertEqual(len(chain), len(set(chain)))
-            for forbidden in ('fable', 'astra', 'grok'):
+            for forbidden in ('fable', 'astra', 'sol', 'terra', 'grok'):
                 self.assertNotIn(forbidden, chain)
             for size in range(len(ROUTABLE) + 1):
                 for up in itertools.combinations(ROUTABLE, size):
@@ -35,23 +37,30 @@ class RoutingTest(unittest.TestCase):
                     self.assertEqual('降级' in text, name not in routing.REVIEW_PRIMARY)
 
     def test_stage_chains_match_final_rules(self):
-        self.assertEqual(routing.review_chain('terra', 'high')[0], ['neon', 'sol', 'terra', 'gemini', 'neon-kollab'])
-        self.assertEqual(routing.review_chain('terra', 'normal')[0], ['neon', 'sol', 'terra', 'gemini', 'neon-kollab'])
-        self.assertEqual(routing.review_chain('sol', 'high')[0], ['neon', 'terra', 'sol', 'gemini', 'neon-kollab'])
-        self.assertEqual(routing.review_chain('neon', 'normal')[0], ['neon', 'sol', 'terra', 'gemini', 'neon-kollab'])
-        self.assertEqual(routing.stage_chain('brief')[0], ['neon'])
-        self.assertFalse([n for n in routing.stage_chain('brief')[0] if routing.vendor(n) == 'openai'], '前端不得出现 GPT 档')
-        self.assertEqual(routing.stage_chain('patrol')[0], ['neon', 'gemini', 'sonnet', 'neon-kollab'])
-        self.assertFalse([n for n in routing.stage_chain('patrol')[0] if routing.vendor(n) == 'openai'], '巡检不得出现 GPT 档')
+        for stage in ('default', None, 'brief', 'review', 'patrol'):
+            chain, _ = routing.stage_chain(stage, 'gemini', 'normal')
+            self.assertEqual(chain[0], 'gemini', f'{stage} 应优先选 agy')
+            self.assertEqual(chain[1], 'neon', f'{stage} 次选应为 Apily Neon')
+            self.assertFalse([n for n in chain if routing.vendor(n) == 'openai'], f'{stage} 不得出现 GPT/Codex 档')
+        self.assertEqual(routing.stage_chain('default')[0], ['gemini', 'neon', 'neon-kollab'])
+        self.assertEqual(routing.review_chain('terra', 'high')[0], ['gemini', 'neon', 'neon-kollab'])
+        self.assertEqual(routing.review_chain('sol', 'high')[0], ['gemini', 'neon', 'neon-kollab'])
+        self.assertEqual(routing.review_chain('neon', 'normal')[0], ['gemini', 'neon', 'neon-kollab'])
+        self.assertEqual(routing.stage_chain('brief')[0], ['gemini', 'neon', 'neon-kollab'])
+        self.assertEqual(routing.stage_chain('patrol')[0], ['gemini', 'neon', 'sonnet', 'neon-kollab'])
 
-    def test_review_falls_back_to_kollab_when_apily_stopped(self):
+    def test_review_falls_back_to_neon_then_kollab_never_gpt(self):
         chain, _ = routing.review_chain('terra')
+        selected, _ = routing.pick(chain, lambda n: (True, ''))
+        self.assertEqual(selected, 'gemini')
+        selected, _ = routing.pick(chain, lambda n: (n != 'gemini', '停用'))
+        self.assertEqual(selected, 'neon')
+        self.assertEqual(routing.CANDIDATES[selected]['model'], 'apily-neon')
+        self.assertEqual(routing.CANDIDATES[selected]['effort'], 'xhigh')
         selected, _ = routing.pick(chain, lambda n: (n == 'neon-kollab', '停用'))
         self.assertEqual(routing.CANDIDATES[selected]['model'], 'kollab-gateway-neon')
-        selected, _ = routing.pick(chain, lambda n: (n != 'neon', '停用'))
-        self.assertEqual(selected, 'sol')
-        selected, _ = routing.pick(chain, lambda n: (True, ''))
-        self.assertEqual(routing.CANDIDATES[selected]['model'], 'apily-neon')
+        selected, _ = routing.pick(chain, lambda n: (n in ('sol', 'terra'), '停用'))
+        self.assertIsNone(selected)
 
     def test_identity_and_risk(self):
         self.assertEqual(routing.identity({'to': 'gpt'}), 'terra')
@@ -76,17 +85,17 @@ class RoutingTest(unittest.TestCase):
         self.addCleanup(routing.CANDIDATES.pop, 'draft')
         unrouted = [n for n, c in routing.CANDIDATES.items() if not c.get('to')]
         self.assertEqual(unrouted, ['draft'])
-        name, skipped = routing.pick([*unrouted, 'sol'], lambda n: (True, ''))
-        self.assertEqual(name, 'sol')
+        name, skipped = routing.pick([*unrouted, 'gemini'], lambda n: (True, ''))
+        self.assertEqual(name, 'gemini')
         self.assertEqual([s[0] for s in skipped], unrouted)
         self.assertTrue(all('未上线' in s[1] for s in skipped))
         front, _ = routing.pick(routing.stage_chain('brief')[0], lambda n: (True, ''))
         self.assertNotEqual(routing.vendor(front), 'openai')
-        self.assertEqual(front, 'neon')
+        self.assertEqual(front, 'gemini')
 
     def test_neon_is_routed_with_own_identity_and_channel(self):
         neon, agy = routing.CANDIDATES['neon'], routing.CANDIDATES['gemini']
-        self.assertEqual((neon['to'], neon['model'], neon['channel']), ('gemini', 'apily-neon', 'apily'))
+        self.assertEqual((neon['to'], neon['model'], neon['channel'], neon['effort']), ('gemini', 'apily-neon', 'apily', 'xhigh'))
         self.assertEqual((agy['to'], agy.get('model'), agy['channel']), ('gemini', None, 'gemini-sub'))
         for route in ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon'):
             self.assertEqual(routing.identity({'to': 'gemini', 'model': route}), 'neon')

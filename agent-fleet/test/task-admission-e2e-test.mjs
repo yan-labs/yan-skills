@@ -46,8 +46,7 @@ if os.environ.get('DEFER_FALLBACK')=='1':
         if time.monotonic()>deadline: sys.exit(9)
         time.sleep(.025)
 meta=json.loads(brief.with_suffix('.json').read_text())
-meta.update(attemptId='second',to='gpt',tier='sol')
-meta.pop('model',None)
+meta.update(attemptId='second',to='gemini',model='kollab-gateway-neon')
 brief.with_suffix('.json').write_text(json.dumps(meta))
 env=dict(os.environ,FLEET_DISPATCH_ATTEMPT='second',FLEET_DISPATCH_TASK=meta['task_id'])
 sys.exit(subprocess.run([os.environ['TEST_NODE'],os.environ['TEST_CLI'],'wait',str(brief),os.environ.get('FALLBACK_WORKER','ok'),'fallback'],env=env).returncode)
@@ -55,7 +54,7 @@ sys.exit(subprocess.run([os.environ['TEST_NODE'],os.environ['TEST_CLI'],'wait',s
 function scenario(name, extra={}) {
   const dir=join(root,name);mkdirSync(dir);mkdirSync(join(dir,'runs'));
   const orders=join(dir,'order.md');
-  writeFileSync(orders,'| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| codex | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n');
+  writeFileSync(orders,'| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| kollab-gateway | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n');
   const env={...process.env,AGENT_FLEET_RUNS_DIR:join(dir,'runs'),AGENT_FLEET_ORDER_FILE:orders,TEST_ROOT:dir,TEST_CLI:cli,TEST_NODE:process.execPath,...extra};
   const make=(name,attempt='first')=>{
     const brief=join(dir,name+'.brief.md');writeFileSync(brief,'fixture');
@@ -122,7 +121,7 @@ async function until(fn){
   const s=scenario('order-change',{DEFER_FALLBACK:'1'});
   const original=s.launch(s.make('source'),'402','source','wait');
   await until(()=>existsSync(join(s.dir,'fallback-entered')));
-  writeFileSync(s.orders,readFileSync(s.orders,'utf8').replace('codex | 正常','codex | 停用'));
+  writeFileSync(s.orders,readFileSync(s.orders,'utf8').replace('kollab-gateway | 正常','kollab-gateway | 停用'));
   writeFileSync(join(s.dir,'release-fallback'),'go');
   assert.equal((await original).code,1);
   assert.deepEqual(s.workers(),['402']);
@@ -171,7 +170,7 @@ case "$1" in
  status) printf '[]\\n';;
  copy|code)
   kind=ok
-  [ "$1" = copy ] && kind=402
+  case " $* " in *" --model apily-neon "*) kind=402;; esac
   exec "$TEST_NODE" "$TEST_CLI" wait "$2" "$kind" fixture;;
  *) exit 3;;
 esac

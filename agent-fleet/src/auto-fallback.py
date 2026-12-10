@@ -32,11 +32,11 @@ def select(rec, meta, rows, orders, now):
     if meta.get('review'):
         chain = list(routing.REVIEW_PRIMARY) + list(routing.REVIEW_FALLBACK)
     elif meta.get('type') in ('copy', 'translation'):
-        chain = ['neon', 'gemini', 'neon-kollab']
+        chain = ['neon', 'gemini', 'neon-kollab'] if source == 'neon' else ['gemini', 'neon', 'neon-kollab']
     elif meta.get('stage') == 'patrol':
         chain = list(routing.PATROL)
     elif meta.get('to') in ('gpt', 'gemini') and not meta.get('stage'):
-        chain = ['neon', 'terra'] if source == 'neon' else ['terra', 'neon']
+        chain = ['neon', 'gemini', 'neon-kollab'] if source == 'neon' else ['gemini', 'neon', 'neon-kollab']
     else:
         return None
     if source not in chain:
@@ -125,6 +125,8 @@ def main(run_id):
         args = [sys.executable, str(Path(__file__).with_name('fleet-go.py')), 'relaunch', str(path), '--to', candidate['to'], '--on', 'local', '--local-reason', '402 自动换线', '--keep-brief']
         if candidate.get('model'):
             args += ['--model', candidate['model']]
+        if candidate.get('effort') == 'xhigh':
+            args.append('--xhigh')
         if candidate.get('tier'):
             args += ['--tier', candidate['tier']]
         if candidate.get('flag'):

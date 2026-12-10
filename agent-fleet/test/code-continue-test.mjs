@@ -959,7 +959,7 @@ try {
     assert.equal(readFileSync(process.env.TRACE, 'utf8').split('"method":"turn/start"').length - 1, 1);
     if (mode === 'deviation-complete') {
       assert.match(readFileSync(process.env.REPORT_FILE, 'utf8'), /目标分支偏差/);
-      const cli = spawnSync(process.execPath, [join(process.cwd(), 'bin/agent-fleet.mjs'), 'code', prompt, '--cwd', scratch, '--json', '--attach'], { env: { ...process.env, FLEET_CODEX_BIN: mock }, encoding:'utf8', timeout:30000 });
+      const cli = spawnSync(process.execPath, [join(process.cwd(), 'bin/agent-fleet.mjs'), 'code', prompt, '--terra', '--cwd', scratch, '--json', '--attach'], { env: { ...process.env, FLEET_CODEX_BIN: mock }, encoding:'utf8', timeout:30000 });
       assert.equal(cli.status, 0, cli.stderr);
       assert.equal(JSON.parse(cli.stdout).verdict, 'ok');
     }
@@ -1029,7 +1029,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const cli = new URL('../bin/agent-fleet.mjs', import.meta.url).pathname;
   let detached;
   try {
-    detached = execFileSync(process.execPath, [cli, 'code', '测试部分完成续做', '--cwd', scratch, '--report', process.env.REPORT_FILE],
+    detached = execFileSync(process.execPath, [cli, 'code', '测试部分完成续做', '--terra', '--cwd', scratch, '--report', process.env.REPORT_FILE],
       { cwd: scratch, env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     assert.fail('无进展的 partial 应以非零状态退出');
   } catch (error) {

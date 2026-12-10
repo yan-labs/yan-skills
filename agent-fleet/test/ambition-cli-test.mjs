@@ -59,7 +59,7 @@ try {
   let seq = 0;
   const fleetCode = (text, disabled = false) => {
     const file = join(scratch, `input-${seq++}.md`); writeFileSync(file, text);
-    call(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'code', file, '--attach', '--no-continue', '--cwd', scratch, ...(disabled ? ['--no-ambition'] : [])]);
+    call(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'code', file, '--terra', '--attach', '--no-continue', '--cwd', scratch, ...(disabled ? ['--no-ambition'] : [])]);
     return readFileSync(capture, 'utf8');
   };
   const fleetNew = (text, disabled = false) => call(join(root, 'bin/fleet-go'),

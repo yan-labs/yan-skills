@@ -20,7 +20,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   if(process.env.MOCK_CHILD==='1'){fs.writeFileSync(path.join(dir,'child-ready'),'ready');return;}
   if(fs.existsSync(path.join(dir,'launched'))){send({method:'turn/completed',params:{turn:{id:'turn',status:'completed'}}});return;}
   fs.writeFileSync(path.join(dir,'launched'),'yes');
-  const p=cp.spawn(process.execPath,[path.join(process.env.MOCK_ROOT,'agent-fleet/bin/agent-fleet.mjs'),'code','child fixture','--cwd',dir,'--name','isolated-child','--no-continue'],{env:{...process.env,MOCK_CHILD:'1'},stdio:'ignore'});
+  const p=cp.spawn(process.execPath,[path.join(process.env.MOCK_ROOT,'agent-fleet/bin/agent-fleet.mjs'),'code','child fixture','--terra','--cwd',dir,'--name','isolated-child','--no-continue'],{env:{...process.env,MOCK_CHILD:'1'},stdio:'ignore'});
   fs.writeFileSync(path.join(dir,'launch-result'),JSON.stringify({launcherPid:p.pid}));
   const timer=setInterval(()=>{if(!fs.existsSync(path.join(dir,'child-ready')))return; clearInterval(timer); fs.writeFileSync(path.join(dir,'runs/parent.yield'),JSON.stringify({type:'park',until:'file:ready',say:'resume',at:Date.now(),timeoutMs:15000,timeouts:0})); send({method:'turn/completed',params:{turn:{id:'turn',status:'completed'}}});},30);return;
  }

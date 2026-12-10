@@ -46,37 +46,55 @@ export function isAgyLocationError(errChannel) {
   const fatal = agyFatalError(errChannel);
   return Boolean(fatal) && location.test(fatal);
 }
+export const DEFAULT_AGY_MAX_PARALLEL = 10;
+export function agyMaxParallel(env = process.env) {
+  const raw = String(env.FLEET_AGY_MAX_PARALLEL ?? '').trim();
+  if (!raw) return DEFAULT_AGY_MAX_PARALLEL;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_AGY_MAX_PARALLEL;
+}
+
+const SEAT_PREFIX = '__FLEET_AGY_SEAT__ ';
 const wrapper = `import fcntl,os,re,signal,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1])
 import order
 try: order.gate('gemini-sub',warn=lambda x:None)
 except order.OrderError as e: sys.stderr.write('agy gate: '+str(e)); sys.exit(75)
-limit=max(1,int(os.environ.get('FLEET_AGY_MAX_PARALLEL','1')))
-locks=[]
+raw_limit=(os.environ.get('FLEET_AGY_MAX_PARALLEL') or '').strip()
+try: limit=max(1,int(raw_limit)) if raw_limit else 10
+except ValueError: limit=10
+locks=[]; seat=None; queued_at=None; child=None
+def forward(signum, _frame):
+ if child and child.poll() is None:
+  try: child.send_signal(signum)
+  except OSError: pass
+  if signum == signal.SIGINT:
+   try: child.wait()
+   except Exception: pass
+  else:
+   try: child.wait(timeout=10)
+   except Exception:
+    try: child.kill()
+    except OSError: pass
+ sys.exit(128 + signum)
+signal.signal(signal.SIGTERM, forward)
+signal.signal(signal.SIGINT, forward)
 while not locks:
  for i in range(limit):
   lock=open(os.path.join(tempfile.gettempdir(),'fleet-agy.lock' if i == 0 else f'fleet-agy-{i}.lock'),'a')
-  try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); locks.append(lock); break
+  try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB); locks.append(lock); seat=i; break
   except BlockingIOError: lock.close()
- if not locks: time.sleep(0.25)
+ if not locks:
+  if queued_at is None:
+   queued_at=time.monotonic()
+   sys.stderr.write(f'__FLEET_AGY_SEAT__ queued limit={limit}\\n')
+   sys.stderr.flush()
+  time.sleep(0.25)
+waited_ms=int((time.monotonic()-queued_at)*1000) if queued_at is not None else 0
+sys.stderr.write(f'__FLEET_AGY_SEAT__ acquired slot={seat} limit={limit} waitedMs={waited_ms}\\n')
+sys.stderr.flush()
 if locks:
  env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
- child=None
- def forward(signum, _frame):
-  if child and child.poll() is None:
-   try: child.send_signal(signum)
-   except OSError: pass
-   if signum == signal.SIGINT:
-    try: child.wait()
-    except Exception: pass
-   else:
-    try: child.wait(timeout=10)
-    except Exception:
-     try: child.kill()
-     except OSError: pass
-  sys.exit(128 + signum)
- signal.signal(signal.SIGTERM, forward)
- signal.signal(signal.SIGINT, forward)
  try:
   child=subprocess.Popen(sys.argv[3:],env=env)
   rc=child.wait(timeout=float(sys.argv[2]))
@@ -238,6 +256,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
   let sessionId = null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
   let stopRequested = false, signalName = null, parked = false, wakeIdle = null;
   let waitedMs = 0, wakeCount = 0, blockedYield = null, waitState = null, wakeAttempt = null, nudgedPartial = false;
+  let agyQueue = null;
   const parkedMessages = [];
   const stopping = () => stopRequested || Boolean(signalName);
   const pendingYield = () => {
@@ -284,6 +303,46 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     const metadata = { externalWait: waitState, waitMs: waitedMs, wakeCount, ...extra };
     try { patchPidRecord(runId, metadata); } catch { /* ignore */ }
     emitAgyMeta(metadata);
+  };
+  const setAgyQueue = next => {
+    agyQueue = next;
+    try { patchPidRecord(runId, { agyQueue }); } catch { /* ignore */ }
+    emitAgyMeta({ agyQueue });
+  };
+  const handleSeatEvent = line => {
+    if (!line.startsWith(SEAT_PREFIX)) return false;
+    const body = line.slice(SEAT_PREFIX.length).trim();
+    const [kind, ...rest] = body.split(/\s+/);
+    const kv = Object.fromEntries(rest.map(part => {
+      const idx = part.indexOf('=');
+      return idx > 0 ? [part.slice(0, idx), part.slice(idx + 1)] : [part, ''];
+    }));
+    const limit = Number(kv.limit) || agyMaxParallel();
+    if (kind === 'queued') {
+      const reason = `agy 席位已满（${limit}/${limit}），排队等待空闲席位`;
+      setAgyQueue({ waiting: true, limit, since: new Date().toISOString(), reason });
+      try { appendFileSync(progress.logPath, `${fleetEvent('queued', { detail: reason })}\n`); } catch { /* ignore */ }
+      const notice = `[agy] ${reason}（可另派 --to gemini --model apily-neon --xhigh）`;
+      progress.log(notice);
+      if (!process.env.FLEET_DETACHED_RUN_ID) console.error(notice);
+      return true;
+    }
+    if (kind === 'acquired') {
+      const slot = Number(kv.slot);
+      const seatWaitedMs = Number(kv.waitedMs) || 0;
+      const wasWaiting = Boolean(agyQueue?.waiting);
+      if (wasWaiting) {
+        setAgyQueue({ waiting: false, slot, limit, waitedMs: seatWaitedMs });
+        try { appendFileSync(progress.logPath, `${fleetEvent('wake')}\n`); } catch { /* ignore */ }
+        const notice = `[agy] 已取得席位 #${slot + 1}/${limit}（排队 ${(seatWaitedMs / 1000).toFixed(1)}s），开始执行`;
+        progress.log(notice);
+        if (!process.env.FLEET_DETACHED_RUN_ID) console.error(notice);
+      } else {
+        agyQueue = { waiting: false, slot, limit, waitedMs: 0 };
+      }
+      return true;
+    }
+    return false;
   };
   // 优先使用 agy JSON 事件返回的 conversation_id；仅在未收到时回退到启动前后会话列表差集（有歧义不续接）。
   const discoverSession = () => {
@@ -358,9 +417,15 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     for (let turn = 0; ; turn++) {
       if (stopping()) { failed = true; break; }
       const args = buildAgyArgs({ timeout, prompt: nextPrompt, agent, effort, sessionId: resume ? sessionId : null });
-      let turnRaw = '', turnPlain = '', lineBuf = '', turnErr = '';
+      let turnRaw = '', turnPlain = '', lineBuf = '', errLineBuf = '', turnErr = '';
       let structuredResponse = null, sawStructured = false, turnToolSteps = 0;
       interruptedForSay = false;
+      const handleErrLine = line => {
+        if (handleSeatEvent(line)) return;
+        turnErr += (turnErr ? '\n' : '') + line;
+        const safe = redactEvidence(line).trim();
+        if (safe && !/agy 超时/.test(safe)) progress.log(`stderr: ${safe.slice(0, 400)}`);
+      };
       const handleLine = line => {
         const parsed = agent ? parseAgyJsonLine(line) : null;
         if (!parsed) {
@@ -410,14 +475,17 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           for (const line of lines) handleLine(line);
         });
         child.stderr.on('data', chunk => {
-          turnErr += chunk;
-          const safe = redactEvidence(chunk).trim();
-          if (safe && !/agy 超时/.test(safe)) progress.log(`stderr: ${safe.slice(0, 400)}`);
+          errLineBuf += chunk;
+          const lines = errLineBuf.split(/\r?\n/);
+          errLineBuf = lines.pop() ?? '';
+          for (const line of lines) handleErrLine(line);
         });
         child.once('error', error => resolveOutcome({ error }));
         child.once('close', (code, signal) => resolveOutcome({ code, signal }));
       });
       if (agent && lineBuf) handleLine(lineBuf);
+      if (errLineBuf) handleErrLine(errLineBuf);
+      if (agyQueue?.waiting) setAgyQueue({ ...agyQueue, waiting: false });
       activeChild = null;
       inbox.pump();
       const turnOut = agent ? (sawStructured ? (structuredResponse ?? '') : turnPlain) : turnRaw;
@@ -667,6 +735,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       ...(wakeCount ? { wakeCount } : {}),
     }, progress.logPath, inspectGit(cwd, before));
   } finally {
+    if (agyQueue?.waiting) setAgyQueue({ ...agyQueue, waiting: false });
     inbox.stop();
     unhookSignal();
     try { patchPidRecord(runId, { finished: true, finishedAt: new Date().toISOString() }); } catch { /* ignore */ }

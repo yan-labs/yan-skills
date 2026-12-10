@@ -27,7 +27,7 @@
 
 | 命令 | 用途 |
 |---|---|
-| `fleet code brief.md [--sol\|--terra\|--astra] [--review] [--fast\|--no-fast] [--low\|--high\|--xhigh]` | Codex（默认 Terra `xhigh`，详见 [Codex](codex-coding.md)） |
+| `fleet code brief.md [--low\|--high\|--xhigh] [--review] [--cwd dir]` | 默认 `agy`（没额度落到 `apily-neon --xhigh`）；显式 `--terra/--sol/--astra` 走 Codex |
 | `fleet openai` / `fleet haiku\|sonnet\|opus` / `fleet gpt` | OpenAI API / Claude 官方端点 / 托管 GPT |
 | `fleet copy` / `fleet bulk` | `agy` 订阅 CLI 文案与批量（默认 `xhigh`） |
 | `fleet grok` / `fleet grok-cli` / `fleet judge` / `fleet media` | Grok 调研与编码 / JEV 判断 / 托管多模态 |

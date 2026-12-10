@@ -64,7 +64,8 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
       rec = { ...rec, ...finalizeDeadPidRecord(rec.runId, rec) };
     }
     if (rec.finished && (active || Date.now() - Date.parse(rec.finishedAt ?? rec.startedAt) > 86_400_000)) continue;
-    let state = rec.slotRunId && queueRecord(rec.slotRunId)?.state === 'parked' ? 'parked' : 'running';
+    let state = rec.slotRunId && queueRecord(rec.slotRunId)?.state === 'parked' ? 'parked'
+      : rec.agyQueue?.waiting ? 'queued' : 'running';
     if (rec.finished) {
       const log = rec.logPath && existsSync(rec.logPath) ? readFileSync(rec.logPath, 'utf8') : '';
       state = rec.verdict ? rec.verdict === 'ok' ? 'done' : 'failed' : /^\[agent-fleet[^\]]*\] done error\b/m.test(log) ? 'failed' : 'done';
@@ -80,6 +81,7 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
       state,
       logPath: rec.logPath ?? null,
       activeMs: rec.activeMs, waitMs: rec.waitMs, pollCount: rec.pollCount,
+      ...(rec.agyQueue ? { agyQueue: rec.agyQueue } : {}),
       ...(isCodexModel(rec.model) ? { backend: rec.backend, threadId: rec.threadId, sessionId: rec.sessionId,
         steerCount: rec.steerCount, resumeCount: rec.resumeCount, fallbacks: rec.fallbacks,
         low: rec.low, high: rec.high, xhigh: rec.xhigh, max: rec.max, terra: rec.terra, simple: rec.simple, sol: rec.sol, luna: rec.luna, astra: rec.astra, serviceTier: rec.serviceTier, review: rec.review, resumedFrom: rec.resumedFrom } : {}),
@@ -101,7 +103,10 @@ export function statusGroup(row) {
 export function formatStatusHuman(rows) {
   if (rows.length === 0) return '没有运行中的任务。\n';
   const lines = rows.map((r) => {
-    const line = `${r.runId}  ${r.name ?? '(无短名)'}  ${r.model}  ${r.state}  ${r.duration}  cwd=${r.cwd}  report=${r.reportPath ?? '(无)'}  最后心跳=${r.heartbeatAt ?? '(无)'}`;
+    const queueHint = r.state === 'queued' && r.agyQueue?.waiting
+      ? `  排队=agy席位满(${r.agyQueue.limit}/${r.agyQueue.limit})`
+      : '';
+    const line = `${r.runId}  ${r.name ?? '(无短名)'}  ${r.model}  ${r.state}  ${r.duration}  cwd=${r.cwd}  report=${r.reportPath ?? '(无)'}  最后心跳=${r.heartbeatAt ?? '(无)'}${queueHint}`;
     if (r.state !== 'abnormal' && !r.abnormalExit) return line;
     const interrupted = Date.parse(r.heartbeatAt) < Date.parse(r.startedAt) + 600_000;
     return `${line}  异常终止（可能被外部信号杀掉）${interrupted ? `；可能因机器重启/强制休眠中断，可用 fleet resume ${r.runId}` : ''}`;
@@ -216,6 +221,10 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAs
   }
   if (detached?.status === 'running') {
     const state = detachedState(detached);
+    if (state === 'queued' && detached.agyQueue?.waiting && isRecordedProcessAlive(detached.childPid, detached.childCommand)) {
+      const messageId = enqueue();
+      return { runId, delivered: true, ...(messageId ? { messageId } : {}) };
+    }
     if (!['running', 'parked', 'waiting'].includes(state)) return keep(detached);
     if (state === 'parked') {
       const messageId = enqueue();

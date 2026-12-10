@@ -16,31 +16,29 @@ allowed-tools: Bash(fleet-go context*)
 
 ## 派单与验收
 
-1. **提炼目标**：理解意图用当前对话或 Neon；写 brief 和拆解用 Neon、Carbon（`agy`）或 Claude 子代理（`--stage brief`，不派 GPT）。按[许愿提炼](references/wish-distillation.md)写成 3–6 条可实测的终局目标，小而机械的纯发布单用 `--no-ambition` 跳过。
+1. **提炼目标**：理解意图、写 brief 和拆解按 `~/.agent-fleet/README.md` 分工（默认 `agy` 优先，没额度落到 Apily Neon；`--stage brief` 自动选人，不派 GPT）。按[许愿提炼](references/wish-distillation.md)写成 3–6 条可实测的终局目标，小而机械的纯发布单用 `--no-ambition` 跳过。
 2. **选人写 brief**：分工与顺位唯一真源在 `~/.agent-fleet/README.md`（参数速查见[执行者与选人](references/executors.md)），按调遣令看实时可用性，按动作选 `--auth`。正文按[派单纪律](references/dispatch-discipline.md)写一页大白话，`fleet-go new` 自动拼入执行共识、授权块、许愿块与「开工前先看」指针；**派单工具不设拦截**（密钥字面量自动脱敏为 `[REDACTED]` 并提示，`--auth` 只决定写入授权块的内容，调遣令仅影响自动选人与提示）。
 3. **预览并启动**：先 `fleet-go new ... --dry-run` 核对模型、路径与授权，确认后去掉 `--dry-run` 启动。每条后台工具调用只放一条启动命令（`run_in_background:true`，不加 `&`/`nohup`），拿到 `runId` 后按[巡检与换班](references/patrol-and-handoff.md)挂会话巡检；收到 `challenge` 异议在线 ≤10 分钟内用 `fleet say <runId> ... --ask <id>` 裁定。
-4. **验收与收尾**：主会话验收，出问题就地修，往前推进。报告写自然中文，runtime 只读「## 结论」首行开头词（完成 / 部分完成 / 受阻 / 需裁定；复核写可放行 / 不可放行，见 [report-guide](templates/blocks/report-guide.md)）。验收逐条对许愿目标看实测，没达标不算完成，续派换路；独立复核按 `AGENTS.md §4.3` 分档，用 `fleet-go new <名> --for <原单名>` 自动选人（一律新会话，用 Neon、Carbon 或与编码同档的中档 GPT：Terra `xhigh` / Sol `high`，不用贵模型，最多一轮）；未完成续做用 `fleet-go amend <名> "<完整最新口径>" --say`，已出最终报告返修用 `--rework-of <原单名>` 开新单。合回推送后再删本单 worktree 和分支，清理 `/tmp` 与进程；有复发问题按[记忆规范](references/memory.md)原地修机制或规则。
+4. **验收与收尾**：主会话验收，出问题就地修，往前推进。报告写自然中文，runtime 只读「## 结论」首行开头词（完成 / 部分完成 / 受阻 / 需裁定；复核写可放行 / 不可放行，见 [report-guide](templates/blocks/report-guide.md)）。验收逐条对许愿目标看实测，没达标不算完成，续派换路；独立复核按 `AGENTS.md §4.3` 分档，用 `fleet-go new <名> --for <原单名>` 自动选人（一律新会话，agy 优先，没额度落到 Apily Neon `--xhigh`，不用贵模型，最多一轮）；未完成续做用 `fleet-go amend <名> "<完整最新口径>" --say`，已出最终报告返修用 `--rework-of <原单名>` 开新单。合回推送后再删本单 worktree 和分支，清理 `/tmp` 与进程；有复发问题按[记忆规范](references/memory.md)原地修机制或规则。
 
 ## 路由入口
 
-完整分工唯一真源见 `~/.agent-fleet/README.md`，常用 CLI 参数：
+完整分工与顺位唯一真源见 `~/.agent-fleet/README.md`，常用 CLI 参数速查（不点名省略 `--to` 默认按 agy 优先、没额度落到 `apily-neon --xhigh` 自动选，不再自动选 Codex/GPT）：
 
 | 任务 | 参数 |
 |---|---|
-| 编码与修复 | `--to gemini`（agy 优先，用户 2026-12-10 定）；agy 没额度用 `--to gpt`（默认 Terra `xhigh`，复杂重要 `--sol` `high`；fast 默认关）或 `--to gemini --model apily-neon` |
-| 独立复核 | `fleet-go new <名> --for <原单名>`（新会话，用 Neon、Carbon 或中档 GPT Terra `xhigh`/Sol `high`，不用贵模型，最多一轮） |
-| 理解意图 / 写 brief 拆解 | 理解意图：当前对话或 Neon；写 brief/拆解：Neon、Carbon（`agy`）或 Claude 子代理（`--stage brief`，不派 GPT） |
-| 决策方案 / UI | 决策：Neon、Carbon 或再加 Fable/Opus（不用 GPT）；UI：Neon 再 Sonnet（画布由 Haiku 子代理上传） |
-| 文案、Skill 与规则 | `--to gemini`（`agy`，没额度走 Apily `apily-neon`；文案和翻译不用 Carbon；批量 `--bulk`） |
-| 15 分钟巡检 | `fleet-go new <名> --scene snapshot-patrol`（派 Neon，不派 GPT） |
+| 默认任务（编码 / 修复 / 文案 / 决策 / 调研） | 省略 `--to` 或 `--to gemini`（agy 优先，默认并发 10；没额度自动落到 `--model apily-neon --xhigh`；批量 `--bulk`） |
+| 独立复核 | `fleet-go new <名> --for <原单名>`（省 `--to` 自动选新会话：agy → Apily Neon `--xhigh`） |
+| 写 brief / 拆解 | `fleet-go new <名> --stage brief`（省 `--to` 自动选：agy → Apily Neon `--xhigh`） |
+| 15 分钟巡检 | `fleet-go new <名> --scene snapshot-patrol`（省 `--to` 自动选：agy → Apily Neon `--xhigh`） |
 | 视频、图片、社媒调研 | `--to grok`（媒体加 `--make image|video`） |
-| 结构化判断 / OpenAI API | `--to jev`（`fleet judge`）/ `--to openai`（仅用户点名用） |
+| 结构化判断 / 显式点名通道 | `--to jev`（`fleet judge`）/ `--to gpt`、`--to openai`、`--to claude`（仅显式点名用） |
 
 ## 快速派单
 
 ```sh
 printf '%s\n' "## 入口" "仓库: $PWD" "## 许愿目标" "1. 新人只读 README，5 分钟内跑通第一条命令；先实测现在要多久、卡在哪" "## 做到什么算完成" "1. 报告给出实测前后用时与卡点清单" \
-  | fleet-go new inspect-docs --to gpt --auth review --goal "核对文档入口" --action 只读 --body - --dry-run
+  | fleet-go new inspect-docs --auth review --goal "核对文档入口" --action 只读 --body - --dry-run
 ```
 
 ## 监督、插话与清理

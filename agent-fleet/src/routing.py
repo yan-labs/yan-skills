@@ -1,7 +1,8 @@
-"""角色选人顺位（2026-12-06 晚定稿）：
-- 前端（理解意图，或外援写 brief）：Neon（主会话优先自己写 brief，不派 GPT）；
-- 独立复核：一律新会话，优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus；
-- 巡检（含 snapshot-patrol）：Gemini Neon、Gemini（agy）或 Claude Sonnet，不派 GPT。
+"""角色选人顺位（2026-12-10 定稿）：
+- 默认执行（不点名）：agy（--to gemini）优先，agy 没额度自动落到 Apily Neon（--model apily-neon --xhigh），不再自动选 Codex/GPT；
+- 前端（理解意图，或外援写 brief）：agy 优先，没额度落到 Apily Neon，不派 GPT；
+- 独立复核（--for）：一律新会话，agy 优先，没额度落到 Apily Neon，不用 GPT/Fable/Astra/Opus；
+- 巡检（含 snapshot-patrol）：agy 优先，没额度落到 Apily Neon，其次 Claude Sonnet，不派 GPT。
 
 这里只放顺位和判定规则；谁此刻可用由调遣令决定（调用方传入 available），
 模型接入参数以 models.config.json 为准。新增或调整候选只改 CANDIDATES。
@@ -18,19 +19,21 @@ CANDIDATES = {
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
-    'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily'},
-    'neon-kollab': {'label': 'Gemini Neon（Kollab）', 'vendor': 'google', 'to': 'gemini', 'model': 'kollab-gateway-neon', 'channel': 'kollab-gateway'},
+    'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
+    'neon-kollab': {'label': 'Gemini Neon（Kollab）', 'vendor': 'google', 'to': 'gemini', 'model': 'kollab-gateway-neon', 'channel': 'kollab-gateway', 'effort': 'xhigh'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
-# 独立复核主力：优先 Neon，其次中档 GPT（Sol/Terra），不用 Fable/Astra/Opus。
-REVIEW_PRIMARY = ('neon', 'sol', 'terra')
-REVIEW_FALLBACK = ('gemini', 'neon-kollab')
-# 理解意图与外援写 brief：仅 Neon；都不可用由主会话自己做，不派 GPT。
-FRONT = ('neon',)
+# 默认执行（不点名）：agy 优先，没额度落到 Apily Neon（xhigh），不再自动选 Codex/GPT。
+DEFAULT = ('gemini', 'neon', 'neon-kollab')
+# 独立复核主力：一律新会话，agy 优先，没额度落到 Apily Neon，不用 GPT/Fable/Astra/Opus。
+REVIEW_PRIMARY = ('gemini', 'neon')
+REVIEW_FALLBACK = ('neon-kollab',)
+# 理解意图与外援写 brief：agy 优先，没额度落到 Apily Neon；都不可用由主会话自己做，不派 GPT。
+FRONT = ('gemini', 'neon', 'neon-kollab')
 FRONT_VENDORS_EXCLUDED = ('openai',)
-# 巡检：Gemini Neon 或 Claude，不派 GPT。
-PATROL = ('neon', 'gemini', 'sonnet', 'neon-kollab')
+# 巡检：agy 优先，没额度落到 Apily Neon，再 Claude Sonnet，不派 GPT。
+PATROL = ('gemini', 'neon', 'sonnet', 'neon-kollab')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
 ESCALATE_AFTER = 2
@@ -92,15 +95,16 @@ def risk_of(meta, text='', explicit=None):
 
 
 def review_chain(maker, risk='normal', failed_rounds=0, front=None):
-    """复核顺位：一律新会话；优先 Neon，其次中档 GPT（Sol/Terra，优先另一档中档 GPT），不用 Fable/Astra/Opus。
+    """复核顺位：一律新会话；agy 优先，没额度落到 Apily Neon（xhigh），不用 GPT/Fable/Astra/Opus。
     复核者与 maker 只需不同会话，同模型另开会话也允许。"""
     escalated = failed_rounds >= ESCALATE_AFTER
-    gpt_mid = ['terra', 'sol'] if maker == 'sol' else ['sol', 'terra']
-    chain = ['neon', *gpt_mid, *REVIEW_FALLBACK]
+    chain = [*REVIEW_PRIMARY, *REVIEW_FALLBACK]
     return list(dict.fromkeys(chain)), escalated
 
 
 def stage_chain(stage, maker=None, risk='normal', failed_rounds=0, front=None):
+    if stage in (None, 'default'):
+        return list(DEFAULT), False
     if stage == 'brief':
         return list(FRONT), False
     if stage == 'patrol':
@@ -126,13 +130,13 @@ def pick(chain, available):
 
 
 def downgraded(name, stage, risk='normal', escalated=False):
-    """独立复核主力（Neon、Sol、Terra）均不可用而落到备选时，记为降级。"""
+    """独立复核主力（agy、Apily Neon）均不可用而落到备选时，记为降级。"""
     return bool(stage == 'review' and name not in REVIEW_PRIMARY)
 
 
 def explain(stage, name, skipped, *, maker=None, risk=None, risk_reason='', escalated=False, front=None):
     label = CANDIDATES[name]['label']
-    role = {'brief': '前端（理解意图与外援写 brief）', 'review': '独立复核', 'patrol': '巡检'}[stage]
+    role = {None: '默认执行', 'default': '默认执行', 'brief': '前端（理解意图与外援写 brief）', 'review': '独立复核', 'patrol': '巡检'}[stage]
     lines = [f'{role}自动选 {label}。']
     if stage == 'review':
         lines.append(f'原单执行者：{CANDIDATES.get(maker, {}).get("label", maker or "未知")}；风险档：{"高" if risk == "high" else "普通"}（{risk_reason}）。')
@@ -145,5 +149,5 @@ def explain(stage, name, skipped, *, maker=None, risk=None, risk_reason='', esca
     for skipped_name, reason in skipped:
         lines.append(f'跳过 {CANDIDATES[skipped_name]["label"]}：{reason}')
     if downgraded(name, stage, risk or 'normal', escalated):
-        lines.append(f'降级：Neon 与中档 GPT 当前都不可用，改由 {label} 承担。报告里注明这次是降级。')
+        lines.append(f'降级：agy 与 Apily Neon 当前都不可用，改由 {label} 承担。报告里注明这次是降级。')
     return lines

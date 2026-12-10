@@ -1358,6 +1358,12 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     target_to = to or old_to
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
     override = override_order or meta.get('order_override')
+    if not eff_model and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+        auto_neon = default_gemini_model(target_to, eff_model, override)
+        if auto_neon:
+            eff_model = auto_neon
+            if not (low or high or xhigh or max):
+                xhigh = True
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
     fallback = dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
@@ -2787,9 +2793,11 @@ def resolve_stage(args):
             print(f'提示：前端单通常推荐 {front_labels}，已按显式指定继续派发。', file=sys.stderr)
         info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
-        if not stage:
-            raise ValueError('缺少 --to。只有前端单（--stage brief）、复审单（--for <原单名>）和快照巡检（--scene snapshot-patrol）可以省略 --to 自动选人。')
-        chain, info['escalated'] = routing.stage_chain(stage, maker, info['risk'] or 'normal', failed, front)
+        effective_stage = stage or 'default'
+        if not stage and args.model and via_gateway('gemini', args.model):
+            args.to = 'gemini'
+            return info
+        chain, info['escalated'] = routing.stage_chain(effective_stage, maker, info['risk'] or 'normal', failed, front)
         name, skipped = routing.pick(chain, executor_available)
         if not name:
             detail = '；'.join(f'{routing.CANDIDATES[n]["label"]}：{reason}' for n, reason in skipped)
@@ -2804,6 +2812,8 @@ def resolve_stage(args):
             setattr(args, candidate['flag'], True)
         if candidate.get('model'):
             args.model = candidate['model']
+        if candidate.get('effort') == 'xhigh' and not (args.low or args.high or args.xhigh or args.max):
+            args.xhigh = True
     if stage:
         label = {'review': '复审单', 'brief': '前端单', 'patrol': '巡检单'}[stage]
         writes = [a for a in str(args.auth or '').split(',') if a and a not in ('review', 'readonly-web')]
@@ -2820,7 +2830,7 @@ def resolve_stage(args):
             args.review = True
     if explicit:
         return info
-    info['lines'] = routing.explain(stage, name, skipped, maker=maker, risk=info['risk'], risk_reason=info['risk_reason'], escalated=info['escalated'], front=front)
+    info['lines'] = routing.explain(stage or 'default', name, skipped, maker=maker, risk=info['risk'], risk_reason=info['risk_reason'], escalated=info['escalated'], front=front)
     for line in info['lines']:
         print('选人：' + line, file=sys.stderr)
     return info
@@ -2862,7 +2872,11 @@ def new(args, prepare=False):
         resolve_on_mini_location(args)
         args._mini_resolved = True
     rework = apply_rework(args)
-    args.model = args.model or default_gemini_model(args.to, args.model, args.override_order)
+    auto_neon = None if args.model else default_gemini_model(args.to, args.model, args.override_order)
+    if auto_neon:
+        args.model = auto_neon
+        if not (args.low or args.high or args.xhigh or args.max):
+            args.xhigh = True
     stage_info = resolve_stage(args)
     if args.local_reason and args.on != 'local':
         print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
@@ -3368,7 +3382,7 @@ def build_parser():
     p.add_argument('--no-ambition', action='store_true', help='纯机械或单步发布单关闭许愿块')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
-    p.add_argument('--to', choices=PRODUCTS, help='执行者；前端单（--stage brief）、复审单（--for）和快照巡检可省略，按顺位与调遣令自动选')
+    p.add_argument('--to', choices=PRODUCTS, help='执行者；省略时按顺位与调遣令自动选（默认 agy 优先，没额度落到 apily-neon --xhigh）')
     p.add_argument('--stage', choices=routing.STAGES, help='三段式里的角色：brief 前端提炼与写 brief、review 后端复审、patrol 巡检；省略 --to 时据此自动选人')
     p.add_argument('--risk', choices=['high', 'normal'], help='复审风险档；不传则按原单的授权、动作和正文判断')
     p.add_argument('--brief-from', dest='brief_from', help='本单 brief 出自哪张前端单；复审自动选人时会尽量避开它')
@@ -3501,7 +3515,7 @@ def build_parser():
     p.add_argument('--simple', action='store_true')
     p.add_argument('--sol', action='store_true')
     p.add_argument('--on', choices=['mini', 'local'], default=None)
-    p.add_argument('--to', choices=PRODUCTS, default='gpt')
+    p.add_argument('--to', choices=PRODUCTS, default='gemini')
     order.add_parser(sub)
     review_record.add_parser(sub)
     sub.add_parser('team')

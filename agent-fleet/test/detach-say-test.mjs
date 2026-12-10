@@ -73,11 +73,11 @@ const waitFor = async predicate => {
   throw new Error('mock timeout');
 };
 try {
-  run(['code', 'fixture', '--cwd', scratch, '--name', 'outer', '--no-wait']);
+  run(['code', 'fixture', '--terra', '--cwd', scratch, '--name', 'outer', '--no-wait']);
   const outer = states().find(s => s.name === 'outer'); assert(outer);
   await waitFor(() => existsSync(env.TRACE) && readFileSync(env.TRACE, 'utf8').includes('turn/start'));
   const original = JSON.parse(readFileSync(join(scratch, `${outer.runId}.pid.json`), 'utf8'));
-  run(['code', 'nested fixture', '--cwd', scratch, '--name', 'nested', '--no-wait'], { FLEET_DETACHED_RUN_ID: outer.runId });
+  run(['code', 'nested fixture', '--terra', '--cwd', scratch, '--name', 'nested', '--no-wait'], { FLEET_DETACHED_RUN_ID: outer.runId });
   const nested = states().find(s => s.name === 'nested'); assert(nested && nested.runId !== outer.runId);
   await waitFor(() => existsSync(join(scratch, `${nested.runId}.pid.json`)) && JSON.parse(readFileSync(join(scratch, `${nested.runId}.pid.json`), 'utf8')).threadId);
   assert.equal(JSON.parse(readFileSync(join(scratch, `${outer.runId}.pid.json`), 'utf8')).pid, original.pid);
@@ -92,7 +92,7 @@ try {
   assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '嵌套任务要求'));
   // Use the real supervisor, queue and say command while the mock model is parked.
   const local = { FLEET_SLOT_CAPACITY:'1', FLEET_TEST_CLI:cli };
-  run(['code','park fixture','--cwd',scratch,'--name','parked','--no-wait'],local);
+  run(['code','park fixture','--terra','--cwd',scratch,'--name','parked','--no-wait'],local);
   const parked = states().find(s => s.name === 'parked');
   await waitFor(() => existsSync(join(scratch,`${parked.runId}.queue.json`)) && JSON.parse(readFileSync(join(scratch,`${parked.runId}.queue.json`),'utf8')).state === 'parked');
   const waiter = spawn(process.execPath,[cli,'wait',parked.runId],{cwd:scratch,env:{...env,...local},stdio:['ignore','pipe','pipe']});
@@ -104,7 +104,7 @@ try {
   const silent = readFileSync(env.TRACE,'utf8');
   await delay(350);
   assert.equal(readFileSync(env.TRACE,'utf8'),silent,'监督器挂起期零模型请求');
-  run(['code','queued fixture','--cwd',scratch,'--name','behind-park','--no-wait'],local);
+  run(['code','queued fixture','--terra','--cwd',scratch,'--name','behind-park','--no-wait'],local);
   const behind = states().find(s => s.name === 'behind-park');
   await waitFor(() => existsSync(join(scratch,`${behind.runId}.pid.json`)) && JSON.parse(readFileSync(join(scratch,`${behind.runId}.pid.json`),'utf8')).threadId);
   const signal = JSON.parse(run(['asks','--pending'], local)).find(a => a.runId === parked.runId);
@@ -123,10 +123,10 @@ try {
   const traceStart = readFileSync(env.TRACE,'utf8').length;
   const suffix = parkedParent ? '-parked' : '';
   const family = { FLEET_SLOT_CAPACITY:'2', FLEET_TEST_CLI:cli, ASK_GATE:join(scratch,'ask-gate') };
-  run(['code','parent fixture','--cwd',scratch,'--name','ask-parent'+suffix,'--no-wait'],family);
+  run(['code','parent fixture','--terra','--cwd',scratch,'--name','ask-parent'+suffix,'--no-wait'],family);
   const parent = states().find(s => s.name === 'ask-parent'+suffix);
   await waitFor(() => existsSync(join(scratch,`${parent.runId}.pid.json`)) && JSON.parse(readFileSync(join(scratch,`${parent.runId}.pid.json`),'utf8')).activeTurnId);
-  run(['code',parkedParent ? 'delayed child ask fixture' : 'child ask fixture','--cwd',scratch,'--name','ask-child'+suffix,'--no-wait'],{...family,FLEET_DETACHED_RUN_ID:parent.runId});
+  run(['code',parkedParent ? 'delayed child ask fixture' : 'child ask fixture','--terra','--cwd',scratch,'--name','ask-child'+suffix,'--no-wait'],{...family,FLEET_DETACHED_RUN_ID:parent.runId});
   const child = states().find(s => s.name === 'ask-child'+suffix);
   assert.equal(child.parentRunId,parent.runId);
   if (parkedParent) {
@@ -151,7 +151,7 @@ try {
   }
   }
   // A terminal supervisor cannot leave a live park behind for a later run.
-  run(['code','park fixture','--cwd',scratch,'--name','stop-parked','--no-wait'],local);
+  run(['code','park fixture','--terra','--cwd',scratch,'--name','stop-parked','--no-wait'],local);
   const stopParked = states().find(s => s.name === 'stop-parked');
   await waitFor(() => existsSync(join(scratch,`${stopParked.runId}.queue.json`)) &&
     JSON.parse(readFileSync(join(scratch,`${stopParked.runId}.queue.json`),'utf8')).state === 'parked');

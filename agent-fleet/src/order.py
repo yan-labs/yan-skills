@@ -495,12 +495,36 @@ def auto_record(info, now=None, warn=lambda m: print(m, file=sys.stderr)):
     return (f'已记入调遣令：{executor} 停用，有效至 {written.until_raw}' if written else '调遣令已有更强或人工的令，未改。')
 
 
+def default_gemini_route(now=None):
+    """给 fleet code / --to gemini 共用的唯一调遣令判定：
+    gemini-sub 未停用时返回 agy；gemini-sub 停用且 apily 与全局未停用时返回 apily-neon（xhigh）。"""
+    now = now or now_local()
+    try:
+        orders, _ = load(order_path(), now)
+    except (OSError, OrderError, UnicodeDecodeError):
+        return {'route': 'agy', 'model': None, 'effort': None, 'reason': None}
+    sub = orders.get('gemini-sub')
+    if not (sub and sub.active(now) and sub.state == '停用'):
+        return {'route': 'agy', 'model': None, 'effort': None, 'reason': None}
+    for channel in ('apily', '全局'):
+        blocked = orders.get(channel)
+        if blocked and blocked.active(now) and blocked.state == '停用':
+            return {'route': 'agy', 'model': None, 'effort': None, 'reason': None}
+    return {
+        'route': 'apily-neon',
+        'model': 'apily-neon',
+        'effort': 'xhigh',
+        'reason': f'调遣令停用 gemini-sub（有效至 {sub.until_raw or NO_LIMIT}）',
+    }
+
+
 # ---- 命令行 ----
 
 def add_parser(sub):
     p = sub.add_parser('order', help='调遣令：show / set / clear / auto')
     ops = p.add_subparsers(dest='order_action', required=True)
     ops.add_parser('show')
+    ops.add_parser('default-gemini', help='输出 agy/apily-neon 自动路由 JSON')
     s = ops.add_parser('set')
     s.add_argument('executor')
     s.add_argument('state', choices=STATES)
@@ -515,6 +539,8 @@ def main(args):
     if args.order_action == 'show':
         pull_for_show(order_path())
         print(show_text())
+    elif args.order_action == 'default-gemini':
+        print(json.dumps(default_gemini_route(), ensure_ascii=False))
     elif args.order_action == 'set':
         order = set_order(args.executor, args.state, args.until, args.reason)
         print(f'已写入：{order.executor} {order.state} 有效至 {order.until_raw}')

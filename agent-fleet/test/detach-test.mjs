@@ -97,7 +97,8 @@ function cliRun(args, extra={}) {
 }
 const state = id => JSON.parse(readFileSync(join(runs,`${id}.json`),'utf8'));
 async function launch(command='code', extra={}, prefix=[]) {
-  const args=command==='code' ? ['code','stub brief','--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
+  const hasCodexTier = prefix.some(a => ['--terra','--simple','--sol','--luna','--astra'].includes(a));
+  const args=command==='code' ? ['code','stub brief',...(hasCodexTier ? [] : ['--terra']),'--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
   const start=Date.now();const out=await cliRun([...args,...prefix,'--detach','--no-wait'],extra);
   assert.equal(out.code,0,out.stderr);assert(Date.now()-start < launchTimeoutMs, 'launcher within configured time limit');
   const id=out.stdout.match(/runId: (.+)/)[1];
@@ -125,7 +126,7 @@ const existingId = await launch('code', {}, ['--review', '--report', fallbackPat
 assert.equal((await cliRun(['wait', existingId])).code, 0);
 assert.match(readFileSync(fallbackPath, 'utf8'), /^existing report[\s\S]*残留清单：/);
 const attachedPath = join(scratch, 'attached-report.md');
-const attachedResult = await cliRun(['code', 'test', '--cwd', scratch, '--attach', '--review', '--report', attachedPath]);
+const attachedResult = await cliRun(['code', 'test', '--terra', '--cwd', scratch, '--attach', '--review', '--report', attachedPath]);
 assert.equal(attachedResult.code, 0, attachedResult.stderr);
 assert.match(readFileSync(attachedPath, 'utf8'), /stub completed/);
 assert.match(attachedResult.stdout, /REPORT 由 result 回填/);
@@ -332,13 +333,13 @@ assert.equal(orphanWait.code,1);assert.match(orphanWait.stdout,/心跳异常/);a
 // 仅清理本测试主动杀监督器后留下的测试执行组。
 assert.equal((await cliRun(['stop',abnormal])).code,0);
 assert.equal(state(abnormal).status,'stopped');assert(!alive(abnormalRec.childPid));
-const front=await cliRun(['code','stub brief','--cwd',scratch,'--json','--attach']);assert.equal(front.code,0);assert.equal(JSON.parse(front.stdout).verdict,'ok');
+const front=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--json','--attach']);assert.equal(front.code,0);assert.equal(JSON.parse(front.stdout).verdict,'ok');
 
 // 默认 launcher 阻塞，保持 JSON/全文简报，并覆盖快捷别名与批量路径。
 const briefFile=join(scratch,'default-brief.md');
 writeFileSync(briefFile,'归类：(a) 默认桩任务\nREPORT: '+join(scratch,'report.md')+'\n完成桩任务');
 const started=Date.now();
-const defaultRun=await cliRun(['code',briefFile,'--cwd',scratch,'--json','--no-continue'],{FLEET_TEST_SLEEP:'2'});
+const defaultRun=await cliRun(['code',briefFile,'--terra','--cwd',scratch,'--json','--no-continue'],{FLEET_TEST_SLEEP:'2'});
 assert.equal(defaultRun.code,0,defaultRun.stderr);assert(Date.now()-started>=2000);
 assert.equal(JSON.parse(defaultRun.stdout).verdict,'ok');
 const defaultId=JSON.parse(defaultRun.stdout).logPath.split('/').pop().slice(0,-4);
@@ -361,15 +362,15 @@ assert.notEqual(state(batchId).brief[0].resultPath,state(batchId).brief[1].resul
 assert.equal((await cliRun(['wait',batchId])).code,0);
 // 显式 no-wait 无需 detach；默认失败返回 verdict 对应非零。
 instant=Date.now();
-const noWait=await cliRun(['code','stub brief','--cwd',scratch,'--name','no-wait-only','--no-wait'],{FLEET_TEST_SLEEP:'3'});
+const noWait=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--name','no-wait-only','--no-wait'],{FLEET_TEST_SLEEP:'3'});
 assert.equal(noWait.code,0);assert(Date.now()-instant<launchTimeoutMs);
 assert.equal(state(noWait.stdout.match(/runId: (.+)/)[1]).status,'running');
 assert.equal((await cliRun(['wait','no-wait-only'])).code,0);
-const defaultFail=await cliRun(['code','stub brief','--cwd',scratch,'--expect-changes']);
+const defaultFail=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--expect-changes']);
 assert.equal(defaultFail.code,1);assert.match(defaultFail.stdout,/verdict: suspect/);
 // attach 仍在派发者进程组，无监督状态，杀整组会结束桩及子孙。
 const attachPids=join(scratch,'attach-pids');
-const attached=spawn(process.execPath,[cli,'code','stub brief','--cwd',scratch,'--attach'],{detached:true,stdio:'ignore',env:{...env,FLEET_TEST_SLEEP:'60',FLEET_TEST_PIDS:attachPids}});
+const attached=spawn(process.execPath,[cli,'code','stub brief','--terra','--cwd',scratch,'--attach'],{detached:true,stdio:'ignore',env:{...env,FLEET_TEST_SLEEP:'60',FLEET_TEST_PIDS:attachPids}});
 for(let i=0;i<100&&!existsSync(attachPids);i++)await sleep(50);
 const attachIds=readFileSync(attachPids,'utf8').trim().split(' ').map(Number);
 const attachPgids=execFileSync('ps',['-o','pgid=','-p',[attached.pid,...attachIds].join(',')],{encoding:'utf8'}).trim().split(/\s+/).map(Number);
@@ -406,7 +407,7 @@ for (const [label, marker, warned] of [
   const outPath=join(scratch,`orphan-${label}.out`), errPath=join(scratch,`orphan-${label}.err`);
   const orphanEnv={...env,...marker,FLEET_NODE:process.execPath,FLEET_CLI:cli,FLEET_CWD:scratch,
     FLEET_OUT:outPath,FLEET_ERR:errPath,FLEET_NAME:`orphan-${label}`,FLEET_TEST_SLEEP:'15'};
-  const shell=spawn('/bin/sh',['-c','"$FLEET_NODE" "$FLEET_CLI" code fixture --cwd "$FLEET_CWD" --name "$FLEET_NAME" > "$FLEET_OUT" 2> "$FLEET_ERR" &'],{env:orphanEnv,stdio:'ignore'});
+  const shell=spawn('/bin/sh',['-c','"$FLEET_NODE" "$FLEET_CLI" code fixture --terra --cwd "$FLEET_CWD" --name "$FLEET_NAME" > "$FLEET_OUT" 2> "$FLEET_ERR" &'],{env:orphanEnv,stdio:'ignore'});
   await new Promise((resolve,reject)=>{shell.once('error',reject);shell.once('close',resolve);});
   await sleep(2200);
   let row;
@@ -434,7 +435,7 @@ for (const [label, marker, warned] of [
   for (let i=0; i<100 && !/verdict: ok/.test(readFileSync(outPath,'utf8')); i++) await sleep(50);
   assert.match(readFileSync(outPath,'utf8'),/verdict: ok/,'launcher still prints original summary');
 }
-const normalGuard=await cliRun(['code','fixture','--cwd',scratch,'--name','normal-guard'],{CLAUDECODE:'1',FLEET_TEST_SLEEP:'3'});
+const normalGuard=await cliRun(['code','fixture','--terra','--cwd',scratch,'--name','normal-guard'],{CLAUDECODE:'1',FLEET_TEST_SLEEP:'3'});
 assert.equal(normalGuard.code,0);assert.equal(normalGuard.stderr,'','normal parent has no added output');
 const normalRow=JSON.parse((await cliRun(['status','--json'])).stdout).find(r=>r.name==='normal-guard');
 assert(!Object.hasOwn(normalRow,'launchDetached'));assert(!readFileSync(normalRow.logPath,'utf8').includes('检测到脱离启动'));
@@ -507,7 +508,7 @@ else {
  writeFileSync(process.env.AGENT_FLEET_RUNS_DIR+'/'+id+'.started','yes');
  while(!existsSync(process.env.AGENT_FLEET_RUNS_DIR+'/'+id+'.release')) await new Promise(r=>setTimeout(r,30));
  if(process.argv[2]==='parent') {
-   const child=spawn(process.execPath,[${JSON.stringify(cli)},'code','child fixture','--cwd',${JSON.stringify(scratch)},'--no-continue',...(process.argv.includes('attach')?['--attach']:[])],{env:{...process.env,...${JSON.stringify({FLEET_CODEX_BIN:stub,FLEET_CODEX_BACKEND:'exec',FLEET_NO_ARCHIVE_SWEEP:'1',FLEET_TEST_PIDS:join(scratch,'parent-child-pids'),FLEET_TEST_RESULT:join(scratch,'parent-child-result'),FLEET_TEST_SLEEP:'0.1',FLEET_TEST_EXIT:'0'})},AGENT_FLEET_RUNS_DIR:process.env.AGENT_FLEET_RUNS_DIR,FLEET_SLOT_CAPACITY:'1',FLEET_DETACHED_RUN_ID:id,FLEET_SLOT_RUN_ID:id}});
+   const child=spawn(process.execPath,[${JSON.stringify(cli)},'code','child fixture','--terra','--cwd',${JSON.stringify(scratch)},'--no-continue',...(process.argv.includes('attach')?['--attach']:[])],{env:{...process.env,...${JSON.stringify({FLEET_CODEX_BIN:stub,FLEET_CODEX_BACKEND:'exec',FLEET_NO_ARCHIVE_SWEEP:'1',FLEET_TEST_PIDS:join(scratch,'parent-child-pids'),FLEET_TEST_RESULT:join(scratch,'parent-child-result'),FLEET_TEST_SLEEP:'0.1',FLEET_TEST_EXIT:'0'})},AGENT_FLEET_RUNS_DIR:process.env.AGENT_FLEET_RUNS_DIR,FLEET_SLOT_CAPACITY:'1',FLEET_DETACHED_RUN_ID:id,FLEET_SLOT_RUN_ID:id}});
    let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
    const code=await new Promise(r=>child.once('close',r));
    writeFileSync(process.env.AGENT_FLEET_RUNS_DIR+'/'+id+'.child-result',JSON.stringify({code,output}));
@@ -590,7 +591,7 @@ else {
       const id=await start(name,[],null,'mini','mock',name,5,identity);readers.push(id);
       await until(()=>began(id),'readonly starts despite FIFO/full slots');assert.equal(queueRecord(id).readonly,true);
     }
-    const frontRead=await cliRun(['code','read fixture','--review','--attach','--json','--cwd',scratch],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_SESSION:'priority-thread'});
+    const frontRead=await cliRun(['code','read fixture','--terra','--review','--attach','--json','--cwd',scratch],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_SESSION:'priority-thread'});
     assert.equal(frontRead.code,0,frontRead.stderr);
     const readId=JSON.parse(frontRead.stdout).logPath.split('/').pop().slice(0,-4);
     for(const mode of ['--attach','--no-wait']) {
@@ -672,7 +673,7 @@ with mini.parent_slot_released():
     release(first); release(second); await waitDetached(first); await waitDetached(second);
     const separate=await start('separate',[join(scratch,'repo-wt','separate')]);
     await until(()=>began(separate),'independent worktree starts');release(separate);await waitDetached(separate);
-    const frontCollision=await cliRun(['code',join(queueRuns,'writer.brief.md'),'--cwd',scratch,'--attach'],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5'});
+    const frontCollision=await cliRun(['code',join(queueRuns,'writer.brief.md'),'--terra','--cwd',scratch,'--attach'],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5'});
     assert.equal(frontCollision.code,1);assert.match(frontCollision.stderr,/任务名或报告与运行中任务冲突/);
     const after=await start('after',[join(scratch,'repo','src')],'writer');
     assert.equal(queueRecord(after).state,'queued');assert(!began(after));
@@ -685,7 +686,7 @@ with mini.parent_slot_released():
     for(let i=0;i<5;i++) occupied.push(await start('attach-slot-'+i));
     for(const id of occupied) await until(()=>began(id),'attach slots occupied');
     const attachPids=join(scratch,'queued-attach-pids');
-    const attachedResult=cliRun(['code',attachBrief,'--cwd',scratch,'--attach','--no-continue','--json'],{
+    const attachedResult=cliRun(['code',attachBrief,'--terra','--cwd',scratch,'--attach','--no-continue','--json'],{
       AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_PIDS:attachPids,FLEET_TEST_SLEEP:'2'});
     let attachedId;
     await until(()=>{

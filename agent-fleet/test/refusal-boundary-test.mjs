@@ -226,7 +226,7 @@ try {
     const file = join(scratch, `brief-${seq++}.md`);
     const text = `REPORT: ${ctx.report}\n${body}`;
     writeFileSync(file, text);
-    const r = spawnSync(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'code', file, '--attach', '--no-continue', '--cwd', scratch, ...extra],
+    const r = spawnSync(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'code', file, '--terra', '--attach', '--no-continue', '--cwd', scratch, ...extra],
       { env: { ...process.env, FLEET_CODEX_BIN: mock }, encoding: 'utf8', timeout: 60000 });
     return { ...r, text, trace: readTrace(ctx.trace) };
   };

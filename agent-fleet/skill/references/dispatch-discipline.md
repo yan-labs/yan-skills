@@ -35,7 +35,7 @@
 - **可预见的环境缺口**：正文直接写「缺 X 自己装/先开日志，不算受阻」；只读进生产容器只用 `cat`/`ls`/`/proc` 等不落盘命令，不启 `jshell`/`jcmd`/REPL。
 - **等独立复核**：先 `fleet review-request` 登记仓库与候选 SHA，再 `fleet park --until review --say "..."`，派单方带 `--review-request-id --candidate-sha --for` 启动复核。
 - **续做、返修与口径**：未完成单续做用 `fleet-go amend <名> "<完整最新口径>" --say`（整节覆盖「当前有效口径」，旧节含手写 `主线裁定`/`当前有效口径` 自动归档到 `.brief.history.md`；不靠口径扩权）。已出最终报告的单返修建议开新单：`fleet-go new <新名> --rework-of <原单名> --goal "<完整返修要求>"`（在已结案原单上 `amend`/`relaunch` 会打一行提示）。
-- **拒做或零工具停手**：先读日志和原话区分真安全红线与技术退出。真红线交派单方裁定；其余一律关旧会话开新会话重派（`--rework-of` 或 `relaunch`），先提高思考档，再升级模型（Terra 换 Sol），还不行换 Neon。非总管单首轮零工具停手后监督器会自动新开会话重试一次，二次仍零工具记疑似拒做；`fleet refusals --date YYYY-MM-DD` 查当日拒做与疑似拒做。
+- **拒做或零工具停手**：先读日志和原话区分真安全红线与技术退出。真红线交派单方裁定；其余一律关旧会话开新会话重派（`--rework-of` 或 `relaunch`），先提高思考档，还不行在 `agy` 和 Apily Neon 之间换。非总管单首轮零工具停手后监督器会自动新开会话重试一次，二次仍零工具记疑似拒做；`fleet refusals --date YYYY-MM-DD` 查当日拒做与疑似拒做。
 
 ## 发布、灰度与开关止损闸门
 

@@ -18,20 +18,21 @@ spec.loader.exec_module(fallback)
 class Handoff(unittest.TestCase):
     def setUp(self):
         self.now = datetime.datetime.now().astimezone()
-        self.orders = {name: order.Order(name, '正常', order.NO_LIMIT, '', self.now) for name in ['全局', 'apily', 'codex']}
+        self.orders = {name: order.Order(name, '正常', order.NO_LIMIT, '', self.now) for name in ['全局', 'apily', 'kollab-gateway', 'gemini-sub', 'codex']}
         self.rec = {'runId':'first','status':'failed','taskId':'new','briefPath':'/fixture/brief.md','firstAttemptId':'attempt','firstTaskAdmission':True,'admissionReleased':True,'brief':{'firstRequest402':True,'toolCalls':0},'failureSignal':{'code':'quota','httpStatus':402,'source':'run-task'}}
         self.meta = {'task_id':'new','attemptId':'attempt','first_attempt_id':'attempt','to':'gemini','model':'apily-neon','review':True}
         self.rec['firstRoute'] = self.meta.copy()
     def pick(self):
         return fallback.select(self.rec, self.meta, [self.rec], self.orders, self.now)
     def test_success_and_order(self):
-        self.assertEqual(self.pick()['flag'], 'sol')
-        self.orders['codex'].state = '停用'
+        self.assertEqual(self.pick()['model'], 'kollab-gateway-neon')
+        self.orders['kollab-gateway'].state = '停用'
         self.assertIsNone(self.pick())
-        del self.orders['codex']
+        del self.orders['kollab-gateway']
         self.assertIsNone(self.pick())
     def test_patrol_claude_api_order(self):
         self.meta.update(review=False, stage='patrol')
+        self.orders['kollab-gateway'].state = '停用'
         for channel in ('claude-sub', 'claude-api'):
             self.orders[channel] = order.Order(channel, '正常', order.NO_LIMIT, '', self.now)
         self.assertEqual(self.pick()['tier'], 'sonnet')
@@ -52,14 +53,15 @@ class Handoff(unittest.TestCase):
             (runs / (self.rec['runId'] + '.json')).write_text(json.dumps(self.rec))
             brief.with_suffix('.json').write_text(json.dumps(self.meta))
             orderfile = rootdir / 'order.md'
-            orderfile.write_text('| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| codex | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n')
+            orderfile.write_text('| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| kollab-gateway | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n')
             with patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR':str(runs), 'AGENT_FLEET_ORDER_FILE':str(orderfile)}), patch.object(fallback.subprocess, 'run') as launch:
                 launch.return_value.returncode = 0
                 fallback.main(self.rec['runId'])
                 args = launch.call_args.args[0]
                 self.assertIn('relaunch', args)
-                self.assertEqual(args[args.index('--to')+1], 'gpt')
-                self.assertIn('--sol', args)
+                self.assertEqual(args[args.index('--to')+1], 'gemini')
+                self.assertEqual(args[args.index('--model')+1], 'kollab-gateway-neon')
+                self.assertIn('--xhigh', args)
                 fallback.main(self.rec['runId'])
                 self.assertEqual(launch.call_count, 1)
                 marker = json.loads((runs / (self.rec['runId'] + '.auto-fallback')).read_text())

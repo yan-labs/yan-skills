@@ -4,9 +4,9 @@
 
 ## 执行者与档位
 
-`new` 用 `--to gpt|openai|claude|grok|gemini|jev` 指定执行者。三类角色可省略 `--to`，由 `fleet-go` 按[执行者与选人](executors.md)和调遣令自动选：前端单 `--stage brief`（Neon，不派 GPT）、独立复核 `--for <原单名>`（一律新会话，Neon → 与编码同档的中档 GPT Terra `xhigh`/Sol `high`，不用贵模型，`--risk high|normal` 调档）、快照巡检 `--scene snapshot-patrol`（15 分钟巡检优先 Neon，不派 GPT）。执行单可用 `--brief-from <前端单名>` 关联出处。
+`new` 省略 `--to` 时按[执行者与选人](executors.md)和调遣令自动选人（默认 `agy` 优先，没额度自动落到 `apily-neon --xhigh`，不再自动选 Codex/GPT），覆盖普通不点名任务、前端单 `--stage brief`、独立复核 `--for <原单名>`（一律新会话，不用贵模型，`--risk high|normal` 调档）、快照巡检 `--scene snapshot-patrol`。显式指定可用 `--to gemini|gpt|openai|claude|grok|jev`。执行单可用 `--brief-from <前端单名>` 关联出处。
 
-GPT 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）互斥，fast 默认关（`--fast`/`--no-fast`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档（`agy` 默认 `xhigh`，Neon 默认 `high`）。Claude 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；Gemini 批量 `--bulk`，文案 `--type copy`，`agy` 停用时 `--to gemini` 自动走 `apily-neon`（独立通道 `apily`）。`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
+Gemini `agy` 默认并发 10（`FLEET_AGY_MAX_PARALLEL`，满席位排队并在 `fleet status` 显示 `queued`）、默认 `xhigh`；批量 `--bulk`，文案 `--type copy`；`agy` 停用时自动改走 `apily-neon --xhigh`（独立通道 `apily`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档。显式 `--to gpt` 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）互斥，fast 默认关（`--fast`/`--no-fast`）。Claude 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
 
 ## 授权与动作
 
@@ -31,7 +31,7 @@ GPT 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）�
 `--dry-run` 预览 brief（stderr 输出样板占比、将执行命令与提示）；`--no-launch` 只落盘；`fleet-go lint` 补全归类/REPORT 并自动脱敏密钥字面量；`fleet-go batch` 输出路径重叠矩阵。下面示例供测试读取：
 
 ```sh
-fleet-go new inspect-docs --to gpt --auth review --goal "核对文档入口" --action 只读 --body - --dry-run <<'BRIEF'
+fleet-go new inspect-docs --auth review --goal "核对文档入口" --action 只读 --body - --dry-run <<'BRIEF'
 ## 入口
 仓库: /tmp
 ## 做到什么算完成
