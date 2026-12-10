@@ -108,8 +108,12 @@ def reconcile(db, root, now):
         entries = list(os.scandir(root))
     except OSError:
         entries = []
+    asks_seen_runs = set()
     for entry in entries:
         name = entry.name
+        if name.endswith('.asks-seen') and not name.startswith('.'):
+            asks_seen_runs.add(name[:-len('.asks-seen')])
+            continue
         if not name.endswith('.json') or name.startswith('.'):
             continue
         is_attach = name.startswith('attach-') and name.endswith('.queue.json')
@@ -145,7 +149,7 @@ def reconcile(db, root, now):
                 _IGNORED_TERMINAL[name] = sig
     for run, row in known.items():
         if row['state'] in store['TERMINAL']:
-            if RUN_ID.fullmatch(run) and run not in ('.', '..') and (root / (run + '.asks-seen')).exists():
+            if run in asks_seen_runs and RUN_ID.fullmatch(run) and run not in ('.', '..'):
                 with db:
                     store['legacy_asks'](db, root, run)
             continue
@@ -305,10 +309,9 @@ def patrol(db, root, now, reviews=None):
     if 'evidence_summary' not in columns:
         db.execute('ALTER TABLE patrol ADD COLUMN evidence_summary TEXT')
     rows = []
-    for row in db.execute("SELECT id,state,seat,progress FROM runs ORDER BY id").fetchall():
+    active_slots = ','.join('?' * len(store['ACTIVE']))
+    for row in db.execute(f"SELECT id,state,seat,progress FROM runs WHERE state IN ({active_slots}) ORDER BY id", store['ACTIVE']).fetchall():
         with db:
-            if row['state'] not in store['ACTIVE']:
-                continue
             run = row['id']
             if not RUN_ID.fullmatch(run) or run in ('.', '..'):
                 continue
