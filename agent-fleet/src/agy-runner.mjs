@@ -1,13 +1,19 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareCopyPrompt } from './copy-voice.mjs';
 import { createProgress } from './progress.mjs';
 import { writeResultFile, snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
-import { writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
+import { patchPidRecord, readPidRecord, writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
 import { ensureInbox, watchInbox } from './inbox.mjs';
+import { onProcessSignal } from './signals.mjs';
+import { readYield } from './yield.mjs';
+import { parkSdkTurn } from './sdk-park.mjs';
+import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
+import { acceptanceResult, conclusionLine } from './verdict.mjs';
+import { fleetEvent } from './timeline.mjs';
 import {
   classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
@@ -173,60 +179,87 @@ export function listAgyConversations(bin = resolveAgyBin()) {
   } catch { return new Set(); }
 }
 
-export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = false, taskType }) {
-  const prepared = agent
-    ? `在当前隔离工作区执行任务，不提交、不推送。\n\n${prompt}`
-    : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
+/** 仅识别 agy 明确的会话缺失/不可恢复错误，绝不把额度、登录、地区、网络或模型请求错误误判成会话丢失。 */
+export function isMissingAgyConversation(errText, sessionId = null) {
+  const text = String(errText || '');
+  if (!text.trim()) return false;
+  const sig = classifyAgyFailureChannel(text, { exitCode: 1 });
+  if (['quota', 'auth', 'env-location', 'network', 'timeout'].includes(sig.code)) return false;
+  const escaped = sessionId ? String(sessionId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : null;
+  if (escaped && new RegExp(`(?:conversation|session)[^\\r\\n]{0,40}${escaped}[^\\r\\n]{0,40}(?:not found|does not exist|missing|expired|unavailable|corrupt|invalid|cannot be resumed)`, 'i').test(text)) {
+    return true;
+  }
+  return /(?:conversation|session)\s+(?:"[^"]+"\s+|'[^']+'\s+)?(?:not found|does not exist|missing|expired|corrupt(?:ed)?)|(?:failed to (?:load|resume|restore|open)|cannot resume|unable to (?:load|resume))\s+(?:the\s+)?(?:conversation|session)|no conversation found/i.test(text);
+}
+
+function readOptionalText(cwd, path) {
+  if (!path) return '';
+  try { return readFileSync(resolve(cwd, path), 'utf8'); } catch { return ''; }
+}
+
+const changedText = (current, initial) => (current === initial ? '' : current);
+
+function buildParkCheckpoint({ assistant, checkpoint, report }) {
+  const excerpt = value => redactEvidence(value).trim().slice(-4000);
+  return [
+    assistant && `停靠前最后一回合回复：\n${excerpt(assistant)}`,
+    checkpoint && `本次运行更新过的交接单（需核对时效）：\n${excerpt(checkpoint)}`,
+    report && `本次运行更新过的报告（需核对时效）：\n${excerpt(report)}`,
+  ].filter(Boolean).join('\n\n') || '没有可用的进展摘要；从已有产物和外部状态查起，不从头重跑。';
+}
+
+function buildCheckpointContinuationPrompt(basePrompt, checkpoint, wakePrompt, laterReplies = []) {
+  const updates = laterReplies.length ? `\n\n随后插话：\n${laterReplies.join('\n\n')}` : '';
+  return `${basePrompt}\n\n会话记录不可用，以下是截至停靠回合的检查点。沿用原授权；先核对已有产物与外部操作状态，不要重做已完成或在途的操作。\n${checkpoint}\n\n本次唤醒：\n${wakePrompt}${updates}`;
+}
+
+const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
+
+export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = false, taskType, reportPath, attachedRunId }) {
   const timeout = agyTimeout({ agent, taskType });
   const before = snapshotGit(cwd);
-  const progress = createProgress({ quiet: true, label: 'agy' });
+  const progress = createProgress({ quiet: true, label: 'agy', attachedRunId });
   const runId = runIdFromLogPath(progress.logPath);
+  const fleetPark = Boolean(agent && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
+  const effectiveReportPath = reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim() ?? null;
+  const prepared = agent
+    ? (fleetPark
+      ? `在当前隔离工作区执行任务，不提交、不推送。\n${AGY_WAIT_RULE}\n\n${prompt}`
+      : `在当前隔离工作区执行任务，不提交、不推送。\n\n${prompt}`)
+    : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
   try { ensureInbox(runId); } catch { /* ignore */ }
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
+  const readReport = () => readOptionalText(cwd, effectiveReportPath);
+  const checkpointPath = effectiveReportPath && effectiveReportPath.replace(/\.md$/i, '') + '.checkpoint.md';
+  const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
+  const initialReport = fleetPark ? readReport() : '';
+  const nudgePartial = Boolean(fleetPark && effectiveReportPath && process.env.FLEET_NO_CONTINUE !== '1');
   let sessionId = null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
+  let stopRequested = false, signalName = null, parked = false, wakeIdle = null;
+  let waitedMs = 0, wakeCount = 0, blockedYield = null, waitState = null, wakeAttempt = null, nudgedPartial = false;
+  const parkedMessages = [];
+  const stopping = () => stopRequested || Boolean(signalName);
+  const pendingYield = () => {
+    const entry = fleetPark ? readYield(runId) : null;
+    return entry && !entry.resolvedAt ? entry : null;
+  };
+  const idle = async (ms, probe) => {
+    const controller = probe && new AbortController();
+    let timer;
+    const woken = new Promise(resolveIdle => {
+      wakeIdle = () => resolveIdle(null);
+      timer = setTimeout(wakeIdle, Math.min(ms, 2147483647));
+    });
+    try {
+      return await (probe ? Promise.race([woken, probe(controller.signal)]) : woken);
+    } finally {
+      clearTimeout(timer);
+      wakeIdle = null;
+      controller?.abort();
+    }
+  };
   const known = agent ? listAgyConversations() : new Set();
-  const setSession = id => {
-    if (!id) return sessionId;
-    const normalized = String(id).toLowerCase();
-    if (sessionId !== normalized) {
-      sessionId = normalized;
-      record(false);
-    }
-    return sessionId;
-  };
-  // 优先使用 agy JSON 事件返回的 conversation_id；仅在未收到时回退到启动前后会话列表差集（有歧义不续接）。
-  const discoverSession = () => {
-    if (sessionId || !agent) return sessionId;
-    const fresh = [...listAgyConversations()].filter(id => !known.has(id));
-    if (fresh.length === 1) return setSession(fresh[0]);
-    return sessionId;
-  };
-  const record = finished => writePidRecord(runId, {
-    pid: process.pid, command: processCommand(process.pid), model: 'agy', cwd, startedAt,
-    logPath: progress.logPath, sessionId, finished,
-  });
-  const maybeInterruptUrgent = () => {
-    if (!agent || !urgentPending || !activeChild || interruptedForSay) return;
-    if (!discoverSession()) return;
-    // 仅标紧急的插话发 SIGINT 让 agy 优雅结束当前回合并保存会话，绝不在命令运行时强杀进程树。
-    interruptedForSay = true;
-    urgentPending = false;
-    progress.log(`[agy] 紧急插话触发 SIGINT（conversation=${sessionId}）`);
-    activeChild.kill('SIGINT');
-  };
-  record(false);
-  const inbox = watchInbox(runId, entry => {
-    if (entry.type !== 'say' || !entry.text) return;
-    const urgent = isUrgentSay(entry);
-    pendingSay = pendingSay ? `${pendingSay}\n${entry.text}` : entry.text;
-    progress.log(`收到${urgent ? '紧急' : ''}插话${urgent ? '' : '（将在当前回合结束后投递）'}：${redactEvidence(entry.text)}`);
-    if (urgent) {
-      urgentPending = true;
-      maybeInterruptUrgent();
-    }
-  });
-  let stdout = '', stderr = '', failed = false, exitCode = null;
   const toolSteps = new Set();
   let anonToolSteps = 0, sawStructuredAny = false;
   const isAgyToolStep = stepType => /^tool(?:_call|_use)?$/i.test(String(stepType || '').trim());
@@ -236,15 +269,97 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     const payload = { ...(Number.isFinite(tc) ? { toolCalls: tc } : {}), ...extra };
     if (Object.keys(payload).length) process.send?.({ agyMetadata: payload });
   };
+  const setSession = id => {
+    if (!id) return sessionId;
+    const normalized = String(id).toLowerCase();
+    if (sessionId !== normalized) {
+      sessionId = normalized;
+      try { patchPidRecord(runId, { sessionId }); } catch { /* ignore */ }
+      emitAgyMeta({ sessionId });
+    }
+    return sessionId;
+  };
+  const setWaitState = (waiting, reason = null, extra = {}) => {
+    waitState = { waiting, reason };
+    const metadata = { externalWait: waitState, waitMs: waitedMs, wakeCount, ...extra };
+    try { patchPidRecord(runId, metadata); } catch { /* ignore */ }
+    emitAgyMeta(metadata);
+  };
+  // 优先使用 agy JSON 事件返回的 conversation_id；仅在未收到时回退到启动前后会话列表差集（有歧义不续接）。
+  const discoverSession = () => {
+    if (sessionId || !agent) return sessionId;
+    const fresh = [...listAgyConversations()].filter(id => !known.has(id));
+    if (fresh.length === 1) return setSession(fresh[0]);
+    return sessionId;
+  };
+  const maybeInterruptUrgent = () => {
+    if (!agent || !urgentPending || !activeChild || interruptedForSay) return;
+    if (!discoverSession()) return;
+    // 仅标紧急的插话发 SIGINT 让 agy 优雅结束当前回合并保存会话，绝不在命令运行时强杀进程树。
+    interruptedForSay = true;
+    urgentPending = false;
+    progress.log(`[agy] 紧急插话触发 SIGINT（conversation=${sessionId}）`);
+    activeChild.kill('SIGINT');
+  };
+  writePidRecord(runId, {
+    pid: process.pid, command: processCommand(process.pid), model: 'agy', cwd, startedAt,
+    logPath: progress.logPath, sessionId, finished: false,
+  });
+  const unhookSignal = onProcessSignal(name => {
+    if (signalName) return;
+    const rec = runId ? readPidRecord(runId) : null;
+    const fromOurStop = stopRequested || rec?.stopRequested || rec?.stopSignal;
+    if (fromOurStop) stopRequested = true;
+    else {
+      signalName = name;
+      progress.log(`被外部信号 ${name} 终止`);
+    }
+    wakeIdle?.();
+    if (activeChild) {
+      try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+  });
+  const inbox = watchInbox(runId, entry => {
+    if (entry.type === 'stop') {
+      stopRequested = true;
+      progress.log('收到停止指令');
+      wakeIdle?.();
+      if (activeChild) {
+        try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      return;
+    }
+    if (entry.type === 'say' || (fleetPark && entry.type === 'ask')) {
+      const text = entry.type === 'ask'
+        ? `子任务 ${entry.runId} 请求帮助（${entry.kind}）：\n${entry.text}\n用 fleet say ${entry.runId} "<答复>" --ask ${entry.id} 回复。`
+        : entry.text;
+      if (!text) return;
+      if (fleetPark && !stopping() && (parked || pendingYield()?.type === 'park' || wakeAttempt)) {
+        parkedMessages.push({ type: entry.type, text });
+        wakeIdle?.();
+        progress.log(`收到${entry.type === 'ask' ? '子任务求助' : '插话'}（停靠/唤醒阶段缓冲）：${oneLine(redactEvidence(text))}`);
+        return;
+      }
+      const urgent = entry.type === 'say' && isUrgentSay(entry);
+      pendingSay = pendingSay ? `${pendingSay}\n${text}` : text;
+      progress.log(`收到${urgent ? '紧急' : ''}插话${urgent ? '' : '（将在当前回合结束后投递）'}：${redactEvidence(text)}`);
+      if (urgent) {
+        urgentPending = true;
+        maybeInterruptUrgent();
+      }
+    }
+  });
+  let stdout = '', stderr = '', failed = false, exitCode = null;
   try {
     let nextPrompt = prepared;
     let resume = false;
     const retryDelays = networkRetryDelays();
     let networkRetries = 0;
-    for (let turn = 0; turn < 9 + retryDelays.length * 9; turn++) {
+    for (let turn = 0; ; turn++) {
+      if (stopping()) { failed = true; break; }
       const args = buildAgyArgs({ timeout, prompt: nextPrompt, agent, effort, sessionId: resume ? sessionId : null });
       let turnRaw = '', turnPlain = '', lineBuf = '', turnErr = '';
-      let structuredResponse = null, sawStructured = false;
+      let structuredResponse = null, sawStructured = false, turnToolSteps = 0;
       interruptedForSay = false;
       const handleLine = line => {
         const parsed = agent ? parseAgyJsonLine(line) : null;
@@ -264,8 +379,14 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         }
         if (parsed.kind === 'step') {
           if (isAgyToolStep(parsed.stepType)) {
-            if (parsed.stepIndex != null) toolSteps.add(`${parsed.sessionId || sessionId || `turn-${turn}`}:${parsed.stepIndex}`);
-            else if (!parsed.state || /^(?:ACTIVE|STARTED)$/i.test(parsed.state)) anonToolSteps++;
+            if (parsed.stepIndex != null) {
+              const key = `${parsed.sessionId || sessionId || `turn-${turn}`}:${parsed.stepIndex}`;
+              if (!toolSteps.has(key)) turnToolSteps++;
+              toolSteps.add(key);
+            } else if (!parsed.state || /^(?:ACTIVE|STARTED)$/i.test(parsed.state)) {
+              anonToolSteps++;
+              turnToolSteps++;
+            }
           }
           // 压成一行：日志会被调遣令按行扫描，模型正文不能伪装成行首的 error: 行。
           const delta = oneLine(redactEvidence(parsed.textDelta)).slice(0, 200);
@@ -275,7 +396,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           if (parsed.error) turnErr = `${turnErr}\n${errorText(parsed.error)}`.trim();
         }
       };
-      const outcome = await new Promise(resolve => {
+      const outcome = await new Promise(resolveOutcome => {
         const child = spawn('python3', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
         activeChild = child;
         child.stdout.setEncoding('utf8');
@@ -293,30 +414,133 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           const safe = redactEvidence(chunk).trim();
           if (safe && !/agy 超时/.test(safe)) progress.log(`stderr: ${safe.slice(0, 400)}`);
         });
-        child.once('error', error => resolve({ error }));
-        child.once('close', (code, signal) => resolve({ code, signal }));
+        child.once('error', error => resolveOutcome({ error }));
+        child.once('close', (code, signal) => resolveOutcome({ code, signal }));
       });
       if (agent && lineBuf) handleLine(lineBuf);
       activeChild = null;
       inbox.pump();
       const turnOut = agent ? (sawStructured ? (structuredResponse ?? '') : turnPlain) : turnRaw;
       exitCode = outcome.code ?? null;
+      if (stopping()) {
+        if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;
+        failed = true;
+        break;
+      }
+      if (outcome.error) {
+        if (turnErr) stderr = stderr ? `${stderr}\n${turnErr}` : turnErr;
+        stderr = `${stderr}\n${outcome.error.message}`.trim();
+        failed = true;
+        break;
+      }
+      if (wakeAttempt && (turnToolSteps > 0 || turnOut.trim())) wakeAttempt = null;
+      // 唤醒续接原会话失败且确认是会话不可恢复（零工具、无输出）：按检查点开启新续做轮，不当 done 结单。
+      if (wakeAttempt && outcome.code !== 0 && !interruptedForSay &&
+          exitCode !== 124 && !turnErr.includes(`agy 超时 ${timeout} 秒`) &&
+          turnToolSteps === 0 && !turnOut.trim() &&
+          isMissingAgyConversation(turnErr, wakeAttempt.sessionId)) {
+        const { checkpoint, prompt: wakePrompt, sessionId: missingId } = wakeAttempt;
+        const laterReplies = parkedMessages.splice(0).map(({ text }) => text);
+        wakeAttempt = null;
+        sessionId = null;
+        resume = false;
+        try { patchPidRecord(runId, { sessionId: null }); } catch { /* ignore */ }
+        known.clear();
+        for (const id of listAgyConversations()) known.add(id);
+        progress.log(`[agy] park: 会话不可恢复（conversation=${missingId}），按检查点开启续做轮`);
+        nextPrompt = buildCheckpointContinuationPrompt(prepared, checkpoint, wakePrompt, laterReplies);
+        continue;
+      }
       if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;
       if (turnErr) stderr = stderr ? `${stderr}\n${turnErr}` : turnErr;
-      if (outcome.error) { stderr = `${stderr}\n${outcome.error.message}`.trim(); failed = true; break; }
-      if (outcome.code === 0) networkRetries = 0;
+      if (outcome.code === 0) {
+        networkRetries = 0;
+        wakeAttempt = null;
+      }
       if (outcome.code !== 0 && !interruptedForSay && exitCode !== 124 && !turnErr.includes(`agy 超时 ${timeout} 秒`)) {
         const netSignal = classifyAgyFailureChannel(turnErr, { exitCode });
         if (isTransientNetworkFailure(netSignal, turnErr) && networkRetries < retryDelays.length) {
           const delayMs = retryDelays[networkRetries++];
           progress.log(`[agy] 瞬时网络错误（${oneLine(netSignal.raw).slice(0, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
-          await new Promise(resolve => setTimeout(resolve, delayMs));
-          if (agent && (toolSteps.size + anonToolSteps > 0) && discoverSession()) {
+          await idle(delayMs);
+          if (stopping()) { failed = true; break; }
+          if (agent && turnToolSteps > 0 && discoverSession()) {
             resume = true;
             nextPrompt = NETWORK_RETRY_CONTINUE_PROMPT;
           }
           continue;
         }
+      }
+      const yieldEntry = fleetPark ? pendingYield() : null;
+      if (yieldEntry?.type === 'blocked' && (interruptedForSay || outcome.code === 0)) {
+        blockedYield = yieldEntry;
+        setWaitState(false, null, { yield: { type: 'blocked' } });
+        failed = false;
+        break;
+      }
+      if (yieldEntry?.type === 'park' && (interruptedForSay || outcome.code === 0)) {
+        if (pendingSay) {
+          parkedMessages.push({ type: 'say', text: pendingSay });
+          pendingSay = null;
+          urgentPending = false;
+        }
+        const checkpoint = buildParkCheckpoint({
+          assistant: turnOut,
+          checkpoint: changedText(readOptionalText(cwd, checkpointPath), initialCheckpoint),
+          report: changedText(readReport(), initialReport),
+        });
+        let wake;
+        parked = true;
+        try {
+          setWaitState(true, parkWaitReason(yieldEntry.until));
+          if (yieldEntry.until === 'reply' && !parkedMessages.length) inbox.recheckUnacknowledged();
+          wake = await parkSdkTurn({
+            runId,
+            entry: yieldEntry,
+            cwd,
+            idle,
+            pump: () => inbox.pump(),
+            messages: parkedMessages,
+            stopping,
+          });
+          waitedMs += wake.waitedMs;
+          if (wake.blocked) {
+            blockedYield = wake.blocked;
+            setWaitState(true, 'park-timeout', { yield: { type: 'blocked', external: true } });
+          } else {
+            if (wake.prompt) wakeCount++;
+            setWaitState(false);
+          }
+        } finally {
+          parked = false;
+        }
+        if (wake.blocked || !wake.prompt || stopping()) {
+          failed = stopping();
+          break;
+        }
+        appendFileSync(progress.logPath, `${fleetEvent('wake')}\n`);
+        networkRetries = 0;
+        stdout = '';
+        const resumeSessionId = discoverSession();
+        if (resumeSessionId) {
+          wakeAttempt = { prompt: wake.prompt, sessionId: resumeSessionId, checkpoint };
+          resume = true;
+          nextPrompt = wake.prompt;
+          progress.log(`[agy] park: 唤醒并续接原会话（conversation=${resumeSessionId}）`);
+        } else {
+          const laterReplies = parkedMessages.splice(0).map(({ text }) => text);
+          wakeAttempt = null;
+          resume = false;
+          known.clear();
+          for (const id of listAgyConversations()) known.add(id);
+          progress.log('[agy] park: 未获取到会话 ID，按检查点开启续做轮');
+          nextPrompt = buildCheckpointContinuationPrompt(prepared, checkpoint, wake.prompt, laterReplies);
+        }
+        continue;
+      }
+      if (parkedMessages.length && (interruptedForSay || outcome.code === 0)) {
+        const buffered = parkedMessages.splice(0).map(m => m.text).join('\n');
+        pendingSay = pendingSay ? `${pendingSay}\n${buffered}` : buffered;
       }
       if (agent && pendingSay && sayCount < 8 && (interruptedForSay || outcome.code === 0)) {
         if (!discoverSession()) {
@@ -333,8 +557,59 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         progress.log(`[agy] 投递插话（第 ${sayCount} 次，conversation=${sessionId}）`);
         continue;
       }
+      if (!yieldEntry && nudgePartial && !nudgedPartial && outcome.code === 0 && !stopping()) {
+        const report = readReport();
+        const missing = report !== initialReport ? reportContinuation({
+          report,
+          conclusion: conclusionLine(report),
+          acceptance: acceptanceResult(prompt, report),
+        }, null, prompt) : [];
+        if (missing.length && discoverSession()) {
+          nudgedPartial = true;
+          resume = true;
+          nextPrompt = `报告仍有未完成项：${missing.join('；')}。先完成 brief 授权范围内能做的事项；若需等外部终态，先用 fleet park 登记条件和醒后动作，再结束当前回合。确缺授权或必需输入则说明缺口。\n${CONTINUE_ACTION}`;
+          progress.log(`[agy] 报告仍有未完成项，提醒续做（conversation=${sessionId}）`);
+          continue;
+        }
+      }
       failed = outcome.code !== 0;
       break;
+    }
+    const wasStopped = stopping();
+    if (wasStopped) {
+      const toolCalls = reportedToolCalls();
+      const raw = signalName ? `被外部信号 ${signalName} 终止` : '任务被停止';
+      const failureSignal = makeFailureSignal({ code: 'stopped', raw, source: 'agy-runner' });
+      emitAgyMeta({ failureSignal, ...(waitState ? { externalWait: waitState } : {}), ...(waitedMs ? { waitMs: waitedMs } : {}), ...(wakeCount ? { wakeCount } : {}) });
+      const resultText = stdout.trim() || null;
+      const resultPath = writeResultFile(progress.logPath, resultText || raw);
+      return attachArtifacts({
+        ok: false, stopped: true, signal: signalName, error: raw, result: resultText,
+        model: 'agy', route: 'agy', toolCalls, failureSignal,
+        promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
+        tier: process.env.FLEET_AGY_MODEL || 'default',
+        durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
+        sessionId, totalCostUsd: null,
+        ...(waitState ? { externalWait: waitState } : {}),
+        ...(waitedMs ? { waitMs: waitedMs } : {}),
+        ...(wakeCount ? { wakeCount } : {}),
+      }, progress.logPath, inspectGit(cwd, before));
+    }
+    if (blockedYield) {
+      const toolCalls = reportedToolCalls();
+      const finalText = stdout.trim() || blockedYield.what || '任务受阻';
+      const resultPath = writeResultFile(progress.logPath, finalText);
+      return attachArtifacts({
+        ok: true, result: finalText, model: 'agy', route: 'agy', toolCalls,
+        promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
+        tier: process.env.FLEET_AGY_MODEL || 'default',
+        durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
+        sessionId, totalCostUsd: null,
+        yield: blockedYield, reportConclusion: '受阻',
+        ...(waitState ? { externalWait: waitState } : {}),
+        ...(waitedMs ? { waitMs: waitedMs } : {}),
+        ...(wakeCount ? { wakeCount } : {}),
+      }, progress.logPath, inspectGit(cwd, before));
     }
     if (failed && (exitCode === 124 || stderr.includes(`agy 超时 ${timeout} 秒`))) {
       const failureSignal = classifyAgyFailureChannel(stderr, { exitCode, timedOut: true, timeoutSec: timeout });
@@ -379,12 +654,22 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       return null;
     }
     const toolCalls = reportedToolCalls();
-    emitAgyMeta({ failureSignal: null });
+    emitAgyMeta({ failureSignal: null, ...(waitState ? { externalWait: waitState } : {}), ...(waitedMs ? { waitMs: waitedMs } : {}), ...(wakeCount ? { wakeCount } : {}) });
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
-    return attachArtifacts({ ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls, failureSignal: null, promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice', tier: process.env.FLEET_AGY_MODEL || 'default', durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath, sessionId, totalCostUsd: null }, progress.logPath, inspectGit(cwd, before));
+    return attachArtifacts({
+      ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls, failureSignal: null,
+      promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
+      tier: process.env.FLEET_AGY_MODEL || 'default',
+      durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
+      sessionId, totalCostUsd: null,
+      ...(waitState ? { externalWait: waitState } : {}),
+      ...(waitedMs ? { waitMs: waitedMs } : {}),
+      ...(wakeCount ? { wakeCount } : {}),
+    }, progress.logPath, inspectGit(cwd, before));
   } finally {
     inbox.stop();
-    record(true);
+    unhookSignal();
+    try { patchPidRecord(runId, { finished: true, finishedAt: new Date().toISOString() }); } catch { /* ignore */ }
     progress.stop();
   }
 }

@@ -403,7 +403,7 @@ export async function supervise(cli) {
         }
         if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
           const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
-          if (msg.sdkMetadata && meta.externalWait) genericWatch?.pause(Date.now());
+          if ((msg.sdkMetadata || msg.agyMetadata) && meta.externalWait) genericWatch?.pause(Date.now());
           const prevSig = rec.failureSignal;
           Object.assign(rec, meta);
           if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;

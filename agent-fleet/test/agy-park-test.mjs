@@ -1,0 +1,458 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isMissingAgyConversation } from '../src/agy-runner.mjs';
+
+const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
+const call = promisify(execFile);
+
+function createFixture(t, scriptBody, { capacity = '1' } = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), 'agy-park-'));
+  const runs = join(cwd, 'runs');
+  const home = join(cwd, 'home');
+  const fakeAgy = join(cwd, 'fake-agy');
+  const traceFile = join(cwd, 'agy-trace.jsonl');
+  const orderFile = join(cwd, 'dispatch-order.md');
+  mkdirSync(home, { recursive: true });
+  writeFileSync(orderFile, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n| --- | --- | --- | --- |\n| gemini-sub | 正常 | 用户另说 | 测试 |\n');
+  writeFileSync(fakeAgy, `#!/usr/bin/env node
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args[0] === 'conversations' && args[1] === 'list') {
+  const convFile = ${JSON.stringify(join(cwd, 'convs.txt'))};
+  if (fs.existsSync(convFile)) process.stdout.write(fs.readFileSync(convFile, 'utf8'));
+  process.exit(0);
+}
+const convIdx = args.indexOf('--conversation');
+const conv = convIdx >= 0 ? args[convIdx + 1] : null;
+const promptIdx = args.indexOf('-p');
+const prompt = promptIdx >= 0 ? args[promptIdx + 1] : '';
+const counterFile = ${JSON.stringify(join(cwd, 'turn-counter'))};
+const step = (fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, 'utf8')) : 0) + 1;
+fs.writeFileSync(counterFile, String(step));
+fs.appendFileSync(${JSON.stringify(traceFile)}, JSON.stringify({ step, conv, prompt, args, at: Date.now() }) + '\\n');
+const fleet = (...fleetArgs) => {
+  const r = cp.spawnSync(process.execPath, [${JSON.stringify(cli)}, ...fleetArgs], { encoding: 'utf8' });
+  if (r.status !== 0) throw new Error('fleet failed: ' + r.stderr + ' ' + r.stdout);
+  return r.stdout.trim();
+};
+const emit = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+const cwd = ${JSON.stringify(cwd)};
+${scriptBody}
+`);
+  chmodSync(fakeAgy, 0o755);
+
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    TMPDIR: cwd,
+    AGENT_FLEET_RUNS_DIR: runs,
+    AGENT_FLEET_ORDER_FILE: orderFile,
+    FLEET_WATCH_DIR: join(cwd, 'watch'),
+    AGENT_FLEET_LEDGER: join(cwd, 'ledger'),
+    FLEET_SLOT_CAPACITY: capacity,
+    FLEET_NO_ARCHIVE_SWEEP: '1',
+    FLEET_AGY_BIN: fakeAgy,
+    FLEET_AGY_MAX_PARALLEL: '4',
+  };
+  const ids = [];
+  const cliRun = (args, options = {}) => call(process.execPath, [cli, ...args], { cwd, env, timeout: 25000, ...options });
+  const read = (id, ext) => {
+    const p = join(runs, `${id}.${ext}`);
+    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : undefined;
+  };
+  const trace = () => existsSync(traceFile)
+    ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    : [];
+  const until = async (fn, label, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const value = fn();
+      if (value) return value;
+      await delay(40);
+    }
+    assert.fail(`timed out waiting for ${label}; trace=${trace().length}; states=${ids.map(id => `${id}:${read(id, 'json')?.status}/${read(id, 'queue.json')?.state}`)}`);
+  };
+  const start = async (prompt, extra = []) => {
+    const { stdout } = await cliRun(['copy', '--prompt', prompt, '--agent-mode', '--no-wait', ...extra]);
+    const id = stdout.match(/^runId: ([\w-]+)$/m)?.[1];
+    assert.ok(id, stdout);
+    ids.push(id);
+    return id;
+  };
+  const attach = (prompt, extra = []) => cliRun(['copy', '--prompt', prompt, '--agent-mode', '--attach', ...extra]);
+  const parked = id => until(() => read(id, 'queue.json')?.state === 'parked', 'parked');
+  const terminal = (id, expected) => until(() => {
+    const state = read(id, 'json');
+    const slot = read(id, 'queue.json')?.state;
+    if (slot === expected && state?.status === expected) return state;
+    if (state?.status === 'failed' && expected !== 'failed') {
+      const log = existsSync(join(runs, `${id}.log`)) ? readFileSync(join(runs, `${id}.log`), 'utf8') : '';
+      assert.fail(`expected ${expected}, got failed; trace=${trace().length}; log tail:\n${log.slice(-1000)}`);
+    }
+    return undefined;
+  }, expected);
+
+  t.after(async () => {
+    for (const id of ids) {
+      if (read(id, 'json')?.status === 'running') await cliRun(['stop', id]).catch(() => {});
+    }
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  return { cwd, runs, read, trace, start, attach, parked, terminal, cliRun, until };
+}
+
+test('isMissingAgyConversation distinguishes missing conversation from provider/network errors', () => {
+  const sid = '11111111-1111-1111-1111-111111111111';
+  assert.equal(isMissingAgyConversation(`error: conversation "${sid}" not found`, sid), true);
+  assert.equal(isMissingAgyConversation('{"error":"conversation \\"abc\\" not found"}', 'abc'), true);
+  assert.equal(isMissingAgyConversation('error: failed to load conversation state', sid), true);
+  assert.equal(isMissingAgyConversation('error: RESOURCE_EXHAUSTED (code 429): quota exhausted', sid), false);
+  assert.equal(isMissingAgyConversation('error: UNAUTHENTICATED (code 401): authentication required', sid), false);
+  assert.equal(isMissingAgyConversation('error: FAILED_PRECONDITION (code 400): User location is not supported', sid), false);
+  assert.equal(isMissingAgyConversation('AGY_ERROR: {"status":"UNKNOWN","short_error":"Post EOF","retryable":true}', sid), false);
+  assert.equal(isMissingAgyConversation('error: INVALID_ARGUMENT (code 400): invalid request payload', sid), false);
+});
+
+test('agy park waits on real bg job, wakes same session, can park again on reply, and writes output', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = '11111111-1111-1111-1111-111111111111';
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  emit({ event: 'step_update', step_update: { conversation_id: sid, step_index: 1, step_type: 'tool', state: 'DONE' } });
+  const bg = JSON.parse(fleet('bg', '--', process.execPath, '-e', 'setTimeout(() => console.log("job-ok"), 700)'));
+  fleet('park', '--until', bg.until, '--timeout', '30s', '--say', 'WAKE_AFTER_JOB');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '已挂起等待后台作业' } });
+  process.exit(0);
+}
+if (step === 2) {
+  if (conv !== sid) throw new Error('expected same session ' + sid + ', got ' + conv);
+  if (!/WAKE_AFTER_JOB[\\s\\S]*"status":"done"/.test(prompt)) throw new Error('bad wake prompt: ' + prompt);
+  emit({ event: 'step_update', step_update: { conversation_id: sid, step_index: 2, step_type: 'tool', state: 'DONE' } });
+  fleet('park', '--until', 'reply', '--timeout', '30s', '--say', 'WAKE_AFTER_REPLY');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '等待第二轮答复' } });
+  process.exit(0);
+}
+if (step === 3) {
+  if (conv !== sid) throw new Error('expected same session ' + sid + ', got ' + conv);
+  if (!/WAKE_AFTER_REPLY[\\s\\S]*REPLY_PAYLOAD/.test(prompt)) throw new Error('bad reply prompt: ' + prompt);
+  fs.writeFileSync(path.join(cwd, 'final-artifact.txt'), 'woken-and-written\\n');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '全部完成，产物已写出' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const id = await f.start('测试 agy 停靠与唤醒');
+  await f.parked(id);
+  assert.equal(f.read(id, 'json').status, 'running');
+  assert.equal(f.read(id, 'pid.json').sessionId, '11111111-1111-1111-1111-111111111111');
+  assert.equal(f.read(id, 'yield').resolvedAt, undefined);
+
+  await f.until(() => f.read(id, 'yield')?.until === 'reply' && f.read(id, 'queue.json')?.state === 'parked', 'second park on reply');
+  await f.cliRun(['say', id, 'REPLY_PAYLOAD']);
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 2);
+  assert.equal(state.externalWait.waiting, false);
+  assert.equal(f.read(id, 'pid.json').sessionId, '11111111-1111-1111-1111-111111111111');
+  assert.equal(readFileSync(join(f.cwd, 'final-artifact.txt'), 'utf8'), 'woken-and-written\n');
+  assert.match(readFileSync(join(f.runs, `${id}.result.md`), 'utf8'), /全部完成，产物已写出/);
+  const log = readFileSync(join(f.runs, `${id}.log`), 'utf8');
+  assert.match(log, /"method":"fleet\/park"/);
+  assert.match(log, /"method":"fleet\/wake"/);
+  assert.equal(f.trace().length, 3);
+});
+
+test('agy park timeout wakes once, then repeated non-job timeout marks run blocked', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = '22222222-2222-2222-2222-222222222222';
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  fleet('park', '--until', 'reply', '--timeout', '300ms', '--say', 'FIRST_TIMEOUT');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '第一次等待' } });
+  process.exit(0);
+}
+if (step === 2) {
+  if (!/FIRST_TIMEOUT[\\s\\S]*"status":"timeout"/.test(prompt)) throw new Error('expected timeout wake: ' + prompt);
+  fleet('park', '--until', 'reply', '--timeout', '300ms', '--say', 'SECOND_TIMEOUT');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '第二次等待' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const id = await f.start('测试超时阻断');
+  const state = await f.terminal(id, 'blocked');
+  assert.equal(state.wakeCount, 1);
+  assert.equal(state.externalWait.reason, 'park-timeout');
+  assert.equal(state.failureSignal.code, 'external-wait');
+  assert.equal(f.read(id, 'yield').type, 'blocked');
+  assert.equal(f.trace().length, 2);
+});
+
+test('agy unrecoverable conversation on wake falls back to fresh checkpoint continuation instead of done', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const oldSid = '33333333-3333-3333-3333-333333333333';
+const newSid = '44444444-4444-4444-4444-444444444444';
+if (step === 1) {
+  emit({ event: 'init', conversation_id: oldSid });
+  fs.writeFileSync(path.join(cwd, 'report.checkpoint.md'), 'CHECKPOINT_FACT: step1 verified, do not repeat');
+  fleet('park', '--until', 'file:ready.flag', '--timeout', '30s', '--say', 'CHECKPOINT_WAKE');
+  emit({ event: 'result', result: { conversation_id: oldSid, status: 'SUCCESS', response: 'PRE_PARK_SUMMARY' } });
+  process.exit(0);
+}
+if (step === 2) {
+  if (conv !== oldSid) throw new Error('step 2 must try resuming old session');
+  process.stderr.write('error: conversation "' + oldSid + '" not found\\n');
+  emit({ event: 'result', result: { conversation_id: oldSid, status: 'ERROR', response: '', error: 'conversation "' + oldSid + '" not found' } });
+  process.exit(1);
+}
+if (step === 3) {
+  if (conv !== null) throw new Error('step 3 must open fresh session without --conversation, got ' + conv);
+  if (!/ORIGINAL_AUTH_LINE/.test(prompt)) throw new Error('missing original prompt');
+  if (!/PRE_PARK_SUMMARY/.test(prompt)) throw new Error('missing pre-park summary');
+  if (!/CHECKPOINT_FACT/.test(prompt)) throw new Error('missing updated checkpoint');
+  if (/STALE_INITIAL_REPORT/.test(prompt)) throw new Error('stale report leaked into checkpoint');
+  if (!/CHECKPOINT_WAKE/.test(prompt)) throw new Error('missing wake prompt');
+  emit({ event: 'init', conversation_id: newSid });
+  fs.writeFileSync(path.join(cwd, 'recovered.txt'), 'checkpoint-ok\\n');
+  emit({ event: 'result', result: { conversation_id: newSid, status: 'SUCCESS', response: '按检查点续做完成' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const report = join(f.cwd, 'report.md');
+  writeFileSync(report, 'STALE_INITIAL_REPORT');
+  const id = await f.start('ORIGINAL_AUTH_LINE', ['--report', report]);
+  await f.parked(id);
+  writeFileSync(join(f.cwd, 'ready.flag'), 'go');
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 1);
+  assert.equal(f.read(id, 'pid.json').sessionId, '44444444-4444-4444-4444-444444444444');
+  assert.equal(readFileSync(join(f.cwd, 'recovered.txt'), 'utf8'), 'checkpoint-ok\n');
+  assert.equal(f.trace().length, 3);
+  assert.match(readFileSync(join(f.runs, `${id}.log`), 'utf8'), /会话不可恢复.*按检查点开启续做轮/);
+});
+
+test('agy wake without any sessionId starts checkpoint continuation immediately', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+if (step === 1) {
+  fleet('park', '--until', 'after:300ms', '--timeout', '30s', '--say', 'NO_SID_WAKE');
+  process.stdout.write('无会话ID首轮结束\\n');
+  process.exit(0);
+}
+if (step === 2) {
+  if (conv !== null) throw new Error('expected fresh turn without --conversation');
+  if (!/NO_SID_WAKE/.test(prompt) || !/无会话ID首轮结束/.test(prompt)) throw new Error('bad checkpoint prompt: ' + prompt);
+  emit({ event: 'init', conversation_id: '55555555-5555-5555-5555-555555555555' });
+  emit({ event: 'result', result: { conversation_id: '55555555-5555-5555-5555-555555555555', status: 'SUCCESS', response: '无会话ID已按检查点完成' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const id = await f.start('无 sessionId 停靠测试');
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 1);
+  assert.equal(f.trace().length, 2);
+  assert.match(readFileSync(join(f.runs, `${id}.result.md`), 'utf8'), /无会话ID已按检查点完成/);
+});
+
+test('provider error after wake is not treated as missing conversation', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = '66666666-6666-6666-6666-666666666666';
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  fleet('park', '--until', 'reply', '--timeout', '30s', '--say', 'AUTH_WAKE');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '等待回复' } });
+  process.exit(0);
+}
+if (step === 2) {
+  process.stderr.write('error: UNAUTHENTICATED (code 401): authentication required\\n');
+  process.exit(1);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const id = await f.start('唤醒后鉴权失败测试');
+  await f.parked(id);
+  await f.cliRun(['say', id, 'GO']);
+  const state = await f.terminal(id, 'failed');
+  assert.equal(state.wakeCount, 1);
+  assert.equal(f.trace().length, 2);
+  assert.doesNotMatch(readFileSync(join(f.runs, `${id}.log`), 'utf8'), /按检查点开启续做轮/);
+});
+
+test('agy park frees capacity for another run and reacquires slot before waking', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const isHolder = /HOLDER_TASK/.test(prompt);
+if (isHolder) {
+  const sid = '77777777-7777-7777-7777-777777777777';
+  emit({ event: 'init', conversation_id: sid });
+  fs.writeFileSync(path.join(cwd, 'holder.started'), '1');
+  while (!fs.existsSync(path.join(cwd, 'holder.release'))) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: 'HOLDER_DONE' } });
+  process.exit(0);
+}
+const sid = '88888888-8888-8888-8888-888888888888';
+emit({ event: 'init', conversation_id: sid });
+if (!conv) {
+  fleet('park', '--until', 'reply', '--timeout', '30s', '--say', 'WAKE_AFTER_SLOT');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: 'WAITING_FOR_SLOT' } });
+  process.exit(0);
+}
+emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: 'RESUMED_AFTER_SLOT' } });
+`, { capacity: '1' });
+  const waiting = await f.start('CAPACITY_WAIT_TASK');
+  await f.parked(waiting);
+  const holder = await f.start('HOLDER_TASK');
+  try {
+    await f.until(() => existsSync(join(f.cwd, 'holder.started')), 'holder started');
+    assert.equal(f.read(holder, 'queue.json').state, 'running');
+    await f.cliRun(['say', waiting, 'WAKE_NOW']);
+    await f.until(() => f.read(waiting, 'queue.json')?.state === 'queued', 'waiting queued for slot');
+    assert.equal(f.read(waiting, 'yield').resolvedAt, undefined);
+  } finally {
+    writeFileSync(join(f.cwd, 'holder.release'), '1');
+  }
+  await f.terminal(holder, 'done');
+  const waitedState = await f.terminal(waiting, 'done');
+  assert.equal(waitedState.wakeCount, 1);
+  assert.equal(f.read(waiting, 'yield').resolvedAt > 0, true);
+});
+
+test('stopping a parked agy run resolves yield as stopped without another agy turn', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = '99999999-9999-9999-9999-999999999999';
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  fleet('park', '--until', 'reply', '--timeout', '30s', '--say', 'NEVER_WAKE');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '停靠待停' } });
+  process.exit(0);
+}
+throw new Error('stopped parked run must not launch another turn');
+`);
+  const id = await f.start('停靠后停止测试');
+  await f.parked(id);
+  await f.cliRun(['stop', id]);
+  await f.terminal(id, 'stopped');
+  assert.equal(f.read(id, 'yield').result.status, 'stopped');
+  assert.equal(f.trace().length, 1);
+});
+
+test('attached agy uses the same runId for slot, inbox and yield', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  fleet('park', '--until', 'reply', '--timeout', '30s', '--say', 'WAKE_ATTACHED');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: 'ATTACHED_PARKED' } });
+  process.exit(0);
+}
+if (step === 2) {
+  if (!/WAKE_ATTACHED[\\s\\S]*ATTACHED_REPLY/.test(prompt)) throw new Error('bad attached wake: ' + prompt);
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: 'ATTACHED_DONE' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const attached = f.attach('ATTACHED_TASK').then(value => ({ value }), error => ({ error }));
+  let id;
+  try {
+    id = await f.until(() => existsSync(f.runs) && readdirSync(f.runs).find(name => name.startsWith('attach-') && name.endsWith('.queue.json'))?.replace(/\.queue\.json$/, ''), 'attached run');
+    await f.parked(id);
+    assert.equal(f.read(id, 'pid.json').slotRunId, id);
+    await f.cliRun(['say', id, 'ATTACHED_REPLY']);
+    const { value, error } = await attached;
+    if (error) throw error;
+    assert.match(value.stdout, /ATTACHED_DONE/);
+    assert.ok(f.read(id, 'yield').resolvedAt);
+  } finally {
+    if (id && !f.read(id, 'pid.json')?.finished) await f.cliRun(['stop', id, '--grace', '0']).catch(() => {});
+    await attached;
+  }
+});
+
+test('say arriving right after fleet park in the same turn resolves park cleanly so next turn can re-park on job', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+const jobFile = path.join(cwd, 'job-until.txt');
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  const bg = JSON.parse(fleet('bg', '--', process.execPath, '-e', 'setTimeout(() => console.log("late-job-ok"), 1500)'));
+  fs.writeFileSync(jobFile, bg.until);
+  fleet('park', '--until', bg.until, '--timeout', '30s', '--say', 'WAKE_AFTER_JOB');
+  fs.writeFileSync(path.join(cwd, 'turn1-parked'), '1');
+  // Stay in turn 1 briefly so an inbox say arrives before turn 1 ends (reproducing ci-e2e-5min-2).
+  const deadline = Date.now() + 800;
+  while (Date.now() < deadline && !fs.existsSync(path.join(cwd, 'say-sent'))) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+  }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '首轮已登记停靠' } });
+  process.exit(0);
+}
+if (step === 2) {
+  if (conv !== sid) throw new Error('expected same session on interrupted wake');
+  if (!/MID_TURN_SAY/.test(prompt) || !/"reason":"say"/.test(prompt)) throw new Error('expected say-interrupted park wake: ' + prompt);
+  const until = fs.readFileSync(jobFile, 'utf8').trim();
+  fleet('park', '--until', until, '--timeout', '30s', '--say', 'WAKE_AFTER_REPARK');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '处理插话后重新停靠' } });
+  process.exit(0);
+}
+if (step === 3) {
+  if (conv !== sid) throw new Error('expected same session on job wake');
+  if (!/WAKE_AFTER_REPARK[\\s\\S]*"status":"done"/.test(prompt)) throw new Error('expected job done wake: ' + prompt);
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '作业完成后终稿完成' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const id = await f.start('同回合 park 后插话竞态测试');
+  await f.until(() => existsSync(join(f.cwd, 'turn1-parked')), 'turn 1 registered park');
+  await f.cliRun(['say', id, 'MID_TURN_SAY']);
+  writeFileSync(join(f.cwd, 'say-sent'), '1');
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 2);
+  assert.equal(f.trace().length, 3);
+  assert.match(readFileSync(join(f.runs, `${id}.result.md`), 'utf8'), /作业完成后终稿完成/);
+});
+
+test('fresh partial report gets one nudge to park before finishing', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+const sid = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const report = path.join(cwd, 'report.md');
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  fs.writeFileSync(report, '## 结论\\n部分完成：尚未等到外部结果。\\n');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '提前部分完成' } });
+  process.exit(0);
+}
+if (step === 2) {
+  if (!/报告仍有未完成项.*fleet park/.test(prompt)) throw new Error('expected partial nudge: ' + prompt);
+  fleet('park', '--until', 'after:300ms', '--timeout', '30s', '--say', 'FINISH_AFTER_NUDGE');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '已补登记停靠' } });
+  process.exit(0);
+}
+if (step === 3) {
+  if (!/FINISH_AFTER_NUDGE/.test(prompt)) throw new Error('expected wake prompt: ' + prompt);
+  fs.writeFileSync(report, '## 结论\\n完成\\n');
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '补全后完成' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const report = join(f.cwd, 'report.md');
+  const id = await f.start('部分完成提醒停靠测试', ['--report', report]);
+  const state = await f.terminal(id, 'done');
+  assert.equal(state.wakeCount, 1);
+  assert.equal(f.trace().length, 3);
+  assert.match(readFileSync(report, 'utf8'), /^## 结论\n完成/m);
+});
