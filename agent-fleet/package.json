@@ -22,7 +22,7 @@
     "gcp-test": "node test/gcp-environment-test.mjs && node test/gcp-git-test.mjs && node test/gcp-no-fallback-test.mjs && node test/gcp-report-test.mjs && node test/gcp-runner-integration-test.mjs && node test/gcp-transport-client-test.mjs && node test/gcp-workspace-test.mjs && node test/gcp-control-bridge-test.mjs && python3 test/gcp_pool_plan_test.py && python3 test/gcpx-heavy-test.py && python3 test/elastic-heavy-test.py && python3 test/gcpx-supervisor-test.py && python3 test/gcpx-test.py && python3 test/gcpx-transport-test.py"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.337"
+    "@anthropic-ai/claude-agent-sdk": "0.3.341"
   },
   "license": "MIT"
 }
