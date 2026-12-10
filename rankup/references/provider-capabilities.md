@@ -87,7 +87,7 @@ Similarweb 按产品线分卖；模块明细、5 个独立付费产品与静默�
 | Similarweb AI 流量 | 总 AI 引荐、平台占比、热门落地页 | 竞 | `ground-truth.mjs` 读 `ai-traffic`；`similarweb-query.mjs` 未覆盖 |
 | Similarweb AI 品牌可见性 / 研究 | 品牌可见度、提示追踪 | 竞/自 | 独立付费产品或名额满，本机拿不到 prompt 级读数 |
 | GA4 / Ahrefs WA / CF AI Crawl | 自有站 AI Assistant 流量与 AI 爬虫日志 | 自 | 免费自有实测；无 referrer 的 AI 流量会落进 Direct（约 20%–40%） |
-| Bing AI Performance / GSC GenAI | Copilot/Bing 引用与 Google AI 概览曝光 | 自 | 免费实测；不含 ChatGPT，GSC 无点击与查询词拆分 |
+| Bing AI Performance / GSC GenAI | Copilot/Bing 引用与 Google AI 概览/AI 模式点击与曝光 | 自 | 免费实测；不含 ChatGPT。GSC 自 2026-12-09 起 API `scope=generativeAi` 返回点击、展示与 CTR（数据自 2026-05-18 起，无查询词与排名拆分），优先 `scripts/gsc-api.mjs ai`，无凭据时再走浏览器兜底 |
 | Ahrefs Brand Radar | 跨平台提及、Impressions（Google 量加权） | 竞/自 | **现阶段不接**（缺独立提问量，等于套一层 Google 量）；仅用免费 WA |
 
 **读数铁律**：

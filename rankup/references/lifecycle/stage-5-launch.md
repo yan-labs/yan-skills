@@ -213,7 +213,7 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
 | 类别 | 平台 | 依赖 | 它独有的东西 |
 |---|---|---|---|
 | 索引推送 | IndexNow | 只要一个密钥文件 | 接入、密钥路由与各部署路径（含 Workers Builds 部署命令）按 [IndexNow 操作](../search-platforms.md#12-indexnow) |
-| 搜索平台 | Google Search Console | Google 账号 + DNS 验证 | 查询词、曝光、平均排名、索引状态、人工处置、Generative AI 效果报告（AI Overviews/AI Mode 曝光）。sitemap 用 `webmaster-sitemap.mjs gsc submit` |
+| 搜索平台 | Google Search Console | Google 账号 + DNS 验证 | 查询词、曝光、平均排名、索引状态、人工处置、Generative AI 效果报告（AI Overviews/AI Mode 点击与曝光）。验证后核对 API 可读（服务账号方案用 `gsc-add-user.mjs` 加「受限」只读用户，拥有者只读 OAuth 用 `gsc-api.mjs sites` 确认可见）；只读取数优先 `gsc-api.mjs`，sitemap 提交用 `webmaster-sitemap.mjs gsc submit` |
 | 搜索平台 | Bing Webmaster | 微软账号 | Bing/Yahoo/DuckDuckGo 一侧的收录。**有站 80% 流量来自这里。** **用 HTML meta 验证，不要用「从 GSC 导入」**（那是给 Bing 一个对 Google 账号的长期 OAuth）。sitemap 用 `webmaster-sitemap.mjs bing submit` |
 | 搜索平台 | Yandex Webmaster | Yandex 账号 | 全球第五大搜索引擎，俄罗斯 60%+ 份额。所有站点都接——即使不做俄语市场，Yandex 的行为因素分析数据也有参考价值。用 HTML meta 验证（`yandex-verification`），爬虫 UA 是 `YandexBot`，确认 `robots.txt` 没误拦。Yandex 也是 IndexNow 共同创建者，推送已覆盖。详见 `search-platforms.md`「步骤 6：Yandex Webmaster」 |
 | 搜索平台 | Naver Search Advisor | Naver 账号 | **有站英语市场做得好，流量却几乎全部来自韩国。** Naver 在韩国的地位相当于百度 + 小红书 + 大众点评 + 抖音的合体，占韩国搜索流量的主导份额。虽然 IndexNow 能被动推送，但站长工具的收录状态、搜索分析、网站诊断只有注册后才有。用 HTML meta 验证，爬虫 UA 是 `Yeti`，确认 `robots.txt` 没误拦。详见 `search-platforms.md`「步骤 5：Naver Search Advisor」 |

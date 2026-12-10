@@ -196,8 +196,10 @@
 | 索引主动推送 | 把 URL 推给 IndexNow（Bing/Yandex/Seznam/Naver 共用；Google 不参与）；默认从线上 sitemap 取 | `scripts/indexnow-submit.mjs` | 「新页面怎么快点被收」 |
 | 上线后站点核验 | 上线后一条命令核验 URL 的状态码、title、H1、canonical、robots、JSON-LD、sitemap、og:image，支持 --contains/--not-contains/--json，FAIL 退出码 1 | `scripts/verify-live.mjs` | 「核验线上页面」「检查上线 URL」 |
 | sitemap 读/提交 | GSC、Bing Webmaster **与 Yandex** 三个平台的 `status` / `submit`，驱动已登录浏览器（脚本白名单就是这三个） | `scripts/webmaster-sitemap.mjs gsc\|bing\|yandex` | 「提交下 sitemap」 |
-| GSC 界面数据导出 | 只读导出效果、国家、对比、切片、索引、sitemap、网址检查各表；按页面总行数核对，不把截断写成完整 | `scripts/gsc-export.mjs` | 「导一下 GSC 数据」「哪些词有展示」 |
-| GSC 按日趋势 | 效果报告按日表与汇总卡，可带上一周期对比（补 `gsc-export.mjs` 不读按日趋势的缺口） | `scripts/gsc-daily-readback.mjs` | 「这两天为什么涨」「点击按天怎么走」 |
+| GSC API 只读取数（优先） | 零依赖调 Search Console API：`sites` 列全部资源（含 platformProperty）、`query` 多维自动翻页不截断、`ai` 拉生成式 AI 效果（`scope=generativeAi`）、`sitemaps` 查站点地图、`inspect` 查 URL 索引状态 | `scripts/gsc-api.mjs` | 「导一下 GSC 数据」「哪些词有展示」「查 AI 概览点击曝光」「查 URL 收录状态」 |
+| GSC 添加只读用户 | 将服务账号或协作者以「受限」只读权限幂等加入 GSC「用户和权限」（新站复用；不删改已有用户） | `scripts/gsc-add-user.mjs` | 「把服务账号加进 GSC」「给新站加 GSC 只读权限」 |
+| GSC 界面数据导出（浏览器兜底） | 无 API 凭据时的浏览器只读兜底：导出效果、国家、对比、切片、索引、sitemap、网址检查各表；按页面总行数核对，不把截断写成完整 | `scripts/gsc-export.mjs` | 「没有 API 凭据，开浏览器导一下 GSC」 |
+| GSC 按日趋势（浏览器兜底） | 无 API 凭据时的浏览器按日表与汇总卡兜底，可带上一周期对比 | `scripts/gsc-daily-readback.mjs` | 「没有 API 凭据，看界面按日趋势」 |
 | Bing 站长建议 | 只读读取 Bing Webmaster Recommendations；数字是错误数不是问题类型数，`-` 与加载中记未知 | `scripts/bing-recommendations.mjs <host>` | 「Bing 那边报了什么问题」 |
 | 批量移除 URL | GSC「暂时移除网址」批量提交（GSC 没有公开移除 API） | `scripts/gsc-remove-urls.mjs` | 「把废弃页面从谷歌撤下来」 |
 | 批量请求编入索引（可选加速） | 默认流程之外的可选工具：逐个 URL 走 GSC「网址检查」搜索框，未收录的点「请求编入索引」，受每日配额限制、自动断点续跑。**不要让 agent 手工逐页点击，一条命令跑完** | `scripts/gsc-request-indexing.mjs` | 「批量请求收录」「把 sitemap 里的页面都提交一下索引」「催一下收录」 |

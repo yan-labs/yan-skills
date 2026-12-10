@@ -14,7 +14,7 @@
 2. 自建站绑域名：[`domain-email.md` §8.5](../cloudflare/domain-email.md#85-接入域名把-zone-加进-cloudflare) 全 API 绑定 → [`cloudflare-stack.md` §8.8](../cloudflare-stack.md#88-基础安全主动补齐按用途取舍) 基础安全 → [§8.6](../cloudflare/domain-email.md#86-品牌邮箱cloudflare-email-routing) 邮箱。
 3. 部署：先把代码合入对应环境分支并推送，再走项目现有流水线；生产线改动先发预发、发布后自测（[纪律二十二](../discipline.md#二十二部署红线先合入对应环境分支并推送再部署)，自建站流水线见 [`cloudflare/deploy.md`](../cloudflare/deploy.md)）。
 4. 接入前只读核查：`node scripts/site-onboard.mjs --domain <域名> --repo <仓库> --check`，按结果补缺再执行。
-5. 批 B 接入：搜索平台按 [`search-platforms.md`](../search-platforms.md)，分析平台按 [`analytics-platforms.md`](../analytics-platforms.md)；IndexNow 排在站长工具前面。
+5. 批 B 接入：搜索平台按 [`search-platforms.md`](../search-platforms.md)，分析平台按 [`analytics-platforms.md`](../analytics-platforms.md)；IndexNow 排在站长工具前面。GSC 验证后核对 API 只读可读性（走服务账号方案时跑 `scripts/gsc-add-user.mjs` 将服务账号以「受限」权限加入 GSC；走拥有者只读 OAuth 时用 `scripts/gsc-api.mjs sites` 确认可见）。
 6. AI 爬虫全部放行，逐 UA 实测：`scripts/ai-crawler-access.mjs --url <正式域名>`。
 7. 正式域名回读：首页与一个内页的正文、`robots.txt`、`sitemap.xml`、图标；`scripts/verify-live.mjs`。
 

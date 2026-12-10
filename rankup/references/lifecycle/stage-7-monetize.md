@@ -65,7 +65,7 @@
 2. 检查可抓取性、索引、canonical、robots、sitemap、结构化数据、性能和多语言信号。
    **每轮页面改动或新页面上线后，回段 4 把九行闸门（0–6 + 4b + 4c）全套重跑**，不是只跑 `seo-audit.mjs`：
    TDK、密度、AITDK、哥飞开放 API 数据复核、性能一个不少，不达标的当场修。
-3. **AI 搜索可见性检查**：查看 Search Console Generative AI 效果报告（2026-08-31 起对所有网站开放）了解 AI 功能曝光；手动搜索核心关键词观察是否被 AI Overviews / AI Mode 引用（仅 Google 侧；ChatGPT 侧要重复采样，见 [`seo-geo.md`](../seo-geo.md)，手动查一次不算结论）；审计页面内容是否为「非大众化内容」（AI 自己能生成的泛泛之谈不会被引用）。
+3. **AI 搜索可见性检查**：优先运行 `scripts/gsc-api.mjs ai --property <siteUrl>`（2026-12-09 起 Search Console API 支持 `scope: generativeAi`，返回 AI 概览 / AI 模式 / Discover AI 的点击、展示与 CTR，数据自 2026-05-18 起，无查询词与排名维度；无 API 凭据时再看 GSC 界面 Generative AI 效果报告）；手动搜索核心关键词观察是否被 AI Overviews / AI Mode 引用（仅 Google 侧；ChatGPT 侧要重复采样，见 [`seo-geo.md`](../seo-geo.md)，手动查一次不算结论）；审计页面内容是否为「非大众化内容」（AI 自己能生成的泛泛之谈不会被引用）。
 4. **Back Button Hijacking 审计**：检查所有第三方脚本有无 `history.pushState` 滥用或后退拦截（2026-04 起为明确 spam 违规）。
 5. **Discover 适配检查**（内容站）：OG image ≥ 1200px、`max-image-preview:large` meta 标签、主题持续发布而非追热点。
 6. 用真实查询、页面和转化证据排序机会，每轮只实施少量高置信变更。

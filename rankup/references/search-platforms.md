@@ -11,6 +11,7 @@ IndexNow 不依赖任何第三方账号，排在最前；先上线推内容，�
 | 1–2 | IndexNow 密钥路由上线 + 首次全量推送 | 无 | `indexnow-submit.mjs --generate-key` + 推送 |
 | 3 | GSC 网域资源 + DNS TXT 验证 | Google 账号、DNS | `gsc-domain-verify.mjs add-site --domain <域名>` |
 | 3a | GA4 与 GSC 关联 | GSC + GA4 就绪 | `ga4-gsc-link.mjs list/link/status` |
+| 3b | GSC API 只读可读核验（服务账号方案加只读用户） | GSC 就绪 + API 凭据 | 服务账号方案跑 `gsc-add-user.mjs --property sc-domain:<域名> --email <SA邮箱> --permission restricted`；拥有者只读 OAuth 方案直接 `gsc-api.mjs sites` 确认可见 |
 | 4 | Bing Webmaster 从 GSC 导入 | 已验证 GSC | `bing-import-from-gsc.mjs --sites <域名> --sitemap` |
 | 5–6 | Naver（韩国）/ Yandex（俄语与全球） | 对应账号 | 见 [`search-platforms/regional.md`](search-platforms/regional.md) |
 | 7 | 各平台提交 sitemap | 已验证资源 | `webmaster-sitemap.mjs` |
@@ -57,6 +58,12 @@ pnpm exec wrangler deploy --config dist/server/wrangler.json && node scripts/ind
 - **Bing 默认从 GSC 导入**：登录掉线先点「登录 → 使用 Google 登录」，账户选择器无说明选第一项；遇密码、二次验证、验证码或首次 OAuth 同意页停下。需要走 DNS CNAME 验证时显式传 `--verify cname`（写入 Cloudflare 后查 DoH 再验证）。
 - 若设了 `HTTPS_PROXY`，务必把 `api.cloudflare.com` 加进 `NO_PROXY`（如 `NODE_USE_ENV_PROXY=1 NO_PROXY=api.cloudflare.com node scripts/gsc-domain-verify.mjs add-site --domain <域名>`）。
 - 原则：**一次性验证文件 / DNS TXT > 长期 OAuth 授权**；文件比 meta 更省页面字节。若平台只提供「下载验证文件」按钮，内容必须从真实产物读取（不要猜「文件内容 = token」），可在页内临时包 `URL.createObjectURL` 并在 `finally` 中还原以捕获真实 blob 字节。
+
+### GSC 数据读取（接口优先、浏览器兜底）与写操作分工
+
+- **只读取数优先走 Search Console API**（`scripts/gsc-api.mjs`，零依赖，默认读 `~/.config/gsc-api/oauth.json` 或 `~/.config/gsc-api/sa.json`，支持 `sites` / `query` / `ai` / `sitemaps` / `inspect`）：普通搜索效果按 `query,page,date,country,device` 自动翻页不截断；生成式 AI 效果（`scope: generativeAi`，数据自 2026-05-18 起）返回点击、展示与 CTR（无 `query` 与 `position` 维度），无行记「无数据」不写 0。
+- **浏览器兜底**：仅在无 API 凭据或需核对界面专属视图时回退 `scripts/gsc-export.mjs` / `scripts/gsc-daily-readback.mjs` / `webmaster-sitemap.mjs gsc status`。
+- **写操作仍走浏览器**：提交 sitemap 用 `scripts/webmaster-sitemap.mjs gsc submit`、请求编入索引（可选）用 `scripts/gsc-request-indexing.mjs`、移除网址用 `scripts/gsc-remove-urls.mjs`、添加只读用户用 `scripts/gsc-add-user.mjs`。
 
 ### GSC 索引与 Bing 主动提交
 

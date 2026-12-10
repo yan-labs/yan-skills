@@ -18,7 +18,7 @@
 | 流量涨跌 | 先读项目 `INDEX.md` 与 `decisions.md` 核对已下线功能与重定向，再按 GSC 日期 / 页面 / 查询拆 | [`stage-7` 流量涨跌怎么拆](../lifecycle/stage-7-monetize.md#流量涨跌怎么拆) |
 | 要不要开下一棵树 | 对照三类读数的触发条件 | [`stage-7` 回到段 1 的判据](../lifecycle/stage-7-monetize.md#回到段-1-的判据监控读数说了算) |
 
-读数脚本（只读）：`scripts/gsc-export.mjs`、`scripts/gsc-daily-readback.mjs`、`scripts/ga4-report-readback.mjs`、`scripts/cf-traffic-readback.mjs`、`scripts/clarity-recordings-readback.mjs`。
+读数脚本（只读）：**GSC 优先用 `scripts/gsc-api.mjs`**（支持普通搜索与生成式 AI `scope=generativeAi`、sitemaps、URL 检查；无 API 凭据时浏览器兜底 `scripts/gsc-export.mjs`、`scripts/gsc-daily-readback.mjs`；请求收录与移除网址仍走浏览器）；其他：`scripts/ga4-report-readback.mjs`、`scripts/cf-traffic-readback.mjs`、`scripts/clarity-recordings-readback.mjs`。
 
 **完成标志**：对应台账有证据：外链 submitted → public → indexed；推荐位复审结果；支付在目标环境的验证记录进 `.rankup/integrations.md`；读数带日期进 `baseline.md`。
 
