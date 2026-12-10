@@ -3556,7 +3556,10 @@ def build_parser():
     for action in ['say', 'stop']:
         p = sub.add_parser(action)
         p.add_argument('name')
-        if action == 'say': p.add_argument('message')
+        if action == 'say':
+            p.add_argument('message')
+            p.add_argument('--ask', help='答复指定未答信号 ID（支持完整 ID 或唯一前缀）')
+            p.add_argument('--urgent', action='store_true', help='标记紧急插话')
     p = sub.add_parser('lint')
     p.add_argument('--project', help='brief 所属项目根目录')
     p.add_argument('brief')
@@ -3890,7 +3893,12 @@ def main():
             return
         sys.exit(mini.read(rec, 'log' if args.log else 'result' if args.result else 'report', args.head, args.pull))
     elif args.action in ('say', 'stop'):
-        os.execvp('fleet', ['fleet', args.action, args.name] + ([args.message] if args.action == 'say' else []))
+        cmd = ['fleet', args.action, args.name]
+        if args.action == 'say':
+            cmd.append(args.message)
+            if args.ask: cmd.extend(['--ask', args.ask])
+            if args.urgent: cmd.append('--urgent')
+        os.execvp('fleet', cmd)
     elif args.action == 'patrol':
         os.execvp('node', ['node', str(Path(__file__).with_name('patrol.mjs'))] + (['--summary'] if args.summary else []) + (['--json'] if args.json else []) + (['--expire-asks'] if args.expire_asks else []) + (['--older-than', args.older_than] if args.older_than else []))
     elif args.action == 'team':

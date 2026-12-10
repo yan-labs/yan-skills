@@ -605,7 +605,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
             checkpoint: changedText(readOptionalText(cwd, checkpointPath), initialCheckpoint),
             report: changedText(readReport(), initialReport) });
           setWaitState(true, parkWaitReason(entry.until));
-          if (entry.until === 'reply' && !parkedMessages.length) inbox?.recheckUnacknowledged();
+          if ((entry.until === 'reply' || entry.until === 'review') && !parkedMessages.length) inbox?.recheckUnacknowledged();
           const wake = await parkSdkTurn({ runId, entry, cwd, idle, pump: () => inbox?.pump(), messages: parkedMessages, stopping, inbox });
           waitedMs += wake.waitedMs;
           if (wake.blocked) {

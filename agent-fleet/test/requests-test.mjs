@@ -6,8 +6,9 @@ import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'fleet-requests-'));
 process.env.AGENT_FLEET_RUNS_DIR = root;
 const { pendingFor, linkedReview, records, allPending } = await import('../src/requests.mjs');
-const { deliverSay } = await import('../src/control.mjs');
+const { deliverSay, replyMakerReviewAsks } = await import('../src/control.mjs');
 const { deferMessage, deferredMessages, claimMail, acknowledgeMail } = await import('../src/inbox.mjs');
+const { parkSdkTurn } = await import('../src/sdk-park.mjs');
 const { localCondition, writeYield, parkDeadline, parkTimeoutResult, actionsTerminal, readWaitReceipt, resolveYield } = await import('../src/yield.mjs');
 const put = (name, obj) => writeFileSync(join(root, name), JSON.stringify(obj));
 const maker = {detach:true,runId:'maker',taskId:'maker-line',name:'work',status:'running'};
@@ -302,6 +303,146 @@ assert.equal(direct.status,0,direct.stderr);
 assert.ok(!shell.stdout.includes(fixtureSecret), 'fast path must redact configured credentials');
 const stripAge = text => JSON.parse(text).map(({ageMs, ...row}) => row);
 assert.deepEqual(stripAge(shell.stdout),stripAge(direct.stdout));
+
+// Manual `fleet say --ask` and `replyMakerReviewAsks` must both answer `kind=review`
+// asks, wake parked `until=review` runs, and close pending asks without false matches.
+{
+  const { registerQueue, acquireSlot } = await import('../src/queue.mjs');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const revMakerId = '2026-12-10T17-09-59-756Z-detach-35616ffe';
+  const revAskId = '28da4c81-458a-4874-8ea2-6e03c7d1af12';
+  const otherMakerId = '2026-12-10T17-10-00-000Z-detach-99999999';
+  const otherAskId = '99999999-458a-4874-8ea2-6e03c7d1af12';
+  const nowIso = new Date().toISOString();
+  put(`${revMakerId}.json`, {
+    detach: true, runId: revMakerId, taskId: 'task-s3-behind-cf', name: 's3-behind-cf',
+    status: 'running', pid: process.pid, childPid: process.pid, cwd: root,
+    heartbeatAt: nowIso, startedAt: nowIso, auth: ['deploy-prod'], actions: ['修复'], review: false,
+  });
+  await registerQueue({ runId: revMakerId, name: 's3-behind-cf', model: 'agy', object: { repo: root, writes: [root] } });
+  await acquireSlot(revMakerId);
+  writeFileSync(join(root, `${revMakerId}.asks`), JSON.stringify({
+    type: 'ask', id: revAskId, runId: revMakerId, kind: 'review', text: 'PR #502 独立复核',
+    review: { repo: 'next-space/nextspace', ranges: ['91102c4c..6b096f22'], focus: 'PR #502' },
+    at: nowIso,
+  }) + '\n');
+  put(`${otherMakerId}.json`, {
+    detach: true, runId: otherMakerId, taskId: 'task-other-maker', name: 'other-maker',
+    status: 'running', pid: process.pid, childPid: process.pid, cwd: root,
+    heartbeatAt: nowIso, startedAt: nowIso, auth: ['local-commit'], actions: ['修复'], review: false,
+  });
+  writeFileSync(join(root, `${otherMakerId}.asks`), JSON.stringify({
+    type: 'ask', id: otherAskId, runId: otherMakerId, kind: 'review', text: 'other review',
+    review: { repo: 'next-space/nextspace', ranges: ['11111111..22222222'], focus: 'other' },
+    at: nowIso,
+  }) + '\n');
+
+  // 1) 手动 `fleet say <runId> ... --ask <prefix>` 应命中 review 信号、唤醒停靠中的 maker、且不报未找到未答信号。
+  const parkedEntry = writeYield(revMakerId, { type: 'park', until: 'review', say: '读完复核继续', timeout: '5m' });
+  assert.equal(parkedEntry.reviewRequestId, revAskId);
+  const parkedMessages = [];
+  let wakeIdle = null;
+  const idle = async (ms, probe) => {
+    const controller = probe && new AbortController();
+    let timer;
+    const woken = new Promise(resolveIdle => {
+      wakeIdle = () => resolveIdle(null);
+      timer = setTimeout(wakeIdle, Math.min(ms, 2147483647));
+    });
+    try { return await (probe ? Promise.race([woken, probe(controller.signal)]) : woken); }
+    finally { clearTimeout(timer); wakeIdle = null; controller?.abort(); }
+  };
+  const inboxWatcher = watchInbox(revMakerId, entry => {
+    if (entry.type === 'say') {
+      parkedMessages.push({ type: 'say', text: entry.text });
+      wakeIdle?.();
+    }
+  });
+  try {
+    const parkPromise = parkSdkTurn({
+      runId: revMakerId, entry: parkedEntry, cwd: root, idle,
+      pump: () => inboxWatcher.pump(), messages: parkedMessages,
+      stopping: () => false, inbox: inboxWatcher,
+    });
+    await delay(80);
+    const cliSay = spawnSync(
+      process.execPath,
+      [new URL('../bin/agent-fleet.mjs', import.meta.url).pathname, 'say', revMakerId, '复核可放行，runId=review-manual-1', '--ask', revAskId.slice(0, 8)],
+      { env: { ...process.env, AGENT_FLEET_RUNS_DIR: root }, encoding: 'utf8' },
+    );
+    assert.equal(cliSay.status, 0, cliSay.stderr);
+    assert.ok(!cliSay.stderr.includes('未找到未答信号'), `manual --ask must match review ask, got stderr: ${cliSay.stderr}`);
+    const wake = await parkPromise;
+    assert.ok(wake.prompt.includes('review-manual-1'), 'parked maker must wake with manual review reply');
+    const mail = deferredMessages().find(m => m.runId === revMakerId && m.askId === revAskId);
+    assert.ok(mail, 'deferred mail must carry canonical review askId');
+    acknowledgeMail(mail.id, revMakerId);
+    assert.equal(pendingFor(revMakerId).length, 0, 'acked manual review reply closes review ask');
+    assert.equal(pendingFor(otherMakerId).length, 1, 'other maker review ask stays untouched');
+  } finally {
+    inboxWatcher.stop();
+  }
+
+  // 2) `replyMakerReviewAsks` 自动唤醒停靠中的 maker；仓库不匹配时不误答。
+  const revAskId2 = '55555555-458a-4874-8ea2-6e03c7d1af12';
+  appendFileSync(join(root, `${revMakerId}.asks`), JSON.stringify({
+    type: 'ask', id: revAskId2, runId: revMakerId, kind: 'review', text: 'PR #502 第二轮复核',
+    review: { repo: 'next-space/nextspace', ranges: ['91102c4c..660d5b06'], focus: 'PR #502 round 2' },
+    at: new Date().toISOString(),
+  }) + '\n');
+  assert.equal(
+    replyMakerReviewAsks({
+      runId: revMakerId, repo: 'other-org/other-repo', pr: 502, head: '660d5b06' + '0'.repeat(32),
+      reviewRunId: 'review-mismatch', verdict: 'ok', reportConclusion: '可放行', reportPath: '/tmp/r.md', reviewer: 'sonnet-subagent',
+    }),
+    null,
+    'mismatched repo must not auto-reply',
+  );
+  assert.equal(pendingFor(revMakerId).map(a => a.id).includes(revAskId2), true);
+
+  const parkedEntry2 = writeYield(revMakerId, { type: 'park', until: 'review', say: '继续放量', timeout: '5m' });
+  assert.equal(parkedEntry2.reviewRequestId, revAskId2);
+  const parkedMessages2 = [];
+  let wakeIdle2 = null;
+  const idle2 = async (ms, probe) => {
+    const controller = probe && new AbortController();
+    let timer;
+    const woken = new Promise(resolveIdle => {
+      wakeIdle2 = () => resolveIdle(null);
+      timer = setTimeout(wakeIdle2, Math.min(ms, 2147483647));
+    });
+    try { return await (probe ? Promise.race([woken, probe(controller.signal)]) : woken); }
+    finally { clearTimeout(timer); wakeIdle2 = null; controller?.abort(); }
+  };
+  const inboxWatcher2 = watchInbox(revMakerId, entry => {
+    if (entry.type === 'say') {
+      parkedMessages2.push({ type: 'say', text: entry.text });
+      wakeIdle2?.();
+    }
+  });
+  try {
+    const parkPromise2 = parkSdkTurn({
+      runId: revMakerId, entry: parkedEntry2, cwd: root, idle: idle2,
+      pump: () => inboxWatcher2.pump(), messages: parkedMessages2,
+      stopping: () => false, inbox: inboxWatcher2,
+    });
+    await delay(80);
+    const autoRes = replyMakerReviewAsks({
+      runId: revMakerId, repo: 'next-space/nextspace', pr: 502, head: '660d5b06' + 'a'.repeat(32),
+      reviewRunId: 'review-auto-502', verdict: 'ok', reportConclusion: '可放行，必修 0 项', reportPath: '/tmp/rv-502.md', reviewer: 'sonnet-subagent',
+    });
+    assert.equal(autoRes?.delivered, true);
+    assert.equal(autoRes?.askId, revAskId2);
+    const wake2 = await parkPromise2;
+    assert.ok(wake2.prompt.includes('review-auto-502'), 'auto-reply must wake parked maker with review runId');
+    assert.ok(wake2.prompt.includes('可放行，必修 0 项'), 'auto-reply must wake parked maker with conclusion');
+    acknowledgeMail(autoRes.messageId, revMakerId);
+    assert.equal(pendingFor(revMakerId).length, 0, 'acked auto-reply closes review ask');
+    assert.equal(pendingFor(otherMakerId).length, 1, 'unrelated maker review ask remains pending');
+  } finally {
+    inboxWatcher2.stop();
+  }
+}
 
 rmSync(root,{recursive:true,force:true});
 console.log('requests tests passed');

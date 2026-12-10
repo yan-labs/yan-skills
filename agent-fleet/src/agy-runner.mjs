@@ -628,7 +628,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         parked = true;
         try {
           setWaitState(true, parkWaitReason(yieldEntry.until));
-          if (yieldEntry.until === 'reply' && !parkedMessages.length) inbox.recheckUnacknowledged();
+          if ((yieldEntry.until === 'reply' || yieldEntry.until === 'review') && !parkedMessages.length) inbox.recheckUnacknowledged();
           wake = await parkSdkTurn({
             runId,
             entry: yieldEntry,

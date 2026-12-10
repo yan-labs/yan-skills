@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Tests for `fleet-go review record` (subagent review registration for merge gates)."""
+import datetime
 import hashlib
 import json
 import os
@@ -529,6 +530,231 @@ class ReviewRecordTest(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn('找不到 maker', res.stderr)
         self.assertEqual(self.run_files(), [])
+
+    def _write_maker_run(self, run_id, name, *, status='running', parked=True, task_id=None, finished_at=None, started_at='2026-12-10T17:09:59.757Z'):
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+        rec = {
+            'detach': True,
+            'runId': run_id,
+            'taskId': task_id or f'task-20261210-{name}-11111111',
+            'name': name,
+            'status': status,
+            'pid': os.getpid(),
+            'childPid': os.getpid(),
+            'cwd': str(self.root),
+            'heartbeatAt': now_iso,
+            'startedAt': started_at,
+            'auth': ['deploy-prod'],
+            'actions': ['修复'],
+            'review': False,
+            'readonly': False,
+            'model': 'agy',
+            'route': 'agy',
+        }
+        if finished_at is not None:
+            rec['finishedAt'] = finished_at
+        (self.runs / f'{run_id}.json').write_text(json.dumps(rec), encoding='utf-8')
+        if parked:
+            (self.runs / f'{run_id}.queue.json').write_text(
+                json.dumps({'runId': run_id, 'state': 'parked', 'object': {'repo': str(self.root), 'writes': [str(self.root)]}}),
+                encoding='utf-8',
+            )
+        return rec
+
+    def _write_ask(self, owner_id, ask_id, *, kind='review', repo=REPO, ranges=None):
+        ask = {
+            'type': 'ask',
+            'id': ask_id,
+            'runId': owner_id,
+            'kind': kind,
+            'text': '请求独立复核',
+            'at': '2026-12-10T17:28:23.073Z',
+        }
+        if kind == 'review':
+            ask['review'] = {
+                'repo': repo,
+                'ranges': ranges if ranges is not None else ['91102c4c..6b096f22'],
+                'focus': 'PR 365 独立复核',
+            }
+        asks_path = self.runs / f'{owner_id}.asks'
+        with asks_path.open('a', encoding='utf-8') as fh:
+            fh.write(json.dumps(ask, ensure_ascii=False) + '\n')
+        return ask
+
+    def _pending_ids(self, owner_id):
+        req_url = (ROOT / 'src' / 'requests.mjs').as_uri()
+        proc = subprocess.run(
+            [
+                'node', '--input-type=module', '-e',
+                f'import {{ pendingFor }} from {json.dumps(req_url)}; console.log(JSON.stringify(pendingFor({json.dumps(owner_id)}).map(a => a.id)));',
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+    def test_auto_reply_wakes_parked_maker_on_review_signal(self):
+        maker_run_id = '2026-12-10T17-09-59-756Z-detach-35616ffe'
+        ask_id = '28da4c81-458a-4874-8ea2-6e03c7d1af12'
+        self._write_maker_run(maker_run_id, 's3-behind-cf', status='running', parked=True)
+        self._write_ask(maker_run_id, ask_id, kind='review', repo=REPO, ranges=['91102c4c..6b096f22'])
+        (self.runs / f'{maker_run_id}.yield').write_text(
+            json.dumps({
+                'type': 'park',
+                'until': 'review',
+                'reviewRequestId': ask_id,
+                'say': '读完复核结论继续',
+                'at': 1796923732569,
+                'timeoutMs': 7200000,
+            }),
+            encoding='utf-8',
+        )
+        self.assertEqual(self._pending_ids(maker_run_id), [ask_id])
+
+        report = self.write_report()
+        res = self.run_cmd(
+            '--repo', REPO,
+            '--pr', PR,
+            '--head', HEAD,
+            '--report', str(report),
+            '--reviewer', 'sonnet-subagent',
+            '--for', 's3-behind-cf',
+            '--json',
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        data = json.loads(res.stdout)
+        ar = data.get('autoReply')
+        self.assertIsNotNone(ar, '匹配到 maker 未答 review 信号时必须自动答复')
+        self.assertEqual(ar['makerRunId'], maker_run_id)
+        self.assertEqual(ar['askId'], ask_id)
+        self.assertIs(ar['delivered'], True)
+        self.assertIs(ar['deferred'], False)
+        msg_id = ar['messageId']
+        self.assertRegex(msg_id, r'^[0-9a-f]{64}$')
+
+        inbox_lines = [
+            json.loads(line)
+            for line in (self.runs / f'{maker_run_id}.inbox').read_text(encoding='utf-8').splitlines()
+            if line.strip()
+        ]
+        self.assertTrue(any(item.get('type') == 'mail' and item.get('messageId') == msg_id for item in inbox_lines))
+
+        mail = json.loads((self.runs / 'deferred-mail' / f'{msg_id}.json').read_text(encoding='utf-8'))
+        self.assertEqual(mail['askId'], ask_id)
+        self.assertIn(data['runId'], mail['text'])
+        self.assertIn('可放行', mail['text'])
+        self.assertIn(str(report.resolve()), mail['text'])
+
+        # 模拟 maker 收件并 ack，确认 patrol/pendingFor 中的 review 信号随之关闭。
+        inbox_url = (ROOT / 'src' / 'inbox.mjs').as_uri()
+        wake_proc = subprocess.run(
+            [
+                'node', '--input-type=module', '-e',
+                f'import {{ watchInbox, acknowledgeMail }} from {json.dumps(inbox_url)};'
+                f'const got = []; const w = watchInbox({json.dumps(maker_run_id)}, e => got.push(e.text)); w.stop();'
+                f'acknowledgeMail({json.dumps(msg_id)}, {json.dumps(maker_run_id)});'
+                'console.log(JSON.stringify(got));',
+            ],
+            env=self.env,
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=True,
+        )
+        delivered_texts = json.loads(wake_proc.stdout)
+        self.assertEqual(len(delivered_texts), 1)
+        self.assertIn(data['runId'], delivered_texts[0])
+        self.assertEqual(self._pending_ids(maker_run_id), [])
+
+    def test_auto_reply_does_not_misreply_when_maker_or_repo_or_kind_mismatches(self):
+        # maker-b 有同仓库同 HEAD 的未答 review 信号，但登记目标是 maker-a 或 --no-maker 时绝不误答。
+        maker_a_id = '2026-12-10T17-00-00-000Z-detach-aaaaaaaa'
+        maker_b_id = '2026-12-10T17-05-00-000Z-detach-bbbbbbbb'
+        maker_c_id = '2026-12-10T17-06-00-000Z-detach-cccccccc'
+        maker_d_id = '2026-12-10T17-07-00-000Z-detach-dddddddd'
+        ask_b_id = '11111111-1111-4111-8111-111111111111'
+        ask_c_id = '22222222-2222-4222-8222-222222222222'
+        ask_d_id = '33333333-3333-4333-8333-333333333333'
+
+        self._write_maker_run(maker_a_id, 'maker-a', status='running', parked=True)
+        self._write_maker_run(maker_b_id, 'maker-b', status='running', parked=True)
+        self._write_maker_run(maker_c_id, 'maker-c', status='running', parked=True)
+        self._write_maker_run(maker_d_id, 'maker-d', status='running', parked=True)
+
+        self._write_ask(maker_b_id, ask_b_id, kind='review', repo=REPO, ranges=[f'base..{HEAD}'])
+        self._write_ask(maker_c_id, ask_c_id, kind='review', repo='other-org/other-app', ranges=[f'base..{HEAD}'])
+        self._write_ask(maker_d_id, ask_d_id, kind='decision')
+
+        report = self.write_report()
+
+        # 1) --for maker-a：不误答 maker-b
+        res_a = self.run_cmd(
+            '--repo', REPO, '--pr', PR, '--head', HEAD, '--report', str(report),
+            '--reviewer', 'sonnet-subagent', '--for', 'maker-a', '--json',
+        )
+        self.assertEqual(res_a.returncode, 0, res_a.stdout + res_a.stderr)
+        self.assertIsNone(json.loads(res_a.stdout).get('autoReply'))
+        self.assertFalse((self.runs / f'{maker_b_id}.inbox').exists())
+        self.assertEqual(self._pending_ids(maker_b_id), [ask_b_id])
+
+        # 2) --no-maker：不误答 maker-b
+        res_none = self.run_cmd(
+            '--repo', REPO, '--pr', PR, '--head', HEAD, '--report', str(report),
+            '--reviewer', 'sonnet-subagent', '--no-maker', NO_MAKER_REASON, '--json',
+        )
+        self.assertEqual(res_none.returncode, 0, res_none.stdout + res_none.stderr)
+        self.assertIsNone(json.loads(res_none.stdout).get('autoReply'))
+        self.assertFalse((self.runs / f'{maker_b_id}.inbox').exists())
+        self.assertEqual(self._pending_ids(maker_b_id), [ask_b_id])
+
+        # 3) --for maker-c，但 review ask 指向别的仓库：不误答
+        res_c = self.run_cmd(
+            '--repo', REPO, '--pr', PR, '--head', HEAD, '--report', str(report),
+            '--reviewer', 'sonnet-subagent', '--for', 'maker-c', '--json',
+        )
+        self.assertEqual(res_c.returncode, 0, res_c.stdout + res_c.stderr)
+        self.assertIsNone(json.loads(res_c.stdout).get('autoReply'))
+        self.assertFalse((self.runs / f'{maker_c_id}.inbox').exists())
+        self.assertEqual(self._pending_ids(maker_c_id), [ask_c_id])
+
+        # 4) --for maker-d，但 maker-d 只有 decision 信号而非 review 信号：不误答
+        res_d = self.run_cmd(
+            '--repo', REPO, '--pr', PR, '--head', HEAD, '--report', str(report),
+            '--reviewer', 'sonnet-subagent', '--for', 'maker-d', '--json',
+        )
+        self.assertEqual(res_d.returncode, 0, res_d.stdout + res_d.stderr)
+        self.assertIsNone(json.loads(res_d.stdout).get('autoReply'))
+        self.assertFalse((self.runs / f'{maker_d_id}.inbox').exists())
+        self.assertEqual(self._pending_ids(maker_d_id), [ask_d_id])
+
+    def test_auto_reply_prefers_live_maker_over_finished_same_name_run(self):
+        old_id = '2026-12-10T16-00-00-000Z-detach-11111111'
+        live_id = '2026-12-10T17-00-00-000Z-detach-22222222'
+        ask_id = '44444444-4444-4444-8444-444444444444'
+        # 旧单虽然 finishedAt 晚于新单 startedAt，但已结束；新单仍在运行停靠，应优先匹配新单。
+        self._write_maker_run(
+            old_id, 'dup-maker', status='done', parked=False,
+            started_at='2026-12-10T16:00:00.000Z', finished_at='2026-12-10T17:15:00.000Z',
+        )
+        self._write_maker_run(
+            live_id, 'dup-maker', status='running', parked=True,
+            started_at='2026-12-10T17:00:00.000Z',
+        )
+        self._write_ask(live_id, ask_id, kind='review', repo=REPO, ranges=[f'base..{HEAD}'])
+        report = self.write_report()
+        res = self.run_cmd(
+            '--repo', REPO, '--pr', PR, '--head', HEAD, '--report', str(report),
+            '--reviewer', 'sonnet-subagent', '--for', 'dup-maker', '--json',
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data['forRunId'], live_id)
+        self.assertEqual(data['autoReply']['makerRunId'], live_id)
+        self.assertEqual(data['autoReply']['askId'], ask_id)
+        self.assertIs(data['autoReply']['delivered'], True)
 
 
 if __name__ == '__main__':

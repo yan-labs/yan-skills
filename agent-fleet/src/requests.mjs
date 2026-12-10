@@ -105,13 +105,16 @@ export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json
   const expired = new Set(lines(join(root, `${id}.asks-expired`)).map(x => x.id));
   let maker;
   const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
-  if (asks.some(a => a.kind !== 'review' && !replies.has(a.id))) {
+  if (asks.some(a => a.id && !expired.has(a.id) && !replies.has(a.id))) {
     for (const askId of getAcknowledged().get(id) || []) replies.add(askId);
   }
   let candidates;
   return asks.filter(a => {
     if (!a.id || !a.at || expired.has(a.id)) return false;
-    if (a.kind === 'review') return !linkedReview(a, maker ??= json(join(root, `${id}.json`)), () => candidates ??= getReviewRecords(), readMeta);
+    if (a.kind === 'review') {
+      if (replies.has(a.id)) return false;
+      return !linkedReview(a, maker ??= json(join(root, `${id}.json`)), () => candidates ??= getReviewRecords(), readMeta);
+    }
     return !replies.has(a.id);
   }).map(a => ({ ...a, text: redact(a.text || '') }));
 }

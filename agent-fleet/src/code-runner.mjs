@@ -693,7 +693,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     try {
       await setSlotState(slotId, 'parked');
       supervision.pause(parkedAt);
-      if (entry.until === 'reply' && !offsetQueue.length) inbox.recheckUnacknowledged();
+      if ((entry.until === 'reply' || entry.until === 'review') && !offsetQueue.length) inbox.recheckUnacknowledged();
       inbox.setParked?.(true);
       while (!stopping) {
         const changed = events.changed();

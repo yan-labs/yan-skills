@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import uuid
 
@@ -26,6 +27,8 @@ CONCLUSION_RE = re.compile(r'(?m)^##[ \t]*结论[ \t]*\n\s*(\S[^\n]*)')
 FAMILY_RE = re.compile(
     r'^(?:openai-)?(?:claude-|gpt-[\d.]+-)?(opus|sonnet|haiku|fable|astra|sol|terra|luna)(?:-[\d.]+)*(?:-subagent)?$'
 )
+LIVE_MAKER_STATUSES = frozenset(('running', 'queued', 'parked', 'waiting'))
+ASK_OWNER_RE = re.compile(r'^[\w.-]+$')
 
 
 def add_parser(sub):
@@ -264,6 +267,7 @@ def resolve_maker(for_name, run_root):
                 mtime = 0.0
             sort_key = (
                 0 if rec.get('review') else 1,
+                1 if rec.get('status') in LIVE_MAKER_STATUSES else 0,
                 str(rec.get('finishedAt') or rec.get('startedAt') or ''),
                 mtime,
             )
@@ -467,7 +471,107 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
         }
 
     record_path, record = write_record_exclusive(run_root, base_run_id, build_record)
+    auto_reply = auto_reply_maker_review(record, run_root)
+    if auto_reply is not None:
+        record['autoReply'] = auto_reply
     return record_path, record
+
+
+def _collect_maker_ask_owners(run_id, run_root):
+    owners = []
+    seen = set()
+
+    def add_owner(value):
+        if not isinstance(value, str) or not value or value in ('.', '..'):
+            return
+        if not ASK_OWNER_RE.fullmatch(value) or value in seen:
+            return
+        seen.add(value)
+        owners.append(value)
+
+    cur = run_id
+    visited = set()
+    for _ in range(16):
+        if not cur or cur in visited:
+            break
+        visited.add(cur)
+        add_owner(cur)
+        state = _read_json_dict(run_root / f'{cur}.json') or {}
+        pid = _read_json_dict(run_root / f'{cur}.pid.json') or {}
+        meta = {**state, **pid}
+        if meta.get('name'):
+            add_owner(meta.get('name'))
+        cur = meta.get('resumedFrom') or meta.get('autoFallbackFrom') or None
+    return owners
+
+
+def _has_review_ask_candidate(run_id, run_root):
+    for owner in _collect_maker_ask_owners(run_id, run_root):
+        asks_path = run_root / f'{owner}.asks'
+        if not asks_path.is_file():
+            continue
+        try:
+            for line in asks_path.read_text(encoding='utf-8').splitlines():
+                line = line.strip()
+                if not line or '"review"' not in line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict) and item.get('kind') == 'review' and item.get('id'):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def auto_reply_maker_review(record, run_root):
+    for_run_id = record.get('forRunId')
+    if not for_run_id or not _has_review_ask_candidate(for_run_id, run_root):
+        return None
+    control_url = (Path(__file__).resolve().with_name('control.mjs')).as_uri()
+    payload = {
+        'runId': for_run_id,
+        'repo': record.get('repo'),
+        'pr': record.get('pr'),
+        'head': record.get('headSha'),
+        'reviewRunId': record.get('runId'),
+        'verdict': record.get('verdict'),
+        'reportConclusion': record.get('reportConclusion'),
+        'reportPath': record.get('reportPath'),
+        'reviewer': record.get('reviewer'),
+    }
+    script = (
+        f'import {{ readFileSync }} from "node:fs";'
+        f'import {{ replyMakerReviewAsks }} from {json.dumps(control_url)};'
+        'const payload = JSON.parse(readFileSync(0, "utf8"));'
+        'const res = replyMakerReviewAsks(payload);'
+        'process.stdout.write(JSON.stringify(res));'
+    )
+    env = {**os.environ, 'AGENT_FLEET_RUNS_DIR': str(run_root)}
+    try:
+        proc = subprocess.run(
+            ['node', '--input-type=module', '-e', script],
+            input=json.dumps(payload, ensure_ascii=False),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f'警告：复核记录已登记，但自动答复 maker review 信号失败：{exc}', file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or '').strip()[:300]
+        print(f'警告：复核记录已登记，但自动答复 maker review 信号失败：{detail}', file=sys.stderr)
+        return None
+    try:
+        result = json.loads((proc.stdout or '').strip() or 'null')
+    except ValueError:
+        print('警告：复核记录已登记，但自动答复 maker review 信号返回了无效 JSON。', file=sys.stderr)
+        return None
+    return result if isinstance(result, dict) else None
 
 
 def main(args):
@@ -496,5 +600,10 @@ def main(args):
             print(f'for: {record["forTask"]} (maker: {record["makerExecutor"]})')
         elif record.get('noMakerReason'):
             print(f'noMakerReason: {record["noMakerReason"]}')
+        if record.get('autoReply'):
+            ar = record['autoReply']
+            delivery = '已投递唤醒' if ar.get('delivered') else '已落盘待投递'
+            msg_part = f'，messageId: {ar["messageId"]}' if ar.get('messageId') else ''
+            print(f'autoReply: 已答复 maker {ar["makerRunId"]} 的 review 信号 {ar["askId"]}（{delivery}{msg_part}）')
         return
     raise ValueError(f'未知 review 子命令：{args.review_action}')

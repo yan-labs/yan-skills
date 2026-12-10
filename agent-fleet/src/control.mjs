@@ -114,11 +114,8 @@ export function formatStatusHuman(rows) {
   return `${lines.join('\n')}\n`;
 }
 
-/** 沿续跑链（含同名 .asks 归属）解析未答信号，支持完整 ID 与唯一前缀匹配。 */
-function resolvePendingAsk(runId, askId) {
-  if (askId === undefined || askId === null) return null;
-  if (typeof askId !== 'string' || !askId.trim()) throw new Error('找不到该未答信号 ID。');
-  const query = askId.trim();
+/** 沿续跑链（含同名 .asks 归属）收集信号归属者 ID。 */
+export function collectAskOwners(runId) {
   const owners = [];
   const seenOwners = new Set();
   const addOwner = id => {
@@ -133,13 +130,21 @@ function resolvePendingAsk(runId, askId) {
     addOwner(cur);
     const meta = { ...readState(cur), ...readPidRecord(cur) };
     if (meta.name) addOwner(meta.name);
-    cur = meta.resumedFrom || null;
+    cur = meta.resumedFrom || meta.autoFallbackFrom || null;
   }
+  return owners;
+}
+
+/** 沿续跑链（含同名 .asks 归属）解析未答信号，支持完整 ID 与唯一前缀匹配（含 review 信号）。 */
+function resolvePendingAsk(runId, askId) {
+  if (askId === undefined || askId === null) return null;
+  if (typeof askId !== 'string' || !askId.trim()) throw new Error('找不到该未答信号 ID。');
+  const query = askId.trim();
+  const owners = collectAskOwners(runId);
   const exact = [];
   const prefixed = [];
   for (const ownerId of owners) {
     for (const ask of pendingFor(ownerId)) {
-      if (ask.kind === 'review') continue;
       if (ask.id === query) exact.push({ ownerId, id: ask.id });
       else if (ask.id.startsWith(query)) prefixed.push({ ownerId, id: ask.id });
     }
@@ -150,6 +155,95 @@ function resolvePendingAsk(runId, askId) {
   if (prefixed.length > 1) throw new Error(`未答信号 ID 前缀不唯一 ${query}；请提供更长前缀或完整 ID。`);
   console.warn(`未找到未答信号 ${query}，按普通消息投递；不会关闭其他信号。`);
   return null;
+}
+
+function askMatchesReviewTarget(ask, { repo, head } = {}) {
+  if (ask?.kind !== 'review') return { match: false, shaMatch: false };
+  const askRepo = typeof ask.review?.repo === 'string' ? ask.review.repo.trim() : '';
+  if (askRepo && repo && askRepo.toLowerCase() !== String(repo).trim().toLowerCase()) {
+    return { match: false, shaMatch: false };
+  }
+  const normalizedHead = String(head || '').trim().toLowerCase();
+  const ranges = Array.isArray(ask.review?.ranges) ? ask.review.ranges : [];
+  const rangeHeads = ranges
+    .map(range => String(range || '').split('..').at(-1)?.trim().toLowerCase())
+    .filter(token => /^[0-9a-f]{7,40}$/.test(token || ''));
+  const shaMatch = Boolean(
+    normalizedHead &&
+    rangeHeads.length > 0 &&
+    rangeHeads.some(token => normalizedHead === token || normalizedHead.startsWith(token)),
+  );
+  return { match: true, shaMatch };
+}
+
+function activeParkReviewRequestId(runId) {
+  try {
+    const entry = JSON.parse(readFileSync(`${runsDir()}/${runId}.yield`, 'utf8'));
+    if (entry?.type === 'park' && !entry.resolvedAt && typeof entry.reviewRequestId === 'string' && entry.reviewRequestId) {
+      return entry.reviewRequestId;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+/**
+ * 复核记录登记后，按 --for 命中的 maker 沿续跑链查找匹配的未答 review 信号并自动答复唤醒。
+ * 仅在 maker 与仓库匹配时答复；无匹配未答 review 信号时返回 null，绝不误答其他任务或其他类型信号。
+ */
+export function replyMakerReviewAsks({
+  runId,
+  repo,
+  pr,
+  head,
+  reviewRunId,
+  verdict,
+  reportConclusion,
+  reportPath,
+  reviewer,
+  cwd,
+} = {}) {
+  if (!runId || typeof runId !== 'string') return null;
+  const owners = collectAskOwners(runId);
+  const seenIds = new Set();
+  const candidates = [];
+  for (const ownerId of owners) {
+    for (const ask of pendingFor(ownerId)) {
+      if (!ask?.id || seenIds.has(ask.id)) continue;
+      const matched = askMatchesReviewTarget(ask, { repo, head });
+      if (!matched.match) continue;
+      seenIds.add(ask.id);
+      candidates.push({ ownerId, id: ask.id, at: String(ask.at || ''), shaMatch: matched.shaMatch });
+    }
+  }
+  if (!candidates.length) return null;
+  const pinnedId = activeParkReviewRequestId(runId);
+  let target = pinnedId ? candidates.find(c => c.id === pinnedId) : null;
+  if (!target) {
+    const shaMatches = candidates.filter(c => c.shaMatch);
+    const pool = shaMatches.length ? shaMatches : candidates;
+    pool.sort((a, b) => a.at.localeCompare(b.at));
+    target = pool.at(-1);
+  }
+  const shortHead = typeof head === 'string' && head.length >= 8 ? head.slice(0, 8) : String(head || '');
+  const parts = [
+    `独立复核已登记：runId=${reviewRunId}`,
+    repo && pr ? `PR ${repo}#${pr}${shortHead ? ` @ ${shortHead}` : ''}` : null,
+    reviewer ? `复核者=${reviewer}` : null,
+    verdict ? `verdict=${verdict}` : null,
+    reportConclusion ? `结论：${reportConclusion}` : null,
+    reportPath ? `报告：${reportPath}` : null,
+  ].filter(Boolean);
+  const text = parts.join('，');
+  const result = deliverSay(runId, text, { cwd, askId: target.id });
+  return {
+    makerRunId: result.runId,
+    askId: target.id,
+    askOwnerId: target.ownerId,
+    delivered: Boolean(result.delivered),
+    deferred: Boolean(result.deferred),
+    messageId: result.messageId || null,
+    ...(result.redirectedFrom ? { redirectedFrom: result.redirectedFrom } : {}),
+  };
 }
 
 /** say 以 detach 的监督状态判断存活，收件箱始终绑定精确 runId。 */
