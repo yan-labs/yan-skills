@@ -37,8 +37,18 @@ async function locked(id, fn) {
 }
 const live = new Set(['queued', 'running', 'parked', 'waiting', 'abnormal']);
 function records(id) {
-  const rows = readdirSync(runsDir()).filter(n => isRunStateFile(n) || n.endsWith('.queue.json'))
-    .map(n => read(join(runsDir(), n))).filter(r => r?.taskId === id);
+  const dir = runsDir();
+  const rows = [];
+  for (const n of readdirSync(dir)) {
+    if (!isRunStateFile(n) && !n.endsWith('.queue.json')) continue;
+    let raw;
+    try { raw = readFileSync(join(dir, n), 'utf8'); }
+    catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    // Fast substring prefilter skips JSON.parse for 99%+ unrelated run records.
+    if (!raw.includes(id)) continue;
+    const row = JSON.parse(raw);
+    if (row?.taskId === id) rows.push(row);
+  }
   // Prefer the supervisor state, including its worker identity, over queue metadata.
   const unique = new Map();
   for (const row of rows) if (!unique.has(row.runId) || row.detach) unique.set(row.runId, row);

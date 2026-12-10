@@ -15,6 +15,10 @@ case "${1:-}" in
       exec node "$dir/../src/asks-cli.mjs"
     fi
     ;;
+  archive-runs)
+    shift
+    exec node "$dir/fleet-runs-archive.mjs" "$@"
+    ;;
   alerts)
     shift
     exec python3 "$dir/../src/alerts.py" "$@"

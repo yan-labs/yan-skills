@@ -25,7 +25,7 @@ import { adopt } from '../src/manager-guard.mjs';
 // 本文件只负责:解析参数、装配 config/env、调用 src/ 下的核心逻辑、格式化输出。
 // 不在这里写任何 SDK 调用细节——那些都在 src/run-task.mjs 里。
 
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync, watch } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { registerQueue, acquireSlot, slotRetryDelay, setSlotState, releaseParentSlot } from '../src/queue.mjs';
@@ -431,14 +431,14 @@ async function cmdResume(argv) {
   }
   let runId;
   try {
-    runId = resolveRunId(spec !== 'latest' ? resolveDetached(spec, matchCwd(flags)) : spec, matchCwd(flags));
+    runId = resolveRunId(spec !== 'latest' ? resolveDetached(spec, matchCwd(flags), { includeArchive: true }) : spec, matchCwd(flags));
   } catch (err) {
     console.error(err.message);
     process.exitCode = 1;
     return;
   }
-  const pidRec = readPidRecord(runId);
-  const rec = pidRec && { ...readState(runId), ...pidRec };
+  const pidRec = readPidRecord(runId, { includeArchive: true });
+  const rec = pidRec && { ...readState(runId, { includeArchive: true }), ...pidRec };
   if (!rec) {
     console.error(`找不到任务 ${runId} 的 pid.json`);
     process.exitCode = 1;
@@ -941,7 +941,26 @@ async function main() {
       if (flags.attach) {
         finishAttached = await enterAttachedSlot(launchOptions);
       } else {
-        const runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
+        let runId;
+        try {
+          runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
+        } catch (err) {
+          // When fleet-go exec'd directly into fleet, record pre-admission launch failure
+          // in brief metadata so same-name retry semantics remain identical.
+          const metaPath = process.env.FLEET_LAUNCH_META_PATH;
+          const attemptId = process.env.FLEET_DISPATCH_ATTEMPT;
+          if (metaPath && existsSync(metaPath)) {
+            try {
+              const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+              if (!attemptId || meta.attemptId === attemptId) {
+                meta.execution = 'failed';
+                meta.launch_exit = 1;
+                writeFileSync(metaPath, JSON.stringify(meta) + '\n');
+              }
+            } catch { /* ignore */ }
+          }
+          throw err;
+        }
         if (!flags['no-wait']) process.exitCode = await waitDetached(runId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
         return;
       }
@@ -1006,28 +1025,71 @@ async function main() {
         if (!positionals[0]) throw new Error('用法: fleet wait <runId|latest> [--timeout 秒]');
         if (flags.any) {
           const resume = await releaseParentSlot();
+          const watchers = new Map();
+          let wakeAny = null;
+          let dirtyAny = false;
+          const signalAny = () => { dirtyAny = true; const fn = wakeAny; wakeAny = null; fn?.(); };
+          const watchPath = (filePath) => {
+            if (!filePath || watchers.has(filePath) || !existsSync(filePath)) return;
+            try {
+              const w = watch(filePath, (ev) => {
+                signalAny();
+                if (ev === 'rename') {
+                  try { w.close(); } catch {}
+                  watchers.delete(filePath);
+                  if (existsSync(filePath)) watchPath(filePath);
+                }
+              });
+              w.on('error', () => { try { w.close(); } catch {} watchers.delete(filePath); signalAny(); });
+              w.unref?.();
+              watchers.set(filePath, w);
+            } catch { /* polling fallback */ }
+          };
           try {
-          const ids = positionals.map(spec => resolveDetached(spec, matchCwd(flags)));
+          const ids = positionals.map(spec => resolveDetached(spec, matchCwd(flags), { includeArchive: true }));
           const start = Date.now();
+          const cmdCache = new Map();
           let nextHeartbeat = 0;
           const cursorPath = join(runsDir(), '.wait-any-' + createHash('sha256').update(JSON.stringify([...ids].sort())).digest('hex') + '.json');
           let seen; try { seen = new Set(JSON.parse(readFileSync(cursorPath, 'utf8'))); } catch { seen = new Set(); }
           const saveCursor = () => { mkdirSync(runsDir(), { recursive: true }); const temp = cursorPath + '.' + process.pid + '.tmp'; writeFileSync(temp, JSON.stringify([...seen])); renameSync(temp, cursorPath); };
+          for (const id of ids) {
+            watchPath(join(runsDir(), `${id}.json`));
+            watchPath(join(runsDir(), `${id}.asks`));
+          }
           for (;;) {
             if (Date.now() >= nextHeartbeat) { for (const id of ids) heartbeatWaiter(id, process.env.FLEET_DISPATCH_SESSION || process.env.CODEX_THREAD_ID || null); nextHeartbeat = Date.now() + 60000; }
             for (const id of ids) {
-              const initial = readState(id);
+              const initial = readState(id, { includeArchive: true });
               if (!initial) throw new Error(`找不到 detach 任务 ${id}`);
-              const rec = initial.pid ? reconcileDetached(initial) : initial;
+              watchPath(join(runsDir(), `${id}.json`));
+              watchPath(join(runsDir(), `${id}.asks`));
+              const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
+              const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
               const pending = pendingFor(id).filter(a => !seen.has(a.id));
               if (pending.length) { for (const a of pending) seen.add(a.id); saveCursor(); console.log(JSON.stringify({ runId: id, event: 'pending', signals: pending.map(a => ({...a, ageMs: Date.now() - Date.parse(a.at)})) })); return; }
-              const state = detachedState(rec);
+              const state = detachedState(rec, { cmdCache, verifyTtlMs });
               if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); return; } }
             }
             if (flags.timeout && Date.now() - start >= Number(flags.timeout) * 1000) { process.exitCode = 1; return; }
-            await new Promise(resolve => setTimeout(resolve, 1000));
+            let waitMs = 2000;
+            if (flags.timeout) {
+              const rem = Number(flags.timeout) * 1000 - (Date.now() - start);
+              if (rem <= 0) { process.exitCode = 1; return; }
+              waitMs = Math.min(waitMs, Math.max(10, rem));
+            }
+            if (dirtyAny) { dirtyAny = false; continue; }
+            await new Promise(resolve => {
+              const done = () => { clearTimeout(t); if (wakeAny === done) wakeAny = null; dirtyAny = false; resolve(); };
+              const t = setTimeout(done, waitMs);
+              wakeAny = done;
+            });
           }
-          } finally { await resume(); }
+          } finally {
+            for (const w of watchers.values()) { try { w.close(); } catch {} }
+            watchers.clear();
+            await resume();
+          }
         }
         process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json), alertOnHealth: true });
         break;
@@ -1108,9 +1170,9 @@ async function main() {
       case 'timeline': {
         const { flags, positionals } = splitShortArgs(rest);
         if (!positionals[0]) throw new Error('用法: fleet timeline <runId|名字>');
-        let id = resolveDetached(positionals[0], matchCwd(flags));
-        if (!readState(id) && /^[0-9a-f]{8}$/i.test(positionals[0])) id = resolveDetached(`detach-${positionals[0]}`, matchCwd(flags));
-        const rec = readState(id);
+        let id = resolveDetached(positionals[0], matchCwd(flags), { includeArchive: true });
+        if (!readState(id, { includeArchive: true }) && /^[0-9a-f]{8}$/i.test(positionals[0])) id = resolveDetached(`detach-${positionals[0]}`, matchCwd(flags), { includeArchive: true });
+        const rec = readState(id, { includeArchive: true });
         if (!rec?.logPath) throw new Error('找不到日志');
         const t = timelineFile(rec.logPath);
         console.log('分类 | 分钟');

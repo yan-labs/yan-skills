@@ -45,6 +45,20 @@ export function reviewPrompt() {
 export function launchArchiveSweep({ env = process.env, spawnChild = spawn,
   script = fileURLToPath(new URL('../bin/fleet-archive-sweep.mjs', import.meta.url)) } = {}) {
   if (env.FLEET_NO_ARCHIVE_SWEEP === '1') return;
+  // Throttle background archive-sweep spawns to at most once every 10 minutes
+  // unless forced or tested with an injected spawnChild.
+  if (spawnChild === spawn && env.FLEET_ARCHIVE_SWEEP_FORCE !== '1') {
+    const stampPath = join(env.HOME || homedir(), '.agent-fleet', '.archive-sweep.stamp');
+    const cooldownMs = Number(env.FLEET_ARCHIVE_SWEEP_COOLDOWN_MS) || 600_000;
+    try {
+      const last = Number(readFileSync(stampPath, 'utf8').trim());
+      if (Number.isFinite(last) && Date.now() - last < cooldownMs) return;
+    } catch { /* no prior stamp */ }
+    try {
+      mkdirSync(join(env.HOME || homedir(), '.agent-fleet'), { recursive: true, mode: 0o700 });
+      writeFileSync(stampPath, String(Date.now()) + '\n', { mode: 0o600 });
+    } catch { /* ignore */ }
+  }
   try {
     const child = spawnChild(process.execPath, [script, '--quiet'], { detached: true, stdio: 'ignore', env });
     child.on('error', () => {});
@@ -501,7 +515,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   };
   const schedule = () => { drain = drain.then(consume); };
   record({ finished: false });
-  let wakeParkProbe = null, wakeBackoff = null;
+  let wakeParkProbe = null, wakeParkWait = null, wakeBackoff = null;
   const retryDelays = networkRetryDelays();
   const sleepBackoff = ms => new Promise(resolve => {
     if (stopping || ms <= 0) return resolve();
@@ -527,7 +541,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     return isTransientNetworkFailure(sig, channel);
   };
   const inbox = watchInbox(runId, entry => {
-    if (['stop', 'say', 'ask'].includes(entry.type)) wakeParkProbe?.();
+    if (['stop', 'say', 'ask'].includes(entry.type)) { wakeParkProbe?.(); wakeParkWait?.(); }
     if (entry.type === 'stop') { stopping = true; wakeBackoff?.(); if (!yielding) void interrupt(); }
     else if (entry.type === 'say') {
       stages.revisions = [...(stages.revisions || []), entry.text];
@@ -671,14 +685,16 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     metadata.pollCount ??= 0;
     metadata.externalWait = { waiting: true, reason: parkWaitReason(entry.until) };
     record();
-    await setSlotState(slotId, 'parked');
-    supervision.pause(parkedAt);
+    const events = parkEvents(entry, runId, workdir);
+    wakeParkWait = () => events.wake();
     let result;
     let nextConditionCheck = 0;
     let seenReplies = 0;
-    if (entry.until === 'reply' && !offsetQueue.length) inbox.recheckUnacknowledged();
-    const events = parkEvents(entry, runId, workdir);
     try {
+      await setSlotState(slotId, 'parked');
+      supervision.pause(parkedAt);
+      if (entry.until === 'reply' && !offsetQueue.length) inbox.recheckUnacknowledged();
+      inbox.setParked?.(true);
       while (!stopping) {
         const changed = events.changed();
         inbox.pump();
@@ -691,9 +707,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           result = { status: sayWakeStatus(entry.until), reason: 'say', text: offsetQueue.join('\n\n') };
           break;
         }
-        if (changed || Date.now() >= nextConditionCheck || Date.now() >= parkDeadline(entry) || /^(after|at):/.test(entry.until) || offsetQueue.length !== seenReplies) {
+        const now = Date.now();
+        if (changed || now >= nextConditionCheck || now >= nextTimerAt(entry, now) || now >= parkDeadline(entry) || offsetQueue.length !== seenReplies) {
           metadata.pollCount = (metadata.pollCount ?? 0) + 1;
-          metadata.waitMs = waited + Date.now() - parkedAt;
+          metadata.waitMs = waited + now - parkedAt;
           if (metadata.pollCount === 1 || metadata.pollCount % 20 === 0) record();
           seenReplies = offsetQueue.length;
           const interruptedProbe = Symbol('inbox');
@@ -702,15 +719,23 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             result = await Promise.race([localCondition(entry.until, { id: entry.sourceId || runId, entry, cwd: workdir, replies: offsetQueue }), wake]);
           } finally { wakeParkProbe = null; }
           if (result === interruptedProbe) { result = null; continue; }
-          nextConditionCheck = Math.min(nextTimerAt(entry), Date.now() + (/^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000));
+          const probeNow = Date.now();
+          const probeInterval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 5000 : entry.until === 'review' ? 5000 : 30000;
+          nextConditionCheck = Math.min(nextTimerAt(entry, probeNow), probeNow + probeInterval);
           inbox.pump();
           // A reply may arrive while a condition probe is awaiting external I/O.
           if (offsetQueue.length !== seenReplies) { result = null; continue; }
         }
         if (result || (Date.now() >= parkDeadline(entry) && !renewObjectiveWait(entry))) break;
-        await events.wait(Math.max(0, Math.min(250, nextConditionCheck - Date.now(), nextTimerAt(entry) - Date.now(), parkDeadline(entry) - Date.now())));
+        if (stopping || offsetQueue.length) continue;
+        const sleepUntil = Math.min(nextConditionCheck, nextTimerAt(entry, Date.now()), parkDeadline(entry));
+        await events.wait(Math.max(0, Math.min(30_000, sleepUntil - Date.now())));
       }
-    } finally { events.close(); }
+    } finally {
+      wakeParkWait = null;
+      inbox.setParked?.(false);
+      events.close();
+    }
     if (stopping) { resolveYield(runId, entry, { status: 'stopped' }); return { blocked: true }; }
     metadata.waitMs = waited + Date.now() - parkedAt;
     result ||= parkTimeoutResult(entry);

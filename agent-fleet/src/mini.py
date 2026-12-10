@@ -24,8 +24,8 @@ REMOTE_BIN = (os.environ.get('FLEET_MINI_BIN') or CONFIG.get('bin', ''))
 LOCAL_HOME = os.environ.get('FLEET_LOCAL_HOME', CONFIG.get('local_home', str(Path.home()))).rstrip('/')
 REMOTE_HOME = (os.environ.get('FLEET_MINI_HOME') or CONFIG.get('remote_home', '')).rstrip('/')
 STORE = Path.home() / '.agent-fleet/mini-runs'
-# 非交互 ssh 的 PATH 不含 Homebrew；远端脚本一律补上，避免把“PATH 没带上”误判成“Mini 没装”。
-PATH_FIX = "import os as _os; _os.environ['PATH']=':'.join(dict.fromkeys([*_os.environ.get('PATH','').split(':'),'/opt/homebrew/bin','/usr/local/bin']))\n"
+# 非交互 ssh 的 PATH 不含 Homebrew 与 ~/.local/bin；远端脚本一律补上，避免把“PATH 没带上”误判成“Mini 没装”。
+PATH_FIX = "import os as _os; _os.environ['PATH']=':'.join(dict.fromkeys([*_os.environ.get('PATH','').split(':'),_os.path.expanduser('~/.agent-fleet/runtime/current/agent-fleet/bin'),_os.path.expanduser('~/.local/bin'),_os.path.expanduser('~/Library/pnpm/bin'),_os.path.expanduser('~/Library/pnpm'),'/opt/homebrew/bin','/usr/local/bin']))\n"
 REMOTE_FLEET = """
 def remote_fleet(configured):
     from pathlib import Path
@@ -107,12 +107,97 @@ def available():
         return True
     return probe()
 
+_SSH_MUX_CACHE = {'mm': None, 'args': None, 'at': 0.0}
+_SSH_MUX_TTL = 60.0
+_SSH_MUX_DISK_TTL = 300.0
+
+
+def _mm_supports_ssh_args(mm_path):
+    """Inspect mm script without spawning it: skip --ssh-args on stubs/mocks that don't implement it."""
+    try:
+        return b'--ssh-args' in Path(mm_path).read_bytes()
+    except OSError:
+        return False
+
+
+def _ssh_mux_cache_file():
+    return Path.home() / '.agent-fleet/.mm-ssh-args.json'
+
+
+def _ssh_mux_cmd(cmd):
+    """Build a ControlMaster-multiplexed ssh command using `mm --ssh-args`, or None to fall back to mm."""
+    if os.environ.get('FLEET_MINI_SSH_MUX', '1') == '0':
+        return None
+    if not _mm_supports_ssh_args(MM):
+        return None
+    now = time.monotonic()
+    if _SSH_MUX_CACHE['mm'] != MM or now - _SSH_MUX_CACHE['at'] >= _SSH_MUX_TTL:
+        resolved = None
+        cache_file = _ssh_mux_cache_file()
+        try:
+            cached = json.loads(cache_file.read_text())
+            if (isinstance(cached, dict) and cached.get('mm') == MM
+                    and isinstance(cached.get('args'), list) and cached['args']
+                    and time.time() - float(cached.get('at', 0)) < _SSH_MUX_DISK_TTL):
+                resolved = cached['args']
+        except (OSError, ValueError, TypeError):
+            pass
+        if resolved is None:
+            try:
+                probe = subprocess.run([MM, '--ssh-args'], capture_output=True, text=True, timeout=5)
+                lines = [line.strip() for line in probe.stdout.splitlines() if line.strip()]
+                # Valid ssh args must end with a host/user@host token (not starting with '-').
+                if probe.returncode == 0 and lines and not lines[-1].startswith('-'):
+                    resolved = lines
+                    try:
+                        cache_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                        tmp = cache_file.with_suffix(f'.{os.getpid()}.tmp')
+                        tmp.write_text(json.dumps({'mm': MM, 'args': resolved, 'at': time.time()}))
+                        os.replace(tmp, cache_file)
+                    except OSError:
+                        pass
+            except (OSError, subprocess.SubprocessError):
+                resolved = None
+        _SSH_MUX_CACHE.update(mm=MM, args=resolved, at=now)
+    ssh_args = _SSH_MUX_CACHE['args']
+    if not ssh_args:
+        return None
+    ssh_dir = Path.home() / '.ssh'
+    try:
+        ssh_dir.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        return None
+    return [
+        'ssh',
+        '-o', 'BatchMode=yes',
+        '-o', 'ControlMaster=auto',
+        '-o', f'ControlPath={ssh_dir / "fleet-cm-%C"}',
+        '-o', 'ControlPersist=10m',
+        '-o', 'ServerAliveInterval=30',
+        '-o', 'ServerAliveCountMax=3',
+        *ssh_args,
+        cmd,
+    ]
+
+
+def invalidate_ssh_mux():
+    _SSH_MUX_CACHE.update(mm=None, args=None, at=0.0)
+    try:
+        _ssh_mux_cache_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def call(script, payload, timeout=30, kill_group=False):
     data = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()
     cmd = 'python3 -c ' + shlex.quote(script) + ' ' + shlex.quote(data)
+    argv = _ssh_mux_cmd(cmd) or [MM, cmd]
     if not kill_group:
-        return subprocess.run([MM, cmd], capture_output=True, text=True, timeout=timeout)
-    proc = subprocess.Popen([MM, cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        if res.returncode == 255 and argv[0] == 'ssh':
+            invalidate_ssh_mux()
+        return res
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -122,6 +207,8 @@ def call(script, payload, timeout=30, kill_group=False):
         proc.stderr.close()
         proc.wait()
         raise
+    if proc.returncode == 255 and argv[0] == 'ssh':
+        invalidate_ssh_mux()
     return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 def records():
@@ -431,6 +518,8 @@ r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini'
     STORE.mkdir(parents=True, exist_ok=True)
     (STORE / (rec['id'] + '.json')).write_text(json.dumps(rec, ensure_ascii=False) + '\n')
     print('Mini runId: ' + rec['id'], flush=True)
+    if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1':
+        return 0
     return wait(rec, meta.get('pull', False), '--quiet' in argv)
 
 STATUS_KEYS = ('runId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 'startedAt', 'finishedAt', 'model', 'duration', 'heartbeatAt', 'launchDetached', 'activeMs', 'waitMs', 'pollCount', 'pending', 'autoFallbackPending')
@@ -438,15 +527,23 @@ STATUS_KEYS = ('runId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 
 def query(rec, timeout=20, kill_group=False, *, passive=False):
     script = PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys
 p=json.loads(base64.b64decode(sys.argv[1])); binary=remote_fleet(p['bin']); r=subprocess.run([str(binary),'status','--json','--full',*([] if p['passive'] else ['--fresh'])],capture_output=True,text=True,check=True); rows=json.loads(r.stdout); row=next((x for x in rows if x.get('runId')==p['id']),None)
-runs=pathlib.Path.home()/'.agent-fleet/runs'
+root=pathlib.Path.home()/'.agent-fleet'; runs=root/'runs'
 raw_path=runs/(p['id']+'.json')
+raw=None; archived_dir=None
 try: raw=json.loads(raw_path.read_text())
-except FileNotFoundError: raw=None
+except FileNotFoundError:
+    for d in sorted(root.glob('runs-archive-*'), reverse=True):
+        cand=d/(p['id']+'.json')
+        if cand.is_file():
+            raw=json.loads(cand.read_text()); archived_dir=d; break
 if row is None:
     if raw is None: raise FileNotFoundError(raw_path)
     row=raw
 # The passive status index may be stale at the exact failed->handoff boundary.
 if raw and raw.get('autoFallbackPending'): row=raw
+if archived_dir is not None and row.get('resultPath') and not pathlib.Path(row['resultPath']).is_file():
+    arch_res=archived_dir/(p['id']+'.result.md')
+    if arch_res.is_file(): row={**row, 'resultPath': str(arch_res)}
 output={k:row.get(k) for k in p['keys']}
 if row.get('autoFallbackPending'):
     import os
@@ -536,11 +633,17 @@ def read(rec, kind='report', head=None, pull=False, row=None):
              'log': (row.get('resultPath') or '').removesuffix('.result.md') + '.log'}
     path = paths[kind]
     script = """import base64,json,pathlib,sys
-p=json.loads(base64.b64decode(sys.argv[1])); f=pathlib.Path(p['path']); data=f.read_bytes() if f.is_file() else None
+p=json.loads(base64.b64decode(sys.argv[1])); f=pathlib.Path(p['path'])
+if not f.is_file() and p.get('kind') in ('result','log') and p.get('id'):
+    ext='.result.md' if p['kind']=='result' else '.log'
+    for d in sorted((pathlib.Path.home()/'.agent-fleet').glob('runs-archive-*'), reverse=True):
+        cand=d/(p['id']+ext)
+        if cand.is_file(): f=cand; break
+data=f.read_bytes() if f.is_file() else None
 print(json.dumps(base64.b64encode(data).decode() if data is not None else None))
 """
     if not path: print('Mini 文件路径不可用', file=sys.stderr); return 1
-    p = call(script, {'path': path}, timeout=20)
+    p = call(script, {'path': path, 'kind': kind, 'id': rec.get('id')}, timeout=20)
     if p.returncode: raise ConnectionError('Mini 文件暂不可读')
     data = json.loads(p.stdout)
     if data is None: print('Mini 文件不存在：' + path, file=sys.stderr); return 1
@@ -644,6 +747,185 @@ print(result.stdout,end='')
     return json.loads(result.stdout)
 
 
+def wait_poll(rec, offset, quiet=False, timeout=20):
+    """Combined single-SSH poll for status + incremental progress + ask events (replaces 3 SSH calls/tick)."""
+    script = PATH_FIX + REMOTE_FLEET + r'''import base64,datetime,json,os,pathlib,re,runpy,subprocess,sys,time
+p=json.loads(base64.b64decode(sys.argv[1]))
+run_id=p['id']; root=pathlib.Path.home()/'.agent-fleet'; runs=root/'runs'
+raw_path=runs/(run_id+'.json'); row=None; archived_dir=None
+try:
+    row=json.loads(raw_path.read_text())
+except FileNotFoundError:
+    for d in sorted(root.glob('runs-archive-*'), reverse=True):
+        cand=d/(run_id+'.json')
+        if cand.is_file():
+            row=json.loads(cand.read_text()); archived_dir=d; break
+if row is None:
+    raise FileNotFoundError(raw_path)
+
+def alive(pid, command=None):
+    if not isinstance(pid,int) or isinstance(pid,bool) or pid<=0: return False
+    try: os.kill(pid,0)
+    except ProcessLookupError: return False
+    except PermissionError: return True
+    if not command: return True
+    ps=subprocess.run(['ps','-ww','-p',str(pid),'-o','command='],capture_output=True,text=True)
+    current=ps.stdout.strip()
+    return not current or current==command
+
+state=row.get('status')
+if state=='running':
+    hb=row.get('heartbeatAt') or ''
+    hb_stale=False
+    try:
+        hb_ts=datetime.datetime.fromisoformat(hb.replace('Z','+00:00')).timestamp()
+        hb_stale=(time.time()-hb_ts)>=90.0
+    except Exception:
+        hb_stale=True
+    if hb_stale or not alive(row.get('pid')):
+        if not alive(row.get('pid'), row.get('command')) and not alive(row.get('childPid'), row.get('childCommand')):
+            state='failed'
+        else:
+            state='abnormal'
+    else:
+        try:
+            q=json.loads((runs/(run_id+'.queue.json')).read_text())
+            if q.get('state') in ('queued','parked','waiting'): state=q['state']
+        except (OSError,ValueError): pass
+        if state=='running' and isinstance(row.get('agyQueue'), dict) and row['agyQueue'].get('waiting'):
+            state='queued'
+
+if archived_dir is not None and row.get('resultPath') and not pathlib.Path(row['resultPath']).is_file():
+    arch_res=archived_dir/(run_id+'.result.md')
+    if arch_res.is_file(): row={**row, 'resultPath': str(arch_res)}
+
+output={k:row.get(k) for k in p['keys']}
+output['status']=state; output['state']=state
+if state=='failed' and not output.get('verdict'):
+    output['verdict']='fail'
+    output['exitCode']=output.get('exitCode') or 1
+if row.get('autoFallbackPending'):
+    try: handoff=json.loads((runs/(run_id+'.auto-fallback')).read_text())
+    except (OSError,ValueError): handoff=None
+    active=(not handoff and (alive(row.get('pid'),row.get('command')) or alive(row.get('autoFallbackPid')))) or (handoff and handoff.get('state')=='starting' and alive(handoff.get('pid')))
+    output['autoFallback']={'active':bool(active),**{k:(handoff or {}).get(k) for k in ('state','candidate','exitCode')}}
+brief=row.get('brief'); output['usage']=brief.get('usage') if isinstance(brief,dict) else None
+
+terminal=state not in ('running','queued','parked','waiting','abnormal')
+handoff=output.get('autoFallback') or {}
+if terminal and output.get('autoFallbackPending') and handoff.get('active'):
+    terminal=False
+
+chunk={'offset':p['offset'],'lines':[],'reports':[]}
+events=[]; events_ok=True
+if not p['quiet']:
+    binary=remote_fleet(p['bin']); fleet_root=binary.parent.parent
+    redactor=None
+    try:
+        redactor=runpy.run_path(str(fleet_root/'bin/redact'))['redact_lines']
+    except Exception: pass
+    def redact_text(text):
+        if redactor:
+            try: return ''.join(redactor([text]))
+            except Exception: pass
+        return text
+    result_path=row.get('resultPath') or ''
+    log_path=result_path[:-len('.result.md')]+'.log' if result_path.endswith('.result.md') else str(runs/(run_id+'.log'))
+    if not pathlib.Path(log_path).is_file() and archived_dir is not None:
+        arch_log=archived_dir/(run_id+'.log')
+        if arch_log.is_file(): log_path=str(arch_log)
+    off=int(p['offset'] or 0)
+    if log_path and pathlib.Path(log_path).is_file():
+        with open(log_path,'rb') as f:
+            size=os.fstat(f.fileno()).st_size
+            if off>size: off=0
+            if size>off:
+                f.seek(off); buf=f.read(size-off)
+                end=buf.rfind(b'\n')
+                if end>=0:
+                    chunk['offset']=off+end+1
+                    model=row.get('model') or 'fleet'
+                    label='codex' if re.search(r'codex|gpt',model,re.I) else ('grok' if re.search(r'grok',model,re.I) else re.sub(r'[^\w.-]','-',str(model)))
+                    ts=time.strftime('%H:%M:%S')
+                    for raw_line in buf[:end+1].decode('utf-8','replace').split('\n'):
+                        idx=raw_line.find('{')
+                        if idx<0: continue
+                        try: ev=json.loads(raw_line[idx:])
+                        except ValueError: continue
+                        if not isinstance(ev,dict): continue
+                        item=(ev.get('params') or {}).get('item') if isinstance(ev.get('params'),dict) else None
+                        item=item or ev.get('item') or ev
+                        if not isinstance(item,dict): continue
+                        kind=str(item.get('type') or '')
+                        inp=item.get('input') or item.get('rawInput') or {}
+                        if not isinstance(inp,dict): inp={}
+                        name=str(item.get('name') or item.get('toolName') or '')
+                        method=str(ev.get('method') or '')
+                        ev_type=str(ev.get('type') or '')
+                        text=None; line_label=label
+                        if re.fullmatch(r'fleet/(park|wake|queued)', method):
+                            line_label=method[6:]
+                            detail=ev.get('detail')
+                            text=detail.strip() if isinstance(detail,str) and detail.strip() else {'park':'等待外部条件','wake':'已唤醒','queued':'等待执行槽位'}[line_label]
+                        elif method in ('item/started',) or ev_type=='item.started':
+                            if re.search(r'commandExecution|command_execution', kind):
+                                text='运行 '+str(item.get('command') or '')
+                            elif method=='item/started' and re.search(r'fileChange|file_change', kind):
+                                changes=item.get('changes')
+                                text='改 '+(', '.join(str(x.get('path','')) for x in changes if isinstance(x,dict)) if isinstance(changes,list) else str(item.get('path') or '文件'))
+                        elif ev_type=='item.completed' and re.search(r'fileChange|file_change', kind):
+                            changes=item.get('changes')
+                            text='改 '+(', '.join(str(x.get('path','')) for x in changes if isinstance(x,dict)) if isinstance(changes,list) else str(item.get('path') or '文件'))
+                        if not text and kind in ('tool_use','tool_call'):
+                            if re.search(r'bash|shell|command|terminal',name,re.I) or inp.get('command'):
+                                text='运行 '+str(inp.get('command') or '')
+                            elif re.search(r'edit|write|patch',name,re.I):
+                                text='改 '+str(inp.get('file_path') or inp.get('path') or '文件')
+                            elif re.search(r'plan|todo',name,re.I):
+                                text='更新计划'
+                        elif not text and re.search(r'plan',kind,re.I) and re.search(r'started|completed|updated', method or ev_type):
+                            text='更新计划'
+                        if text:
+                            safe=re.sub(r'\s+',' ',redact_text(text)).strip()
+                            chunk['lines'].append(f'{ts} [{line_label}] {safe}'[:160])
+    rep_path=p.get('report') or ''
+    if rep_path and pathlib.Path(rep_path).is_file():
+        try:
+            ts=time.strftime('%H:%M:%S')
+            for line in pathlib.Path(rep_path).read_text('utf-8','replace').split('\n'):
+                if re.match(r'^V\d+\s*[｜|]\s*(?:已过|未过|等外部|待下游|已回滚|不适用)', line):
+                    safe=re.sub(r'[\r\n\t]+',' ',redact_text(line))
+                    chunk['reports'].append(f'{ts} [report] {safe}'[:160])
+        except OSError: pass
+    # Only touch watch-store SQLite when terminal or an .asks file exists for this run.
+    if terminal or (runs/(run_id+'.asks')).is_file():
+        try:
+            sys.path.insert(0, str(fleet_root/'src'))
+            ws=runpy.run_path(str(fleet_root/'src/watch-store.py'))
+            events=ws['request']('wait-events', {'run': run_id, 'terminal': terminal}, remote=False)
+        except Exception:
+            events_ok=False
+
+print(json.dumps({'row':output,'chunk':chunk,'events':events,'eventsOk':events_ok}))
+'''
+    p = call(script, {
+        'id': rec['id'],
+        'bin': REMOTE_BIN,
+        'keys': STATUS_KEYS,
+        'offset': offset,
+        'quiet': quiet,
+        'report': remote_path(rec.get('report') or ''),
+    }, timeout=timeout, kill_group=True)
+    if p.returncode:
+        raise ConnectionError('Mini 状态暂不可读')
+    return json.loads(p.stdout)
+
+
+_ORIG_QUERY = query
+_ORIG_PROGRESS_CHUNK = progress_chunk
+_ORIG_WAIT_EVENTS = wait_events
+
+
 def _wait(rec, pull=False, quiet=False):
     warned_mailbox = False
     offset = 0
@@ -651,13 +933,23 @@ def _wait(rec, pull=False, quiet=False):
     repeated = count = omitted = 0
     disconnected = False
     reports = set()
+    use_combined = (query is _ORIG_QUERY and progress_chunk is _ORIG_PROGRESS_CHUNK and wait_events is _ORIG_WAIT_EVENTS)
     def emit(line):
         print(line, flush=True)
     while True:
         try:
-            row = query(rec, kill_group=True, passive=True)
+            if use_combined:
+                polled = wait_poll(rec, offset, quiet=quiet)
+                row = polled['row']
+                chunk = polled['chunk']
+                polled_events = polled.get('events') or []
+                polled_events_ok = polled.get('eventsOk', True)
+            else:
+                row = query(rec, kill_group=True, passive=True)
+                chunk = progress_chunk(rec, row, offset) if not quiet else {'offset': offset, 'lines': [], 'reports': []}
+                polled_events = None
+                polled_events_ok = True
             if not quiet:
-                chunk = progress_chunk(rec, row, offset)
                 offset = chunk['offset']
                 fresh_reports = [line for line in chunk.get('reports', []) if line[9:] not in reports]
                 reports.update(line[9:] for line in fresh_reports)
@@ -680,13 +972,22 @@ def _wait(rec, pull=False, quiet=False):
             handoff = row.get('autoFallback') or {}
             if terminal and row.get('autoFallbackPending') and handoff.get('active'):
                 terminal = False
-            try:
-                for summary in ([] if quiet else wait_events(rec['id'], terminal)):
-                    print(f"[agent-fleet] 【待答复 ask】runId={rec['id']} {summary}，用 fleet say {rec['id']} 回复。", flush=True)
-            except (ConnectionError, OSError, subprocess.SubprocessError, ValueError):
-                if not warned_mailbox:
-                    print('Mini 信箱暂不可读。', file=sys.stderr, flush=True)
-                    warned_mailbox = True
+            if use_combined:
+                if not polled_events_ok and not quiet:
+                    if not warned_mailbox:
+                        print('Mini 信箱暂不可读。', file=sys.stderr, flush=True)
+                        warned_mailbox = True
+                elif not quiet:
+                    for summary in polled_events:
+                        print(f"[agent-fleet] 【待答复 ask】runId={rec['id']} {summary}，用 fleet say {rec['id']} 回复。", flush=True)
+            else:
+                try:
+                    for summary in ([] if quiet else wait_events(rec['id'], terminal)):
+                        print(f"[agent-fleet] 【待答复 ask】runId={rec['id']} {summary}，用 fleet say {rec['id']} 回复。", flush=True)
+                except (ConnectionError, OSError, subprocess.SubprocessError, ValueError):
+                    if not warned_mailbox:
+                        print('Mini 信箱暂不可读。', file=sys.stderr, flush=True)
+                        warned_mailbox = True
             if terminal:
                 if repeated:
                     if count < 300: emit(f'           [progress] 同类事件另有 {repeated} 条')

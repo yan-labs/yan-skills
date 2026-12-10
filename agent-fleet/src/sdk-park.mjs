@@ -4,17 +4,20 @@ import { localCondition, resolveYield, writeYield, parkDeadline, renewObjectiveW
 
 // At an SDK turn boundary, Fleet owns the wait. Don't start another query or
 // deliver a wake prompt until the slot is back in running.
-export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping }) {
+export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping, inbox }) {
   const parkedAt = Date.now();
-  const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 1000 : entry.until === 'review' ? 5000 : 30000;
+  // File/job/run/composite conditions wake immediately via parkEvents file watchers;
+  // 5s fallback covers dropped events without busy-polling.
+  const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 5000 : entry.until === 'review' ? 5000 : 30000;
   const stopped = () => {
     resolveYield(runId, entry, { status: 'stopped' });
     return { waitedMs: Date.now() - parkedAt };
   };
-  await setSlotState(runId, 'parked');
-  let result;
   const events = parkEvents(entry, runId, cwd);
+  let result;
   try {
+    await setSlotState(runId, 'parked');
+    inbox?.setParked?.(true);
     while (!stopping()) {
       events.changed();
       pump();
@@ -37,7 +40,10 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
       const ms = Math.max(0, Math.min(checkedAt + interval, nextTimerAt(entry, checkedAt), deadline) - Date.now());
       await idle(ms, signal => events.wait(ms, signal));
     }
-  } finally { events.close(); }
+  } finally {
+    inbox?.setParked?.(false);
+    events.close();
+  }
   if (stopping()) return stopped();
   result ??= parkTimeoutResult(entry);
   if (result.status === 'timeout' && entry.timeouts >= 1 && entry.auto !== 'manager' && !hasJobCondition(entry.until)) {

@@ -5,11 +5,12 @@
 import { appendFileSync, closeSync, existsSync, openSync, readSync, statSync, watch, writeFileSync, mkdirSync, readdirSync, readFileSync, linkSync, unlinkSync, fsyncSync, symlinkSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { redactEvidence } from './redact-evidence.mjs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { records } from './requests.mjs';
 import { isLiveRecord } from './manager-guard.mjs';
 import { runsDir } from './progress.mjs';
+import { archiveDeferredMailItem, findArchivedFile } from './runs-archive.mjs';
 
 export function inboxPath(runId) {
   return join(runsDir(), `${runId}.inbox`);
@@ -55,14 +56,42 @@ function mark(path, runId) {
 export function acknowledgeMail(id, runId) {
   if (!/^[a-f0-9]{64}$/.test(id) || !runId) throw new Error('需要消息 ID 和当前棒');
   const base = join(runsDir(), 'deferred-mail', id);
-  if (owner(base + '.claim') !== runId) throw new Error('当前棒未认领该消息');
+  const claimOwner = owner(base + '.claim');
+  if (claimOwner !== runId) {
+    // Idempotent if this run already acknowledged & archived the message.
+    const archivedAck = findArchivedFile(join('deferred-mail', `${id}.ack`));
+    if (archivedAck && owner(archivedAck) === runId) return;
+    throw new Error('当前棒未认领该消息');
+  }
   mark(base + '.ack', runId);
+  // Immediately archive acknowledged mail that is not closing an ask (ask-bearing
+  // acks remain until periodic runs-archive moves them with their .asks file, so
+  // legacy pendingFor() readers stay 100% compatible).
+  if (process.env.FLEET_DEFERRED_ARCHIVE_ON_ACK !== '0') {
+    try {
+      const row = JSON.parse(readFileSync(base + '.json', 'utf8'));
+      if (row && !row.askId) {
+        archiveDeferredMailItem(id);
+      }
+    } catch { /* non-fatal: periodic runs-archive will sweep it */ }
+  }
 }
 
 export function consumeReply(id, runId) {
   if (!/^[a-f0-9]{64}$/.test(id)) return;
   const base = join(runsDir(), 'deferred-mail', id);
   if (owner(base + '.claim') === runId) mark(base + '.wait', runId);
+}
+
+const deferredFileCache = new Map(); // fullPath -> { sig, row }
+
+function dirSignature(dir) {
+  try {
+    const st = statSync(dir, { bigint: true });
+    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return null;
+  }
 }
 
 export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord, delivered = null) {
@@ -72,7 +101,7 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   try { identity = JSON.parse(readFileSync(targetPath, 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
   if (!identity.taskId) return;
-  const pending = deferredMessages().filter(row => (row.taskId === identity.taskId || !row.taskId) &&
+  const pending = deferredMessages(Date.now(), { unackedOnly: true }).filter(row => (row.taskId === identity.taskId || !row.taskId) &&
     (row.state === 'unclaimed' || (delivered && row.state === 'awaiting-receipt' && !delivered.has(row.id))));
   if (!pending.length) return;
   const all = getRecords();
@@ -122,26 +151,55 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
   }
 }
 
-export function deferredMessages(now = Date.now(), { acknowledgedOnly = false } = {}) {
-  const dir = join(runsDir(), 'deferred-mail');
+export function deferredMessages(now = Date.now(), { acknowledgedOnly = false, unackedOnly = false } = {}) {
+  const dir = resolve(join(runsDir(), 'deferred-mail'));
   if (!existsSync(dir)) return [];
   const names = readdirSync(dir);
-  const acked = acknowledgedOnly ? new Set(names.filter(name => /^[a-f0-9]{64}\.ack$/.test(name))) : null;
-  return names.filter(name => /^[a-f0-9]{64}\.json$/.test(name) &&
-    (!acked || acked.has(name.slice(0, -5) + '.ack'))).map(name => {
-    try {
-      const row = JSON.parse(readFileSync(join(dir, name), 'utf8'));
-      if (row.id + '.json' !== name || typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) || typeof row.text !== 'string' ||
-          !Array.isArray(row.auth) || !Array.isArray(row.actions)) throw new Error('invalid record');
-      const ageMs = Math.max(0, now - Date.parse(row.at));
-      const base = join(dir, row.id);
-      const claimedBy = owner(base + '.claim');
-      const state = owner(base + '.ack') ? 'acknowledged' : claimedBy ? 'awaiting-receipt' : 'unclaimed';
-      return { ...row, claimedBy, state, ageMs, overdue: state !== 'acknowledged' && ageMs >= 900000 };
-    } catch {
-      return {id:name.slice(0,-5), state:'corrupt', overdue:true, at:'', warning:'信箱记录损坏，已保留原件'};
+  const ackSet = new Set();
+  const claimSet = new Set();
+  const jsonNames = [];
+  for (const name of names) {
+    if (name.length === 68 && name.endsWith('.ack') && /^[a-f0-9]{64}\.ack$/.test(name)) {
+      ackSet.add(name.slice(0, 64));
+    } else if (name.length === 70 && name.endsWith('.claim') && /^[a-f0-9]{64}\.claim$/.test(name)) {
+      claimSet.add(name.slice(0, 64));
+    } else if (name.length === 69 && name.endsWith('.json') && /^[a-f0-9]{64}\.json$/.test(name)) {
+      jsonNames.push(name);
     }
-  }).sort((a,b) => a.at.localeCompare(b.at));
+  }
+  const dirPrefix = dir + '/';
+  if (deferredFileCache.size > 4096) deferredFileCache.clear();
+  const out = [];
+  for (const name of jsonNames) {
+    const id = name.slice(0, 64);
+    const hasAck = ackSet.has(id);
+    if (acknowledgedOnly && !hasAck) continue;
+    if (unackedOnly && hasAck) continue;
+    const fullPath = dirPrefix + name;
+    try {
+      const st = statSync(fullPath, { bigint: true });
+      const sig = `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+      let cached = deferredFileCache.get(fullPath);
+      if (!cached || cached.sig !== sig) {
+        const row = JSON.parse(readFileSync(fullPath, 'utf8'));
+        if (row.id + '.json' !== name || typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) || typeof row.text !== 'string' ||
+            !Array.isArray(row.auth) || !Array.isArray(row.actions)) throw new Error('invalid record');
+        cached = { sig, row, parsedAt: Date.parse(row.at) };
+        deferredFileCache.set(fullPath, cached);
+      }
+      const { row, parsedAt } = cached;
+      const ageMs = Math.max(0, now - parsedAt);
+      const base = join(dir, row.id);
+      const claimedBy = claimSet.has(id) ? owner(base + '.claim') : null;
+      const ackedBy = hasAck ? owner(base + '.ack') : null;
+      const state = ackedBy ? 'acknowledged' : claimedBy ? 'awaiting-receipt' : 'unclaimed';
+      out.push({ ...row, claimedBy, state, ageMs, overdue: state !== 'acknowledged' && ageMs >= 900000 });
+    } catch {
+      deferredFileCache.delete(fullPath);
+      out.push({id, state:'corrupt', overdue:true, at:'', warning:'信箱记录损坏，已保留原件'});
+    }
+  }
+  return out.sort((a,b) => a.at.localeCompare(b.at));
 }
 
 /** 解析一行 JSONL。空行、非法 JSON、未知 type 都返回 null。 */
@@ -234,56 +292,102 @@ export function readInboxSince(path, offset = 0, leftover = '') {
  * 监听收件箱。返回 { stop, pump, hasBuffered }。
  * pump 可手动调用(result 到达时先排空再决定关不关输入流)。
  */
-export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
+export function watchInbox(runId, onEntry, { pollMs = 5000 } = {}) {
   const path = ensureInbox(runId);
+  const deferredDir = join(runsDir(), 'deferred-mail');
   let offset = 0;
   let leftover = '';
   let stopped = false;
+  let parked = false;
   const deliveredMail = new Set();
 
   let lastMailCheck = -Infinity;
-  const pump = () => {
+  let lastMailDirSig = undefined; // undefined = never checked yet
+  const checkDeferredMail = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastMailCheck < 15000) return;
+    lastMailCheck = now;
+    const sig = dirSignature(deferredDir);
+    if (!force && sig === lastMailDirSig) return;
+    lastMailDirSig = sig;
+    if (sig === null) return;
+    claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
+  };
+
+  const pump = ({ forceMail = false } = {}) => {
     if (stopped) return [];
-    if (Date.now() - lastMailCheck >= 15000) {
-      lastMailCheck = Date.now();
-      claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
-    }
+    checkDeferredMail(forceMail);
     const result = readInboxSince(path, offset, leftover);
     offset = result.offset;
     leftover = result.leftover;
     for (const entry of result.entries) {
       if (entry.type === 'mail') {
-        lastMailCheck = Date.now();
-        claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
+        lastMailDirSig = undefined;
+        checkDeferredMail(true);
       } else onEntry(entry);
     }
     return result.entries;
   };
 
-  pump();
+  pump({ forceMail: true });
 
   let watcher = null;
-  try {
-    // Watch the parent so atomic creation/replacement and appends on macOS
-    // both produce a notification. Polling still covers missed events.
-    watcher = watch(runsDir(), (_event, filename) => {
-      if (filename == null || String(filename) === runId + '.inbox') pump();
-    });
-    watcher.on('error', () => { watcher?.close(); watcher = null; });
-    watcher.unref?.();
-  } catch {
+  const attachWatcher = () => {
+    if (stopped) return;
+    try {
+      watcher?.close();
+    } catch { /* ignore */ }
     watcher = null;
-  }
+    try {
+      // Watch only this run's .inbox file (not all of runsDir()) so log writes
+      // from other concurrent runs never wake this process. Re-attach on rename.
+      watcher = watch(path, (eventType) => {
+        pump();
+        if (eventType === 'rename' && !stopped) {
+          ensureInbox(runId);
+          attachWatcher();
+        }
+      });
+      watcher.on('error', () => {
+        try { watcher?.close(); } catch {}
+        watcher = null;
+      });
+      watcher.unref?.();
+      // On Darwin kqueue, EVFILT_VNODE registers on the next event-loop poll;
+      // one post-registration pump closes the micro-window for same-tick writes.
+      const settle = setTimeout(() => { if (!stopped) pump(); }, 25);
+      settle.unref?.();
+    } catch {
+      watcher = null;
+    }
+  };
+  attachWatcher();
 
-  const timer = setInterval(() => pump(), pollMs);
-  timer.unref?.();
+  let timer = null;
+  const startTimer = () => {
+    if (stopped || parked || timer) return;
+    timer = setInterval(() => pump(), pollMs);
+    timer.unref?.();
+  };
+  const stopTimer = () => {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = null;
+  };
+  startTimer();
 
   return {
     pump,
+    setParked(nextParked) {
+      parked = Boolean(nextParked);
+      if (parked) stopTimer();
+      else startTimer();
+    },
     recheckUnacknowledged() {
       deliveredMail.clear();
       lastMailCheck = -Infinity;
-      return pump();
+      lastMailDirSig = undefined;
+      return pump({ forceMail: true });
     },
     hasBuffered() {
       return leftover.includes('\n');
@@ -291,12 +395,13 @@ export function watchInbox(runId, onEntry, { pollMs = 1000 } = {}) {
     stop() {
       if (stopped) return;
       stopped = true;
-      clearInterval(timer);
+      stopTimer();
       try {
         watcher?.close();
       } catch {
         /* ignore */
       }
+      watcher = null;
     },
   };
 }

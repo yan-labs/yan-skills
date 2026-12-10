@@ -313,9 +313,24 @@ def archive(command):
     exec_with_lease(fd, command)
 
 
+def runs_archive(command):
+    fd = try_lease('runs-archive')
+    if fd is None:
+        if '--quiet' not in command:
+            print('runs-archive: skipped (already running)', file=sys.stderr)
+        return 0
+    os.environ['FLEET_RUNS_ARCHIVE_LEASE_FD'] = str(fd)
+    exec_with_lease(fd, command)
+
+
 if __name__ == '__main__':
     mode, *args = sys.argv[1:]
     try:
-        sys.exit(heavy(args) if mode == 'heavy' else archive(args))
+        if mode == 'heavy':
+            sys.exit(heavy(args))
+        elif mode == 'runs-archive':
+            sys.exit(runs_archive(args))
+        else:
+            sys.exit(archive(args))
     except (OSError, ValueError) as error:
         sys.exit(str(error))

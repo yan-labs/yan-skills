@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { archiveDeferredMailItem, archiveRuns, findArchivedFile, restoreArchiveManifest } from '../src/runs-archive.mjs';
+
+const base = mkdtempSync(join(tmpdir(), 'fleet-runs-archive-test-'));
+const runs = join(base, 'runs');
+const dm = join(runs, 'deferred-mail');
+mkdirSync(dm, { recursive: true });
+
+const now = Date.now();
+const hour = 3600_000;
+const touch = (p, ageMs) => {
+  const t = new Date(now - ageMs);
+  utimesSync(p, t, t);
+};
+const writeOld = (p, content, ageMs) => {
+  writeFileSync(p, content);
+  touch(p, ageMs);
+};
+const j = obj => JSON.stringify(obj) + '\n';
+
+try {
+  // 1. Live run (intentionally WITHOUT .queue.json / .pid.json) + transitively referenced run & job + name-based run: dep must NEVER be archived.
+  const liveRunId = '2026-12-10T10-00-00-000Z-detach-live0001';
+  const refRunId = '2026-12-01T10-00-00-000Z-detach-ref00001';
+  const namedRefRunId = '2026-12-01T09-00-00-000Z-detach-named001';
+  const refJobId = 'job-referenced-old';
+  writeOld(join(runs, `${liveRunId}.json`), j({
+    detach: true, runId: liveRunId, taskId: 'task-live', status: 'running',
+    pid: process.pid + 999999, resumedFrom: refRunId,
+  }), 72 * hour);
+  writeOld(join(runs, `${liveRunId}.yield`), j({
+    type: 'park', until: `all:${JSON.stringify([`job:${refJobId}`, 'run:named-dep'])}`, say: 'check job and named dep',
+  }), 72 * hour);
+  writeOld(join(runs, `${liveRunId}.asks`), j({
+    id: 'ask-live-1', kind: 'decision', text: 'need decision', at: new Date(now - 2 * hour).toISOString(),
+  }), 72 * hour);
+
+  writeOld(join(runs, `${refRunId}.json`), j({
+    detach: true, runId: refRunId, status: 'done', finishedAt: new Date(now - 100 * hour).toISOString(),
+  }), 100 * hour);
+  writeOld(join(runs, `${refRunId}.log`), 'ref log\n', 100 * hour);
+
+  writeOld(join(runs, `${namedRefRunId}.json`), j({
+    detach: true, runId: namedRefRunId, name: 'named-dep', status: 'done', finishedAt: new Date(now - 100 * hour).toISOString(),
+  }), 100 * hour);
+
+  writeOld(join(runs, `${refJobId}.job.json`), j({ status: 'done', code: 0 }), 72 * hour);
+  writeOld(join(runs, `${refJobId}.job.log`), 'ref job log\n', 72 * hour);
+
+  // 1b. Corrupt state JSON must be conservatively protected.
+  const corruptRunId = '2026-12-01T08-00-00-000Z-detach-bad00001';
+  writeOld(join(runs, `${corruptRunId}.json`), '{broken json', 100 * hour);
+
+  // 2. Old settled run (>= 48h) + companions (including .waiters directory) -> must be archived as a whole bundle.
+  const oldRunId = '2026-12-05T10-00-00-000Z-detach-old00001';
+  writeOld(join(runs, `${oldRunId}.json`), j({
+    detach: true, runId: oldRunId, status: 'done', finishedAt: new Date(now - 72 * hour).toISOString(),
+  }), 72 * hour);
+  writeOld(join(runs, `${oldRunId}.queue.json`), j({ runId: oldRunId, state: 'done', finishedAt: now - 72 * hour }), 72 * hour);
+  writeOld(join(runs, `${oldRunId}.pid.json`), j({ runId: oldRunId, finished: true, finishedAt: new Date(now - 72 * hour).toISOString() }), 72 * hour);
+  writeOld(join(runs, `${oldRunId}.log`), 'old run log\n', 72 * hour);
+  writeOld(join(runs, `${oldRunId}.result.md`), 'old result\n', 72 * hour);
+  mkdirSync(join(runs, `${oldRunId}.waiters`), { recursive: true });
+  writeOld(join(runs, `${oldRunId}.waiters`, '.tracking'), j({ at: now - 72 * hour }), 72 * hour);
+  touch(join(runs, `${oldRunId}.waiters`), 72 * hour);
+
+  // 3. Old settled job (>= 24h) -> must be archived.
+  const oldJobId = 'job-old-settled';
+  writeOld(join(runs, `${oldJobId}.job.json`), j({ status: 'done', code: 0 }), 36 * hour);
+  writeOld(join(runs, `${oldJobId}.job.log`), 'old job log\n', 36 * hour);
+
+  // 4. Recent settled job (< 24h) & recent settled run (< 48h) -> kept under default age thresholds.
+  const recentJobId = 'job-recent-settled';
+  writeOld(join(runs, `${recentJobId}.job.json`), j({ status: 'done', code: 0 }), 4 * hour);
+  writeOld(join(runs, `${recentJobId}.job.log`), 'recent job log\n', 4 * hour);
+
+  const recentRunId = '2026-12-10T14-00-00-000Z-detach-rec00001';
+  writeOld(join(runs, `${recentRunId}.json`), j({
+    detach: true, runId: recentRunId, status: 'done', finishedAt: new Date(now - 6 * hour).toISOString(),
+  }), 6 * hour);
+  writeOld(join(runs, `${recentRunId}.log`), 'recent log\n', 6 * hour);
+
+  // 5. Deferred-mail cases:
+  const mailAckOld = 'a'.repeat(64);
+  writeOld(join(dm, `${mailAckOld}.json`), j({ id: mailAckOld, runId: oldRunId, taskId: 'task-old', at: new Date(now - 72 * hour).toISOString(), text: 'hi', auth: [], actions: [] }), 72 * hour);
+  symlinkSync(oldRunId, join(dm, `${mailAckOld}.claim`));
+  symlinkSync(oldRunId, join(dm, `${mailAckOld}.ack`));
+
+  // Acked mail closing an ask on liveRunId -> retained for legacy readers!
+  const mailAckLiveAsk = 'b'.repeat(64);
+  writeOld(join(dm, `${mailAckLiveAsk}.json`), j({ id: mailAckLiveAsk, runId: liveRunId, taskId: 'task-live', askId: 'ask-live-1', at: new Date(now - 2 * hour).toISOString(), text: 'approved', auth: [], actions: [] }), 2 * hour);
+  symlinkSync(liveRunId, join(dm, `${mailAckLiveAsk}.claim`));
+  symlinkSync(liveRunId, join(dm, `${mailAckLiveAsk}.ack`));
+
+  // Unacked mail for live task -> must NOT be archived.
+  const mailUnackedLive = 'c'.repeat(64);
+  writeOld(join(dm, `${mailUnackedLive}.json`), j({ id: mailUnackedLive, runId: 'older-baton', taskId: 'task-live', at: new Date(now - 48 * hour).toISOString(), text: 'pending for live task', auth: [], actions: [] }), 48 * hour);
+
+  // Stale unacked mail for dead old task (>= 24h) -> must be archived.
+  const mailStaleDead = 'd'.repeat(64);
+  writeOld(join(dm, `${mailStaleDead}.json`), j({ id: mailStaleDead, runId: oldRunId, taskId: 'task-old', at: new Date(now - 48 * hour).toISOString(), text: 'stale', auth: [], actions: [] }), 48 * hour);
+
+  // Dry-run first: nothing moves.
+  const dry = archiveRuns({ root: runs, now, dryRun: true, procSnapshot: { commands: new Map(), liveJobIds: new Set(), liveRunRefs: new Set() } });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.moved.runs, 1);
+  assert.equal(dry.moved.jobs, 1);
+  assert.equal(dry.moved.deferredMail, 2);
+  assert.equal(dry.protected.retainedAckedAsks, 1);
+  assert.equal(existsSync(join(runs, `${oldRunId}.json`)), true, 'dry-run must not move files');
+
+  // Real archive run.
+  const res = archiveRuns({ root: runs, now, dryRun: false, procSnapshot: { commands: new Map(), liveJobIds: new Set(), liveRunRefs: new Set() } });
+  assert.ok(res.manifestPath && existsSync(res.manifestPath), 'manifest must be written');
+  assert.equal(existsSync(join(runs, `${oldRunId}.json`)), false, 'old run moved out of hot runs/');
+  assert.equal(existsSync(join(runs, `${oldRunId}.log`)), false, 'old run companion moved');
+  assert.equal(existsSync(join(runs, `${oldRunId}.waiters`)), false, 'old run .waiters dir moved');
+  assert.equal(existsSync(join(runs, `${oldJobId}.job.json`)), false, 'old job moved');
+  assert.equal(existsSync(join(dm, `${mailAckOld}.json`)), false, 'acked old mail moved');
+  assert.equal(lstatSync(join(dm, `${mailAckOld}.ack`), { throwIfNoEntry: false }), undefined, 'acked old mail symlink moved');
+  assert.equal(existsSync(join(dm, `${mailStaleDead}.json`)), false, 'stale non-live unacked mail moved');
+
+  // Protected items remain untouched.
+  assert.equal(existsSync(join(runs, `${liveRunId}.json`)), true, 'live run preserved');
+  assert.equal(existsSync(join(runs, `${refRunId}.json`)), true, 'referenced ancestor run preserved');
+  assert.equal(existsSync(join(runs, `${namedRefRunId}.json`)), true, 'name-referenced run preserved');
+  assert.equal(existsSync(join(runs, `${corruptRunId}.json`)), true, 'corrupt run preserved');
+  assert.equal(existsSync(join(runs, `${refJobId}.job.json`)), true, 'referenced job preserved');
+  assert.equal(existsSync(join(runs, `${recentJobId}.job.json`)), true, 'recent job preserved');
+  assert.equal(existsSync(join(runs, `${recentRunId}.json`)), true, 'recent run preserved');
+  assert.equal(readlinkSync(join(dm, `${mailAckLiveAsk}.ack`)), liveRunId, 'acked ask for retained .asks preserved');
+  assert.equal(existsSync(join(dm, `${mailUnackedLive}.json`)), true, 'unacked mail for live task preserved');
+
+  // Archived files (including dangling symlinks!) are discoverable via findArchivedFile().
+  const archivedRunPath = findArchivedFile(`${oldRunId}.json`, runs);
+  assert.ok(archivedRunPath && existsSync(archivedRunPath), 'findArchivedFile locates archived run');
+  const archivedAckLink = findArchivedFile(join('deferred-mail', `${mailAckOld}.ack`), runs);
+  assert.ok(archivedAckLink && readlinkSync(archivedAckLink) === oldRunId, 'archived dangling symlink preserved & discoverable');
+
+  // Immediate post-ack archive helper + restore.
+  const mailImm = 'e'.repeat(64);
+  writeFileSync(join(dm, `${mailImm}.json`), j({ id: mailImm, runId: oldRunId, at: new Date(now).toISOString(), text: 'imm', auth: [], actions: [] }));
+  symlinkSync(oldRunId, join(dm, `${mailImm}.claim`));
+  symlinkSync(oldRunId, join(dm, `${mailImm}.ack`));
+  const imm = archiveDeferredMailItem(mailImm, { root: runs, now });
+  assert.ok(imm && imm.moved === 3);
+  assert.equal(existsSync(join(dm, `${mailImm}.json`)), false);
+  const immRestore = restoreArchiveManifest(imm.manifestPath);
+  assert.equal(immRestore.restored, 3);
+  assert.equal(readlinkSync(join(dm, `${mailImm}.ack`)), oldRunId);
+
+  // Watermark test: force maxRunsEntries=10 so recentJobId & recentRunId also get archived (> minTerminalAgeMs).
+  const wm = archiveRuns({
+    root: runs, now, dryRun: false, maxRunsEntries: 10,
+    procSnapshot: { commands: new Map(), liveJobIds: new Set(), liveRunRefs: new Set() },
+  });
+  assert.ok(wm.after.runsEntries <= 10, `watermark should reduce runs/ to <= 10, got ${wm.after.runsEntries}`);
+  assert.equal(existsSync(join(runs, `${liveRunId}.json`)), true, 'watermark still protects live run');
+  assert.equal(existsSync(join(runs, `${refRunId}.json`)), true, 'watermark still protects referenced run');
+
+  // Restore both manifests and verify everything comes back intact!
+  const r2 = restoreArchiveManifest(wm.manifestPath);
+  assert.ok(r2.restored > 0 && r2.conflicts.length === 0);
+  const r1 = restoreArchiveManifest(res.manifestPath);
+  assert.equal(r1.conflicts.length, 0);
+  assert.equal(r1.restored, res.moved.totalEntries);
+  assert.equal(existsSync(join(runs, `${oldRunId}.json`)), true, 'restored old run');
+  assert.equal(existsSync(join(runs, `${oldRunId}.waiters`, '.tracking')), true, 'restored .waiters dir');
+  assert.equal(existsSync(join(runs, `${oldJobId}.job.json`)), true, 'restored old job');
+  assert.equal(existsSync(join(dm, `${mailAckOld}.json`)), true, 'restored acked mail');
+  assert.equal(readlinkSync(join(dm, `${mailAckOld}.ack`)), oldRunId, 'restored symlink target');
+
+  console.log('runs-archive tests passed');
+} finally {
+  rmSync(base, { recursive: true, force: true });
+}

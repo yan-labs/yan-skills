@@ -8,6 +8,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { detachedState, readState, resolveDetached } from './detach.mjs';
 import { runsDir } from './progress.mjs';
+import { findArchivedFile } from './runs-archive.mjs';
 
 /** 结束行判定:日志行形如 `[agent-fleet 12s] done ok cost=$0.0012`。 */
 const DONE_LINE_RE = /\] done (ok|error)(\s|$)/;
@@ -37,7 +38,14 @@ export function latestRunLogPath() {
  * @returns {Promise<{ok:boolean, path?:string, reachedDone?:boolean, error?:string}>}
  */
 export async function tailLatestLog({ follow = false, out = process.stdout.write.bind(process.stdout), pollMs = POLL_MS, spec, cwd } = {}) {
-  const path = spec ? readState(resolveDetached(spec, cwd))?.logPath : latestRunLogPath();
+  let path;
+  if (spec) {
+    const resolved = resolveDetached(spec, cwd, { includeArchive: true });
+    const st = readState(resolved, { includeArchive: true });
+    path = st?.logPath && existsSync(st.logPath) ? st.logPath : findArchivedFile(`${resolved}.log`);
+  } else {
+    path = latestRunLogPath();
+  }
   if (!path) {
     return { ok: false, error: `在 ${runsDir()} 下没有找到任何日志文件(先跑一次 run / run-many 才会有日志)。` };
   }

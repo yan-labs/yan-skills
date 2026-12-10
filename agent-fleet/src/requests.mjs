@@ -9,14 +9,27 @@ import { indexedRecords } from './status-index.mjs';
 
 function json(path) { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
 function lines(path) { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }); } catch { return []; } }
-// Cache parsed records, but stat every candidate so updates and deletions remain visible.
+// Cache parsed records and directory listing by dir mtime, while still stat-ing
+// every candidate so in-place updates and deletions remain visible.
 const recordCache = new Map();
+let cachedDir = { root: null, sig: null, paths: [] };
 export function records() {
   const root = runsDir();
-  if (!existsSync(root)) { recordCache.clear(); return []; }
-  const paths = readdirSync(root).filter(isRunStateFile).map(n => join(root, n));
-  const present = new Set(paths);
-  for (const path of recordCache.keys()) if (!present.has(path)) recordCache.delete(path);
+  if (!existsSync(root)) { recordCache.clear(); cachedDir = { root: null, sig: null, paths: [] }; return []; }
+  let dirSig = null;
+  try {
+    const st = statSync(root, { bigint: true });
+    dirSig = `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch { /* fallback to readdir */ }
+  let paths;
+  if (dirSig && cachedDir.root === root && cachedDir.sig === dirSig) {
+    paths = cachedDir.paths;
+  } else {
+    paths = readdirSync(root).filter(isRunStateFile).map(n => join(root, n));
+    cachedDir = { root, sig: dirSig, paths };
+    const present = new Set(paths);
+    for (const path of recordCache.keys()) if (!present.has(path)) recordCache.delete(path);
+  }
   return paths.flatMap(path => {
     try {
       const st = statSync(path);

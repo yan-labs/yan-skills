@@ -96,24 +96,53 @@ def transition(db, row, state, now, verdict=None):
             db.execute("UPDATE events SET acked_by='wait' WHERE id=?", (key,))
 
 
+_IGNORED_TERMINAL = {}
+
+
 def reconcile(db, root, now):
     known = {row['id']: row for row in db.execute('SELECT * FROM runs')}
     records = {}
-    for path in root.glob('attach-*.queue.json'):
-        run = path.name.removesuffix('.queue.json')
-        queue = record(path)
-        if (queue.get('runId') == run and
-                (queue.get('state') in (*WAITING, 'running') or
-                 (queue.get('state') in store['TERMINAL'] and now - queue.get('finishedAt', 0) / 1000 <= 86400))):
-            records[run] = (queue, {}, True)
-    for path in (*root.glob('*-detach-*.json'), *root.glob('timer-*.json')):
-        if path.name.removesuffix('.json') in known:
+    if len(_IGNORED_TERMINAL) > 8192:
+        _IGNORED_TERMINAL.clear()
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        entries = []
+    for entry in entries:
+        name = entry.name
+        if not name.endswith('.json') or name.startswith('.'):
             continue
-        rec = record(path)
-        if (rec.get('detach') and path.name == rec.get('runId', '') + '.json'
-                and (rec.get('status') not in store['TERMINAL']
-                     or now - timestamp(rec.get('finishedAt'), 0) <= 86400)):
-            records[rec['runId']] = (rec, None, False)
+        is_attach = name.startswith('attach-') and name.endswith('.queue.json')
+        is_detach = (not is_attach) and ('-detach-' in name or name.startswith('timer-')) and name.count('.') == 1
+        if not is_attach and not is_detach:
+            continue
+        run = name[:-len('.queue.json')] if is_attach else name[:-5]
+        if is_detach and run in known:
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+        if _IGNORED_TERMINAL.get(name) == sig:
+            continue
+        path = Path(entry.path)
+        if is_attach:
+            queue = record(path)
+            if (queue.get('runId') == run and
+                    (queue.get('state') in (*WAITING, 'running') or
+                     (queue.get('state') in store['TERMINAL'] and now - queue.get('finishedAt', 0) / 1000 <= 86400))):
+                records[run] = (queue, {}, True)
+            elif queue.get('state') in store['TERMINAL'] and now - queue.get('finishedAt', 0) / 1000 > 86400:
+                _IGNORED_TERMINAL[name] = sig
+        else:
+            rec = record(path)
+            if (rec.get('detach') and name == rec.get('runId', '') + '.json'
+                    and (rec.get('status') not in store['TERMINAL']
+                         or now - timestamp(rec.get('finishedAt'), 0) <= 86400)):
+                records[rec['runId']] = (rec, None, False)
+            elif rec.get('status') in store['TERMINAL'] and now - timestamp(rec.get('finishedAt'), 0) > 86400:
+                _IGNORED_TERMINAL[name] = sig
     for run, row in known.items():
         if row['state'] in store['TERMINAL']:
             if RUN_ID.fullmatch(run) and run not in ('.', '..') and (root / (run + '.asks-seen')).exists():
@@ -840,6 +869,43 @@ class GcpxIdleSupervisor:
             print(f'gcpx idle reconciliation: {type(error).__name__}', file=sys.stderr, flush=True)
 
 
+class RunsArchiveSupervisor:
+    """Periodically archive settled runs/jobs/deferred-mail out of hot runs/ without blocking watch."""
+    def __init__(self, interval=900):
+        self.interval = max(60, float(interval))
+        self.next_at = 0
+        self.child = None
+
+    def tick(self, now):
+        if os.environ.get('FLEET_NO_RUNS_ARCHIVE') == '1':
+            return
+        # Skip isolated test runs dirs unless explicitly enabled.
+        if os.environ.get('AGENT_FLEET_RUNS_DIR') and os.environ.get('FLEET_RUNS_ARCHIVE_ENABLE') != '1':
+            return
+        if self.child is not None:
+            status = self.child.poll()
+            if status is None:
+                return
+            if status:
+                print(f'runs-archive exited {status}', file=sys.stderr, flush=True)
+            self.child = None
+        if now < self.next_at:
+            return
+        self.next_at = now + self.interval
+        runtime = Path.home() / '.agent-fleet/runtime'
+        script = (runtime / 'current/agent-fleet/bin/fleet-runs-archive.mjs'
+                  if FLEET.parent.parent == runtime else FLEET / 'bin/fleet-runs-archive.mjs')
+        if not script.is_file():
+            return
+        try:
+            self.child = subprocess.Popen(
+                ['node', str(script), '--quiet'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except OSError as error:
+            print(f'runs-archive: {type(error).__name__}', file=sys.stderr, flush=True)
+
+
 def runtime_switched():
     try:
         runtime = (Path.home() / '.agent-fleet/runtime').resolve()
@@ -868,6 +934,11 @@ def main():
             reviews[run] = {**review, 'verdict': result.stdout.strip()}
     root = store['runs_root']()
     gcpx_idle = GcpxIdleSupervisor(os.environ.get('FLEET_GCPX_IDLE_CONFIG'))
+    try:
+        archive_interval = float(os.environ.get('FLEET_RUNS_ARCHIVE_INTERVAL_SECONDS', '900'))
+    except ValueError:
+        archive_interval = 900.0
+    runs_archive = RunsArchiveSupervisor(archive_interval)
     with closing(store['connect']()) as db:
         previous = None
         while True:
@@ -895,6 +966,8 @@ def main():
                 else:
                     bounded_busy(db, 'dispatch', action)
                 gcpx_idle.tick(time.monotonic())
+                if not one_shot:
+                    runs_archive.tick(time.monotonic())
             if args.once:
                 return
             if runtime_switched():

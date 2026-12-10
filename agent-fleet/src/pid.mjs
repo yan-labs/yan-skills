@@ -8,6 +8,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, writeF
 import { join, resolve as resolvePath } from 'node:path';
 
 import { runsDir } from './progress.mjs';
+import { readArchivedJson } from './runs-archive.mjs';
 
 export function pidPath(runId) {
   return join(runsDir(), `${runId}.pid.json`);
@@ -22,9 +23,11 @@ export function runIdFromLogPath(logPath) {
   return base.endsWith('.log') ? base.slice(0, -4) : base;
 }
 
-export function readPidRecord(runId) {
+export function readPidRecord(runId, { includeArchive = false } = {}) {
   const path = pidPath(runId);
-  if (!existsSync(path)) return null;
+  if (!existsSync(path)) {
+    return includeArchive ? readArchivedJson(`${runId}.pid.json`) : null;
+  }
   try {
     const rec = JSON.parse(readFileSync(path, 'utf8'));
     return rec && typeof rec === 'object' ? rec : null;
@@ -97,21 +100,41 @@ export function isPidAlive(pid) {
  * ps 读不到 command 都按存活处理,避免在受限环境里把活任务误判成已死再补写终态。
  * 旧记录没有 command 时退回只看存活。
  */
-export function isRecordedProcessAlive(pid, command) {
+export function isRecordedProcessAlive(pid, command, { cmdCache = null, verifyTtlMs = 30_000 } = {}) {
   const n = Number(pid);
   if (!pid || !Number.isFinite(n)) return false;
   try {
     process.kill(n, 0);
   } catch (err) {
-    if (err.code !== 'EPERM') return false;
+    if (err.code !== 'EPERM') {
+      cmdCache?.delete(n);
+      return false;
+    }
   }
   if (!command) return true;
+  if (cmdCache && !snapshot) {
+    const cached = cmdCache.get(n);
+    if (cached && cached.command === command && Date.now() - cached.verifiedAt < verifyTtlMs) {
+      return true;
+    }
+  }
   const current = processCommand(n);
-  if (!current || current === command) return true;
-  if (!snapshot) return false;
+  if (!current || current === command) {
+    if (cmdCache && current === command) cmdCache.set(n, { command, verifiedAt: Date.now() });
+    return true;
+  }
+  if (!snapshot) {
+    cmdCache?.delete(n);
+    return false;
+  }
   // 快照与记录不一致(多行 command 解析不全、pid 刚被复用):以现查为准。
   const live = processCommand(n, { fresh: true });
-  return !live || live === command;
+  if (!live || live === command) {
+    if (cmdCache && live === command) cmdCache.set(n, { command, verifiedAt: Date.now() });
+    return true;
+  }
+  cmdCache?.delete(n);
+  return false;
 }
 
 /** 前台任务的 pid.json 已无对应进程却没写终态:补写成失败终态(最后心跳/启动时间作为结束时间),让它按普通终态 24 小时后退出列表。 */

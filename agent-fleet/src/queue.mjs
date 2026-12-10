@@ -337,33 +337,59 @@ async function locked(fn) {
 // all remain visible. Never cache mutable or unreadable queue records.
 let queueCacheRoot;
 const terminalQueueCache = new Map();
+const terminalLegacyCache = new Map();
+let queueDirCache = { root: null, sig: null, queueNames: [], legacyNames: [] };
+function readRunsPartition(root) {
+  let dirSig = null;
+  try {
+    const st = statSync(root, { bigint: true });
+    dirSig = `${st.dev}:${st.ino}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch { /* fallback */ }
+  if (dirSig && queueDirCache.root === root && queueDirCache.sig === dirSig) {
+    return queueDirCache;
+  }
+  const all = readdirSync(root);
+  const queueNames = [];
+  const legacyNames = [];
+  for (const n of all) {
+    if (n.endsWith('.queue.json')) queueNames.push(n);
+    else if (n.endsWith('.pid.json') || isRunStateFile(n)) legacyNames.push(n);
+  }
+  queueDirCache = { root, sig: dirSig, queueNames, legacyNames };
+  return queueDirCache;
+}
+function fileSignature(path) {
+  try {
+    const st = statSync(path, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
 function scanQueueRows() {
   const root = runsDir();
-  if (queueCacheRoot !== root) { terminalQueueCache.clear(); queueCacheRoot = root; }
-  if (!existsSync(root)) { terminalQueueCache.clear(); return []; }
-  const names = readdirSync(root).filter(n => n.endsWith('.queue.json'));
+  if (queueCacheRoot !== root) {
+    terminalQueueCache.clear();
+    terminalLegacyCache.clear();
+    queueDirCache = { root: null, sig: null, queueNames: [], legacyNames: [] };
+    queueCacheRoot = root;
+  }
+  if (!existsSync(root)) { terminalQueueCache.clear(); terminalLegacyCache.clear(); return []; }
+  const names = readRunsPartition(root).queueNames;
   const present = new Set(names);
   for (const name of terminalQueueCache.keys()) {
     if (!present.has(name)) terminalQueueCache.delete(name);
   }
-  const signature = path => {
-    try {
-      const st = statSync(path, { bigint: true });
-      return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
-    } catch (err) {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    }
-  };
   return names.flatMap(name => {
     const path = join(root, name);
-    const before = signature(path);
+    const before = fileSignature(path);
     const cached = terminalQueueCache.get(name);
     if (before && cached?.signature === before) return [cached.row];
     terminalQueueCache.delete(name);
     const row = read(path);
     if (!row) return [];
-    if (!live.has(row.state) && before && before === signature(path)) {
+    if (!live.has(row.state) && before && before === fileSignature(path)) {
       terminalQueueCache.set(name, { signature: before, row });
     }
     return [row];
@@ -508,12 +534,23 @@ export async function acquireSlot(id) {
     const known = new Set(rows.map(r => r.runId));
     const legacy = new Set();
     const registeredPids = new Set(rows.filter(r => live.has(r.state)).map(r => r.pid));
-    for (const name of readdirSync(runsDir()).filter(n => n.endsWith('.pid.json') || isRunStateFile(n))) {
+    const root = runsDir();
+    const legacyNames = readRunsPartition(root).legacyNames;
+    if (terminalLegacyCache.size > 4096) terminalLegacyCache.clear();
+    for (const name of legacyNames) {
       const fileId = name.replace(/(?:\.pid)?\.json$/, '');
       if (known.has(fileId)) continue;
-      const rec = read(join(runsDir(), name));
+      const path = join(root, name);
+      const before = fileSignature(path);
+      if (!before) continue;
+      if (terminalLegacyCache.get(name) === before) continue;
+      const rec = read(path);
       const runId = rec?.runId || name.replace(/\.pid\.json$/, '');
-      if (!rec || known.has(runId) || known.has(rec?.slotRunId) || registeredPids.has(rec.pid) || (rec.detach ? rec.status !== 'running' : !name.endsWith('.pid.json') || rec.finished)) continue;
+      if (!rec || (rec.detach ? rec.status !== 'running' : !name.endsWith('.pid.json') || rec.finished)) {
+        if (before === fileSignature(path)) terminalLegacyCache.set(name, before);
+        continue;
+      }
+      if (known.has(runId) || known.has(rec?.slotRunId) || registeredPids.has(rec.pid)) continue;
       if (!taskIdentity(rec).readonly && samePool(rec) && isRecordedProcessAlive(rec.pid, rec.command)) legacy.add(runId);
     }
     if (active + legacy.size >= capacity) return false;

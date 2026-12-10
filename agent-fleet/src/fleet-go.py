@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import runpy
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -728,6 +729,7 @@ def command(meta):
         # 无 fast 记录的旧单保持普通模式，不因升档改变服务档。
         args.append('--no-fast')
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
+    if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1': args.append('--no-wait')
     if meta.get('model'):
         # 网关单带标准路由名；agy Claude 单把简写解析成完整 agy 模型 ID（如 claude-sonnet-5-5-high）。
         effort = 'low' if meta.get('low') else 'high' if meta.get('high') else None
@@ -740,6 +742,24 @@ def watch_seat(meta):
     return watch_store['current_seat'](os.getcwd(), repo=(meta.get('object') or {}).get('repo'))
 
 
+def _should_exec_fleet(cmd):
+    if os.environ.get('FLEET_GO_NO_EXEC') == '1':
+        return False
+    if os.environ.get('FLEET_GO_EXEC') == '1':
+        return True
+    resolved_bin = shutil.which(cmd[0])
+    if not resolved_bin:
+        return False
+    try:
+        real_target = Path(resolved_bin).resolve()
+        own_fleet = (Path(__file__).resolve().parent.parent / 'bin' / 'fleet').resolve()
+        if real_target == own_fleet:
+            return True
+        return real_target.parts[-3:] == ('agent-fleet', 'bin', 'fleet')
+    except OSError:
+        return False
+
+
 def launch(meta):
     """由 new/relaunch 前台替换为 fleet，保留完成通知和退出码。"""
     if meta.get('workspace') == 'gcp' and (os.environ.get('FLEET_GCP_WORKSPACE_EXPERIMENTAL') != '1' or meta.get('to') != 'gpt'):
@@ -750,10 +770,30 @@ def launch(meta):
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
-        Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        meta_path = Path(meta['brief']).with_suffix('.json')
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        cmd = command(meta)
+        launch_env = {
+            **os.environ,
+            'FLEET_SEAT': meta['watch_seat'] or '',
+            'FLEET_LINE': meta['watchLine'] or '',
+            'FLEET_DISPATCH_ATTEMPT': meta.get('attemptId') or '',
+            'FLEET_DISPATCH_TASK': meta.get('task_id') or '',
+            'FLEET_LAUNCH_META_PATH': str(meta_path),
+        }
+        if _should_exec_fleet(cmd):
+            try:
+                if meta.get('temporary_cwd'):
+                    os.chdir(tempfile.mkdtemp(prefix='fleet-readonly-'))
+                os.execvpe(cmd[0], cmd, launch_env)
+            except OSError as error:
+                meta['execution'] = 'failed'
+                meta['launch_error'] = str(error)
+                meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+                raise
         started = int(time.time() * 1000)
         try:
-            result = subprocess.run(command(meta), cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env={**os.environ, 'FLEET_SEAT': meta['watch_seat'] or '', 'FLEET_LINE': meta['watchLine'] or '', 'FLEET_DISPATCH_ATTEMPT': meta.get('attemptId') or '', 'FLEET_DISPATCH_TASK': meta.get('task_id') or ''})
+            result = subprocess.run(cmd, cwd=tempfile.mkdtemp(prefix='fleet-readonly-') if meta.get('temporary_cwd') else None, env=launch_env)
             runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
             admitted = False
             if result.returncode:
@@ -769,15 +809,15 @@ def launch(meta):
                     except (OSError, ValueError, TypeError):
                         admitted = True
                         break
-                if not admitted and json.loads(Path(meta['brief']).with_suffix('.json').read_text()).get('attemptId') == meta.get('attemptId'):
+                if not admitted and json.loads(meta_path.read_text()).get('attemptId') == meta.get('attemptId'):
                     meta['execution'] = 'failed'
                     meta['launch_exit'] = result.returncode
-                    Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+                    meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
             sys.exit(result.returncode)
         except OSError as error:
             meta['execution'] = 'failed'
             meta['launch_error'] = str(error)
-            Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
             raise
     reason = 'Mini 不可达' if not mini.available() else mini.preflight(meta, meta.get('paths', []))
     meta['execution'] = 'failed' if reason else 'mini'
@@ -1343,7 +1383,7 @@ def quota_fallback(target, review, original):
     return None
 
 
-def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None):
+def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None, no_wait=False):
     """复用既有 brief 元信息启动；amend 重启与独立 relaunch 共用此入口。"""
     if mini.on_mini() and (on is None or (on == 'local' and not (local_reason or '').strip())):
         if on is None:
@@ -1530,6 +1570,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         path.write_text(''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:]))
     if after is not None: meta['after'] = after
     meta['pull'] = pull
+    if no_wait:
+        meta['no_wait'] = True
+    else:
+        meta.pop('no_wait', None)
     if tier:
         meta['tier'] = tier
     if target == 'gpt':
@@ -3219,7 +3263,7 @@ def new(args, prepare=False):
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
-            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull or workspace == 'gcp'):
@@ -3391,6 +3435,7 @@ def build_parser():
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--local-reason')
     p.add_argument('--pull', action='store_true')
+    p.add_argument('--no-wait', action='store_true', help='派发后立即返回 runId，不常驻等待')
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--model')
     p.add_argument('--make', choices=['image', 'video'])
@@ -3469,6 +3514,7 @@ def build_parser():
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--local-reason')
     p.add_argument('--pull', action='store_true')
+    p.add_argument('--no-wait', action='store_true', help='派发后立即返回 runId，不常驻等待')
     p.add_argument('--to', choices=PRODUCTS)
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--model')
@@ -3813,7 +3859,7 @@ def main():
     elif args.action == 'merge-test-pr':
         merge_test_pr(args)
     elif args.action == 'relaunch':
-        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra, model=args.model)
+        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra, model=args.model, no_wait=getattr(args, 'no_wait', False))
     elif args.action == 'order':
         order.main(args)
     elif args.action == 'review':
@@ -3864,31 +3910,44 @@ def main():
         # fleet status 只返回最近 24 小时；补入本地已结束的历史记录。
         folder = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', Path.home() / '.agent-fleet/runs'))
         known = {r['runId'] for r in rows}
-        for path in sorted(folder.glob('*.json'), key=lambda p: p.name.endswith('.pid.json')):
-            try:
-                rec = json.loads(path.read_text())
-            except (json.JSONDecodeError, UnicodeDecodeError):
+        scan_dirs = [folder]
+        if args.all and folder.parent.is_dir():
+            scan_dirs.extend(sorted((d for d in folder.parent.glob('runs-archive-*') if d.is_dir()), reverse=True))
+        for scan_dir in scan_dirs:
+            if not scan_dir.is_dir():
                 continue
-            if not isinstance(rec, dict):
-                continue
-            if path.name.endswith('.pid.json'):
-                run_id = path.name[:-len('.pid.json')]
-                if not rec.get('finished'):
+            candidates = []
+            for p in scan_dir.glob('*.json'):
+                n = p.name
+                if n.startswith('.'):
                     continue
-                # shortcut: 前台记录可能未存结束时间，以终态写盘时间近似；持久化补齐后改用字段。
-                finished_at = rec.get('finishedAt') or datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat()
-                existing = next((r for r in rows if r['runId'] == run_id), None)
-                if existing:
-                    existing.setdefault('finishedAt', finished_at)
-                if any(run_id == k or run_id.startswith(k + '-task-') for k in known):
+                if n.endswith('.pid.json') or n.count('.') == 1:
+                    candidates.append(p)
+            for path in sorted(candidates, key=lambda p: p.name.endswith('.pid.json')):
+                try:
+                    rec = json.loads(path.read_text())
+                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                rec['finishedAt'] = finished_at
-                # 前台历史无 status 字段，沿用 fleet 的日志终态判定。
-                log = Path(rec['logPath']).read_text() if rec.get('logPath') and Path(rec['logPath']).exists() else ''
-                rec.update(runId=run_id, status='failed' if re.search(r'\] done error', log) else 'done')
-            if rec.get('runId') and rec.get('runId') not in known and rec.get('status') in ('done', 'failed', 'stopped', 'blocked'):
-                rows.append(rec)
-                known.add(rec['runId'])
+                if not isinstance(rec, dict):
+                    continue
+                if path.name.endswith('.pid.json'):
+                    run_id = path.name[:-len('.pid.json')]
+                    if not rec.get('finished'):
+                        continue
+                    # shortcut: 前台记录可能未存结束时间，以终态写盘时间近似；持久化补齐后改用字段。
+                    finished_at = rec.get('finishedAt') or datetime.datetime.fromtimestamp(path.stat().st_mtime, datetime.timezone.utc).isoformat()
+                    existing = next((r for r in rows if r['runId'] == run_id), None)
+                    if existing:
+                        existing.setdefault('finishedAt', finished_at)
+                    if any(run_id == k or run_id.startswith(k + '-task-') for k in known):
+                        continue
+                    rec['finishedAt'] = finished_at
+                    # 前台历史无 status 字段，沿用 fleet 的日志终态判定。
+                    log = Path(rec['logPath']).read_text() if rec.get('logPath') and Path(rec['logPath']).exists() else ''
+                    rec.update(runId=run_id, status='failed' if re.search(r'\] done error', log) else 'done')
+                if rec.get('runId') and rec.get('runId') not in known and rec.get('status') in ('done', 'failed', 'stopped', 'blocked'):
+                    rows.append(rec)
+                    known.add(rec['runId'])
         if not args.all:
             cutoff = datetime.datetime.now(datetime.timezone.utc).timestamp() - 3600
             selected = []

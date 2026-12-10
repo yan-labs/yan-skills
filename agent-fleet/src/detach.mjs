@@ -8,11 +8,12 @@ import { readProgress, reportProgress, progressLimiter } from './live-progress.m
 import { isCodexModel } from './model-family.mjs';
 import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield } from './yield.mjs';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
+import { findArchivedFile } from './runs-archive.mjs';
 import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
@@ -37,19 +38,38 @@ export function writeState(rec) {
   renameSync(tmp, path);
   recordRun(rec); // 到终态才会写账本一行;内部吞掉所有错误,不影响任务
 }
-export function readState(id) {
+export function readState(id, { includeArchive = false } = {}) {
   const path = statePath(id);
   try {
     const rec = JSON.parse(readFileSync(path, 'utf8'));
     return rec.detach ? rec : null;
   } catch (err) {
-    if (err.code === 'ENOENT') return null; // archive/move during directory scan
+    if (err.code === 'ENOENT') {
+      if (!includeArchive) return null; // archive/move during directory scan
+      const archived = findArchivedFile(`${id}.json`);
+      if (!archived) return null;
+      try {
+        const rec = JSON.parse(readFileSync(archived, 'utf8'));
+        if (!rec?.detach) return null;
+        const archDir = dirname(archived);
+        const logCandidate = join(archDir, `${id}.log`);
+        const resCandidate = join(archDir, `${id}.result.md`);
+        return {
+          ...rec,
+          archived: true,
+          ...(rec.logPath && !existsSync(rec.logPath) && existsSync(logCandidate) ? { logPath: logCandidate } : {}),
+          ...(rec.resultPath && !existsSync(rec.resultPath) && existsSync(resCandidate) ? { resultPath: resCandidate } : {}),
+        };
+      } catch {
+        return null;
+      }
+    }
     throw err;
   }
 }
-export function detachedState(rec) {
+export function detachedState(rec, { cmdCache = null, verifyTtlMs = 30_000 } = {}) {
   if (rec.status !== 'running') return rec.status;
-  if (!isRecordedProcessAlive(rec.pid, rec.command) || Date.now() - Date.parse(rec.heartbeatAt) >= 90_000) return 'abnormal';
+  if (!isRecordedProcessAlive(rec.pid, rec.command, { cmdCache, verifyTtlMs }) || Date.now() - Date.parse(rec.heartbeatAt) >= 90_000) return 'abnormal';
   const queueState = queueRecord(rec.runId)?.state;
   if (['queued', 'parked', 'waiting'].includes(queueState)) return queueState;
   if (rec.agyQueue?.waiting) return 'queued';
@@ -61,11 +81,11 @@ export function detachedState(rec) {
  * 进程还活着只是心跳过期、或监督进程已死但执行进程还在跑,仍是 abnormal(要人处理),不动。
  * status 默认 failed;用户要求停止一个已死任务时传 'stopped'。返回最新记录。
  */
-export function reconcileDetached(rec, { status = 'failed', reason } = {}) {
+export function reconcileDetached(rec, { status = 'failed', reason, cmdCache = null, verifyTtlMs = 30_000 } = {}) {
   const eligible = r => r && (r.status === 'running' || (status === 'stopped' && ['blocked', 'parked'].includes(r.status)));
   if (!eligible(rec)) return rec;
-  if (isRecordedProcessAlive(rec.pid, rec.command)) return rec;
-  if (rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand)) return rec;
+  if (isRecordedProcessAlive(rec.pid, rec.command, { cmdCache, verifyTtlMs })) return rec;
+  if (rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand, { cmdCache, verifyTtlMs })) return rec;
   const fresh = readState(rec.runId);
   if (!eligible(fresh) || isRecordedProcessAlive(fresh.pid, fresh.command) ||
       (fresh.childPid && isRecordedProcessAlive(fresh.childPid, fresh.childCommand))) return fresh ?? rec;
@@ -98,9 +118,9 @@ export function listDetached({ indexed = false, active = false, filenames } = {}
   const read = n => readState(n.slice(0, -5));
   return indexed ? indexedRecords(names, read, 'detached', { active }) : names.map(read).filter(Boolean);
 }
-export function resolveDetached(spec, cwd = process.cwd()) {
+export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = false } = {}) {
   if (spec !== 'latest') {
-    if (/^[\w-]+$/.test(spec) && readState(spec)?.runId === spec) return spec;
+    if (/^[\w-]+$/.test(spec) && readState(spec, { includeArchive })?.runId === spec) return spec;
     const records = listDetached();
     if (records.some(r => r.runId === spec)) return spec;
     const matches = records.filter(r => r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
@@ -301,6 +321,7 @@ export async function supervise(cli) {
     caffeine.unref();
   }
   let genericWatch, genericOffset = 0, genericFragment = '';
+  let lastGitCheckAt = 0, cachedGitSig = '';
   if (!isCodexModel(rec.model)) {
     genericWatch = createExternalSupervision(Date.now());
   }
@@ -308,6 +329,7 @@ export async function supervise(cli) {
     if (!genericWatch || rec.status !== 'running') return;
     const at = Date.now(), state = queueRecord(rec.runId)?.state;
     if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting) { genericWatch.pause(at); return; }
+    let sawOutput = false;
     try {
       const fd = openSync(rec.logPath, 'r');
       try {
@@ -320,19 +342,24 @@ export async function supervise(cli) {
             const text = line.replace(/^\d\d:\d\d:\d\d\s*/, '').trim();
             if (!text || /still waiting|^\[agent-fleet\]|^\[grok-cli\]|^\[agy\]|^收到插话：|^tool=|^\{"(?:type|method)":/.test(text)) continue;
             genericWatch.output(text, at);
+            sawOutput = true;
           }
         }
       } finally { closeSync(fd); }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    let gitSig = '';
-    if (rec.cwd) {
-      const snap = snapshotGit(rec.cwd);
-      if (snap.isRepo) {
-        const porcelain = spawnSync('git', ['-C', rec.cwd, 'status', '--porcelain'], { encoding: 'utf8', timeout: 2000 });
-        gitSig = `|git:${snap.head || ''}:${porcelain.status === 0 ? porcelain.stdout.trim() : ''}`;
+    // Stall threshold is 60m; avoid spawning 3 git subprocesses every 30s per active run.
+    // Only probe git (with a single `git status --porcelain -b` call) when no log output
+    // arrived recently and at most once per 120s.
+    if (rec.cwd && !sawOutput && at - lastGitCheckAt >= 120_000 && at - genericWatch.check(at).progressAt >= 120_000) {
+      lastGitCheckAt = at;
+      const status = spawnSync('git', ['-C', rec.cwd, 'status', '--porcelain', '-b'], { encoding: 'utf8', timeout: 2000 });
+      if (status.status === 0) {
+        cachedGitSig = `|git:${status.stdout.trim()}`;
+      } else {
+        cachedGitSig = '';
       }
     }
-    const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]) + gitSig;
+    const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]) + cachedGitSig;
     genericWatch.artifact(fingerprint, at);
     let view = genericWatch.check(at);
     if (view.correction) {
@@ -535,25 +562,105 @@ function failureFacts(rec) {
     ...inspectGit(rec.cwd, snapshotGit(rec.cwd)) };
 }
 
+function fileStatSignature(path) {
+  try {
+    const st = statSync(path, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}`;
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    return null;
+  }
+}
+
+function createFileWakeSet() {
+  let dirty = false;
+  let wake = null;
+  let closed = false;
+  const watchers = new Map(); // path -> FSWatcher
+  const signal = () => {
+    dirty = true;
+    const fn = wake;
+    wake = null;
+    fn?.();
+  };
+  const watchOne = (filePath) => {
+    if (closed || !filePath || watchers.has(filePath) || !existsSync(filePath)) return;
+    try {
+      const w = watch(filePath, (eventType) => {
+        signal();
+        if (eventType === 'rename' && !closed) {
+          try { w.close(); } catch {}
+          watchers.delete(filePath);
+          if (existsSync(filePath)) watchOne(filePath);
+        }
+      });
+      w.on('error', () => {
+        try { w.close(); } catch {}
+        watchers.delete(filePath);
+        signal();
+      });
+      w.unref?.();
+      watchers.set(filePath, w);
+    } catch { /* polling fallback */ }
+  };
+  return {
+    watchOne,
+    wait(ms) {
+      if (dirty) { dirty = false; return Promise.resolve(); }
+      const delayMs = Math.max(10, Math.min(ms, 2_147_483_647));
+      return new Promise(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          if (wake === done) wake = null;
+          dirty = false;
+          resolve();
+        };
+        const timer = setTimeout(done, delayMs);
+        wake = done;
+      });
+    },
+    close() {
+      closed = true;
+      const fn = wake;
+      wake = null;
+      fn?.();
+      for (const w of watchers.values()) {
+        try { w.close(); } catch {}
+      }
+      watchers.clear();
+    },
+  };
+}
+
 export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false } = {}) {
   const resume = await releaseParentSlot();
+  const wakeSet = createFileWakeSet();
   try {
-  const id = resolveDetached(spec, cwd);
+  const id = resolveDetached(spec, cwd, { includeArchive: true });
   const started = Date.now();
-  let warnedAbnormal = false, warnedMailbox = false, nextMailbox = 0, nextHeartbeat = 0, offset = 0;
+  const cmdCache = new Map();
+  const asksPath = join(runsDir(), `${id}.asks`);
+  const overdueMs = Number(process.env.FLEET_ASK_OVERDUE_MS) || 900000;
+  let warnedAbnormal = false, warnedMailbox = false, nextHeartbeat = 0, offset = 0;
+  let lastCheckedAsksSig = undefined; // undefined = not checked yet
   const reports = new Set();
   const progress = progressLimiter(line => process.stdout.write(line + '\n'));
+  wakeSet.watchOne(statePath(id));
   for (;;) {
     if (alertOnHealth && Date.now() >= nextHeartbeat) { heartbeatWaiter(id, dispatchSession()); nextHeartbeat = Date.now() + 60000; }
-    const before = readState(id);
-    const rec = reconcileDetached(before);
+    const before = readState(id, { includeArchive: true });
+    const heartbeatFresh = before?.heartbeatAt && (Date.now() - Date.parse(before.heartbeatAt)) < 45_000;
+    const verifyTtlMs = heartbeatFresh ? 60_000 : 30_000;
+    const rec = reconcileDetached(before, { cmdCache, verifyTtlMs });
     if (alertOnHealth && before?.status === 'running' && rec?.abnormalExit && rec.status !== 'running') {
       process.stdout.write(`[agent-fleet] 异常 ${id}: dead\n`);
       return 3;
     }
     if (!rec) throw new Error(`找不到 detach 任务 ${id}`);
-    const state = detachedState(rec);
-    const assessment = alertOnHealth ? await health({ ...rec, state }, { overdueMs: Number(process.env.FLEET_ASK_OVERDUE_MS) || 900000 }) : null;
+    wakeSet.watchOne(statePath(id));
+    if (!quiet && rec.logPath) wakeSet.watchOne(rec.logPath);
+    const state = detachedState(rec, { cmdCache, verifyTtlMs });
+    const assessment = alertOnHealth ? await health({ ...rec, state }, { overdueMs }) : null;
     if (assessment && ['running','queued','parked','waiting','abnormal'].includes(state) && (assessment.overdue || ['stale-wait','dead','no-progress','orphan'].includes(assessment.category))) {
       if (assessment.overdue || assessment.parkWarning || assessment.category !== 'stale-wait' || assessment.conditionResult?.status !== 'done') {
         process.stdout.write(`[agent-fleet] 异常 ${id}: ${assessment.overdue ? 'ask overdue' : assessment.category}\n`);
@@ -562,12 +669,15 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
     }
     if (!quiet) { const chunk = readProgress(rec.logPath, offset, rec.model); offset = chunk.offset; for (const line of chunk.lines) progress.add(line); for (const line of reportProgress(rec.reportPath)) { const key = line.slice(9); if (!reports.has(key)) { reports.add(key); progress.add(line); } } }
     const terminal = !['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state);
-    if (!quiet && (terminal || Date.now() >= nextMailbox)) {
-      nextMailbox = Date.now() + 5000;
+    const asksSig = fileStatSignature(asksPath);
+    if (asksSig !== null) wakeSet.watchOne(asksPath);
+    const shouldCheckMailbox = !quiet && (terminal || (asksSig !== null && asksSig !== lastCheckedAsksSig));
+    if (shouldCheckMailbox) {
       try {
         for (const summary of watchRequest('wait-events', { run: id, terminal })) {
           process.stdout.write(`[agent-fleet] 【待答复 ask】runId=${id} ${summary}\n用 fleet say ${id} "<答复>" 回复；wait 继续等待任务终态。\n`);
         }
+        lastCheckedAsksSig = asksSig;
       } catch {
         if (!warnedMailbox) process.stderr.write('[agent-fleet] Mini 信箱暂不可读，未读仍留在信箱。\n');
         warnedMailbox = true;
@@ -581,10 +691,10 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       const path = join(runsDir(), `${id}.auto-fallback`);
       let handoff;
       try { handoff = JSON.parse(readFileSync(path, 'utf8')); } catch { /* writer may still be starting */ }
-      if ((!handoff && (isRecordedProcessAlive(rec.pid, rec.command) || isPidAlive(rec.autoFallbackPid))) ||
+      if ((!handoff && (isRecordedProcessAlive(rec.pid, rec.command, { cmdCache, verifyTtlMs }) || isPidAlive(rec.autoFallbackPid))) ||
           (handoff?.state === 'starting' && isPidAlive(handoff.pid))) {
         if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error(`等待 ${id} 超时；自动换线继续运行。`);
-        await new Promise(resolve => setTimeout(resolve, 500));
+        await wakeSet.wait(500);
         continue;
       }
       if (handoff?.state === 'finished') {
@@ -612,9 +722,19 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       return (Array.isArray(brief) ? brief.every(b => b.verdict === 'ok') : brief.verdict === 'ok') ? 0 : rec.exitCode || 1;
     }
     if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error(`等待 ${id} 超时；任务继续运行。`);
-    await new Promise(resolve => setTimeout(resolve, 500));
+    let pollMs = (state === 'parked' || state === 'queued') ? 5000 : 2000;
+    if (alertOnHealth && overdueMs < pollMs) pollMs = Math.max(50, overdueMs);
+    if (timeout !== undefined) {
+      const remaining = Number(timeout) * 1000 - (Date.now() - started);
+      if (remaining <= 0) throw new Error(`等待 ${id} 超时；任务继续运行。`);
+      pollMs = Math.min(pollMs, remaining);
+    }
+    await wakeSet.wait(pollMs);
   }
-  } finally { await resume(); }
+  } finally {
+    wakeSet.close();
+    await resume();
+  }
 }
 
 export async function stopDetached(rec) {

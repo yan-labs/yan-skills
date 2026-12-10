@@ -83,19 +83,26 @@ except order.OrderError as e: sys.stderr.write('agy gate: '+str(e)); sys.exit(75
 raw_limit=(os.environ.get('FLEET_AGY_MAX_PARALLEL') or '').strip()
 try: limit=max(1,int(raw_limit)) if raw_limit else 20
 except ValueError: limit=20
-locks=[]; seat=None; queued_at=None; child=None; got_sig=None; kill_at=None
+locks=[]; seat=None; queued_at=None; child=None; got_sig=None; armed_alarm=False
 def forward(signum, _frame):
- global got_sig, kill_at
+ global got_sig, armed_alarm
  got_sig=signum
  if child is None:
   sys.exit(128 + signum)
  if child.poll() is None:
   try: child.send_signal(signum)
   except OSError: pass
-  if signum != signal.SIGINT and kill_at is None:
-   kill_at=time.monotonic() + 10.0
+  if signum != signal.SIGINT and not armed_alarm:
+   armed_alarm=True
+   signal.alarm(10)
+def force_kill(_signum, _frame):
+ if child is not None and child.poll() is None:
+  try: child.kill()
+  except OSError: pass
 signal.signal(signal.SIGTERM, forward)
 signal.signal(signal.SIGINT, forward)
+signal.signal(signal.SIGALRM, force_kill)
+wait_step=0.25
 while not locks:
  for i in range(limit):
   lock=open(os.path.join(tempfile.gettempdir(),'fleet-agy.lock' if i == 0 else f'fleet-agy-{i}.lock'),'a')
@@ -106,7 +113,8 @@ while not locks:
    queued_at=time.monotonic()
    sys.stderr.write(f'__FLEET_AGY_SEAT__ queued limit={limit}\\n')
    sys.stderr.flush()
-  time.sleep(0.25)
+  time.sleep(wait_step)
+  wait_step=min(1.0, wait_step * 1.5)
 waited_ms=int((time.monotonic()-queued_at)*1000) if queued_at is not None else 0
 sys.stderr.write(f'__FLEET_AGY_SEAT__ acquired slot={seat} limit={limit} waitedMs={waited_ms}\\n')
 sys.stderr.flush()
@@ -114,15 +122,9 @@ if locks:
  env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
  try:
   child=subprocess.Popen(sys.argv[2:],env=env)
-  while True:
-   rc=child.poll()
-   if rc is not None:
-    sys.exit(128 + got_sig if got_sig is not None else rc)
-   if kill_at is not None and time.monotonic() >= kill_at:
-    try: child.kill()
-    except OSError: pass
-    kill_at=None
-   time.sleep(0.05)
+  rc=child.wait()
+  signal.alarm(0)
+  sys.exit(128 + got_sig if got_sig is not None else rc)
  except OSError as e:
   sys.stderr.write(str(e)); sys.exit(1)`;
 
@@ -635,6 +637,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
             pump: () => inbox.pump(),
             messages: parkedMessages,
             stopping,
+            inbox,
           });
           waitedMs += wake.waitedMs;
           if (wake.blocked) {

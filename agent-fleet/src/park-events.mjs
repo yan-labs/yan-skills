@@ -1,7 +1,7 @@
 // Local file-system notifications are hints, never wake receipts. Always
 // re-probe the durable condition, including after a dropped watch event.
-import { watch, existsSync } from 'node:fs';
-import { dirname, basename, resolve } from 'node:path';
+import { watch, existsSync, statSync } from 'node:fs';
+import { dirname, basename, join, resolve } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { duration } from './yield.mjs';
 
@@ -19,43 +19,109 @@ export function nextTimerAt(entry, now = Date.now()) {
 
 export function parkEvents(entry, id, cwd) {
   const root = runsDir();
-  const sources = new Map();
-  const add = (dir, name) => {
-    if (!sources.has(dir)) sources.set(dir, new Set());
-    sources.get(dir).add(name);
+  const existingFiles = new Set();
+  const dirSources = new Map();
+  const addDir = (dir, name) => {
+    if (!dirSources.has(dir)) dirSources.set(dir, new Set());
+    dirSources.get(dir).add(name);
+  };
+  // Watch existing target files individually (avoiding cross-task FSEvents noise from
+  // watching all of runsDir()). Fall back to directory watching only for condition
+  // targets that do not yet exist (or non-runsDir file: parents).
+  const addTarget = (dir, name, { watchDirIfAbsent = true } = {}) => {
+    const filePath = join(dir, name);
+    if (existsSync(filePath)) {
+      existingFiles.add(filePath);
+    } else if (watchDirIfAbsent) {
+      addDir(dir, name);
+    }
   };
   const sourceId = entry.sourceId || id;
-  add(root, id + '.inbox');
-  add(root, id + '.stop');
-  add(root, sourceId + '.wake.json');
+  // .inbox is created by ensureInbox before park; .stop is paired with SIGTERM;
+  // .wake.json is polled on the park interval (or paired with .inbox write).
+  addTarget(root, id + '.inbox', { watchDirIfAbsent: false });
+  addTarget(root, id + '.stop', { watchDirIfAbsent: false });
+  addTarget(root, sourceId + '.wake.json', { watchDirIfAbsent: false });
   for (const condition of leaves(entry.until)) {
     const colon = condition.indexOf(':');
     const kind = condition.slice(0, colon), value = condition.slice(colon + 1);
-    if (kind === 'job') add(root, value + '.job.json');
+    if (kind === 'job') addTarget(root, value + '.job.json', { watchDirIfAbsent: true });
     else if (kind === 'run' || kind === 'compat-run') {
-      add(root, value + '.json');
-      add(root, value + '.pid.json');
+      const jsonPath = join(root, value + '.json');
+      const pidPath = join(root, value + '.pid.json');
+      if (existsSync(jsonPath) || existsSync(pidPath)) {
+        if (existsSync(jsonPath)) existingFiles.add(jsonPath);
+        if (existsSync(pidPath)) existingFiles.add(pidPath);
+      } else {
+        addDir(root, value + '.json');
+        addDir(root, value + '.pid.json');
+      }
     } else if (kind === 'file') {
       let path = resolve(cwd, value);
       // An absent parent can itself be created while waiting.
       while (!existsSync(dirname(path)) && dirname(path) !== path) path = dirname(path);
-      add(dirname(path), basename(path));
+      addDir(dirname(path), basename(path));
     }
   }
-  let dirty = false, waiter = null;
-  const watchers = [];
-  for (const [dir, names] of sources) {
+  let dirty = false, waiter = null, closed = false;
+  const watchers = new Set();
+  const trigger = () => {
+    dirty = true;
+    waiter?.();
+  };
+  const statSig = (p) => {
+    try {
+      const s = statSync(p, { bigint: true });
+      return `${s.ino}:${s.size}:${s.mtimeNs}`;
+    } catch { return null; }
+  };
+  const watchFile = (filePath) => {
+    if (closed) return;
+    const beforeSig = statSig(filePath);
+    let w;
+    try {
+      w = watch(filePath, (eventType) => {
+        trigger();
+        if (eventType === 'rename' && !closed) {
+          // Atomic replacement swapped the inode: re-attach once the new file is present.
+          try { w.close(); } catch {}
+          watchers.delete(w);
+          if (existsSync(filePath)) watchFile(filePath);
+        }
+      });
+      w.on('error', () => {
+        try { w.close(); } catch {}
+        watchers.delete(w);
+        trigger();
+      });
+      w.unref?.();
+      watchers.add(w);
+      // Close the Darwin kqueue EVFILT_VNODE registration micro-window with one
+      // post-poll stat check (zero ongoing timers).
+      const settle = setTimeout(() => {
+        if (!closed && statSig(filePath) !== beforeSig) trigger();
+      }, 25);
+      settle.unref?.();
+    } catch { /* polling fallback */ }
+  };
+  for (const filePath of existingFiles) watchFile(filePath);
+  for (const [dir, names] of dirSources) {
     try {
       const watcher = watch(dir, (_type, name) => {
         if (name != null && !names.has(String(name))) return;
-        dirty = true;
-        waiter?.();
+        trigger();
       });
-      watcher.on('error', () => { watcher.close(); dirty = true; waiter?.(); });
-      watchers.push(watcher);
+      watcher.on('error', () => {
+        try { watcher.close(); } catch {}
+        watchers.delete(watcher);
+        trigger();
+      });
+      watcher.unref?.();
+      watchers.add(watcher);
     } catch { /* polling fallback */ }
   }
   return {
+    wake() { trigger(); },
     changed() { const value = dirty; dirty = false; return value; },
     wait(ms, signal) {
       if (dirty || signal?.aborted) return Promise.resolve();
@@ -71,6 +137,13 @@ export function parkEvents(entry, id, cwd) {
         signal?.addEventListener('abort', done, { once: true });
       });
     },
-    close() { waiter?.(); for (const watcher of watchers) watcher.close(); },
+    close() {
+      closed = true;
+      waiter?.();
+      for (const watcher of watchers) {
+        try { watcher.close(); } catch {}
+      }
+      watchers.clear();
+    },
   };
 }
