@@ -15,7 +15,7 @@ const isRunStateFile = name => name.endsWith('.json') && name.indexOf('.') === n
 const CORRUPT = Symbol('corrupt');
 const LIVE_STATUSES = new Set(['running', 'queued', 'parked', 'waiting', 'abnormal']);
 const JOB_ACTIVE_STATUSES = new Set(['running', 'queued', 'parked', 'waiting', 'starting', 'pending']);
-const KEEP_ROOT_NAMES = new Set(['deferred-mail', 'codex-quota.json']);
+const KEEP_ROOT_NAMES = new Set(['deferred-mail', 'codex-quota.json', 'land']);
 
 export const DEFAULT_ARCHIVE_OPTIONS = Object.freeze({
   jobMaxAgeMs: 24 * 3600_000,
@@ -161,11 +161,11 @@ function uniqueDestPath(dst) {
   return `${dst}.dup-${process.pid}-${randomUUID().slice(0, 8)}`;
 }
 
-function moveEntry(srcPath, dstPath, { dryRun }) {
+function moveEntry(srcPath, dstPath, { dryRun, renameImpl = renameSync }) {
   const finalDst = uniqueDestPath(dstPath);
   if (!dryRun) {
     mkdirSync(dirname(finalDst), { recursive: true, mode: 0o700 });
-    renameSync(srcPath, finalDst);
+    renameImpl(srcPath, finalDst);
   }
   return finalDst;
 }
@@ -236,6 +236,7 @@ export function archiveRuns({
   minTerminalAgeMs = DEFAULT_ARCHIVE_OPTIONS.minTerminalAgeMs,
   maxRunsEntries = DEFAULT_ARCHIVE_OPTIONS.maxRunsEntries,
   maxDeferredMailEntries = DEFAULT_ARCHIVE_OPTIONS.maxDeferredMailEntries,
+  renameImpl = renameSync,
 } = {}) {
   const runsRoot = resolve(root);
   if (!existsSync(runsRoot)) {
@@ -519,7 +520,8 @@ export function archiveRuns({
   }
   for (const name of otherFiles) {
     const fsStat = lstatSafe(join(runsRoot, name));
-    if (fsStat && now - fsStat.mtimeMs >= runMaxAgeMs) {
+    if (!fsStat || fsStat.isDirectory()) continue;
+    if (now - fsStat.mtimeMs >= runMaxAgeMs) {
       selectedOrphans.push(name);
       projectedRunsCount -= 1;
     }
@@ -577,13 +579,17 @@ export function archiveRuns({
     const jsonPath = join(deferredDir, `${id}.json`);
     const hasJson = exts.includes('json');
     const hasAck = exts.includes('ack');
-    const st = lstatSafe(hasJson ? jsonPath : join(deferredDir, `${id}.${exts[0]}`));
-    if (!st) continue;
-    if (now - st.mtimeMs < recentGraceMs) continue;
+    let newestMtime = -1;
+    for (const ext of exts) {
+      const extStat = lstatSafe(join(deferredDir, `${id}.${ext}`));
+      if (extStat && extStat.mtimeMs > newestMtime) newestMtime = extStat.mtimeMs;
+    }
+    if (newestMtime < 0) continue;
+    if (now - newestMtime < recentGraceMs) continue;
 
     if (!hasJson) {
       // Orphan .claim/.ack/.wait without .json older than recentGraceMs
-      selectedMail.push({ id, exts, reason: 'orphan-mail-marker', mtime: st.mtimeMs });
+      selectedMail.push({ id, exts, reason: 'orphan-mail-marker', mtime: newestMtime });
       continue;
     }
 
@@ -602,16 +608,16 @@ export function archiveRuns({
         retainedAckedAsks++;
         continue;
       }
-      selectedMail.push({ id, exts, reason: 'acknowledged', mtime: st.mtimeMs });
+      selectedMail.push({ id, exts, reason: 'acknowledged', mtime: newestMtime });
       continue;
     }
 
     if (isLiveRef) continue; // Never archive unacknowledged mail belonging to a live/protected run or task
 
-    if (now - st.mtimeMs >= staleMailMaxAgeMs) {
-      selectedMail.push({ id, exts, reason: 'stale-nonlive-unacked', mtime: st.mtimeMs });
-    } else if (now - st.mtimeMs >= minTerminalAgeMs) {
-      extraMailCandidates.push({ id, exts, reason: 'watermark-nonlive-unacked', mtime: st.mtimeMs });
+    if (now - newestMtime >= staleMailMaxAgeMs) {
+      selectedMail.push({ id, exts, reason: 'stale-nonlive-unacked', mtime: newestMtime });
+    } else if (now - newestMtime >= minTerminalAgeMs) {
+      extraMailCandidates.push({ id, exts, reason: 'watermark-nonlive-unacked', mtime: newestMtime });
     }
   }
 
@@ -641,85 +647,100 @@ export function archiveRuns({
     moved.totalEntries++;
   };
 
-  // Move deferred-mail first (instant relief for all running legacy runners).
-  for (const item of selectedMail) {
-    // Move .json first so concurrent scanners won't see half-removed markers.
-    const ordered = [...item.exts].sort((a, b) => (a === 'json' ? -1 : b === 'json' ? 1 : a.localeCompare(b)));
-    let anyMoved = false;
-    for (const ext of ordered) {
-      const rel = join('deferred-mail', `${item.id}.${ext}`);
-      const src = join(runsRoot, rel);
-      if (!lstatSafe(src)) continue;
-      const dst = moveEntry(src, join(targetArchiveDir, rel), { dryRun });
-      recordMove({
-        type: 'move', kind: 'deferred-mail', id: item.id, reason: item.reason,
-        src: rel, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
-      });
-      moved.deferredMailFiles++;
-      anyMoved = true;
+  const tryMoveEntry = (src, dst) => {
+    try {
+      return moveEntry(src, dst, { dryRun, renameImpl });
+    } catch (err) {
+      if (err.code === 'ENOENT') return null;
+      throw err;
     }
-    if (anyMoved) moved.deferredMail++;
-  }
-
-  // Move settled jobs.
-  for (const job of selectedJobs) {
-    const ordered = [...job.files].sort((a, b) => (a.endsWith('.job.json') ? -1 : b.endsWith('.job.json') ? 1 : a.localeCompare(b)));
-    let anyMoved = false;
-    for (const name of ordered) {
-      const src = join(runsRoot, name);
-      if (!lstatSafe(src)) continue;
-      const dst = moveEntry(src, join(targetArchiveDir, name), { dryRun });
-      recordMove({
-        type: 'move', kind: 'job', id: job.jid, reason: now - job.newestMtime >= jobMaxAgeMs ? 'job-age' : 'runs-watermark',
-        src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
-      });
-      moved.jobFiles++;
-      anyMoved = true;
-    }
-    if (anyMoved) moved.jobs++;
-  }
-
-  // Move settled runs (whole-run bundle; state files first so concurrent readers cleanly skip).
-  const statePriority = (n, rid) => (n === `${rid}.json` ? 0 : n === `${rid}.queue.json` ? 1 : n === `${rid}.pid.json` ? 2 : 3);
-  for (const run of selectedRuns) {
-    const ordered = [...run.files].sort((a, b) => statePriority(a, run.rid) - statePriority(b, run.rid) || a.localeCompare(b));
-    let anyMoved = false;
-    for (const name of ordered) {
-      const src = join(runsRoot, name);
-      if (!lstatSafe(src)) continue;
-      const dst = moveEntry(src, join(targetArchiveDir, name), { dryRun });
-      recordMove({
-        type: 'move', kind: 'run', runId: run.rid, reason: now - run.finishedMs >= runMaxAgeMs ? 'run-age' : 'runs-watermark',
-        src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
-      });
-      moved.runFiles++;
-      anyMoved = true;
-    }
-    if (anyMoved) moved.runs++;
-  }
-
-  // Move old orphan files.
-  for (const name of selectedOrphans) {
-    const src = join(runsRoot, name);
-    if (!lstatSafe(src)) continue;
-    const dst = moveEntry(src, join(targetArchiveDir, name), { dryRun });
-    recordMove({
-      type: 'move', kind: 'orphan', reason: 'orphan-age',
-      src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
-    });
-    moved.orphans++;
-  }
+  };
 
   let writtenManifest = null;
-  if (!dryRun && manifestLines.length > 0) {
-    mkdirSync(targetArchiveDir, { recursive: true, mode: 0o700 });
-    const header = JSON.stringify({
-      type: 'header', version: 1, runsDir: runsRoot, archiveDir: targetArchiveDir,
-      createdAt: new Date(now).toISOString(), count: manifestLines.length,
-    });
-    writeFileSync(manifestPath, `${header}\n${manifestLines.join('\n')}\n`, { mode: 0o600 });
-    writtenManifest = manifestPath;
-    invalidateArchiveCache();
+  try {
+    // Move deferred-mail first (instant relief for all running legacy runners).
+    for (const item of selectedMail) {
+      // Move .json first so concurrent scanners won't see half-removed markers.
+      const ordered = [...item.exts].sort((a, b) => (a === 'json' ? -1 : b === 'json' ? 1 : a.localeCompare(b)));
+      let anyMoved = false;
+      for (const ext of ordered) {
+        const rel = join('deferred-mail', `${item.id}.${ext}`);
+        const src = join(runsRoot, rel);
+        if (!lstatSafe(src)) continue;
+        const dst = tryMoveEntry(src, join(targetArchiveDir, rel));
+        if (!dst) continue;
+        recordMove({
+          type: 'move', kind: 'deferred-mail', id: item.id, reason: item.reason,
+          src: rel, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
+        });
+        moved.deferredMailFiles++;
+        anyMoved = true;
+      }
+      if (anyMoved) moved.deferredMail++;
+    }
+
+    // Move settled jobs.
+    for (const job of selectedJobs) {
+      const ordered = [...job.files].sort((a, b) => (a.endsWith('.job.json') ? -1 : b.endsWith('.job.json') ? 1 : a.localeCompare(b)));
+      let anyMoved = false;
+      for (const name of ordered) {
+        const src = join(runsRoot, name);
+        if (!lstatSafe(src)) continue;
+        const dst = tryMoveEntry(src, join(targetArchiveDir, name));
+        if (!dst) continue;
+        recordMove({
+          type: 'move', kind: 'job', id: job.jid, reason: now - job.newestMtime >= jobMaxAgeMs ? 'job-age' : 'runs-watermark',
+          src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
+        });
+        moved.jobFiles++;
+        anyMoved = true;
+      }
+      if (anyMoved) moved.jobs++;
+    }
+
+    // Move settled runs (whole-run bundle; state files first so concurrent readers cleanly skip).
+    const statePriority = (n, rid) => (n === `${rid}.json` ? 0 : n === `${rid}.queue.json` ? 1 : n === `${rid}.pid.json` ? 2 : 3);
+    for (const run of selectedRuns) {
+      const ordered = [...run.files].sort((a, b) => statePriority(a, run.rid) - statePriority(b, run.rid) || a.localeCompare(b));
+      let anyMoved = false;
+      for (const name of ordered) {
+        const src = join(runsRoot, name);
+        if (!lstatSafe(src)) continue;
+        const dst = tryMoveEntry(src, join(targetArchiveDir, name));
+        if (!dst) continue;
+        recordMove({
+          type: 'move', kind: 'run', runId: run.rid, reason: now - run.finishedMs >= runMaxAgeMs ? 'run-age' : 'runs-watermark',
+          src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
+        });
+        moved.runFiles++;
+        anyMoved = true;
+      }
+      if (anyMoved) moved.runs++;
+    }
+
+    // Move old orphan files.
+    for (const name of selectedOrphans) {
+      const src = join(runsRoot, name);
+      if (!lstatSafe(src)) continue;
+      const dst = tryMoveEntry(src, join(targetArchiveDir, name));
+      if (!dst) continue;
+      recordMove({
+        type: 'move', kind: 'orphan', reason: 'orphan-age',
+        src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
+      });
+      moved.orphans++;
+    }
+  } finally {
+    if (!dryRun && manifestLines.length > 0) {
+      mkdirSync(targetArchiveDir, { recursive: true, mode: 0o700 });
+      const header = JSON.stringify({
+        type: 'header', version: 1, runsDir: runsRoot, archiveDir: targetArchiveDir,
+        createdAt: new Date(now).toISOString(), count: manifestLines.length,
+      });
+      writeFileSync(manifestPath, `${header}\n${manifestLines.join('\n')}\n`, { mode: 0o600 });
+      writtenManifest = manifestPath;
+      invalidateArchiveCache();
+    }
   }
 
   const afterRunsCount = dryRun ? projectedRunsCount : (existsSync(runsRoot) ? readdirSync(runsRoot).length : 0);

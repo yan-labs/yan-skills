@@ -785,6 +785,8 @@ def launch(meta):
             try:
                 if meta.get('temporary_cwd'):
                     os.chdir(tempfile.mkdtemp(prefix='fleet-readonly-'))
+                sys.stdout.flush()
+                sys.stderr.flush()
                 os.execvpe(cmd[0], cmd, launch_env)
             except OSError as error:
                 meta['execution'] = 'failed'

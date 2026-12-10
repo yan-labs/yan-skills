@@ -751,15 +751,18 @@ def wait_poll(rec, offset, quiet=False, timeout=20):
     """Combined single-SSH poll for status + incremental progress + ask events (replaces 3 SSH calls/tick)."""
     script = PATH_FIX + REMOTE_FLEET + r'''import base64,datetime,json,os,pathlib,re,runpy,subprocess,sys,time
 p=json.loads(base64.b64decode(sys.argv[1]))
-run_id=p['id']; root=pathlib.Path.home()/'.agent-fleet'; runs=root/'runs'
-raw_path=runs/(run_id+'.json'); row=None; archived_dir=None
-try:
-    row=json.loads(raw_path.read_text())
-except FileNotFoundError:
-    for d in sorted(root.glob('runs-archive-*'), reverse=True):
-        cand=d/(run_id+'.json')
-        if cand.is_file():
-            row=json.loads(cand.read_text()); archived_dir=d; break
+run_id=p['id']; root=pathlib.Path.home()/'.agent-fleet'; runs=pathlib.Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or (root/'runs'))
+raw_path=runs/(run_id+'.json')
+def load_row():
+    try:
+        return json.loads(raw_path.read_text()), None
+    except FileNotFoundError:
+        for d in sorted(runs.parent.glob('runs-archive-*'), reverse=True):
+            cand=d/(run_id+'.json')
+            if cand.is_file():
+                return json.loads(cand.read_text()), d
+        return None, None
+row, archived_dir = load_row()
 if row is None:
     raise FileNotFoundError(raw_path)
 
@@ -784,10 +787,37 @@ if state=='running':
         hb_stale=True
     if hb_stale or not alive(row.get('pid')):
         if not alive(row.get('pid'), row.get('command')) and not alive(row.get('childPid'), row.get('childCommand')):
-            state='failed'
+            # Re-read raw_path before declaring zombie to close normal-exit TOCTOU race.
+            fresh, fresh_arch = load_row()
+            if fresh is not None:
+                row = fresh
+                if fresh_arch is not None: archived_dir = fresh_arch
+            if row.get('status') != 'running':
+                state = row.get('status')
+            elif alive(row.get('pid'), row.get('command')) or alive(row.get('childPid'), row.get('childCommand')):
+                hb2=row.get('heartbeatAt') or ''
+                try:
+                    hb2_stale=(time.time()-datetime.datetime.fromisoformat(hb2.replace('Z','+00:00')).timestamp())>=90.0
+                except Exception:
+                    hb2_stale=True
+                state='abnormal' if (hb2_stale or not alive(row.get('pid'), row.get('command'))) else 'running'
+            else:
+                # Confirmed zombie crash: invoke fleet status --fresh once to persist reconcileDetached
+                # (failed status, failureSignal: zombie, dead-snapshot.json, result.md).
+                try:
+                    subprocess.run([str(remote_fleet(p['bin'])), 'status', '--json', '--full', '--fresh'], capture_output=True, text=True, timeout=15)
+                except Exception:
+                    pass
+                reconciled, rec_arch = load_row()
+                if reconciled is not None:
+                    row = reconciled
+                    if rec_arch is not None: archived_dir = rec_arch
+                state = row.get('status')
+                if state == 'running':
+                    state = 'failed'
         else:
             state='abnormal'
-    else:
+    if state=='running':
         try:
             q=json.loads((runs/(run_id+'.queue.json')).read_text())
             if q.get('state') in ('queued','parked','waiting'): state=q['state']

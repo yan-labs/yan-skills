@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { agyIdleTimeout, agyMaxParallel, DEFAULT_AGY_IDLE_TIMEOUT_S, DEFAULT_AGY_MAX_PARALLEL, resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
 import { executorOf } from '../src/ledger.mjs';
+import { startMockAnthropicServer } from './mock-anthropic-server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin/agent-fleet.mjs');
@@ -367,6 +368,8 @@ fi
   assert.equal(resolveAgyModel('agy-sonnet', 'low'), 'claude-sonnet-5-5-low');
   assert.equal(resolveAgyModel('agy-opus'), 'claude-opus-5-5-high');
   assert.equal(resolveAgyModel('claude-opus-5-5-medium'), 'claude-opus-5-5-medium');
+  assert.equal(resolveAgyModel('claude-opus'), null, 'claude-opus 保留给 Anthropic 官方端点，不得被 agy 别名劫持');
+  assert.equal(resolveAgyModel('claude-sonnet'), null, 'claude-sonnet 保留给 Anthropic 官方端点，不得被 agy 别名劫持');
   assert.equal(resolveAgyModel('gemini-4-neon'), null);
   assert.equal(executorOf('agy:claude-sonnet-5-5-high'), 'gemini-sub');
   assert.equal(executorOf('agy:claude-opus-5-5-high'), 'gemini-sub');
@@ -402,7 +405,51 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   assert.equal(runOpus.status, 0, runOpus.stderr);
   assert.match(readFileSync(claudeCap, 'utf8'), /--model\nclaude-opus-5-5-high/);
   assert.doesNotMatch(readFileSync(claudeCap, 'utf8'), /gemini-4-neon-high/);
-  console.log('PASS - agy Claude Sonnet/Opus 简写与原生模型路由、覆盖 FLEET_AGY_MODEL 及账本归类 gemini-sub');
+
+  // 6. 回归：--to claude --tier opus / sonnet 必须走 Anthropic SDK（带完整工具），绝不误路由到 agy 纯文本模式
+  const goClaudeOpus = go(['new', 'claude-api-opus', '--to', 'claude', '--tier', 'opus', '--auth', 'review', '--action', '只读', '--goal', '验证官方 Claude Opus 路由与工具', '--dry-run']);
+  assert.equal(goClaudeOpus.status, 0, goClaudeOpus.stderr);
+  assert.match(goClaudeOpus.stderr, /将执行：fleet opus /);
+  assert.doesNotMatch(goClaudeOpus.stderr, /将执行：fleet copy /);
+
+  const mockAnthropic = await startMockAnthropicServer();
+  try {
+    const claudeCfg = join(scratch, 'claude-models.json');
+    writeFileSync(claudeCfg, JSON.stringify({
+      'claude-opus': { baseURL: mockAnthropic.baseURL, model: 'opus', apiKeyEnv: 'ANTHROPIC_CREDIT_API_KEY', authHeader: 'x-api-key', subagentModel: 'opus' },
+      'claude-sonnet': { baseURL: mockAnthropic.baseURL, model: 'sonnet', apiKeyEnv: 'ANTHROPIC_CREDIT_API_KEY', authHeader: 'x-api-key', subagentModel: 'sonnet' },
+    }));
+    const claudeAgyTrapHit = join(scratch, 'claude-agy-trap-hit');
+    const claudeAgyTrap = join(scratch, 'claude-agy-trap');
+    writeFileSync(claudeAgyTrap, `#!/bin/sh\necho hit > "${claudeAgyTrapHit}"\nexit 1\n`);
+    chmodSync(claudeAgyTrap, 0o755);
+
+    const runAsync = (args, env) => new Promise((resolvePromise, reject) => {
+      const child = spawn(process.execPath, [cli, ...args], { env, cwd: scratch });
+      let stdout = '', stderr = '';
+      child.stdout.on('data', d => { stdout += d; });
+      child.stderr.on('data', d => { stderr += d; });
+      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} reject(new Error(`timeout: ${args.join(' ')}`)); }, 30000);
+      child.once('error', err => { clearTimeout(timer); reject(err); });
+      child.once('close', status => { clearTimeout(timer); resolvePromise({ status, stdout, stderr }); });
+    });
+
+    for (const tier of ['opus', 'sonnet']) {
+      const beforeReqs = mockAnthropic.receivedRequests.length;
+      const runClaudeApi = await runAsync([tier, `测试 ${tier} 工具链路`, '--attach', '--cwd', scratch, '--models-config', claudeCfg, '--full'], cleanEnv({
+        ANTHROPIC_CREDIT_API_KEY: 'fixture-claude-credit-key',
+        FLEET_AGY_BIN: claudeAgyTrap,
+      }));
+      assert.equal(runClaudeApi.status, 0, `fleet ${tier} failed: ${runClaudeApi.stderr}\n${runClaudeApi.stdout}`);
+      assert.equal(existsSync(claudeAgyTrapHit), false, `fleet ${tier} 绝不能被劫持到 agy`);
+      const msgReqs = mockAnthropic.receivedRequests.slice(beforeReqs).filter(r => r.url?.startsWith('/v1/messages') && !r.url.includes('count_tokens'));
+      assert.ok(msgReqs.length >= 1, `fleet ${tier} 必须命中 Anthropic SDK /v1/messages`);
+      assert.ok(Array.isArray(msgReqs[0].body?.tools) && msgReqs[0].body.tools.length > 0, `fleet ${tier} 必须携带工具定义（非纯文本模式）`);
+    }
+  } finally {
+    await mockAnthropic.close();
+  }
+  console.log('PASS - agy Claude Sonnet/Opus 路由与 --to claude --tier opus/sonnet 官方 SDK 工具链路回归');
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

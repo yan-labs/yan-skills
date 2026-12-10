@@ -262,7 +262,7 @@ def handoff(run_id):
         insert_line(brief, line)
         env = dict(os.environ)
         for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE',
-                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_AUTO_FALLBACK_SOURCE'):
+                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_AUTO_FALLBACK_SOURCE'):
             env.pop(key, None)
         started = int(time.time() * 1000)
         proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)

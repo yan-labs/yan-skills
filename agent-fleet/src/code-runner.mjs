@@ -572,7 +572,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       const summary = adopt(runId, ids, { manager });
       metadata.adopted = [...(metadata.adopted || []), ...summary.adopted];
       log(`[codex] 接管旧棒 ${summary.adopted.join(',')}：在途子单 ${summary.children.length} 个，补投求助 ${summary.redelivered.length} 条`);
-      inbox.pump();
+      inbox.pump({ forceMail: true });
     } catch (error) {
       if (manager || ids[0] !== resumedFrom) log(`[codex] 接管旧棒 ${ids.join(',')} 未完成：${error.message}`);
       if (manager) {

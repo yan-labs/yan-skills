@@ -1,6 +1,6 @@
 // 总管守护：本单（含它接管的旧棒）还有在途子单或未答求助时，回合结束不收尾、不判失败，
 // 改为自动挂起等子单；新棒用 adopt 接管旧棒的在途子单，子单之后的求助改投新棒。
-import { appendFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { records, pendingFor } from './requests.mjs';
@@ -181,6 +181,9 @@ export function adopt(currentId, oldIds, { all = records(), isAlive, manager = f
       delivered.add(ask.id);
       summary.redelivered.push(ask.id);
     }
+  }
+  if (existsSync(join(runsDir(), 'deferred-mail'))) {
+    appendInbox(currentId, { type: 'mail', text: '' });
   }
   appendFileSync(pathFor(currentId, 'log'), `[agent-fleet] 接管旧棒 ${summary.adopted.join(',')}：在途子单 ${summary.children.length} 个，补投求助 ${summary.redelivered.length} 条\n`);
   return summary;

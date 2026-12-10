@@ -54,11 +54,11 @@ export function agyMaxParallel(env = process.env) {
   return Number.isInteger(n) && n >= 1 ? n : DEFAULT_AGY_MAX_PARALLEL;
 }
 
+// 只映射显式 agy-* 简写；绝不把 claude-sonnet / claude-opus 收进 agy 别名，
+// 否则会劫持 models.config.json 里的 Anthropic 官方端点（fleet sonnet / fleet opus / --to claude）。
 const AGY_MODEL_ALIASES = Object.freeze({
   'agy-sonnet': 'claude-sonnet-5-5',
-  'claude-sonnet': 'claude-sonnet-5-5',
   'agy-opus': 'claude-opus-5-5',
-  'claude-opus': 'claude-opus-5-5',
 });
 const AGY_CLAUDE_MODEL_RE = /^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$/;
 

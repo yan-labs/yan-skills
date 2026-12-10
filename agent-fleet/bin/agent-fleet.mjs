@@ -692,6 +692,7 @@ async function enterAttachedSlot(options) {
   await admitTask(rec, () => registerQueue(rec));
   delete process.env.FLEET_DISPATCH_ATTEMPT;
   delete process.env.FLEET_DISPATCH_TASK;
+  delete process.env.FLEET_LAUNCH_META_PATH;
   for (let attempt = 0; !(await acquireSlot(id)); attempt++) await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
   const previous = process.env.FLEET_SLOT_RUN_ID;
   process.env.FLEET_SLOT_RUN_ID = id;
@@ -832,6 +833,20 @@ async function cmdShortJudge(argv) {
     ...flagArgs(flags, ['model', 'state-file', 'questions-file'])]);
 }
 
+function markPreAdmissionFailed(exitCode = 1) {
+  const metaPath = process.env.FLEET_LAUNCH_META_PATH;
+  const attemptId = process.env.FLEET_DISPATCH_ATTEMPT;
+  if (!metaPath || !attemptId || !existsSync(metaPath)) return;
+  try {
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+    if (meta && meta.attemptId === attemptId) {
+      meta.execution = 'failed';
+      meta.launch_exit = Number.isInteger(exitCode) && exitCode > 0 ? exitCode : 1;
+      writeFileSync(metaPath, JSON.stringify(meta) + '\n');
+    }
+  } catch { /* ignore */ }
+}
+
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
   // Direct Node callers use the same
@@ -869,13 +884,16 @@ async function main() {
     return;
   }
 
-  const requestedWorkspace = splitShortArgs(rest).flags.workspace;
-  if (requestedWorkspace && !['local', 'gcp'].includes(requestedWorkspace)) throw new Error('无效工作区。');
-  if (requestedWorkspace === 'gcp' && (process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1' || !['code', 'gpt'].includes(command))) throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
   let finishAttached;
-  const resumeParent = ['wait', 'resume', 'code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID
-    ? await releaseParentSlot() : async () => {};
+  let resumeParent = async () => {};
+  let launchAdmitted = false;
   try {
+    const requestedWorkspace = splitShortArgs(rest).flags.workspace;
+    if (requestedWorkspace && !['local', 'gcp'].includes(requestedWorkspace)) throw new Error('无效工作区。');
+    if (requestedWorkspace === 'gcp' && (process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1' || !['code', 'gpt'].includes(command))) throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
+    if (['wait', 'resume', 'code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
+      resumeParent = await releaseParentSlot();
+    }
     const geminiEffortCommands = new Set(['copy', 'bulk', 'run', 'resume']);
     if (rest.includes('--fast') && !['code', 'gpt'].includes(command)) throw new Error('--fast 仅用于 fleet code。');
     if (rest.includes('--no-fast') && !['code', 'gpt'].includes(command)) throw new Error('--no-fast 仅用于 fleet code。');
@@ -940,27 +958,12 @@ async function main() {
       };
       if (flags.attach) {
         finishAttached = await enterAttachedSlot(launchOptions);
+        launchAdmitted = true;
+        delete process.env.FLEET_LAUNCH_META_PATH;
       } else {
-        let runId;
-        try {
-          runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
-        } catch (err) {
-          // When fleet-go exec'd directly into fleet, record pre-admission launch failure
-          // in brief metadata so same-name retry semantics remain identical.
-          const metaPath = process.env.FLEET_LAUNCH_META_PATH;
-          const attemptId = process.env.FLEET_DISPATCH_ATTEMPT;
-          if (metaPath && existsSync(metaPath)) {
-            try {
-              const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
-              if (!attemptId || meta.attemptId === attemptId) {
-                meta.execution = 'failed';
-                meta.launch_exit = 1;
-                writeFileSync(metaPath, JSON.stringify(meta) + '\n');
-              }
-            } catch { /* ignore */ }
-          }
-          throw err;
-        }
+        const runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
+        launchAdmitted = true;
+        delete process.env.FLEET_LAUNCH_META_PATH;
         if (!flags['no-wait']) process.exitCode = await waitDetached(runId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
         return;
       }
@@ -1222,6 +1225,9 @@ async function main() {
     }
     process.exitCode = 1;
   } finally {
+    if (!launchAdmitted && command !== '__supervise' && process.exitCode && process.exitCode !== 0) {
+      markPreAdmissionFailed(process.exitCode);
+    }
     if (finishAttached) await finishAttached();
     await resumeParent();
   }

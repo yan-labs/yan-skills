@@ -95,20 +95,20 @@ function dirSignature(dir) {
 }
 
 export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord, delivered = null) {
-  if (!existsSync(join(runsDir(), 'deferred-mail'))) return;
+  if (!existsSync(join(runsDir(), 'deferred-mail'))) return { skippedPending: false };
   const targetPath = join(runsDir(), runId + '.json');
   let identity;
   try { identity = JSON.parse(readFileSync(targetPath, 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  if (!identity.taskId) return;
+  catch (error) { if (error.code === 'ENOENT') return { skippedPending: true }; throw error; }
+  if (!identity.taskId) return { skippedPending: false };
   const pending = deferredMessages(Date.now(), { unackedOnly: true }).filter(row => (row.taskId === identity.taskId || !row.taskId) &&
     (row.state === 'unclaimed' || (delivered && row.state === 'awaiting-receipt' && !delivered.has(row.id))));
-  if (!pending.length) return;
+  if (!pending.length) return { skippedPending: false };
   const all = getRecords();
   const target = all.find(row => row.runId === runId);
-  if (!target?.taskId || !alive(target)) return;
+  if (!target?.taskId || !alive(target)) return { skippedPending: true };
   const line = all.filter(row => row.taskId === target.taskId && alive(row));
-  if (line.length !== 1) return;
+  if (line.length !== 1) return { skippedPending: true };
   const grants = values => JSON.stringify([...(values || [])].sort());
   const matchesRecipient = (rec, row) => rec.cwd && rec.cwd === target.cwd &&
     Boolean(rec.review) === Boolean(target.review) &&
@@ -116,10 +116,11 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
       rec.reviewRequestId && rec.reviewRequestId === target.reviewRequestId && /^[a-f0-9]{40}$/.test(row.candidateSha || ''))) &&
     (rec.candidateSha || null) === row.candidateSha &&
     grants(rec.auth) === grants(row.auth) && grants(rec.actions) === grants(row.actions);
+  let skippedPending = false;
   for (const row of pending) {
     let source = all.find(item => item.runId === row.runId);
     const sameRun = source?.runId === runId;
-    if (!source || (!sameRun && alive(source)) || !matchesRecipient(source,row) || !matchesRecipient(target,row)) continue;
+    if (!source || (!sameRun && alive(source)) || !matchesRecipient(source,row) || !matchesRecipient(target,row)) { skippedPending = true; continue; }
     const onChain = (origin) => {
       const seen = new Set();
       let current = origin;
@@ -132,23 +133,24 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
       }
       return current?.runId === runId;
     };
-    if (!sameRun && (!row.taskId || row.taskId !== target.taskId || !onChain(source))) continue;
-    if (sameRun && row.taskId && row.taskId !== target.taskId) continue;
+    if (!sameRun && (!row.taskId || row.taskId !== target.taskId || !onChain(source))) { skippedPending = true; continue; }
+    if (sameRun && row.taskId && row.taskId !== target.taskId) { skippedPending = true; continue; }
     const claim = join(runsDir(), 'deferred-mail', row.id + '.claim');
     if (row.claimedBy && row.claimedBy !== runId) {
       const prior = all.find(item => item.runId === row.claimedBy);
       if (!prior || alive(prior) || prior.taskId !== target.taskId ||
-          !matchesRecipient(prior, row) || !onChain(prior)) continue;
+          !matchesRecipient(prior, row) || !onChain(prior)) { skippedPending = true; continue; }
       // Only a dead, same-scope predecessor can release an unacknowledged claim.
-      if (owner(claim) !== row.claimedBy) continue;
+      if (owner(claim) !== row.claimedBy) { skippedPending = true; continue; }
       unlinkSync(claim);
     }
-    if (owner(claim) !== runId && !mark(claim, runId)) continue;
+    if (owner(claim) !== runId && !mark(claim, runId)) { skippedPending = true; continue; }
     if (owner(join(runsDir(), 'deferred-mail', row.id + '.ack'))) continue;
     delivered?.add(row.id);
     onEntry({type:'say', text: (sameRun ? '本棒' : '旧棒 ' + row.runId) + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
       ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
   }
+  return { skippedPending };
 }
 
 export function deferredMessages(now = Date.now(), { acknowledgedOnly = false, unackedOnly = false } = {}) {
@@ -309,9 +311,12 @@ export function watchInbox(runId, onEntry, { pollMs = 5000 } = {}) {
     lastMailCheck = now;
     const sig = dirSignature(deferredDir);
     if (!force && sig === lastMailDirSig) return;
-    lastMailDirSig = sig;
-    if (sig === null) return;
-    claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
+    if (sig === null) {
+      lastMailDirSig = null;
+      return;
+    }
+    const result = claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
+    lastMailDirSig = result?.skippedPending ? undefined : sig;
   };
 
   const pump = ({ forceMail = false } = {}) => {

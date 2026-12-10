@@ -132,7 +132,7 @@ def main(run_id):
         if candidate.get('flag'):
             args.append('--' + candidate['flag'])
         env = dict(os.environ)
-        for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK'):
+        for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH'):
             env.pop(key, None)
         env['FLEET_AUTO_FALLBACK_SOURCE'] = run_id
         # The admission lock revalidates this source and target before any worker starts.

@@ -168,8 +168,10 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   const fd = openSync(rec.logPath, 'a');
   let child;
   try {
+    const superviseEnv = { ...process.env };
+    delete superviseEnv.FLEET_LAUNCH_META_PATH;
     child = spawn(process.execPath, [cli, '__supervise', runId], {
-      detached: true, stdio: ['ignore', fd, fd, 'ipc'],
+      detached: true, stdio: ['ignore', fd, fd, 'ipc'], env: superviseEnv,
     });
   } finally { closeSync(fd); }
   try {
@@ -308,6 +310,7 @@ export async function supervise(cli) {
   delete process.env.FLEET_AUTO_FALLBACK_SOURCE;
   delete process.env.FLEET_DISPATCH_TASK;
   delete process.env.FLEET_DISPATCH_ATTEMPT;
+  delete process.env.FLEET_LAUNCH_META_PATH;
   process.on('message', msg => {
     if (!msg.launchDetached || rec.launchDetached) return;
     rec.launchDetached = true;
