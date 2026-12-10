@@ -92,7 +92,7 @@ def available():
     def probe():
         try:
             p = subprocess.run([MM, '--method'], capture_output=True, text=True, timeout=timeout)
-            return p.returncode == 0 and p.stdout.strip() in ('direct', 'tailscale')
+            return p.returncode == 0 and p.stdout.strip() in ('direct', 'thunderbolt', 'lan', 'uu', 'tailscale')
         except (OSError, subprocess.TimeoutExpired):
             return False
     if probe():
@@ -103,7 +103,7 @@ def available():
         return False
     if refreshed.returncode != 0:
         return False
-    if refreshed.stdout.strip() in ('direct', 'tailscale'):
+    if refreshed.stdout.strip() in ('direct', 'thunderbolt', 'lan', 'uu', 'tailscale'):
         return True
     return probe()
 
