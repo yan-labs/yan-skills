@@ -45,7 +45,7 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 
 ## 失败上报与路由分工指针
 
-失败上报给派用者：verdict 为 `fail`，结果文件和简报只记录执行者与档位、脱敏原始错误摘要（stderr 末尾、HTTP 状态、结构化错误）、已完成步骤、产物与 dirty 状态。fleet 不分类错误、不提供建议、不更换执行者。
+失败上报给派用者：verdict 为 `fail`，结果文件和简报记录执行者与档位、脱敏原始错误摘要（stderr 末尾、HTTP 状态、结构化错误）、源头结构化 `failureSignal`（唯一口径见 [账本与失败分类](skill/references/ledger.md#核心字段v2兼容-v1)）、已完成步骤、产物与 dirty 状态；不扫模型正文猜测失败原因，也不擅自更换执行者。
 
 现行分工、拒做升级与复核口径统一以 `~/.agent-fleet/README.md` 为唯一真源（本 README 不再另抄旧顺位表，避免漂移）。Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`，额度状态以调遣令（`fleet-go order show`）为准。
 
@@ -82,7 +82,7 @@ Claude Code 派单写法与误加 `&` 后的补救见 [Skill「派单流程」�
 
 Claude 通道（haiku/sonnet/opus）的 key 是用户级 `sk-ant-usr-…` 时，Anthropic 要求每个请求带 `anthropic-workspace-id` 头，否则 400「This API key is not scoped to a workspace」。`models.config.json` 的 claude-* 条目用 `headerEnvs` 指向 `.env` 里的 `ANTHROPIC_WORKSPACE_ID`（`wrkspc_` 开头，非密钥，在 Console 的 Settings > Workspaces 的 ID 列；只有 Default 工作区时填它）。缺这个变量时 fleet 直接报缺变量名，而不是发出必然 400 的请求。该头通过 Claude Code 的 `ANTHROPIC_CUSTOM_HEADERS` 随每个请求发出。返回「Credit balance is too low」说明工作区头已生效、月度额度已用完，需要用户在 Console 充值或等下次发放。
 
-状态保存在 `~/.agent-fleet/runs/<runId>.json`，原子更新监督/执行 PID、每30秒心跳、结果/日志路径及简报。PID死亡（或 pid 已被别的进程复用：记录里存了启动时的命令行，当前命令行不同即视为已死）或心跳超过90秒判为 abnormal；若最后心跳早于启动+10分钟，提示可能重启/强制休眠中断及 `fleet resume <id>`。监督进程与执行进程都已不在的记录，`status`/`wait`/`stop` 读到时会自动补写失败终态（`status: failed`、`abnormalExit: true`，结束时间取最后心跳；对已死任务执行 stop 则记为 stopped），之后按普通终态 24 小时退出列表，不再长期停在 abnormal；进程还活着只是心跳过期、或监督进程已死但执行进程仍在跑，保持 abnormal，交人处理（`fleet stop`）。读不到进程命令行或无权发信号（EPERM）时按存活处理，不会因此误判已死。监督进程忽略未带停止请求的 SIGTERM/SIGINT；使用 `fleet stop` 停止任务。`wait` 每两秒只读状态与 PID，终态立即返回简报；超时只结束等待，任务继续。`wait` / `tail` 支持短名、唯一runId前缀，`latest` 指当前目录最近任务（包括终态）；stop/say/resume 的 latest 保持当前目录最近存活任务规则。
+状态保存在 `~/.agent-fleet/runs/<runId>.json`（已结束旧 run/job 与已回执延迟信件自动归档至 `~/.agent-fleet/runs-archive-YYYY-MM-DD/`，手动归档/还原与透明回查见 [归档与防再堆积](skill/references/operations.md#归档与防再堆积)），原子更新监督/执行 PID、每30秒心跳、结果/日志路径及简报。PID死亡（或 pid 已被别的进程复用：记录里存了启动时的命令行，当前命令行不同即视为已死；默认先 `kill(pid, 0)` 并缓存命令行 30–60s，发信号前现查）或心跳超过90秒判为 abnormal；若最后心跳早于启动+10分钟，提示可能重启/强制休眠中断及 `fleet resume <id>`。监督进程与执行进程都已不在的记录，`status`/`wait`/`stop` 读到时会自动补写失败终态（`status: failed`、`abnormalExit: true`，结束时间取最后心跳；对已死任务执行 stop 则记为 stopped），之后按普通终态 24 小时退出列表，不再长期停在 abnormal；进程还活着只是心跳过期、或监督进程已死但执行进程仍在跑，保持 abnormal，交人处理（`fleet stop`）。读不到进程命令行或无权发信号（EPERM）时按存活处理，不会因此误判已死。监督进程忽略未带停止请求的 SIGTERM/SIGINT；使用 `fleet stop` 停止任务。`wait` 基于单文件 `fs.watch` + 2s/5s 降频兜底（详见 [运行态轮询与连接复用](skill/references/operations.md#运行态轮询与连接复用)），终态立即返回简报；超时只结束等待，任务继续。`wait` / `tail` 支持短名、唯一runId前缀，`latest` 指当前目录最近任务（包括终态）；stop/say/resume 的 latest 保持当前目录最近存活任务规则。
 
 Codex app-server 和 exec 会在报告必需节或 brief 明确要求的文件、已授权提交哈希、读回结果缺失时续做；app-server 还会用 JEV 核对硬性产物。低置信度或 JEV 不可用时按规则结果走；没有固定续做次数上限，连续两次没有新提交或产物内容变化时停止，单独改报告不算进展。仍有缺项时 verdict 为 partial。`--no-continue` / `FLEET_NO_CONTINUE=1` 可关闭，review 和文档任务不自动续做。阶段计划、交接自动放行，单任务 `fleet wait` 提示 ask 后继续等终态，多任务用 `--any` 返回信号，详情见 [Codex 阶段接力与等待](skill/references/codex-coding.md#阶段接力与等待)。脱离启动的任务按监督器对应的执行进程和收件箱插话，嵌套 fleet 不继承外层任务身份；送不进会报告具体缺口。
 
@@ -212,10 +212,10 @@ node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-fi
 
 ```bash
 cd agent-fleet
-npm install
+pnpm install --frozen-lockfile --ignore-workspace
 ```
 
-**维护约定**：改 CLI 或 SDK 接入时先用 `npm run check-sdk` 检查当前版本；有明确兼容需求才升级依赖，并运行 `npm test` 与相关真实调用。纯文档修改无需升级 SDK 或消耗网关额度。
+**维护约定**：依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm test`），当前依赖与 CLI 版本基线见 [依赖与运行时版本](skill/references/operations.md#依赖与运行时版本)。纯文档修改无需升级 SDK 或消耗网关额度。
 
 ## 配置
 

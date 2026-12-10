@@ -1,6 +1,6 @@
 # 执行者与选人
 
-**完整分工与选人顺位的唯一真源在 `~/.agent-fleet/README.md`**（本页不重复抄写长篇分工，只提供 CLI 派法与通道速查）。实时可用性以调遣令为准（`fleet-go order show`），路由以 `models.config.json` 为准，不可用项自动顺延。**派单工具不设拦截，问题在执行中就地修**：调遣令 `停用`/`省着用` 只用于自动选人跳过与打一行提示，显式点名谁就派谁。Apily（`apily`）与 `gemini`/`gemini-sub` 通道独立；直连 Google 路由不进顺位也不做兜底。
+**完整分工与选人顺位的唯一真源在 `~/.agent-fleet/README.md`**（本页不重复抄写长篇分工，只提供 CLI 派法与通道速查）。实时可用性以调遣令为准（`fleet-go order show`），路由以 `models.config.json` 为准，不可用项自动顺延；凭据与 keychain 探测规则见[凭据探测与安全边界](operations.md#凭据探测与安全边界)。**派单工具不设拦截，问题在执行中就地修**：调遣令 `停用`/`省着用` 只用于自动选人跳过与打一行提示，显式点名谁就派谁。Apily（`apily`）与 `gemini`/`gemini-sub` 通道独立；直连 Google 路由不进顺位也不做兜底。
 
 ## 自动选人速查
 

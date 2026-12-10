@@ -3,7 +3,7 @@
 ---
 正文带齐全部在途 runId 清单、时间窗及每个 run 的读取入口。按清单逐条读取，每个 run 选一个动作：不动、插话纠正、要求写快照、建议开评审团、停止、交主会话。执行动作须有正文授权。任务仍在运行也照实填行并结束。
 
-按 `references/patrol-and-handoff.md` 的会话巡检规则核查全线路，以 `fleet status --running`、`fleet-go patrol` 和 `fleet asks --pending` 为输入，逐单读取日志、阶段及完成条件、park 条件与时长、未答信号和最近产物及提交，判断当前动作、空等和派单方处理状态；按该规则识别停滞并把卡点及建议动作当轮交主会话；命中 `references/review-panel.md` 触发条件且非豁免长操作时，建议「建议开评审团」并附证据交主会话拍板（不代主线程拉起评审团）。可用 `fleet watch patrol --record-reviews` 写回带 evidence 的逐单裁定以供复用。
+按 `references/patrol-and-handoff.md` 的会话巡检规则核查全线路，以 `fleet status --running`、`fleet-go patrol` 和 `fleet asks --pending` 为输入，逐单读取日志、阶段及完成条件、park 条件与时长、未答信号、结构化失败原因（`failureSignal`，见 `references/ledger.md`）和最近产物及提交（已归档历史单由 `fleet tail` / `fleet-go status --all` 透明回查，见 `references/operations.md`），判断当前动作、空等和派单方处理状态；按该规则识别停滞并把卡点及建议动作当轮交主会话；命中 `references/review-panel.md` 触发条件且非豁免长操作时，建议「建议开评审团」并附证据交主会话拍板（不代主线程拉起评审团）。可用 `fleet watch patrol --record-reviews` 写回带 evidence 的逐单裁定以供复用。
 
 1. 哪项证据支持当前根因？
 2. 动作对应哪个原始验收，解决的是真问题吗？

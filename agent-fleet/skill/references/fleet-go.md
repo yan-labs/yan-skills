@@ -53,7 +53,7 @@ BRIEF
 
 ## 执行位置、读回与子代理复核登记
 
-默认远端 `--on mini`（Mini 不可达时自动跑一次 `mm --refresh` 重检），已在 Mini 本机自动用 `--on local`；配置走 `FLEET_MINI_*` 或 `~/.agent-fleet/mini.json`。`fleet land` 从项目运行时适配器读 `requireMainClone`/`requirePush`/`pipelineMode`。`fleet-go status` 默认看非终态+近 1 小时（`--all` 看全部）；`fleet-go read <名>` 读报告/结果/日志；并发池看 `FLEET_CODE_CAPACITY`/`FLEET_LIGHT_CAPACITY`/`FLEET_SLOT_CAPACITY`。
+默认远端 `--on mini`（Mini 不可达时自动跑一次 `mm --refresh` 重检），已在 Mini 本机自动用 `--on local`；配置走 `FLEET_MINI_*` 或 `~/.agent-fleet/mini.json`。本机启动通过 `os.execvpe` 原地替换为 `bin/fleet`，支持 `--no-wait`（或 `FLEET_DEFAULT_NO_WAIT=1`）；MacBook 侧 SSH ControlMaster 复用与合并轮询 `wait_poll()` 见[运行态轮询与连接复用](operations.md#运行态轮询与连接复用)。`fleet land` 从项目运行时适配器读 `requireMainClone`/`requirePush`/`pipelineMode`。`fleet-go status` 默认看非终态+近 1 小时（`--all` 看全部并透明回查[归档目录](operations.md#归档与防再堆积)）；`fleet-go read <名>` 读报告/结果/日志；并发池看 `FLEET_CODE_CAPACITY`/`FLEET_LIGHT_CAPACITY`/`FLEET_SLOT_CAPACITY`。
 
 主会话子代理完成只读复核并落盘报告（含 `## 结论` 与 `Gate-Review:` 签字行）后，用下令登记进 `~/.agent-fleet/runs/` 供合并门禁核验（勿设测试用 `AGENT_FLEET_RUNS_DIR`）：
 
