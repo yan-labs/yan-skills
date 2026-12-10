@@ -3,7 +3,7 @@
 用户说「**找几个关键词**」「**挖点需求**」「**最近有什么能做的**」「**找个新方向/新词的工具站**」时，
 本文件是入口。它只回答一件事：**要这个信号，跑哪条命令。**
 
-- 候选的验证顺序与裁决只见 [`playbooks/entry.md`](playbooks/entry.md)。
+- 候选的验证顺序与裁决只见 [`playbooks/entry.md`](playbooks/entry.md)；全部调研工具与额度速查见 [`research-toolkit.md`](research-toolkit.md)。
 - 历史来源经验见 [`experiences/demand-discovery.md`](experiences/demand-discovery.md)，不作现行裁定集。
 
 全部脚本在 `<rankup-skill-dir>/scripts/demand/`。Node 22、零第三方依赖、

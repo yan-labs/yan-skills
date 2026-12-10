@@ -70,6 +70,7 @@
 
 | 文件 | 何时读 |
 |---|---|
+| [`research-toolkit.md`](research-toolkit.md) | 一页调研工具总清单：找词、验证需求、看对手、查收入证据的入口命令、额度与浏览器分工 |
 | [`demand-sources.md`](demand-sources.md) | 选数据源；App 市场证据与原生分发 |
 | [`demand-sources/competitors-and-roots.md`](demand-sources/competitors-and-roots.md) | 竞品下注、站群与子域名监控、从词根扩词 |
 | [`demand-sources/revenue-and-ads.md`](demand-sources/revenue-and-ads.md) | 谁已经收到钱、谁在买流量 |

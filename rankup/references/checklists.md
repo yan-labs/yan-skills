@@ -130,7 +130,7 @@
 | 逐问法 Google 与意图证据 | 每条长尾问法有 Google 卡指针，市场与日期可查；意图记录与 GT 卡分别可见 | 入口卡③、`.rankup/keywords.md` | [seo-serp.md](seo-serp.md#逐问法-google-读法) | 按 [SERP 有效期](seo-serp.md#serp-快照有保质期窗口在关闭必须带复测日期) |
 | 本地词与反查补漏 | 非英语来源、探索日志、竞品差集、停止原因与新意图补测状态可查；不适用有理由 | 入口卡③、研究报告第 3 节 | [P2](playbooks/research/p2-keyword-root.md)，不重复扩树或反查阈值 | 新意图/证据失效 |
 | 两路结论与页面移交 | SEO/GEO 的结论与支持、反证、未知有原证据指针；页面清单承接问法与任务 | 入口卡④、`keywords.md`；`decisions.md` 只留结论与指针 | [entry.md 判读](playbooks/entry.md#4--判读)；[段 2](lifecycle/stage-2-positioning.md) | 新证据/事实变化 |
-| 背景与局限 | 本轮采集的社区、流量、收入及估算均带来源、口径、日期或缺测状态 | 研究报告与 `.rankup/decisions.md` | 来源见 [demand-sources.md](demand-sources.md)，只核记录覆盖 | 按来源 |
+| 背景与局限 | 本轮采集的社区、流量、收入及估算均带来源、口径、日期或缺测状态；新站实访、弱站域龄、渠道拆买量、五年曲线按 [需求核对四条](playbooks/entry.md#需求核对四条防止把假信号当正证据)核过 | 研究报告与 `.rankup/decisions.md` | 来源见 [demand-sources.md](demand-sources.md)，只核记录覆盖 | 按来源 |
 
 ## 段 2 · 立项与定位
 

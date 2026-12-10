@@ -32,9 +32,9 @@ SEO/GEO 是主要手段，不是适用边界：项目计划、交接、功能迭
 | 用户在说 | 第一站 | 做完的标志 |
 |---|---|---|
 | 继续、上次做到哪、下一步 | [playbooks/resume.md](references/playbooks/resume.md) | 下一步已有执行证据 |
-| 这个词能不能做、扩词（有主词） | [playbooks/entry.md](references/playbooks/entry.md) | 入口卡写进 `.rankup/research/` |
-| 挖需求、没给词 | [research/p1-discovery.md](references/playbooks/research/p1-discovery.md) | 出现主词，转上一行 |
-| 选品、这个方向值不值得做 | [playbooks/selection.md](references/playbooks/selection.md) | 候选移交 `entry.md` 裁决 |
+| 这个词能不能做、扩词（有主词） | [playbooks/entry.md](references/playbooks/entry.md) · [工具清单](references/research-toolkit.md) | 入口卡写进 `.rankup/research/` |
+| 挖需求、没给词 | [research/p1-discovery.md](references/playbooks/research/p1-discovery.md) · [工具清单](references/research-toolkit.md) | 出现主词，转上一行 |
+| 选品、这个方向值不值得做 | [playbooks/selection.md](references/playbooks/selection.md) · [工具清单](references/research-toolkit.md) | 候选移交 `entry.md` 裁决 |
 | 热度查询与对比、趋势监控 | [trends.md](references/trends.md)（长期监控见其中指针） | 结论带基线与口径 |
 | App 有没有需求 | [research.md App 分支](references/playbooks/research.md#app-市场验证分支) | 网页指标标 N/A |
 | 做个站、加功能、成批建站 | [playbooks/build.md](references/playbooks/build.md) | [checklists](references/checklists.md) 段 3 |

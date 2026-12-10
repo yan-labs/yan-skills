@@ -6,7 +6,7 @@
 
 - **触发**：见 [触发](#触发)。**输入**：没有词根，只有方向或什么都没有。
 - **步骤**：[流水线](#流水线)第一小时先跑最小子集，再进候选池 → 域名画像 → 主词移交 P2。
-- **读哪里**：[判读](#判读)；候选裁决只在 [`entry.md`](../entry.md)。
+- **读哪里**：[判读](#判读)；候选裁决只在 [`entry.md`](../entry.md)；全部调研工具与额度见 [`research-toolkit.md`](../../research-toolkit.md)。
 - **完成标志与收尾**：见 [收尾](#收尾)。
 
 新品候选可补跑 `node scripts/demand/new-launches.mjs --days 7 --sources taaft,toolify --snapshot-dir <dir> --compare --md --json`：
