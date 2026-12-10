@@ -82,4 +82,10 @@ const challenged = await health({ runId: 'chal-task', name: 'search-prod', statu
 assert.deepEqual(challenged.panelHints, ['challenge×2']);
 const stalledLong = await health({ runId: 'stalled-long', name: 'search-prod', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 1.5 * 3600_000).toISOString(), genericSupervision: { hits: ['stalled'], progressAt: panelNow - 3600_000 } }, { now: panelNow });
 assert.deepEqual(stalledLong.panelHints, ['持续无进展']);
+// 排队超 15 分钟或排在不可用执行者上：巡检列入零进展表
+put('q1.queue.json',{runId:'q1',state:'queued',createdAt:at-20*60_000});
+assert.equal((await health({runId:'q1',state:'queued',status:'running',pid:process.pid,startedAt:new Date(at-20*60_000).toISOString()},{now:at})).category,'queue-stale');
+put('q2.queue.json',{runId:'q2',state:'queued',createdAt:at-60_000});
+assert.equal((await health({runId:'q2',state:'queued',status:'running',pid:process.pid,startedAt:new Date(at).toISOString()},{now:at})).category,'active');
+assert.equal((await health({runId:'q2',state:'queued',status:'running',pid:process.pid,startedAt:new Date(at).toISOString(),queueBlocked:{source:'codex',reason:'调遣令停用 codex'}},{now:at})).category,'queue-blocked');
 rmSync(dir,{recursive:true,force:true}); console.log('PASS queue health');

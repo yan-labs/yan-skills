@@ -17,6 +17,7 @@ import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile,
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
 import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
@@ -363,7 +364,22 @@ export async function supervise(cli) {
     if (!admitted) {
       appendFileSync(rec.logPath, queueEvent('queued'));
       acknowledge();
-      for (let attempt = 0; !stopping; attempt++) {
+      // 排在不可用执行者上（调遣令停用、额度满、连续额度/鉴权失败）就改道，不等它恢复。
+      for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
+        if (Date.now() >= nextCheck) {
+          nextCheck = Date.now() + REROUTE_CHECK_MS;
+          const decision = decideReroute(rec.runId);
+          if (decision && !existsSync(stopPath(rec.runId))) {
+            rec.queueBlocked = { source: decision.source, reason: decision.reason, candidate: decision.candidate?.label || null, skipped: decision.skipped, checkedAt: new Date().toISOString() };
+            if (decision.candidate) {
+              rec.reroute = decision;
+              stopping = true;
+              appendFileSync(rec.logPath, `[agent-fleet] 排队改道：${decision.source} 不可用（${decision.reason}），改派 ${decision.candidate.label}\n`);
+            }
+            beat();
+            if (stopping) break;
+          } else if (rec.queueBlocked) { delete rec.queueBlocked; beat(); }
+        }
         await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
         if (!stopping && await acquireSlot(rec.runId)) break;
       }
@@ -458,7 +474,7 @@ export async function supervise(cli) {
     rec.verdict = stopping ? 'stopped' : 'fail';
     rec.exitCode = 1;
     rec.dispatchRejected = Boolean(err.dispatchRejected);
-    rec.error = redactEvidence(err.message);
+    rec.error = redactEvidence(rec.reroute ? `排队改道：改派 ${rec.reroute.candidate.label}（${rec.reroute.reason}）` : err.message);
     const errCode = stopping ? 'stopped'
       : rec.dispatchRejected ? 'env-tool'
       : (err instanceof TypeError || err instanceof ReferenceError || err instanceof SyntaxError || err instanceof RangeError) ? 'program-bug'
@@ -481,9 +497,10 @@ export async function supervise(cli) {
     } catch (error) {
       console.error('[agent-fleet] 终态 park 收口失败：' + redactEvidence(error.message));
     }
-    rec.autoFallbackPending = Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping && !existsSync(stopPath(rec.runId)));
+    const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
+    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
-    if (!summary && rec.brief?.failureReport) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
+    if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
     beat();
     try {
@@ -499,7 +516,7 @@ export async function supervise(cli) {
     if (rec.autoFallbackPending) {
       const fallbackLog = openSync(rec.logPath, 'a');
       try {
-        const handoff = spawn('python3', [fileURLToPath(new URL('./auto-fallback.py', import.meta.url)), rec.runId],
+        const handoff = spawn('python3', [fileURLToPath(new URL(rerouting ? './reroute.py' : './auto-fallback.py', import.meta.url)), ...(rerouting ? ['handoff'] : []), rec.runId],
           { detached: true, stdio: ['ignore', fallbackLog, fallbackLog] });
         rec.autoFallbackPid = handoff.pid;
         beat();

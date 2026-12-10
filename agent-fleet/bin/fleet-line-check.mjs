@@ -6,6 +6,7 @@ import { deferredMessages } from '../src/inbox.mjs';
 import { health } from '../src/health.mjs';
 import { detachedState } from '../src/detach.mjs';
 import { redactEvidence } from '../src/brief.mjs';
+import { queueAnomalies, formatAnomaly } from '../src/queue-reroute.mjs';
 
 const args = process.argv.slice(2);
 const opt = key => args[args.indexOf(key) + 1];
@@ -59,9 +60,9 @@ for (let i=0; i<scoped.length; i++) {
   }
   const h = await health({...r,state}, {readOnly:true,reviewRecords:()=>all});
   const asks = h.pending.filter(a => !replied.get(r.runId)?.has(a.id));
-  if (['dead','no-progress','orphan','stale-wait'].includes(h.category) || (h.category !== 'valid-wait' && h.lastProgressMs >= 3600000)) unhealthy.add(r.name);
+  if (['dead','no-progress','orphan','stale-wait','queue-blocked','queue-stale'].includes(h.category) || (h.category !== 'valid-wait' && h.lastProgressMs >= 3600000)) unhealthy.add(r.name);
   live.push(`${label}｜${h.category}｜未答 ${asks.length}｜距进展 ${Math.floor(h.lastProgressMs/60000)}m`);
-  if (state === 'blocked' || ['stale-wait','dead','orphan','no-progress'].includes(h.category) || asks.length) {
+  if (state === 'blocked' || ['stale-wait','dead','orphan','no-progress','queue-blocked','queue-stale'].includes(h.category) || asks.length) {
     todo.push(`${label}｜${h.category}｜未答 ${asks.length}`);
     if (asks.length) todo.push('  ' + asks.map(a => `${a.kind}:${a.id}${a.overdue ? '(逾期)' : ''}`).join(' '));
   }
@@ -77,6 +78,8 @@ for (const a of anchors) {
   if (hits.length && hits.every(r => terminal.has(detachedState(r)))) flags.push('无在途，核去向');
   if (flags.length) issues.push(`🔴 ${a.id}｜${flags.join('、')}｜${a.due || '-'}`);
 }
+// 排队异常按全机列：自动建的单（如 CI 修复）常不在任何线里，只按线看会漏。
+for (const a of queueAnomalies()) issues.push(formatAnomaly(a));
 for (const [title, rows] of [['在途单', live], ['待处置单（含未答 ask）', todo], ['锚项零进展或逾期', issues]]) {
   console.log(`## ${title}\n${rows.length ? rows.map(redactEvidence).join('\n') : '无'}`);
 }

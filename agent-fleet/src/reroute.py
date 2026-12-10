@@ -1,0 +1,334 @@
+"""排队单自动改道：queued 阶段排在不可用执行者上的单，按换手顺位改派。
+
+规则唯一出处：skill/references/fallback-chains.md「排队单自动改道」。这里只做三件事：
+- decide <runId>：监督器排队时调用；执行者不可用且有可用候选就输出 JSON（退出码 0），否则退出码 1。
+- handoff <runId>：监督器把原单记为 stopped 后后台调用；在 brief 写一行改道记录，用 fleet-go relaunch 改派，
+  跟到新单结束后把同一行补进报告（执行者覆盖报告时不丢）。
+- scan：巡检用，列出全机 queued 单的排队时长、执行者是否不可用及候选。
+只改 queued 等待阶段，不拦启动；显式点名的单同样改道。
+"""
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+import order
+import routing
+
+# 同一执行者最近这么多张终态单都报额度、402 或鉴权失败，视为不可用。
+RECENT_FAILS = 2
+RECENT_WINDOW_S = 6 * 3600
+FAIL_CODES = ('quota', 'auth')
+QUEUE_STALE_MS = 15 * 60_000
+
+
+def runs_root():
+    return Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+
+
+def read(path):
+    try:
+        value = json.loads(Path(path).read_text())
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def executor_of(model, to=None):
+    """队列行或运行记录的 model（路由名）归到调遣令执行者；认不出时按 brief 的 --to。"""
+    if to == 'gemini':
+        text = str(model or '')
+        if text.startswith('apily-'):
+            return 'apily'
+        if order.is_kollab_gateway_model(text):
+            return 'kollab-gateway'
+        return 'gemini-sub'
+    found = order.executor_of_route(model)
+    if found:
+        return found
+    if to == 'claude':
+        return 'claude-api'
+    return order.TO_EXECUTOR.get(to)
+
+
+def codex_quota_full(root):
+    quota = read(root / 'codex-quota.json')
+    if not quota:
+        return None
+    resets = float(quota.get('resetsAt') or 0)
+    if resets and resets * 1000 <= time.time() * 1000:
+        return None
+    limit = os.environ.get('FLEET_CODEX_QUOTA_LIMIT') or ('90' if os.environ.get('FLEET_STRICT') == '1' else '')
+    used = float(quota.get('usedPercent') or 0)
+    if used >= 100 or (limit and used > float(limit)):
+        when = datetime.datetime.fromtimestamp(resets).astimezone().isoformat(timespec='minutes') if resets else '未知'
+        return f'Codex 用量已满（{used:.0f}%，重置于 {when}）'
+    return None
+
+
+def recent_failures(root, now_s=None):
+    """{执行者: 原因}：最近连续 RECENT_FAILS 张终态单都报额度/402/鉴权失败的执行者。"""
+    now_s = now_s or time.time()
+    rows = []
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return {}
+    for entry in entries:
+        name = entry.name
+        if not name.endswith('.json') or name.count('.') != 1:
+            continue
+        try:
+            if now_s - entry.stat().st_mtime > RECENT_WINDOW_S:
+                continue
+        except OSError:
+            continue
+        rec = read(entry.path)
+        if not rec or rec.get('status') not in ('done', 'failed', 'blocked') or not rec.get('finishedAt'):
+            continue
+        executor = executor_of(rec.get('route') or rec.get('model'))
+        if executor:
+            rows.append((str(rec['finishedAt']), executor, rec))
+    found = {}
+    by_executor = {}
+    for finished, executor, rec in sorted(rows, reverse=True):
+        by_executor.setdefault(executor, []).append(rec)
+    for executor, recs in by_executor.items():
+        last = recs[:RECENT_FAILS]
+        if len(last) < RECENT_FAILS:
+            continue
+        signals = [r.get('failureSignal') or {} for r in last]
+        if all(r.get('status') != 'done' and (s.get('code') in FAIL_CODES or s.get('httpStatus') == 402) for r, s in zip(last, signals)):
+            codes = '、'.join(sorted({str(s.get('httpStatus') or s.get('code')) for s in signals}))
+            found[executor] = f'最近 {RECENT_FAILS} 单连续报额度/鉴权失败（{codes}）'
+    return found
+
+
+class Availability:
+    """一次快照：调遣令、Codex 用量、近期失败。"""
+
+    def __init__(self, root=None, now=None):
+        self.root = root or runs_root()
+        self.now = now or order.now_local()
+        try:
+            self.orders, _ = order.load(order.order_path(), self.now)
+        except (OSError, order.OrderError, UnicodeDecodeError):
+            self.orders = {}
+        self.codex = codex_quota_full(self.root)
+        self.failing = recent_failures(self.root)
+
+    def blocked(self, executor):
+        if not executor:
+            return None
+        item = self.orders.get(executor)
+        if item and item.active(self.now) and item.state == '停用':
+            return f'调遣令停用 {executor}（有效至 {item.until_raw or order.NO_LIMIT}）'
+        if executor == 'codex' and self.codex:
+            return self.codex
+        return self.failing.get(executor)
+
+    def global_stopped(self):
+        item = self.orders.get('全局')
+        return bool(item and item.active(self.now) and item.state == '停用')
+
+    def candidate_ok(self, name, source):
+        candidate = routing.CANDIDATES[name]
+        to = candidate['to']
+        channels = [candidate.get('channel') or order.TO_EXECUTOR[to]] + (['claude-api'] if to == 'claude' else [])
+        if source in channels:
+            return False, '与原执行者同一通道'
+        if self.global_stopped():
+            return False, '调遣令全局停用'
+        for channel in channels:
+            reason = self.blocked(channel)
+            if reason:
+                return False, reason
+        return True, ''
+
+
+def chain_for(meta):
+    stage = meta.get('stage') or ('review' if meta.get('for') else None)
+    if stage not in routing.STAGES:
+        stage = None
+    chain, _ = routing.stage_chain(stage)
+    return chain
+
+
+def decide(run_id, avail=None):
+    """返回 {source, reason, candidate, ...}；排队中但执行者可用、或不是 fleet-go 派的单返回 None。
+    执行者不可用但没有可用候选时 candidate 为 None（交巡检报出）。"""
+    root = runs_root()
+    row = read(root / f'{run_id}.queue.json')
+    if not row or row.get('state') != 'queued':
+        return None
+    rec = read(root / f'{run_id}.json') or {}
+    brief = row.get('briefPath') or rec.get('briefPath')
+    meta = read(Path(brief).with_suffix('.json')) if brief else None
+    to = (meta or {}).get('to')
+    source = executor_of(row.get('model') or rec.get('model'), to)
+    avail = avail or Availability(root)
+    reason = avail.blocked(source)
+    if not reason:
+        return None
+    result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
+    if not meta or not brief or not Path(brief).is_file():
+        result['skipped'].append('没有 fleet-go brief，无法自动改派')
+        return result
+    if (root / f'{run_id}.stop').exists():
+        return None
+    name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
+    result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped]
+    if name:
+        result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
+    return result
+
+
+def record_line(decision, run_id):
+    cand = decision['candidate']
+    return (f'排队改道：原执行者 {decision["source"]}（{decision.get("model") or "?"}）→ 新执行者 {cand["label"]}；'
+            f'原因：{decision["reason"]}；原 runId {run_id}。')
+
+
+def relaunch_args(brief, cand):
+    args = [sys.executable, str(Path(__file__).with_name('fleet-go.py')), 'relaunch', str(brief), '--to', cand['to'],
+            '--on', 'local', '--local-reason', '已在 Mini 本机运行', '--keep-brief']
+    if cand.get('model'):
+        args += ['--model', cand['model']]
+    if cand.get('effort') == 'xhigh':
+        args.append('--xhigh')
+    if cand.get('tier'):
+        args += ['--tier', cand['tier']]
+    if cand.get('flag'):
+        args.append('--' + cand['flag'])
+    return args
+
+
+def insert_line(path, line):
+    text = path.read_text()
+    if line in text:
+        return
+    lines = text.splitlines(keepends=True)
+    path.write_text(''.join(lines[:2]) + '\n' + line + '报告「偏差」节照抄这一行。\n' + ''.join(lines[2:]))
+
+
+def append_report(report, line, extra=''):
+    """执行者已照抄这一行就不再追加；否则补一行（带新 runId）。"""
+    if not report:
+        return
+    path = Path(report)
+    try:
+        text = path.read_text() if path.exists() else ''
+    except OSError:
+        return
+    if line in text:
+        return
+    with path.open('a') as stream:
+        stream.write(('\n' if text and not text.endswith('\n') else '') + f'\n- {line}{extra}\n')
+
+
+def handoff(run_id):
+    if not re.fullmatch(r'[\w-]+', run_id):
+        raise ValueError('invalid run id')
+    root = runs_root()
+    marker = root / f'{run_id}.auto-fallback'
+    try:
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return 0
+    state = {'source': run_id, 'pid': os.getpid(), 'state': 'starting', 'kind': 'queue-reroute'}
+
+    def save():
+        temp = marker.with_name(marker.name + f'.{os.getpid()}.tmp')
+        temp.write_text(json.dumps(state, ensure_ascii=False) + '\n')
+        os.replace(temp, marker)
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(state, stream)
+    try:
+        rec = read(root / f'{run_id}.json') or {}
+        decision = rec.get('reroute') or {}
+        cand = decision.get('candidate')
+        brief = Path(rec.get('briefPath') or '')
+        if not cand or not brief.is_file() or (root / f'{run_id}.stop').exists():
+            state['state'] = 'skipped'
+            save()
+            return 1
+        line = record_line(decision, run_id)
+        state.update(candidate=cand['label'], line=line)
+        save()
+        insert_line(brief, line)
+        env = dict(os.environ)
+        for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE',
+                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_AUTO_FALLBACK_SOURCE'):
+            env.pop(key, None)
+        started = int(time.time() * 1000)
+        proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)
+        # 记下新 runId，方便 fleet status / 报告追溯；只在启动后短时间内找，不长轮询。
+        def fresh_rows():
+            for entry in os.scandir(root):
+                try:
+                    if entry.name.endswith('.queue.json') and entry.stat().st_mtime * 1000 >= started - 1000:
+                        yield read(entry.path)
+                except OSError:
+                    continue
+        for _ in range(120):
+            hit = next((r for r in fresh_rows() if r and r.get('briefPath') == str(brief)
+                        and r.get('createdAt', 0) >= started and r.get('runId') != run_id), None)
+            if hit:
+                state['target'] = hit['runId']
+                save()
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(1)
+        code = proc.wait()
+        state.update(state='finished', exitCode=code)
+        save()
+        meta = read(brief.with_suffix('.json')) or {}
+        append_report(meta.get('report') or rec.get('reportPath'), line, f' 新 runId {state["target"]}。' if state.get('target') else '')
+        return code
+    except Exception:
+        state['state'] = 'error'
+        save()
+        raise
+
+
+def scan():
+    """巡检用：全机 queued 单，附排队时长、执行者不可用原因与候选。"""
+    root = runs_root()
+    avail = Availability(root)
+    now_ms = time.time() * 1000
+    out = []
+    for path in root.glob('*.queue.json'):
+        row = read(path)
+        if not row or row.get('state') != 'queued':
+            continue
+        queued_ms = max(0, now_ms - float(row.get('createdAt') or now_ms))
+        decision = decide(row['runId'], avail)
+        if not decision and queued_ms < QUEUE_STALE_MS:
+            continue
+        out.append({'runId': row['runId'], 'name': row.get('name'), 'model': row.get('model'), 'queuedMs': int(queued_ms),
+                    'blocked': (decision or {}).get('reason'), 'source': (decision or {}).get('source'),
+                    'candidate': ((decision or {}).get('candidate') or {}).get('label'), 'skipped': (decision or {}).get('skipped', [])})
+    return sorted(out, key=lambda r: -r['queuedMs'])
+
+
+if __name__ == '__main__':
+    try:
+        action = sys.argv[1]
+        if action == 'decide':
+            result = decide(sys.argv[2])
+            print(json.dumps(result, ensure_ascii=False) if result else '')
+            sys.exit(0 if result else 1)
+        if action == 'handoff':
+            sys.exit(handoff(sys.argv[2]))
+        if action == 'scan':
+            print(json.dumps(scan(), ensure_ascii=False))
+            sys.exit(0)
+        raise ValueError('用法：reroute.py decide|handoff <runId> | scan')
+    except Exception as error:
+        print('排队改道未执行：' + type(error).__name__ + ': ' + str(error)[:200], file=sys.stderr)
+        sys.exit(2)

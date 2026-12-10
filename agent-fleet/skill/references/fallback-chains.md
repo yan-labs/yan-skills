@@ -11,6 +11,10 @@
 | 必需工具不可用 | 换能取得同等证据的通道，否则按实际缺口交回 |
 | 执行者拒做或空转 | 关旧会话开新会话重派，先提高思考档，还不行在 `agy` 和 Apily Neon 之间换；细则见[派单纪律](dispatch-discipline.md#常见授权与边界写法) |
 
+## 排队单自动改道
+
+排队（`queued`）期间，监督器每分钟核一次本单执行者（实现 `src/reroute.py`）：调遣令里是 `停用`、Codex 用量已满，或该执行者最近 2 张终态单都报额度、402 或鉴权失败，就算不可用，立即按本单角色的换手顺位（默认、复核、巡检，见 `src/routing.py`）挑第一个可用候选，用 `fleet-go relaunch --keep-brief` 改派。显式点名的单同样改道；只管排队阶段，不拦启动，已开跑的单不动。改道记录一行（原执行者、新执行者、原因、原 runId），写进 brief，新单结束后再补进报告；原单记 `stopped`，`fleet wait` 会跟到新单。没有可用候选或不是 `fleet-go` 派的单留在队里并记 `queueBlocked`，由巡检报出：`patrol --summary` 和 `fleet-line-check` 的零进展表都按全机列出排队超 15 分钟或排在不可用执行者上的单。临时关闭用 `FLEET_REROUTE=0`。
+
 `fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
 
 ## 应用内代理

@@ -6,6 +6,10 @@ import { runsDir } from './progress.mjs';
 import { readJSON, localCondition, duration } from './yield.mjs';
 import { pendingFor, records } from './requests.mjs';
 import { isRecordedProcessAlive, readPidRecord } from './pid.mjs';
+import { queueRecord } from './queue.mjs';
+
+// 排队超过这么久或排在不可用执行者上，巡检列入零进展表（fallback-chains.md「排队单自动改道」）。
+export const QUEUE_STALE_MS = 15 * 60_000;
 
 export const PANEL_ACTIVE_MS = 3 * 3600_000;
 export const PANEL_CHALLENGE_COUNT = 2;
@@ -96,6 +100,13 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000, readOn
     else if (conditionResult?.status) category = 'stale-wait';
     else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
   } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';
+  let queuedMs = null;
+  const queueRow = active && category === 'active' ? queueRecord(rec.runId) : null;
+  if (queueRow?.state === 'queued') {
+    queuedMs = Math.max(0, now - (Number(queueRow.createdAt) || Date.parse(rec.startedAt) || now));
+    if (rec.queueBlocked) category = 'queue-blocked';
+    else if (queuedMs >= QUEUE_STALE_MS) category = 'queue-stale';
+  }
   const startedMs = Date.parse(rec.startedAt ?? '');
   const waitMs = Number(rec.waitMs ?? pid.waitMs ?? 0) || 0;
   const currentParkMs = parked && Number.isFinite(Number(y?.at)) ? Math.max(0, now - Number(y.at)) : 0;
@@ -111,5 +122,5 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000, readOn
       panelHints.push('持续无进展');
     }
   }
-  return {runId:rec.runId, name:rec.name, category, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, parkWarning, overdue:pending.some(a=>a.overdue), panelHints};
+  return {runId:rec.runId, name:rec.name, category, queuedMs, queueBlocked:rec.queueBlocked || null, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, parkWarning, overdue:pending.some(a=>a.overdue), panelHints};
 }

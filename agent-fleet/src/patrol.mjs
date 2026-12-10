@@ -11,6 +11,7 @@ import { duration } from './yield.mjs';
 import { expireAsks, allPending } from './requests.mjs';
 import { pendingFor } from './requests.mjs';
 import { runsDir } from './progress.mjs';
+import { queueAnomalies, formatAnomaly } from './queue-reroute.mjs';
 const read = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 const mtime = p => { try { return statSync(p).mtime.toISOString(); } catch { return null; } };
 export function recentArtifacts(r) {
@@ -46,14 +47,17 @@ if (args.includes('--summary')) {
     const orphan = isOrphan(run);
     return {...a, ageMs:Date.now()-Date.parse(a.at), orphan};
   }).sort((a,b)=>Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || b.ageMs-a.ageMs);
-  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks}, null, 2));
+  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks, queue:queueAnomalies()}, null, 2));
   else {
     for (const r of rows) {
-      const base = ({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方'})[r.category];
+      const base = ({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方', 'queue-blocked':'排在不可用执行者上，核对改道', 'queue-stale':'排队超 15 分钟，查容量或改派'})[r.category];
       const hint = r.panelHints?.length ? `建议开评审团(${r.panelHints.join('、')})` : '';
       const advice = hint ? (base === '-' ? hint : `${base}；${hint}`) : base;
       console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${advice}`);
     }
+    const queue = queueAnomalies();
+    console.log('全机排队异常（零进展）:');
+    for (const a of queue) console.log(formatAnomaly(a));
     console.log('未答 ask:');
     for (const a of asks) console.log(`${a.kind === 'challenge' ? '[CHALLENGE] ' : ''}${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
   }

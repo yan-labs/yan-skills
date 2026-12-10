@@ -3,6 +3,7 @@
 文件默认 ~/.agent-fleet/dispatch-order.md（AGENT_FLEET_ORDER_FILE 可改），主体是一张表：
 执行者 | 状态 | 有效至 | 原因与用户原话。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
 停用、省着用只用于自动选人和打一行提示；显式点名谁就派谁，不再拦截派单。
+排队中的单排在停用执行者上会自动改道（reroute.py，规则见 fallback-chains.md「排队单自动改道」）。
 """
 import argparse
 import contextlib
@@ -209,7 +210,7 @@ def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), 
         if o.state == '省着用':
             warn(f'提示：调遣令把 {o.executor} 设为「省着用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}。')
         elif o.state == '停用':
-            warn(f'提示：调遣令把 {o.executor} 设为「停用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}；已按点名继续派发。')
+            warn(f'提示：调遣令把 {o.executor} 设为「停用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}；已按点名继续派发，如需排队会自动改道。')
     return None
 
 

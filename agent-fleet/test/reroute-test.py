@@ -1,0 +1,125 @@
+import json
+import os
+import tempfile
+import time
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+root = Path(__file__).resolve().parents[1] / 'src'
+sys.path.insert(0, str(root))
+spec = importlib.util.spec_from_file_location('reroute', root / 'reroute.py')
+reroute = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reroute)
+
+ORDER_HEAD = '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n'
+
+
+class QueueReroute(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        base = Path(self.temp.name)
+        self.runs = base / 'runs'; self.runs.mkdir()
+        self.order = base / 'order.md'
+        self.set_order(codex='停用', **{'全局': '正常', 'gemini-sub': '正常', 'apily': '正常'})
+        self.brief = base / 'job.brief.md'
+        self.brief.write_text('归类：编码\nREPORT: x\n## 目标\n修\n')
+        self.report = base / 'job.md'
+        self.meta = {'to': 'gpt', 'name': 'job', 'report': str(self.report), 'sol': True, 'tier': 'sol'}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        self.env = patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR': str(self.runs), 'AGENT_FLEET_ORDER_FILE': str(self.order)})
+        self.env.start()
+        self.queue('run1', 'gpt-6.2-sol')
+
+    def tearDown(self):
+        self.env.stop(); self.temp.cleanup()
+
+    def set_order(self, **states):
+        self.order.write_text(ORDER_HEAD + ''.join(f'| {k} | {v} | 用户另说 | 测试 |\n' for k, v in states.items()))
+
+    def queue(self, run_id, model, state='queued', created=None):
+        (self.runs / f'{run_id}.queue.json').write_text(json.dumps({'runId': run_id, 'name': 'job', 'model': model, 'state': state,
+                                                                      'briefPath': str(self.brief), 'createdAt': created or time.time() * 1000}))
+        (self.runs / f'{run_id}.json').write_text(json.dumps({'runId': run_id, 'briefPath': str(self.brief), 'reportPath': str(self.report), 'status': 'running'}))
+
+    def test_stopped_executor_reroutes_explicit_gpt_to_agy(self):
+        d = reroute.decide('run1')
+        self.assertEqual(d['source'], 'codex')
+        self.assertIn('调遣令停用 codex', d['reason'])
+        self.assertEqual(d['candidate']['name'], 'gemini')
+        self.assertEqual(reroute.relaunch_args(self.brief, d['candidate'])[2:5], ['relaunch', str(self.brief), '--to'])
+
+    def test_available_executor_and_non_queued_stay(self):
+        self.set_order(codex='正常', **{'全局': '正常'})
+        self.assertIsNone(reroute.decide('run1'))
+        self.set_order(codex='停用', **{'全局': '正常'})
+        self.queue('run1', 'gpt-6.2-sol', state='running')
+        self.assertIsNone(reroute.decide('run1'))
+
+    def test_codex_quota_file_blocks(self):
+        self.set_order(codex='正常', **{'全局': '正常'})
+        (self.runs / 'codex-quota.json').write_text(json.dumps({'usedPercent': 100, 'resetsAt': time.time() + 86400}))
+        d = reroute.decide('run1')
+        self.assertIn('Codex 用量已满', d['reason'])
+        self.assertEqual(d['candidate']['name'], 'gemini')
+
+    def test_agy_blocked_falls_to_apily_and_none_left(self):
+        self.queue('run1', 'agy')
+        self.meta['to'] = 'gemini'; self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        self.set_order(**{'gemini-sub': '停用', '全局': '正常', 'apily': '正常'})
+        d = reroute.decide('run1')
+        self.assertEqual((d['source'], d['candidate']['model']), ('gemini-sub', 'apily-neon'))
+        self.set_order(**{'gemini-sub': '停用', '全局': '正常', 'apily': '停用', 'kollab-gateway': '停用'})
+        d = reroute.decide('run1')
+        self.assertIsNone(d['candidate'])
+        self.assertTrue(d['skipped'])
+
+    def test_consecutive_auth_failures_block(self):
+        self.set_order(codex='正常', **{'全局': '正常'})
+        for i, code in enumerate(['auth', 'quota']):
+            (self.runs / f'old{i}.json').write_text(json.dumps({'runId': f'old{i}', 'model': 'gpt-6.1-terra', 'status': 'failed',
+                                                               'finishedAt': f'2026-12-10T0{i}:00:00Z', 'failureSignal': {'code': code}}))
+        d = reroute.decide('run1')
+        self.assertIn('连续报额度/鉴权失败', d['reason'])
+        (self.runs / 'old2.json').write_text(json.dumps({'runId': 'old2', 'model': 'gpt-6.1-terra', 'status': 'done', 'finishedAt': '2026-12-10T05:00:00Z'}))
+        self.assertIsNone(reroute.decide('run1'))
+
+    def test_stop_marker_wins(self):
+        (self.runs / 'run1.stop').write_text('stop')
+        self.assertIsNone(reroute.decide('run1'))
+
+    def test_handoff_writes_brief_and_report_line(self):
+        d = reroute.decide('run1')
+        rec = json.loads((self.runs / 'run1.json').read_text()); rec.update(status='stopped', reroute=d)
+        (self.runs / 'run1.json').write_text(json.dumps(rec))
+        self.report.write_text('# 报告\n')
+
+        class Proc:
+            def poll(self): return 0
+            def wait(self): return 0
+        with patch.object(reroute.subprocess, 'Popen', return_value=Proc()) as popen:
+            self.assertEqual(reroute.handoff('run1'), 0)
+            self.assertEqual(reroute.handoff('run1'), 0)  # marker 已存在：不重复改派
+        self.assertEqual(popen.call_count, 1)
+        args = popen.call_args.args[0]
+        self.assertEqual(args[args.index('--to') + 1], 'gemini')
+        self.assertIn('--keep-brief', args)
+        self.assertIn('排队改道：原执行者 codex', self.brief.read_text())
+        self.assertIn('新执行者 Gemini（agy）', self.report.read_text())
+        reroute.append_report(self.report, reroute.record_line(d, 'run1'), ' 新 runId x。')
+        self.assertEqual(self.report.read_text().count('排队改道：'), 1)
+        marker = json.loads((self.runs / 'run1.auto-fallback').read_text())
+        self.assertEqual((marker['state'], marker['kind'], marker['exitCode']), ('finished', 'queue-reroute', 0))
+
+    def test_scan_lists_stale_and_blocked(self):
+        self.queue('old', 'agy', created=time.time() * 1000 - 20 * 60_000)
+        rows = {r['runId']: r for r in reroute.scan()}
+        self.assertIn('run1', rows)
+        self.assertTrue(rows['run1']['blocked'])
+        self.assertIn('old', rows)
+
+
+if __name__ == '__main__':
+    unittest.main()
