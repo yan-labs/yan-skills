@@ -46,12 +46,32 @@ export function isAgyLocationError(errChannel) {
   const fatal = agyFatalError(errChannel);
   return Boolean(fatal) && location.test(fatal);
 }
-export const DEFAULT_AGY_MAX_PARALLEL = 10;
+export const DEFAULT_AGY_MAX_PARALLEL = 20;
 export function agyMaxParallel(env = process.env) {
   const raw = String(env.FLEET_AGY_MAX_PARALLEL ?? '').trim();
   if (!raw) return DEFAULT_AGY_MAX_PARALLEL;
   const n = Number(raw);
   return Number.isInteger(n) && n >= 1 ? n : DEFAULT_AGY_MAX_PARALLEL;
+}
+
+const AGY_MODEL_ALIASES = Object.freeze({
+  'agy-sonnet': 'claude-sonnet-5-5',
+  'claude-sonnet': 'claude-sonnet-5-5',
+  'agy-opus': 'claude-opus-5-5',
+  'claude-opus': 'claude-opus-5-5',
+});
+const AGY_CLAUDE_MODEL_RE = /^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$/;
+
+/** 解析 agy 原生模型名或简写（如 agy-sonnet / agy-opus / claude-sonnet-5-5-high）；非显式 agy 模型返回 null。 */
+export function resolveAgyModel(model, effort = null) {
+  const raw = String(model ?? '').trim();
+  if (!raw) return null;
+  if (Object.hasOwn(AGY_MODEL_ALIASES, raw)) {
+    const tier = effort === 'low' ? 'low' : effort === 'medium' ? 'medium' : 'high';
+    return `${AGY_MODEL_ALIASES[raw]}-${tier}`;
+  }
+  if (AGY_CLAUDE_MODEL_RE.test(raw)) return raw;
+  return null;
 }
 
 const SEAT_PREFIX = '__FLEET_AGY_SEAT__ ';
@@ -61,22 +81,19 @@ import order
 try: order.gate('gemini-sub',warn=lambda x:None)
 except order.OrderError as e: sys.stderr.write('agy gate: '+str(e)); sys.exit(75)
 raw_limit=(os.environ.get('FLEET_AGY_MAX_PARALLEL') or '').strip()
-try: limit=max(1,int(raw_limit)) if raw_limit else 10
-except ValueError: limit=10
-locks=[]; seat=None; queued_at=None; child=None
+try: limit=max(1,int(raw_limit)) if raw_limit else 20
+except ValueError: limit=20
+locks=[]; seat=None; queued_at=None; child=None; got_sig=None; kill_at=None
 def forward(signum, _frame):
- if child and child.poll() is None:
+ global got_sig, kill_at
+ got_sig=signum
+ if child is None:
+  sys.exit(128 + signum)
+ if child.poll() is None:
   try: child.send_signal(signum)
   except OSError: pass
-  if signum == signal.SIGINT:
-   try: child.wait()
-   except Exception: pass
-  else:
-   try: child.wait(timeout=10)
-   except Exception:
-    try: child.kill()
-    except OSError: pass
- sys.exit(128 + signum)
+  if signum != signal.SIGINT and kill_at is None:
+   kill_at=time.monotonic() + 10.0
 signal.signal(signal.SIGTERM, forward)
 signal.signal(signal.SIGINT, forward)
 while not locks:
@@ -96,16 +113,16 @@ sys.stderr.flush()
 if locks:
  env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
  try:
-  child=subprocess.Popen(sys.argv[3:],env=env)
-  rc=child.wait(timeout=float(sys.argv[2]))
-  sys.exit(rc)
- except subprocess.TimeoutExpired:
-  if child and child.poll() is None:
-   try: child.kill()
-   except OSError: pass
-   try: child.wait(timeout=2)
-   except Exception: pass
-  sys.stderr.write('agy 超时 '+sys.argv[2]+' 秒'); sys.exit(124)
+  child=subprocess.Popen(sys.argv[2:],env=env)
+  while True:
+   rc=child.poll()
+   if rc is not None:
+    sys.exit(128 + got_sig if got_sig is not None else rc)
+   if kill_at is not None and time.monotonic() >= kill_at:
+    try: child.kill()
+    except OSError: pass
+    kill_at=None
+   time.sleep(0.05)
  except OSError as e:
   sys.stderr.write(str(e)); sys.exit(1)`;
 
@@ -122,10 +139,19 @@ function resolveAgyBin() {
   return 'agy';
 }
 
-export function agyTimeout({ agent = false, taskType, override = process.env.FLEET_AGY_TIMEOUT_S } = {}) {
-  const timeout = override || (taskType === 'research' || (agent && !['copy', 'translation'].includes(taskType)) ? '3600' : '600');
-  if (!/^\d+$/.test(timeout) || Number(timeout) <= 0) throw new Error('FLEET_AGY_TIMEOUT_S 必须为正整数');
+export const DEFAULT_AGY_IDLE_TIMEOUT_S = '1200';
+/** 无输出空闲超时秒数（默认 1200 秒 = 20 分钟；0 表示不限）。去掉墙钟硬超时，只要持续有输出就不杀。 */
+export function agyIdleTimeout({ override } = {}) {
+  const raw = override !== undefined
+    ? String(override ?? '').trim()
+    : String(process.env.FLEET_AGY_IDLE_TIMEOUT_S ?? process.env.FLEET_AGY_TIMEOUT_S ?? '').trim();
+  const timeout = raw || DEFAULT_AGY_IDLE_TIMEOUT_S;
+  if (!/^\d+$/.test(timeout)) throw new Error('FLEET_AGY_IDLE_TIMEOUT_S 必须为非负整数');
   return timeout;
+}
+
+export function agyTimeout(opts = {}) {
+  return agyIdleTimeout(opts);
 }
 
 export function isUrgentSay(entry) {
@@ -177,15 +203,16 @@ export function parseAgyJsonLine(line) {
   return null;
 }
 
-function buildAgyArgs({ timeout, prompt, agent, effort, sessionId = null }) {
-  const args = ['-c', wrapper, fileURLToPath(new URL('.', import.meta.url)), timeout, resolveAgyBin()];
+function buildAgyArgs({ prompt, agent, effort, model = null, sessionId = null }) {
+  const args = ['-c', wrapper, fileURLToPath(new URL('.', import.meta.url)), resolveAgyBin()];
   if (!agent) args.push('--disable-slash-commands');
   else args.push('--output-format', 'stream-json');
   if (sessionId) args.push('--conversation', sessionId);
   args.push('-p', prompt);
   if (agent) args.push('--dangerously-skip-permissions');
-  if (process.env.FLEET_AGY_MODEL) args.push('--model', process.env.FLEET_AGY_MODEL);
-  if (effort && !process.env.FLEET_AGY_MODEL) args.push('--effort', effort);
+  const effectiveModel = model || process.env.FLEET_AGY_MODEL || null;
+  if (effectiveModel) args.push('--model', effectiveModel);
+  if (effort && !effectiveModel) args.push('--effort', effort);
   return args;
 }
 
@@ -233,10 +260,13 @@ function buildCheckpointContinuationPrompt(basePrompt, checkpoint, wakePrompt, l
 
 const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
 
-export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = false, taskType, reportPath, attachedRunId }) {
-  const timeout = agyTimeout({ agent, taskType });
+export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, taskType, reportPath, attachedRunId }) {
+  const timeout = agyIdleTimeout();
+  const explicitModel = resolveAgyModel(model, effort);
+  const displayModel = explicitModel ? `agy:${explicitModel}` : 'agy';
+  const effectiveTier = explicitModel || process.env.FLEET_AGY_MODEL || 'default';
   const before = snapshotGit(cwd);
-  const progress = createProgress({ quiet: true, label: 'agy', attachedRunId });
+  const progress = createProgress({ quiet: true, label: displayModel, attachedRunId });
   const runId = runIdFromLogPath(progress.logPath);
   const fleetPark = Boolean(agent && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
   const effectiveReportPath = reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim() ?? null;
@@ -361,7 +391,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     activeChild.kill('SIGINT');
   };
   writePidRecord(runId, {
-    pid: process.pid, command: processCommand(process.pid), model: 'agy', cwd, startedAt,
+    pid: process.pid, command: processCommand(process.pid), model: displayModel, cwd, startedAt,
     logPath: progress.logPath, sessionId, finished: false,
   });
   const unhookSignal = onProcessSignal(name => {
@@ -416,15 +446,45 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     let networkRetries = 0;
     for (let turn = 0; ; turn++) {
       if (stopping()) { failed = true; break; }
-      const args = buildAgyArgs({ timeout, prompt: nextPrompt, agent, effort, sessionId: resume ? sessionId : null });
+      const args = buildAgyArgs({ prompt: nextPrompt, agent, effort, model: explicitModel, sessionId: resume ? sessionId : null });
       let turnRaw = '', turnPlain = '', lineBuf = '', errLineBuf = '', turnErr = '';
       let structuredResponse = null, sawStructured = false, turnToolSteps = 0;
       interruptedForSay = false;
+      const idleTimeoutMs = Number(timeout) * 1000;
+      let seatAcquired = false, idleTimedOut = false, idleTimer = null, killTimer = null;
+      const clearIdleTimers = () => {
+        if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+        if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      };
+      const armIdleTimer = () => {
+        if (!idleTimeoutMs || !seatAcquired || idleTimedOut) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          idleTimedOut = true;
+          progress.log(`[agy] 连续 ${timeout} 秒无输出，触发空闲超时`);
+          if (activeChild) {
+            try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
+            killTimer = setTimeout(() => {
+              if (activeChild) {
+                try { activeChild.kill('SIGKILL'); } catch { /* ignore */ }
+              }
+            }, 5000);
+          }
+        }, Math.min(idleTimeoutMs, 2147483647));
+      };
       const handleErrLine = line => {
-        if (handleSeatEvent(line)) return;
+        if (handleSeatEvent(line)) {
+          if (line.startsWith(`${SEAT_PREFIX}acquired `)) {
+            seatAcquired = true;
+            armIdleTimer();
+          }
+          return;
+        }
+        seatAcquired = true;
+        armIdleTimer();
         turnErr += (turnErr ? '\n' : '') + line;
         const safe = redactEvidence(line).trim();
-        if (safe && !/agy 超时/.test(safe)) progress.log(`stderr: ${safe.slice(0, 400)}`);
+        if (safe && !/agy (?:空闲)?超时/.test(safe)) progress.log(`stderr: ${safe.slice(0, 400)}`);
       };
       const handleLine = line => {
         const parsed = agent ? parseAgyJsonLine(line) : null;
@@ -467,6 +527,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
         child.stdout.on('data', chunk => {
+          seatAcquired = true;
+          armIdleTimer();
           turnRaw += chunk;
           if (!agent) return;
           lineBuf += chunk;
@@ -480,8 +542,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           errLineBuf = lines.pop() ?? '';
           for (const line of lines) handleErrLine(line);
         });
-        child.once('error', error => resolveOutcome({ error }));
-        child.once('close', (code, signal) => resolveOutcome({ code, signal }));
+        child.once('error', error => { clearIdleTimers(); resolveOutcome({ error, idleTimedOut }); });
+        child.once('close', (code, signal) => { clearIdleTimers(); resolveOutcome({ code, signal, idleTimedOut }); });
       });
       if (agent && lineBuf) handleLine(lineBuf);
       if (errLineBuf) handleErrLine(errLineBuf);
@@ -489,7 +551,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       activeChild = null;
       inbox.pump();
       const turnOut = agent ? (sawStructured ? (structuredResponse ?? '') : turnPlain) : turnRaw;
-      exitCode = outcome.code ?? null;
+      exitCode = outcome.idleTimedOut ? 124 : (outcome.code ?? null);
+      if (outcome.idleTimedOut) {
+        turnErr = `${turnErr}\nagy 空闲超时 ${timeout} 秒（无输出）`.trim();
+      }
       if (stopping()) {
         if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;
         failed = true;
@@ -504,7 +569,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       if (wakeAttempt && (turnToolSteps > 0 || turnOut.trim())) wakeAttempt = null;
       // 唤醒续接原会话失败且确认是会话不可恢复（零工具、无输出）：按检查点开启新续做轮，不当 done 结单。
       if (wakeAttempt && outcome.code !== 0 && !interruptedForSay &&
-          exitCode !== 124 && !turnErr.includes(`agy 超时 ${timeout} 秒`) &&
+          !outcome.idleTimedOut && exitCode !== 124 && !/agy (?:空闲)?超时/.test(turnErr) &&
           turnToolSteps === 0 && !turnOut.trim() &&
           isMissingAgyConversation(turnErr, wakeAttempt.sessionId)) {
         const { checkpoint, prompt: wakePrompt, sessionId: missingId } = wakeAttempt;
@@ -525,7 +590,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         networkRetries = 0;
         wakeAttempt = null;
       }
-      if (outcome.code !== 0 && !interruptedForSay && exitCode !== 124 && !turnErr.includes(`agy 超时 ${timeout} 秒`)) {
+      if (outcome.code !== 0 && !interruptedForSay && !outcome.idleTimedOut && exitCode !== 124 && !/agy (?:空闲)?超时/.test(turnErr)) {
         const netSignal = classifyAgyFailureChannel(turnErr, { exitCode });
         if (isTransientNetworkFailure(netSignal, turnErr) && networkRetries < retryDelays.length) {
           const delayMs = retryDelays[networkRetries++];
@@ -640,7 +705,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
           continue;
         }
       }
-      failed = outcome.code !== 0;
+      failed = outcome.idleTimedOut || outcome.code !== 0;
       break;
     }
     const wasStopped = stopping();
@@ -653,9 +718,9 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       const resultPath = writeResultFile(progress.logPath, resultText || raw);
       return attachArtifacts({
         ok: false, stopped: true, signal: signalName, error: raw, result: resultText,
-        model: 'agy', route: 'agy', toolCalls, failureSignal,
+        model: displayModel, route: 'agy', toolCalls, failureSignal,
         promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
-        tier: process.env.FLEET_AGY_MODEL || 'default',
+        tier: effectiveTier,
         durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
         sessionId, totalCostUsd: null,
         ...(waitState ? { externalWait: waitState } : {}),
@@ -668,9 +733,9 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
       const finalText = stdout.trim() || blockedYield.what || '任务受阻';
       const resultPath = writeResultFile(progress.logPath, finalText);
       return attachArtifacts({
-        ok: true, result: finalText, model: 'agy', route: 'agy', toolCalls,
+        ok: true, result: finalText, model: displayModel, route: 'agy', toolCalls,
         promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
-        tier: process.env.FLEET_AGY_MODEL || 'default',
+        tier: effectiveTier,
         durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
         sessionId, totalCostUsd: null,
         yield: blockedYield, reportConclusion: '受阻',
@@ -679,10 +744,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
         ...(wakeCount ? { wakeCount } : {}),
       }, progress.logPath, inspectGit(cwd, before));
     }
-    if (failed && (exitCode === 124 || stderr.includes(`agy 超时 ${timeout} 秒`))) {
+    if (failed && (exitCode === 124 || /agy (?:空闲)?超时/.test(stderr))) {
       const failureSignal = classifyAgyFailureChannel(stderr, { exitCode, timedOut: true, timeoutSec: timeout });
       emitAgyMeta({ agyError: failureSignal.raw, failureSignal });
-      const err = new Error(`agy 超时 ${timeout} 秒`);
+      const err = new Error(`agy 空闲超时 ${timeout} 秒（无输出）`);
       err.failureSignal = failureSignal;
       throw err;
     }
@@ -725,9 +790,9 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, agent = fal
     emitAgyMeta({ failureSignal: null, ...(waitState ? { externalWait: waitState } : {}), ...(waitedMs ? { waitMs: waitedMs } : {}), ...(wakeCount ? { wakeCount } : {}) });
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
     return attachArtifacts({
-      ok: true, result: stdout.trim(), model: 'agy', route: 'agy', toolCalls, failureSignal: null,
+      ok: true, result: stdout.trim(), model: displayModel, route: 'agy', toolCalls, failureSignal: null,
       promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
-      tier: process.env.FLEET_AGY_MODEL || 'default',
+      tier: effectiveTier,
       durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
       sessionId, totalCostUsd: null,
       ...(waitState ? { externalWait: waitState } : {}),

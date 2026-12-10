@@ -729,8 +729,10 @@ def command(meta):
         args.append('--no-fast')
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
     if meta.get('model'):
-        # 网关单带标准路由名：旧别名（裸的 kollab-gateway 等）在这里换成 fleet copy 认得的 kollab-gateway-neon。
-        args.extend(['--model', routing.gateway_route(to, meta['model']) or meta['model']])
+        # 网关单带标准路由名；agy Claude 单把简写解析成完整 agy 模型 ID（如 claude-sonnet-5-5-high）。
+        effort = 'low' if meta.get('low') else 'high' if meta.get('high') else None
+        resolved_model = routing.gateway_route(to, meta['model']) or (routing.resolve_agy_model(meta['model'], effort) if to == 'gemini' else None) or meta['model']
+        args.extend(['--model', resolved_model])
     return args
 
 
@@ -1447,8 +1449,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
     if model and target not in ('grok', 'gemini'):
         raise ValueError('--model 仅用于 --to grok|gemini。')
-    if target == 'gemini' and eff_model and not via_gateway(target, eff_model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）；不带 --model 走 agy 订阅。')
+    if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy Claude 模型名/简写（如 agy-sonnet、agy-opus、claude-sonnet-5-5-high、claude-opus-5-5-high）；不带 --model 走默认 agy。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
@@ -2794,7 +2796,7 @@ def resolve_stage(args):
         info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
         effective_stage = stage or 'default'
-        if not stage and args.model and via_gateway('gemini', args.model):
+        if not stage and args.model and (via_gateway('gemini', args.model) or routing.resolve_agy_model(args.model)):
             args.to = 'gemini'
             return info
         chain, info['escalated'] = routing.stage_chain(effective_stage, maker, info['risk'] or 'normal', failed, front)
@@ -2982,8 +2984,8 @@ def new(args, prepare=False):
         gpt_selected = None
         if sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）；不带 --model 走 agy 订阅。')
+    if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model):
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy Claude 模型名/简写（如 agy-sonnet、agy-opus、claude-sonnet-5-5-high、claude-opus-5-5-high）；不带 --model 走默认 agy。')
     if args.make == 'video' and args.to != 'grok':
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):
@@ -3207,7 +3209,7 @@ def new(args, prepare=False):
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
-            'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not (args.low or args.high)) else args.xhigh,
+            'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID；relaunch/amend 沿用 meta，不另存。

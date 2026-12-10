@@ -31,7 +31,7 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 
 | 让谁做 | 适合什么 | 命令示例 | 说明 |
 |---|---|---|---|
-| `gemini`（默认） | 编码、文案、复核、巡检、决策全主力（`agy` 订阅，默认并发 10）；没额度自动落到 Apily Neon（`--model apily-neon --xhigh`）；批量 `--bulk` | `fleet-go new fix --auth local --goal "修复问题" --body task.md` | 省略 `--to` 即自动选 `agy` → `apily-neon --xhigh`；`apily` 通道独立于 `gemini-sub` |
+| `gemini`（默认） | 编码、文案、复核、巡检、决策全主力（`agy` 订阅，默认并发 20，20 分钟无输出空闲超时）；需要 Claude 模型时用 `--model agy-sonnet` / `--model agy-opus`；没额度自动落到 Apily Neon（`--model apily-neon --xhigh`）；批量 `--bulk` | `fleet-go new fix --auth local --goal "修复问题" --body task.md` | 省略 `--to` 即自动选 `agy` → `apily-neon --xhigh`；`apily` 通道独立于 `gemini-sub` |
 | `claude` | UI 设计与实现（MacBook 子代理）、重大决策辅助（Fable/Opus） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | 贵模型不做独立复核 |
 | `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、社媒调研 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | — |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |

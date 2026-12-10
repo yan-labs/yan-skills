@@ -52,7 +52,7 @@ import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, reconcileDetached, detachedState } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
-import { runAgy } from '../src/agy-runner.mjs';
+import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -193,8 +193,9 @@ async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
     return;
   }
 
-  if (['gemini', 'copy', 'bulk', 'agy'].includes(flags.model)) {
-    return cmdShortRun(flags.model === 'bulk' ? 'bulk' : 'copy', ['--prompt', flags.prompt, ...flagArgs(flags, ['model', 'prompt'])]);
+  if (['gemini', 'copy', 'bulk', 'agy'].includes(flags.model) || resolveAgyModel(flags.model, resolveEffortFlag(flags))) {
+    const passModel = resolveAgyModel(flags.model, resolveEffortFlag(flags));
+    return cmdShortRun(flags.model === 'bulk' ? 'bulk' : 'copy', ['--prompt', flags.prompt, ...(passModel ? ['--model', passModel] : []), ...flagArgs(flags, ['model', 'prompt'])]);
   }
 
   const config = loadModelsConfig(flags['models-config'] ? resolvePath(flags['models-config']) : undefined);
@@ -631,7 +632,7 @@ async function cmdTeam() {
     ? '可用/已登录' : r.error?.code === 'ETIMEDOUT' ? '检查超时（未确认）' : '登录检查失败（未确认）';
   const key = name => process.env[name] ? '已配置' : '未配置';
   console.log('产品  | 擅长 | 派用者重派顺位 | 当前可用性');
-  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | agy 订阅 CLI（默认并发 10）；没额度自动落到 apily-neon --xhigh');
+  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | agy 订阅 CLI（默认并发 20，含 agy-sonnet / agy-opus）；没额度自动落到 apily-neon --xhigh');
   console.log(`gpt   | Codex（仅显式点名使用，不再自动选） | 失败由派单方改派 | Codex ${available(codex)}`);
   console.log(`openai| ChatGPT API组织额度，默认 Sol | 官方 Responses API + 原 Agent SDK | OPENAI_CREDIT_API_KEY ${key('OPENAI_CREDIT_API_KEY')}`);
   console.log(`claude| 官方端点，每月 API 赠送额度 | ANTHROPIC_CREDIT_API_KEY ${key('ANTHROPIC_CREDIT_API_KEY')}`);
@@ -656,11 +657,14 @@ async function cmdShortRun(command, argv) {
   if (command === 'grok') return cmdGrok(argv);
   if (command === 'gpt') return cmdCode(argv, { forceCodex: true });
   if (['copy', 'bulk'].includes(command)) {
+    const effort = resolveEffortFlag(options.flags);
+    const agyModel = resolveAgyModel(options.flags.model, effort);
     const result = await runAgy({
       prompt: options.prompt,
       cwd: options.cwd,
       noVoice: Boolean(options.flags['no-voice']),
-      effort: resolveEffortFlag(options.flags),
+      effort,
+      model: agyModel,
       agent: Boolean(options.flags['agent-mode']),
       taskType: options.flags.type,
       reportPath: options.flags.report,
@@ -727,7 +731,9 @@ function resolveCodeRoute(flags, { forceCodex = false } = {}) {
   }
   const explicitEffort = resolveEffortFlag(flags);
   if (flags.model) {
-    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', effort: explicitEffort || 'xhigh' };
+    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'xhigh' };
+    const agyModel = resolveAgyModel(flags.model, explicitEffort);
+    if (agyModel) return { kind: 'agy', model: `agy:${agyModel}`, agyModel, effort: explicitEffort };
     if (flags.model.startsWith('apily-') || flags.model.startsWith('kollab-gateway-')) {
       return { kind: 'gateway', model: flags.model, effort: explicitEffort };
     }
@@ -742,7 +748,7 @@ function resolveCodeRoute(flags, { forceCodex = false } = {}) {
       autoFallback: true,
     };
   }
-  return { kind: 'agy', model: 'agy', effort: explicitEffort || 'xhigh' };
+  return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'xhigh' };
 }
 
 async function cmdCode(argv, { forceCodex = false } = {}) {
@@ -761,6 +767,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
       cwd: sourceCwd,
       noVoice: true,
       effort: route.effort,
+      model: route.agyModel,
       agent: true,
       taskType: flags.review ? 'review' : (flags.type || 'work'),
       reportPath: flags.report,
@@ -916,10 +923,11 @@ async function main() {
         ? [...args.filter(a => !['--terra', '--simple', '--luna'].includes(a)), '--sol']
         : [...args];
       if (codeRoute && codeRoute.kind !== 'codex') {
-        if (!flags.model) launchArgs.push('--model', codeRoute.model);
+        if (!flags.model) launchArgs.push('--model', codeRoute.agyModel || codeRoute.model);
         if (codeRoute.effort && !resolveEffortFlag(flags)) launchArgs.push(`--${codeRoute.effort}`);
       }
-      const selectedModel = isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : flags.model ?? shortRunOptions(command, rest).model;
+      const explicitCopyAgy = ['copy', 'bulk'].includes(command) ? resolveAgyModel(flags.model, resolveEffortFlag(flags)) : null;
+      const selectedModel = isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : explicitCopyAgy ? `agy:${explicitCopyAgy}` : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,

@@ -27,7 +27,8 @@ allowed-tools: Bash(fleet-go context*)
 
 | 任务 | 参数 |
 |---|---|
-| 默认任务（编码 / 修复 / 文案 / 决策 / 调研） | 省略 `--to` 或 `--to gemini`（agy 优先，默认并发 10；没额度自动落到 `--model apily-neon --xhigh`；批量 `--bulk`） |
+| 默认任务（编码 / 修复 / 文案 / 决策 / 调研） | 省略 `--to` 或 `--to gemini`（agy 优先，默认并发 20，20 分钟无输出空闲超时；没额度自动落到 `--model apily-neon --xhigh`；批量 `--bulk`） |
+| 需要 Claude 模型（Sonnet / Opus） | 走 `agy` 的 Claude：`--to gemini --model agy-sonnet`（`claude-sonnet-5-5-high`）或 `--model agy-opus`（`claude-opus-5-5-high`），也可省略 `--to` 或直填原生名（`-low`/`-medium`/`-high`） |
 | 独立复核 | `fleet-go new <名> --for <原单名>`（省 `--to` 自动选新会话：agy → Apily Neon `--xhigh`） |
 | 写 brief / 拆解 | `fleet-go new <名> --stage brief`（省 `--to` 自动选：agy → Apily Neon `--xhigh`） |
 | 15 分钟巡检 | `fleet-go new <名> --scene snapshot-patrol`（省 `--to` 自动选：agy → Apily Neon `--xhigh`） |

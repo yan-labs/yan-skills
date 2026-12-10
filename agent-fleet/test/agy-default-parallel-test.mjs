@@ -5,7 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { agyMaxParallel, DEFAULT_AGY_MAX_PARALLEL, runAgy } from '../src/agy-runner.mjs';
+import { agyIdleTimeout, agyMaxParallel, DEFAULT_AGY_IDLE_TIMEOUT_S, DEFAULT_AGY_MAX_PARALLEL, resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
+import { executorOf } from '../src/ledger.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin/agent-fleet.mjs');
@@ -58,25 +59,25 @@ async function waitFor(fn, timeoutMs = 15000) {
 }
 
 try {
-  // 1. 默认并发上限为 10，且多席位锁真能同时跑 10 单（用文件屏障证明 10 个进程同时持有席位）
-  assert.equal(DEFAULT_AGY_MAX_PARALLEL, 10);
-  assert.equal(agyMaxParallel({}), 10);
-  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '' }), 10);
-  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: 'invalid' }), 10);
+  // 1. 默认并发上限为 20，且多席位锁真能同时跑 20 单（用文件屏障证明 20 个进程同时持有席位）
+  assert.equal(DEFAULT_AGY_MAX_PARALLEL, 20);
+  assert.equal(agyMaxParallel({}), 20);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '' }), 20);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: 'invalid' }), 20);
   assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '6' }), 6);
 
   writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
-  const barrierDir = join(scratch, 'barrier10');
+  const barrierDir = join(scratch, 'barrier20');
   mkdirSync(barrierDir, { recursive: true });
-  const agyBarrier = join(scratch, 'agy-barrier10');
+  const agyBarrier = join(scratch, 'agy-barrier20');
   writeFileSync(agyBarrier, `#!/bin/sh
 if [ "$1" = conversations ]; then printf 'ID  SIZE\\n'; exit 0; fi
 touch "${barrierDir}/$$"
 i=0
-while [ $i -lt 100 ]; do
+while [ $i -lt 200 ]; do
   n=$(ls -1 "${barrierDir}" | wc -l | tr -d ' ')
-  if [ "$n" -ge 10 ]; then
-    printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000010","status":"SUCCESS","response":"parallel-10-ok"}}\\n'
+  if [ "$n" -ge 20 ]; then
+    printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000020","status":"SUCCESS","response":"parallel-20-ok"}}\\n'
     exit 0
   fi
   sleep 0.05
@@ -100,14 +101,14 @@ exit 1
     process.env.FLEET_AGY_BIN = agyBarrier;
     delete process.env.FLEET_AGY_MAX_PARALLEL;
     delete process.env.FLEET_AGY_MODEL;
-    const results10 = await Promise.all(Array.from({ length: 10 }, (_, idx) => runAgy({
+    const results20 = await Promise.all(Array.from({ length: 20 }, (_, idx) => runAgy({
       prompt: `parallel-${idx}`,
       cwd: scratch,
       agent: true,
     })));
-    assert.equal(results10.every(r => r?.ok && r.result === 'parallel-10-ok'), true, '默认 10 席位应全部同时进入并完成');
+    assert.equal(results20.every(r => r?.ok && r.result === 'parallel-20-ok'), true, '默认 20 席位应全部同时进入并完成');
     const lockFiles = readdirSync(lockTmp).filter(f => /^fleet-agy(?:-\d+)?\.lock$/.test(f)).sort();
-    assert.equal(lockFiles.length, 10, `应创建 10 个独立席位锁文件，实际: ${lockFiles.join(', ')}`);
+    assert.equal(lockFiles.length, 20, `应创建 20 个独立席位锁文件，实际: ${lockFiles.join(', ')}`);
   } finally {
     if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
     if (savedOrder === undefined) delete process.env.AGENT_FLEET_ORDER_FILE; else process.env.AGENT_FLEET_ORDER_FILE = savedOrder;
@@ -116,7 +117,7 @@ exit 1
     if (savedMax === undefined) delete process.env.FLEET_AGY_MAX_PARALLEL; else process.env.FLEET_AGY_MAX_PARALLEL = savedMax;
     if (savedModel === undefined) delete process.env.FLEET_AGY_MODEL; else process.env.FLEET_AGY_MODEL = savedModel;
   }
-  console.log('PASS - agy 默认并发上限 10（10 单同时过屏障、10 个席位锁）');
+  console.log('PASS - agy 默认并发上限 20（20 单同时过屏障、20 个席位锁）');
 
   // 2. 席位满时排队明确提示 + fleet status 清楚显示 queued 及原因，释放后自动执行
   const queueTmp = join(scratch, 'tmp-queue');
@@ -292,6 +293,116 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   assert.equal(existsSync(agyTrapHit), false, 'agy 停用时 fleet code 应直接落到 apily-neon');
 
   console.log('PASS - 自动选人与额度用尽模拟（不点名 / --for / --scene snapshot-patrol / fleet code 全部 agy 优先 → apily-neon --xhigh，不选 GPT）');
+
+  // 4. 空闲无输出超时：持续有输出的长单不超时，静默无输出才触发空闲超时，排队期间不计空闲超时
+  assert.equal(DEFAULT_AGY_IDLE_TIMEOUT_S, '1200');
+  assert.equal(agyIdleTimeout({ override: '' }), '1200');
+  assert.equal(agyIdleTimeout({ override: '0' }), '0');
+  const agyActive = join(scratch, 'agy-active-stream');
+  writeFileSync(agyActive, `#!/bin/sh
+if [ "$1" = conversations ]; then printf 'ID  SIZE\\n'; exit 0; fi
+printf '{"event":"init","conversation_id":"00000000-0000-0000-0000-000000000044"}\\n'
+for s in 1 2 3 4 5 6; do
+  sleep 0.35
+  printf '{"event":"step_update","step_update":{"conversation_id":"00000000-0000-0000-0000-000000000044","step_index":%s,"state":"DONE","step_type":"agent_response","text_delta":"tick %s"}}\\n' "$s" "$s"
+done
+printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000044","status":"SUCCESS","response":"active-long-ok"}}\\n'
+`);
+  chmodSync(agyActive, 0o755);
+  const agySilent = join(scratch, 'agy-silent-hang');
+  writeFileSync(agySilent, '#!/bin/sh\nif [ "$1" = conversations ]; then printf "ID  SIZE\\n"; exit 0; fi\nsleep 5\n');
+  chmodSync(agySilent, 0o755);
+  writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
+  const idleTmp = join(scratch, 'tmp-idle');
+  mkdirSync(idleTmp, { recursive: true });
+  const savedIdle = process.env.FLEET_AGY_IDLE_TIMEOUT_S;
+  try {
+    process.env.TMPDIR = idleTmp;
+    process.env.AGENT_FLEET_ORDER_FILE = orderFile;
+    process.env.AGENT_FLEET_RUNS_DIR = runs;
+    process.env.FLEET_AGY_IDLE_TIMEOUT_S = '1';
+    process.env.FLEET_AGY_BIN = agyActive;
+    const activeRes = await runAgy({ prompt: '持续有输出长单', cwd: scratch, agent: true });
+    assert.equal(activeRes.ok, true);
+    assert.equal(activeRes.result, 'active-long-ok', '总时长超 2 倍空闲阈值但持续有输出时绝不被杀');
+
+    process.env.FLEET_AGY_BIN = agySilent;
+    await assert.rejects(runAgy({ prompt: '卡死无输出单', cwd: scratch, agent: true }), /agy 空闲超时 1 秒（无输出）/);
+
+    // 排队等待 1.5s 不应计入空闲超时（上限 1，首单持续输出 1.5s，次单排队拿到席位后立刻完成）
+    process.env.FLEET_AGY_MAX_PARALLEL = '1';
+    const agyWaitThenFast = join(scratch, 'agy-wait-fast');
+    writeFileSync(agyWaitThenFast, `#!/bin/sh
+if [ "$1" = conversations ]; then printf 'ID  SIZE\\n'; exit 0; fi
+if echo "$*" | grep -q "HOLD_FIRST"; then
+  for s in 1 2 3 4; do
+    sleep 0.4
+    printf '{"event":"step_update","step_update":{"step_index":%s,"state":"DONE","step_type":"agent_response","text_delta":"hold"}}\\n' "$s"
+  done
+  printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000045","status":"SUCCESS","response":"first-ok"}}\\n'
+else
+  printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000046","status":"SUCCESS","response":"second-ok"}}\\n'
+fi
+`);
+    chmodSync(agyWaitThenFast, 0o755);
+    process.env.FLEET_AGY_BIN = agyWaitThenFast;
+    const [r1, r2] = await Promise.all([
+      runAgy({ prompt: 'HOLD_FIRST', cwd: scratch, agent: true }),
+      delay(150).then(() => runAgy({ prompt: 'SECOND_QUEUED', cwd: scratch, agent: true })),
+    ]);
+    assert.equal(r1.result, 'first-ok');
+    assert.equal(r2.result, 'second-ok');
+  } finally {
+    if (savedIdle === undefined) delete process.env.FLEET_AGY_IDLE_TIMEOUT_S; else process.env.FLEET_AGY_IDLE_TIMEOUT_S = savedIdle;
+    if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+    if (savedOrder === undefined) delete process.env.AGENT_FLEET_ORDER_FILE; else process.env.AGENT_FLEET_ORDER_FILE = savedOrder;
+    if (savedRuns === undefined) delete process.env.AGENT_FLEET_RUNS_DIR; else process.env.AGENT_FLEET_RUNS_DIR = savedRuns;
+    if (savedBin === undefined) delete process.env.FLEET_AGY_BIN; else process.env.FLEET_AGY_BIN = savedBin;
+    if (savedMax === undefined) delete process.env.FLEET_AGY_MAX_PARALLEL; else process.env.FLEET_AGY_MAX_PARALLEL = savedMax;
+  }
+  console.log('PASS - 空闲无输出超时（持续有输出长单不被杀、静默才超时、排队期间不计空闲超时）');
+
+  // 5. agy Claude Sonnet / Opus 路由与简写
+  assert.equal(resolveAgyModel('agy-sonnet'), 'claude-sonnet-5-5-high');
+  assert.equal(resolveAgyModel('agy-sonnet', 'low'), 'claude-sonnet-5-5-low');
+  assert.equal(resolveAgyModel('agy-opus'), 'claude-opus-5-5-high');
+  assert.equal(resolveAgyModel('claude-opus-5-5-medium'), 'claude-opus-5-5-medium');
+  assert.equal(resolveAgyModel('gemini-4-neon'), null);
+  assert.equal(executorOf('agy:claude-sonnet-5-5-high'), 'gemini-sub');
+  assert.equal(executorOf('agy:claude-opus-5-5-high'), 'gemini-sub');
+
+  writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
+  const goSonnet = go(['new', 'claude-s', '--to', 'gemini', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', '用 agy Sonnet', '--dry-run']);
+  assert.equal(goSonnet.status, 0, goSonnet.stderr);
+  assert.match(goSonnet.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model claude-sonnet-5-5-high$/m);
+  const goSonnetLow = go(['new', 'claude-sl', '--to', 'gemini', '--model', 'agy-sonnet', '--low', '--auth', 'review', '--action', '只读', '--goal', '低档 Sonnet', '--dry-run']);
+  assert.equal(goSonnetLow.status, 0, goSonnetLow.stderr);
+  assert.match(goSonnetLow.stderr, /--model claude-sonnet-5-5-low/);
+  const goOpusOmitTo = go(['new', 'claude-o', '--model', 'agy-opus', '--auth', 'review', '--action', '只读', '--goal', '省 --to 派 agy Opus', '--dry-run']);
+  assert.equal(goOpusOmitTo.status, 0, goOpusOmitTo.stderr);
+  assert.match(goOpusOmitTo.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model claude-opus-5-5-high$/m);
+  const goOpusRaw = go(['new', 'claude-or', '--to', 'gemini', '--model', 'claude-opus-5-5-medium', '--auth', 'review', '--action', '只读', '--goal', '原生名 Opus', '--dry-run']);
+  assert.equal(goOpusRaw.status, 0, goOpusRaw.stderr);
+  assert.match(goOpusRaw.stderr, /--model claude-opus-5-5-medium/);
+
+  // 实跑 mock agy 验证显式 --model 覆盖 FLEET_AGY_MODEL 并记录 agy:claude-*
+  const claudeCap = join(scratch, 'agy-claude-args');
+  const agyClaudeMock = join(scratch, 'agy-claude-mock');
+  writeFileSync(agyClaudeMock, `#!/bin/sh
+if [ "$1" = conversations ]; then printf 'ID  SIZE\\n'; exit 0; fi
+printf '%s\\n' "$@" > "${claudeCap}"
+printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000055","status":"SUCCESS","response":"agy-claude-ok"}}\\n'
+`);
+  chmodSync(agyClaudeMock, 0o755);
+  const runOpus = spawnSync(process.execPath, [cli, 'copy', '测试 Opus', '--agent-mode', '--model', 'agy-opus', '--attach', '--cwd', scratch], {
+    env: cleanEnv({ FLEET_AGY_BIN: agyClaudeMock, FLEET_AGY_MODEL: 'gemini-4-neon-high' }),
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(runOpus.status, 0, runOpus.stderr);
+  assert.match(readFileSync(claudeCap, 'utf8'), /--model\nclaude-opus-5-5-high/);
+  assert.doesNotMatch(readFileSync(claudeCap, 'utf8'), /gemini-4-neon-high/);
+  console.log('PASS - agy Claude Sonnet/Opus 简写与原生模型路由、覆盖 FLEET_AGY_MODEL 及账本归类 gemini-sub');
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

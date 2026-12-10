@@ -6,7 +6,7 @@
 
 `new` 省略 `--to` 时按[执行者与选人](executors.md)和调遣令自动选人（默认 `agy` 优先，没额度自动落到 `apily-neon --xhigh`，不再自动选 Codex/GPT），覆盖普通不点名任务、前端单 `--stage brief`、独立复核 `--for <原单名>`（一律新会话，不用贵模型，`--risk high|normal` 调档）、快照巡检 `--scene snapshot-patrol`。显式指定可用 `--to gemini|gpt|openai|claude|grok|jev`。执行单可用 `--brief-from <前端单名>` 关联出处。
 
-Gemini `agy` 默认并发 10（`FLEET_AGY_MAX_PARALLEL`，满席位排队并在 `fleet status` 显示 `queued`）、默认 `xhigh`；批量 `--bulk`，文案 `--type copy`；`agy` 停用时自动改走 `apily-neon --xhigh`（独立通道 `apily`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档。显式 `--to gpt` 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）互斥，fast 默认关（`--fast`/`--no-fast`）。Claude 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
+Gemini `agy` 默认并发 20（`FLEET_AGY_MAX_PARALLEL`，满席位排队并在 `fleet status` 显示 `queued`）、默认 `xhigh`、无墙钟硬超时（默认 20 分钟无输出空闲超时，`FLEET_AGY_IDLE_TIMEOUT_S`）；需要 Claude 模型时走 `agy` 的 Claude：`--to gemini --model agy-sonnet` / `--model agy-opus`（或省略 `--to`，亦支持原生名 `claude-sonnet-5-5-{low,medium,high}`、`claude-opus-5-5-{low,medium,high}`）；批量 `--bulk`，文案 `--type copy`；`agy` 停用时自动改走 `apily-neon --xhigh`（独立通道 `apily`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档。显式 `--to gpt` 默认 Terra（`xhigh`），`--sol`（`high`）与 `--astra`（`medium`）互斥，fast 默认关（`--fast`/`--no-fast`）。Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
 
 ## 授权与动作
 

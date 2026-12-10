@@ -13,9 +13,18 @@ import re
 # Neon 默认走 Apily；'gemini' 是 agy 订阅通道。两者同属 --to gemini，靠 model 区分。
 # channel 是调遣令里的独立通道名；Apily 不受 gemini / gemini-sub 停用令影响。
 NEON_ROUTES = ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon')
+AGY_MODEL_ALIASES = {
+    'agy-sonnet': 'claude-sonnet-5-5',
+    'claude-sonnet': 'claude-sonnet-5-5',
+    'agy-opus': 'claude-opus-5-5',
+    'claude-opus': 'claude-opus-5-5',
+}
+AGY_CLAUDE_MODEL_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$')
 CANDIDATES = {
     'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
     'sonnet': {'label': 'Claude Sonnet', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'sonnet'},
+    'agy-sonnet': {'label': 'Claude Sonnet（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-sonnet-5-5-high', 'channel': 'gemini-sub'},
+    'agy-opus': {'label': 'Claude Opus（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-opus-5-5-high', 'channel': 'gemini-sub'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
@@ -37,6 +46,20 @@ PATROL = ('gemini', 'neon', 'sonnet', 'neon-kollab')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
 ESCALATE_AFTER = 2
+
+
+def resolve_agy_model(model, effort=None):
+    """把 agy Claude 简写（agy-sonnet / agy-opus / claude-sonnet / claude-opus）或原生 agy Claude 模型 ID
+    （如 claude-sonnet-5-5-high / claude-opus-5-5-high）解析为 agy CLI 接收的完整模型 ID；其余返回 None。"""
+    raw = str(model or '').strip()
+    if not raw:
+        return None
+    if raw in AGY_MODEL_ALIASES:
+        tier = 'low' if effort == 'low' else 'medium' if effort == 'medium' else 'high'
+        return f'{AGY_MODEL_ALIASES[raw]}-{tier}'
+    if AGY_CLAUDE_MODEL_RE.fullmatch(raw):
+        return raw
+    return None
 
 
 def gateway_route(to, model):
@@ -64,6 +87,9 @@ def identity(meta):
             return tier
         return 'claude-' + tier
     if to == 'gemini':
+        agy_m = resolve_agy_model(meta.get('model'))
+        if agy_m:
+            return 'agy-opus' if agy_m.startswith('claude-opus-') else 'agy-sonnet'
         return 'neon' if meta.get('model') in NEON_ROUTES else 'gemini'
     return to if to in CANDIDATES else None
 

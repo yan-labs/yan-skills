@@ -286,7 +286,8 @@ console.log('fleet media: no-key Kollab fallback OK');
   rmSync(dir, { recursive: true, force: true });
 }
 
-assert.equal(agyTimeout({ taskType: 'research', override: '' }), '3600');
-assert.equal(agyTimeout({ agent: true, taskType: 'work', override: '' }), '3600');
-assert.equal(agyTimeout({ taskType: 'copy', override: '' }), '600');
+assert.equal(agyTimeout({ taskType: 'research', override: '' }), '1200');
+assert.equal(agyTimeout({ agent: true, taskType: 'work', override: '' }), '1200');
+assert.equal(agyTimeout({ taskType: 'copy', override: '' }), '1200');
+assert.equal(agyTimeout({ override: '0' }), '0');
 assert.equal(agyTimeout({ taskType: 'research', override: '42' }), '42');

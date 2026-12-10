@@ -17,9 +17,10 @@
 
 | 执行者 | 通道与派法 | 并发与额度 | 注意事项 |
 |---|---|---|---|
-| Gemini（`agy`） | 省略 `--to` 或 `--to gemini`（订阅 CLI，通道 `gemini-sub`） | 默认并发 10（`FLEET_AGY_MAX_PARALLEL`）；席位满排队并在 `fleet status` 显示 `queued` | 默认主力（编码、文案、复核、巡检、决策）；默认 `xhigh`；额度用尽自动暂停约 5 小时并落到 `apily-neon --xhigh` |
+| Gemini（`agy`） | 省略 `--to` 或 `--to gemini`（订阅 CLI，通道 `gemini-sub`） | 默认并发 20（`FLEET_AGY_MAX_PARALLEL`）；席位满排队并在 `fleet status` 显示 `queued` | 默认主力（编码、文案、复核、巡检、决策）；默认 `xhigh`；无总时长硬超时，20 分钟无输出空闲超时（`FLEET_AGY_IDLE_TIMEOUT_S`）；额度用尽自动暂停约 5 小时并落到 `apily-neon --xhigh` |
+| Claude via `agy`（Sonnet / Opus） | `--to gemini --model agy-sonnet` / `--model agy-opus`（或省略 `--to`，也支持直填 `claude-sonnet-5-5-{low,medium,high}`、`claude-opus-5-5-{low,medium,high}`） | 共用 `agy` 20 并发与 `gemini-sub` 订阅额度 | **需要 Claude 模型时走 `agy` 的 Claude**（零 Claude API 费）；`agy-sonnet`/`agy-opus` 默认映射 `high`（`--low` 映射 `low`）；`fleet status` 记为 `agy:claude-*` |
 | Gemini Neon（Apily） | `--to gemini --model apily-neon --xhigh`（独立通道 `apily`） | 按池容量并发；Apily 账户用量 | `agy` 没额度时的默认兜底（自动带 `--xhigh`）；独立通道不受 `gemini-sub` 停用影响 |
-| Claude（Fable/Opus/Sonnet/Haiku） | MacBook 子代理或 Mini `--to claude --tier <档>` | 订阅 / API | UI 设计与实现走 MacBook Claude 子代理（详见 `~/.agent-fleet/README.md`）；贵模型不做独立复核 |
+| Claude（MacBook 子代理 / API） | MacBook 子代理，或显式 `--to claude --tier <档>` | 订阅 / API | 需要 Claude 模型做后台任务优先走 `agy` 的 Claude；仅需应用内工具时走 MacBook 子代理；贵模型不做独立复核 |
 | Grok / JEV | `--to grok` / `--to jev`（`fleet judge`） | 订阅 / API | 视频、图片与社媒调研用 Grok；结构化判断用 JEV |
 | GPT（Codex / OpenAI API） | `--to gpt` / `--to openai` | 仅显式点名兼容 | 不再进任何自动选人顺位；显式 `--to gpt` 默认 Terra `xhigh`、`--sol` `high` |
 

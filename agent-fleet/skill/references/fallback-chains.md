@@ -5,7 +5,7 @@
 | 信号 | 动作 |
 |---|---|
 | `agy` 额度耗尽（自动暂停约 5 小时） | 调遣令自动停用 `gemini-sub`，新派单自动落到 Apily Neon（`--model apily-neon --xhigh`）；在途失败单用 `fleet-go relaunch` 改走 Apily Neon |
-| 容量不足或并发满 | `agy` 默认并发 10（`FLEET_AGY_MAX_PARALLEL`）；席位满时自动排队、打明确提示并在 `fleet status` 显示 `queued`，急单可改派 `--to gemini --model apily-neon --xhigh` |
+| 容量不足或并发满 | `agy` 默认并发 20（`FLEET_AGY_MAX_PARALLEL`）；席位满时自动排队、打明确提示并在 `fleet status` 显示 `queued`，急单可改派 `--to gemini --model apily-neon --xhigh` |
 | 402 与限流 | 先区分账户额度、模型过载、请求预算和并发限制。额度更新写调遣令，短时限流按通道容量处理 |
 | 应用内代理后台失败 | 检查最后的证据和产物。原会话恢复后可用 `SendMessage` 接续 |
 | 必需工具不可用 | 换能取得同等证据的通道，否则按实际缺口交回 |
