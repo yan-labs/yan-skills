@@ -153,10 +153,19 @@ def write_lease_record(fd, record):
     os.ftruncate(fd, len(data))
 
 
+# The supervisor outlives a SIGKILLed caller (it is re-parented, not signalled), so a hung
+# command would keep its lease forever. Poll the parent and stop the command when it is gone.
+# FLEET_HEAVY_KEEP_ORPHAN=1 opts out for commands deliberately started detached.
+ORPHAN_POLL_SECONDS = 2.0
+ORPHAN_GRACE_SECONDS = 15.0
+
+
 def run_heavy_with_lease(fd, command, owner):
     # The supervisor alone owns the flock. A subprocess that starts a daemon
     # cannot keep the slot locked once the foreground command has exited.
     child = None
+    parent = os.getppid()
+    keep_orphan = os.environ.get('FLEET_HEAVY_KEEP_ORPHAN') == '1'
     interrupted = None
     code = 1
     def forward(signum, _frame):
@@ -173,7 +182,25 @@ def run_heavy_with_lease(fd, command, owner):
         child = subprocess.Popen(command, start_new_session=True, close_fds=True)
         if interrupted is not None:
             forward(interrupted, None)
-        code = child.wait()
+        while True:
+            try:
+                code = child.wait(timeout=ORPHAN_POLL_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                if keep_orphan or os.getppid() == parent:
+                    continue
+                print('[fleet heavy] caller exited; stopping the orphaned command and releasing the lease',
+                      file=sys.stderr, flush=True)
+                forward(signal.SIGTERM, None)
+                try:
+                    code = child.wait(timeout=ORPHAN_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    code = child.wait()
+                break
         return 128 - code if code < 0 else code
     finally:
         try:

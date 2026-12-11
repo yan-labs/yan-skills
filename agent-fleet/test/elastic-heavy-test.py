@@ -137,6 +137,73 @@ class ElasticHeavyTests(unittest.TestCase):
                 proc.terminate()
                 proc.wait(timeout=5)
 
+    def _spawn_supervisor_under_parent(self, env=None):
+        """Parent P starts supervisor S (lease heavy-1, payload sleeps 60s); returns (P, S pid, payload pid file)."""
+        ready, pids = mod.ROOT / 'ready', mod.ROOT / 'pids.json'
+        launcher = ('import runpy, pathlib, sys; '
+                    'm=runpy.run_path(sys.argv[1]); '
+                    'g=m["run_heavy_with_lease"].__globals__; g["ROOT"]=pathlib.Path(sys.argv[2]); g["ORPHAN_POLL_SECONDS"]=0.1; g["ORPHAN_GRACE_SECONDS"]=5; '
+                    'fd=m["try_lease"]("heavy-1"); '
+                    'sys.exit(m["run_heavy_with_lease"](fd, [sys.executable,"-c",sys.argv[3],sys.argv[4]], {"command":"fixture"}))')
+        payload = ('import json, os, pathlib, sys, time; '
+                   'pathlib.Path(sys.argv[1]).write_text(json.dumps({"payload": os.getpid(), "supervisor": os.getppid()})); '
+                   'time.sleep(60)')
+        parent = ('import subprocess, sys; '
+                  'subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5]]); '
+                  'import time; time.sleep(60)')
+        proc = subprocess.Popen([sys.executable, '-c', parent, launcher, str(path), str(mod.ROOT), payload, str(pids)],
+                                env={**os.environ, **(env or {})})
+        import time
+        deadline = time.monotonic() + 10
+        while not pids.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(pids.exists())
+        info = json.loads(pids.read_text())
+        return proc, info['supervisor'], info['payload']
+
+    def _alive(self, pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    def test_orphaned_supervisor_stops_command_and_releases_lease(self):
+        import time
+        proc, supervisor, payload = self._spawn_supervisor_under_parent()
+        try:
+            self.assertEqual(mod.active_leases(), [1])
+            proc.kill()
+            proc.wait(timeout=5)
+            deadline = time.monotonic() + 10
+            while (self._alive(supervisor) or self._alive(payload)) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(self._alive(supervisor))
+            self.assertFalse(self._alive(payload))
+            self.assertEqual(mod.active_leases(), [])
+            record = json.loads((mod.ROOT / 'heavy-1').read_text())
+            self.assertEqual(record['exitCode'], 143)
+            self.assertEqual(record['status'], 'failed')
+        finally:
+            for pid in (supervisor, payload):
+                if self._alive(pid): os.kill(pid, signal.SIGKILL)
+            if proc.poll() is None: proc.kill()
+
+    def test_keep_orphan_opt_out_keeps_command_running(self):
+        import time
+        proc, supervisor, payload = self._spawn_supervisor_under_parent({'FLEET_HEAVY_KEEP_ORPHAN': '1'})
+        try:
+            proc.kill()
+            proc.wait(timeout=5)
+            time.sleep(1.0)
+            self.assertTrue(self._alive(supervisor))
+            self.assertTrue(self._alive(payload))
+            self.assertEqual(mod.active_leases(), [1])
+        finally:
+            for pid in (supervisor, payload):
+                if self._alive(pid): os.kill(pid, signal.SIGKILL)
+            if proc.poll() is None: proc.kill()
+
     def test_capacity_metrics(self):
         for cpu, pressure, paging, expected in [
             (30, 1, 0, True), (84, 1, 99, True), (85, 1, 0, False),
