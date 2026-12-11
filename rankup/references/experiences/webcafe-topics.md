@@ -52,7 +52,7 @@
 
 ## 六、收录与下线
 
-- **GSC 请求编入索引**每日约 10 条配额，默认只交 sitemap，重点页按需跑 `scripts/gsc-request-indexing.mjs`（见 [`search-platforms.md`](../search-platforms.md)）。
+- **GSC 请求编入索引**是账号级滚动 24 小时配额（实测约 6–7 条），默认只交 sitemap，重点页按需入全机队列 `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 自动走队列，见 [`search-platforms.md`](../search-platforms.md)）。
 - **Cloudflare Crawler Hints**（缓存 → 配置）可加速 Bing/Yandex/DDG/Brave 抓取，与 IndexNow 并存。
 - **主动下线页面用 410**（明确告诉搜索引擎已主动撤除，区别于 404 疑似出错）。
 

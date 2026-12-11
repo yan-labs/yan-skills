@@ -4,6 +4,26 @@
  * Console「网址检查」工具里逐个 URL 检查索引状态，未收录的点「请求编入索引」，
  * 一条命令跑完，配额用尽自动停、记断点、下次续跑。
  *
+ * ── 2026-12-11 起：默认走全机统一队列（先读这一段）────────────────────
+ * 「请求编入索引」的额度是 Google 账号级的滚动 24 小时硬配额，不是每个任务线各一份。
+ * 几条任务线各自直接跑本脚本会互相抢额度、还容易触发反滥用限流，所以现在**全机只有一个
+ * 队列、一个消费者**（`lib-gsc-queue.mjs` / `gsc-queue.mjs`，用法见
+ * `references/search-platforms.md`「GSC 请求编入索引：全机统一队列」）。
+ * 本脚本的调用方式、参数、`--state` 文件、退出码照旧能用，但行为变成：
+ *   1. 把本次要处理的 URL 放进全机队列（带站点、来源、优先级；同一地址已在队列里就合并）；
+ *   2. 顺带推进一轮消费：由队列按**全局优先级**和额度窗口挑页面，不一定先轮到你的；
+ *      提交前先用 Search Console API 零配额 inspect，已收录的直接出队；撞限就停到下个窗口；
+ *   3. 把你这批 URL 当前的结局写回你的 `--state` 文件（requested / indexed / quota-stopped /
+ *      failed；还在排队的写 quota-stopped 或 queued，下次运行会重新入队，不会丢）。
+ * 退出码：0 全部处理完；1 至少一条失败；2 还有 URL 在排队（额度窗口没开 / 别的消费者在跑）。
+ * 新增参数：`--source <名>`（来源，缺省取 GSC_QUEUE_SOURCE 或「目录名:状态文件名」）、
+ * `--priority <urgent|high|normal|low|0-100>`、`--no-drain`（只入队不消费）。
+ * `--request-indexed` 在队列模式下不生效（已收录的页面一律出队，不占额度）；
+ * `--force` 只忽略你的状态文件里的旧记录，不会绕过队列的「近期已请求过不重复提交」。
+ * 真正驱动浏览器的是下面「worker 模式」：只有队列消费者（持 drain.lock 令牌，环境变量
+ * GSC_QUEUE_WORKER_TOKEN）起的子进程才会进入；没有有效令牌时本脚本一律走上面的队列路径、
+ * 不会起浏览器——想绕开队列直接提交是走不通的，这是故意的。
+ *
  * 驱动用户已登录的浏览器（走 opencli），不需要 API key 或 OAuth——GSC 没有公开的
  * 「请求编入索引」API，这一步官方就只给了 UI。
  *
@@ -160,10 +180,14 @@
 import { execSync } from "node:child_process"
 import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs"
 import { realpath } from "node:fs/promises"
-import { dirname, resolve as resolvePath } from "node:path"
+import { basename, dirname, resolve as resolvePath } from "node:path"
 import { pathToFileURL } from "node:url"
 import { newEvidenceDir, captureScene, writeManifest, sessionSuffix } from "./lib-scene.mjs"
 import { unwrapOpencliEval } from "./lib-opencli-envelope.mjs"
+import {
+  queueDir, enqueue, loadState as loadQueueState, windowStats, drainReal, explainStop, queueSnapshot, renderStatus,
+  verifyWorkerToken, parsePriority, fmtLocal, fmtRel,
+} from "./lib-gsc-queue.mjs"
 
 /* ── 参数（延到 main() 里解析，见文件末尾的 invokedAsScript 守卫：
  * 纯函数导出给测试 import 时不能触发真的参数校验/浏览器调用） ────── */
@@ -180,11 +204,18 @@ let requestIndexed = false
 let lang = "auto"
 let dryRun = false
 let positionalUrls = []
+// 队列模式参数（worker 模式忽略）
+let queueSource = null
+let queuePriority = null
+let noDrain = false
 
 function parseArgs(argv) {
   if (argv.includes("-h") || argv.includes("--help")) { usage(); process.exit(0) }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
+    if (a === "--source" && argv[i + 1]) { queueSource = argv[++i]; continue }
+    if (a === "--priority" && argv[i + 1]) { queuePriority = argv[++i]; continue }
+    if (a === "--no-drain") { noDrain = true; continue }
     if ((a === "--property" || a === "--site") && argv[i + 1]) { property = argv[++i]; continue }
     if (a === "--sitemap" && argv[i + 1]) { sitemapUrl = argv[++i]; continue }
     if (a === "--urls" && argv[i + 1]) { urlsFile = argv[++i]; continue }
@@ -216,8 +247,11 @@ function usage() {
   node gsc-request-indexing.mjs --property sc-domain:example.com <url1> <url2> ...
   node gsc-request-indexing.mjs --help
 
+队列模式参数：--source <来源名>  --priority <urgent|high|normal|low|0-100>  --no-drain（只入队）
+全机队列的查看与管理：node gsc-queue.mjs status
+
 这是默认流程之外的可选加速工具——默认 GSC 只提交 sitemap，不逐页催收录，见
-references/search-platforms.md。离线测试见 tests/gsc-request-indexing.test.mjs（node --test）。`)
+references/search-platforms.md。离线测试见 tests/gsc-request-indexing.test.mjs、tests/gsc-queue.test.mjs（node --test）。`)
 }
 
 /* ── 纯函数：sitemap 解析、断点过滤、文案候选、shell 转义、匹配算法
@@ -591,26 +625,128 @@ const REQUEST_RESULT_TIMEOUT_MS = 150_000 // 官方文档说实时测试通常 1
 const VERDICT_TIMEOUT_MS = 90_000
 const SEARCH_OPTION_TIMEOUT_MS = 8_000
 
-/* ── 执行 ──────────────────────────────────────────────────────── */
-async function main() {
-  parseArgs(process.argv.slice(2))
-
-  let allUrls = [...positionalUrls]
+/** 汇总本次要处理的 URL：位置参数 + --urls 文件 + --sitemap，去重。 */
+async function gatherUrls() {
+  let all = [...positionalUrls]
   if (urlsFile) {
     if (!existsSync(urlsFile)) { console.error(`文件不存在: ${urlsFile}`); process.exit(1) }
     for (const line of readFileSync(urlsFile, "utf8").split("\n")) {
       const t = line.trim()
-      if (t && !t.startsWith("#")) allUrls.push(t)
+      if (t && !t.startsWith("#")) all.push(t)
     }
   }
   if (sitemapUrl) {
     console.log(`解析 sitemap: ${sitemapUrl}`)
     const { urls, sitemapsVisited } = await collectSitemapUrls(sitemapUrl)
     console.log(`共展开 ${sitemapsVisited.length} 个 sitemap 文件，得到 ${urls.length} 条去重后的 URL\n`)
-    allUrls.push(...urls)
+    all.push(...urls)
   }
-  allUrls = [...new Set(allUrls)]
-  if (allUrls.length === 0) { console.error("没有 URL 可处理。"); process.exit(1) }
+  all = [...new Set(all)]
+  if (all.length === 0) { console.error("没有 URL 可处理。"); process.exit(1) }
+  return all
+}
+
+/**
+ * 一个 URL 在队列里的当前结局 → 老状态文件的一条记录（老调用方读 `--state` 的约定不变）。
+ * 还在排队的写 quota-stopped（额度/闸门导致）或 queued（别的消费者在跑 / 只入队）。
+ * `runStartMs` 之后才产生的失败才算本次失败，更早留下的 lastError 只当排队备注。
+ */
+export function legacyRecordFor(entry, stats, { runStartMs = 0, now = Date.now() } = {}) {
+  const at = new Date(now).toISOString()
+  if (!entry) return { status: "failed", checkedAt: at, error: "not-in-queue", via: "gsc-queue" }
+  if (entry.status === "requested") return { status: "requested", checkedAt: entry.requestedAt ?? at, via: "gsc-queue" }
+  if (entry.status === "indexed") return { status: "indexed", checkedAt: entry.indexedAt ?? at, via: "gsc-queue" }
+  if (entry.status === "failed") return { status: "failed", checkedAt: at, error: entry.lastError ?? "failed", via: "gsc-queue" }
+  const failedThisRun = entry.lastError && entry.lastError !== "quota" && Date.parse(entry.updatedAt ?? 0) >= runStartMs
+  if (failedThisRun) return { status: "failed", checkedAt: at, error: entry.lastError, queued: true, via: "gsc-queue" }
+  if (stats.blocked || stats.remaining <= 0 || entry.lastError === "quota") return { status: "quota-stopped", checkedAt: at, queued: true, via: "gsc-queue" }
+  return { status: "queued", checkedAt: at, queued: true, via: "gsc-queue" }
+}
+
+/* ── 队列模式（默认）：入队 → 顺带消费一轮 → 把结局写回老状态文件 ──────────── */
+async function runViaQueue() {
+  const allUrls = await gatherUrls()
+  const legacy = loadState(statePath)
+  if (!legacy.property) legacy.property = property
+  const pending = filterPending(allUrls, legacy, { force })
+  const skippedAlready = allUrls.length - pending.length
+  const todo = limit ? pending.slice(0, limit) : pending
+  const dir = queueDir()
+  const src = queueSource ?? process.env.GSC_QUEUE_SOURCE ?? `${basename(process.cwd())}:${basename(statePath, ".json")}`
+  let priority
+  try { priority = parsePriority(queuePriority) } catch (e) { console.error(`错误：${e.message}`); process.exit(1) }
+
+  console.log(`GSC 请求编入索引（走全机统一队列）`)
+  console.log(`  资源: ${property}`)
+  console.log(`  URL 总数: ${allUrls.length}（状态文件里已 indexed/requested 跳过 ${skippedAlready} 条）`)
+  console.log(`  本次入队: ${todo.length}${limit ? `（--limit ${limit}）` : ""}`)
+  console.log(`  来源: ${src}  优先级: ${priority}`)
+  console.log(`  队列: ${dir}`)
+  console.log(`  状态文件: ${resolvePath(statePath)}`)
+  if (requestIndexed) console.log("  注意：--request-indexed 在队列模式下不生效，已收录的页面一律出队、不占额度。")
+  console.log()
+
+  if (dryRun) {
+    console.log("dry-run 模式，只演练：不入队、不消费。本次会入队的 URL：")
+    todo.forEach((u, i) => console.log(`  [${i + 1}] ${u}  老状态: ${legacy.urls[u]?.status ?? "(无)"}`))
+    console.log()
+    console.log(renderStatus(queueSnapshot(dir), { rows: 10 }))
+    process.exit(0)
+  }
+  if (todo.length === 0) {
+    console.log("没有待处理的 URL（全部已 indexed/requested，或 --limit 为 0 覆盖后为空）。")
+    process.exit(0)
+  }
+
+  const runStartMs = Date.now()
+  const added = await enqueue(dir, todo.map((url) => ({ url, property })), { source: src, priority })
+  const n = (a) => added.filter((r) => r.action === a).length
+  console.log(`入队：新增 ${n("added")}，合并到已有待办 ${n("merged")}，重新入队 ${n("requeued")}，近期已处理跳过 ${n("skipped")}，出错 ${n("error")}`)
+
+  let summary = { status: "skipped", stopReason: "no-drain", requested: [], indexed: [], failed: [], stats: null }
+  if (!noDrain) summary = await drainReal({ dir, log: console.log, driverArgs: lang !== "auto" ? ["--lang", lang] : [] })
+
+  const st = loadQueueState(dir)
+  const stats = windowStats(st, Date.now())
+  const counts = { indexed: 0, requested: 0, queued: 0, failed: 0 }
+  todo.forEach((url, i) => {
+    const r = added[i]
+    let rec
+    if (r.action === "error") rec = { status: "failed", checkedAt: new Date().toISOString(), error: r.reason, via: "gsc-queue" }
+    else rec = legacyRecordFor(st.entries[r.url], stats, { runStartMs })
+    legacy.urls[url] = rec
+    if (rec.status === "indexed") counts.indexed++
+    else if (rec.status === "requested") counts.requested++
+    else if (rec.status === "failed") counts.failed++
+    else counts.queued++
+  })
+  saveState(statePath, legacy)
+
+  console.log(`\n─── 结果 ───`)
+  console.log(`已收录跳过: ${counts.indexed}  已请求: ${counts.requested}  仍在排队: ${counts.queued}  失败: ${counts.failed}`)
+  for (const url of todo) {
+    const rec = legacy.urls[url]
+    if (rec.status === "failed") console.log(`  失败 ${url}: ${rec.error}`)
+    else if (rec.status === "quota-stopped" || rec.status === "queued") console.log(`  排队 ${url}`)
+  }
+  if (counts.queued > 0 || summary.status === "busy") {
+    const when = stats.canSubmit ? "窗口现在开着，下次调用会继续" : `最早 ${fmtLocal(stats.openAt)}（${fmtRel(stats.openAt, Date.now())}）`
+    const why = summary.status === "skipped" ? "只入队，没有消费" : explainStop({ ...summary, stats }, Date.now())
+    console.log(`排队的页面留在全机队列里，不会丢：${why}；${when}`)
+  }
+  if (skippedAlready > 0) console.log(`另有 ${skippedAlready} 条 URL 在状态文件里已是 indexed/requested，本次未处理（用 --force 可强制重查）。`)
+  if (pending.length > todo.length) console.log(`还有 ${pending.length - todo.length} 条待处理 URL 未在本次 --limit 内，下次不加 --limit 或调大即可续跑。`)
+  console.log(`\n状态文件: ${resolvePath(statePath)}`)
+  console.log(`查看全机队列: node ${resolvePath(dirname(process.argv[1]), "gsc-queue.mjs")} status`)
+  process.exitCode = counts.failed > 0 ? 1 : (counts.queued > 0 ? 2 : 0)
+}
+
+/* ── 执行（worker 模式：只有队列消费者带着有效令牌才能走到这里）─────────── */
+async function main() {
+  parseArgs(process.argv.slice(2))
+  if (!verifyWorkerToken(process.env)) return runViaQueue()
+
+  const allUrls = await gatherUrls()
 
   const state = loadState(statePath)
   if (!state.property) state.property = property

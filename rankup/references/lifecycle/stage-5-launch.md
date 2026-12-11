@@ -237,8 +237,8 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
     **默认不对任何 URL（含首页）手工走 GSC「网址检查 → 请求编入索引」**：sitemap 已经是标准的
     「通知有新内容」机制，收录进度默认看 sitemap 报告与覆盖率，不逐页催收录，理由见
     [`search-platforms.md`](../search-platforms.md)「GSC 默认只提交 sitemap，请求编入索引是可选
-    加速工具」。域名有前世、急需覆盖旧记忆时，用 `scripts/gsc-request-indexing.mjs` 一条命令
-    跑（受配额限制、自动断点续跑），**不要 agent 手工逐页点击**。
+    加速工具」。域名有前世、急需覆盖旧记忆时，用 `scripts/gsc-queue.mjs add` 一条命令
+    入全机队列（账号级配额由队列统一排队、自动停在窗口边界），**不要 agent 手工逐页点击或绕开队列**。
     Bing 侧不受影响，仍可视需要用「URL 提交」（不同平台，流程不变）。
 30. 按 [IndexNow 操作](../search-platforms.md#12-indexnow) 完成首次推送与上线后 sitemap 收尾。
 31. 按同一入口接好每条实际部署路径；Workers Builds 部署命令同样要带 IndexNow，完成实际配置与日志回读。

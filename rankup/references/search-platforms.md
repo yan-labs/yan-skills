@@ -63,12 +63,38 @@ pnpm exec wrangler deploy --config dist/server/wrangler.json && node scripts/ind
 
 - **只读取数优先走 Search Console API**（`scripts/gsc-api.mjs`，零依赖，默认读 `~/.config/gsc-api/oauth.json` 或 `~/.config/gsc-api/sa.json`，支持 `sites` / `query` / `ai` / `sitemaps` / `inspect`）：普通搜索效果按 `query,page,date,country,device` 自动翻页不截断；生成式 AI 效果（`scope: generativeAi`，数据自 2026-05-18 起）返回点击、展示与 CTR（无 `query` 与 `position` 维度），无行记「无数据」不写 0。
 - **浏览器兜底**：仅在无 API 凭据或需核对界面专属视图时回退 `scripts/gsc-export.mjs` / `scripts/gsc-daily-readback.mjs` / `webmaster-sitemap.mjs gsc status`。
-- **写操作仍走浏览器**：提交 sitemap 用 `scripts/webmaster-sitemap.mjs gsc submit`、请求编入索引（可选）用 `scripts/gsc-request-indexing.mjs`、移除网址用 `scripts/gsc-remove-urls.mjs`、添加只读用户用 `scripts/gsc-add-user.mjs`。
+- **写操作仍走浏览器**：提交 sitemap 用 `scripts/webmaster-sitemap.mjs gsc submit`、请求编入索引（可选）一律先入全机队列 `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 自动走队列，见下节）、移除网址用 `scripts/gsc-remove-urls.mjs`、添加只读用户用 `scripts/gsc-add-user.mjs`。
 
 ### GSC 索引与 Bing 主动提交
 
-- **GSC 默认只到「验证 + 提交 sitemap」为止**，不逐页手工点「请求编入索引」（配额约 10 条/天，且「已抓取但未编入索引」是内容问题，重复提交无效）。确需催收录（域名有旧站历史或重点页久未抓）时，只用 `scripts/gsc-request-indexing.mjs`（带断点续跑与配额自动停），禁止手工逐页点。
+- **GSC 默认只到「验证 + 提交 sitemap」为止**，不逐页手工点「请求编入索引」（额度是账号级的，见下节；且「已抓取但未编入索引」是内容问题，重复提交无效）。确需催收录（域名有旧站历史或重点页久未抓）时，只用 `scripts/gsc-queue.mjs add`（或老入口 `scripts/gsc-request-indexing.mjs`），禁止手工逐页点、禁止绕开队列直接起浏览器提交。
+- **GSC 请求编入索引：全机统一队列**见下一小节，用法只写在那里。
 - **Bing URL Submission**（每次 ≤10 条）可按需使用；注意输入框是 React 控件，自动化设值需走 `HTMLTextAreaElement.prototype.value` setter 再派发 `input` 事件。
+
+### GSC 请求编入索引：全机统一队列
+
+「请求编入索引」的额度是 **Google 账号级的滚动 24 小时硬配额**（后端返回 RESOURCE_EXHAUSTED，页面文案含「配额」），不是每站、每任务线各一份；实测同一窗口内约能收 6–7 条（缺省按 6 条算，`gsc-queue.mjs set-limit <n>` 改）。几条任务线各自直接跑脚本会互相抢额度，重要页面反而没交上；高频还会触发反滥用限流（后端 PERMISSION_DENIED，页面上是「提交您的索引编制请求时出现了问题」）。所以**全机只有一个队列、一个消费者**：
+
+```bash
+# 入队（来源填任务线名；优先级 urgent/high/normal/low 或 0–100，缺省 normal；同一地址重复入队合并、优先级取大）
+node <rankup-skill-dir>/scripts/gsc-queue.mjs add --property sc-domain:example.com --source <任务线名> --priority high <url...>
+node <rankup-skill-dir>/scripts/gsc-queue.mjs add --property sc-domain:example.com --sitemap https://example.com/sitemap.xml
+node <rankup-skill-dir>/scripts/gsc-queue.mjs add --from-json items.json   # [{url, property?, priority?, source?, note?}]；不给 property 按已验证资源推断
+# 一条命令看全貌：队列内容（按提交顺序）、滚动 24 小时已用额度、下个窗口何时开、消费者忙不忙、近期账本
+node <rankup-skill-dir>/scripts/gsc-queue.mjs status [--json]
+# 消费一轮（add 默认会顺带跑一轮；窗口没开就只入队）
+node <rankup-skill-dir>/scripts/gsc-queue.mjs drain [--dry-run] [--max N]
+# 管理
+node <rankup-skill-dir>/scripts/gsc-queue.mjs remove|retry <url...>        # 拿掉 / failed 的重新入队
+node <rankup-skill-dir>/scripts/gsc-queue.mjs record --url <u> --at <ISO时间> [--property p] [--source s]   # 补记队列之外已提交的（占额度）
+node <rankup-skill-dir>/scripts/gsc-queue.mjs import-state <旧--state文件...>   # 老状态文件里近期 requested 的补进账本与去重历史
+```
+
+- **老入口照旧能用**：`gsc-request-indexing.mjs` 的参数、`--state` 文件与退出码（0 全处理完 / 1 有失败 / 2 还在排队）不变，内部改为「入队 → 顺带消费一轮 → 把你这批 URL 的结局写回 `--state`」；另有 `--source`、`--priority`、`--no-drain`。消费按**全局优先级**挑页面，不一定先轮到调用方自己的；没轮到的留在队列里，不会丢，也不用再调。
+- **消费规则**：同一时刻只有一个消费者（`drain.lock`，持有者进程死了或 15 分钟没心跳即可接管）；浏览器 worker 只认消费者的令牌（环境变量 `GSC_QUEUE_WORKER_TOKEN`，持锁期间有效），没有有效令牌时 `gsc-request-indexing.mjs` 一律走队列路径、不会起浏览器。提交前先用 Search Console API 零配额 `inspect`，已收录（PASS）的直接出队不占额度；窗口已满或闸门关着时不碰浏览器，只顺手 inspect 清理已收录的待办。撞配额（RESOURCE_EXHAUSTED）闸门关到账本里最早一条滚出窗口之后；遇限流（PERMISSION_DENIED）冷却 30 分钟，都不计失败次数；普通失败按次数退避，累计 4 次转 `failed`，需要 `retry`。已请求过的地址 14 天内不会重新入队（重复请求不改队列顺序，只白费额度）。
+- **不加常驻监控**：消费靠任何任务线调用时顺带推进。要在窗口开启的时刻点名消费，看 `status` 的「最早可提交时间」，到点跑一次 `drain`（一次性的定时步骤即可）。
+- **账本要如实**：只有消费者记账。队列之外交过的请求（手工、别的工具）必须用 `record` 补记，否则队列会以为还有名额而撞限；撞限时闸门按账本推算，账本为空则先停 6 小时。
+- **位置与排错**：队列与账本在 `~/.rankup/state/gsc-queue/queue.json`（机器级运行状态，不进 Git；`GSC_QUEUE_DIR` 或 `RANKUP_HOME` 可改；只在跑浏览器的那台机器上有一份）；临时文件在 `/tmp/gsc-queue/`，每轮结束即清。队列文件损坏时不会自动重置，需人工检查。API 不可用时设 `GSC_QUEUE_NO_INSPECT=1` 或加 `--no-inspect`，只靠浏览器侧核对。离线测试：`node --test tests/gsc-queue.test.mjs`。
 
 ## 6. 提交 sitemap
 
