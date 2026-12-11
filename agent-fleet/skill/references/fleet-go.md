@@ -62,3 +62,5 @@ fleet-go review record --repo <owner/repo> --pr <号> --head <40位SHA> --report
 ```
 
 校验项：非 fleet 任务环境调用、`--reviewer` 匹配 `^(opus|sonnet|fable|haiku)-subagent$`、`--for` 与 `--no-maker <理由>` 二选一（`--for` 校验异执行者）、报告在 `~/.agent-fleet/reports/` 下无越界软链、含 `## 结论` 与唯一匹配的 `Gate-Review`/`Website-Gate-Review` 行、且 `gh pr view` 的 PR 头等于 `--head`；计算报告 SHA-256 写入 `reportSha256`。
+
+maker 是 Claude 子代理（Agent 工具起的单，没有 fleet run 或 brief）时 `--for` 查不到记录，改成 `--for <任务名> --maker-executor <opus|sonnet|fable|haiku>-subagent`：按声明的执行者登记，同样拒绝与复核者同家族，并拒绝把 maker 自己的报告（`<任务名>.md`）当复核报告；已有 fleet 记录时以记录为准，声明与记录冲突直接拒绝。记录里 `makerSource` 为 `declared-subagent`，`forRunId` 为空。`--no-maker <理由>` 只留给确实没有可指认 maker 的情形。`--for` 命中 fleet maker 且它有未答的 `review` 信号时，登记后会自动答复并唤醒（回执见 `autoReply`），不必再手动 `fleet say --ask`。
