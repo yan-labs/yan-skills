@@ -137,7 +137,7 @@ class ElasticHeavyTests(unittest.TestCase):
                 proc.terminate()
                 proc.wait(timeout=5)
 
-    def _spawn_supervisor_under_parent(self, env=None):
+    def _spawn_supervisor_under_parent(self, env=None, stderr=None):
         """Parent P starts supervisor S (lease heavy-1, payload sleeps 60s); returns (P, S pid, payload pid file)."""
         ready, pids = mod.ROOT / 'ready', mod.ROOT / 'pids.json'
         launcher = ('import runpy, pathlib, sys; '
@@ -152,7 +152,7 @@ class ElasticHeavyTests(unittest.TestCase):
                   'subprocess.Popen([sys.executable,"-c",sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5]]); '
                   'import time; time.sleep(60)')
         proc = subprocess.Popen([sys.executable, '-c', parent, launcher, str(path), str(mod.ROOT), payload, str(pids)],
-                                env={**os.environ, **(env or {})})
+                                env={**os.environ, **(env or {})}, stderr=stderr)
         import time
         deadline = time.monotonic() + 10
         while not pids.exists() and time.monotonic() < deadline:
@@ -170,7 +170,12 @@ class ElasticHeavyTests(unittest.TestCase):
 
     def test_orphaned_supervisor_stops_command_and_releases_lease(self):
         import time
-        proc, supervisor, payload = self._spawn_supervisor_under_parent()
+        # The caller's stderr pipe dies with it, so the notice itself must not abort the cleanup.
+        reader, writer = os.pipe()
+        proc, supervisor, payload = self._spawn_supervisor_under_parent(
+            {'FLEET_HEAVY_STOP_ORPHAN': '1'}, stderr=writer)
+        os.close(writer)
+        os.close(reader)
         try:
             self.assertEqual(mod.active_leases(), [1])
             proc.kill()
@@ -189,17 +194,38 @@ class ElasticHeavyTests(unittest.TestCase):
                 if self._alive(pid): os.kill(pid, signal.SIGKILL)
             if proc.poll() is None: proc.kill()
 
-    def test_keep_orphan_opt_out_keeps_command_running(self):
+    def test_orphaned_command_keeps_running_and_frees_the_lease(self):
         import time
-        proc, supervisor, payload = self._spawn_supervisor_under_parent({'FLEET_HEAVY_KEEP_ORPHAN': '1'})
+        reader, writer = os.pipe()
+        proc, supervisor, payload = self._spawn_supervisor_under_parent(stderr=writer)
+        os.close(writer)
+        os.close(reader)
+        fd = None
         try:
+            self.assertEqual(mod.active_leases(), [1])
             proc.kill()
             proc.wait(timeout=5)
+            deadline = time.monotonic() + 10
+            while mod.active_leases() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(mod.active_leases(), [])
+            self.assertEqual(json.loads((mod.ROOT / 'heavy-1').read_text())['status'], 'orphaned')
             time.sleep(1.0)
             self.assertTrue(self._alive(supervisor))
             self.assertTrue(self._alive(payload))
+            # The next owner of the slot keeps its record and its lock when the orphan ends.
+            fd = mod.try_lease('heavy-1')
+            self.assertIsNotNone(fd)
+            mod.write_lease_record(fd, {'pid': 1, 'status': 'running'})
+            os.kill(payload, signal.SIGKILL)
+            deadline = time.monotonic() + 10
+            while self._alive(supervisor) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(self._alive(supervisor))
+            self.assertEqual(json.loads((mod.ROOT / 'heavy-1').read_text()), {'pid': 1, 'status': 'running'})
             self.assertEqual(mod.active_leases(), [1])
         finally:
+            if fd is not None: os.close(fd)
             for pid in (supervisor, payload):
                 if self._alive(pid): os.kill(pid, signal.SIGKILL)
             if proc.poll() is None: proc.kill()

@@ -153,9 +153,11 @@ def write_lease_record(fd, record):
     os.ftruncate(fd, len(data))
 
 
-# The supervisor outlives a SIGKILLed caller (it is re-parented, not signalled), so a hung
-# command would keep its lease forever. Poll the parent and stop the command when it is gone.
-# FLEET_HEAVY_KEEP_ORPHAN=1 opts out for commands deliberately started detached.
+# The supervisor outlives its caller (it is re-parented, not signalled), so a hung command
+# would keep its lease forever. Poll the parent and release the lease when it is gone.
+# A vanished caller does not mean unwanted work: `nohup ... &`, dropped ssh sessions and
+# background dev servers all look the same, so the command keeps running by default.
+# FLEET_HEAVY_STOP_ORPHAN=1 opts in to stopping it as well.
 ORPHAN_POLL_SECONDS = 2.0
 ORPHAN_GRACE_SECONDS = 15.0
 
@@ -165,7 +167,7 @@ def run_heavy_with_lease(fd, command, owner):
     # cannot keep the slot locked once the foreground command has exited.
     child = None
     parent = os.getppid()
-    keep_orphan = os.environ.get('FLEET_HEAVY_KEEP_ORPHAN') == '1'
+    stop_orphan = os.environ.get('FLEET_HEAVY_STOP_ORPHAN') == '1'
     interrupted = None
     code = 1
     def forward(signum, _frame):
@@ -187,10 +189,19 @@ def run_heavy_with_lease(fd, command, owner):
                 code = child.wait(timeout=ORPHAN_POLL_SECONDS)
                 break
             except subprocess.TimeoutExpired:
-                if keep_orphan or os.getppid() == parent:
+                if os.getppid() == parent:
                     continue
-                print('[fleet heavy] caller exited; stopping the orphaned command and releasing the lease',
-                      file=sys.stderr, flush=True)
+                try:
+                    print('[fleet heavy] caller exited; releasing the lease, command '
+                          + ('stopped' if stop_orphan else 'keeps running'), file=sys.stderr, flush=True)
+                except OSError:
+                    pass  # The caller's pipe is usually gone too.
+                if not stop_orphan:
+                    write_lease_record(fd, {**owner, 'status': 'orphaned', 'releasedAt': time.time()})
+                    os.close(fd)
+                    fd = None  # Another job may own the slot now; never touch its record.
+                    code = child.wait()
+                    break
                 forward(signal.SIGTERM, None)
                 try:
                     code = child.wait(timeout=ORPHAN_GRACE_SECONDS)
@@ -205,10 +216,12 @@ def run_heavy_with_lease(fd, command, owner):
     finally:
         try:
             exit_code = 128 - code if code < 0 else code
-            write_lease_record(fd, {**owner, 'status': 'done' if code == 0 else 'failed',
-                                    'finishedAt': time.time(), 'exitCode': exit_code})
+            if fd is not None:
+                write_lease_record(fd, {**owner, 'status': 'done' if code == 0 else 'failed',
+                                        'finishedAt': time.time(), 'exitCode': exit_code})
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
             for sig, handler in old.items():
                 signal.signal(sig, handler)
 
