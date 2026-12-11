@@ -756,6 +756,100 @@ class ReviewRecordTest(unittest.TestCase):
         self.assertEqual(data['autoReply']['askId'], ask_id)
         self.assertIs(data['autoReply']['delivered'], True)
 
+    # --- Claude 子代理做的单（没有 fleet run / brief）：--for 配 --maker-executor 登记 ---
+
+    def _record_for(self, report, *extra, reviewer='opus-subagent'):
+        return self.run_cmd(
+            '--repo', REPO, '--pr', PR, '--head', HEAD,
+            '--report', str(report), '--reviewer', reviewer, *extra,
+        )
+
+    def test_declared_subagent_maker_is_recorded_with_for(self):
+        maker_report = self.write_report(rel='cdn-tail.md', content='## 结论\n完成\n')
+        report = self.write_report()
+        res = self._record_for(report, '--for', 'cdn-tail', '--maker-executor', 'sonnet-subagent', '--json')
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        rec = json.loads(res.stdout)
+        self.assertEqual(rec['forTask'], 'cdn-tail')
+        self.assertIsNone(rec['forRunId'])
+        self.assertIsNone(rec['noMakerReason'])
+        self.assertEqual(rec['makerExecutor'], 'sonnet-subagent')
+        self.assertEqual(rec['makerSource'], 'declared-subagent')
+        self.assertEqual(rec['makerReport'], str(maker_report.resolve()))
+        self.assertEqual(rec['verdict'], 'ok')
+        self.assertEqual(json.loads(self.run_files()[0].read_text(encoding='utf-8'))['makerSource'], 'declared-subagent')
+        text = self._record_for(self.write_report(rel='rv-text.md'), '--for', 'cdn-tail', '--maker-executor', 'sonnet-subagent')
+        self.assertEqual(text.returncode, 0, text.stdout + text.stderr)
+        self.assertIn('for: cdn-tail (maker: sonnet-subagent)（声明，无 fleet 记录）', text.stdout)
+
+    def test_declared_subagent_maker_without_maker_report_still_recorded(self):
+        report = self.write_report()
+        res = self._record_for(report, '--for', 'mary-cleanup', '--maker-executor', 'haiku-subagent', '--json')
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        rec = json.loads(res.stdout)
+        self.assertEqual((rec['forTask'], rec['makerExecutor'], rec['makerReport']), ('mary-cleanup', 'haiku-subagent', None))
+
+    def test_declared_subagent_maker_same_family_is_rejected(self):
+        report = self.write_report()
+        res = self._record_for(report, '--for', 'cdn-tail', '--maker-executor', 'sonnet-subagent', reviewer='sonnet-subagent')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('相同', res.stderr)
+        self.assertEqual(self.run_files(), [])
+
+    def test_declared_subagent_maker_cannot_review_own_report(self):
+        own = self.write_report(rel='cdn-tail.md')
+        res = self._record_for(own, '--for', 'cdn-tail', '--maker-executor', 'sonnet-subagent')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('不能自审', res.stderr)
+        self.assertEqual(self.run_files(), [])
+
+    def test_unknown_maker_error_points_to_declaration(self):
+        report = self.write_report()
+        res = self._record_for(report, '--for', 'cdn-tail')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('找不到 maker', res.stderr)
+        self.assertIn('--maker-executor', res.stderr)
+        self.assertNotIn('已找到它的报告', res.stderr)
+        self.write_report(rel='cdn-tail.md', content='## 结论\n完成\n')
+        res = self._record_for(report, '--for', 'cdn-tail')
+        self.assertIn('已找到它的报告', res.stderr)
+        self.assertEqual(self.run_files(), [])
+
+    def test_maker_executor_argument_validation(self):
+        report = self.write_report()
+        for extra in (
+            ('--for', 'cdn-tail', '--maker-executor', 'gpt'),
+            ('--for', 'cdn-tail', '--maker-executor', 'opus'),
+            ('--no-maker', NO_MAKER_REASON, '--maker-executor', 'sonnet-subagent'),
+            ('--maker-executor', 'sonnet-subagent'),
+        ):
+            with self.subTest(extra=extra):
+                res = self._record_for(report, *extra)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertTrue('--maker-executor' in res.stderr or '--for' in res.stderr, res.stderr)
+        self.assertEqual(self.run_files(), [])
+
+    def test_declared_executor_cannot_override_fleet_record(self):
+        self._write_maker_run('mk-fleet-1', 'fleet-maker', status='done', parked=False,
+                              finished_at='2026-12-10T18:00:00.000Z')
+        report = self.write_report()
+        # 记录里是 agy：声明成别的家族会被拒绝，不能洗成另一个执行者
+        res = self._record_for(report, '--for', 'fleet-maker', '--maker-executor', 'sonnet-subagent')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('不一致', res.stderr)
+        self.assertEqual(self.run_files(), [self.runs / 'mk-fleet-1.json'])
+
+    def test_declared_executor_matching_fleet_record_uses_the_record(self):
+        rec = self._write_maker_run('mk-fleet-2', 'fleet-maker-2', status='done', parked=False,
+                                    finished_at='2026-12-10T18:00:00.000Z')
+        rec.update(family='sonnet-subagent', model='sonnet-subagent', route='sonnet-subagent')
+        (self.runs / 'mk-fleet-2.json').write_text(json.dumps(rec), encoding='utf-8')
+        report = self.write_report()
+        res = self._record_for(report, '--for', 'fleet-maker-2', '--maker-executor', 'sonnet-subagent', '--json')
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual((data['forRunId'], data['makerSource']), ('mk-fleet-2', 'fleet-run'))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

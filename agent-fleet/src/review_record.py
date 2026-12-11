@@ -45,6 +45,13 @@ def add_parser(sub):
         help='复核执行者标识（默认 opus-subagent；仅接受 opus|sonnet|fable|haiku-subagent）',
     )
     r.add_argument('--for', dest='for_name', help='必填（与 --no-maker 二选一）：maker 任务名或 runId，核验执行者不同并关联任务')
+    r.add_argument(
+        '--maker-executor',
+        dest='maker_executor',
+        metavar='EXECUTOR',
+        help='仅与 --for 同用：maker 是 Claude 子代理（没有 fleet run 或 brief）时声明其执行者（opus|sonnet|fable|haiku-subagent）；'
+        '已有 fleet 记录时以记录为准，声明与记录冲突会被拒绝',
+    )
     r.add_argument('--no-maker', dest='no_maker', metavar='REASON', help='无 maker run 时显式说明理由（与 --for 互斥，理由写入记录）')
     r.add_argument('--json', action='store_true', help='以 JSON 格式输出登记记录')
 
@@ -243,7 +250,36 @@ def _run_executors(rec):
     return list(dict.fromkeys(values))
 
 
-def resolve_maker(for_name, run_root):
+def find_maker_reports(for_name):
+    """非 fleet 单（Claude 子代理）按约定把报告落在 <报告根>/<日期>/<任务名>.md；找得到只作登记参考和防自审。"""
+    hits = []
+    for root in clean.report_roots():
+        if not root.is_dir():
+            continue
+        for path in root.glob(f'*/{for_name}.md'):
+            if path.is_file() and not path.is_symlink():
+                hits.append(path.resolve())
+    hits.sort(key=lambda p: (p.parent.name, str(p)), reverse=True)
+    return hits
+
+
+def declared_maker(for_name, declared, report_path):
+    """maker 没有 fleet run 或 brief 时（Claude 子代理）：以声明的执行者登记，并拒绝把 maker 自己的报告当复核报告。"""
+    reports = find_maker_reports(for_name)
+    if report_path.stem == for_name or report_path in reports:
+        raise ValueError(f'复核报告 {report_path} 就是 maker 任务「{for_name}」自己的报告，不能自审。')
+    return {
+        'forTask': for_name,
+        'forRunId': None,
+        'forTaskId': None,
+        'makerExecutor': declared,
+        'makerExecutors': [declared],
+        'makerSource': 'declared-subagent',
+        'makerReport': str(reports[0]) if reports else None,
+    }
+
+
+def resolve_maker(for_name, run_root, declared=None, report_path=None):
     if not IDENT_RE.fullmatch(for_name):
         raise ValueError(f'--for 任务名或 runId 格式无效：{for_name}')
 
@@ -291,7 +327,15 @@ def resolve_maker(for_name, run_root):
         brief_meta = _read_json_dict(brief_matches[0])
 
     if run_rec is None and brief_meta is None:
-        raise ValueError(f'找不到 maker 任务「{for_name}」的运行记录或 brief，无法核验执行者独立性。')
+        if declared:
+            return declared_maker(for_name, declared, report_path)
+        found = find_maker_reports(for_name)
+        seen = f'（已找到它的报告 {found[0]}，但报告里没有执行者信息）' if found else ''
+        raise ValueError(
+            f'找不到 maker 任务「{for_name}」的运行记录或 brief，无法核验执行者独立性。{seen}'
+            '若它是 Claude 子代理做的单（没有 fleet run），请加 --maker-executor <opus|sonnet|fable|haiku>-subagent 声明其执行者；'
+            '都不是时才用 --no-maker <理由>。'
+        )
 
     if run_rec is not None and run_rec.get('review') is True:
         raise ValueError(f'maker 任务「{for_name}」本身是复核单，不能作为 --for 的实现单。')
@@ -321,12 +365,23 @@ def resolve_maker(for_name, run_root):
     if not executors:
         raise ValueError(f'maker 任务「{for_name}」缺少执行者标识，无法核验独立性。')
 
+    # 声明只用于没有记录的 Claude 子代理；有 fleet 记录时以记录为准，不许用声明改写 maker 身份。
+    if declared:
+        declared_family = canonical_family(declared)
+        if declared_family not in {canonical_family(e) for e in executors}:
+            raise ValueError(
+                f'--maker-executor {declared} 与 maker 任务「{for_name}」的 fleet 记录执行者 {", ".join(executors)} 不一致；'
+                '已有记录时请去掉 --maker-executor。'
+            )
+
     return {
         'forTask': for_name,
         'forRunId': (run_rec or {}).get('runId'),
         'forTaskId': (run_rec or {}).get('taskId') or (brief_meta or {}).get('task_id'),
         'makerExecutor': primary or executors[0],
         'makerExecutors': executors,
+        'makerSource': 'fleet-run' if run_rec is not None else 'fleet-brief',
+        'makerReport': None,
     }
 
 
@@ -374,7 +429,8 @@ def write_record_exclusive(run_root, base_run_id, record_builder):
     raise ValueError(f'无法写入唯一复核记录文件：{base_run_id}')
 
 
-def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=None, no_maker=None, now=None):
+def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=None, no_maker=None, now=None,
+                  maker_executor=None):
     check_not_in_fleet_run()
 
     repo = str(repo or '').strip()
@@ -402,6 +458,14 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
         if not for_name:
             raise ValueError('--for 不能为空。')
 
+    declared = None
+    if maker_executor is not None:
+        if not has_for:
+            raise ValueError('--maker-executor 只能和 --for 一起用（--no-maker 不需要声明执行者）。')
+        declared = str(maker_executor).strip()
+        if not REVIEWER_RE.fullmatch(declared):
+            raise ValueError(f'--maker-executor 仅接受 ^(opus|sonnet|fable|haiku)-subagent$，当前：{maker_executor!r}')
+
     no_maker_reason = None
     if has_no_maker:
         no_maker_reason = redact_summary(str(no_maker))
@@ -421,7 +485,7 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
     run_root = runs_dir()
     maker_info = None
     if for_name:
-        maker_info = resolve_maker(for_name, run_root)
+        maker_info = resolve_maker(for_name, run_root, declared=declared, report_path=report_path)
         check_reviewer_independence(reviewer, maker_info)
 
     pr_head, pr_state = fetch_pr_head(repo, pr)
@@ -462,6 +526,8 @@ def record_review(repo, pr, head, report, reviewer='opus-subagent', for_name=Non
             'forTaskId': maker_info['forTaskId'] if maker_info else None,
             'forRunId': maker_info['forRunId'] if maker_info else None,
             'makerExecutor': maker_info['makerExecutor'] if maker_info else None,
+            'makerSource': maker_info['makerSource'] if maker_info else None,
+            'makerReport': maker_info['makerReport'] if maker_info else None,
             'noMakerReason': no_maker_reason,
             'verdict': parsed['verdict'],
             'exitCode': 0,
@@ -584,6 +650,7 @@ def main(args):
             reviewer=args.reviewer,
             for_name=args.for_name,
             no_maker=args.no_maker,
+            maker_executor=args.maker_executor,
         )
         if args.json:
             print(json.dumps(record, ensure_ascii=False, indent=2))
@@ -597,7 +664,8 @@ def main(args):
         print(f'reviewer: {record["reviewer"]}')
         print(f'verdict: {record["verdict"]}')
         if record.get('forTask'):
-            print(f'for: {record["forTask"]} (maker: {record["makerExecutor"]})')
+            source = '（声明，无 fleet 记录）' if record.get('makerSource') == 'declared-subagent' else ''
+            print(f'for: {record["forTask"]} (maker: {record["makerExecutor"]}){source}')
         elif record.get('noMakerReason'):
             print(f'noMakerReason: {record["noMakerReason"]}')
         if record.get('autoReply'):
