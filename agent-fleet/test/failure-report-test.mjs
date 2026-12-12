@@ -38,7 +38,7 @@ try {
   assert.equal(readFileSync(success.resultPath, 'utf8'), '完成');
   const missing = await runCode({ prompt: '不发请求', cwd: dir, codexBin: join(dir, 'missing') });
   assert.equal(missing.failureReport.errorObject.code, 'ENOENT');
-  assert.equal(missing.failureReport.tier, 'xhigh');
+  assert.equal(missing.failureReport.tier, 'high');
   assert(readFileSync(missing.resultPath, 'utf8').includes('失败事实'));
   const grok = join(dir, 'grok');
   const calls = join(dir, 'calls');
