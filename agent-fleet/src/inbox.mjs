@@ -94,7 +94,7 @@ function dirSignature(dir) {
   }
 }
 
-export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord, delivered = null) {
+export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRecord, delivered = null, onMail = null) {
   if (!existsSync(join(runsDir(), 'deferred-mail'))) return { skippedPending: false };
   const targetPath = join(runsDir(), runId + '.json');
   let identity;
@@ -147,6 +147,11 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
     if (owner(claim) !== runId && !mark(claim, runId)) { skippedPending = true; continue; }
     if (owner(join(runsDir(), 'deferred-mail', row.id + '.ack'))) continue;
     delivered?.add(row.id);
+    // GUI runners can acknowledge delivery locally without asking the model to run shell commands.
+    if (onMail) {
+      onMail({ messageId: row.id, text: row.text });
+      continue;
+    }
     onEntry({type:'say', text: (sameRun ? '本棒' : '旧棒 ' + row.runId) + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
       ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
   }
@@ -294,7 +299,7 @@ export function readInboxSince(path, offset = 0, leftover = '') {
  * 监听收件箱。返回 { stop, pump, hasBuffered }。
  * pump 可手动调用(result 到达时先排空再决定关不关输入流)。
  */
-export function watchInbox(runId, onEntry, { pollMs = 5000 } = {}) {
+export function watchInbox(runId, onEntry, { pollMs = 5000, onMail = null } = {}) {
   const path = ensureInbox(runId);
   const deferredDir = join(runsDir(), 'deferred-mail');
   let offset = 0;
@@ -315,7 +320,7 @@ export function watchInbox(runId, onEntry, { pollMs = 5000 } = {}) {
       lastMailDirSig = null;
       return;
     }
-    const result = claimMail(runId, onEntry, records, isLiveRecord, deliveredMail);
+    const result = claimMail(runId, onEntry, records, isLiveRecord, deliveredMail, onMail);
     lastMailDirSig = result?.skippedPending ? undefined : sig;
   };
 

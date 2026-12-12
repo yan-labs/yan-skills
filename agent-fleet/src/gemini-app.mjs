@@ -6,7 +6,7 @@ import { basename, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { attachArtifacts, fillReport, inspectGit, redactEvidence, snapshotGit } from './brief.mjs';
-import { watchInbox } from './inbox.mjs';
+import { acknowledgeMail, watchInbox } from './inbox.mjs';
 import { processCommand, writePidRecord } from './pid.mjs';
 import { runsDir } from './progress.mjs';
 
@@ -94,12 +94,12 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
   const pending = [];
   record(false);
   const inbox = watchInbox(runId, entry => {
-    if (entry.type === 'say') pending.push(entry.text);
+    if (entry.type === 'say') pending.push(entry);
     if (entry.type === 'stop') stopped = true;
-  });
+  }, { onMail: entry => pending.push(entry) });
   try {
     task.mount = verifyMount(cwd, await driver.mount(cwd));
-    let instructions = prompt;
+    let instructions = prompt, batch = [];
     do {
       if (stopped) throw new Error('任务已停止。');
       const stamp = task.marker + '-' + (++turn);
@@ -110,6 +110,7 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
       task.cid = await dispatchTurn(task, text, driver);
       process.send({ desktopReceipt: { ...task, turn } });
       record(false);
+      for (const entry of batch) if (entry.messageId) acknowledgeMail(entry.messageId, runId);
       log(`第 ${turn} 轮已选择并回读 Carbon，已投递至 ${task.cid}`);
       let response;
       do {
@@ -119,7 +120,8 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
       } while (response.busy);
       result = answer(response.text, stamp);
       inbox.pump({ forceMail: true });
-      instructions = pending.splice(0).join('\n');
+      batch = pending.splice(0);
+      instructions = batch.map(entry => entry.text).join('\n');
     } while (instructions && !stopped);
   } catch (err) {
     error = redactEvidence(err.message);

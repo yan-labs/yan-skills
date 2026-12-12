@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { answer, checkDesktopFlags, cleanupDesktop, dispatchTurn, runDesktop, verifyMount } from '../src/gemini-app.mjs';
-import { appendInbox } from '../src/inbox.mjs';
+import { processCommand } from '../src/pid.mjs';
+import { appendInbox, deferredMessages } from '../src/inbox.mjs';
 import { desktopBusy } from '../src/queue.mjs';
 import { executorOf } from '../src/ledger.mjs';
 
@@ -71,22 +72,31 @@ try {
 
   process.env.AGENT_FLEET_RUNS_DIR = root;
   process.env.FLEET_DETACHED_RUN_ID = runId;
+  writeFileSync(join(root, runId + '.json'), JSON.stringify({
+    detach: true, runId, taskId: 'carbon-task', cwd: root, model,
+    status: 'running', pid: process.pid, command: processCommand(process.pid),
+  }));
   const receipts = [];
   process.send = msg => receipts.push(msg.desktopReceipt);
   calls.length = 0;
   let turn = 0;
   const result = await runDesktop({ prompt: '测试', cwd: root, reportPath }, { ...driver, ax: async req => {
     if (req.action !== 'observe') {
-      if (req.action === 'send' && turn === 1) assert(req.prompt.includes('继续验证'));
+      if (req.action === 'send' && turn === 1) {
+        assert(req.prompt.includes('继续验证'));
+        assert(!req.prompt.includes('fleet mailbox ack'));
+        assert.equal(deferredMessages()[0].state, 'awaiting-receipt');
+      }
       return driver.ax(req);
     }
     assert.equal(req.cid, cid);
-    if (++turn === 1) appendInbox(runId, { type: 'say', text: '继续验证' });
+    if (++turn === 1) appendInbox(runId, { type: 'say', text: '继续验证', askId: 'continue-test' });
     const stamp = req.marker + '-' + turn;
     return { busy: false, text: stamp + ' START\n## 结论\n完成第' + turn + '轮\n' + stamp + ' END' };
   } });
   assert.equal(result.ok, true, result.error);
   assert.equal(readFileSync(reportPath,'utf8'), '## 结论\n完成第2轮');
+  assert.equal(deferredMessages()[0].state, 'acknowledged');
   assert.deepEqual(receipts.map(r => r.cid), [cid, cid]);
   assert.deepEqual(calls, ['select','read','send','select','read','send']);
   for (const bad of [{ status:'running' }, { finishedAt:null }, { desktopReceipt:{ cid, marker:'user' } }]) {
