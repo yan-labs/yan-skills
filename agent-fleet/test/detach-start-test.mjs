@@ -14,6 +14,7 @@ if (process.argv[2] === '__supervise') {
     process.send = (message, ...args) => message.ready === true ? true : send(message, ...args);
   }
   await supervise(self);
+  writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, process.argv[3] + '.closed'), 'done');
 } else if (process.argv[2] === 'execute') {
   if (process.env.MOCK_GATE) {
     const deadline = Date.now() + 60_000;
@@ -64,6 +65,18 @@ if (process.argv[2] === '__supervise') {
     const results = await Promise.all(batch.map(id => waitDetached(id,{quiet:true,timeout:120})));
     assert(results.every(code => code === 0));
     assert(batch.every(id => readState(id).status === 'done'));
+    // waitDetached sees the first terminal write, before slot release and the
+    // final log append. Keep the fixture alive through the last supervisor write.
+    const pending = new Set([slow, lost, first, ...batch]);
+    const deadline = Date.now() + 10_000;
+    while (pending.size) {
+      for (const id of pending) {
+        if (existsSync(join(process.env.AGENT_FLEET_RUNS_DIR, id + '.closed'))) pending.delete(id);
+      }
+      if (!pending.size) break;
+      assert(Date.now() < deadline, 'supervisor cleanup did not finish: ' + [...pending].join(', '));
+      await sleep(20);
+    }
     console.log('PASS 20 concurrent detached launches, durable receipts and terminal results');
     console.log('PASS slow startup, lost IPC, durable ready and queue rejection');
   } finally {

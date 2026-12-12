@@ -72,6 +72,14 @@ const waitFor = async predicate => {
   for (let i = 0; i < 300; i++) { if (predicate()) return; await delay(20); }
   throw new Error('mock timeout');
 };
+// Immediate fixture replies can finish while the CLI reads a running snapshot.
+// The dedicated parked waiter below still exercises live wait and wake delivery.
+async function checkFinished({ runId }, extra) {
+  const state = () => JSON.parse(readFileSync(join(scratch, runId + '.json'), 'utf8'));
+  await waitFor(() => state().admissionReleased);
+  assert.equal(state().status, 'done');
+  run(['wait', runId], extra);
+}
 try {
   run(['code', 'fixture', '--terra', '--cwd', scratch, '--name', 'outer', '--no-wait']);
   const outer = states().find(s => s.name === 'outer'); assert(outer);
@@ -86,14 +94,8 @@ try {
   assert.equal(JSON.parse(run(['status', '--running', '--json'])).find(s => s.runId === outer.runId).state, 'running');
   run(['say', 'outer', '修订后的具体要求']);
   run(['say', nested.runId, '嵌套任务要求']);
-  // Both mock turns finish immediately on steer. Read their supervisor records
-  // after finalization so wait cannot reconcile a stale running snapshot on exit.
-  for (const { runId } of [outer, nested]) {
-    const state = () => JSON.parse(readFileSync(join(scratch, runId + '.json'), 'utf8'));
-    await waitFor(() => state().status !== 'running');
-    assert.equal(state().status, 'done');
-    run(['wait', runId]);
-  }
+  await checkFinished(outer);
+  await checkFinished(nested);
   const trace = readFileSync(env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
   assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '修订后的具体要求'));
   assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '嵌套任务要求'));
@@ -119,7 +121,7 @@ try {
   run(['say',parked.runId,'收到，按原方案继续','--ask',signal.id],local);
   assert(!JSON.parse(run(['asks','--pending'], local)).some(a => a.id === signal.id), '仅关联答复关闭该信号');
   run(['say',behind.runId,'排队任务完成'],local);
-  run(['wait',behind.runId],local);
+  await checkFinished(behind, local);
   assert.equal(await waitResult,0,'wait returns success only after say and terminal completion');
   assert.equal((waitOutput.match(/【待答复 ask】/g)||[]).length,1,'ask printed once');
   const wakeTrace = readFileSync(env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
@@ -144,8 +146,8 @@ try {
   const requests = () => readFileSync(env.TRACE,'utf8').slice(traceStart).trim().split('\n').filter(Boolean).map(JSON.parse);
   const method = parkedParent ? 'turn/start' : 'turn/steer';
   await waitFor(() => requests().some(q => q.method === method && q.params.input[0].text.includes('父子回归问题')));
-  run(['wait',parent.runId],family);
-  run(['wait',child.runId],family);
+  await checkFinished(parent, family);
+  await checkFinished(child, family);
   const familyTrace = requests();
   const delivery = familyTrace.find(q => q.method === method && q.params.input[0].text.includes('父子回归问题'));
   const question = delivery.params.input[0].text;
