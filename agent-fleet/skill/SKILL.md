@@ -67,3 +67,4 @@ printf '%s\n' "## 入口" "仓库: $PWD" "## 许愿目标" "1. 新人只读 READ
 - [巡检与换班](references/patrol-and-handoff.md) · [评审团](references/review-panel.md) · [换手顺位](references/fallback-chains.md) · [操作细则](references/operations.md)
 - [记忆规范](references/memory.md) · [账本](references/ledger.md) · [Codex](references/codex-coding.md) · [Grok CLI](references/grok-cli.md)
 - [OpenAI API](references/openai-bridge.md) · [文案规范](references/copy-voice.md) · [多模态](references/media.md) · [结构化判断（JEV）](references/judge.md)
+- [在 Mini 上用 Colab 申请 GPU、取回结果并释放](references/colab-gpu.md)
