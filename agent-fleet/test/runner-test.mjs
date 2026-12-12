@@ -4,14 +4,17 @@ import { existsSync, mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { changedFiles, command, quickTests, run, schedule } from './run.mjs';
-import { detachParts, suites } from './suites.mjs';
+import { detachParts, shortcutChildren, suites } from './suites.mjs';
 
 const all = Object.values(suites).flat();
 assert.equal(new Set(all).size, all.length);
-assert.deepEqual(new Set(schedule(all).map(task => task.split('#')[0])), new Set(all));
-assert.equal(new Set(schedule(all)).size, all.length - 1 + detachParts.length);
+assert.deepEqual(new Set(schedule(all).map(task => task.split('#')[0])), new Set([...all, ...shortcutChildren]));
+assert.equal(new Set(schedule(all)).size, all.length - 1 + detachParts.length + shortcutChildren.length);
 assert.deepEqual(command('detach-test.mjs#queue'), [process.execPath, 'test/detach-test.mjs', 'queue']);
-for (const file of all) assert.ok(existsSync(join('test', file)), file);
+assert.deepEqual(command('shortcuts-test.mjs'), [process.execPath, 'test/shortcuts-test.mjs', '--separate']);
+assert.deepEqual(new Set(schedule(['shortcuts-test.mjs'])), new Set(['shortcuts-test.mjs',
+  'codex-steer-test.mjs', 'grok-runner-test.mjs', 'grok-control-test.mjs']));
+for (const file of [...all, ...shortcutChildren]) assert.ok(existsSync(join('test', file)), file);
 assert.deepEqual(command('routing-test.py'), ['python3', 'test/routing-test.py']);
 assert.deepEqual(command('agy-park-test.mjs'), [process.execPath, '--test', 'test/agy-park-test.mjs']);
 assert.deepEqual(command('openai-park-test.mjs'), [process.execPath, '--test', 'test/openai-park-test.mjs']);

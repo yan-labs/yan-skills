@@ -46,3 +46,6 @@ export const suites = {
 
 // Each detach scenario has its own scratch directory, runs and supervisor processes.
 export const detachParts = ['guard', 'resume', 'heartbeat', 'queue', 'launch', 'blocking', 'survival'];
+
+// Direct shortcuts runs import these too. The suite schedules them independently.
+export const shortcutChildren = ['codex-steer-test.mjs', 'grok-runner-test.mjs', 'grok-control-test.mjs'];

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detachParts, suites } from './suites.mjs';
+import { detachParts, shortcutChildren, suites } from './suites.mjs';
 
 const all = Object.values(suites).flat();
 const contention = 'watch-contention-test.py';
@@ -65,6 +65,7 @@ export function quickTests(paths) {
   for (const path of paths) {
     if (path.startsWith('test/')) {
       const relative = path.slice(5);
+      if (shortcutChildren.includes(relative)) selected.add('shortcuts-test.mjs');
       if (all.includes(relative)) {
         selected.add(relative);
         continue;
@@ -97,6 +98,7 @@ export function command(task) {
   const [file, part] = task.split('#');
   const args = file.endsWith('.py') ? ['python3'] : [process.execPath];
   if (['openai-park-test.mjs', 'agy-park-test.mjs'].includes(file)) args.push('--test');
+  if (file === 'shortcuts-test.mjs') return [...args, join('test', file), '--separate'];
   return [...args, join('test', file), ...(part ? [part] : [])];
 }
 
@@ -125,15 +127,20 @@ async function runFile(file, temp) {
 }
 
 // Longest suites start first. A worker pulls its next file as soon as it is free.
-const long = ['fleet-go-test.mjs', 'code-continue-test.mjs', 'shortcuts-test.mjs',
-  'detach-test.mjs', 'security-e2e-test.mjs', 'openai-park-test.mjs', 'child-park-test.mjs',
-  'agy-default-parallel-test.mjs', 'brief-gate-test.mjs', 'agy-park-test.mjs',
-  'worktree-test.py', 'ambition-cli-test.mjs', 'review-record-test.py'];
+const long = ['fleet-go-test.mjs', 'code-continue-test.mjs', 'codex-steer-test.mjs',
+  ...detachParts.map(part => 'detach-test.mjs#' + part),
+  'worktree-test.py', 'security-e2e-test.mjs', 'brief-gate-test.mjs', 'ambition-cli-test.mjs',
+  'openai-park-test.mjs', 'child-park-test.mjs', 'agy-default-parallel-test.mjs',
+  'agy-park-test.mjs', 'resume-robust-test.mjs', 'review-record-test.py',
+  'control-unit-test.mjs', 'detach-say-test.mjs', 'watch-durable-test.py'];
 
 export function schedule(files) {
-  const ordered = [...long.filter(f => files.includes(f)), ...files.filter(f => !long.includes(f))];
-  return ordered.flatMap(file => file === 'detach-test.mjs'
-    ? detachParts.map(part => file + '#' + part) : file);
+  const tasks = files.flatMap(file => {
+    if (file === 'detach-test.mjs') return detachParts.map(part => file + '#' + part);
+    if (file === 'shortcuts-test.mjs') return [file, ...shortcutChildren];
+    return file;
+  });
+  return [...long.filter(task => tasks.includes(task)), ...tasks.filter(task => !long.includes(task))];
 }
 
 export async function run(tasks, jobs, execute = runFile) {
@@ -171,7 +178,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   // Some files also spawn many CLI processes. Bound contention on shared hosts.
   const tasks = schedule(files);
   const cpus = os.availableParallelism?.() ?? os.cpus().length;
-  const jobs = Math.max(1, Math.min(tasks.length, cpus, 8));
+  const jobs = Math.max(1, Math.min(tasks.length, cpus, 10));
   console.log(`${mode}: ${files.length} files, ${tasks.length} tasks, ${jobs} workers`);
   const failed = await run(tasks, jobs);
   console.log(`${tasks.length - failed.length}/${tasks.length} passed in ${(performance.now() / 1000).toFixed(2)}s`);
