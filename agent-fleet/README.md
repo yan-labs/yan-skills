@@ -288,12 +288,15 @@ agent-fleet status
 agent-fleet say latest "改变计划:写到 step5 就停"
 agent-fleet stop latest --grace 20
 agent-fleet resume <run-id> "接着把剩下的做完"
+agent-fleet resume <旧run-id> --handoff  # 同名新单在跑时只取旧会话交接
 ```
 
 - `status`:列出 pid 仍存活的任务。pid 已不在但未标 finished →「异常终止（可能被外部信号杀掉）」。
 - `say`:把消息追加进收件箱；网关 query 使用 streaming input，Codex 优先同轮 steer，Grok 中断当前轮后续会话，Codex exec 排队至自然回合结束后续会话。
 - `stop`:先投递「请立即收尾」;宽限期后 `query.interrupt()`,仍在则对该 pid 发 SIGTERM,再 5 秒 SIGKILL。发信号前校验 pid 来自该 run 的 pid.json,且 `ps` command 含 `agent-fleet` 并与记录一致。只杀这棵 pid 树,绝不 `pkill`/`killall`。结果文件和简报仍会写出,`verdict=stopped`。
 - `resume`:用记录中的 threadId/sessionId 续跑，生成新 run-id，简报带 `resumedFrom`；Codex 仍运行时用 say，避免重复执行。
+
+中断后自动续跑和交接的适用条件见[启动与接续](skill/references/operations.md#启动与接续)。`fleet-go relaunch` 默认续原会话，显式新开用 `--new-session`。
 
 默认执行者提示里写明:绝不 `kill` / `pkill` / `killall` 任何不是你自己启动的进程。进程收到并非来自本工具 `stop` 的 SIGTERM/SIGINT 时,结果文件注明「被外部信号 X 终止」。
 

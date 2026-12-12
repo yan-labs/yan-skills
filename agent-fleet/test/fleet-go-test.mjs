@@ -457,12 +457,46 @@ try {
     state(); reset(); const r=run(['amend','one','重启','--restart']); assert.equal(r.status,7,r.stderr);
     assert.deepEqual(history().map(c=>c.args[0]),['status','stop','status','status','code']);
   });
-  test('relaunch starts a fresh run after a dead park', () => {
+  test('relaunch 默认续同任务最近一棒，显式新开或换执行者仍可用', () => {
+    const taskId = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'))).task_id;
+    const record = {name:'one',briefPath:path,status:'failed',taskId,sessionId:'s1'};
+    writeFileSync(states, JSON.stringify([
+      {...record,runId:'old',startedAt:'1'}, {...record,runId:'latest-match',startedAt:'2'},
+      {...record,runId:'foreign',taskId:'other',startedAt:'3'},
+    ]));
+    reset();
+    const r=run(['relaunch','one','--no-wait']);
+    assert.equal(r.status,0,r.stderr);
+    const args=history().at(-1).args;
+    assert.deepEqual(args.slice(0,2),['resume','latest-match']);
+    assert.ok(args.includes('--no-wait'));
+    assert.equal(run(['relaunch','one','--new-session']).status,7);
+    assert.equal(history().at(-1).args[0],'code');
+    assert.equal(run(['relaunch','one','--to','gpt']).status,7);
+    assert.equal(history().at(-1).args[0],'code');
+    writeFileSync(states,'[]');
+  });
+  test('relaunch 旧任务只按 brief 精确匹配，归档后仍按原 runId 续跑', () => {
+    const root=join(temp,'archive-fixture');
+    const archive=join(root,'runs-archive-old');
+    mkdirSync(archive,{recursive:true});
+    const row={runId:'archived',detach:true,name:'one',briefPath:path,status:'failed'};
+    writeFileSync(join(archive,'archived.json'), JSON.stringify(row));
+    writeFileSync(states,JSON.stringify([{...row,runId:'unrelated',briefPath:'/other/one.brief.md'}]));
+    const r=run(['relaunch','one'],{AGENT_FLEET_RUNS_DIR:join(root,'runs')});
+    assert.equal(r.status,0,r.stderr);
+    assert.deepEqual(history().at(-1).args.slice(0,2),['resume','archived']);
+    writeFileSync(states,'[]');
+  });
+  test('ambiguous dead park requires explicit --new-session', () => {
     writeFileSync(states,JSON.stringify([{runId:'dead-park',name:'one',status:'abnormal'}]));
     const isolatedRuns=join(temp,'park-runs'); mkdirSync(isolatedRuns);
     writeFileSync(join(isolatedRuns,'dead-park.yield'),JSON.stringify({type:'park',until:'reply'}));
     reset();
-    const result=run(['relaunch','one','--keep-brief'],{AGENT_FLEET_RUNS_DIR:isolatedRuns});
+    const ambiguous=run(['relaunch','one','--keep-brief'],{AGENT_FLEET_RUNS_DIR:isolatedRuns});
+    assert.equal(ambiguous.status,1);
+    assert.match(ambiguous.stderr,/--new-session/);
+    const result=run(['relaunch','one','--keep-brief','--new-session'],{AGENT_FLEET_RUNS_DIR:isolatedRuns});
     assert.equal(result.status,7,result.stderr);
     assert.equal(history().at(-1).args[0],'code');
     writeFileSync(states,'[]');
@@ -1418,7 +1452,8 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     ]));
     reset();
     const r = run(['relaunch', 'one'], { AGENT_FLEET_RUNS_DIR: isolatedRuns });
-    assert.equal(r.status, 7, r.stderr);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(history().at(-1).args.slice(0,2), ['resume','prev-wait-run']);
     const meta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
     assert.equal(meta.previous_stages_run_id, 'prev-stage-run');
     assert.equal(meta.previous_wait_run_id, 'prev-wait-run');

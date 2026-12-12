@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -10,12 +11,13 @@ import { patchPidRecord, readPidRecord, writePidRecord, runIdFromLogPath, proces
 import { ensureInbox, watchInbox } from './inbox.mjs';
 import { onProcessSignal } from './signals.mjs';
 import { readYield } from './yield.mjs';
+import { liveChildren, adopt } from './manager-guard.mjs';
 import { parkSdkTurn } from './sdk-park.mjs';
 import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
 import {
-  classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
+  IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
 } from './failure-signal.mjs';
 
@@ -124,7 +126,7 @@ if locks:
   child=subprocess.Popen(sys.argv[2:],env=env)
   rc=child.wait()
   signal.alarm(0)
-  sys.exit(128 + got_sig if got_sig is not None else rc)
+  sys.exit(128 + got_sig if got_sig is not None else (128 - rc if rc < 0 else rc))
  except OSError as e:
   sys.stderr.write(str(e)); sys.exit(1)`;
 
@@ -205,13 +207,14 @@ export function parseAgyJsonLine(line) {
   return null;
 }
 
-function buildAgyArgs({ prompt, agent, effort, model = null, sessionId = null }) {
+function buildAgyArgs({ prompt, agent, handoff, effort, model = null, sessionId = null }) {
   const args = ['-c', wrapper, fileURLToPath(new URL('.', import.meta.url)), resolveAgyBin()];
   if (!agent) args.push('--disable-slash-commands');
   else args.push('--output-format', 'stream-json');
   if (sessionId) args.push('--conversation', sessionId);
   args.push('-p', prompt);
-  if (agent) args.push('--dangerously-skip-permissions');
+  if (handoff) args.push('--mode', 'plan', '--sandbox', '--disable-slash-commands');
+  else if (agent) args.push('--dangerously-skip-permissions');
   const effectiveModel = model || process.env.FLEET_AGY_MODEL || null;
   if (effectiveModel) args.push('--model', effectiveModel);
   if (effort && !effectiveModel) args.push('--effort', effort);
@@ -262,7 +265,7 @@ function buildCheckpointContinuationPrompt(basePrompt, checkpoint, wakePrompt, l
 
 const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
 
-export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, taskType, reportPath, attachedRunId }) {
+export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, handoff = false, taskType, reportPath, attachedRunId, resume: originalSession, resumedFrom }) {
   const timeout = agyIdleTimeout();
   const explicitModel = resolveAgyModel(model, effort);
   const displayModel = explicitModel ? `agy:${explicitModel}` : 'agy';
@@ -272,7 +275,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const runId = runIdFromLogPath(progress.logPath);
   const fleetPark = Boolean(agent && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
   const effectiveReportPath = reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim() ?? null;
-  const prepared = agent
+  const prepared = handoff ? prompt : agent
     ? (fleetPark
       ? `在当前隔离工作区执行任务，不提交、不推送。\n${AGY_WAIT_RULE}\n\n${prompt}`
       : `在当前隔离工作区执行任务，不提交、不推送。\n\n${prompt}`)
@@ -285,7 +288,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
   const initialReport = fleetPark ? readReport() : '';
   const nudgePartial = Boolean(fleetPark && effectiveReportPath && process.env.FLEET_NO_CONTINUE !== '1');
-  let sessionId = null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
+  let sessionId = originalSession || null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
   let stopRequested = false, signalName = null, parked = false, wakeIdle = null;
   let waitedMs = 0, wakeCount = 0, blockedYield = null, waitState = null, wakeAttempt = null, nudgedPartial = false;
   let agyQueue = null;
@@ -394,8 +397,13 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   };
   writePidRecord(runId, {
     pid: process.pid, command: processCommand(process.pid), model: displayModel, cwd, startedAt,
-    logPath: progress.logPath, sessionId, finished: false,
+    logPath: progress.logPath, sessionId, agyAgent: agent, finished: false,
   });
+  emitAgyMeta({ agyAgent: agent, sessionId });
+  if (fleetPark && resumedFrom && resumedFrom !== runId) {
+    try { adopt(runId, [resumedFrom], { manager: false }); }
+    catch (error) { progress.log('[agy] 未接管旧棒：' + redactEvidence(error.message)); }
+  }
   const unhookSignal = onProcessSignal(name => {
     if (signalName) return;
     const rec = runId ? readPidRecord(runId) : null;
@@ -443,34 +451,50 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   let stdout = '', stderr = '', failed = false, exitCode = null;
   try {
     let nextPrompt = prepared;
-    let resume = false;
+    let resume = Boolean(originalSession);
     const retryDelays = networkRetryDelays();
+    const interruptions = interruptionRetries({ cwd, reportPath: effectiveReportPath });
     let networkRetries = 0;
     for (let turn = 0; ; turn++) {
       if (stopping()) { failed = true; break; }
-      const args = buildAgyArgs({ prompt: nextPrompt, agent, effort, model: explicitModel, sessionId: resume ? sessionId : null });
+      const args = buildAgyArgs({ prompt: nextPrompt, agent, handoff, effort, model: explicitModel, sessionId: resume ? sessionId : null });
       let turnRaw = '', turnPlain = '', lineBuf = '', errLineBuf = '', turnErr = '';
-      let structuredResponse = null, sawStructured = false, turnToolSteps = 0;
+      const activeTools = new Set();
+      let structuredResponse = null, resultError = false, sawStructured = false, turnToolSteps = 0;
       interruptedForSay = false;
       const idleTimeoutMs = Number(timeout) * 1000;
-      let seatAcquired = false, idleTimedOut = false, idleTimer = null, killTimer = null;
+      let seatAcquired = false, idleTimedOut = false, idleTimer = null, retiringForPark = false;
+      const finishPark = ({ finishPark: id }) => {
+        if (!id || pendingYield()?.yieldId !== id || retiringForPark || stopping() || activeTools.size ||
+            resultError || hasRefusalOrAuthEvidence(turnErr) || !activeChild) return;
+        retiringForPark = true;
+        progress.log('[agy] 等待已登记，在工具间隙结束静默回合并进入 park');
+        activeChild.kill('SIGTERM');
+      };
+      if (fleetPark) process.on('message', finishPark);
       const clearIdleTimers = () => {
+        if (fleetPark) process.off('message', finishPark);
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-        if (killTimer) { clearTimeout(killTimer); killTimer = null; }
       };
       const armIdleTimer = () => {
         if (!idleTimeoutMs || !seatAcquired || idleTimedOut) return;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
+          const pending = pendingYield();
+          if (pending?.type === 'park') {
+            finishPark({ finishPark: pending.yieldId });
+            if (!retiringForPark) armIdleTimer();
+            return;
+          }
+          if (fleetPark && liveChildren(runId).length) {
+            armIdleTimer();
+            return;
+          }
           idleTimedOut = true;
           progress.log(`[agy] 连续 ${timeout} 秒无输出，触发空闲超时`);
           if (activeChild) {
             try { activeChild.kill('SIGTERM'); } catch { /* ignore */ }
-            killTimer = setTimeout(() => {
-              if (activeChild) {
-                try { activeChild.kill('SIGKILL'); } catch { /* ignore */ }
-              }
-            }, 5000);
+            // The wrapper owns the kill alarm and waits for agy to exit before releasing its seat.
           }
         }, Math.min(idleTimeoutMs, 2147483647));
       };
@@ -506,6 +530,9 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         }
         if (parsed.kind === 'step') {
           if (isAgyToolStep(parsed.stepType)) {
+            if (/^(?:ACTIVE|STARTED|RUNNING)$/i.test(parsed.state)) activeTools.add(parsed.stepIndex);
+            else if (/^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) activeTools.delete(parsed.stepIndex);
+            process.send?.({ unsafeToResume: activeTools.size > 0 });
             if (parsed.stepIndex != null) {
               const key = `${parsed.sessionId || sessionId || `turn-${turn}`}:${parsed.stepIndex}`;
               if (!toolSteps.has(key)) turnToolSteps++;
@@ -520,7 +547,11 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           progress.log(`step ${parsed.stepIndex ?? '?'} ${parsed.stepType || 'update'} ${parsed.state || ''}${delta ? ': ' + delta : ''}`.trim());
         } else if (parsed.kind === 'result') {
           structuredResponse = parsed.response;
-          if (parsed.error) turnErr = `${turnErr}\n${errorText(parsed.error)}`.trim();
+          if (parsed.error || /^(failed|error|denied|refused)$/i.test(parsed.status)) {
+            resultError = true;
+            process.send?.({ unsafeToResume: true });
+            turnErr = `${turnErr}\n${errorText(parsed.error || parsed.status)}`.trim();
+          }
         }
       };
       const outcome = await new Promise(resolveOutcome => {
@@ -568,6 +599,20 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         failed = true;
         break;
       }
+      const timedOut = outcome.idleTimedOut || exitCode === 124;
+      // A single new entry in the account-wide conversation list may belong
+      // to a concurrent run. Only resume the ID this process received.
+      if (agent && sessionId && !resultError && !activeTools.size && !interruptedForSay && (timedOut || interruptedExit(outcome)) &&
+          !pendingYield() && !hasRefusalOrAuthEvidence(turnErr) &&
+          ['unknown', 'timeout'].includes(classifyAgyFailureChannel(turnErr, { exitCode }).code) &&
+          !isMissingAgyConversation(turnErr, sessionId)) {
+        resume = true;
+        nextPrompt = handoff ? prepared : timedOut ? IDLE_PROMPT : INTERRUPTION_PROMPT;
+        progress.log('[agy] ' + nextPrompt);
+        await idle(interruptions.next());
+        if (stopping()) { failed = true; break; }
+        continue;
+      }
       if (wakeAttempt && (turnToolSteps > 0 || turnOut.trim())) wakeAttempt = null;
       // 唤醒续接原会话失败且确认是会话不可恢复（零工具、无输出）：按检查点开启新续做轮，不当 done 结单。
       if (wakeAttempt && outcome.code !== 0 && !interruptedForSay &&
@@ -613,7 +658,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         failed = false;
         break;
       }
-      if (yieldEntry?.type === 'park' && (interruptedForSay || outcome.code === 0)) {
+      if (yieldEntry?.type === 'park' && (interruptedForSay || outcome.code === 0 ||
+          (retiringForPark && !activeTools.size && !resultError && !hasRefusalOrAuthEvidence(turnErr)))) {
         if (pendingSay) {
           parkedMessages.push({ type: 'say', text: pendingSay });
           pendingSay = null;
@@ -657,6 +703,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         appendFileSync(progress.logPath, `${fleetEvent('wake')}\n`);
         networkRetries = 0;
         stdout = '';
+        interruptions.reset();
         const resumeSessionId = discoverSession();
         if (resumeSessionId) {
           wakeAttempt = { prompt: wake.prompt, sessionId: resumeSessionId, checkpoint };

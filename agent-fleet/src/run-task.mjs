@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
 import { resolveApiModel, familyOf } from './model-family.mjs';
 // 单个子任务的执行核心:把「友好模型名 + 任务描述」翻译成一次完整的 Claude Agent SDK
@@ -21,12 +22,13 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { prepareCopyPrompt, COPY_VOICE_PATH, COPY_VOICE_MODELS } from './copy-voice.mjs';
 import {
   classifyRunnerErrorChannel, isTransientNetworkFailure, makeFailureSignal,
-  NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError, hasRefusalOrAuthEvidence,
+  INTERRUPTION_PROMPT, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays, isSdkOutputLimitError, hasRefusalOrAuthEvidence,
 } from './failure-signal.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { readYield } from './yield.mjs';
 import { parkSdkTurn } from './sdk-park.mjs';
+import { adopt } from './manager-guard.mjs';
 import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
@@ -140,7 +142,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
  * @param {string} [params.resumedFrom]  被续跑的原 run-id,只进返回值/简报
  * @returns {Promise<object>} 见文件底部的返回形状说明
  */
-export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null, queryImpl = null }) {
+export async function runTask({ handoff = false, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null, queryImpl = null }) {
   const startedAt = Date.now();
   const effectiveEffort = resolveTaskEffort({ effort, friendlyModel, config });
   const effectiveTemplate = promptTemplate ?? ((copyVoice || COPY_VOICE_MODELS.has(friendlyModel)) ? (noVoice ? 'copy/no-voice' : 'copy/voice') : null);
@@ -160,7 +162,7 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
     cwd,
     startedAt: new Date(startedAt).toISOString(),
     logPath: output.logPath,
-    sessionId: null,
+    sessionId: resume ?? null,
     command: processCommand(process.pid),
     resume: resume ?? null,
     resumedFrom: resumedFrom ?? null,
@@ -185,7 +187,7 @@ export async function runTask({ friendlyModel, prompt, cwd, config, maxTurns, sy
       log: line => output.log(redactEvidence(line)),
       runId,
       reportPath: reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim(),
-      queryImpl,
+      handoff, queryImpl,
     });
     const withMeta = { ...inner, route: friendlyModel, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), ...(resumedFrom ? { resumedFrom } : {}), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts(withMeta, output.logPath, inspectGit(cwd, gitBefore));
@@ -277,7 +279,7 @@ function missingResume(text, session) {
   return String(text ?? '').split(/\r?\n/).some(line => [detail, `Error: ${detail}`].includes(line.trim()));
 }
 
-async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath, queryImpl = null }) {
+async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath, queryImpl = null }) {
   let resolved;
   let projectSettings;
   try {
@@ -320,6 +322,10 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   // Enable SDK turn-boundary park for all single-slot SDK runs (Anthropic/gateway and OpenAI bridge),
   // not only openai-responses bridge runs.
   const fleetPark = Boolean(runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
+  if (fleetPark && resumedFrom && resumedFrom !== runId) {
+    try { adopt(runId, [resumedFrom], { manager: false }); }
+    catch (error) { log('[SDK] 未接管旧棒：' + error.message); }
+  }
   const waitRule = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
   const options = buildQueryOptions({ resolved: sdkResolved, cwd, maxTurns,
     systemPrompt: fleetPark ? [systemPrompt, waitRule].filter(Boolean).join('\n\n') : systemPrompt, resume, projectSettings, effort });
@@ -346,6 +352,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let currentSession = resume;
   let lastSessionId = resume ?? null;
   const retryDelays = networkRetryDelays();
+  const interruptions = interruptionRetries({ cwd, reportPath });
   let networkRetries = 0;
   let imageRecoveryCount = 0;
   let queryCount = 0;
@@ -358,6 +365,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     seenResult = false;
     stream = createPromptStream(input);
     q = query({ prompt: stream, options: { ...options, resume: session,
+      ...(handoff ? { systemPrompt: prompt, tools: [], permissionMode: 'plan', allowDangerouslySkipPermissions: false } : {}),
       // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
       ...(wakeAttempt ? { stderr: text => { resumeMissing ||= missingResume(text, session); } } : {}) } });
   };
@@ -481,6 +489,8 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   let finalResult = null;
   let outputLimitRetries = 0;
   let explicitRefusal = false;
+  const activeTools = new Set();
+  let unsafeToResume = false;
   let assistantText = { messageId: null, text: '' };
   let toolCalls = 0;
   let assistantTurnMessages = 0;
@@ -504,6 +514,16 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     if (resume) reportedSessionId = resume;
   }
   let parkEntry = null;
+  const finishPark = ({ finishPark: id }) => {
+    if (!id || parked || stopping() || unsafeToResume || syntheticErrors || !lastSessionId) return;
+    const entry = pendingYield();
+    if (entry?.type !== 'park' || entry.yieldId !== id) return;
+    parkEntry = entry;
+    parked = true;
+    stream.close();
+    q.close?.();
+  };
+  if (fleetPark) process.on('message', finishPark);
   const flushWakeMessages = () => {
     wakeAttempt = null;
     if (pendingYield()?.type !== 'park' && !stopping()) {
@@ -515,6 +535,17 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
   const consumeQuery = async () => {
     for await (const message of q) {
       if (message.stop_reason === 'refusal' || message.message?.stop_reason === 'refusal') explicitRefusal = true;
+      if (Array.isArray(message.message?.content)) {
+        for (const block of message.message.content) {
+          if (block.type === 'tool_use') activeTools.add(block.id);
+          if (block.type === 'tool_result') activeTools.delete(block.tool_use_id);
+        }
+      }
+      const unsafe = explicitRefusal || Boolean(message.error) || activeTools.size > 0;
+      if (unsafe !== unsafeToResume) {
+        unsafeToResume = unsafe;
+        if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send({ unsafeToResume });
+      }
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
       assistantText = collectAssistantText(assistantText, message);
@@ -621,6 +652,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
         } finally { parked = false; }
         log(`${bridge ? 'OpenAI' : 'SDK'} park: resuming SDK session`);
         networkRetries = 0;
+        interruptions.reset();
         finalResult = null;
         assistantText = { messageId: null, text: '' };
         startQuery(wakeAttempt.prompt, wakeAttempt.sessionId);
@@ -641,6 +673,22 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
         assistantText = { messageId: null, text: '' };
         const updates = laterReplies.length ? `\n\n随后插话：\n${laterReplies.join('\n\n')}` : '';
         startQuery(`${prompt}\n\n会话记录不可用，以下是截至停靠回合的检查点。沿用原授权；先核对已有产物与外部操作状态，不要重做已完成或在途的操作。\n${checkpoint}\n\n本次唤醒：\n${wakePrompt}${updates}`);
+        continue;
+      }
+
+      // The SDK reports a killed CLI through its exit error, or closes its
+      // iterator without a result. Provider errors and explicit stops are final.
+      const interrupted = !sdkError || /^Claude Code process (?:terminated by signal SIG\w+|exited with code (?:129|130|137|143))\b/.test(sdkError.message);
+      if (interrupted && !finalResult && lastSessionId && !unsafeToResume && !syntheticErrors && !stopping() && !pendingYield() &&
+          !sdkError?.status && !sdkError?.statusCode && !sdkError?.error && !sdkError?.stderr &&
+          !hasRefusalOrAuthEvidence(sdkError?.message) && !missingResume(sdkError?.message, lastSessionId) &&
+          classifyRunnerErrorChannel({ source: 'run-task', errorChannel: sdkError?.message || '' }).code === 'unknown') {
+        inbox?.pump();
+        await idle(interruptions.next());
+        if (stopping() || pendingYield()) break;
+        log('[SDK] ' + INTERRUPTION_PROMPT);
+        assistantText = { messageId: null, text: '' };
+        startQuery(handoff ? prompt : INTERRUPTION_PROMPT, lastSessionId);
         continue;
       }
 
@@ -767,6 +815,7 @@ async function runTaskInner({ friendlyModel, prompt, cwd, config, maxTurns, syst
     if (interruptTimer) clearTimeout(interruptTimer);
     cancelCloseTimer();
     stream.close();
+    if (fleetPark) process.off('message', finishPark);
     unhookSignal();
   }
 

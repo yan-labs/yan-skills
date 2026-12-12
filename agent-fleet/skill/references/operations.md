@@ -5,6 +5,8 @@
 从会话启动 `fleet`/`fleet-go` 时，一条后台工具调用只放一条命令（`run_in_background: true`，命令自身前台跑，不接 `| tail`/`| head`/`grep` 等缓冲管道）。
 
 - **独立监督（detach）**：默认由独立监督进程（`detached: true`、独立进程组）承载执行，忽略 `SIGHUP` 与未带 `.stop` 的 `SIGTERM`/`SIGINT`，仅由 `fleet stop` 停单；关闭终端、SSH 断连或杀 launcher 不影响在跑任务。启动握手默认 120s（`FLEET_DETACH_START_TIMEOUT_MS`），超时回读持久 ready 回执，不重发。
+- agy、Codex 和 Claude SDK 在可安全续接的空闲超时或意外中断后，使用原会话 ID 和中断提示继续。监督进程仍在时沿用原 runId。连续中断且无进展时，执行器和监督器共用已有退避次数，耗尽后保留会话并释放槽位。总管已登记 park 或仍有在途子单时暂停空闲判定。明确停止、拒绝、额度耗尽或工具执行结果未明时不自动重试。
+- 手动续跑用 `fleet resume <runId> "续做说明"`，会生成新 runId。同名新单在跑且只需旧会话整理交接时，用 `fleet resume <旧runId> --handoff`，交接内容写入独立结果，不接管子单、不改当前报告。该模式不接受额外任务或指定输出路径，同一会话不能并发运行。交接单不能再续成普通任务。
 - **阻塞等待与 `--no-wait`**：本机 `fleet-go new`/`relaunch` 通过 `os.execvpe` 原地替换为 `bin/fleet`（零闲置 Python 进程），默认阻塞到终态以兼容后台完成通知；传 `--no-wait`（或设 `FLEET_DEFAULT_NO_WAIT=1`）就绪即返回 `runId` 供 `fleet wait --any` 汇总等待；旧前台用 `--attach`，`--detach` 保留为默认兼容别名。`--name`/`--report` 未传时从 brief 抬头提取。
 - 新会话接手：`fleet status --running --json`，逐单发 `fleet wait <id>`（`run_in_background: true`）或合并 `fleet wait --any <id>...`；`wait`/`tail` 接受短名、唯一前缀或 `latest`。
 - 杀掉 fleet 外壳不等于杀掉 codex：重派进同 worktree 前先 `pgrep -fl 'codex exec.*<worktree>'`，确认底层进程已退出再重派。

@@ -436,6 +436,10 @@ export function classifyRunnerErrorChannel({
 }
 
 export const DEFAULT_NETWORK_RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000];
+export const HANDOFF_PROMPT = '只根据本会话已有内容输出交接单，包含现状与证据、已定决策、坑与勿重做、剩余目标、下一步。禁止调用工具、写文件或继续执行原任务，保留原授权和停止决定。';
+export const INTERRUPTION_PROMPT = '你刚才因进程中断而停止，接着做。先核对已有进展和在途操作，不重复外部写入，保留原授权和拒绝决定。';
+export const IDLE_PROMPT = INTERRUPTION_PROMPT.replace('进程中断而停止', '无输出超时被中断');
+export const interruptedExit = ({ code, signal }) => Boolean(signal) || [129, 130, 137, 143].includes(code);
 export const NETWORK_RETRY_CONTINUE_PROMPT = '上一轮请求因网络瞬断中断。请检查当前状态与已完成进展，继续完成剩余任务，不要重复已完成的外部操作。';
 
 /** 解析瞬时网络错误的递增退避间隔（毫秒）；允许用环境变量覆盖以便测试。 */

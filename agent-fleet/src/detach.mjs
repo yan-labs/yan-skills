@@ -1,4 +1,6 @@
+import { interruptionRetries } from './interruption.mjs';
 import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
+import { liveChildren } from './manager-guard.mjs';
 import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { health } from './health.mjs';
@@ -20,7 +22,7 @@ import { recordRun } from './ledger.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
-import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
+import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
 export const statePath = (id) => join(runsDir(), `${id}.json`);
@@ -158,6 +160,8 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
     exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
     ...(resumedFrom ? { resumedFrom } : {}),
+    ...(args.includes('--handoff') ? { handoffOnly: true } : {}),
+    ...(args.includes('--resume-session') ? { sessionId: args[args.indexOf('--resume-session') + 1] } : {}),
     ...(effort ? { tier: effort, [effort]: true } : {}),
     resultPath: `${base}.result.md`, logPath: `${base}.log` };
   rec.dispatchSession = dispatchSession();
@@ -254,6 +258,13 @@ export function killGroup(pid, signal) {
   if (isPidAlive(pid)) signalProcessTree(pid, signal);
   try { process.kill(-pid, signal); } catch (err) { if (err.code === 'EPERM') console.error(`[agent-fleet] killGroup EPERM ${pid} ${signal}`); else if (err.code !== 'ESRCH') throw err; }
 }
+// The supervisor owns the slot across worker restarts. Never overlap a
+// surviving provider or tool, even if the worker that spawned it was killed.
+function workerGone(pid) {
+  try { process.kill(-pid, 0); return false; }
+  catch (error) { return error.code === 'ESRCH'; }
+}
+
 export async function supervise(cli) {
   process.on('SIGHUP', () => {});
   process.on('error', err => {
@@ -323,6 +334,8 @@ export async function supervise(cli) {
     caffeine.on('error', err => console.error(`caffeinate: ${err.message}`));
     caffeine.unref();
   }
+  const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
+  let idleRestart = false, unsafeToResume = false;
   let genericWatch, genericOffset = 0, genericFragment = '';
   let lastGitCheckAt = 0, cachedGitSig = '';
   if (!isCodexModel(rec.model)) {
@@ -331,7 +344,7 @@ export async function supervise(cli) {
   const sampleExternal = () => {
     if (!genericWatch || rec.status !== 'running') return;
     const at = Date.now(), state = queueRecord(rec.runId)?.state;
-    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting) { genericWatch.pause(at); return; }
+    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting || rec.externalWait?.waiting) { genericWatch.pause(at); return; }
     let sawOutput = false;
     try {
       const fd = openSync(rec.logPath, 'r');
@@ -365,16 +378,34 @@ export async function supervise(cli) {
     const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]) + cachedGitSig;
     genericWatch.artifact(fingerprint, at);
     let view = genericWatch.check(at);
+    if (view.hits.includes('stalled')) {
+      const pending = readYield(rec.runId);
+      if (pending?.type === 'park' && !pending.resolvedAt) {
+        // A registration is not a released slot. Let the owner drain its
+        // idle transport before parking, without restarting the worker.
+        if (!unsafeToResume && child?.connected) child.send({ finishPark: pending.yieldId }, () => {});
+        genericWatch.pause(at);
+        return;
+      }
+      if (liveChildren(rec.runId).length) {
+        genericWatch.pause(at);
+        return;
+      }
+    }
     if (view.correction) {
       appendInbox(rec.runId, {type:'say', text:`监督发现${view.correction === 'repeat' ? '相同命令重复且输出相同' : '60 分钟无新输出或产物'}，请核对进展并给出下一步；持续无进展将在 30 分钟后停止并保留交接。`});
       genericWatch.warned(at); view = genericWatch.check(at);
     } else if (view.escalation) {
       const auth = rec.auth || [], actions = rec.actions || [];
-      const safe = !auth.includes('deploy-prod') && !auth.includes('paid') && (rec.readonly || (actions.length && actions.every(a => /^(只读|read|readonly|改代码|本地提交)$/.test(a))));
+      const safe = !unsafeToResume && !auth.includes('deploy-prod') && !auth.includes('paid') && (rec.readonly || (actions.length && actions.every(a => /^(只读|read|readonly|改代码|本地提交)$/.test(a))));
       if (safe) {
         const checkpoint = {runId:rec.runId, progressAt:view.progressAt, reason:view.escalation, logPath:rec.logPath, reportPath:rec.reportPath, next:'核对最后有效进展并接续'};
         writeFileSync(join(runsDir(), `${rec.runId}.supervision-checkpoint.json`), JSON.stringify(checkpoint)+'\n', {mode:0o600});
-        view.decision = '停止并保留交接'; stop();
+        if (view.escalation === 'stalled' && rec.sessionId && !rec.model?.startsWith('grok-cli:')) {
+          idleRestart = true;
+          genericWatch.pause(at);
+          child.kill('SIGTERM');
+        } else { view.decision = '停止并保留交接'; stop(); }
       } else view.decision = '交主会话：无法确认安全中断';
     }
     rec.genericSupervision = view;
@@ -396,7 +427,7 @@ export async function supervise(cli) {
       acknowledge();
       // 排在不可用执行者上（调遣令停用、额度满、连续额度/鉴权失败）就改道，不等它恢复。
       for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
-        if (Date.now() >= nextCheck) {
+        if (!rec.resumedFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
           nextCheck = Date.now() + REROUTE_CHECK_MS;
           const decision = decideReroute(rec.runId);
           if (decision && !existsSync(stopPath(rec.runId))) {
@@ -415,19 +446,21 @@ export async function supervise(cli) {
       }
     }
     let outcome;
-    await startTask(rec, () => {
+    const startWorker = () => {
       if (existsSync(stopPath(rec.runId))) stopping = true;
       if (stopping) throw new Error('排队任务已停止。');
       if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...process.env, FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+        env: { ...process.env, FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
       child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
       rec.stderr = '';
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
       child.on('message', msg => {
+        if (msg.interruptions) interruptions.update(msg.interruptions);
+        if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
         if (msg.executionReady && rec.taskId && child.connected) {
           if (stopping || existsSync(stopPath(rec.runId))) stop();
           else child.send({ executionAdmitted: true });
@@ -468,10 +501,53 @@ export async function supervise(cli) {
       rec.childPid = child.pid;
       rec.childCommand = processCommand(child.pid);
       beat();
-      if (admitted) acknowledge();
+      if (admitted && !rec.readyAt) acknowledge();
       if (stopping) stop();
-    });
-    const { code, signal } = await outcome;
+    };
+    await startTask(rec, startWorker);
+    let ended = await outcome;
+    while (!stopping && !existsSync(stopPath(rec.runId)) &&
+           (summary?.externalSignal || (!summary && interruptedExit(ended)))) {
+      const pid = readPidRecord(rec.runId);
+      const session = rec.threadId || rec.sessionId || pid?.threadId || pid?.sessionId;
+      const pending = readYield(rec.runId);
+      if (unsafeToResume || rec.continueStop || !session || rec.resumeBlocked || pid?.resumeBlocked || pid?.stopRequested || pid?.stopSignal ||
+          (pending && !pending.resolvedAt) || rec.model?.startsWith('grok-cli:') ||
+          (rec.failureSignal && !['unknown', 'stopped'].includes(rec.failureSignal.code)) ||
+          hasRefusalOrAuthEvidence(rec.stderr) ||
+          classifyRunnerErrorChannel({source:'detach', errorChannel:rec.stderr}).code !== 'unknown') break;
+      await new Promise(resolve => setTimeout(resolve, interruptions.next()));
+      if (stopping || existsSync(stopPath(rec.runId))) break;
+      if (!workerGone(child.pid) || isRecordedProcessAlive(pid?.codexPid, pid?.codexCommand)) {
+        rec.resumeBlocked = true;
+        break;
+      }
+      const args = payload.args;
+      const prompt = args.includes('--handoff') ? HANDOFF_PROMPT : idleRestart ? IDLE_PROMPT : INTERRUPTION_PROMPT;
+      // 'code --resume-session' selects Codex. Other routes already carry
+      // the pinned --model selected at dispatch. Go directly to that runner.
+      if (args[0] === 'code' && !isCodexModel(rec.model)) {
+        if (!args.includes('--model')) break;
+        args[0] = 'run';
+        if (rec.agyAgent) args.push('--agent-mode');
+      }
+      // Preserve the exact route, model, cwd, review flags and report. Replace
+      // both a positional brief and --prompt via the CLI's explicit prompt.
+      for (const [key, value] of [['--prompt', prompt], ['--resume-session', session]]) {
+        const index = args.indexOf(key);
+        if (index < 0) args.push(key, value);
+        else args[index + 1] = value;
+      }
+      if (rec.reportPath && !args.includes('--report')) args.push('--report', rec.reportPath);
+      appendFileSync(rec.logPath, '[agent-fleet] ' + prompt + '\n');
+      idleRestart = false;
+      summary = output = undefined;
+      delete rec.failureSignal;
+      genericWatch?.pause(Date.now());
+      await startTask(rec, startWorker);
+      ended = await outcome;
+    }
+    const { code, signal } = ended;
     const fallbackSig = isFailureSignal(rec.failureSignal)
       ? rec.failureSignal
       : makeFailureSignal({ code: stopping ? 'stopped' : 'unknown', raw: stopping ? '任务被停止' : `执行进程退出 ${code ?? signal}`, source: 'detach' });

@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { execFileSync as gitExec } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,7 +22,7 @@ import { snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brie
 import { runsDir } from './progress.mjs';
 import { readPidRecord, patchPidRecord, processCommand, collectDescendantPids, readPidPpidTable, isPidAlive } from './pid.mjs';
 import { watchInbox } from './inbox.mjs';
-import { managerHold, autoParkEntry, childAskPrompt, describeHold, adopt, previousSameName } from './manager-guard.mjs';
+import { liveChildren, managerHold, autoParkEntry, childAskPrompt, describeHold, adopt, previousSameName } from './manager-guard.mjs';
 import { readState } from './detach.mjs';
 import { createSupervision, commandObservation, escalationAction, sleepSeconds } from './supervision.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
@@ -29,7 +30,7 @@ import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
 import { registerGcpEnvironment, validateGcpEnvironment } from './gcp-environment.mjs';
 import { remoteGit } from './gcp-git.mjs';
 import {
-  classifyMachineError, classifyRunnerErrorChannel, isTransientNetworkFailure,
+  IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyMachineError, classifyRunnerErrorChannel, isTransientNetworkFailure,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
 } from './failure-signal.mjs';
 
@@ -176,7 +177,7 @@ export function isCompleteHandoff(text) {
   });
 }
 
-export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
+export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
   codexBin = process.env.FLEET_CODEX_BIN || 'codex', gcpWorkspace = null, gitTransport = remoteGit }) {
   const wantTerra = Boolean(simple || terra);
   if ([low, high, xhigh, max].filter(Boolean).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
@@ -196,6 +197,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const remoteEnvironment = gcpWorkspace ? validateGcpEnvironment(gcpWorkspace.environment) : null;
   const gitRunner = remoteEnvironment ? args => gitTransport({ ...gcpWorkspace.git, cwd: remoteEnvironment.cwd }, args) : null;
   const executionCwd = remoteEnvironment?.cwd || workdir;
+  const sandbox = handoff ? 'read-only' : 'danger-full-access';
   const executionConfig = remoteEnvironment && gcpWorkspace.executionEnv
     ? { config: { shell_environment_policy: { set: gcpWorkspace.executionEnv } } } : {};
   reportPath ||= prompt.match(/^REPORT:\s*(.+)$/m)?.[1]?.trim();
@@ -216,7 +218,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const guardEnabled = !noContinue && process.env.FLEET_NO_CONTINUE !== '1' && process.env.FLEET_MANAGER_GUARD !== '0';
   const waitRule = '外部等待用 fleet park --until <条件> --say <醒后首动作>（长命令用 fleet bg），禁止自行 sleep 轮询；遇方案硬伤/需裁定/需资源发 fleet signal --kind challenge|decision|resource "<说明>"。';
   const basePrompt = review ? reviewPrompt() : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
-  const fullPrompt = [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
+  const fullPrompt = handoff ? prompt : [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   mkdirSync(runsDir(), { recursive: true });
   const runId = process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_SLOT_RUN_ID || `${stamp}-codex`;
@@ -328,6 +330,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const ownAcceptance = prompt.match(/^[- ]*(V\d+).*?｜owner：本单/gm) || [];
   let sampled = initial, lastSample = 0, intervention, interruptedForPark = false, restartPrompt;
   const tools = new Map();
+  const toolState = (item, started) => {
+    if (started) tools.set(item.id, item);
+    else tools.delete(item.id);
+    process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError) });
+  };
   const sample = at => {
     if (at - lastSample < 15_000) return;
     lastSample = at;
@@ -345,6 +352,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
       sleep: Math.max(0, ...toolCommands.map(item => sleepSeconds(item.command))),
       building: toolCommands.some(item => /\b(?:build|install|test|make|xcodebuild)\b/.test(item.command)) };
     const stateView = supervision.scan(at, scanOptions);
+    if (stateView.hits.includes('stalled') && liveChildren(runId).length) {
+      supervision.pause(at);
+      metadata.supervision = supervision.scan(at, { waiting: true });
+      return;
+    }
     metadata.supervision = stateView;
     const signal = stateView.correction || stateView.escalation;
     if (!signal || intervention || restartPrompt || completed) return;
@@ -371,7 +383,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     const safe = (identity.readonly || identity.actions.length > 0) && !production && !identity.auth.includes('paid') && identity.actions.every(action => /^(只读|read|readonly|改代码|本地提交)$/.test(action)) &&
       (identity.readonly || briefMeta?.worktree?.path === workdir) && !tools.size &&
       activeChild?.pid && !collectDescendantPids(activeChild.pid, readPidPpidTable()).length;
-    if (['repeat', 'stalled'].includes(signal) && safe) {
+    if ((signal === 'repeat' || (signal === 'stalled' && !metadata.threadId)) && safe) {
       const checkpoint = { signal, progressAt: stateView.progressAt, events: stateView.recent,
         head: sampled.head, item: safeItem, next: '核对最后有效进展与重复命令后接续' };
       writeFileSync(base + '.supervision-checkpoint.json', JSON.stringify(checkpoint), { mode: 0o600 });
@@ -385,11 +397,11 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
     }
     const decision = escalationAction({ enabled: process.env.FLEET_SUPERVISION_RESTART === '1',
       safe, restarts: stateView.restarts });
-    if (decision !== 'restart') {
+    if (decision !== 'restart' && !(safe && signal === 'stalled' && metadata.threadId)) {
       metadata.supervision.decision = decision;
       return;
     }
-    restartPrompt = `恢复监督快照。卡点：${signal}。已试路径见本线程最近命令。先用另一种观测核对 ${safeItem}；保留已完成产物。\n${message}`;
+    restartPrompt = signal === 'stalled' ? IDLE_PROMPT : `恢复监督快照。卡点：${signal}。已试路径见本线程最近命令。先用另一种观测核对 ${safeItem}；保留已完成产物。\n${message}`;
     writeFileSync(base + '.supervision-checkpoint.json', JSON.stringify({ signal, progressAt: stateView.progressAt,
       events: stateView.recent, head: sampled.head, item: safeItem, next: restartPrompt }), { mode: 0o600 });
     intervention = rpc('turn/interrupt', { threadId: metadata.threadId, turnId })
@@ -515,11 +527,15 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   record({ finished: false });
   let wakeParkProbe = null, wakeParkWait = null, wakeBackoff = null;
   const retryDelays = networkRetryDelays();
+  const interruptions = interruptionRetries({ cwd: workdir, reportPath });
   const sleepBackoff = ms => new Promise(resolve => {
     if (stopping || ms <= 0) return resolve();
     const timer = setTimeout(() => { wakeBackoff = null; resolve(); }, ms);
     wakeBackoff = () => { clearTimeout(timer); wakeBackoff = null; resolve(); };
   });
+  const canResumeInterruption = () => !stopping && metadata.threadId && !metadata.continueStop &&
+    !metadata.resumeBlocked && !lastFatalError && !tools.size && !hasRefusalOrAuthEvidence(turnStderr) &&
+    classifyRunnerErrorChannel({ source: 'code-runner', errorChannel: turnStderr }).code === 'unknown';
   const isCodexTransientNetwork = (error, extraText = '') => {
     // 本地 app-server stdio 管道断连走既有 exec 兜底，不视作远端网络瞬断。
     if (['EPIPE', 'ECONNRESET', 'ECONNREFUSED'].includes(error?.code) && !error?.rpcError) return false;
@@ -1024,7 +1040,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           }
           // danger-full-access + approvalPolicy never; older servers may still ask for approval.
           if (event.id !== undefined && event.method) {
-            const result = event.method === 'item/permissions/requestApproval' ? { permissions: event.params.permissions, scope: 'turn' }
+            const result = handoff ? null : event.method === 'item/permissions/requestApproval' ? { permissions: event.params.permissions, scope: 'turn' }
               : /requestApproval$/.test(event.method) ? { decision: 'accept' }
               : /applyPatchApproval|execCommandApproval/.test(event.method) ? { decision: 'approved' } : null;
             child.stdin.write(`${JSON.stringify(result ? { id: event.id, result } : { id: event.id, error: { code: -32601, message: 'Unsupported client request' } })}\n`);
@@ -1046,6 +1062,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
               if (msg) lastReconnectError = { message: msg, errorObject: errObj, httpStatus: errStatus };
             } else if (msg || errObj) {
               lastFatalError = { message: msg, errorObject: errObj, httpStatus: errStatus };
+              process.send?.({ unsafeToResume: true });
             }
           }
           if (event.method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.phase !== 'commentary')
@@ -1063,9 +1080,8 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           if (/^item\/(started|completed)$/.test(event.method) && params.item && /^(commandExecution|mcpToolCall|dynamicToolCall|fileChange|webSearch|collabAgentToolCall)$/.test(params.item.type)) {
             turnUsedTool = true;
             countToolCall(params.item.id, event.method === 'item/started');
-            if (event.method === 'item/started') tools.set(params.item.id, params.item);
+            toolState(params.item, event.method === 'item/started');
           }
-          if (event.method === 'item/completed' && params.item) tools.delete(params.item.id);
           if (event.method === 'item/completed' && params.item?.type === 'commandExecution') recordCommandEvidence(params.item);
           // 连续三次提醒（约 15 分钟）仍未交接时，在两次工具调用之间中断回合，转入无工具交接回合。
           if (event.method === 'item/completed' && params.item?.type === 'commandExecution' && thresholdSent && handoffReminders >= 3 && !interruptedForHandoff && !interruptedForPark && !tools.size && turnId) {
@@ -1112,7 +1128,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           child.stdin.write('{"method":"initialized"}\n', error => error ? reject(error) : resolve());
         });
         if (remoteEnvironment) await registerGcpEnvironment(rpc, remoteEnvironment);
-        const threadParams = { ...(threadId ? { threadId } : {}), cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' };
+        const threadParams = { ...(threadId ? { threadId } : {}), cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' };
         let response;
         if (threadId) {
           try {
@@ -1158,11 +1174,20 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         metadata.resumeCount++;
         record();
       };
+      // A local server can close before acknowledging turn/start or while
+      // streaming the turn. Only reconnect after it has actually exited.
+      const resumeClosedTurn = async () => {
+        const exit = await closed;
+        if ((exit.code !== 0 && !interruptedExit(exit)) || !canResumeInterruption()) return false;
+        if (activeDescendants.length) await interrupt({ forPark: true });
+        activeChild = null;
+        return true;
+      };
       let threshold, checkpointPending = false;
       try {
         await connectWithRetry(lateHandoffPrompt ? null : resume);
         const initialStageHint = stageResumeNote();
-        const originalPrompt = [resume ? stages.anchor : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
+        const originalPrompt = [resume ? prompt : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
         let nextPrompt = lateHandoffPrompt || originalPrompt;
         const recovered = recoveredOnce ? null : await recoverYield();
         recoveredOnce = true;
@@ -1170,7 +1195,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         if (recovered?.handoff) {
           if (!activeChild) await reconnect();
           await rpc('thread/archive', { threadId: metadata.threadId });
-          const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+          const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
           metadata.threadId = metadata.sessionId = fresh.thread.id;
           archived = false; record();
         }
@@ -1184,7 +1209,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           }
           const tokens = metadata.usage?.last?.totalTokens || metadata.usage?.total?.totalTokens || 0;
           const now = Date.now();
-          if (!yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
+          if (!handoff && !yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
             thresholdSent = true; lastHandoffReminder = now; handoffReminders++;
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
               input: textInput('已到换会话阈值（运行时交接，不是用户叫停）。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；仅本旧棒交接期间不要开启新的外部写入，新棒按原授权继续，真实安全拒绝及阻断必须保留。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
@@ -1209,6 +1234,13 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(remotePrompt(nextPrompt)), effort, ...(remoteEnvironment ? { environments: [{ environmentId: remoteEnvironment.id, cwd: executionCwd, runtimeWorkspaceRoots: [executionCwd] }] } : {}) });
             confirmHandoffDelivery(nextPrompt);
           } catch (error) {
+            if (!completed && !error.rpcError && (error.signal || error.exitCode != null) && await resumeClosedTurn()) {
+              // The original input might not have reached the server. Preserve
+              // it, including any amended instructions, for the same thread.
+              await sleepBackoff(interruptions.next());
+              if (stopping) break;
+              continue;
+            }
             if (!stopping && isCodexTransientNetwork(error) && networkRetries < retryDelays.length) {
               const delayMs = retryDelays[networkRetries++];
               log(`[codex] turn/start 瞬时网络错误（${error.message}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
@@ -1226,8 +1258,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           inbox.pump(); await drain;
           if (steerError) throw steerError;
           if (stopping) break;
-          if (restartPrompt && completed?.status === 'interrupted') {
+          if (restartPrompt && completed?.status === 'interrupted' && !completed.error && canResumeInterruption()) {
             await intervention;
+            if (restartPrompt === IDLE_PROMPT) await sleepBackoff(interruptions.next());
+            if (stopping) break;
             nextPrompt = restartPrompt;
             restartPrompt = null;
             supervision.restart(Date.now());
@@ -1237,6 +1271,17 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           }
           restartPrompt = null;
           const handoffInterrupted = interruptedForHandoff && completed?.status === 'interrupted';
+          // An interrupted turn can continue on the live server. After a disconnect
+          // reconnect only at a tool boundary, never over an unconfirmed writer.
+          if (!interruptedForPark && !handoffInterrupted && (completed
+            ? completed.status === 'interrupted' && !completed.error && canResumeInterruption()
+            : await resumeClosedTurn())) {
+            nextPrompt = handoff ? prompt : INTERRUPTION_PROMPT;
+            log('[codex] ' + nextPrompt);
+            await sleepBackoff(interruptions.next());
+            if (stopping) break;
+            continue;
+          }
           if (completed?.status === 'failed' && !interruptedForPark && !handoffInterrupted &&
               isCodexTransientNetwork(completed?.error, turnStderr) && networkRetries < retryDelays.length) {
             const delayMs = retryDelays[networkRetries++];
@@ -1247,7 +1292,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             if (!stopping) continue;
           }
           if (completed?.status !== 'completed' && !interruptedForPark && !handoffInterrupted) break;
-          if (completed?.status === 'completed') networkRetries = 0;
+          if (completed?.status === 'completed') {
+            networkRetries = 0;
+            interruptions.reset();
+          }
           const yielded = await handleYield();
           inbox.pump(); await drain;
           if (steerError) throw steerError;
@@ -1263,7 +1311,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
               await reconnect();
             }
             await rpc('thread/archive', { threadId: metadata.threadId });
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null; record();
           }
@@ -1295,7 +1343,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
             syncStageProgress(stages, { ...readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()), checkpoint });
             persistStages();
             await rpc('thread/archive', { threadId: metadata.threadId });
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; checkpointPending = false; metadata.usage = null;
             const checkpointHint = stageResumeNote();
@@ -1335,7 +1383,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
           const startFreshZeroToolRetry = async () => {
             await archive();
             metadata.threadId = metadata.sessionId = null;
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox: 'danger-full-access', approvalPolicy: 'never' });
+            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false;
             activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null;
@@ -1441,7 +1489,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         resetTurn();
         writeFileSync(resultPath, '');
         const args = ['exec', '--skip-git-repo-check', '--json', '-m', model, ...(serviceTier ? ['-c', 'service_tier="priority"'] : []), '-c', `model_reasoning_effort=${effort}`,
-          '--sandbox', 'danger-full-access', '-C', workdir, '-o', resultPath,
+          '--sandbox', sandbox, '-C', workdir, '-o', resultPath,
           ...(session ? ['resume', session, '-'] : ['-'])];
         if (session) {
           if (!activeRollout(session)) {
@@ -1490,6 +1538,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
                 const msg = event.error?.message || event.message || '';
                 resumeDiagnostic += '\n' + msg;
                 if (msg || errObj) {
+                  process.send?.({ unsafeToResume: true });
                   lastFatalError = {
                     message: msg,
                     errorObject: errObj,
@@ -1521,6 +1570,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
               if (/^item\.(started|completed)$/.test(event.type) && /^(command_execution|mcp_tool_call|dynamic_tool_call|file_change|web_search|collab_agent_tool_call)$/.test(event.item?.type || '')) {
                 turnUsedTool = true;
                 countToolCall(event.item?.id, event.type === 'item.started');
+                toolState(event.item, event.type === 'item.started');
               }
               if (event.type === 'item.completed' && event.item?.type === 'command_execution') recordCommandEvidence(event.item);
               if (event.type === 'turn.completed') {
@@ -1540,7 +1590,16 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
         inbox.pump(); await drain;
         activeChild = null;
         if (stopping) break;
+        if (outcome.code === 0) interruptions.reset();
         if (outcome.code !== 0) {
+          if (interruptedExit(outcome) && canResumeInterruption()) {
+            session = metadata.threadId;
+            nextPrompt = handoff ? prompt : INTERRUPTION_PROMPT;
+            log('[codex] ' + nextPrompt);
+            await sleepBackoff(interruptions.next());
+            if (stopping) break;
+            continue;
+          }
           if (session && !executionStarted && !execUnarchived &&
               isArchivedSessionError(stderr.slice(stderrStart) + '\n' + resumeDiagnostic)) {
             execUnarchived = true;

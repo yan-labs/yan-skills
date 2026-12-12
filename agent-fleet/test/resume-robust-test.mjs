@@ -179,9 +179,23 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const st = readState();
     const tid = req.params.threadId;
     const turnId = 'turn-' + (st.turnFails + 1);
+    if ((mode === 'always-before-ack' && st.turnFails++ < 5) || (mode === 'before-ack' && !st.turnFails++)) {
+      writeState(st);
+      process.exit(137);
+    }
     send({ id: req.id, result: { turn: { id: turnId } } });
     send({ method: 'turn/started', params: { threadId: tid, turn: { id: turnId } } });
     setTimeout(() => {
+      if (['busy-exit', 'refusal-exit'].includes(mode) && !st.turnFails++) {
+        writeState(st);
+        if (mode === 'busy-exit') send({method:'item/started',params:{threadId:tid,item:{id:'busy',type:'commandExecution'}}});
+        else send({method:'error',params:{threadId:tid,error:{message:'content_policy_violation'},willRetry:false}});
+        process.exit(137);
+      }
+      if ((mode === 'always-exit' && st.turnFails++ < 5) || (['process-exit', 'unexpected-eof'].includes(mode) && !st.turnFails++)) {
+        writeState(st);
+        process.exit(mode === 'unexpected-eof' ? 0 : 137);
+      }
       if (mode === 'turn-net-recover' && st.turnFails < 2) {
         st.turnFails++;
         writeState(st);
@@ -218,6 +232,36 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const result = await runCode({ prompt: '继续执行', cwd: scratch, codexBin: codexMock, noContinue: true, ...extra });
     const trace = existsSync(traceFile) ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
     return { result, trace };
+  }
+
+  for (const mode of ['process-exit', 'before-ack', 'unexpected-eof']) {
+    const { result, trace } = await runCodexScenario(mode);
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(trace.filter(e => e.method === 'thread/resume').map(e => e.params.threadId), ['thread-fresh']);
+    assert.equal(trace.filter(e => e.method === 'thread/start').length, 1);
+    assert.match(trace.filter(e => e.method === 'turn/start').at(-1).params.input[0].text, mode === 'before-ack' ? /继续执行/ : /中断/);
+    console.log('PASS - Codex interrupted app-server resumes the original thread: ' + mode);
+  }
+
+  for (const mode of ['always-before-ack','always-exit']) {
+    const {result,trace} = await runCodexScenario(mode);
+    assert.equal(result.ok,false);
+    assert.equal(trace.filter(e=>e.method==='thread/start').length,1);
+    assert.deepEqual(trace.filter(e=>e.method==='thread/resume').map(e=>e.params.threadId),Array(3).fill('thread-fresh'));
+    console.log('PASS - Codex releases stalled thread: '+mode);
+  }
+  for (const mode of ['busy-exit', 'refusal-exit']) {
+    const {result, trace} = await runCodexScenario(mode);
+    assert.equal(result.ok, false);
+    assert.equal(trace.filter(e => e.method === 'turn/start').length, 1);
+    assert.equal(trace.filter(e => e.method === 'thread/resume').length, 0);
+    console.log('PASS - Codex interruption blocked: ' + mode);
+  }
+  {
+    const id = 'codex-worker-restart';
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, id + '.stages.json'), JSON.stringify({anchor:'历史任务',stages:[],stage:0,baton:1}));
+    const {trace} = await runCodexScenario('worker-restart', {resume:'old', prompt:'中断后接着做'});
+    assert.match(trace.find(e => e.method === 'turn/start').params.input[0].text, /中断后接着做/);
   }
 
   // 2a. 已归档会话自动 unarchive 后成功 resume，并在结束时归档。
@@ -356,6 +400,63 @@ process.stdout.write('agy 正常结果\\n');
     const iter = stream[Symbol.asyncIterator]();
     const { value } = await iter.next();
     return typeof value?.message?.content === 'string' ? value.message.content : '';
+  }
+
+  for (const mode of ['signal', 'eof']) {
+    const calls = [];
+    const queryImpl = ({prompt, options}) => ({
+      async *[Symbol.asyncIterator]() {
+        calls.push({resume: options.resume, text: await readFirstInputText(prompt)});
+        yield {type:'system',subtype:'init',session_id:'sdk-original'};
+        if (calls.length === 1) {
+          if (mode === 'signal') throw new Error('Claude Code process terminated by signal SIGTERM');
+          return;
+        }
+        yield {type:'result',subtype:'success',session_id:'sdk-original',result:'done'};
+      },
+    });
+    const res = await runTask({friendlyModel:'test-gw',prompt:'original',cwd:scratch,config:sdkConfig,queryImpl});
+    assert.equal(res.ok, true, res.error);
+    assert.deepEqual(calls.map(c => c.resume), [undefined, 'sdk-original']);
+    assert.match(calls[1].text, /中断/);
+    console.log('PASS - SDK interruption ' + mode);
+  }
+
+  for (const mode of ['signal', 'eof', 'progress']) {
+    let calls=0;
+    const reportPath=join(scratch,'progress-'+mode+'.md');
+    const queryImpl = ({options}) => ({
+      async *[Symbol.asyncIterator]() {
+        calls++;
+        if (calls>1) assert.equal(options.resume,'sdk-original');
+        yield {type:'system',subtype:'init',session_id:'sdk-original'};
+        if (mode==='progress' && calls===4) writeFileSync(reportPath,'finished milestone');
+        if (calls===5) yield {type:'result',subtype:'success',session_id:'sdk-original',result:'done'};
+        else if (mode==='signal') throw new Error('Claude Code process terminated by signal SIGTERM');
+      }
+    });
+    const res=await runTask({friendlyModel:'test-gw',prompt:'original',cwd:scratch,config:sdkConfig,queryImpl,reportPath});
+    assert.equal(calls,mode==='progress'?5:4);
+    assert.equal(res.ok,mode==='progress');
+    console.log('PASS - SDK consecutive interruptions: '+mode);
+  }
+
+  for (const mode of ['denial', 'busy', 'quota']) {
+    let calls = 0;
+    const queryImpl = () => ({
+      async *[Symbol.asyncIterator]() {
+        calls++;
+        yield {type:'system',subtype:'init',session_id:'sdk-original'};
+        if (calls > 1) throw new Error('unexpected retry');
+        if (mode === 'busy') yield {type:'assistant',message:{content:[{type:'tool_use',id:'busy',name:'Write',input:{}}]}};
+        else if (mode === 'denial') yield {type:'assistant',message:{stop_reason:'refusal',content:[]}};
+        else yield {type:'assistant',error:'rate_limit',message:{model:'<synthetic>',content:[]}};
+      },
+    });
+    const res = await runTask({friendlyModel:'test-gw',prompt:'original',cwd:scratch,config:sdkConfig,queryImpl});
+    assert.equal(res.ok, false);
+    assert.equal(calls, 1, mode);
+    console.log('PASS - SDK interruption blocked: ' + mode);
   }
 
   // 4a. is_error ECONNRESET 前两次失败、第 3 次成功（且已调用过工具时改用 resume + 续接提示）。
@@ -539,6 +640,7 @@ export function query({ prompt, options }) {
         text,
       }) + '\\n');
       yield { type: 'system', session_id: sessionId };
+      if (text.includes('GATEWAY_WORKER_EXIT') && !options.resume) process.exit(137);
       if (text.includes('DO_PARK_GH_RUN')) {
         execFileSync(process.execPath, [
           ${JSON.stringify(cli)}, 'park',
@@ -611,6 +713,16 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
       assert.equal(py.status, 0, py.stderr);
       return JSON.parse(py.stdout);
     };
+
+    parkEnv.FLEET_CODEX_BIN = join(parkDir, 'must-not-use-codex');
+    const gateway = await runCli(['code','--model','kollab-gateway-neon','--prompt','GATEWAY_WORKER_EXIT',
+      '--models-config',parkCfg,'--no-wait']);
+    const recoveredId = gateway.stdout.match(/^runId: ([\w-]+)$/m)?.[1];
+    await runCli(['wait', recoveredId]);
+    const attempts = readFileSync(traceFile,'utf8').trim().split('\n').map(JSON.parse).filter(t => t.runId === recoveredId);
+    assert.deepEqual(attempts.map(t => t.resume), [null,'neon-sess-1']);
+    assert.match(attempts[1].text, /中断/);
+    console.log('PASS - fleet code worker restart preserves gateway session');
 
     // Step 1: Launch original named kollab-gateway-neon detached run and let it finish.
     const launchOut = await runCli([
@@ -707,6 +819,43 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     assert.equal(legacyNextState.name, 'fu-gc-neon3', '沿 resumedFrom 找回原短名');
     assert.equal(legacyNextState.reportPath, reportPath, '沿 resumedFrom 找回原 reportPath');
     assert.equal(legacyNextState.resumedFrom, legacyId);
+  }
+
+  // A stalled query must retire before the slot can change owners.
+  {
+    const id = 'sdk-silent-park';
+    process.env.AGENT_FLEET_RUNS_DIR = join(scratch, 'silent-park');
+    mkdirSync(process.env.AGENT_FLEET_RUNS_DIR);
+    process.env.FLEET_DETACHED_RUN_ID = process.env.FLEET_SLOT_RUN_ID = id;
+    await registerQueue({runId:id,cwd:scratch,model:'test-gw'});
+    assert.equal(await acquireSlot(id),true);
+    let closed = 0;
+    const calls = [];
+    const queryImpl = ({prompt,options}) => ({
+      close() { closed++; },
+      async *[Symbol.asyncIterator]() {
+        calls.push({text:await readFirstInputText(prompt),resume:options.resume});
+        yield {type:'system',subtype:'init',session_id:'park-session'};
+        if (calls.length===1) {
+          const park = writeYield(id,{type:'park',until:'after:1ms',say:'RESUME_ONCE'});
+          process.emit('message',{finishPark:'stale'});
+          assert.equal(closed,0);
+          process.emit('message',{finishPark:park.yieldId});
+          assert.equal(closed,1);
+          assert.equal(queueRecord(id).state,'running');
+          return;
+        }
+        yield {type:'result',subtype:'success',session_id:'park-session',result:'done'};
+      },
+    });
+    const res=await runTask({friendlyModel:'test-gw',prompt:'start',cwd:scratch,config:sdkConfig,queryImpl});
+    assert.equal(res.ok,true,res.error);
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].resume,'park-session');
+    assert.match(calls[1].text,/RESUME_ONCE/);
+    delete process.env.FLEET_DETACHED_RUN_ID;
+    delete process.env.FLEET_SLOT_RUN_ID;
+    console.log('PASS - SDK retires stalled query before park and resumes once');
   }
 
   // 5c. Anthropic 协议（bridge === null）park 唤醒时若会话记录丢失，providerRequestCount 不崩且降级到检查点。

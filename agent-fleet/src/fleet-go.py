@@ -4,6 +4,7 @@ import base64
 import datetime
 import errno
 import fcntl
+import hashlib
 import difflib
 import inspect
 import json
@@ -761,11 +762,20 @@ def _should_exec_fleet(cmd):
         return False
 
 
-def launch(meta):
+def launch(meta, resume_id=None):
     """由 new/relaunch 前台替换为 fleet，保留完成通知和退出码。"""
     if meta.get('workspace') == 'gcp' and (os.environ.get('FLEET_GCP_WORKSPACE_EXPERIMENTAL') != '1' or meta.get('to') != 'gpt'):
         raise ValueError('GCP 工作区连接及控制面尚未完成；禁止降级到本机工作区。')
     location = meta.get('on') or 'mini'
+    if resume_id:
+        brief = mini.remote_path(meta['brief']) if location == 'mini' else meta['brief']
+        cmd = ['fleet', 'resume', resume_id, f'接着做。先读取最新任务说明 {brief}，核对已完成工作与在途操作，保留原授权、拒绝和停止决定。']
+        if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1': cmd.append('--no-wait')
+        if os.environ.get('FLEET_WAIT_QUIET') == '1': cmd.append('--quiet')
+        for level in ('low', 'high', 'xhigh'):
+            if meta.get(level): cmd.append('--' + level)
+    else:
+        cmd = command(meta)
     # Relaunch follows its recorded line; pre-line legacy briefs can inherit the current seat's line.
     meta['watchLine'] = meta.get('watchLine') or os.environ.get('FLEET_LINE', '').strip() or None
     if location == 'local':
@@ -773,7 +783,6 @@ def launch(meta):
         meta['watch_seat'] = watch_seat(meta)
         meta_path = Path(meta['brief']).with_suffix('.json')
         meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-        cmd = command(meta)
         launch_env = {
             **os.environ,
             'FLEET_SEAT': meta['watch_seat'] or '',
@@ -834,7 +843,7 @@ def launch(meta):
         ) if reason == 'Mini 不可达' else '')
         raise ValueError(reason + '；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     try:
-        sys.exit(mini.launch(meta, command(meta)))
+        sys.exit(mini.launch(meta, cmd))
     except mini.QueueRejected:
         meta['execution'] = 'failed'
         Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
@@ -1386,7 +1395,38 @@ def quota_fallback(target, review, original):
     return None
 
 
-def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None, no_wait=False):
+def previous_run(candidates, meta, path, root):
+    """Exact task identity wins over names. Admission also covers runs outside status's 24h window."""
+    task = meta.get('task_id')
+    def matches(row):
+        if task and row.get('taskId'):
+            return task == row['taskId']
+        return row.get('briefPath') == str(path)
+    if task:
+        state = root / '.task-admission' / (hashlib.sha256(task.encode()).hexdigest() + '.json')
+        if state.is_file():
+            last = json.loads(state.read_text()).get('lastRun')
+            if last and re.fullmatch(r'[\w-]+', last):
+                return next((r for r in candidates if r.get('runId') == last), {'runId': last})
+    result = next((r for r in candidates if matches(r)), None)
+    if result or meta.get('execution') != 'local':
+        return result
+    # Pre-admission briefs have no durable lastRun. Only scan on a status miss.
+    for directory in [root, *sorted(root.parent.glob('runs-archive-*'), reverse=True)]:
+        for f in sorted(directory.glob('*.json'), reverse=True):
+            if '.' in f.stem: continue
+            try:
+                raw = f.read_text()
+                if (not task or task not in raw) and str(path) not in raw: continue
+                row = json.loads(raw)
+            except (ValueError, OSError):
+                continue
+            if isinstance(row, dict) and row.get('detach') and matches(row):
+                return row
+    return None
+
+
+def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, terra=False, model=None, no_wait=False, new_session=False):
     """复用既有 brief 元信息启动；amend 重启与独立 relaunch 共用此入口。"""
     if mini.on_mini() and (on is None or (on == 'local' and not (local_reason or '').strip())):
         if on is None:
@@ -1400,10 +1440,29 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     old_to = meta['to']
     old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
     name = meta.get('name') or path.name[:-len('.brief.md')]
+    candidates = [r for r in running(False, name=name, brief=str(path)) if r.get('briefPath') == str(path) or r.get('name') == name]
+    if any(r.get('status') in ('running', 'queued', 'parked', 'waiting', 'unreachable') for r in candidates):
+        raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
+    candidates.sort(key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True)
+    runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
+    fresh = any((new_session, to, tier, model, simple, terra, sol, luna, astra))
+    previous = None if fresh else previous_run(candidates, meta, path, runs_root)
+    if not fresh and not previous and candidates:
+        raise ValueError('同名历史无法匹配本单，未开启新会话。新开需显式 --new-session。')
+    resume_id = previous and previous.get('runId')
+    if previous and (not resume_id or not re.fullmatch(r'[\w-]+', resume_id)):
+        raise ValueError('原任务没有有效 runId，无法续跑；新开需显式 --new-session。')
+    if resume_id:
+        location = previous.get('location', 'local')
+        if on and on != location:
+            raise ValueError('原会话在另一台机器上，切换位置需显式 --new-session。')
+        on = location
+        if fast or no_fast or worktree_base is not None:
+            raise ValueError('原会话保留原服务档和工作区，更改请显式 --new-session。')
     target_to = to or old_to
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
     override = override_order or meta.get('order_override')
-    if not eff_model and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+    if not resume_id and not eff_model and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         auto_neon = default_gemini_model(target_to, eff_model, override)
         if auto_neon:
             eff_model = auto_neon
@@ -1411,7 +1470,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
                 xhigh = True
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
-    fallback = dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
+    fallback = None if resume_id else dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
     if fallback:
         to = 'openai'
         eff_model = None
@@ -1430,16 +1489,12 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         if '调遣令偏差：' not in text:
             lines = text.splitlines(keepends=True)
             text = ''.join(lines[:2]) + '\n' + deviation + '\n' + ''.join(lines[2:])
-    candidates = [r for r in running(False, name=name, brief=str(path)) if r.get('briefPath') == str(path) or r.get('name') == name]
-    if any(r.get('status') in ('running', 'queued', 'parked', 'waiting', 'unreachable') for r in candidates):
-        raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
     verdict = report_final(meta)
     if verdict:
         print(f'提示：{name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(name)}）；按要求继续重派。', file=sys.stderr)
     prev_stages_run_id = None
     prev_wait_run_id = None
-    runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
-    for previous in sorted(candidates, key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True):
+    for previous in candidates:
         run_id = str(previous.get('runId') or '').strip()
         if not re.fullmatch(r'[\w-]+', run_id):
             continue
@@ -1516,7 +1571,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     if target == 'gemini' and not via_gateway(target, eff_model) and meta.get('type') not in ('copy', 'translation') and not meta.get('bulk'):
         meta['gemini_agent'] = True
-        if worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}: worktree_base = ''
+        if not resume_id and worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}: worktree_base = ''
     else:
         meta.pop('gemini_agent', None)
     recorded, recorded_location = recorded_worktree(meta)
@@ -1616,7 +1671,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     elif target == 'gpt' and selected != old_tier:
         meta['reroute_reason'] = f'relaunch:tier:{old_tier}->{selected}'
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-    dispatch_gate(attempt, 'lint', lambda: launch(meta), category='preflight')
+    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id) if resume_id else launch(meta), category='preflight')
 
 
 def diagnostic_path(value):
@@ -1901,7 +1956,7 @@ def amend(args):
         print(f'提示：{args.name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(args.name, args.message)}）；按要求继续执行。', file=sys.stderr)
     def relaunch_amended(*a, **kw):
         try:
-            return relaunch(*a, **kw)
+            return relaunch(*a, new_session=args.restart or has_option_change, **kw)
         except Exception:
             for p, content in originals.items():
                 p.write_bytes(content)
@@ -3513,6 +3568,7 @@ def build_parser():
     p.add_argument('--repo', help='可不写：仓库固定取本单登记的仓库 origin；写了必须与它一致')
     p.add_argument('--method', choices=['merge', 'squash', 'rebase'], default='merge')
     p = sub.add_parser('relaunch')
+    p.add_argument('--new-session', action='store_true', help='显式新开会话，默认续跑上次会话')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
     p.add_argument('--keep-brief', action='store_true', help='沿用已拼装 brief，跳过正文文件更新')
@@ -3870,7 +3926,7 @@ def main():
     elif args.action == 'merge-test-pr':
         merge_test_pr(args)
     elif args.action == 'relaunch':
-        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra, model=args.model, no_wait=getattr(args, 'no_wait', False))
+        relaunch(args.name, args.to, args.tier, args.simple, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, terra=args.terra, model=args.model, no_wait=getattr(args, 'no_wait', False), new_session=args.new_session)
     elif args.action == 'order':
         order.main(args)
     elif args.action == 'review':
