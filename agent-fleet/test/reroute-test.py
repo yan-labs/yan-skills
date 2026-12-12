@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import tempfile
@@ -29,7 +30,7 @@ class QueueReroute(unittest.TestCase):
         self.report = base / 'job.md'
         self.meta = {'to': 'gpt', 'name': 'job', 'report': str(self.report), 'sol': True, 'tier': 'sol'}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
-        self.env = patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR': str(self.runs), 'AGENT_FLEET_ORDER_FILE': str(self.order)})
+        self.env = patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR': str(self.runs), 'AGENT_FLEET_ORDER_FILE': str(self.order), 'CODEX_HOME': str(base / 'codex')})
         self.env.start()
         self.queue('run1', 'gpt-6.2-sol')
 
@@ -64,6 +65,35 @@ class QueueReroute(unittest.TestCase):
         d = reroute.decide('run1')
         self.assertIn('Codex 用量已满', d['reason'])
         self.assertEqual(d['candidate']['name'], 'gemini')
+
+    def test_session_refresh_before_reroute(self):
+        self.set_order(codex='正常', **{'全局': '正常'})
+        now = time.time()
+        path = self.runs / 'codex-quota.json'
+        sessions = Path(os.environ['CODEX_HOME']) / 'sessions' / '2026' / '12' / '12'
+        sessions.mkdir(parents=True)
+        session = sessions / 'recent.jsonl'
+        def event(age, used, limit='codex'):
+            stamp = datetime.datetime.fromtimestamp(now - age, datetime.timezone.utc).isoformat()
+            rates = {'limit_id': limit, 'primary': {'used_percent': used, 'resets_at': int(now + 5000)}}
+            return json.dumps({'type': 'event_msg', 'timestamp': stamp,
+                               'payload': {'type': 'token_count', 'rate_limits': rates}})
+        for age, events, expected in [
+            (300, [event(15, 0)], 100),
+            (4000, [event(4100, 0), event(15, 0, 'other'), event(1, None)], 100),
+            (4000, [event(15, 0), '{', event(20, 100)], 0),
+            (4000, [event(15, 100)], 100),
+            (8000, [event(6000, 0)], 0),
+        ]:
+            with self.subTest(age=age, expected=expected, events=len(events)):
+                start = int((now-age)*1000)
+                path.write_text(json.dumps({'usedPercent': 100, 'resetsAt': now+10000, 'updatedAt': start}))
+                session.write_text('\n'.join(events))
+                self.assertEqual(reroute.decide('run1') is None, expected == 0)
+                snapshot = json.loads(path.read_text())
+                self.assertEqual(snapshot['usedPercent'], expected)
+                if age > 3600 and len(events) == 1 and expected == 100:
+                    self.assertEqual(snapshot['resetsAt'], int(now+5000))
 
     def test_agy_blocked_falls_to_apily_and_none_left(self):
         self.queue('run1', 'agy')

@@ -19,6 +19,7 @@ import time
 import tempfile
 import unicodedata
 import uuid
+from codex_quota import read_quota
 import mini
 import order
 import worktree
@@ -620,9 +621,9 @@ def gpt_tier(meta):
 
 def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, astra=False,
                         fast=False, no_fast=False, review=False, low=False, high=False,
-                        xhigh=False, max=False, base_tier='terra', base_fast=None,
+                        xhigh=False, max=False, base_tier='astra', base_fast=None,
                         base_no_fast=False, notify=True):
-    """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Terra（停派 Luna），仅显式 --fast 开启 fast。"""
+    """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Astra（停派 Luna），仅显式 --fast 开启 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
     want_terra = bool(terra or simple)
@@ -631,7 +632,7 @@ def resolve_gpt_options(*, terra=False, simple=False, sol=False, luna=False, ast
     if sum([bool(low), bool(high), bool(xhigh), bool(max)]) > 1:
         raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
     if max:
-        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。')
+        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。')
     upgraded_from = None
     if astra:
         tier = 'astra'
@@ -1375,7 +1376,7 @@ def quota_fallback(target, review, original):
         return None
     exhausted = bool(stopped and codex.is_auto)
     try:
-        quota = json.loads((Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs') / 'codex-quota.json').read_text())
+        quota = read_quota(Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs'))
         exhausted |= float(quota['usedPercent']) >= 100 and float(quota['resetsAt']) > time.time()
     except (OSError, ValueError, TypeError, KeyError):
         pass
@@ -1498,7 +1499,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
             fast=fast, no_fast=no_fast, review=meta.get('review', False),
             low=low, high=high, xhigh=xhigh, max=max,
-            base_tier=raw_gpt_tier(meta) if meta['to'] == 'gpt' else 'sol',
+            base_tier=raw_gpt_tier(meta) if meta['to'] == 'gpt' else 'astra',
             base_fast=bool(meta.get('fast')) if meta['to'] == 'gpt' else None,
             base_no_fast=bool(meta.get('no-fast')) if meta['to'] == 'gpt' else False,
         )
@@ -2985,8 +2986,10 @@ def new(args, prepare=False):
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
     if args.to == 'gpt':
-        preview_tier = scene_tier or 'terra'
-        if args.astra:
+        preview_tier = scene_tier or 'astra'
+        if args.terra or args.simple:
+            preview_tier = 'terra'
+        elif args.astra:
             preview_tier = 'astra'
         elif args.sol or args.luna:
             preview_tier = 'sol'
@@ -3017,7 +3020,7 @@ def new(args, prepare=False):
             terra=args.terra, simple=args.simple, sol=args.sol, luna=args.luna, astra=args.astra,
             fast=args.fast, no_fast=args.no_fast, review=args.review,
             low=args.low, high=args.high, xhigh=args.xhigh, max=args.max,
-            base_tier=scene_tier or 'terra',
+            base_tier=scene_tier or 'astra',
         )
         args.sol = gpt_selected == 'sol'
         args.terra = gpt_selected == 'terra'
@@ -3303,8 +3306,11 @@ def new(args, prepare=False):
     if args.dry_run:
         if meta['to'] == 'gpt':
             resolver = Path(__file__).resolve().with_name('model-family.mjs').as_uri()
-            script = f"import {{resolveCodexModel}} from '{resolver}'; console.log(resolveCodexModel(process.argv[1]));"
-            actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier']], text=True).strip()
+            script = (f"import {{codexEffort, resolveCodexModel}} from '{resolver}';"
+                      "const [family, flags] = process.argv.slice(1);"
+                      "console.log(resolveCodexModel(family), '/ effort', codexEffort(family, JSON.parse(flags)));")
+            flags = {key: meta.get(key, False) for key in ('low', 'high', 'xhigh')}
+            actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier'], json.dumps(flags)], text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
         if args.worktree is not None:
             print(f"将准备工作树：{object_['repo'] or '由 --write 推断'} / {args.name} / {args.worktree or '默认基点'}", file=sys.stderr)

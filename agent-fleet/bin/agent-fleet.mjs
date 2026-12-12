@@ -4,7 +4,7 @@ import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { pendingRows, pendingFor, createPendingReader, reviewRecords as requestRecords } from '../src/requests.mjs';
-import { familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
+import { codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
@@ -481,7 +481,7 @@ async function cmdResume(argv) {
     const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
     const args = ['code', extra || '继续完成上次未完成的工作，给出最终结论。',
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
-    if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。');
+    if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
     const rawFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
@@ -724,10 +724,11 @@ function queryDefaultGeminiRoute() {
 
 function resolveCodeRoute(flags, { forceCodex = false } = {}) {
   if (forceCodex || hasCodexCodeFlags(flags)) {
+    const family = codexFamily(flags);
     return {
       kind: 'codex',
-      model: resolveCodexModel(flags.astra ? 'astra' : flags.sol || flags.luna ? 'sol' : 'terra', { log: () => {} }),
-      effort: resolveEffortFlag(flags),
+      model: resolveCodexModel(family, { log: () => {} }),
+      effort: codexEffort(family, flags),
     };
   }
   const explicitEffort = resolveEffortFlag(flags);
@@ -901,7 +902,7 @@ async function main() {
     if (rest.includes('--low') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--high') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
     if (['--low', '--high', '--xhigh', '--max'].filter(flag => rest.includes(flag)).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
-    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。');
+    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
     if (rest.includes('--xhigh') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--luna')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');

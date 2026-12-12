@@ -35,7 +35,7 @@ fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登�
 | `claude` | UI 设计与实现（MacBook 子代理）、重大决策辅助（Fable/Opus） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | 贵模型不做独立复核 |
 | `grok` | 视频与图片（生成、搜索）、X 平台（热点与实时讨论）、社媒调研 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | — |
 | `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
-| `gpt` | Codex（仅显式点名兼容，不再进自动选人顺位） | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 显式点名默认 Terra `xhigh`、`--sol` `high` |
+| `gpt` | Codex（仅显式点名兼容，不再进自动选人顺位） | `fleet-go new fix --to gpt --auth local --goal "修复问题" --body task.md` | 显式点名默认最新 Astra `high`（缓存不可用时用 `gpt-6.3-astra`），`--terra` 为 `xhigh`、`--sol` 为 `high` |
 
 省略 `--to` 按顺位自动选 `agy` → `apily-neon --xhigh`；GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 默认 `xhigh`，自动兜底的 `apily-neon` 也默认 `xhigh`）。其他参数与现行分工见 `~/.agent-fleet/README.md`、[Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)。
 

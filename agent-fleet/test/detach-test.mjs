@@ -219,7 +219,7 @@ const lunaArgs = readFileSync(lunaArgsPath, 'utf8').trim().split('\n');
 assert(lunaArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && !lunaArgs.includes('service_tier="priority"') && !lunaArgs.includes('model_reasoning_effort=max'));
 assert(lunaArgs.includes('model_reasoning_effort=high'), 'Sol（含退场 Luna 映射）默认使用 high 思考力度');
 assert.equal(state(lunaContinuedId).tier, 'high');
-// 验证默认思考力度（用户定 2026-12-06）：Terra 默认 xhigh，Sol 默认 high，Astra 保持 medium；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
+// 验证默认思考力度（用户定 2026-12-06）：Terra 默认 xhigh，Sol 默认 high，Astra 默认 high；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
 const solDefaultArgs = join(scratch, 'sol-default-args');
 const solDefaultId = await launch('code', { FLEET_TEST_ARGS: solDefaultArgs }, ['--sol', '--no-continue']);
 assert.equal((await cliRun(['wait', solDefaultId])).code, 0);
@@ -251,10 +251,14 @@ assert.equal((await cliRun(['wait', terraHighId])).code, 0);
 assert.equal(state(terraHighId).tier, 'high');
 assert(readFileSync(terraHighArgs, 'utf8').includes('model_reasoning_effort=high'));
 const astraDefaultArgs = join(scratch, 'astra-default-args');
-const astraDefaultId = await launch('code', { FLEET_TEST_ARGS: astraDefaultArgs }, ['--astra', '--no-continue']);
+const previewGpt = await cliRun(['gpt', 'stub brief', '--cwd', scratch, '--no-continue', '--no-wait'], { FLEET_TEST_ARGS: astraDefaultArgs });
+assert.equal(previewGpt.code, 0, previewGpt.stderr);
+const astraDefaultId = previewGpt.stdout.match(/runId: (.+)/)[1];
 assert.equal((await cliRun(['wait', astraDefaultId])).code, 0);
-assert.equal(state(astraDefaultId).tier, 'medium');
-assert(readFileSync(astraDefaultArgs, 'utf8').includes('model_reasoning_effort=medium'));
+assert.equal(state(astraDefaultId).tier, 'high');
+assert.match(state(astraDefaultId).model, /^gpt-[\d.]+-astra$/);
+assert.equal(state(astraDefaultId).astra, true);
+assert(readFileSync(astraDefaultArgs, 'utf8').includes('model_reasoning_effort=high'));
 assert.equal((await cliRun(['code', 'x', '--luna', '--max'])).code, 1);
 assert.equal((await cliRun(['code', 'x', '--luna', '--simple'])).code, 1);
 const noFastId = await launch('code', { FLEET_TEST_SESSION:'no-fast-thread' }, ['--simple','--no-fast']);
@@ -715,6 +719,23 @@ with mini.parent_slot_released():
     const quota=await start('quota',[],null,'mini','gpt-6.1-sol');assert(!began(quota));
     saveCodexQuota({primary:{usedPercent:80}});
     await until(()=>began(quota),'quota clears at 80 percent');release(quota);await waitDetached(quota);
+    const codexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = join(scratch, 'quota-codex');
+    try {
+      const sessions = join(process.env.CODEX_HOME, 'sessions');
+      mkdirSync(sessions, { recursive: true });
+      const quotaFile = join(queueRuns, 'codex-quota.json');
+      writeFileSync(quotaFile, JSON.stringify({ usedPercent: 100, resetsAt: Date.now() / 1000 + 3600, updatedAt: Date.now() - 3600_001 }));
+      writeFileSync(join(sessions, 'session.jsonl'), JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(),
+        payload: { type: 'token_count', rate_limits: { primary: { used_percent: 12, resets_at: 0 } } } }));
+      await registerQueue({ runId: 'quota-session', model: 'gpt-6.3-astra' });
+      assert.equal(await acquireSlot('quota-session'), true);
+      assert.equal(JSON.parse(readFileSync(quotaFile, 'utf8')).usedPercent, 12);
+      await setSlotState('quota-session', 'done');
+    } finally {
+      if (codexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = codexHome;
+    }
     assert(pathsOverlap(['/'],[canonicalPath(scratch)]));
     assert(!pathsOverlap(['/tmp/a'],['/tmp/ab']));
   } finally {

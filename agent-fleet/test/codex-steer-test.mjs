@@ -301,7 +301,7 @@ try {
   assert.equal(normal.result.numTurns, 1);
   assert(readFileSync(normal.result.logPath, 'utf8').trim().split('\n').map(JSON.parse).length > 1, 'app 日志保持 JSONL 行边界');
   assert.equal(normal.result.usage.total.totalTokens, 17);
-  const expectedDefault = resolveCodexModel('terra');
+  const expectedDefault = resolveCodexModel('astra');
   const threadStart = normal.trace.find(entry => entry.method === 'thread/start');
   assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedDefault, 'danger-full-access', 'never']);
   assert.equal(threadStart.params.serviceTier, undefined);

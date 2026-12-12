@@ -2,7 +2,7 @@ import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { execFileSync as gitExec } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { codexCommandEnvironment, codexSessionOverrides } from './codex-headless.mjs';
-import { resolveCodexModel } from './model-family.mjs';
+import { codexEffort, codexFamily, resolveCodexModel } from './model-family.mjs';
 import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, localCondition, stageState, saveStages, alignStage, parsePlanStages, normalizeStageState, parkDeadline, renewObjectiveWait, hasJobCondition, sayWakeStatus, parkTimeoutResult, readWaitReceipt } from './yield.mjs';
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
@@ -184,12 +184,10 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   if (astra && (sol || wantTerra || luna)) throw new Error('--astra 不能与 --sol、--terra、--simple 或 --luna 同用。');
   if (sol && (wantTerra || luna)) throw new Error('--sol 不能与 --terra、--simple 或 --luna 同用。');
   if (luna && wantTerra) throw new Error('--luna 不能与 --terra 或 --simple 同用。');
-  if (max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 medium）或 --low/--high/--xhigh。');
+  if (max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
-  const family = astra ? 'astra' : sol || luna ? 'sol' : 'terra';
-  // 用户定 2026-12-06：Terra 默认 xhigh，Sol 默认 high（压低首轮零工具假拒做），Astra 保持 medium。
-  const defaultEffort = family === 'terra' ? 'xhigh' : family === 'sol' ? 'high' : 'medium';
-  const effort = xhigh ? 'xhigh' : high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || defaultEffort;
+  const family = codexFamily({ terra, simple, sol, luna });
+  const effort = codexEffort(family, { low, high, xhigh });
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
   const effectiveFast = noFast ? false : Boolean(fast);
@@ -310,7 +308,7 @@ export async function runCode({ prompt, briefPath, cwd = process.cwd(), low = fa
   const metadata = { ...identity, yieldHandoffProtocol: 1, yieldHandoffClosed: false, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
-    fallbacks: [], low, high, xhigh, max: false, simple: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra, noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
+    fallbacks: [], low, high, xhigh, max: false, simple: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra: family === 'astra', noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
   const countedToolIds = new Set();
   let anonToolCalls = 0;
   const countToolCall = (id, isStart) => {

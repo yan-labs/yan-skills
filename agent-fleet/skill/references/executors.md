@@ -22,7 +22,7 @@
 | Gemini Neon（Apily） | `--to gemini --model apily-neon --xhigh`（独立通道 `apily`） | 按池容量并发；Apily 账户用量 | `agy` 没额度时的默认兜底（自动带 `--xhigh`）；独立通道不受 `gemini-sub` 停用影响 |
 | Claude（MacBook 子代理 / API） | MacBook 子代理，或显式 `--to claude --tier <档>` | 订阅 / API | 需要 Claude 模型做后台任务优先走 `agy` 的 Claude；仅需应用内工具时走 MacBook 子代理；贵模型不做独立复核 |
 | Grok / JEV | `--to grok` / `--to jev`（`fleet judge`） | 订阅 / API | 视频、图片与社媒调研用 Grok；结构化判断用 JEV |
-| GPT（Codex / OpenAI API） | `--to gpt` / `--to openai` | 仅显式点名兼容 | 不再进任何自动选人顺位；显式 `--to gpt` 默认 Terra `xhigh`、`--sol` `high` |
+| GPT（Codex / OpenAI API） | `--to gpt` / `--to openai` | 仅显式点名兼容 | 不再进任何自动选人顺位；显式 `--to gpt` 默认最新 Astra `high`（缓存不可用时用 `gpt-6.3-astra`），`--terra` 为 `xhigh`、`--sol` 为 `high` |
 
 ## 选复审者
 

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 
+from codex_quota import read_quota
 import order
 import routing
 
@@ -56,7 +57,7 @@ def executor_of(model, to=None):
 
 
 def codex_quota_full(root):
-    quota = read(root / 'codex-quota.json')
+    quota = read_quota(root)
     if not quota:
         return None
     resets = float(quota.get('resetsAt') or 0)

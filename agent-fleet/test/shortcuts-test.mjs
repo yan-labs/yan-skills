@@ -78,16 +78,16 @@ printf 'mock codex log\n'
   process.env.FLEET_TEST_ARGS = capturedArgs;
   process.env.FLEET_CODEX_BACKEND = 'exec';
   const code = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, review: true });
-  assert(code.ok && familyOf(code.model) === 'terra' && code.serviceTier === null && code.result.trim() === '审查完成', '模拟 Codex review 默认 Terra 普通模式 正常结束并读取 result');
+  assert(code.ok && familyOf(code.model) === 'astra' && code.serviceTier === null && code.result.trim() === '审查完成', '模拟 Codex review 默认 Astra 普通模式 正常结束并读取 result');
   assert(readFileSync(captured, 'utf8').startsWith(reviewPrompt()) && readFileSync(captured, 'utf8').endsWith('检查文件'), 'review 模板拼在 brief 前');
   assert(readFileSync(code.logPath, 'utf8').includes('mock codex log'), 'Codex stdout 写入同名 log');
   const args = readFileSync(capturedArgs, 'utf8');
   assert(!args.includes('service_tier="priority"'), 'Codex 默认不开 fast (priority)');
-  assert(args.includes('model_reasoning_effort=xhigh') && args.includes('danger-full-access') && args.includes(scratch), 'review 默认 Terra 使用 xhigh、全权限 sandbox 和指定 cwd');
-  const terraDefault = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
-  assert(familyOf(terraDefault.model) === 'terra' && terraDefault.serviceTier === null, '普通任务默认 Terra 普通模式');
+  assert(args.includes('model_reasoning_effort=high') && args.includes('danger-full-access') && args.includes(scratch), 'review 默认 Astra 使用 high、全权限 sandbox 和指定 cwd');
+  const astraDefault = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
+  assert(familyOf(astraDefault.model) === 'astra' && astraDefault.serviceTier === null, '普通任务默认 Astra 普通模式');
   const noFast = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, noFast: true });
-  assert(familyOf(noFast.model) === 'terra' && noFast.serviceTier === null, '--no-fast 关闭 fast');
+  assert(familyOf(noFast.model) === 'astra' && noFast.serviceTier === null, '--no-fast 关闭 fast');
   assert(!readFileSync(capturedArgs, 'utf8').includes('service_tier='), '--no-fast 不传 service_tier');
   const terra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, terra: true });
   assert(familyOf(terra.model) === 'terra' && terra.serviceTier === null, '--terra 使用 Terra 普通模式');
@@ -96,7 +96,7 @@ printf 'mock codex log\n'
   const sol = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, sol: true });
   assert(familyOf(sol.model) === 'sol', '--sol 选择 Sol');
   const astra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, astra: true });
-  assert(astra.model === 'gpt-6.2-astra' && astra.family === 'astra' && astra.serviceTier === null, '--astra 选择 Astra 且默认普通模式');
+  assert(astra.model === astraDefault.model && astra.family === 'astra' && astra.serviceTier === null, '--astra 选择 Astra 且默认普通模式');
   for (const flag of ['terra', 'simple', 'luna', 'astra']) {
     let rejected = false;
     try { await runCode({ prompt: 'x', sol: true, [flag]: true }); } catch (error) { rejected = /--sol/.test(error.message); }

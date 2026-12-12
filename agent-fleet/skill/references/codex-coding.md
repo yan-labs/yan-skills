@@ -2,7 +2,7 @@
 
 ## 档位与执行
 
-派单用 `fleet-go new`，底层为 `fleet code`（`--cwd` 指定仓库，`--review` 走 brief 只读约定）。默认 **Terra（`xhigh`）**，复杂或重要编码用 **Sol（`high`）**（用户定 2026-12-06：Sol 默认 `high`、Terra 默认 `xhigh`，防止 Sol 在 `medium` 下首轮零工具停手；均支持 `--low`/`--high`/`--xhigh` 或 `FLEET_CODEX_EFFORT` 覆盖）。Astra（`medium`）仅保留兼容、不做决策与复核；fast 默认关。不可用时按[换手顺位](fallback-chains.md)换手。
+派单用 `fleet-go new`，底层为 `fleet code`（`--cwd` 指定仓库，`--review` 走 brief 只读约定）。默认使用缓存中的最新 Astra（`high`），缓存不可用时用 `gpt-6.3-astra`。`--terra` 默认 `xhigh`，`--sol` 默认 `high`。可用 `--low`、`--high`、`--xhigh` 或 `FLEET_CODEX_EFFORT` 覆盖思考档。fast 默认关。不可用时按[换手顺位](fallback-chains.md)换手。
 
 ## 插话、续跑与阶段接力
 

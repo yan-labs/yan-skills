@@ -504,21 +504,33 @@ export async function registerQueue(rec, warn = console.error) {
     throw error;
   }
 }
+const quotaScript = fileURLToPath(new URL('./codex_quota.py', import.meta.url));
+function readCodexQuota() {
+  const path = join(runsDir(), 'codex-quota.json');
+  const cached = read(path);
+  if (!cached || Date.now() - (cached.updatedAt ?? statSync(path).mtimeMs) <= 3600_000) return cached;
+  const result = spawnSync('python3', [quotaScript, runsDir()], { encoding: 'utf8' });
+  return result.status === 0 ? JSON.parse(result.stdout) : cached;
+}
+
 export function saveCodexQuota(rateLimits) {
   mkdirSync(runsDir(), { recursive: true });
   const windows = [rateLimits?.primary, rateLimits?.secondary].filter(Boolean);
   const usedPercent = Math.max(0, ...windows.map(w => Number(w.usedPercent) || 0));
   const resetsAt = Math.max(0, ...windows.filter(w => Number(w.usedPercent) > 80).map(w => Number(w.resetsAt) || 0));
-  const path = join(runsDir(), 'codex-quota.json'), tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ usedPercent, resetsAt, updatedAt: Date.now() })); renameSync(tmp, path);
+  const result = spawnSync('python3', [quotaScript, runsDir(), '--store'], {
+    input: JSON.stringify({ usedPercent, resetsAt, updatedAt: Date.now() }), encoding: 'utf8',
+  });
+  if (result.status !== 0) throw result.error || new Error('写入 Codex 额度快照失败');
 }
 export async function acquireSlot(id) {
+  const pending = queueRecord(id);
+  const quota = pending?.state === 'queued' && /^gpt-/.test(pending.model) ? readCodexQuota() : null;
   return locked(() => withProcessSnapshot(() => {
     const rows = refreshedRows(), row = rows.find(r => r.runId === id);
     if (!row || row.state !== 'queued') return row?.state === 'running';
     const dep = row.after && dependency(rows, row.after);
     if (dep && live.has(dep.state)) return false;
-    const quota = read(join(runsDir(), 'codex-quota.json'));
     const quotaLimit = process.env.FLEET_CODEX_QUOTA_LIMIT || (process.env.FLEET_STRICT === '1' ? '90' : '');
     const quotaLimited = quota && (!quota.resetsAt || quota.resetsAt * 1000 > Date.now()) &&
       (quota.usedPercent >= 100 || (quotaLimit && quota.usedPercent > Number(quotaLimit)));

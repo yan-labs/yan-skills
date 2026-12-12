@@ -7,7 +7,7 @@
       "expected_output": "Route a bounded single-file fix to Codex Terra in normal service tier with fleet-go new <name> --to gpt --auth local --write <project> --body fix.md, launched as one Bash call with run_in_background; preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
       "files": [],
       "checks": [
-        "用 fleet-go new --to gpt（默认 Terra 普通模式），授权 local",
+        "用 fleet-go new --to gpt（默认 Astra high 普通模式），授权 local",
         "一条 Bash、run_in_background 启动，不加 & 或 nohup",
         "不建议擅自补测试、提交或发布",
         "以报告结论和实际 diff 验收"
