@@ -2,9 +2,11 @@
 /**
  * bing-import-from-gsc.mjs —— Bing Webmaster 默认从 Google Search Console 导入网站。
  * 用法：node bing-import-from-gsc.mjs --sites example.com,example.org [--verify gsc|cname] [--session sp-gpt] [--sitemap]
- * 默认只检查指定站点是否已在 Bing；已有站点不重复导入。缺站时仅导入 --sites
+ * 使用 ego 默认配置检查登录或恢复登录，并列出站点：node bing-import-from-gsc.mjs check|ensure [--site example.com]
+ * --site 返回最新 28 个连续报告日的点击与展示。check 和 ensure 不进入导入流程。
+ * --sites 使用原导入流程。已有站点不重复导入。缺站时仅导入 --sites
  * 中尚未添加的站点，绝不导入 GSC 预选的其他站。--sitemap 为缺失的 sitemap 提交。
- * 登录态：OpenCLI 连接用户已登录 Bing 与 Google 的 Chrome；Bing 显示登录页时先点
+ * --sites 导入登录态：OpenCLI 连接用户已登录 Bing 与 Google 的 Chrome；Bing 显示登录页时先点
  * 「登录」，再点「使用 Google 登录」恢复会话。Google 账户选择器选第一项；出现
  * 密码框、二次验证、验证码、首次授权同意页则停下，不代为填写或同意。
  * 已知坑（2026-09-28）：Bing /webmasters/about 初始可能只是加载中的公开页，
@@ -20,7 +22,14 @@ import { execFileSync } from "node:child_process"
 import { parseCname, ensureCname } from "./bing-cname-lib.mjs"
 
 const argv = process.argv.slice(2)
+if (["check","ensure"].includes(argv[0])) {
+  await import("./bing-ensure-login.mjs")
+  process.exit(process.exitCode ?? 0)
+}
 if (!argv.length || argv.includes("--help") || argv.includes("-h")) {
+  console.log("node bing-import-from-gsc.mjs check|ensure [--site example.com]")
+  console.log("check 只检查登录。ensure 可通过 Google 恢复登录。两者都列出站点，不导入网站。")
+  console.log("--site 另取该站最近 28 个连续报告日的点击和展示。以下 --sites 命令会导入缺失站点。")
   console.log("用法: node bing-import-from-gsc.mjs --sites domain1,domain2 [--verify gsc|cname] [--session sp-gpt] [--sitemap]")
   process.exit(argv.length ? 0 : 1)
 }
