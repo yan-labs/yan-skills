@@ -48,6 +48,7 @@ import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, ru
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
+import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
@@ -62,6 +63,7 @@ const PKG_VERSION = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf
 const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
+  fleet gemini-app <brief> --cwd dir --model carbon --name name --report path
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
   fleet code <brief文件或文本> [--no-ambition] [--low|--high|--xhigh] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
@@ -440,6 +442,9 @@ async function cmdResume(argv) {
     console.error(err.message);
     process.exitCode = 1;
     return;
+  }
+  if (readState(runId, { includeArchive: true })?.model === 'gemini-app:carbon') {
+    throw new Error('桌面任务运行中请用 fleet say 续做，结束后请新开任务。');
   }
   const pidRec = readPidRecord(runId, { includeArchive: true });
   const rec = pidRec && { ...readState(runId, { includeArchive: true }), ...pidRec };
@@ -936,7 +941,7 @@ async function main() {
     const requestedWorkspace = splitShortArgs(rest).flags.workspace;
     if (requestedWorkspace && !['local', 'gcp'].includes(requestedWorkspace)) throw new Error('无效工作区。');
     if (requestedWorkspace === 'gcp' && (process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1' || !['code', 'gpt'].includes(command))) throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
-    if (['wait', 'resume', 'code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
+    if (['wait', 'resume', 'code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
       resumeParent = await releaseParentSlot();
     }
     const geminiEffortCommands = new Set(['copy', 'bulk', 'run', 'resume']);
@@ -961,9 +966,9 @@ async function main() {
     if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--terra', '--simple', '--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --terra、--simple、--sol 或 --luna 同用。');
     if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--terra') || rest.includes('--simple') || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --terra、--simple 或 --luna 同用。');
     if (command === '__supervise') { await supervise(fileURLToPath(import.meta.url)); return; }
-    if (['code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
+    if (['code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
       && !process.env.FLEET_DETACHED_RUN_ID && !rest.includes('--help')) launchArchiveSweep();
-    if ((['code', 'grok-cli', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many'].includes(command) || (command === 'judge' && rest.includes('--no-wait')))
+    if ((['code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many'].includes(command) || (command === 'judge' && rest.includes('--no-wait')))
       && !process.env.FLEET_DETACHED_RUN_ID) {
       const { flags, positionals } = splitShortArgs(rest);
       if (flags.help) { console.log(HELP_TEXT); return; }
@@ -990,7 +995,8 @@ async function main() {
         if (codeRoute.effort && !resolveEffortFlag(flags)) launchArgs.push(`--${codeRoute.effort}`);
       }
       const explicitCopyAgy = ['copy', 'bulk'].includes(command) ? resolveAgyModel(flags.model, resolveEffortFlag(flags)) : null;
-      const selectedModel = isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : explicitCopyAgy ? `agy:${explicitCopyAgy}` : flags.model ?? shortRunOptions(command, rest).model;
+      if (command === 'gemini-app') checkDesktopFlags(flags);
+      const selectedModel = command === 'gemini-app' ? 'gemini-app:carbon' : isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : explicitCopyAgy ? `agy:${explicitCopyAgy}` : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,
@@ -1153,6 +1159,17 @@ async function main() {
       case 'fable':
         await cmdShortRun(command, rest);
         break;
+      case 'gemini-app': {
+        const { flags, positionals } = splitShortArgs(rest);
+        if (flags.help) { console.log(HELP_TEXT); break; }
+        checkDesktopFlags(flags);
+        let prompt = resolveBrief(flags.prompt ?? positionals[0]);
+        if (flags['desktop-source']) prompt = prompt.replaceAll(flags['desktop-source'], () => flags.cwd);
+        const result = await runDesktop({ prompt, cwd: resolvePath(flags.cwd), reportPath: resolvePath(flags.report) });
+        await printRunResult(result, outputOptions(flags));
+        process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
+        break;
+      }
       case 'grok-cli':
         await cmdGrok(rest);
         break;

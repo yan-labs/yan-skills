@@ -83,6 +83,32 @@ class WorktreeTest(unittest.TestCase):
         self.assertTrue(w.active_ref_overlaps(target, target + '/src', home))
         self.assertTrue(w.active_ref_overlaps(target, home + '/projects', home))
 
+    def test_gemini_app_workspace_and_cleanup(self):
+        import runpy
+        from unittest.mock import patch
+        src = Path(__file__).resolve().parents[1] / 'src'
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'HOME': tmp, 'FLEET_WORKTREE_ROOT': tmp + '/external'}), patch.object(sys, 'path', [str(src), *sys.path]):
+            prepare = runpy.run_path(str(src / 'fleet-go.py'))['prepare_worktree']
+            parent = Path(tmp) / 'PROJECT/kcsx/macmini'
+            parent.mkdir(parents=True)
+            _, repo = make_repo(parent, 'another-project')
+            def create(base):
+                return prepare('carbon-test', [], base, 'local', str(repo), desktop=True)
+            with self.assertRaisesRegex(ValueError, 'macmini'):
+                create(tmp + '/outside')
+            outside = Path(tmp) / 'outside'
+            outside.mkdir()
+            (parent / 'alias').symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, 'macmini'):
+                create(str(parent / 'alias' / 'task'))
+            entry = create('')
+            target = parent / '.gemini-worktrees/another-project/carbon-test'
+            self.assertEqual(Path(entry['path']), target)
+            self.assertTrue((target / 'README.md').is_file())
+            self.assertEqual(create(str(target))['branch'], entry['branch'])
+            self.assertTrue(w.execute({**entry, 'action': 'prune', 'facility_refs': []})['pruned'])
+            self.assertFalse(target.exists())
+
     def test_create_reuse_and_prune(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

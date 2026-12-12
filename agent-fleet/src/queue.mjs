@@ -407,7 +407,7 @@ function refreshedRows() {
   return rows.map(row => {
     if (!live.has(row.state)) return row;
     const rec = read(join(runsDir(), `${row.runId}.json`));
-    if ((rec && ['done', 'failed', 'stopped', 'blocked'].includes(rec.status)) ||
+    if ((rec && rec.desktopCleanup !== 'pending' && ['done', 'failed', 'stopped', 'blocked'].includes(rec.status)) ||
         (!isRecordedProcessAlive(row.pid, row.command) && !isRecordedProcessAlive(rec?.childPid, rec?.childCommand))) {
       row.state = rec?.status && rec.status !== 'running' ? rec.status : 'failed';
       row.finishedAt = Date.now(); write(row);
@@ -529,6 +529,12 @@ export function saveCodexQuota(rateLimits) {
   });
   if (result.status !== 0) throw result.error || new Error('写入 Codex 额度快照失败');
 }
+// One foreground conversation per Gemini desktop session, including read-only tasks.
+export const GEMINI_APP_MAX_PARALLEL = 1;
+export function desktopBusy(row, rows) {
+  return row.model === 'gemini-app:carbon' &&
+    rows.filter(r => r.model === row.model && r.state === 'running').length >= GEMINI_APP_MAX_PARALLEL;
+}
 export async function acquireSlot(id) {
   const pending = queueRecord(id);
   const quota = pending?.state === 'queued' && /^gpt-/.test(pending.model) ? readCodexQuota() : null;
@@ -541,6 +547,7 @@ export async function acquireSlot(id) {
     const quotaLimited = quota && (!quota.resetsAt || quota.resetsAt * 1000 > Date.now()) &&
       (quota.usedPercent >= 100 || (quotaLimit && quota.usedPercent > Number(quotaLimit)));
     if (/^gpt-/.test(row.model) && quotaLimited) return false;
+    if (desktopBusy(row, rows)) return false;
     if (row.readonly) { row.state = 'running'; row.startedAt ??= Date.now(); write(row); return true; }
     const pool = slotPool(row.model);
     const totalOverride = process.env.FLEET_SLOT_CAPACITY;
@@ -572,7 +579,7 @@ export async function acquireSlot(id) {
       if (!taskIdentity(rec).readonly && samePool(rec) && isRecordedProcessAlive(rec.pid, rec.command)) legacy.add(runId);
     }
     if (active + legacy.size >= capacity) return false;
-    const earlier = rows.some(r => r.state === 'queued' && !r.readonly && slotPool(r.model) === pool &&
+    const earlier = rows.some(r => r.state === 'queued' && !r.readonly && !desktopBusy(r, rows) && slotPool(r.model) === pool &&
       (r.createdAt < row.createdAt || (r.createdAt === row.createdAt && r.runId < row.runId)) &&
       (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
       !(/^gpt-/.test(r.model) && quotaLimited));

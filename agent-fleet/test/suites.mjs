@@ -10,7 +10,7 @@ export const suites = {
     'patrol-summary-test.mjs', 'wait-health-test.mjs', 'queue-park-test.mjs',
     'park-job-wake-test.mjs', 'job-inherited-pipe-test.mjs', 'status-index-test.mjs',
     'status-scale-test.mjs', 'wait-any-test.mjs', 'subscription-routes-test.mjs',
-    'gemini-dual-test.mjs', 'agy-default-parallel-test.mjs', 'gemini-fallback-e2e-test.mjs',
+    'gemini-app-test.mjs', 'gemini-dual-test.mjs', 'agy-default-parallel-test.mjs', 'gemini-fallback-e2e-test.mjs',
     'child-park-test.mjs', 'objective-wait-test.mjs', 'actions-relay-runtime-test.mjs',
     'park-async-reply-test.mjs', 'manager-guard-test.mjs', 'code-continue-test.mjs',
     'handoff-park-test.mjs', 'supervision-test.mjs', 'external-supervision-test.mjs',

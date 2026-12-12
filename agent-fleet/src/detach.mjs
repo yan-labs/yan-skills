@@ -1,3 +1,5 @@
+import { splitShortArgs } from './shortcuts.mjs';
+import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
@@ -336,6 +338,7 @@ export async function supervise(cli) {
   }
   const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
   let idleRestart = false, unsafeToResume = false;
+  let removeDesktopSnapshot;
   let genericWatch, genericOffset = 0, genericFragment = '';
   let lastGitCheckAt = 0, cachedGitSig = '';
   if (!isCodexModel(rec.model)) {
@@ -344,7 +347,7 @@ export async function supervise(cli) {
   const sampleExternal = () => {
     if (!genericWatch || rec.status !== 'running') return;
     const at = Date.now(), state = queueRecord(rec.runId)?.state;
-    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting || rec.externalWait?.waiting) { genericWatch.pause(at); return; }
+    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting || rec.externalWait?.waiting || rec.desktopWaiting) { genericWatch.pause(at); return; }
     let sawOutput = false;
     try {
       const fd = openSync(rec.logPath, 'r');
@@ -401,7 +404,7 @@ export async function supervise(cli) {
       if (safe) {
         const checkpoint = {runId:rec.runId, progressAt:view.progressAt, reason:view.escalation, logPath:rec.logPath, reportPath:rec.reportPath, next:'核对最后有效进展并接续'};
         writeFileSync(join(runsDir(), `${rec.runId}.supervision-checkpoint.json`), JSON.stringify(checkpoint)+'\n', {mode:0o600});
-        if (view.escalation === 'stalled' && rec.sessionId && !rec.model?.startsWith('grok-cli:')) {
+        if (view.escalation === 'stalled' && rec.sessionId && rec.model !== 'gemini-app:carbon' && !rec.model?.startsWith('grok-cli:')) {
           idleRestart = true;
           genericWatch.pause(at);
           child.kill('SIGTERM');
@@ -444,6 +447,9 @@ export async function supervise(cli) {
         await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
         if (!stopping && await acquireSlot(rec.runId)) break;
       }
+    }
+    if (!stopping && rec.model === 'gemini-app:carbon') {
+      removeDesktopSnapshot = prepareDesktopSnapshot(splitShortArgs(payload.args).flags);
     }
     let outcome;
     const startWorker = () => {
@@ -489,6 +495,17 @@ export async function supervise(cli) {
           const prevSig = rec.failureSignal;
           Object.assign(rec, meta);
           if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;
+          beat();
+        }
+        if (rec.model === 'gemini-app:carbon' && typeof msg.desktopWaiting === 'boolean') {
+          rec.desktopWaiting = msg.desktopWaiting;
+          genericWatch?.pause(Date.now());
+          beat();
+        }
+        if (rec.model === 'gemini-app:carbon' && msg.desktopReceipt) {
+          rec.desktopReceipt = msg.desktopReceipt;
+          rec.sessionId = msg.desktopReceipt.cid;
+          rec.resumeBlocked = true;
           beat();
         }
         if (msg.output !== undefined) output = msg.output;
@@ -608,7 +625,31 @@ export async function supervise(cli) {
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
+    if (rec.desktopReceipt) rec.desktopCleanup = 'pending';
     beat();
+    if (rec.desktopReceipt) {
+      try {
+        const removed = await cleanupDesktop(rec);
+        rec.desktopCleanup = 'verified';
+        appendFileSync(rec.logPath, '[gemini-app] 已删除并回读侧栏 ' + removed + '\n');
+      } catch (err) {
+        rec.desktopCleanup = 'failed';
+        const note = 'Gemini 对话清理未确认：' + redactEvidence(err.message);
+        appendFileSync(rec.logPath, note + '\n');
+        appendResidual(rec, [note]);
+      }
+      beat();
+    }
+    if (removeDesktopSnapshot) {
+      try {
+        removeDesktopSnapshot();
+        appendFileSync(rec.logPath, '[gemini-app] 已回收只读工作树\n');
+      } catch {
+        const note = '只读工作树未能安全回收，已保留 ' + rec.cwd;
+        appendFileSync(rec.logPath, note + '\n');
+        appendResidual(rec, [note]);
+      }
+    }
     try {
       const notes = finishCleanup(rec, listDetached());
       if (rec.status === 'done' && rec.verdict === 'ok' && rec.pending === 'none') {
@@ -765,6 +806,15 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
     if (!quiet && state === 'abnormal' && !warnedAbnormal) {
       process.stdout.write(`[agent-fleet] 【心跳异常】${id} 仍有存活进程；wait 继续等待终态，可用 fleet status / fleet stop 检查处理。\n`);
       warnedAbnormal = true;
+    }
+    if (terminal && rec.desktopCleanup === 'pending' && isRecordedProcessAlive(rec.pid, rec.command)) {
+      if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error('等待 Gemini 对话清理超时。');
+      await wakeSet.wait(500);
+      continue;
+    }
+    if (terminal && rec.desktopCleanup && rec.desktopCleanup !== 'verified') {
+      process.stderr.write('Gemini 对话清理未确认，执行报告已保留。\n');
+      return 1;
     }
     if (terminal && rec.autoFallbackPending) {
       const path = join(runsDir(), `${id}.auto-fallback`);
