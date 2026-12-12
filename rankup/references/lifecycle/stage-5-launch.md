@@ -76,7 +76,7 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
 
 **5.1 批 A：域名无关的接入，在预览域接好并验证**
 
-1. **先接不需要任何第三方账号的那个**。托管平台自带的分析（Cloudflare Web Analytics）
+1. **先接不需要第三方账号的分析工具**。托管平台自带的分析（Cloudflare Web Analytics）
    同账号即可开通，无 cookie、无同意横幅，当天就开始积累数据。
    把它排在需要外部登录的工具**前面**，这样"用户账号暂时不可用"不会阻塞全部测量。
 2. **beacon 注入方式要按运行时选**，不要默认用"自动注入"：
@@ -89,7 +89,7 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
    但要在注释里写明它不是机密，否则后人会当作泄露而删掉它。
 4. **GA4 与 Clarity（会话录制/热图）**：接入步骤见 [`analytics-platforms.md`](../analytics-platforms.md)；
    衡量 ID / 项目 ID 写进 `.rankup/integrations.md`，**核对 ID 不核对名字**——
-   实测某分析账号下有六个名字高度相似的资源，默认落点是错的那个。
+   实测某分析账号下有六个名字高度相似的资源，默认选中了错误的资源。
 5. **「装对了但没人来」和「装错了会漏数据」是两件事，验收必须能分开它们。**
    低数字本身不是证据。可分辨的证据是：平台自己的数据流状态条（「正在接收过去 N 小时内的流量」）、
    真实会话记录里**互不相同**的国家/设备/来源、以及页面标题与线上真实页面逐条对得上。
@@ -100,7 +100,7 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
    无 cookie 的边缘分析记到 410 次浏览，同一时段 GA4 记到 51 次——约 **8 倍**差距。
    **「有多少人来」这句话必须先说清楚是同意门槛哪一侧的数字**，
    两侧不能互相替代，也不能只报一侧当作全量。
-   拿被门槛过滤过的那个数字（更小的一侧）得出「没人用」，
+   拿被门槛过滤过的读数（更小的一侧）得出「没人用」，
    结论会和真相**正好相反**——这不是误差范围内的偏差，是方向性的误判。
 7. **登录态失效的样子不是登录提示，是一个空白页。**
    实测某站长平台：HTTP 正常、脚本全下载、`readyState` 是 `complete`，
@@ -218,7 +218,7 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
 | 搜索平台 | Yandex Webmaster | Yandex 账号 | 全球第五大搜索引擎，俄罗斯 60%+ 份额。所有站点都接——即使不做俄语市场，Yandex 的行为因素分析数据也有参考价值。用 HTML meta 验证（`yandex-verification`），爬虫 UA 是 `YandexBot`，确认 `robots.txt` 没误拦。Yandex 也是 IndexNow 共同创建者，推送已覆盖。详见 `search-platforms.md`「步骤 6：Yandex Webmaster」 |
 | 搜索平台 | Naver Search Advisor | Naver 账号 | **有站英语市场做得好，流量却几乎全部来自韩国。** Naver 在韩国的地位相当于百度 + 小红书 + 大众点评 + 抖音的合体，占韩国搜索流量的主导份额。虽然 IndexNow 能被动推送，但站长工具的收录状态、搜索分析、网站诊断只有注册后才有。用 HTML meta 验证，爬虫 UA 是 `Yeti`，确认 `robots.txt` 没误拦。详见 `search-platforms.md`「步骤 5：Naver Search Advisor」 |
 | 外链视角 | Ahrefs Webmaster Tools（免费站长版） | Ahrefs 账号 + 所有权验证 | 免费看自己的引荐域名与 rel 分布。**GSC 已接入时用 Dashboard「Import from GSC」一步完成创建+验证+Site Audit 启用（优先）**；否则 `ahrefs-setup.mjs create` → `verify`。详见 [`analytics-platforms.md`](../analytics-platforms.md)「两条路：GSC 导入（优先）与手动创建」 |
-| 站点体检 | Ahrefs Site Audit | 同上 | 全站抓取的第二双眼睛：重定向链、内链 404、孤儿页。`ahrefs-site-audit.mjs report <id> <section>`；边界见 [`seo-box.md`](../seo-box.md)「Ahrefs AWT 免费档」 |
+| 站点体检 | Ahrefs Site Audit | Ahrefs 账号和站点所有权验证 | 全站抓取的第二双眼睛：重定向链、内链 404、孤儿页。`ahrefs-site-audit.mjs report <id> <section>`；边界见 [`seo-box.md`](../seo-box.md)「Ahrefs AWT 免费档」 |
 | 品牌邮箱 | Cloudflare Email Routing `hello@` | Cloudflare 账号 | 见第 26 条 |
 | 受众忠诚度 | Preferred Sources 引导按钮 | 无 | 引导用户标记站点为 Preferred Source，被标记站点 CTR 翻倍（2026-08 新增自定义按钮） |
 | **兜底** | **其他能带流量的平台——做哪个市场就接哪个市场的引擎** | 该平台账号 | 日本 Yahoo! JAPAN（走 Google 索引但有自己的站长入口）、韩国 Daum、捷克 Seznam、中国百度/搜狗、越南 Cốc Cốc……**段 2 裁定的语种/市场决定这一行填什么，不许空着** |
@@ -254,7 +254,7 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
 | A2 | beacon 注入方式按运行时选过，**没有默认用自动注入**；线上原始 HTML 里 grep 得到 beacon | 线上原始 HTML |
 | A3 | 分析 beacon 的站点 token 按公开值处理（可进源码）；**没有把它当密钥藏进 secret，也没有把真密钥当公开值** | `.rankup/secrets.md` |
 | A4 | GA4 与 Clarity 各有一条资源 ID 记录，且已与账号下名字相近的其它资源比对过 | `.rankup/integrations.md` |
-| A5 | 验收能分开「装对了但没人来」与「装错了会漏数据」，两者各有独立判据 | 同上 |
+| A5 | 验收能分开「装对了但没人来」与「装错了会漏数据」，两者各有独立判据 | `.rankup/integrations.md` |
 | A6 | 不同工具的数字差一个数量级时，已归因到同意门槛差异，**没有当成某一方的 bug 去排查** | `.rankup/baseline.md` |
 | A7 | 读到空白页时先怀疑登录态失效，**没有把空白当成「这个功能不存在」或零数据** | 本轮 journal |
 | H8 | 每个候选域名四项都查了：官方 `gefei-domain` 的域名历史工具、Wayback、外链画像、`site:` 与品牌名搜索，各有一条带日期的证据 | `.rankup/decisions.md` |
@@ -274,8 +274,8 @@ API 能立刻生效。AI 爬虫的 Bot Management 四字段已有 zone API，按
 | P21 | 日志与错误率看过；部署标识、时间、验证证据、回滚命令四样都记了 | `.rankup/releases.md` |
 | P22 | 正式域名验证通过后索引开关已随之翻开，**没有**为了等批 B 接完而刻意继续 `noindex` / `Disallow: /`；确需暂缓公开的走 Access/Basic Auth 或单页 noindex，不是全站屏蔽 | `curl` 输出 + journal 时间顺序 |
 | B23 | 搜索平台优先建的是**网域（DNS 验证）**资源而不是网址前缀 | `.rankup/integrations.md` |
-| B24 | DNS 服务商的 OAuth 授权**由用户自己点**，没有代劳；Bing 没有走「从 GSC 导入」 | 同上 |
-| B25 | IndexNow 判据统一见 [`checklists.md` 段 5 的 IndexNow 行](../checklists.md)；站长工具操作见 [搜索平台接入](../search-platforms.md) | 同上 |
+| B24 | DNS 服务商的 OAuth 授权**由用户自己点**，没有代劳；Bing 没有走「从 GSC 导入」 | `.rankup/integrations.md` |
+| B25 | IndexNow 判据统一见 [`checklists.md` 段 5 的 IndexNow 行](../checklists.md)；站长工具操作见 [搜索平台接入](../search-platforms.md) | `.rankup/integrations.md` |
 | B26 | `hello@<domain>` 转发规则存在且收过测试邮件，三处地址一致；SPF / DKIM / DMARC 按 §8.6 核查，拒收/隔离策略已生效，外发认证通过或有依据标不适用；仅 `p=none` 不算已防护 | 线上 HTML + CLI/API 规则回读 + 权威/公共 DNS + `.rankup/integrations.md` |
 | B27 | 批 B 清单**每一行**都有状态（✅ 证据+日期 / ⏸ 阻塞原因 / ❌ 裁决依据），含 Ahrefs Site Audit 与兜底行；**兜底行按段 2 的市场填了具体平台或写明「该市场无额外引擎」** | `.rankup/integrations.md` |
 | I28 | 复核索引开关确实是开（应在 P22 已翻开，这里是复核），正式域名首页与内页 `curl` 无 `noindex`、robots 无 `Disallow: /` | `curl` 输出 |

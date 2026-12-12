@@ -135,7 +135,7 @@ Google 实勘、市场参数、浏览器操作与结构化接口的证据边界�
 
 **Appfigures 公开快照**：从站内搜索结果或公开应用页确认 **Appfigures product ID**（不是 Apple App ID），再用 `https://app.appfigures.com/reports/app-profile/<product-id>?dates=last-month`。复用兄弟 `opencli/scripts/appfigures.mjs --product-id <id> --out-dir <目录>`，读取实际页面的 Est. Downloads、Est. Revenue (After Fees)、地区/月份与新评分卡片；`Not Available` 留空，`<$5K` 保留为严格上限区间，不能输出为收入 5000。每次核对显示的是 iOS 还是包含 Google Play 的统一应用。历史/关键词页若出现登录墙或 Loading 占位，不采占位排名；公开概览可读不代表深度报表已获授权，控制应用有数也不保证每个长尾应用有估计。 下载页若说明多数买断付费应用不提供下载估计，记录为该提供方的覆盖缺口，不能归因于未登录、无需求，也不能靠升级承诺解决；收入有数仍需核查国家覆盖和估计口径。 登录后另查关键词表；Popularity、Competitiveness、# Apps 与应用排名分别记录，不能当月搜索次数或 SEO KD。遇到结果截断保留条数/限制；竞品跟踪可用额度与套餐升级分开核验。
 
-**Mac 安装代理渠道**：先在 [Homebrew Cask](https://formulae.brew.sh/cask/) 找产品的实际 token，再读 `https://formulae.brew.sh/api/cask/<token>.json` 的 `analytics.install`（30/90/365 天）与 `generated_date`。这些是启用 analytics 的 Homebrew 安装事件样本（用户可退出统计），不是全渠道下载、独立用户或付款人数；窗口相互重叠，不能相加，未收录或缺失不记零。结合开发者官网价格、Mac App Store 评论和有出处的经营披露判断，仍沿用上面的实际值/估计/代理指标分列。
+**Mac 安装代理渠道**：先在 [Homebrew Cask](https://formulae.brew.sh/cask/) 找产品的实际 token，再读 `https://formulae.brew.sh/api/cask/<token>.json` 的 `analytics.install`（30/90/365 天）与 `generated_date`。这些是启用 analytics 的 Homebrew 安装事件样本（用户可退出统计），不是全渠道下载、独立用户或付款人数；窗口相互重叠，不能相加，未收录或缺失不记零。结合开发者官网价格、Mac App Store 评论和有出处的经营披露判断，把实际值、估计值和代理指标分列。
 
 App 证据的移交与边界只见 [`research.md` App 分支](playbooks/research.md#app-市场验证分支)；本表负责采集字段与口径。
 
@@ -184,7 +184,7 @@ App 证据的移交与边界只见 [`research.md` App 分支](playbooks/research
 **`opencli doctor` 的退出码同样不能当判据**：它汇报的是「诊断本身跑完了」，
 不是「被诊断的东西是健康的」——扩展断连时退出码依然是 0，状态只写在 stdout 里。
 两个脚本曾把连通性检查写成「`doctor` 抛异常或退出非 0 才算坏」，这个条件因此**永远不成立**，
-后面那个没设超时的调用就在扩展断连的情况下挂到天荒地老，零输出、零报错。
+后续未设超时的调用就在扩展断连的情况下挂到天荒地老，零输出、零报错。
 判据必须是探这行具体的 stdout（`[OK] Connectivity`），不是退出码，也不是任何一句汇总文案——
 **一个永远不触发的检查和一个永远通过的检查，行为上没有区别，而且要等到卡死才会被发现。**
 

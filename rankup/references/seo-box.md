@@ -40,7 +40,7 @@
 | Semrush | ✅ | `backlink/scripts/semrush-*.mjs` 一组 |
 | Ahrefs（主站） | ✅ **且被低估了** | 见下方「会员实测」一节：免费 AWT 档的 Site Audit 是完整的，`scripts/ahrefs-site-audit.mjs` 取它 |
 | Ahrefs Keyword Difficulty Checker | ❌ | KD 已有官方 `gefei-keywords` Skill 的 `keyword_difficulty`（哥飞版盘面）与 `semrush-keyword.mjs`（带 `globalVolume`）。Ahrefs 免费版一次一个词、要账号、给不出盘面，接了是**第三个口径**，只会制造对不上的数字 |
-| Ahrefs Backlink Checker | ❌ | 同上。外链走 `backlink` Skill 的既有链路（Semrush 引荐域 + `ledger.mjs` 证据阶梯）。免费版只给 Top 100 外链且要注册，**不足以支撑任何判断，却足以让人以为查过了** |
+| Ahrefs Backlink Checker | ❌ | 外链走 `backlink` Skill 的既有链路（Semrush 引荐域 + `ledger.mjs` 证据阶梯）。免费版只给 Top 100 外链且要注册，**不足以支撑任何判断，却足以让人以为查过了** |
 | Ahrefs Website "Authority" Checker | ❌ | AS/DR 这类第三方权重分在 rankup 里只作为**相对参照**出现，`semrush-overview.mjs` 已经给 AS。再引一个厂商的分数会诱发跨厂商比大小，那是无意义的 |
 | WooRank SEO Health Checker | ❌ | 全站逐 URL 体检走 `scripts/seo-audit.mjs`；代表页的哥飞复核走官方 `gefei-page` Skill。WooRank 免费额度极小且要注册，**覆盖不了「全站每一个 URL」这条闸门 2 的硬判据** |
 | Google Search Console | ✅ | `scripts/webmaster-sitemap.mjs gsc`、`scripts/gsc-remove-urls.mjs`，见 [`search-platforms.md`](search-platforms.md) |
@@ -50,18 +50,18 @@
 | PageSpeed Insights | ➕ | **本轮补上**：`scripts/pagespeed.mjs`，**走网页版 pagespeed.web.dev，不走带 key 的 API**（2026-08-31 改）。理由见下一节 |
 | GTmetrix | ❌ | REST API 要登录拿 key，免费账号只给 **5 个 trial credit**，之后按 plan 日额度补（实测 2026-08-29 读其 API 文档）。同样的指标 PageSpeed 网页版**连 key 都不要**就给了，还多给 CrUX 现场数据与样本量档位 |
 | WhereGoes（重定向追踪） | ➕ | **能力值得要，网站不值得用**：`curl -sIL` 本地就能完整打印跳转链，零网络依赖、可进 CI、可批量。见下方「重定向链」一节 |
-| Similarweb（重复出现于扩展区） | ✅ | 同上 |
+| Similarweb（扩展区） | ✅ | 用 `similarweb-query.mjs` 或 `similarweb-batch.mjs` |
 
 ### 浏览器扩展区（8 条）
 
-扩展这一类**天然与 rankup 的浏览器纪律契合**：它们装在用户那个已登录的 Chrome 里，
+扩展这一类**天然与 rankup 的浏览器纪律契合**：它们装在用户已登录的 Chrome 里，
 而 rankup 本来就规定「需要登录态的页面操作必须驱动用户本机浏览器」（见 `opencli` Skill）。
 多数扩展不能被脚本调用，只在人眼看页面时有用，判定是「给人用，不进自动化链路」。**唯一的例外是 AITDK**：它的分析面板是一个跨源 iframe，opencli 能直接读，2026-09-11 起已被 `scripts/aitdk-opencli.sh` 全自动驱动（见下方「AITDK 面板全自动取数」一节），所以它既给人用，也进自动化链路。
 
 | 扩展 | 判定 | 依据 |
 |---|---|---|
 | Detailed SEO Extension | ➕ 建议用户装 | 免费。在**人工复看 SERP 首页**（段 1 与段 7 都有这条 check）时，一眼看到对方的 TDK / H 结构 / schema，比开脚本快得多。属于「省人的时间」，不属于取数链路 |
-| Ahrefs SEO Toolbar | ❌ | 要 Ahrefs 账号，且给的 DR/UR 与上面「不引第三方权重分」的裁决冲突 |
+| Ahrefs SEO Toolbar | ❌ | 要 Ahrefs 账号，且给的 DR/UR 与「不引第三方权重分」的裁决冲突 |
 | Similarweb Website Traffic Rank | ❌ | 数据与 `similarweb-query.mjs` 同源，脚本已覆盖且可复现 |
 | Similarsites Finder | ❌ | 同类站发现走 `similarweb-query.mjs` 的 similar sites 字段，已在脚本里 |
 | Keywords Everywhere | ❌ | 付费按量。其站点确实有 API 与 MCP Server 入口（实测 2026-08-29），但我们的词量口径已经是 Semrush + seo.web.cafe 双源，**第三个付费口径的边际价值为负** |
@@ -72,7 +72,7 @@
 ### AITDK 面板全自动取数（`scripts/aitdk-opencli.sh`）
 
 **【实测 2026-09-11】** 一条命令把 AITDK 面板的 15 个标签页全抓下来，不需要人手点、不需要贴回。
-**2026-09-12 复测通过（扩展 1.1.1，两站 16 个 URL 全部 15/15 section）**——修的是上面那条 1.1.0 已知回归。
+**2026-09-12 复测通过（扩展 1.1.1，两站 16 个 URL 全部 15/15 section）**——修复了扩展 1.1.0 找不到侧栏按钮的问题。
 
 ```bash
 bash <rankup-skill-dir>/scripts/aitdk-opencli.sh <url> [session-name] [output.json] [options]
@@ -98,7 +98,7 @@ bash <rankup-skill-dir>/scripts/aitdk-opencli.sh <url> [session-name] [output.js
 | Chrome 里装了 AITDK 扩展并已登录 | 面板数据要账号，未登录只会拿到空壳 |
 | opencli 扩展 ≥ 1.1.0 | 跨源 iframe 支持是这一版才有的；改过扩展要去 `chrome://extensions` reload |
 | OpenCLI 扩展 ≥ 1.1.1（1.1.0 下多 section 会报 sidebar button not found） | 1.1.0 有 OOPIF context 缓存撞号的已知回归，面板 toggle 几次后 `eval` 静默落回主页面，脚本表现为定位不到侧栏按钮；升级到 1.1.1 修复，见 opencli skill 的 `references/our-fork.md` |
-| opencli CLI 用仓库构建 | 脚本默认把 `OPENCLI_BIN` 指向本机 opencli checkout 的 `dist/src/main.js`（默认值写在脚本头部）。**全局 npm 装的那个 1.8.7 tgz 没有跨源 iframe 支持，会失败**；本地 checkout 挪了位置就覆盖 `OPENCLI_BIN` |
+| opencli CLI 用仓库构建 | 脚本默认把 `OPENCLI_BIN` 指向本机 opencli checkout 的 `dist/src/main.js`（默认值写在脚本头部）。**npm 全局安装的 1.8.7 tgz 没有跨源 iframe 支持，会失败**；本地 checkout 挪了位置就覆盖 `OPENCLI_BIN` |
 | `jq` + `python3` | 缺任一则 Part B 自动跳过（只剩 Part A） |
 
 **抓的 15 个 section**（侧栏顺序）：Overview、Traffic、Backlinks、Adsense、Issues、GEO、SERP、Density、Headings、Images、Links、Social、Hreflangs、Structured、Whois。
@@ -147,7 +147,7 @@ node "$RANKUP/scripts/aitdk-triage.mjs" report1.json report2.json --out '<output
 - **重复标签会合并成数组**（例如面板里两个 `Unique`）。
 - **【实测 2026-09-13】GEO 的总分是切标签页之后才播动画画出来的，读早了会拿到假分数**：有时读到的
   `raw` 只有五个分类名重复两遍、没有任何数字（`bodyLength` 看起来有 190 左右，不算「空」，触发不了
-  上面通用的空内容重试）；有时结构齐全，但最上面的总分停在 `0 / 100`（动画还没播完）。两种情况脚本
+  空内容重试）；有时结构齐全，但面板顶部的总分停在 `0 / 100`（动画还没播完）。两种情况脚本
   都不报错，此前会被原样写进报告。`aitdk-opencli.sh` 现在对 GEO 单独做了稳定性重试（`geo_score_from_text()`：
   找 `GEO Score` 之后几行内第一个纯数字行，非空且不是 `0` 才收，最多等 18 次 × 10 秒）；仍然拿不到，
   `aitdkPanel.errors` 里会留一条 `geo: score unsettled after retries...`，且 `aitdkPanel.ok` 为 `false`，消费报告前先查这条，
@@ -178,13 +178,13 @@ GEO 报告里这两项的原文措辞，看它是否真的只匹配英文疑问�
 | 来源 | 判定 | 依据 |
 |---|---|---|
 | Google Search Central Blog | ✅ 已是一手源 | [`seo-growth.md`](seo-growth.md) 的算法更新时间线与 2026 AI 搜索范式整节就是从它整合来的。**排障定位时先查它，不要查二手解读** |
-| Google Search Blog（blog.google） | ✅ | 面向大众的产品公告，与上面那条互补；算法细节仍以 Search Central 为准 |
+| Google Search Blog（blog.google） | ✅ | 面向大众的产品公告，补充 Search Central 的技术说明；算法细节仍以 Search Central 为准 |
 | Semrush Blog | ❌ | 厂商内容营销，结论普遍缺前提条件。同类判断我们用 [`experiences/`](experiences) 那一组——**那里每条都带证据等级** |
-| Backlinko Blog | ❌ | 同上 |
+| Backlinko Blog | ❌ | 营销文章常缺适用条件，优先用带证据等级的经验记录 |
 
 ## 会员实测：判定不能靠推断，要用登录态验
 
-上面那张表的第一版是**按各站的公开页面推断**写的。后来用用户已登录的浏览器逐个验了一遍
+工具选用表初稿是**按各站的公开页面推断**写的。后来用用户已登录的浏览器逐个验了一遍
 （2026-08-29），结果推翻了其中一条，也坐实了另外几条。**这一步不能省**：
 「这个工具值不值得接」取决于你在哪一档，而档位只有登录进去才看得见——
 这与本 Skill 反复强调的「配额前置检查」是同一条规则。
@@ -219,7 +219,7 @@ GEO 报告里这两项的原文措辞，看它是否真的只匹配英文疑问�
 **MCP / API v3 在免费档拿不到 Site Audit。** `site-audit-projects`、
 `site-audit-issues` 这类端点即使 MCP 服务器已经连通，一律回 `Insufficient plan`——
 免费档没有把自己站的审计数据开放给 API/MCP。读自己站审计的唯一通路仍是
-`ahrefs-site-audit.mjs` 驱动浏览器，这条结论比上面「关于走 API」那节更具体：
+`ahrefs-site-audit.mjs` 驱动浏览器，这条结论比「关于走 API」那节更具体：
 不是「懒得搬凭据」，是这条路径本身在免费档走不通。
 
 **逐 URL 清单藏在 `issues --json` 的链接里。** `report <id> issues --json`
@@ -264,7 +264,7 @@ GEO 报告里这两项的原文措辞，看它是否真的只匹配英文疑问�
 
 **一 · PageSpeed 网页版（补上闸门 6 缺的那一半）与 LHR 直抠**：全文移到 [`seo-audit-reading.md`](seo-audit-reading.md)。
 
-### 二 · 重定向链：要能力，不要那个网站
+### 二 · 重定向链：用 curl 检查跳转路径
 
 WhereGoes 做的事 `curl` 本来就会做，且本地版更可用（可批量、可进 CI、不受第三方限流）：
 

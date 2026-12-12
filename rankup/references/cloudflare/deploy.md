@@ -95,7 +95,7 @@ Workers Routes Write）在 `GET /accounts/{account_id}/tokens/permission_groups`
 | Root directory | 留空 |
 | Build command | `pnpm install --frozen-lockfile && pnpm -C apps/<site> run build` |
 | Deploy command | `pnpm -C apps/<site> exec wrangler deploy --config dist/server/wrangler.json` |
-| 环境变量 | `NODE_VERSION`、`PNPM_VERSION`（同上） |
+| 环境变量 | `NODE_VERSION`、`PNPM_VERSION`（对齐 `package.json` 的 `packageManager`） |
 | Build watch paths | include `apps/<site>/*`、`apps/<site>/**/*`、`packages/**`、`pnpm-lock.yaml` |
 
 **deploy_command 必须指向 vite build 生成的配置**：`@cloudflare/vite-plugin` 在 `vite build` 时

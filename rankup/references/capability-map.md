@@ -100,7 +100,6 @@
 
 ### 没有脚本、但一样是正式来源的手工源
 
-**这些不在上面那张表里，因为它们没有脚本——但它们是清单的正式条目，不是备选。**
 只看脚本表会漏掉整整一类信号（真人原话、新品冒头、平台自己泄露的动向）。
 取数方式是浏览器或搜索，配方写在 [`demand-sources.md`](demand-sources.md) 对应小节，
 验收条目在 [`research-checklist.md`](research-checklist.md)。
@@ -133,7 +132,7 @@
 | Google Trends | `compare` 默认同框 gpts；完整测量口径见 [trends.md](trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)。热度对比、地区分布、相关飙升词、每日热搜；含 1h/4h/1d 短时窗口（小时级曲线，验证刚出现的新词）；2026-09-09 切到新版 Explore UI（`trends.google.com/explore`）路由，零 venv；旧版（`/trends/explore` + pytrends）归档在 `scripts/archive/gt-v1/`，不算独立能力入口 | `scripts/gt.py`（取数层 `scripts/gt-browser.mjs`） | 「XX 和 YY 哪个更火」「今天在搜什么」 |
 | 搜索量 / KD / CPC（Semrush） | 分国家量与 KD，**外加全球合计 `globalVolume`**；同国家最多 100 词 `--bulk --db <cc>`（**bulk 下 `globalVolume`/`byCountry` 恒 null**） | `backlink/scripts/semrush-keyword.mjs` | 「这词一个月多少量」 |
 | **词根批量扩词（Similarweb）** | 一个种子词扩出整页关键词，四个 tab：`phraseMatch` / `relatedKeywords`（量最大）/ `trending` / `questions`。这是 `demand-discovery.md` 那条「1,309 词根 → 97,681 词」流水线的**入口**（2026-08-28 落地） | `backlink/scripts/similarweb-keywords.mjs` | 「帮我扩词」「我只有一个词根」 |
-| **整包扩词 + 聚簇（Semrush）** | Keyword Magic 整包导出 + Topics 聚簇（实测种子 `nonogram` → 20.1K 词 / 201 页）。与上一行互补：那个给广度，这个给簇 | `backlink/scripts/semrush-report.mjs --report keyword-magic` | 「这个主题一共有多少词」「帮我分组」 |
+| **整包扩词 + 聚簇（Semrush）** | Keyword Magic 整包导出 + Topics 聚簇（实测种子 `nonogram` → 20.1K 词 / 201 页）。Similarweb 扩大覆盖面，Semrush 按主题分组 | `backlink/scripts/semrush-report.mjs --report keyword-magic` | 「这个主题一共有多少词」「帮我分组」 |
 | 判读：做不做 | 关键词与立项判读、KD 的处理只见 [`entry.md`「选词判据：只看两个」](playbooks/entry.md#选词判据只看两个) | [entry.md](playbooks/entry.md#选词判据只看两个)；[webcafe-topics.md](experiences/webcafe-topics.md) 一 ~ 二只作历史经验 | 「KD 才 12，能做吗」 |
 | 判读：趋势怎么读 | 窗口选择、毛刺与加速度、空曲线 ≠ 没需求 | [`references/trends.md`](trends.md) | 「这曲线是不是在涨」 |
 
@@ -311,7 +310,7 @@ rankup 只判「什么时候发、发多少」（[`playbooks/growth.md`](playboo
 
 - **`seo-audit` Skill ≠ `rankup/scripts/seo-audit.mjs`。** 同名但完全不是一回事：脚本是全站
   零配额取数，Skill 是一份**开场先问用户六个问题**的面谈式框架，与本 Skill「全权委托、直接做」
-  的执行纪律冲突。**不要加载那个 Skill**，站点体检走 §八 的脚本链路。
+  的执行纪律冲突。**不要加载 `seo-audit` Skill**，站点体检走 §八 的脚本链路。
 - **写作统一用 `/write`（所有语言）**：它自带起稿、改稿与去 AI 味体检，不依赖别的 Skill。
 
 明确判「与 rankup 无关，不要加载」的：`gh-cli`、`skill-creator`、

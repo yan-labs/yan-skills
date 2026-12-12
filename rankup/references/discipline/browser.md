@@ -4,8 +4,8 @@
 
 浏览器窗口默认只落副屏/虚拟屏并自动铺开（无副屏才回主屏），规则见 [opencli Skill](../../../opencli/SKILL.md#专用窗口与可见性)；不要因窗口池满就提前排队等槽位，实际收到 `dedicated-pool-exhausted` 后再等，也不要改用 Playwright 类沙箱浏览器。
 
-**要登录态的浏览器动作用 OpenCLI 驱动用户本机的 Chrome（dedicated 窗口）；自己项目的本地或预览页面验收用 ego lite（分工见 [opencli Skill「零」](../../../opencli/SKILL.md#零选入口与沉淀)）；沙箱浏览器（Playwright / agent-browser / headless）仍禁止。**
-唯一例外：Claude 桌面 app 内置浏览器（`mcp__Claude_Browser__*`）仅供 Claude 主线程只读查看公开页面（SERP、竞品首页、自己的站）；Codex 与脚本在登录态、配额站（Semrush、Similarweb、GSC、ChatGPT 探针等）仍只用 opencli，不用 Claude 内置浏览器，本地或预览页按上一句走 ego，SERP 顺序见 [取数路线](../seo-serp.md#serp-取数路线)。
+**要登录态的浏览器动作用 OpenCLI 驱动用户本机的 Chrome（dedicated 窗口）；自己项目的本地或预览页面验收用 ego lite（分工见 [opencli Skill「选后端与三步路由」](../../../opencli/SKILL.md#一选后端与三步路由)）；沙箱浏览器（Playwright / agent-browser / headless）仍禁止。**
+唯一例外：Claude 桌面 app 内置浏览器（`mcp__Claude_Browser__*`）仅供 Claude 主线程只读查看公开页面（SERP、竞品首页、自己的站）；Codex 与脚本在登录态、配额站（Semrush、Similarweb、GSC、ChatGPT 探针等）仍只用 opencli，不用 Claude 内置浏览器，本地或预览页用 ego lite，SERP 顺序见 [取数路线](../seo-serp.md#serp-取数路线)。
 沙箱没有用户的 cookie：要登录的目标要么跳登录页，要么以匿名身份返回**看起来正常但内容不同**的结果
 （配额更低、字段更少、国家库不同）。这种失败会伪装成「这个工具没有这项数据」，真相是「你没登录」。
 
@@ -13,7 +13,7 @@
 
 **需要登录态 / 配额的「用户的浏览器」必须由 `opencli` 驱动，不是随便一个能操作到用户已登录浏览器的工具都算数。**
 即便是 Claude 自带的浏览器自动化工具（如 Claude in Chrome / `claude-in-chrome`），技术上同样能
-操作用户已登录的真实浏览器、同样能通过上面「无痕窗口是不是同一个东西」的判据，但它**不能替代**
+操作用户已登录的真实浏览器、同样能通过「无痕窗口是不是同一个东西」的判据，但它**不能替代**
 `opencli`。差别不在好不好用，在**操作完之后剩下什么**：`opencli` 有 adapter 的编写与自修复能力
 （见下表 `adapters.md`）和会话/租约管理，这次摸索一个目标的页面结构、点击路径、字段名踩的坑，
 收工时能沉淀成一个可复用的 adapter 或脚本，登记进 `registry.md`，下次同类目标、同类操作直接调用，

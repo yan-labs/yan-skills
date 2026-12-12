@@ -19,7 +19,7 @@
 | [`seo-workflow.md`](seo-workflow.md) | 每轮优化工作流、经验沉淀协议 | 每轮 SEO 开工、沉淀经验时 |
 | [`seo-experiences.md`](seo-experiences.md) | 历史经验索引（带日期与证据等级）；当前关键词裁决回 entry.md | 查历史证据及其适用边界时 |
 | [`seo-experiences-2026-07.md`](seo-experiences-2026-07.md) | 经验库归档（2026-07 上半，07-17 ～ 07-21） | 查 7 月的旧条目时 |
-| [`seo-experiences-2026-07-late.md`](seo-experiences-2026-07-late.md) | 经验库归档（2026-07 下半，07-21 ～ 07-31） | 同上 |
+| [`seo-experiences-2026-07-late.md`](seo-experiences-2026-07-late.md) | 经验库归档（2026-07 下半，07-21 ～ 07-31） | 查 7 月下半月的历史记录时 |
 
 > **官方口径入口**（引用前核对当前日期与版本）：Google 对关键词密度、工具评分与 AI 搜索的口径见 [官方 SEO 问答](https://developers.google.com/search/help/office-hours/2023/january)、[页面体验指南](https://developers.google.com/search/docs/appearance/page-experience)、[生成式 AI 搜索指南](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide)（2026-09-30 从 `SKILL.md` 开头移到这里）。
 

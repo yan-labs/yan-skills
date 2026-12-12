@@ -26,7 +26,7 @@
 
 ## 引擎站步骤
 
-站建在站点引擎上时（工具与返回字段见 [`integrations/site-engine.md`](../integrations/site-engine.md)），第 2、3 步换成下面这些，其余照上面做：
+站建在站点引擎上时（工具与返回字段见 [`integrations/site-engine.md`](../integrations/site-engine.md)），仅替换开工卡第 2、3 步（绑域名和部署），其余步骤不变：
 1. `get_site` 看域名是否就绪；没好就照返回的说明与 `tell_owner_now` 处理，不催发布。
 2. 要上线的页面设为 ready，`publish`；版本、变更、剩余草稿、`domain_ready`、索引推送结果、`tdh_warning` 写进 `.rankup/releases.md`。`domain_ready` 为 false 只能记「已发布，域名未生效」。
 3. `pvuv_connect`；搜索引擎验证文件用 `update_site` 写进站点设置（整份替换，先 `get_site` 读原值），改完再 `publish`。

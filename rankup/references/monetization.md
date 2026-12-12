@@ -95,7 +95,7 @@ Anyway 是 Merchant of Record 模式：由服务商承担其覆盖交易的间�
    （[`experiences/webcafe-topics.md`](experiences/webcafe-topics.md) 八·三）；争议率靠续费前 7 天邮件、
    订单成功当天邮件、账单上用完整域名压下来，这三条与通道无关。
 
-反例一句话：花一周加通道、开本地支付，转化率反而降（同上 八·二）——**通道是备份，不是增长手段**。
+反例一句话：花一周加通道、开本地支付，转化率反而降（`experiences/webcafe-topics.md` 八·二）——**通道是备份，不是增长手段**。
 
 ## 三、广告
 
@@ -119,10 +119,10 @@ Anyway 是 Merchant of Record 模式：由服务商承担其覆盖交易的间�
   自动续订、三档定价、低频刚需上来就弹付费）。广告站加去广告会员的价位与「终身比年费好卖」在
   [`experiences/webcafe-experiences-2.md`](experiences/webcafe-experiences-2.md) 二十二末行。
 - **视频模板片段与售价参考**（2026-11-13 【实测，竞品调研】）：竞品独立站同类视频模板片段大多 8–10 秒，单视频售价 $5–9。
-- **积分定价公式**（2026-11-13 【项目经验】）：`积分数 = ceil((主通道成本 + 兜底通道成本) / (每积分最低净收入 × 50%))`。「每积分最低净收入」取所有付费档位（含历史/欢迎折扣年付档，通常是首次年付折扣档）中最低的那个。
+- **积分定价公式**（2026-11-13 【项目经验】）：`积分数 = ceil((主通道成本 + 兜底通道成本) / (每积分最低净收入 × 50%))`。「每积分最低净收入」取所有付费档位（含历史/欢迎折扣年付档，通常是首次年付折扣档）中的最低值。
 - **标价与改价规则**〔用户定〕【实测】：价格尾数不用 9，改成不整齐的精确数字（如 6.83、19.87、189.46）；新价不高于原价且不跨整数档；Anyway 后台不能修改已有商品价格，改价必须新建商品，旧商品保留给历史订单验单和订阅续费；改价后逐个校验结账页金额（见 [`payments-anyway.md`](payments-anyway.md)）。
 - **付费页与内页 EEAT**〔用户定〕：每个内页写清两件事——①购买积分永不过期（会员权益随周期走，先核代码和账本规则再落文案）；②一份积分全站所有模板通用；并挂载覆盖三类人群（社媒运营与 IG/YouTube/TikTok 创作者、虚拟 AI 账号、家庭个人用户）的共享用户画像组件，方便 ChatGPT 推荐时转述。
-- 税：从第一天把价格设成不含税，营收达门槛后代收 VAT 会突然出现（同上二十二「其余变现」）。
+- 税：从第一天把价格设成不含税，营收达门槛后代收 VAT 会突然出现（`experiences/webcafe-experiences-2.md` 二十二「其余变现」）。
 
 ## 五、商店上架（本 Skill 尚无脚本）
 
@@ -132,7 +132,7 @@ macOS、iOS、iPad App与浏览器扩展的分发渠道；macOS还可直销。�
 | 平台 | 账号 | 站点侧要先有 | 审核最常拒的 | 脚本 |
 |---|---|---|---|---|
 | App Store（iOS / iPad） | Apple Developer Program（年费，需 D-U-N-S 走企业） | 隐私政策 URL、支持页 URL、隐私营养标签 | 功能像网页壳、内购绕过 IAP、崩溃、缺演示账号 | 无 |
-| Mac App Store | 同上一个账号 | 同上；MAS 包不需要公证，走 Transporter 上传 `.pkg`；需要 App Sandbox 与 Mac App Distribution / Installer 两张证书；SwiftPM 项目要先生成 Xcode 工程才能归档 | 沙箱权限说明不清、用了私有 API、装完不能立刻用；**系统功能替代类（启动器 / Launchpad / 剪贴板）另有四条硬阻塞：特权 LaunchDaemon、Sparkle 自更新、下载并执行代码（含 JS 插件市场）、站外授权码解锁（3.1.1）；且 5.2.5「与 Apple 产品混淆」会拒掉所有以 Launchpad 定位的 App；沙箱下靠 Accessibility 发 ⌘V 粘贴的剪贴板工具有被拒案例，改走 Apple Events 才过** | 无 |
+| Mac App Store | Apple Developer Program 账号 | 隐私政策 URL、支持页 URL、隐私营养标签。Mac App Store 包不需要公证，走 Transporter 上传 `.pkg`；需要 App Sandbox 与 Mac App Distribution / Installer 两张证书；SwiftPM 项目要先生成 Xcode 工程才能归档 | 沙箱权限说明不清、用了私有 API、装完不能立刻用；**系统功能替代类（启动器 / Launchpad / 剪贴板）另有四条硬阻塞：特权 LaunchDaemon、Sparkle 自更新、下载并执行代码（含 JS 插件市场）、站外授权码解锁（3.1.1）；且 5.2.5「与 Apple 产品混淆」会拒掉所有以 Launchpad 定位的 App；沙箱下靠 Accessibility 发 ⌘V 粘贴的剪贴板工具有被拒案例，改走 Apple Events 才过** | 无 |
 | Chrome Web Store | 开发者注册（一次性费用） | 隐私政策 URL、权限逐条说明、宣传图 | 权限超需求、单一用途不清、远程代码、描述与功能不符 | 无 |
 | Microsoft Store | Partner Center 账号 | 隐私政策 URL、年龄分级 | 缺隐私政策、名称保留冲突、安装包签名 | 无 |
 

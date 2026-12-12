@@ -63,7 +63,7 @@ BACKLINK=<backlink-skill-dir>
 
 | # | 铁律 | 违反后长什么样 |
 |---|---|---|
-| 1 | **脚本只采集，判决由你下。** 2026-08-30 三波重构后，`revenue-site-audit` 不再出 verdict、`site-network` 不再出 strength、`keyword-value` 不再出 low/normal/high、`similarweb-query` 的 `belowFloor` 已改名 `noDataTextObserved`（观测事实，不是判决）。新脚本 `suggest.mjs` 同样不去重不打分。 | 把脚本某个字段当结论抄进报告，而那个字段现在只是「页面上写了一句话」 |
+| 1 | **脚本只采集，判决由你下。** 2026-08-30 三波重构后，`revenue-site-audit` 不再出 verdict、`site-network` 不再出 strength、`keyword-value` 不再出 low/normal/high、`similarweb-query` 的 `belowFloor` 已改名 `noDataTextObserved`（观测事实，不是判决）。新脚本 `suggest.mjs` 同样不去重不打分。 | 把脚本某个字段当结论抄进报告，而该字段现在只代表「页面上写了一句话」 |
 | 2 | **看到 0 条或空表，先开 `manifest.json`。** 落点 `.rankup/evidence/demand/<脚本>-<时间戳>/`。`sources` 里有任何一条非 `ok`，这次运行就不能当「真没需求」的证据；全 `ok` 且 `rawCount:0` 才允许读成真空态。`suggest.mjs` 里失败引擎是 `null` 不是 `[]`，就是为了让这两种情况长得不一样。 | 429 / CAPTCHA / 改版 / 超时全都产出 0 条，被写成「这个方向没人做」 |
 | 3 | **一个配额工具只许有一个采集器。** Semrush / Similarweb 会话名固定（`semrush-nav` / `similarweb-nav`），**不要传 `--session`**；因此**同一时刻只能有一个 sub agent 在跑面板**。零配额源可以随便并行。 | 三个 agent 同时开 Similarweb → 触发上限，三个都拿不到数，且不报错 |
 | 4 | **哥飞开放 API 直接取数，Rankup 自己判读。** 选词和竞品调研加载官方 `gefei-keywords` / `gefei-competitor`，按官方方法调用工具，搜索量用 `keyword_ideas` / `keyword_volume` 的 Google Ads 口径；不让站内 AI 代查。 | 只用 Semrush 单一来源，或把站内 AI 转述当原始数据 |
@@ -152,7 +152,7 @@ node $BACKLINK/scripts/tools-share-node.mjs list --tool similarweb
 | **别人的一个域名 / 竞品 / 帖子链接**（"这站月入 5k 真的吗"、"查查这个站"） | [P4](#p4--竞品调研--反查谁在赚钱) | 别问"要查哪些指标"——四件套全跑 |
 | **什么都没有**（"不知道做什么"、"最近有什么能做的"、"帮我调研下关键词"——句子里一个词都没有） | [P1](research/p1-discovery.md#p1--挖需求--找方向--不知道做什么) | — |
 
-**用户给的任何词都是词根，不是关键词。** 他说「调研一下这个关键词」，手里那个词依然是词根：
+**用户给的任何词都是词根，不是关键词。** 他说「调研一下这个关键词」，给出的词依然是词根：
 词根的端到端顺序与裁决只见 [entry.md](entry.md)，探索补漏只见 P2，不以孤立读数替代证据。
 
 #### 三种最容易判反的形态
@@ -240,7 +240,7 @@ Stripe 前 20 名、单站与月度概要已迁官方 `stripe_checkout_referrals
 | 4 广告 | [`demand-discovery.md`](../experiences/demand-discovery.md) 一·3：口径警告——数值不准，趋势与量级对，不进财务测算 |
 | 5 两家打架 | [`validation-chain.md` ②·六·四](../demand-sources/validation-chain.md#②六四-semrush-的自然流量什么时候不能信先看它的词库分布再决定信不信总数) + [②·六](../demand-sources/validation-chain.md#②六-拆渠道时两个面板的口径必须各用各的不能交叉相减)：**Similarweb 默认全球，Semrush 只给一个国家库**。并排之前先看目标国占比（实测美国占比 21–39%，光这一条就是约 5 倍）。判断渠道构成用 Similarweb 自己的 channel mix，**不要跨面板相减**。差 >2 倍必须归因（地理？渠道口径？模型失真？） |
 | 5 页数规划 | [`validation-chain.md` ②·七](../demand-sources/validation-chain.md#②七-别按词数规划页数查竞品的-sitemap看它用几页吃了多少词)：别按「词数」规划页数——查竞品 sitemap，看它**用几页吃了多少词** |
-| 6 verdict | [`validation-chain.md`「十、候选验证链路」](../demand-sources/validation-chain.md#十候选验证链路)那四条：`estimateRatio > 2` → 两源打架，claimed「无法证实」，**不许引用较高的那个数**；`similarwebPerformanceVsChannelsRatio > 1.35` → 同一面板两张报表自相矛盾，两个原始字段都保留；自然占比 claimed 与面板差 ≤5pp 吻合 / ≤20 部分吻合 / 更大是反证；MRR 只在 `stripeVerifiedForThisDomain:true` 且 `claimedToVerifiedRatio ≤1.1` 才算证实——**Stripe 只证收入规模，不证「靠哪类页面/渠道赚的」** |
+| 6 verdict | [`validation-chain.md`「十、候选验证链路」](../demand-sources/validation-chain.md#十候选验证链路)那四条：`estimateRatio > 2` → 两源打架，claimed「无法证实」，**不许引用较高的读数**；`similarwebPerformanceVsChannelsRatio > 1.35` → 同一面板两张报表自相矛盾，两个原始字段都保留；自然占比 claimed 与面板差 ≤5pp 吻合 / ≤20 部分吻合 / 更大是反证；MRR 只在 `stripeVerifiedForThisDomain:true` 且 `claimedToVerifiedRatio ≤1.1` 才算证实——**Stripe 只证收入规模，不证「靠哪类页面/渠道赚的」** |
 | 自有计数器 | [`demand-discovery.md`](../experiences/demand-discovery.md) 一·7：引用竞品页面上任何「实时数字」之前**先 `curl -sI` 看 `age` / `x-*-cache` / `cache-control`**——实测某站 Live Stats 三次不变，`age: 521292`（6 天前的缓存） |
 | 站群里哪个是机会 | [`demand-sources/competitors-and-roots.md`](../demand-sources/competitors-and-roots.md#九二一个站背后的整个站群) 九·二末：价值在「哪几个赛道做成了、哪几个做了没跑起来」，**后者才是机会** |
 
@@ -290,6 +290,6 @@ Stripe 前 20 名、单站与月度概要已迁官方 `stripe_checkout_referrals
 1. [`capability-map.md`](../capability-map.md) —— 底账加一行
 2. [`demand-sources.md`](../demand-sources.md) —— 源 → 脚本路由表加一行
 3. [`research-checklist.md`](../research-checklist.md) —— 验收矩阵加一个勾选项
-4. **本文件** —— 塞进 P1 / P2 / P4 中它真正该出现的那个阶段，标明并行/串行与配额档位
+4. **本文件** —— 放入对应的调研阶段（P1 / P2 / P4），标明并行/串行与配额档位
 
 **只加进底账不加进本文件 = AI 知道有这个能力，但不知道什么时候跑它。**

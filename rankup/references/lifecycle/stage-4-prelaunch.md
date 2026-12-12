@@ -27,7 +27,7 @@
 
 | 规则 | 为什么 |
 |---|---|
-| **每页先登记目标词再测密度**：`.rankup/keywords.md` 里页面 ↔ 目标短语一一对应，密度测的就是那个字符串 | 构建成功也可能测错短语，逐页核对能验证检测对象与页面声明一致 |
+| **每页先登记目标词再测密度**：`.rankup/keywords.md` 里页面 ↔ 目标短语一一对应，密度测的就是登记的目标短语 | 构建成功也可能测错短语，逐页核对能验证检测对象与页面声明一致 |
 | **同一份正文**：原始 HTML 与渲染后、手机与桌面、爬虫 UA 与浏览器看到的是同一份；不用隐藏样式再放一套，不做独立 `m.` 子域，不按 IP 跳语言，内链用不带统计参数的干净路径 | 两套内容就是伪装或移动版缺内容（[官方层](../official/search-technical.md) G02.13、G26.11、G27.11、G10.11）；`ua-parity.mjs` 能当场查出 |
 | **无关区块不进 SSR 文本**：价格表、FAQ 控件文案、单位换算、UI 标签这类会稀释目标词的区块，改客户端加载，让 SSR 只输出目标文案。**注意 Googlebot 会渲染 JS**，`DOMContentLoaded` 注入只骗得过密度工具骗不过 Google；更稳的做法是 [`seo-ssr.md`](../seo-ssr.md)「做法二：首次真实交互后再注入」——**首次真实交互**（pointerdown / keydown / touchstart / wheel）之后才注入，爬虫从不交互所以永远看不到 | 密度工具读 raw HTML，Google 读渲染后 DOM；两者都要过 |
 | **每页独立 title / description / `og:image`，且必须有图**；`og:image` **不得全站共用** | 独立预览图和页内图片提供对应页面的缩略图素材，复核见 [SEO 经验](../seo-experiences-2026-07.md) |
@@ -114,7 +114,7 @@
 
 **C. 上线前闸门：九行硬性检查（0–6 + 4b + 4c），逐行要证据，不是工具清单**
 
-上线前复用 `checklists.md` D1 / D4 / D12 / D13 与 P3 的判据。延迟脚本等性能优化须回归所影响模板的 head、交互与分析上报；共享模块覆盖其消费模板，本项增补只针对上面这组开发期判据，不要求每次小改都重测无关页面或平台；段 4 九行闸门（0–6 + 4b + 4c）仍按第 12 条对每次页面改动全套重跑。
+上线前复用 `checklists.md` D1 / D4 / D12 / D13 与 P3 的判据。延迟脚本等性能优化须回归所影响模板的 head、交互与分析上报；共享模块覆盖其消费模板，本项增补只针对开发期判据 D1、D4、D12、D13 与 P3，不要求每次小改都重测无关页面或平台；段 4 九行闸门（0–6 + 4b + 4c）仍按第 12 条对每次页面改动全套重跑。
 
 下表每一行都要在预览域产出可核验的证据，证据落进 `.rankup/` 对应文件；
 **只跑了命令、没留下证据不算过这项**，口头「应该没问题」或控制台一个绿色图标都不算证据。
@@ -131,7 +131,7 @@
 | 4b | GEO 内容形状 | `bash <rankup-skill-dir>/scripts/aitdk-opencli.sh <url>` 抓 AITDK 面板（读 `aitdkPanel.sections.geo.raw`；前置条件见 [`seo-box.md`](../seo-box.md)「AITDK 面板全自动取数」），跑不起来才退回「请用户在 GEO 标签页跑一页贴回报告」，再 `curl` 全站数 `<table>/<blockquote>/<cite>/<h3>/<time>` 与 JSON-LD 字段逐页核 | 判据见 [`checklists.md`](../checklists.md) 段 4「闸门 4b」；**先分「设计」与「缺口」**：robots 类三项在预览域恒 FAIL 是故意的 | `.rankup/evidence/aitdk-geo-<date>/` |
 | 4c | AITDK 全站报告 | 按 sitemap 抽样（首页 + 每类模板页各至少一个 + 全部法律/关于/联系页），一条命令跑完整批：`bash <rankup-skill-dir>/scripts/aitdk-batch.sh <url1> <url2> …`（默认 `--window dedicated`，按真实窗口容量自动降并发；单屏机器上安全串行、不抢焦点，有多显示器才真并发，见 [`seo-box.md`](../seo-box.md)「窗口模式：dedicated 默认、真并发的边界」），前置条件同 4b | 判据见 [`checklists.md`](../checklists.md) 段 4「闸门 4c」：Issues 标签页零问题，带评分的标签页逐项满分；不满分/有问题的逐条修完重跑，改不动的写明原因并在 `checks.md` 标 ⏸ | `.rankup/evidence/aitdk-full-<date>/` |
 | 5 | 哥飞开放 API 数据复核 | `官方 `gefei-page` Skill 调用 `page_coach <代表页 URL> --raw --out <证据文件>`；有目标词再 `onpage_audit <URL> --keyword "<词>" --raw --out <证据文件>`，见 `seo-webcafe.md` | 各建议与本地 A/B/D 事实逐条核对，采纳/拒绝附理由；每次记录 `requestId`、`credits.charged` | `.rankup/audit.md` + `.rankup/evidence/` |
-| 6 | 性能 / Core Web Vitals | 判据见 [`checklists.md`](../checklists.md) 段 4「闸门 6」：抽样首页 + 每类模板页各至少一个 + 一个内容/说明页，`node <rankup-skill-dir>/scripts/pagespeed.mjs collect <抽样 URL…> --strategy both` 直接抠完整 LHR JSON 落盘，交给 AI 判读，落 `.rankup/evidence/pagespeed-<date>/`（2026-09-12 起默认路径，opencli 驱动真实可见 Chrome 无人值守出分）；`pagespeed.mjs plan …` 只打印链接、不采数，是没有 opencli / 非 macOS 时的兜底——**链接必须在真实前台可见的浏览器标签页里打开才会读数**（2026-08-31 起走网页版，零 key 零配额），隐藏面板/无显示环境打开会卡在「Running analysis」永远不出分。**网页版一屏同时给实验室（Lighthouse）与现场（CrUX）两套数据；单跑 Lighthouse 只有实验室那一半，这条闸门会「只过一半而表面是绿的」**（见 [`seo-box.md`](../seo-box.md) 「一 · PageSpeed 网页版 → 补上闸门 6 缺的那一半」，同节也记录了 **Web 字体总字节判据**与**只认 PSI 网页版、本地 Lighthouse 不能替代**这两条，判据详见 [`checklists.md`](../checklists.md) 闸门 6）。`--strategy both` 是移动端与桌面端都跑（默认只跑其一），CLS 一类只在桌面触发的问题必须靠它才看得到。**预览域几乎不会有现场数据，原样记「现场无数据（流量不足）」，不是 0、不等于通过，别留空**；段 5 上线后在正式域名补现场那一半 | 通过条件只引用 [`checklists.md`](../checklists.md) 段 4「闸门 6」，现场与实验室不一致时先查测量环境——已实测一个站 Lighthouse 每次都读到 CLS 0，同期 Cloudflare 现场数据在同一元素上读到 0.127，原因是那类位移只在 Windows 桌面 Chrome 的经典滚动条上发生（macOS/iOS 覆层滚动条不占布局宽度，结构上不可能触发），实验室机器根本没跑过那个平台，读到 0 什么都不能证明；**先验仪器再信读数**——同一批测试里发现某沙箱浏览器 `document.visibilityState` 恒为 `hidden`，Chromium 对隐藏文档从不派发 `layout-shift` 事件，导致该环境下「0 次位移」全是假的，判据是先注入一个明显位移的元素、确认仪器真的报告了它，「测不到」和「没发生」在日志里长得一模一样；缓存与抽样验收按上述闸门；TTFB 不达标先查匿名页 HTML 边缘缓存是否命中（`x-edge-cache` 头），命中仍慢才排查别的原因 | `.rankup/evidence/pagespeed-<date>/`（每 URL × 策略一份原始 JSON + 修复前后对照表）+ `.rankup/baseline.md`（含 LCP/CLS/TBT/INP 与分数，标注实验室/现场来源） |
+| 6 | 性能 / Core Web Vitals | 判据见 [`checklists.md`](../checklists.md) 段 4「闸门 6」：抽样首页 + 每类模板页各至少一个 + 一个内容/说明页，`node <rankup-skill-dir>/scripts/pagespeed.mjs collect <抽样 URL…> --strategy both` 直接抠完整 LHR JSON 落盘，交给 AI 判读，落 `.rankup/evidence/pagespeed-<date>/`（2026-09-12 起默认路径，opencli 驱动真实可见 Chrome 无人值守出分）；`pagespeed.mjs plan …` 只打印链接、不采数，是没有 opencli / 非 macOS 时的兜底——**链接必须在真实前台可见的浏览器标签页里打开才会读数**（2026-08-31 起走网页版，零 key 零配额），隐藏面板/无显示环境打开会卡在「Running analysis」永远不出分。**网页版一屏同时给实验室（Lighthouse）与现场（CrUX）两套数据；单跑 Lighthouse 只有实验室那一半，这条闸门会「只过一半而表面是绿的」**（见 [`seo-box.md`](../seo-box.md) 「一 · PageSpeed 网页版 → 补上闸门 6 缺的那一半」，同节也记录了 **Web 字体总字节判据**与**只认 PSI 网页版、本地 Lighthouse 不能替代**这两条，判据详见 [`checklists.md`](../checklists.md) 闸门 6）。`--strategy both` 是移动端与桌面端都跑（默认只跑其一），CLS 一类只在桌面触发的问题必须靠它才看得到。**预览域几乎不会有现场数据，原样记「现场无数据（流量不足）」，不是 0、不等于通过，别留空**；段 5 上线后在正式域名补现场那一半 | 通过条件只引用 [`checklists.md`](../checklists.md) 段 4「闸门 6」，现场与实验室不一致时先查测量环境——已实测一个站 Lighthouse 每次都读到 CLS 0，同期 Cloudflare 现场数据在同一元素上读到 0.127，原因是那类位移只在 Windows 桌面 Chrome 的经典滚动条上发生（macOS/iOS 覆层滚动条不占布局宽度，结构上不可能触发），实验室机器根本没运行过待测平台，读到 0 什么都不能证明；**先验仪器再信读数**——同一批测试里发现某沙箱浏览器 `document.visibilityState` 恒为 `hidden`，Chromium 对隐藏文档从不派发 `layout-shift` 事件，导致该环境下「0 次位移」全是假的，判据是先注入一个明显位移的元素、确认仪器真的报告了它，「测不到」和「没发生」在日志里长得一模一样；缓存与抽样验收按上述闸门；TTFB 不达标先查匿名页 HTML 边缘缓存是否命中（`x-edge-cache` 头），命中仍慢才排查别的原因 | `.rankup/evidence/pagespeed-<date>/`（每 URL × 策略一份原始 JSON + 修复前后对照表）+ `.rankup/baseline.md`（含 LCP/CLS/TBT/INP 与分数，标注实验室/现场来源） |
 
 占位专项同时按[建设中红线](../discipline.md#二十一禁止建设中内容与功能区域)用 `site-page-audit.mjs` 重扫文本与元数据、公开附属文件及错误页，逐入口核后端闭环，并回读设计稿与说明。
 
@@ -165,8 +165,8 @@
 | 步 | 客观通过条件 | 证据 |
 |---|---|---|
 | A1 | 标记在 **16px 实测**下定过，不是只看 512px 效果图 | `.rankup/integrations.md` |
-| A2 | 标记不是等长条、箭头、放大镜、齿轮这类会被读成工具栏按钮的形状 | 同上 |
-| A3 | 图标是矢量重绘的，**没有直接拿生成模型的位图缩小** | 同上 |
+| A2 | 标记不是等长条、箭头、放大镜、齿轮这类会被读成工具栏按钮的形状 | `.rankup/integrations.md` |
+| A3 | 图标是矢量重绘的，**没有直接拿生成模型的位图缩小** | `.rankup/integrations.md` |
 | A4 | 整套图标一次做齐，逐个预览域 200 | curl 各路径 |
 | A5 | `manifest.json` 的每一条引用都命中真实文件，**没有指向不存在的尺寸** | curl 各路径 |
 | A5b | `manifest.json` 的 `display` 按站点类型判过：站点本身有可用功能才 `standalone`；纯官网/营销站/引流落地页/内容站强制 `browser`，未注册 service worker，预览域没有出现安装提示 | `.rankup/integrations.md` |
@@ -192,7 +192,7 @@
 
 图标集每个文件预览域返回 `200` 且 `manifest.json` 的引用全部命中真实文件；标记经过 16px 实测；
 `manifest.json` 的 `display` 按站点类型判过，纯营销/引流/内容站的预览域没有出现浏览器安装提示；
-每个页面登记了目标短语且密度测的就是那个字符串；无关区块不在 SSR 文本里；
+每个页面登记了目标短语且密度测的就是登记的目标短语；无关区块不在 SSR 文本里；
 全站 title / description / `og:image` 逐页独立且每页有真实图片；`llms.txt` 与 sitemap 一致；
 上线前闸门九行（0–6 + 4b + 4c）全部在预览域核验通过，且每行都留下了表中要求的证据文件；
 TDK 与内链检查覆盖**全站每一个 URL** 而非抽样；`is-agentic.mjs scan --save` 已跑出基线且每条 `partial`/`failed` 都有独立核实结论；
@@ -220,7 +220,7 @@ TDK 与内链检查覆盖**全站每一个 URL** 而非抽样；`is-agentic.mjs 
 | P4 | 新页上线要同步进四张清单，缺一个页面就在某处静默失效：边缘缓存白名单（[`cloudflare-stack.md`](../cloudflare-stack.md)「12. 匿名页面 HTML 边缘缓存」的适用范围）、markdown 内容协商白名单（本段 D9）、sitemap（仅当有独立搜索意图，见本段 D10）、IndexNow 增量推送 |
 | P4a | 页面 lastmod 从实际内容源 Git 历史与真实 updated 字段自动生成；日期纪律与上线收尾见 [IndexNow 操作](../search-platforms.md#无状态-lastmod-窗口与页面日期) |
 | P5 | **新模板上线前，PageSpeed 抽样必须专门覆盖这个模板**，不能只抽已有模板的页面代表全站——**实测某分类页模板加了规格表和 FAQ 之后 DOM 体积变大，TBT 从 120ms 回落到 280ms**，同样的改动放到内容更简单的模板上可能完全没有影响。任何一次改动都要按 [`checklists.md`](../checklists.md) 闸门 6 全套重跑，不是只测改动的那一页 |
-| P6 | **无 JS 内容占比**：shadcn/Tailwind 的类名天然会拉高 HTML 里非文本字符的占比，这本身不是问题，但正文文本量要够——判据仍是本段闸门 3 的密度检测；重复出现的样板区块（如 P3 提到的批量控件文案）不进 SSR 正文，理由同上 |
+| P6 | **无 JS 内容占比**：shadcn/Tailwind 的类名天然会拉高 HTML 里非文本字符的占比，这本身不是问题，但正文文本量要够——判据仍是本段闸门 3 的密度检测；重复出现的样板区块（如 P3 提到的批量控件文案）不进 SSR 正文，避免干扰正文密度检测 |
 | P7 | 按[建设中红线](../discipline.md#二十一禁止建设中内容与功能区域)重扫新增内页渲染产物，并逐入口回读实现；缺数据区块按唯一源处置。 |
 | P8 | 新内页上线前按 [`seo-geo.md` 的 GPT 推荐位自查清单](../seo-geo.md#新站上线后-gpt-推荐位自查清单)过一遍。 |
 

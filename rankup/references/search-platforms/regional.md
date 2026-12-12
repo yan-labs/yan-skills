@@ -41,7 +41,7 @@ suggested」。**eval 超时（读不到页面）不再被当成提交成功**�
 { name: "naver-site-verification", content: NAVER_SITE_VERIFICATION }
 ```
 
-Naver 也支持 HTML 文件上传和 DNS TXT，选择逻辑与上面 GSC/Bing 一致。
+Naver 也支持 HTML 文件上传和 DNS TXT，验证方式的选择与 Google Search Console（GSC）/Bing 一致。
 
 #### 验证后要做的
 
@@ -115,7 +115,7 @@ node <rankup-skill-dir>/scripts/yandex-setup.mjs verify --site https://example.c
 
 Yandex 也支持 HTML 文件上传（文件名格式 `yandex_<验证码>.html`，内容必须精确匹配模板，
 不能有任何额外标签/CSS/JS）和 DNS TXT 记录（值格式 `yandex-verification: <验证码>`）。
-选择逻辑与上面 GSC/Bing/Naver 一致。**WHOIS 验证已于 2025 年移除。**
+验证方式的选择与 Google Search Console（GSC）/Bing/Naver 一致。**WHOIS 验证已于 2025 年移除。**
 
 注意：添加站点时必须填入精确的协议和子域（`https://` vs `http://`，`www` vs 非 `www`），
 Yandex 把这些当作不同的资源。

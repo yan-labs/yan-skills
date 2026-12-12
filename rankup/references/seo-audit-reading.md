@@ -34,7 +34,7 @@ node <rankup-skill-dir>/scripts/pagespeed.mjs plan <同样几个 url> --strategy
    卡住的是**重报告的渲染**——后台标签页拿不到 rAF/空闲回调。
    **伪造可见性无效**：改写 `document.visibilityState`/`hidden`、把 rAF 垫成
    `setTimeout`、补发 `visibilitychange` 都试过，页面读到的确实变 visible，
-   渲染纹丝不动——节流在浏览器层，不在页面读的那个标志位。
+   渲染纹丝不动——节流在浏览器层，不在页面读取的标志位。
    **2026-10-04 修订：`collect` 默认使用 `--window dedicated` 专用窗口**，
    扩展把会话标签设为该窗口活动标签，满足可见性要求，无需抢用户前台窗口。
    依据是当日任务 brief 提供的本机实测：另一进程在 dedicated 窗口跑 PSI 已出结果；
@@ -94,7 +94,7 @@ network-requests 前 20 条）、`<tag>.summary.md`（人读版，逐条审计�
 `font-display`）在较新 Lighthouse 版本里已并入「Insights」新命名
 （`cache-insight` / `legacy-javascript-insight` / `network-dependency-tree-insight` /
 `third-parties-insight` / `render-blocking-insight` / `font-display-insight`），
-脚本两种 id 都收，按 LHR 里实际存在的那个取。**闸门 6 的证据落点从此改成
+脚本两种 id 都收，读取 Lighthouse 报告（LHR）中实际存在的 id。**闸门 6 的证据落点从此改成
 `lhr.json` + `summary.md`**，不再要求人工把「展开视图」截图当证据。
 
 **Web 字体字节预算是闸门 6 的独立项**（【实测】多站复现）：慢 4G 下字体总字节直接吃

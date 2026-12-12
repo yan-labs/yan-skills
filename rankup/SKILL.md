@@ -7,15 +7,17 @@ metadata:
 
 # Rankup
 
-管独立开发者项目从选词到变现的全过程：调研 → 立项 → 建站或原生 App → 上线前 SEO/GEO → 上线接入 → 外链 → 变现与监控。
-SEO/GEO 是主要手段，不是适用边界：项目计划、交接、功能迭代、上线运维、项目记录整理都归这里。
+**所有文字的第一基准是自明性**，见 `~/.agents/AGENTS.md`「置顶：自明性」。项目记录、交接、汇报和本 Skill 的文字，都要让新接手的人一读就懂目标、现状和下一步。
+
+管独立开发者项目从选词到变现的全过程：调研 → 立项 → 建站或原生 App → 上线前的搜索引擎优化（SEO）和生成式搜索优化（GEO） → 上线接入 → 外链 → 变现与监控。
+SEO/GEO 是主要手段，不是适用边界。也管项目计划、交接、迭代、运维和记录整理。
 本文件只做入口：每类任务给一个第一站（开工卡），读完那一张就能开工；全部参考文件的目录在 [references/INDEX.md](references/INDEX.md)。
 
 ## 三条口径（下一个会话会把记录当事实）
 
 - 取不到的数据写「未知 / 不可用」，不写 0。
 - 区分「官方要求」「工具建议」「项目经验」。
-- 阶段性汇报不等于完成。
+- 汇报先说项目和结果，再说影响与下一步。分清阶段进度和项目完成。
 
 ## 开工
 
@@ -33,13 +35,13 @@ SEO/GEO 是主要手段，不是适用边界：项目计划、交接、功能迭
 |---|---|---|
 | 继续、上次做到哪、下一步 | [playbooks/resume.md](references/playbooks/resume.md) | 下一步已有执行证据 |
 | 这个词能不能做、扩词（有主词） | [playbooks/entry.md](references/playbooks/entry.md) · [工具清单](references/research-toolkit.md) | 入口卡写进 `.rankup/research/` |
-| 挖需求、没给词 | [research/p1-discovery.md](references/playbooks/research/p1-discovery.md) · [工具清单](references/research-toolkit.md) | 出现主词，转上一行 |
+| 挖需求、没给词 | [research/p1-discovery.md](references/playbooks/research/p1-discovery.md) · [工具清单](references/research-toolkit.md) | 找到主词后用 `playbooks/entry.md` 评估 |
 | 选品、这个方向值不值得做 | [playbooks/selection.md](references/playbooks/selection.md) · [工具清单](references/research-toolkit.md) | 候选移交 `entry.md` 裁决 |
 | 热度查询与对比、趋势监控 | [trends.md](references/trends.md)（长期监控见其中指针） | 结论带基线与口径 |
-| App 有没有需求 | [research.md App 分支](references/playbooks/research.md#app-市场验证分支) | 网页指标标 N/A |
+| App 有没有需求 | [research.md App 分支](references/playbooks/research.md#app-市场验证分支) | 网页指标标为不适用（N/A） |
 | 做个站、加功能、成批建站 | [playbooks/build.md](references/playbooks/build.md) | [checklists](references/checklists.md) 段 3 |
 | 写页面内容 | 文章类页面走 blog Skill；工具首页、长尾内页、FAQ、title、description 走 write Skill 的站内页面卡 | 回读证据齐 |
-| 能不能上线、SEO/GEO 体检 | [playbooks/prelaunch.md](references/playbooks/prelaunch.md) | 段 4 全绿或写明原因 |
+| 能不能上线、SEO/GEO 体检 | [playbooks/prelaunch.md](references/playbooks/prelaunch.md) | 上线前检查（段 4）全部通过或写明原因 |
 | 在 ChatGPT 等 AI 里提问、GEO 测试、推荐复测、生成问法 | [seo-geo.md](references/seo-geo.md#geo-反推测试ai-需求验证流程)；只用 `scripts/geo-loop.mjs` / `scripts/demand/_chatgpt_web.mjs` 开临时聊天，核对不过就停，不在普通聊天里手动问 | 样本带临时聊天核对证据 |
 | 上线、绑域名、接平台、不收录 | [playbooks/launch.md](references/playbooks/launch.md) | `.rankup/integrations.md` 逐行有证据 |
 | 外链、推荐位、变现、定价、流量涨跌 | [playbooks/growth.md](references/playbooks/growth.md) | 台账与验证记录有证据 |
@@ -49,7 +51,7 @@ SEO/GEO 是主要手段，不是适用边界：项目计划、交接、功能迭
 
 站建在站点引擎上时（项目 `.rankup/infrastructure.md` 写了站点标识，或全局层配了默认引擎）：建站、改页、体检、发布、看数据默认走引擎 MCP，先读 [references/integrations/site-engine.md](references/integrations/site-engine.md) 的「开工核对」；不起脚手架、不写部署脚本、不手工进后台改页面。
 
-以上没有的：[references/INDEX.md](references/INDEX.md)。已有项目但没说做什么：先 check。连方向都没有：只问一句有没有想好的词。
+其他任务查[references/INDEX.md](references/INDEX.md)。已有项目但没说做什么：先 check。连方向都没有：只问一句有没有想好的词。
 
 ## 随时生效的六条
 

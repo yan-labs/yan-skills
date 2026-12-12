@@ -106,13 +106,13 @@ a–c 必然全空，而 d 档的 `git remote -v` 会拿当前仓库的名字拼
 
 | 档 | 跑什么 | 拿到什么 | 拿不到就下一档 |
 |---|---|---|---|
-| **0 · 用户这句话里就有** | 不跑任何命令，读一遍用户原话（以及本轮对话里他贴过的链接） | 他已经给了域名 / URL / 「就是 xxx 那个站」 | **有就直接跳到 e 档验证一次，a–d 全部不跑。**用户已经说了是哪个站却还去 grep 项目文件，是纯浪费；更糟的是 d 档会给出一个跟他说的不一样的候选，然后你在两个地址之间纠结 |
-| **a · 项目记忆** | `grep -ihoE 'https?://[A-Za-z0-9.-]+[A-Za-z0-9/._-]*' .rankup/PROJECT.md .rankup/infrastructure.md .rankup/INDEX.md 2>/dev/null \| sort \| uniq -c \| sort -rn \| head -20` | 出现次数最多的那个非文档域名就是生产站 | `.rankup/` 不存在（新接手的站是常态）→ b |
+| **0 · 用户这句话里就有** | 不跑任何命令，读一遍用户原话（以及本轮对话里他贴过的链接） | 他已经给了域名 / URL / 明确的站名 | **有就直接跳到 e 档验证一次，a–d 全部不跑。**用户已经说了是哪个站却还去 grep 项目文件，是纯浪费；更糟的是 d 档会给出一个跟他说的不一样的候选，然后你在两个地址之间纠结 |
+| **a · 项目记忆** | `grep -ihoE 'https?://[A-Za-z0-9.-]+[A-Za-z0-9/._-]*' .rankup/PROJECT.md .rankup/infrastructure.md .rankup/INDEX.md 2>/dev/null \| sort \| uniq -c \| sort -rn \| head -20` | 出现次数最多的非文档域名就是生产站 | `.rankup/` 不存在（新接手的站是常态）→ b |
 | **b · 部署配置** | `grep -inE 'route\|pattern\|custom_domain\|zone_name\|^name *=' wrangler.toml wrangler.jsonc wrangler.json 2>/dev/null \| head -20`<br>再 `grep -iE '"(homepage\|repository)"' package.json 2>/dev/null` | Workers/Pages 的自定义域，或 `package.json` 的 `homepage` | 都没有 → c |
 | **c · 环境与站点元数据** | `grep -rihoE 'https?://[A-Za-z0-9.-]+' .env.example .dev.vars.example 2>/dev/null \| sort -u \| head`<br>再 `grep -rihoE '<meta property="og:url" content="[^"]+"' --include='*.html' --include='*.tsx' --include='*.ts' . 2>/dev/null \| head` | `SITE_URL` / `PUBLIC_URL` 之类的变量、`og:url` 的规范地址 | 拿不到 → d。**只读 `.env.example` / `.dev.vars.example` 这类样例文件，不要去读真实 `.env`** |
 | **d · git 远端推断** | `git remote -v \| head -2` | 仓库名/组织名 → 猜 `<repo>.pages.dev`、`<repo>.<org>.workers.dev`、`<repo>.com` 等候选 | **这一档只出候选，不出结论**——每个候选都必须走 e 验证过才算数。**cwd 不是该站点的项目根时这一档必须跳过**：它会把当前仓库（很可能是 Skill 仓库本身）的名字拼成候选，看着有模有样，实则与目标站无关 |
 | **e · 线上探测（把候选变成事实）** | 对 0–d 得到的每个候选跑：<br>`curl -sIL -A 'Mozilla/5.0' <候选> \| grep -v 'Connection established' \| grep -iE '^(HTTP/\|location:)'`<br>200 的再 `curl -s <候选>/sitemap.xml \| head -5` | 哪个候选真的在线、`<sitemap>` 的真实地址（阶段 0.2 / 0.3 顺手一起做完了） | 全部连不上 → 先走「站还没上线分支」用本地 dev / 预览域跑 A 组，再 f |
-| **f · 只剩这一档才问** | 一句话，**同一条消息里 0.1 / 0.4 / 0.5 / 0.6 已经在跑**，不等回答：<br>「站点地址给我一个就行；我先按 `<d 档最像的那个候选>` 探测着。」 | 一个地址 | 用户不回 → 按已探测到的候选跑下去，**不许停在这里等** |
+| **f · 只剩这一档才问** | 一句话，**同一条消息里 0.1 / 0.4 / 0.5 / 0.6 已经在跑**，不等回答：<br>「站点地址给我一个就行；我先按 `<从 Git 远端推断的首选域名>` 探测着。」 | 一个地址 | 用户不回 → 按已探测到的候选跑下去，**不许停在这里等** |
 
 **0–e 全部零配额、零登录、几秒钟**，没有任何理由跳过它们直接问用户。
 拿到地址后一行记进 `.rankup/INDEX.md`（哪一档取到的、验证方式是 e 的哪次 curl），
@@ -126,7 +126,7 @@ a–c 必然全空，而 d 档的 `git remote -v` 会拿当前仓库的名字拼
 
 | 阶段 | 并行/串行 | 跑什么 | 拿到什么 | 卡住了怎么办 |
 |---|---|---|---|---|
-| 0.0 站点地址 | 串行，**第一个动作** | 上面那条回退链 | `<site>` / `<domain>` / `<sitemap>` | 见上表最后一列。**没取到之前不要派任何 sub agent** |
+| 0.0 站点地址 | 串行，**第一个动作** | 站点地址定位流程（0、a–f 档） | `<site>` / `<domain>` / `<sitemap>` | 见上表最后一列。**没取到之前不要派任何 sub agent** |
 | 0.1 项目记忆 | 串行 | `node <rankup>/scripts/review.mjs --project-root . --json` | 缺失文件、陈旧记录、生命周期检查点待补清单 | **`.rankup/` 不存在时脚本只打印「未找到 `.rankup/`，先运行 `rankup init`」就退出**，不出任何检查点——这不是错误，是新项目的正常返回，走下方「新项目分支」建完最小骨架再回来跑一次 |
 | 0.2 站在不在线 | 串行 | `curl -sIL -A 'Mozilla/5.0' <site> \| grep -v 'Connection established' \| grep -iE '^(HTTP/\|location:)'` | 首页状态码 + 跳转链（阶段 3 闸门要的那条） | 连不上 / DNS 没解析 → 走下方「站还没上线分支」。**必须滤掉 `Connection established`**，否则走代理时零跳首页会被读成两跳（见阶段 0.0 末尾） |
 | 0.3 有没有 sitemap | 串行 | `curl -s <site>/sitemap.xml \| head -20`；再 `curl -s <site>/robots.txt` | `<sitemap>` 的真实地址；robots 有没有误挡 | 404 → A 组改成「逐个已知页面」模式：`seo-audit.mjs <url1> <url2> …`，并把「缺 sitemap」记成必修项 |
@@ -348,7 +348,7 @@ Semrush / Similarweb / Ahrefs 的独立浏览器面板仍是不同来源：确�
 | 项目已上线，但 `.rankup/` 整个不存在（新接手的站） | **升级**——这正是 review 最大的价值场景 |
 | 距上一次全站体检超过一个轮次，且中间动过线上 URL | **升级**——标「动了 URL」的那批 check 已经全部作废 |
 | 用户问的是「站有什么问题」而不是「进度到哪」 | **升级**——他要的本来就是体检 |
-| 上面都不成立：清单齐、基线新、只是想知道下一个动作 | **保持轻量**，跑完 5 步就够；跑七组 agent 是浪费 |
+| 无需全面复查，清单齐、基线新、只是想知道下一个动作 | **保持轻量**，跑完 5 步就够；跑七组 agent 是浪费 |
 
 ### 5. 省配额
 

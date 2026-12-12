@@ -40,7 +40,7 @@ node <rankup-skill-dir>/scripts/indexnow-submit.mjs --site-url https://example.c
 pnpm exec wrangler deploy --config dist/server/wrangler.json && node scripts/indexnow-submit.mjs --site-url "$SITE_ORIGIN" --key "$INDEXNOW_KEY" --days 2
 ```
 
-用 `scripts/cf-builds-connect.mjs --deploy-command "<上面的部署命令>"` 配置 Workers Builds；核对推送情况时读 Cloudflare 触发器配置（`GET /accounts/{id}/builds/workers/{script_tag}/triggers`）与构建日志（`GET /accounts/{id}/builds/builds/{build_uuid}/logs`），不要只看 `package.json`。推送必须在部署**完成之后**跑；失败标红 CI，但部署已成功时不误称回滚。
+用 `scripts/cf-builds-connect.mjs --deploy-command "<部署成功后提交 IndexNow 的完整命令>"` 配置 Workers Builds；核对推送情况时读 Cloudflare 触发器配置（`GET /accounts/{id}/builds/workers/{script_tag}/triggers`）与构建日志（`GET /accounts/{id}/builds/builds/{build_uuid}/logs`），不要只看 `package.json`。推送必须在部署**完成之后**跑；失败标红 CI，但部署已成功时不误称回滚。
 
 ### 无状态 lastmod 窗口与页面日期
 

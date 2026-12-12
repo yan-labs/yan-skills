@@ -110,12 +110,12 @@ last_verified: 2026-11-27，工具数 108（按引擎源码与新会话的工具
 
 ## 核对漂移
 
-Skill 不抄参数、设置键、出错码，只写工具名与时机。引擎升级后、`engine_status` 的版本与上面 `last_verified` 不一致时、任何工具报「没有这个工具」时，跑只读核对：
+Skill 不抄参数、设置键、出错码，只写工具名与时机。引擎升级后、`engine_status` 的版本与文件头的 `last_verified` 不一致时、任何工具报「没有这个工具」时，跑只读核对：
 
 - `node scripts/maintain/engine-tools-diff.mjs --names <文件>`：名单文件里每个工具名用空白分隔，取自新会话的工具列表（要用写或发布权限令牌的列表，只读令牌只看到一部分）；
 - `node scripts/maintain/engine-tools-diff.mjs --engine-src <引擎源码目录>`：从源码的工具定义里取名。
 
-输出「引擎新增」（判断要不要进上面的表）与「本文件有、引擎没有」（改名或下线，必须修）。顺带读引擎更新日志最新几条，看有没有改了用法没改名字的。改完更新 `last_verified`。
+输出「引擎新增」（判断要不要列入工具表）与「本文件有、引擎没有」（改名或下线，必须修）。顺带读引擎更新日志最新几条，看有没有改了用法没改名字的。改完更新 `last_verified`。
 
 <!-- tools:start -->
 ads_txt_put ai_crawlers ai_jobs_list ai_tool_set asset_delete asset_list asset_note asset_put asset_upload_url brand_set check

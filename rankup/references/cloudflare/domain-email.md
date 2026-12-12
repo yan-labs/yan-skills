@@ -39,7 +39,7 @@ zone 属于账号层资源，不在 Wrangler 职责内。已登录 `cf` 时，�
 ### cf 未认证或命令未覆盖时的两条路径
 
 **路径 A（优先）：操作用户自己的浏览器。**
-Cloudflare 后台是登录态页面，按本 Skill 的浏览器规则，必须驱动**用户本机那个真实的、
+Cloudflare 后台是登录态页面，按本 Skill 的浏览器规则，必须驱动**用户本机真实的、
 已登录的浏览器**，不得使用运行环境自带的沙箱浏览器（沙箱没有用户会话，只会看到登录页）。
 流程：打开 Cloudflare 控制台 → Add a domain → 输入域名 → 选择方案 → 读回分配到的
 nameserver 对 → 把这对 NS 交给用户。
@@ -101,7 +101,7 @@ zone 尚不存在，所以 zone-scoped 的 token 建不了它——这是官方�
 Spaceship 注册的域名可用官方 API 操作，免去逐站手改 NS：
 `scripts/spaceship-api.mjs get <domain>` 只读核对；
 `scripts/spaceship-api.mjs set-ns <domain> <Cloudflare NS1> <Cloudflare NS2>` 整体替换并跳过已一致的配置。
-先按上面步骤关闭旧 DNSSEC、确认注册局 DS 已消失，再执行 `set-ns`。
+先关闭旧 DNSSEC、确认注册局 DS 已消失，再执行 `set-ns`。
 脚本从 macOS 钥匙串读取 `rankup.spaceship.api-key` 与 `rankup.spaceship.api-secret`
 （账户默认取当前登录用户名；需要时用环境变量 `SPACESHIP_KEYCHAIN_ACCOUNT` 覆盖为现有钥匙串条目的账户名），不会把凭据放到命令参数、项目文件或日志里。
 通用官方端点可用 `scripts/spaceship-api.mjs request GET /domains/<domain>`；
@@ -131,14 +131,14 @@ Cloudflare 后台点"用该身份登录"会失败，表现为**控制台整个�
 `http://www` 入口会先被「Always Use HTTPS」接走再撞规则，多跳一次而不是一跳到位。
 **结论**：改成按主机名匹配（不含协议）+ `concat` 拼目标 URL，不要靠关闭
 「Always Use HTTPS」解决——判据与具体规则写法见
-[`seo-box.md`](../seo-box.md)「二 · 重定向链：要能力，不要那个网站」。
+[`seo-box.md`](../seo-box.md)「二 · 重定向链：用 curl 检查跳转路径」。
 
 ### 域名绑定到 Workers（全 API，零界面操作）
 
 **目标**：以后用户只需要说"域名买完了"并给出域名，就能自动走完 zone 接入
 → Workers 自定义域名绑定 → 环境变量 → 索引放开的全流程，只把分配到的 NS
 地址返回给用户去注册商那边改，不需要用户或 Claude 再点任何 Cloudflare 控制台
-页面。这条是上面"路径 B 脚本"和"§9.1 Workers Builds API"两段经验在**域名接入
+页面。这是"路径 B 脚本"和"§9.1 Workers Builds API"两段经验在**域名接入
 这一步**的延伸整合，记录一次完整实测串联起来的顺序，供以后直接照抄。
 
 **前提**：
@@ -168,7 +168,7 @@ Cloudflare 后台点"用该身份登录"会失败，表现为**控制台整个�
    parse error，是本次实测踩到的第一个坑。
 
 3. **设置 `SITE_URL` 环境变量**：不要用 Workers 的 `PUT .../settings` API 改——
-   那个端点要求 `Content-Type: multipart/form-data`，不接受 JSON，比直接改配置
+   Workers 设置接口要求 `Content-Type: multipart/form-data`，不接受 JSON，比直接改配置
    麻烦。改在项目的 `wrangler.jsonc`（通常在 `apps/<site>/wrangler.jsonc`）的
    `vars` 里写 `"SITE_URL": "https://<domain>"`，提交推送 `main`，Workers Builds
    自动重新部署（见 §9.1）。
@@ -285,7 +285,7 @@ routing 显示「已禁用」但 DNS 记录和规则都在。此时 API `POST ..
 
 通用 DNS TXT 使用 [Cloudflare DNS Records API](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/create/)；先读后写，不创建重复 DMARC、不覆盖其他 TXT、不降级现有策略：
 
-| 操作 | API 路径（同上基址） |
+| 操作 | API 路径（基址 `https://api.cloudflare.com/client/v4`） |
 |---|---|
 | 查询目标记录 | `GET /zones/{zone_id}/dns_records?type=TXT&name=_dmarc.<domain>` |
 | 仅在缺失时新增 | `POST /zones/{zone_id}/dns_records`，正文含 `type: "TXT"`、`name: "_dmarc.<domain>"`、已确定的 `content`、`ttl: 1` |
