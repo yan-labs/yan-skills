@@ -53,10 +53,10 @@ try {
 
 const seen = [];
 let active = 0, peak = 0;
-const failed = await run(['slow', 'watch-contention-test.py', 'broken', 'last'], 2, async file => {
-  if (file === 'watch-contention-test.py') {
+const failed = await run(['slow', 'watch-contention-test.py', 'broken', 'park-job-wake-test.mjs', 'last'], 2, async file => {
+  if (file === 'watch-contention-test.py' || file === 'park-job-wake-test.mjs') {
     assert.equal(active, 0);
-    assert.equal(seen.length, 3);
+    assert.equal(seen.length, file === 'park-job-wake-test.mjs' ? 3 : 4);
   }
   seen.push(file);
   peak = Math.max(peak, ++active);
@@ -65,5 +65,5 @@ const failed = await run(['slow', 'watch-contention-test.py', 'broken', 'last'],
   return file !== 'broken';
 });
 assert.equal(peak, 2);
-assert.deepEqual(seen.sort(), ['broken', 'last', 'slow', 'watch-contention-test.py']);
+assert.deepEqual(seen.sort(), ['broken', 'last', 'park-job-wake-test.mjs', 'slow', 'watch-contention-test.py']);
 assert.deepEqual(failed, ['broken']);

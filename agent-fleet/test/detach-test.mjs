@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import * as nodeModule from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { detachParts } from './suites.mjs';
@@ -81,15 +82,20 @@ export function query({prompt, options}) {
   };
 }`);
 const loader = join(scratch, 'loader.mjs');
-writeFileSync(loader, `export async function resolve(specifier, context, next) {
+// Synchronous hooks keep the SDK stub in-process instead of starting a loader
+// thread for every CLI, supervisor and executor. Older Node keeps the loader.
+const loaderFlag = nodeModule.registerHooks ? '--import' : '--experimental-loader';
+writeFileSync(loader, `import * as nodeModule from 'node:module';
+export function resolve(specifier, context, next) {
   if (specifier === '@anthropic-ai/claude-agent-sdk') return {url:${JSON.stringify(pathToFileURL(mock).href)},shortCircuit:true};
   return next(specifier,context);
-}`);
+}
+nodeModule.registerHooks?.({resolve});`);
 const cfg = join(scratch, 'models.json');
 writeFileSync(cfg, JSON.stringify(Object.fromEntries(['stub', 'kollab-gateway-copy'].map(k => [k, { model: 'stub-gemini', baseURL:'http://127.0.0.1:1', apiKeyEnv:'FLEET_TEST_KEY' }]))));
 const env = { ...process.env, FLEET_STRICT:'1', FLEET_TEST_SLEEP:'1', FLEET_TEST_EXIT:'0', AGENT_FLEET_RUNS_DIR:runs, FLEET_CODEX_BIN:stub, FLEET_CODEX_BACKEND:'exec', FLEET_NO_ARCHIVE_SWEEP:'1',
   FLEET_TEST_PIDS:join(scratch,'pids'), FLEET_TEST_RESULT:join(scratch,'gateway-result'),
-  FLEET_TEST_KEY:'fake-test-key', NODE_OPTIONS:`--no-warnings --experimental-loader=${pathToFileURL(loader).href}` };
+  FLEET_TEST_KEY:'fake-test-key', NODE_OPTIONS:`--no-warnings ${loaderFlag}=${pathToFileURL(loader).href}` };
 // 测试启动器不能继承宿主 fleet 的执行器身份。
 delete env.FLEET_DETACHED_RUN_ID;
 delete env.FLEET_DETACHED_BATCH;

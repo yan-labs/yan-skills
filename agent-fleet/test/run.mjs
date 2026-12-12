@@ -102,7 +102,9 @@ export function command(task) {
 
 async function runFile(file, temp) {
   const start = performance.now();
-  const env = { ...process.env, TMPDIR: temp };
+  // Reuse compiled modules across the many short-lived CLIs, never across runs.
+  const env = { ...process.env, TMPDIR: temp, NODE_COMPILE_CACHE: join(temp, 'node-cache'),
+    PYTHONPYCACHEPREFIX: join(temp, 'py-cache') };
   if (file === contention) env.FLEET_CONTENTION_SECONDS = '30';
   const child = spawn(process.execPath, ['test/assert-helper.mjs', '--isolated', ...command(file)], {
     env, stdio: ['ignore', 'pipe', 'pipe'],
@@ -123,8 +125,8 @@ async function runFile(file, temp) {
 }
 
 // Longest suites start first. A worker pulls its next file as soon as it is free.
-const long = ['fleet-go-test.mjs', 'detach-test.mjs', 'code-continue-test.mjs',
-  'shortcuts-test.mjs', 'security-e2e-test.mjs', 'openai-park-test.mjs', 'child-park-test.mjs',
+const long = ['fleet-go-test.mjs', 'code-continue-test.mjs', 'shortcuts-test.mjs',
+  'detach-test.mjs', 'security-e2e-test.mjs', 'openai-park-test.mjs', 'child-park-test.mjs',
   'agy-default-parallel-test.mjs', 'brief-gate-test.mjs', 'agy-park-test.mjs',
   'worktree-test.py', 'ambition-cli-test.mjs', 'review-record-test.py'];
 
@@ -135,8 +137,10 @@ export function schedule(files) {
 }
 
 export async function run(tasks, jobs, execute = runFile) {
-  // The contention test itself starts 20 clients. Keep it away from latency checks.
-  const pending = tasks.filter(task => task !== contention);
+  // The wake test measures a real 2s deadline. Keep it apart from both the
+  // nested launch burst and the 20-client contention test.
+  const serial = ['park-job-wake-test.mjs', contention];
+  const pending = tasks.filter(task => !serial.includes(task));
   const failed = [];
   const temp = mkdtempSync(join(os.tmpdir(), 'ft-'));
   async function worker() {
@@ -152,10 +156,8 @@ export async function run(tasks, jobs, execute = runFile) {
   }
   try {
     await Promise.all(Array.from({ length: Math.min(jobs, pending.length) }, worker));
-    if (tasks.includes(contention)) {
-      pending.push(contention);
-      await worker();
-    }
+    pending.push(...serial.filter(task => tasks.includes(task)));
+    await worker();
   } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
   }
