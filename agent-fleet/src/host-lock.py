@@ -129,14 +129,15 @@ def sampled_capacity():
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
             value = json.loads(cache.read_text())
-            if 0 <= time.monotonic() - value['at'] < 5 and value['state'] in (True, False, None):
+            # Shared across processes, just like the paging samples.
+            if 0 <= time.time() - value['at'] < 5 and value['state'] in (True, False, None):
                 return value['state']
         except (OSError, ValueError, TypeError, KeyError):
             pass
         state = capacity_state()
         temp = cache.with_name(f'{cache.name}.{os.getpid()}.{uuid.uuid4().hex}')
         try:
-            temp.write_text(json.dumps({'at': time.monotonic(), 'state': state}))
+            temp.write_text(json.dumps({'at': time.time(), 'state': state}))
             os.replace(temp, cache)
         finally:
             temp.unlink(missing_ok=True)
@@ -213,7 +214,13 @@ def active_leases():
 def queue_ticket():
     queue = ROOT / 'heavy-queue'
     queue.mkdir(mode=0o700, exist_ok=True)
-    path = queue / f'{time.monotonic_ns():020d}-{uuid.uuid4().hex}'
+    # macOS Python 3.9 can use a process-local monotonic origin. Under
+    # allocation_guard, advance past all existing tickets even if wall time
+    # repeats or moves backwards. Legacy monotonic tickets keep their names.
+    tail = max((int(p.name[:20]) for p in queue.iterdir()
+                if re.fullmatch(r'[0-9]{20}-[0-9a-f]{32}', p.name)), default=0)
+    stamp = max(time.time_ns(), tail + 1)
+    path = queue / f'{stamp:020d}-{uuid.uuid4().hex}'
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return path, fd

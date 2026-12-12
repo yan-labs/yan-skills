@@ -58,6 +58,26 @@ class ElasticHeavyTests(unittest.TestCase):
             self.assertTrue(mod.queue_head(second))
             self.assertFalse(first.exists())
             os.close(fd2)
+    def test_fifo_across_clock_origins_and_legacy_tickets(self):
+        with mod.allocation_guard(), contextlib.ExitStack() as stack:
+            queue = mod.ROOT / 'heavy-queue'
+            queue.mkdir()
+            legacy = queue / f'{51_922_001_647_333:020d}-{"a" * 32}'
+            old = stack.enter_context(legacy.open('x'))
+            mod.fcntl.flock(old, mod.fcntl.LOCK_EX)
+            # A later process can have a much smaller monotonic clock.
+            now = 1_797_108_211_316_059_000
+            with patch.object(mod.time, 'monotonic_ns', side_effect=[52_000_000_000_000, 15_635_708]), \
+                    patch.object(mod.time, 'time_ns', side_effect=[now, now - 1]):
+                first, fd1 = mod.queue_ticket()
+                stack.callback(os.close, fd1)
+                second, fd2 = mod.queue_ticket()
+                stack.callback(os.close, fd2)
+            self.assertEqual(sorted(queue.iterdir()), [legacy, first, second])
+            self.assertTrue(mod.queue_head(legacy))
+            self.assertFalse(mod.queue_head(first))
+            self.assertFalse(mod.queue_head(second))
+
     def test_sampled_capacity_and_counter_reset(self):
         import json
         history = mod.ROOT / 'heavy-paging-sample.json'
@@ -90,6 +110,19 @@ class ElasticHeavyTests(unittest.TestCase):
             self.assertTrue(mod.sampled_capacity())
             self.assertTrue(mod.sampled_capacity())
             self.assertEqual(read.call_count, 1)
+
+    def test_shared_sample_across_process_clock_origins(self):
+        cache = mod.ROOT / 'heavy-capacity.json'
+        cache.write_text(json.dumps({'at': 50000, 'state': False}))
+        with patch.object(mod.time, 'time', return_value=100000) as clock, \
+                patch.object(mod.time, 'monotonic', return_value=50001), \
+                patch.object(mod, 'capacity_state', side_effect=[True, False]) as read:
+            self.assertTrue(mod.sampled_capacity())  # Ignore legacy monotonic sample.
+            clock.return_value += 4
+            self.assertTrue(mod.sampled_capacity())  # Still fresh at four seconds.
+            clock.return_value += 1
+            self.assertFalse(mod.sampled_capacity())  # Expired at five seconds.
+            self.assertEqual(read.call_count, 2)
 
     def test_command_exit_releases_lease_even_with_live_descendant(self):
         pidfile = mod.ROOT / 'child.pid'
