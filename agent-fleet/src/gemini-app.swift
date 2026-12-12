@@ -145,7 +145,9 @@ func selectCarbon() {
         v.empty()
         let selector = v.model
         guard attr(selector, "AXEnabled") as? Bool == true else { return false }
-        let menus = children(selector).filter { role($0) == "AXPopover" }
+        // For a new chat the popover is a child of the selector. For a
+        // follow-up it belongs to the split view instead. Stay in this window.
+        let menus = v.nodes.filter { role($0) == "AXPopover" }
         if menus.isEmpty {
             if opened == nil || Date().timeIntervalSince(opened!) > 2 {
                 press(selector)
@@ -153,8 +155,10 @@ func selectCarbon() {
             }
             return false
         }
-        let choices = tree(one(menus, "模型菜单")).filter {
-            role($0) == "AXButton" && (label($0) == "Carbon" || label($0).hasSuffix(" Carbon"))
+        let options = tree(one(menus, "模型菜单")).filter { role($0) == "AXButton" }
+        guard options.contains(where: { label($0).hasSuffix(" Neon") || label($0).hasSuffix(" Hydrogen") }) else { return false }
+        let choices = options.filter {
+            (label($0) == "Carbon" || label($0).hasSuffix(" Carbon")) && attr($0,"AXEnabled") as? Bool == true
         }
         guard !choices.isEmpty else { return false }
         option = one(choices, "Carbon")
@@ -162,7 +166,10 @@ func selectCarbon() {
     }
     guard let carbon = option else { fail("未能选择 Carbon") }
     press(carbon)
-    until("Carbon 回读") { label(View().model) == "Carbon，选择模型" }
+    until("Carbon 回读") {
+        let current = View()
+        return label(current.model) == "Carbon，选择模型" && !current.nodes.contains { role($0) == "AXPopover" }
+    }
     let ready = View()
     ready.target()
     emit(["model": label(ready.model)])

@@ -79,7 +79,9 @@ export function answer(text, stamp) {
   if (start < 0 || end < 0) throw new Error('没有收到本轮完整回答，未判成功。');
   const body = text.slice(start + stamp.length + 6, end).trim();
   if (!body) throw new Error('本轮报告为空。');
-  return redactEvidence(body);
+  // AX exposes rendered Markdown. Restore the machine-readable heading
+  // when Gemini has rendered away the leading hashes.
+  return redactEvidence(body.replace(/^结论(?=\r?\n)/, '## 结论').replace(/^\uFFFC/gm, ''));
 }
 
 export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) {

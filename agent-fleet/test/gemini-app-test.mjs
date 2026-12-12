@@ -50,6 +50,7 @@ try {
     assert(!calls.includes('send'));
   }
   await assert.rejects(dispatchTurn({ ...task, cid: cid + 'a' }, 'test', driver), /编号/);
+  assert.equal(answer('new START\n结论\n\uFFFC完成。\nnew END', 'new'), '## 结论\n完成。');
   assert.throws(() => answer('old START\nwrong\nold END', 'new'));
   assert.throws(() => answer('new START\npartial', 'new'));
   const rec = { model, reportPath, desktopReceipt: { ...task, cid }, status: 'done', finishedAt: new Date().toISOString() };
