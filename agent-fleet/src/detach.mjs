@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
 import { appendInbox } from './inbox.mjs';
@@ -21,7 +22,7 @@ import { recordRun } from './ledger.mjs';
 import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
-import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, networkRetryDelays, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
+import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
 export const statePath = (id) => join(runsDir(), `${id}.json`);
@@ -159,6 +160,7 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
     exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
     ...(resumedFrom ? { resumedFrom } : {}),
+    ...(args.includes('--handoff') ? { handoffOnly: true } : {}),
     ...(args.includes('--resume-session') ? { sessionId: args[args.indexOf('--resume-session') + 1] } : {}),
     ...(effort ? { tier: effort, [effort]: true } : {}),
     resultPath: `${base}.result.md`, logPath: `${base}.log` };
@@ -332,6 +334,7 @@ export async function supervise(cli) {
     caffeine.on('error', err => console.error(`caffeinate: ${err.message}`));
     caffeine.unref();
   }
+  const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
   let idleRestart = false, unsafeToResume = false;
   let genericWatch, genericOffset = 0, genericFragment = '';
   let lastGitCheckAt = 0, cachedGitSig = '';
@@ -377,7 +380,14 @@ export async function supervise(cli) {
     let view = genericWatch.check(at);
     if (view.hits.includes('stalled')) {
       const pending = readYield(rec.runId);
-      if ((pending?.type === 'park' && !pending.resolvedAt) || liveChildren(rec.runId).length) {
+      if (pending?.type === 'park' && !pending.resolvedAt) {
+        // A registration is not a released slot. Let the owner drain its
+        // idle transport before parking, without restarting the worker.
+        if (!unsafeToResume && child?.connected) child.send({ finishPark: pending.yieldId }, () => {});
+        genericWatch.pause(at);
+        return;
+      }
+      if (liveChildren(rec.runId).length) {
         genericWatch.pause(at);
         return;
       }
@@ -442,13 +452,14 @@ export async function supervise(cli) {
       if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...process.env, FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+        env: { ...process.env, FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
       child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
       rec.stderr = '';
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
       child.on('message', msg => {
+        if (msg.interruptions) interruptions.update(msg.interruptions);
         if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
         if (msg.executionReady && rec.taskId && child.connected) {
           if (stopping || existsSync(stopPath(rec.runId))) stop();
@@ -505,7 +516,7 @@ export async function supervise(cli) {
           (rec.failureSignal && !['unknown', 'stopped'].includes(rec.failureSignal.code)) ||
           hasRefusalOrAuthEvidence(rec.stderr) ||
           classifyRunnerErrorChannel({source:'detach', errorChannel:rec.stderr}).code !== 'unknown') break;
-      await new Promise(resolve => setTimeout(resolve, networkRetryDelays()[0]));
+      await new Promise(resolve => setTimeout(resolve, interruptions.next()));
       if (stopping || existsSync(stopPath(rec.runId))) break;
       if (!workerGone(child.pid) || isRecordedProcessAlive(pid?.codexPid, pid?.codexCommand)) {
         rec.resumeBlocked = true;

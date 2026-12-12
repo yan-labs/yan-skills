@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { execFileSync as gitExec } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -526,6 +527,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   record({ finished: false });
   let wakeParkProbe = null, wakeParkWait = null, wakeBackoff = null;
   const retryDelays = networkRetryDelays();
+  const interruptions = interruptionRetries({ cwd: workdir, reportPath });
   const sleepBackoff = ms => new Promise(resolve => {
     if (stopping || ms <= 0) return resolve();
     const timer = setTimeout(() => { wakeBackoff = null; resolve(); }, ms);
@@ -1235,7 +1237,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             if (!completed && !error.rpcError && (error.signal || error.exitCode != null) && await resumeClosedTurn()) {
               // The original input might not have reached the server. Preserve
               // it, including any amended instructions, for the same thread.
-              await sleepBackoff(retryDelays[0]);
+              await sleepBackoff(interruptions.next());
               if (stopping) break;
               continue;
             }
@@ -1258,6 +1260,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           if (stopping) break;
           if (restartPrompt && completed?.status === 'interrupted' && !completed.error && canResumeInterruption()) {
             await intervention;
+            if (restartPrompt === IDLE_PROMPT) await sleepBackoff(interruptions.next());
+            if (stopping) break;
             nextPrompt = restartPrompt;
             restartPrompt = null;
             supervision.restart(Date.now());
@@ -1274,7 +1278,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             : await resumeClosedTurn())) {
             nextPrompt = handoff ? prompt : INTERRUPTION_PROMPT;
             log('[codex] ' + nextPrompt);
-            await sleepBackoff(retryDelays[0]);
+            await sleepBackoff(interruptions.next());
             if (stopping) break;
             continue;
           }
@@ -1288,7 +1292,10 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             if (!stopping) continue;
           }
           if (completed?.status !== 'completed' && !interruptedForPark && !handoffInterrupted) break;
-          if (completed?.status === 'completed') networkRetries = 0;
+          if (completed?.status === 'completed') {
+            networkRetries = 0;
+            interruptions.reset();
+          }
           const yielded = await handleYield();
           inbox.pump(); await drain;
           if (steerError) throw steerError;
@@ -1583,12 +1590,13 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         inbox.pump(); await drain;
         activeChild = null;
         if (stopping) break;
+        if (outcome.code === 0) interruptions.reset();
         if (outcome.code !== 0) {
           if (interruptedExit(outcome) && canResumeInterruption()) {
             session = metadata.threadId;
             nextPrompt = handoff ? prompt : INTERRUPTION_PROMPT;
             log('[codex] ' + nextPrompt);
-            await sleepBackoff(retryDelays[0]);
+            await sleepBackoff(interruptions.next());
             if (stopping) break;
             continue;
           }

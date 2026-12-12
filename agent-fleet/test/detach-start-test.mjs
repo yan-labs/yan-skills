@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { launchDetached, supervise, readState, waitDetached, listDetached } from '../src/detach.mjs';
 
@@ -16,7 +16,15 @@ if (process.argv[2] === '__supervise') {
   await supervise(self);
   writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, process.argv[3] + '.closed'), 'done');
 } else if (process.argv[2] === 'copy') {
-  if (!process.argv.includes('--resume-session')) {
+  if (process.env.MOCK_CRASH_TRACE) {
+    const path = process.env.MOCK_CRASH_TRACE;
+    const { interruptionRetries } = await import('../src/interruption.mjs');
+    const retry = interruptionRetries({cwd:process.cwd()});
+    appendFileSync(path,String(retry.used));
+    if (readFileSync(path,'utf8').length > 3) process.exit(1);
+    if (!retry.used) retry.next(); // first interruption handled inside the worker
+    process.send({agyMetadata:{sessionId:'old-session',agyAgent:true}},()=>process.exit(137));
+  } else if (!process.argv.includes('--resume-session')) {
     process.send({agyMetadata:{sessionId:'old-session', agyAgent:true}}, () => process.kill(process.pid,'SIGKILL'));
   } else {
     assert.equal(process.argv[process.argv.indexOf('--resume-session')+1], 'old-session');
@@ -92,6 +100,17 @@ if (process.argv[2] === '__supervise') {
     assert.equal(readState(recovered).sessionId,'old-session');
     assert.equal(readState(recovered).status,'done');
     console.log('PASS interrupted worker continues in same slot and session');
+    process.env.FLEET_NETWORK_RETRY_DELAYS_MS='1,2,3';
+    process.env.MOCK_CRASH_TRACE=join(root,'crashes');
+    const crashed=await launchDetached(self,['copy','--agent-mode','--prompt','original'],{...options,model:'agy',name:'crash'});
+    delete process.env.FLEET_NETWORK_RETRY_DELAYS_MS;
+    delete process.env.MOCK_CRASH_TRACE;
+    assert.notEqual(await waitDetached(crashed,{quiet:true,timeout:30}),0);
+    await waitClosed([crashed]);
+    assert.equal(readState(crashed).status,'failed');
+    assert.equal(readState(crashed).sessionId,'old-session');
+    assert.equal(readFileSync(join(root,'crashes'),'utf8'),'023');
+    console.log('PASS consecutive worker exits release the slot');
     writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '.queue-lock'), '', {flag:'wx'});
     const batch = await Promise.all(Array.from({length:20}, (_,i) =>
       launchDetached(self,['execute'],{...options,name:'concurrent-'+i})));

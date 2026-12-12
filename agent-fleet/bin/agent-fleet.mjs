@@ -446,6 +446,9 @@ async function cmdResume(argv) {
     process.exitCode = 1;
     return;
   }
+  if (!flags.handoff && (rec.handoffOnly || /^handoff-[a-f0-9]{20}$/.test(rec.taskId || ''))) {
+    throw new Error('只读交接单不能恢复为普通任务，请续跑原任务。');
+  }
   if (flags.handoff) {
     const session = rec.threadId || rec.sessionId;
     if (!session || rec.resumeBlocked || rec.model?.startsWith('grok-cli:')) throw new Error('原会话不可安全交接。');

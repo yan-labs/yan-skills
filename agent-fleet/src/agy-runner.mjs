@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -452,6 +453,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     let nextPrompt = prepared;
     let resume = Boolean(originalSession);
     const retryDelays = networkRetryDelays();
+    const interruptions = interruptionRetries({ cwd, reportPath: effectiveReportPath });
     let networkRetries = 0;
     for (let turn = 0; ; turn++) {
       if (stopping()) { failed = true; break; }
@@ -461,15 +463,30 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       let structuredResponse = null, resultError = false, sawStructured = false, turnToolSteps = 0;
       interruptedForSay = false;
       const idleTimeoutMs = Number(timeout) * 1000;
-      let seatAcquired = false, idleTimedOut = false, idleTimer = null;
+      let seatAcquired = false, idleTimedOut = false, idleTimer = null, retiringForPark = false;
+      const finishPark = ({ finishPark: id }) => {
+        if (!id || pendingYield()?.yieldId !== id || retiringForPark || stopping() || activeTools.size ||
+            resultError || hasRefusalOrAuthEvidence(turnErr) || !activeChild) return;
+        retiringForPark = true;
+        progress.log('[agy] 等待已登记，在工具间隙结束静默回合并进入 park');
+        activeChild.kill('SIGTERM');
+      };
+      if (fleetPark) process.on('message', finishPark);
       const clearIdleTimers = () => {
+        if (fleetPark) process.off('message', finishPark);
         if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
       };
       const armIdleTimer = () => {
         if (!idleTimeoutMs || !seatAcquired || idleTimedOut) return;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-          if (pendingYield()?.type === 'park' || (fleetPark && liveChildren(runId).length)) {
+          const pending = pendingYield();
+          if (pending?.type === 'park') {
+            finishPark({ finishPark: pending.yieldId });
+            if (!retiringForPark) armIdleTimer();
+            return;
+          }
+          if (fleetPark && liveChildren(runId).length) {
             armIdleTimer();
             return;
           }
@@ -592,7 +609,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         resume = true;
         nextPrompt = handoff ? prepared : timedOut ? IDLE_PROMPT : INTERRUPTION_PROMPT;
         progress.log('[agy] ' + nextPrompt);
-        if (!outcome.idleTimedOut) await idle(retryDelays[0]);
+        await idle(interruptions.next());
         if (stopping()) { failed = true; break; }
         continue;
       }
@@ -641,7 +658,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         failed = false;
         break;
       }
-      if (yieldEntry?.type === 'park' && (interruptedForSay || outcome.code === 0)) {
+      if (yieldEntry?.type === 'park' && (interruptedForSay || outcome.code === 0 ||
+          (retiringForPark && !activeTools.size && !resultError && !hasRefusalOrAuthEvidence(turnErr)))) {
         if (pendingSay) {
           parkedMessages.push({ type: 'say', text: pendingSay });
           pendingSay = null;
@@ -685,6 +703,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         appendFileSync(progress.logPath, `${fleetEvent('wake')}\n`);
         networkRetries = 0;
         stdout = '';
+        interruptions.reset();
         const resumeSessionId = discoverSession();
         if (resumeSessionId) {
           wakeAttempt = { prompt: wake.prompt, sessionId: resumeSessionId, checkpoint };

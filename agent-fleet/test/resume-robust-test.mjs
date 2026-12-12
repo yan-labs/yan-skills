@@ -179,7 +179,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const st = readState();
     const tid = req.params.threadId;
     const turnId = 'turn-' + (st.turnFails + 1);
-    if (mode === 'before-ack' && !st.turnFails++) {
+    if ((mode === 'always-before-ack' && st.turnFails++ < 5) || (mode === 'before-ack' && !st.turnFails++)) {
       writeState(st);
       process.exit(137);
     }
@@ -192,7 +192,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         else send({method:'error',params:{threadId:tid,error:{message:'content_policy_violation'},willRetry:false}});
         process.exit(137);
       }
-      if (['process-exit', 'unexpected-eof'].includes(mode) && !st.turnFails++) {
+      if ((mode === 'always-exit' && st.turnFails++ < 5) || (['process-exit', 'unexpected-eof'].includes(mode) && !st.turnFails++)) {
         writeState(st);
         process.exit(mode === 'unexpected-eof' ? 0 : 137);
       }
@@ -243,6 +243,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     console.log('PASS - Codex interrupted app-server resumes the original thread: ' + mode);
   }
 
+  for (const mode of ['always-before-ack','always-exit']) {
+    const {result,trace} = await runCodexScenario(mode);
+    assert.equal(result.ok,false);
+    assert.equal(trace.filter(e=>e.method==='thread/start').length,1);
+    assert.deepEqual(trace.filter(e=>e.method==='thread/resume').map(e=>e.params.threadId),Array(3).fill('thread-fresh'));
+    console.log('PASS - Codex releases stalled thread: '+mode);
+  }
   for (const mode of ['busy-exit', 'refusal-exit']) {
     const {result, trace} = await runCodexScenario(mode);
     assert.equal(result.ok, false);
@@ -413,6 +420,25 @@ process.stdout.write('agy 正常结果\\n');
     assert.deepEqual(calls.map(c => c.resume), [undefined, 'sdk-original']);
     assert.match(calls[1].text, /中断/);
     console.log('PASS - SDK interruption ' + mode);
+  }
+
+  for (const mode of ['signal', 'eof', 'progress']) {
+    let calls=0;
+    const reportPath=join(scratch,'progress-'+mode+'.md');
+    const queryImpl = ({options}) => ({
+      async *[Symbol.asyncIterator]() {
+        calls++;
+        if (calls>1) assert.equal(options.resume,'sdk-original');
+        yield {type:'system',subtype:'init',session_id:'sdk-original'};
+        if (mode==='progress' && calls===4) writeFileSync(reportPath,'finished milestone');
+        if (calls===5) yield {type:'result',subtype:'success',session_id:'sdk-original',result:'done'};
+        else if (mode==='signal') throw new Error('Claude Code process terminated by signal SIGTERM');
+      }
+    });
+    const res=await runTask({friendlyModel:'test-gw',prompt:'original',cwd:scratch,config:sdkConfig,queryImpl,reportPath});
+    assert.equal(calls,mode==='progress'?5:4);
+    assert.equal(res.ok,mode==='progress');
+    console.log('PASS - SDK consecutive interruptions: '+mode);
   }
 
   for (const mode of ['denial', 'busy', 'quota']) {
@@ -793,6 +819,43 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     assert.equal(legacyNextState.name, 'fu-gc-neon3', '沿 resumedFrom 找回原短名');
     assert.equal(legacyNextState.reportPath, reportPath, '沿 resumedFrom 找回原 reportPath');
     assert.equal(legacyNextState.resumedFrom, legacyId);
+  }
+
+  // A stalled query must retire before the slot can change owners.
+  {
+    const id = 'sdk-silent-park';
+    process.env.AGENT_FLEET_RUNS_DIR = join(scratch, 'silent-park');
+    mkdirSync(process.env.AGENT_FLEET_RUNS_DIR);
+    process.env.FLEET_DETACHED_RUN_ID = process.env.FLEET_SLOT_RUN_ID = id;
+    await registerQueue({runId:id,cwd:scratch,model:'test-gw'});
+    assert.equal(await acquireSlot(id),true);
+    let closed = 0;
+    const calls = [];
+    const queryImpl = ({prompt,options}) => ({
+      close() { closed++; },
+      async *[Symbol.asyncIterator]() {
+        calls.push({text:await readFirstInputText(prompt),resume:options.resume});
+        yield {type:'system',subtype:'init',session_id:'park-session'};
+        if (calls.length===1) {
+          const park = writeYield(id,{type:'park',until:'after:1ms',say:'RESUME_ONCE'});
+          process.emit('message',{finishPark:'stale'});
+          assert.equal(closed,0);
+          process.emit('message',{finishPark:park.yieldId});
+          assert.equal(closed,1);
+          assert.equal(queueRecord(id).state,'running');
+          return;
+        }
+        yield {type:'result',subtype:'success',session_id:'park-session',result:'done'};
+      },
+    });
+    const res=await runTask({friendlyModel:'test-gw',prompt:'start',cwd:scratch,config:sdkConfig,queryImpl});
+    assert.equal(res.ok,true,res.error);
+    assert.equal(calls.length,2);
+    assert.equal(calls[1].resume,'park-session');
+    assert.match(calls[1].text,/RESUME_ONCE/);
+    delete process.env.FLEET_DETACHED_RUN_ID;
+    delete process.env.FLEET_SLOT_RUN_ID;
+    console.log('PASS - SDK retires stalled query before park and resumes once');
   }
 
   // 5c. Anthropic 协议（bridge === null）park 唤醒时若会话记录丢失，providerRequestCount 不崩且降级到检查点。

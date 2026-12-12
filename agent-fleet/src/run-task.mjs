@@ -1,3 +1,4 @@
+import { interruptionRetries } from './interruption.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
 import { resolveApiModel, familyOf } from './model-family.mjs';
 // 单个子任务的执行核心:把「友好模型名 + 任务描述」翻译成一次完整的 Claude Agent SDK
@@ -351,6 +352,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   let currentSession = resume;
   let lastSessionId = resume ?? null;
   const retryDelays = networkRetryDelays();
+  const interruptions = interruptionRetries({ cwd, reportPath });
   let networkRetries = 0;
   let imageRecoveryCount = 0;
   let queryCount = 0;
@@ -512,6 +514,16 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     if (resume) reportedSessionId = resume;
   }
   let parkEntry = null;
+  const finishPark = ({ finishPark: id }) => {
+    if (!id || parked || stopping() || unsafeToResume || syntheticErrors || !lastSessionId) return;
+    const entry = pendingYield();
+    if (entry?.type !== 'park' || entry.yieldId !== id) return;
+    parkEntry = entry;
+    parked = true;
+    stream.close();
+    q.close?.();
+  };
+  if (fleetPark) process.on('message', finishPark);
   const flushWakeMessages = () => {
     wakeAttempt = null;
     if (pendingYield()?.type !== 'park' && !stopping()) {
@@ -640,6 +652,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         } finally { parked = false; }
         log(`${bridge ? 'OpenAI' : 'SDK'} park: resuming SDK session`);
         networkRetries = 0;
+        interruptions.reset();
         finalResult = null;
         assistantText = { messageId: null, text: '' };
         startQuery(wakeAttempt.prompt, wakeAttempt.sessionId);
@@ -671,7 +684,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           !hasRefusalOrAuthEvidence(sdkError?.message) && !missingResume(sdkError?.message, lastSessionId) &&
           classifyRunnerErrorChannel({ source: 'run-task', errorChannel: sdkError?.message || '' }).code === 'unknown') {
         inbox?.pump();
-        await idle(retryDelays[0]);
+        await idle(interruptions.next());
         if (stopping() || pendingYield()) break;
         log('[SDK] ' + INTERRUPTION_PROMPT);
         assistantText = { messageId: null, text: '' };
@@ -802,6 +815,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     if (interruptTimer) clearTimeout(interruptTimer);
     cancelCloseTimer();
     stream.close();
+    if (fleetPark) process.off('message', finishPark);
     unhookSignal();
   }
 

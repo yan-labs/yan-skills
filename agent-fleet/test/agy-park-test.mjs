@@ -483,6 +483,41 @@ else {
   });
 }
 
+test('silent agy hands a registered park to Fleet without waiting for model output', async t => {
+  const f = createFixture(t, `
+const sid = '11111111-1111-1111-1111-111111111111';
+emit({event:'init',conversation_id:sid});
+if (step === 1) {
+  fleet('park','--until','after:100ms','--timeout','500ms','--say','REGISTERED_WAKE');
+  setTimeout(() => { fs.writeFileSync(path.join(cwd,'late'),'late'); process.exit(0); }, 4600);
+} else {
+  emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'done'}});
+}
+`, {idle:'1'});
+  const id = await f.start('park');
+  const state = await f.terminal(id, 'done');
+  assert.equal(existsSync(join(f.cwd,'late')),false);
+  assert.equal(state.wakeCount,1);
+  assert.equal(f.read(id,'yield').result.status,'done');
+  assert.equal(f.trace().length,2);
+  assert.match(f.trace()[1].prompt,/REGISTERED_WAKE/);
+  assert.equal(f.trace()[1].conv,state.sessionId);
+});
+
+test('repeated idle without progress releases the slot and keeps the conversation', async t => {
+  const f = createFixture(t, `
+const sid = '11111111-1111-1111-1111-111111111111';
+emit({event:'init',conversation_id:sid});
+if (step < 4) setTimeout(() => process.exit(124),4000);
+else emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'unexpected retry'}});
+`, {idle:'1'});
+  f.env.FLEET_NETWORK_RETRY_DELAYS_MS='1,2';
+  const id=await f.start('idle');
+  const state=await f.terminal(id,'failed');
+  assert.deepEqual(f.trace().map(x=>x.conv),[null,state.sessionId,state.sessionId]);
+  assert.match(readFileSync(state.logPath,'utf8'),/连续中断/);
+});
+
 test('agy manual resume keeps agent mode, model and conversation', async t => {
   const f = createFixture(t, `
 emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-111111111111',status:'SUCCESS',response:'ok'}});
@@ -520,6 +555,9 @@ emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-1111111111
   assert.equal(state.status,'done');
   assert.equal(state.readonly,true);
   assert.equal(state.reportPath,null);
+  await assert.rejects(f.cliRun(['resume', next, '继续写文件']), /只读交接/);
+  assert.equal(f.trace().length, 2);
+  assert.equal(state.handoffOnly,true);
   assert.equal(f.read(next,'adopted.json'),undefined);
   assert.equal(readFileSync(reportPath,'utf8'),'active');
   assert.equal(f.read('current','json').status,'running');
