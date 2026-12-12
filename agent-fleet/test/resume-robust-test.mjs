@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  classifyAgyFailureChannel, classifyRunnerErrorChannel,
+  classifyAgyFailureChannel, classifyRunnerErrorChannel, IDLE_PROMPT,
   isTransientNetworkFailure, NETWORK_RETRY_CONTINUE_PROMPT,
 } from '../src/failure-signal.mjs';
 import { continuationRules } from '../src/code-continue.mjs';
@@ -264,9 +264,55 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     assert.match(trace.find(e => e.method === 'turn/start').params.input[0].text, /中断后接着做/);
   }
 
+  // 2026-12-12 两次真实失败的最小状态。只保留运行编号和阻断类型，使用假会话与隔离目录。
+  for (const [runId, failedRun, need] of [
+    ['2026-12-12T10-30-20-657Z-detach-01cbad46', '03e0aa52', 'access'],
+    ['2026-12-12T08-57-15-913Z-detach-b22c22f8', '5ba2f8ac', 'auth'],
+  ]) {
+    const dir = join(scratch, failedRun);
+    const runs = join(dir, 'runs');
+    mkdirSync(runs, { recursive: true });
+    const threadId = 'fixture-' + failedRun;
+    const blocked = { type: 'blocked', need, what: '仍缺' + need, tried: '已核对范围', who: '派单方', at: 1, yieldId: failedRun };
+    const rec = { runId, model: 'gpt-6.3-astra', backend: 'codex-app-server', status: 'blocked',
+      finished: true, cwd: dir, threadId, sessionId: threadId, yield: blocked };
+    for (const ext of ['json', 'pid.json', 'yield'])
+      writeFileSync(join(runs, runId + '.' + ext), JSON.stringify(ext === 'yield' ? blocked : rec));
+    const env = { ...process.env, HOME: dir, AGENT_FLEET_RUNS_DIR: runs, FLEET_WATCH_DIR: join(dir, 'watch'),
+      AGENT_FLEET_LEDGER: join(dir, 'ledger'), FLEET_NO_CONTINUE: '1', FLEET_NO_ARCHIVE_SWEEP: '1',
+      FLEET_CODEX_BIN: codexMock, MOCK_MODE: 'archived-ok', MOCK_TRACE: join(dir, 'trace'), MOCK_STATE: join(dir, 'state') };
+    for (const key of ['FLEET_DETACHED_RUN_ID', 'FLEET_SLOT_RUN_ID', 'FLEET_PARENT_RUN_ID']) delete env[key];
+    const extra = '只核对已有凭据-' + failedRun;
+    const cli = spawnSync(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'resume', runId, extra],
+      { env, cwd: dir, encoding: 'utf8', timeout: 20000 });
+    const trace = readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+    const calls = trace.filter(e => /^(thread|turn)\//.test(e.method));
+    console.log('Codex resume', failedRun, cli.status, calls.map(e => e.method).join(' → '));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout + cli.stderr, /turns: 1\b/);
+    assert.deepEqual(calls.map(e => e.method), ['thread/resume', 'thread/unarchive', 'thread/resume', 'turn/start', 'thread/archive']);
+    assert.ok(calls.every(e => e.params.threadId === threadId));
+    const input = calls[3].params.input[0].text;
+    assert.equal(input.split(extra).length, 2);
+    assert.ok(input.includes(blocked.what));
+    assert.match(input, /授权/);
+    assert.deepEqual(JSON.parse(readFileSync(join(runs, runId + '.yield'))), blocked);
+  }
+
+  {
+    const resumedFrom = 'park-before-resume';
+    writeYield(resumedFrom, { type: 'park', until: 'file:codex-mock.cjs', say: '核对等待结果' });
+    const { result, trace } = await runCodexScenario('park-resume', { resume: 'park-thread', resumedFrom, prompt: '另查新增凭据' });
+    assert.equal(result.ok, true, result.error);
+    const starts = trace.filter(e => e.method === 'turn/start');
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].params.threadId, 'park-thread');
+    assert.match(starts[0].params.input[0].text, /核对等待结果[\s\S]*另查新增凭据/);
+  }
+
   // 2a. 已归档会话自动 unarchive 后成功 resume，并在结束时归档。
   {
-    const { result, trace } = await runCodexScenario('archived-ok', { resume: 'thread-archived-1' });
+    const { result, trace } = await runCodexScenario('archived-ok', { resume: 'thread-archived-1', prompt: IDLE_PROMPT });
     assert.equal(result.ok, true, result.error);
     const methods = trace.map(e => e.method);
     const resumeIdx1 = methods.indexOf('thread/resume');
@@ -276,6 +322,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     assert.ok(resumeIdx1 >= 0 && unarchiveIdx > resumeIdx1 && resumeIdx2 > unarchiveIdx, `期望 resume->unarchive->resume，实际: ${methods.join(',')}`);
     assert.ok(archiveIdx > resumeIdx2, '任务完成后重新归档');
     assert.equal(trace[unarchiveIdx].params.threadId, 'thread-archived-1');
+    assert.equal(result.numTurns, 1);
+    const start = trace.find(e => e.method === 'turn/start');
+    assert.equal(start.params.threadId, 'thread-archived-1');
+    assert.equal(start.params.input[0].text, IDLE_PROMPT);
     console.log('PASS - Codex resume 已归档会话自动 thread/unarchive 后续跑成功');
   }
 
@@ -283,7 +333,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   {
     const { result, trace } = await runCodexScenario('unarchive-fail', { resume: 'thread-archived-bad' });
     assert.equal(result.ok, false);
-    assert.match(result.error, /archive store unreadable/);
+    assert.match(buildBrief(result).error, /原会话.*archive store unreadable/);
+    assert.equal(result.numTurns, 0);
     assert.equal(trace.filter(e => e.method === 'thread/archive').length, 0, '未成功 resume 时不得触发多余 thread/archive');
     assert.deepEqual(result.fallbacks || [], [], '不得产生多余 thread/archive failed fallback');
     console.log('PASS - Codex unarchive 失败不发多余 thread/archive');

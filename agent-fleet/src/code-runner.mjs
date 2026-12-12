@@ -785,20 +785,28 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     }
     return { parked: true, prompt: wake };
   };
-  const recoverYield = async () => {
+  const recoverYield = async originalPrompt => {
     if (!resumedFrom) return null;
     const pendingYield = readYield(resumedFrom);
-    if (!pendingYield) return stages.pendingDelivery && stages.latest
-      ? { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE].filter(Boolean).join('\n\n') }
-      : null;
-    if (pendingYield.resolvedAt) {
-      if (pendingYield.type === 'handoff' && pendingYield.result?.status === 'accepted' && stages.pendingDelivery && stages.latest)
-        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE].filter(Boolean).join('\n\n') };
+    if (!pendingYield || pendingYield.resolvedAt) {
+      if (stages.pendingDelivery && stages.latest && (!pendingYield ||
+          (pendingYield.type === 'handoff' && pendingYield.result?.status === 'accepted')))
+        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE,
+          stages.anchor === prompt ? '' : prompt].filter(Boolean).join('\n\n') };
       return null;
+    }
+    // blocked 是旧运行的终态。保留原记录供核对，不能在投递新说明前再次执行它。
+    if (pendingYield.type === 'blocked') {
+      const { need, what, tried, who, pendingHandoff } = pendingYield;
+      return { prompt: [
+        '上次阻断记录（仅供核对）：' + redactEvidence({ need, what, tried, who, pendingHandoff }),
+        '续跑本身不新增授权。先核对阻断是否解除，保留安全拒绝和仍有效的限制，只执行已授权事项。',
+        originalPrompt,
+      ].join('\n\n') };
     }
     writeFileSync(base + '.yield', JSON.stringify({ ...pendingYield, sourceId: pendingYield.sourceId || resumedFrom }));
     let wake = await handleYield();
-    if (wake?.blocked) return wake;
+    if (wake?.blocked) throw new Error(metadata.yield?.what || (stopping ? '续跑已停止' : '恢复等待时任务受阻'));
     const transferred = resolveYield(resumedFrom, pendingYield, { status: 'resumed', runId });
     if (transferred?.type === 'handoff' && !transferred.resolvedAt) {
       if (!transferred.yieldId || transferred.yieldId !== stages.lastHandoffId) {
@@ -808,6 +816,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       }
       resolveYield(resumedFrom, transferred, { status: 'resumed', runId });
     }
+    // 恢复等待、阶段计划或交接时，唤醒提示也不能覆盖本次续做说明。
+    if (wake?.prompt && !(wake.handoff && stages.anchor === prompt)) wake.prompt += '\n\n' + prompt;
     return wake;
   };
   let previous, previousHandoff, stagnant = 0;
@@ -1189,9 +1199,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         const initialStageHint = stageResumeNote();
         const originalPrompt = [resume ? prompt : fullPrompt, recoveredHandoffNote(), initialStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
         let nextPrompt = lateHandoffPrompt || originalPrompt;
-        const recovered = recoveredOnce ? null : await recoverYield();
+        const recovered = recoveredOnce ? null : await recoverYield(originalPrompt);
         recoveredOnce = true;
-        if (recovered?.blocked) return metadata;
         if (recovered?.handoff) {
           if (!activeChild) await reconnect();
           await rpc('thread/archive', { threadId: metadata.threadId });
@@ -1480,9 +1489,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       let execUnarchived = false;
       const execStageHint = stageResumeNote();
       const originalExecPrompt = [fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
-      const recovered = recoveredOnce ? null : await recoverYield();
+      const recovered = recoveredOnce ? null : await recoverYield(originalExecPrompt);
       recoveredOnce = true;
-      if (recovered?.blocked) return metadata;
       let nextPrompt = recovered?.prompt || lateHandoffPrompt || wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);
       if (recovered?.handoff) session = null;
       do {
@@ -1631,6 +1639,10 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             await sleepBackoff(delayMs);
             if (!stopping) continue;
           }
+          if (session && !executionStarted && !outcome.error) {
+            const reason = resumeDiagnostic.trim() || turnStderr.trim() || `退出码 ${outcome.code ?? outcome.signal}`;
+            outcome.error = new Error('Codex 原会话续接失败：' + reason.slice(-1000));
+          }
           if (offsetQueue.length || (replies.length && !executionStarted))
             log('[codex] 当前轮真实失败；未投递插话保留在 inbox，不覆盖失败终态');
           break;
@@ -1758,7 +1770,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     metadata.externalWait = { waiting: true, reason: 'acceptance-external' };
   }
   const ok = !stopping && outcome.code === 0 && Boolean(result.trim());
-  const finalError = outcome.error?.message ?? (outcome.code === 0 ? (result.trim() ? null : 'Codex 没有写出结果') : `Codex 退出码 ${outcome.code ?? outcome.signal ?? '?'}`);
+  const finalError = resume && !metadata.numTurns && outcome.error
+    ? 'Codex 原会话未能开始新回合：' + outcome.error.message
+    : outcome.error?.message ?? (outcome.code === 0 ? (result.trim() ? null : 'Codex 没有写出结果') : `Codex 退出码 ${outcome.code ?? outcome.signal ?? '?'}`);
   let failureSignal = null;
   if (stopping) {
     failureSignal = makeFailureSignal({ code: 'stopped', raw: 'Codex stopped', source: 'code-runner' });

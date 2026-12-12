@@ -551,6 +551,11 @@ try {
   assert(!invalid.trace.some(entry => entry.args?.[0] === 'exec'));
   assert.equal(buildBrief(invalid.result).verdict, 'fail');
 
+  const invalidExec = await scenario('normal', { backend: 'exec', resume: 'invalid-thread' });
+  assert.equal(invalidExec.result.ok, false);
+  assert.match(buildBrief(invalidExec.result).error, /原会话.*session not found/);
+  assert.equal(invalidExec.trace.filter(entry => entry.args?.[0] === 'exec').length, 1);
+
   const review = await scenario('normal', { review: true });
   assert.equal(review.result.ok, true);
   assert.equal(review.result.model, expectedDefault);
