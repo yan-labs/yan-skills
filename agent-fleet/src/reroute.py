@@ -176,6 +176,9 @@ def decide(run_id, avail=None):
     if not reason:
         return None
     result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
+    if source == 'gemini-app':
+        result['skipped'].append('桌面任务固定 Carbon，不自动改派')
+        return result
     if not meta or not brief or not Path(brief).is_file():
         result['skipped'].append('没有 fleet-go brief，无法自动改派')
         return result

@@ -72,7 +72,7 @@ def dispatch_gate(args, stage, operation, category=None):
 BLOCKS = Path(__file__).resolve().parents[1] / 'skill/templates/blocks'
 LEGACY_RULE = "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案"
 PRODUCTS = {'gpt': '(a) Codex 编码', 'claude': 'Claude 月度额度', 'openai': 'OpenAI 月度API额度',
-            'grok': 'Grok Build CLI', 'gemini': 'Gemini 订阅 CLI', 'jev': 'JEV 判断'}
+            'grok': 'Grok Build CLI', 'gemini': 'Gemini 订阅 CLI', 'gemini-app': 'Gemini 桌面版 Carbon', 'jev': 'JEV 判断'}
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
@@ -675,6 +675,12 @@ def order_key(to, model=None):
     return ('apily' if str(model).startswith('apily-') else 'kollab-gateway') if via_gateway(to, model) else to
 
 
+def desktop_model(model):
+    if model not in (None, 'carbon'):
+        raise ValueError('--to gemini-app 只接受 --model carbon。')
+    return 'carbon'
+
+
 def default_gemini_model(to, model, override_order=None):
     """--to gemini 未指定 --model 且调遣令停用 gemini-sub 时，
     若 Apily 通道与全局均未停用，自动改走 apily-neon；gemini-sub 可用时保持原行为。"""
@@ -699,8 +705,13 @@ def default_gemini_model(to, model, override_order=None):
 def command(meta):
     to = meta['to']
     entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
-             'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
+             'gemini-app': 'gemini-app', 'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
     args = ['fleet', entry, meta['brief']]
+    if to == 'gemini-app':
+        root = (meta.get('worktree') or {}).get('path') or (meta.get('object') or {}).get('repo') or meta.get('project')
+        if not root or meta.get('workspace') == 'gcp':
+            raise ValueError('gemini-app 需要 Mini 上已关联的仓库或项目。')
+        args.extend(['--cwd', root])
     if to == 'jev':
         args.append(meta['questions'])
     gateway = via_gateway(to, meta.get('model'))
@@ -1446,6 +1457,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     candidates.sort(key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True)
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
     fresh = any((new_session, to, tier, model, simple, terra, sol, luna, astra))
+    if old_to == 'gemini-app' and not fresh and candidates:
+        raise ValueError('桌面版任务结束后对话已关闭，重派请使用 --new-session。')
     previous = None if fresh else previous_run(candidates, meta, path, runs_root)
     if not fresh and not previous and candidates:
         raise ValueError('同名历史无法匹配本单，未开启新会话。新开需显式 --new-session。')
@@ -1461,6 +1474,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             raise ValueError('原会话保留原服务档和工作区，更改请显式 --new-session。')
     target_to = to or old_to
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
+    if target_to == 'gemini-app':
+        eff_model = desktop_model(eff_model)
     override = override_order or meta.get('order_override')
     if not resume_id and not eff_model and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         auto_neon = default_gemini_model(target_to, eff_model, override)
@@ -1545,8 +1560,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         raise ValueError('--max 仅用于 --to gpt。')
     if (low or high or xhigh) and target not in ('gpt', 'gemini'):
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
-    if model and target not in ('grok', 'gemini'):
-        raise ValueError('--model 仅用于 --to grok|gemini。')
+    if model and target not in ('grok', 'gemini', 'gemini-app'):
+        raise ValueError('--model 仅用于 --to grok|gemini|gemini-app。')
     if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
         raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy Claude 模型名/简写（如 agy-sonnet、agy-opus、claude-sonnet-5-5-high、claude-opus-5-5-high）；不带 --model 走默认 agy。')
     if target == 'gpt':
@@ -1605,7 +1620,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
-                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini']), ('subagents', ['grok']),
+                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
                 meta.pop(option, None)
@@ -2982,6 +2997,8 @@ def new(args, prepare=False):
         if not (args.low or args.high or args.xhigh or args.max):
             args.xhigh = True
     stage_info = resolve_stage(args)
+    if args.to == 'gemini-app':
+        args.model = desktop_model(args.model)
     if args.local_reason and args.on != 'local':
         print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     if args.body and args.body != '-':
@@ -3066,7 +3083,7 @@ def new(args, prepare=False):
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
                              ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
                              ('fast', ['gpt']), ('no_fast', ['gpt']),
-                             ('model', ['grok', 'gemini']), ('subagents', ['grok']),
+                             ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
                              ('bulk', ['gemini'])]:
         if getattr(args, option) and args.to not in products:
             raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
@@ -3881,7 +3898,7 @@ def worktree_command(args):
 def main():
     parser = build_parser()
     if any(a == '--kind' or a.startswith('--kind=') for a in sys.argv[1:]):
-        raise ValueError('请使用 --to gpt|openai|claude|grok|gemini|jev。')
+        raise ValueError('请使用 --to gpt|openai|claude|grok|gemini|gemini-app|jev。')
     args = parser.parse_args()
     try:
         if getattr(args, 'quiet', False): os.environ['FLEET_WAIT_QUIET'] = '1'

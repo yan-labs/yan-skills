@@ -376,7 +376,9 @@ missing=[x for x in p['paths'] if not pathlib.Path(x).exists()]; tools=[t for t 
 kind=p['kind']; binary=remote_fleet(p['bin']); root=binary.parent.parent; envnames={'openai':'OPENAI_CREDIT_API_KEY','jev':'TYPESAFE_API_KEY','gemini-api':'KOLLAB_PROD_API_KEY','apily':'APILY_AGENT_FLEET_API_KEY'}
 timed_out=False
 try:
- if kind=='gemini-sub':
+ if kind=='gemini-app':
+  cmd=[str(pathlib.Path.home()/'.local/bin/gemini-app-run'),'check']
+ elif kind=='gemini-sub':
   cmd=[os.environ.get('FLEET_AGY_BIN','agy'),'--help']
  elif kind=='claude':
   cmd=['claude','auth','status']
