@@ -458,7 +458,7 @@ def launch(meta, argv):
         files[remote_path(str(metadata))] = rewrite_brief(metadata.read_text())
     args = list(argv)
     for i, value in enumerate(args):
-        if i == 2 or (i and args[i-1] in ('--report', '--read', '--write', '--cwd')):
+        if (i == 2 and args[1] != 'resume') or (i and args[i-1] in ('--report', '--read', '--write', '--cwd')):
             args[i] = remote_path(expand_path(value))
     args[0] = REMOTE_BIN
     args.append('--no-wait')
@@ -485,7 +485,7 @@ if not pathlib.Path(p['cwd']).is_dir():
  print('Mini 工作目录不存在，改用：' + p['cwd'], flush=True)
 p['files']={canonical(k):canonical(v) for k,v in p['files'].items()}
 p['args'][0]=str(remote_fleet(p['args'][0]))
-transfer_lock=pathlib.Path(p['args'][2]).parent/'.dispatch.lock'
+transfer_lock=pathlib.Path(next(iter(p['files']))).parent/'.dispatch.lock'
 transfer_lock.parent.mkdir(parents=True,exist_ok=True)
 lock=transfer_lock.open('a')
 fcntl.flock(lock,fcntl.LOCK_EX)
@@ -522,7 +522,7 @@ r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini'
         return 0
     return wait(rec, meta.get('pull', False), '--quiet' in argv)
 
-STATUS_KEYS = ('runId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 'startedAt', 'finishedAt', 'model', 'duration', 'heartbeatAt', 'launchDetached', 'activeMs', 'waitMs', 'pollCount', 'pending', 'autoFallbackPending')
+STATUS_KEYS = ('runId', 'taskId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 'startedAt', 'finishedAt', 'model', 'duration', 'heartbeatAt', 'launchDetached', 'activeMs', 'waitMs', 'pollCount', 'pending', 'autoFallbackPending')
 
 def query(rec, timeout=20, kill_group=False, *, passive=False):
     script = PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys

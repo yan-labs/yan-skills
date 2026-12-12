@@ -452,6 +452,7 @@ export async function registerQueue(rec, warn = console.error) {
       const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: currentProcessCommand(),
         machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
         watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
+        ...(rec.sessionId ? { sessionId: rec.sessionId } : {}),
         createdAt: Date.now(), state: 'queued' };
       const strict = process.env.FLEET_STRICT === '1';
       const artifacts = (brief, report) => [
@@ -462,6 +463,11 @@ export async function registerQueue(rec, warn = console.error) {
       const outputs = artifacts(row.briefPath, rec.reportPath);
       for (const other of rows) {
         if (!live.has(other.state) || other.runId === row.runId) continue;
+        // A handoff owns a separate task and report but must serialize on the same transcript.
+        if (row.sessionId && row.sessionId === other.sessionId) {
+          category = 'artifact-conflict';
+          throw new Error('原会话仍在运行，不能并发续跑或交接。');
+        }
         const sameName = (row.taskId && row.taskId === other.taskId) || (row.name && row.name === other.name);
         const previousReport = outputs.length && (other.reportPath ?? read(join(runsDir(), other.runId + '.json'))?.reportPath);
         if (sameName || (outputs.length && artifacts(other.briefPath, previousReport).some(path => outputs.includes(path)))) {

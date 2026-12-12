@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { HANDOFF_PROMPT } from '../src/failure-signal.mjs';
 import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
@@ -89,7 +90,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   远程条件由 watchd 写 runs/<runId>.wake.json：{condition,at(毫秒),status:done|failed,logPath?}。
   plan/handoff/park/blocked/ask/adopt 在任务内定位本单，独立调用可用 --run <runId>。
   有在途子单或未答求助时，Codex 回合结束不收尾，自动挂起等子单（FLEET_MANAGER_GUARD=0 关闭）。
-  fleet say <id|latest> "消息" [--ask <信号ID>] | stop <id|latest> | resume <id|latest>
+  fleet say <id|latest> "消息" [--ask <信号ID>] | stop <id|latest> | resume <id|latest> [--handoff]
   fleet media list | run <tool> --model <id> --prompt "..." [--input-json '{}'] [--out dir]
   fleet media models [--source openrouter] [--search text]
   fleet media run image|video --provider gemini-api --prompt "..." [--dry-run]
@@ -156,6 +157,7 @@ async function printRunResult(result, options) {
   let output = await renderRunOutput(result, {
     ...options,
     onBrief: brief => {
+      if (result.stopped && result.signal) brief.externalSignal = result.signal;
       if (result.model?.startsWith('grok-cli:')) {
         Object.assign(brief, { sessionId: result.sessionId, stopReason: result.stopReason, usage: result.usage,
           modelUsage: result.modelUsage, costSource: 'grok 自报', changedFiles: result.changedFiles });
@@ -202,7 +204,7 @@ async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
   const effort = resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: flags.model, config });
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
-  const result = await runTask({ friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
+  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
     attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
@@ -444,6 +446,32 @@ async function cmdResume(argv) {
     process.exitCode = 1;
     return;
   }
+  if (flags.handoff) {
+    const session = rec.threadId || rec.sessionId;
+    if (!session || rec.resumeBlocked || rec.model?.startsWith('grok-cli:')) throw new Error('原会话不可安全交接。');
+    if (positionals.length > 1 || Object.keys(flags).some(k => !['handoff', 'no-wait', 'quiet'].includes(k)))
+      throw new Error('--handoff 只生成交接内容，不接受额外任务或输出路径。');
+    if ((!rec.finished && isRecordedProcessAlive(rec.pid, rec.command)) ||
+        isRecordedProcessAlive(rec.childPid, rec.childCommand) || isRecordedProcessAlive(rec.codexPid, rec.codexCommand) ||
+        collectStatus({ active: true, reconcile: false }).some(r => (r.threadId || r.sessionId) === session))
+      throw new Error('原会话仍在运行，不能并发交接。');
+    const prompt = HANDOFF_PROMPT;
+    const cwd = rec.cwd || process.cwd();
+    const codex = isCodexModel(rec.model);
+    const agy = rec.model === 'agy' || rec.model?.startsWith('agy:');
+    const model = agy ? rec.model.replace(/^agy:/, '') : rec.route || rec.model;
+    const args = codex
+      ? ['code', prompt, '--no-continue', '--no-ambition', '--' + (familyOf(rec.model) || 'sol')]
+      : ['run', '--model', model, '--prompt', prompt, '--no-voice', ...(agy ? ['--agent-mode'] : [])];
+    args.push('--resume-session', session, '--cwd', cwd, '--handoff');
+    // Reserve only the transcript. No task artifacts, execution grants, or manager adoption.
+    const key = 'handoff-' + createHash('sha256').update(session).digest('hex').slice(0, 20);
+    const id = await launchDetached(fileURLToPath(import.meta.url), args, {
+      cwd, model: rec.model, taskId: key, name: key, actions: ['只读'], auth: ['review'], noWait: Boolean(flags['no-wait']),
+    });
+    if (!flags['no-wait']) process.exitCode = await waitDetached(id, { originalOutput: true, quiet: Boolean(flags.quiet) });
+    return;
+  }
   if (rec.model?.startsWith('grok-cli:')) {
     if (!rec.sessionId) throw new Error('Grok CLI 没有 sessionId，暂不支持 fleet resume。');
     if ((!rec.finished && isRecordedProcessAlive(rec.pid, rec.command)) || (rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) {
@@ -538,6 +566,7 @@ async function cmdResume(argv) {
   const prompt = extra || '继续完成上次未完成的工作，简要说明当前进度并给出结果。';
   const configPath = flags['models-config'] ? resolvePath(flags['models-config']) : undefined;
   const config = loadModelsConfig(configPath);
+  const agy = rec.model === 'agy' || rec.model?.startsWith('agy:');
   const model = flags.model || (config[rec.model] ? rec.model : (rec.route && config[rec.route] ? rec.route : rec.model));
   const cwd = flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd();
   const effort = resolveTaskEffort({
@@ -547,8 +576,13 @@ async function cmdResume(argv) {
   });
   const name = flags.name ?? inherited.name;
   const reportPath = flags.report ?? inherited.reportPath;
-  const args = ['run', '--model', String(model), '--prompt', prompt,
+  const args = ['run', '--model', agy ? model.replace(/^agy:/, '') : String(model), '--prompt', prompt,
     '--resume-session', rec.sessionId, '--resumed-from', runId, '--cwd', cwd];
+  if (agy) {
+    // Older timed-out runs recorded no promptTemplate. Only agent mode collected a conversation ID.
+    if (rec.agyAgent ?? (rec.promptTemplate ? rec.promptTemplate === 'agy/agent' : Boolean(rec.sessionId))) args.push('--agent-mode');
+    if (rec.review) args.push('--review');
+  }
   if (configPath) args.push('--models-config', configPath);
   if (reportPath) args.push('--report', reportPath);
   if (flags['max-turns'] !== undefined) args.push('--max-turns', String(flags['max-turns']));
@@ -666,6 +700,9 @@ async function cmdShortRun(command, argv) {
       effort,
       model: agyModel,
       agent: Boolean(options.flags['agent-mode']),
+      handoff: Boolean(options.flags.handoff),
+      resume: options.flags['resume-session'],
+      resumedFrom: options.flags['resumed-from'],
       taskType: options.flags.type,
       reportPath: options.flags.report,
       attachedRunId: options.flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined,
@@ -811,7 +848,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
           tempRoot: join(homedir(), '.agent-fleet/gcpx/bridge'), fleetBin: join(PKG_ROOT, 'bin/fleet') } });
       workspace.localRepoPath = sourceCwd;
     }
-    result = await runCode({ prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+    result = await runCode({ handoff: Boolean(flags.handoff), prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   } finally { if (workspace) await workspace.close(); }
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;

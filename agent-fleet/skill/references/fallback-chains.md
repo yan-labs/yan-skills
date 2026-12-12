@@ -1,10 +1,10 @@
 # 执行者不可用时的换手
 
-谁接替谁以 `~/.agent-fleet/README.md` 为唯一真源（速查见[执行者与选人](executors.md)）；本页只讲换手时怎么做。订阅 CLI 失败直接报错，由派单方按顺位改派；Apily 的 `apily` 调遣令通道独立于 `gemini`/`gemini-sub`。先读调遣令和全局索引。新任务按当前顺位换手，用 `fleet-go relaunch` 保留原 brief 与验收（若另起新名改派，给 `fleet-go new` 传 `--task-id <原单 task_id>` 归并账本任务）。正在运行的任务继续到明确交接点。遇到网络抖动先查目标，确认可安全重试再同档试一次。
+谁接替谁以 `~/.agent-fleet/README.md` 为唯一真源（速查见[执行者与选人](executors.md)）；本页只讲换手时怎么做。订阅 CLI 失败直接报错，由派单方按顺位改派；Apily 的 `apily` 调遣令通道独立于 `gemini`/`gemini-sub`。先读调遣令和全局索引。新任务按当前顺位换手，用 `fleet-go relaunch <名> --to <执行者>` 显式换手并保留原 brief 与验收（若另起新名改派，给 `fleet-go new` 传 `--task-id <原单 task_id>` 归并账本任务）。正在运行的任务继续到明确交接点。遇到网络抖动先查目标，确认可安全重试再同档试一次。
 
 | 信号 | 动作 |
 |---|---|
-| `agy` 额度耗尽（自动暂停约 5 小时） | 调遣令自动停用 `gemini-sub`，新派单自动落到 Apily Neon（`--model apily-neon --xhigh`）；在途失败单用 `fleet-go relaunch` 改走 Apily Neon |
+| `agy` 额度耗尽（自动暂停约 5 小时） | 调遣令自动停用 `gemini-sub`，新派单自动落到 Apily Neon（`--model apily-neon --xhigh`）；已失败的单用 `fleet-go relaunch <名> --to gemini --model apily-neon --xhigh` 改走 Apily Neon |
 | 容量不足或并发满 | `agy` 默认并发 20（`FLEET_AGY_MAX_PARALLEL`）；席位满时自动排队、打明确提示并在 `fleet status` 显示 `queued`，急单可改派 `--to gemini --model apily-neon --xhigh` |
 | 402 与限流 | 先区分账户额度、模型过载、请求预算和并发限制。额度更新写调遣令，短时限流按通道容量处理 |
 | 应用内代理后台失败 | 检查最后的证据和产物。原会话恢复后可用 `SendMessage` 接续 |
@@ -13,7 +13,7 @@
 
 ## 排队单自动改道
 
-排队（`queued`）期间，监督器每分钟核一次本单执行者（实现 `src/reroute.py`）：调遣令里是 `停用`、Codex 用量已满，或该执行者最近 2 张终态单都报额度、402 或鉴权失败，就算不可用，立即按本单角色的换手顺位（默认、复核、巡检，见 `src/routing.py`）挑第一个可用候选，用 `fleet-go relaunch --keep-brief` 改派。显式点名的单同样改道；只管排队阶段，不拦启动，已开跑的单不动。改道记录一行（原执行者、新执行者、原因、原 runId），写进 brief，新单结束后再补进报告；原单记 `stopped`，`fleet wait` 会跟到新单。没有可用候选或不是 `fleet-go` 派的单留在队里并记 `queueBlocked`，由巡检报出：`patrol --summary` 和 `fleet-line-check` 的零进展表都按全机列出排队超 15 分钟或排在不可用执行者上的单。临时关闭用 `FLEET_REROUTE=0`。
+排队（`queued`）期间，监督器每分钟核一次本单执行者（实现 `src/reroute.py`）：调遣令里是 `停用`、Codex 用量已满，或该执行者最近 2 张终态单都报额度、402 或鉴权失败，就算不可用，立即按本单角色的换手顺位（默认、复核、巡检，见 `src/routing.py`）挑第一个可用候选，用 `fleet-go relaunch <名> --to <执行者> --keep-brief` 改派。已绑定原会话的续跑单不改道，其他显式点名的单同样改道；只管排队阶段，不拦启动，已开跑的单不动。改道记录一行（原执行者、新执行者、原因、原 runId），写进 brief，新单结束后再补进报告；原单记 `stopped`，`fleet wait` 会跟到新单。没有可用候选或不是 `fleet-go` 派的单留在队里并记 `queueBlocked`，由巡检报出：`patrol --summary` 和 `fleet-line-check` 的零进展表都按全机列出排队超 15 分钟或排在不可用执行者上的单。临时关闭用 `FLEET_REROUTE=0`。
 
 `fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
 

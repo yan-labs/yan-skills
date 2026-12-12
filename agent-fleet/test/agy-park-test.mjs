@@ -12,7 +12,7 @@ import { isMissingAgyConversation } from '../src/agy-runner.mjs';
 const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
 const call = promisify(execFile);
 
-function createFixture(t, scriptBody, { capacity = '1' } = {}) {
+function createFixture(t, scriptBody, { capacity = '1', idle = '1200' } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'agy-park-'));
   const runs = join(cwd, 'runs');
   const home = join(cwd, 'home');
@@ -60,7 +60,7 @@ ${scriptBody}
     AGENT_FLEET_LEDGER: join(cwd, 'ledger'),
     FLEET_SLOT_CAPACITY: capacity,
     FLEET_NO_ARCHIVE_SWEEP: '1',
-    FLEET_AGY_BIN: fakeAgy,
+    FLEET_AGY_BIN: fakeAgy, FLEET_AGY_IDLE_TIMEOUT_S: idle,
     FLEET_AGY_MAX_PARALLEL: '4',
   };
   const ids = [];
@@ -108,7 +108,7 @@ ${scriptBody}
     rmSync(cwd, { recursive: true, force: true });
   });
 
-  return { cwd, runs, read, trace, start, attach, parked, terminal, cliRun, until };
+  return { cwd, runs, env, read, trace, start, attach, parked, terminal, cliRun, until };
 }
 
 test('isMissingAgyConversation distinguishes missing conversation from provider/network errors', () => {
@@ -455,4 +455,121 @@ throw new Error('unexpected step ' + step);
   assert.equal(state.wakeCount, 1);
   assert.equal(f.trace().length, 3);
   assert.match(readFileSync(report, 'utf8'), /^## 结论\n完成/m);
+});
+
+for (const mode of ['idle', 'signal', 'park', 'child']) {
+  test('agy interruption: ' + mode, async t => {
+    const f = createFixture(t, `
+const sid = '11111111-1111-1111-1111-111111111111';
+const mode = '${mode}';
+emit({ event: 'init', conversation_id: sid });
+const finish = () => emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:'ok'}});
+if (step > 1) finish();
+else if (mode === 'signal') process.kill(process.pid, 'SIGTERM');
+else {
+  if (mode === 'park') fleet('park','--until','after:100ms','--say','WAKE');
+  if (mode === 'child') {
+    const dir = process.env.AGENT_FLEET_RUNS_DIR;
+    fs.writeFileSync(path.join(dir,'worker.json'), JSON.stringify({detach:true,runId:'worker',parentRunId:process.env.FLEET_SLOT_RUN_ID,status:'running',pid:process.pid}));
+  }
+  setTimeout(finish, mode === 'idle' ? 5000 : 1500);
+}
+`, { idle: '1' });
+    const id = await f.start('original');
+    await f.terminal(id, 'done');
+    const trace = f.trace();
+    assert.deepEqual(trace.map(r => r.conv), mode === 'child' ? [null] : [null, '11111111-1111-1111-1111-111111111111']);
+    if (mode !== 'child') assert.match(trace[1].prompt, mode === 'park' ? /WAKE/ : mode === 'idle' ? /无输出超时/ : /中断/);
+  });
+}
+
+test('agy manual resume keeps agent mode, model and conversation', async t => {
+  const f = createFixture(t, `
+emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-111111111111',status:'SUCCESS',response:'ok'}});
+`);
+  const id = await f.start('original', ['--model', 'agy-sonnet']);
+  await f.terminal(id, 'done');
+  await f.cliRun(['resume', id, '接着做']);
+  const [, again] = f.trace();
+  assert.equal(again.conv, '11111111-1111-1111-1111-111111111111');
+  assert.ok(again.args.includes('stream-json'));
+  assert.ok(again.args.includes('claude-sonnet-5-5-high'));
+});
+
+test('handoff resumes old conversation without competing with live task or adopting children', async t => {
+  const f = createFixture(t, `
+emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-111111111111',status:'SUCCESS',response:'交接内容'}});
+`);
+  const id = await f.start('old', ['--name', 'same-name']);
+  await f.terminal(id, 'done');
+  // The supervisor writes state once more after releasing its queue slot.
+  await f.until(() => f.read(id, 'json')?.admissionReleased, 'admission released');
+  const old = f.read(id, 'json');
+  const reportPath = join(f.cwd, 'active.md');
+  writeFileSync(reportPath, 'active');
+  const identity = {name:'same-name', taskId:'same-task', reportPath};
+  writeFileSync(join(f.runs,id+'.json'),JSON.stringify({...old,...identity}));
+  const live = {...identity,runId:'current',pid:process.pid,detach:true,sessionId:'different',status:'running',state:'running'};
+  for (const ext of ['json','queue.json']) writeFileSync(join(f.runs,'current.'+ext),JSON.stringify(live));
+  await assert.rejects(f.cliRun(['resume',id,'接着做']), /同 taskId 已有活 run/);
+  await assert.rejects(f.cliRun(['resume',id,'--handoff','额外任务']), /不接受额外任务/);
+  await assert.rejects(f.cliRun(['resume',id,'--handoff','--report',reportPath]), /不接受额外任务/);
+  const {stdout} = await f.cliRun(['resume',id,'--handoff','--no-wait']);
+  const next = stdout.match(/^runId: ([\w-]+)$/m)?.[1];
+  const state = await f.terminal(next, 'done');
+  assert.equal(state.status,'done');
+  assert.equal(state.readonly,true);
+  assert.equal(state.reportPath,null);
+  assert.equal(f.read(next,'adopted.json'),undefined);
+  assert.equal(readFileSync(reportPath,'utf8'),'active');
+  assert.equal(f.read('current','json').status,'running');
+  const [, handoff] = f.trace();
+  assert.equal(handoff.conv,old.sessionId);
+  assert.match(handoff.prompt,/只.*交接/);
+  assert.ok(handoff.args.includes('plan') && !handoff.args.includes('--dangerously-skip-permissions'));
+  writeFileSync(join(f.runs,'current.json'), JSON.stringify({...live,sessionId:old.sessionId}));
+  await assert.rejects(f.cliRun(['resume',id,'--handoff']),/会话仍在运行/);
+});
+
+for (const mode of ['refusal', 'quota', 'busy', 'missing', 'foreign', 'result-error']) {
+  test('agy does not replay interrupted ' + mode, async t => {
+    const f = createFixture(t, `
+if (step > 1) throw new Error('unexpected replay');
+if ('${mode}' === 'foreign') fs.writeFileSync(path.join(cwd,'convs.txt'), '22222222-2222-2222-2222-222222222222 other');
+else if ('${mode}' !== 'missing') emit({event:'init',conversation_id:'11111111-1111-1111-1111-111111111111'});
+if ('${mode}' === 'result-error') emit({event:'result',result:{status:'FAILED',error:'invalid session'}});
+if ('${mode}' === 'busy') emit({event:'step_update',step_update:{step_type:'tool',step_index:1,state:'ACTIVE'}});
+if ('${mode}' === 'refusal') console.error('error: permission denied');
+if ('${mode}' === 'quota') console.error('AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429,"short_error":"quota exhausted"}');
+process.exit(137);
+`);
+    const id = await f.start('original');
+    await f.terminal(id, 'failed');
+    assert.equal(f.trace().length, 1);
+  });
+}
+
+test('fleet-go relaunch uses fleet resume with the original admission and conversation', async t => {
+  const f = createFixture(t, `
+emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-111111111111',status:'SUCCESS',response:'ok'}});
+`);
+  const bin = fileURLToPath(new URL('../bin/', import.meta.url));
+  const go = args => call(join(bin, 'fleet-go'), [...args, '--on', 'local', '--local-reason', 'fixture', '--no-wait'], {
+    cwd: f.cwd, env: {...f.env, PATH: bin + ':' + f.env.PATH}, timeout: 25000,
+  });
+  const launched = async args => {
+    const {stdout} = await go(args);
+    const id = stdout.match(/^runId: ([\w-]+)$/m)?.[1];
+    assert.ok(id, stdout);
+    return f.terminal(id, 'done');
+  };
+  const body = join(f.cwd, 'task.md');
+  writeFileSync(body, '## 入口\n仓库: ' + f.cwd + '\n');
+  const first = await launched(['new', 'resume-test', '--body', body, '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', 'fixture', '--no-lint']);
+  const next = await launched(['relaunch', 'resume-test']);
+  assert.equal(next.resumedFrom, first.runId);
+  assert.equal(next.taskId, first.taskId);
+  assert.equal(next.reportPath, first.reportPath);
+  assert.equal(f.trace()[1].conv, first.sessionId);
+  assert.match(f.trace()[1].prompt, /最新任务说明/);
 });

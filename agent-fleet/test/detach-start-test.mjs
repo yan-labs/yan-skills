@@ -15,6 +15,16 @@ if (process.argv[2] === '__supervise') {
   }
   await supervise(self);
   writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, process.argv[3] + '.closed'), 'done');
+} else if (process.argv[2] === 'copy') {
+  if (!process.argv.includes('--resume-session')) {
+    process.send({agyMetadata:{sessionId:'old-session', agyAgent:true}}, () => process.kill(process.pid,'SIGKILL'));
+  } else {
+    assert.equal(process.argv[process.argv.indexOf('--resume-session')+1], 'old-session');
+    assert.ok(process.argv.includes('--agent-mode'));
+    assert.match(process.argv[process.argv.indexOf('--prompt')+1], /中断/);
+    process.send({brief:{ok:true,verdict:'ok'}, resultText:'resumed'});
+    process.disconnect();
+  }
 } else if (process.argv[2] === 'execute') {
   if (process.env.MOCK_GATE) {
     const deadline = Date.now() + 60_000;
@@ -76,6 +86,12 @@ if (process.argv[2] === '__supervise') {
     const previous = listDetached().map(record => record.runId);
     assert.equal(previous.length, 4);
     await waitClosed(previous);
+    const recovered = await launchDetached(self,['copy','--agent-mode','--prompt','original'],{...options,model:'agy',name:'recover'});
+    assert.equal(await waitDetached(recovered,{quiet:true,timeout:30}),0);
+    await waitClosed([recovered]);
+    assert.equal(readState(recovered).sessionId,'old-session');
+    assert.equal(readState(recovered).status,'done');
+    console.log('PASS interrupted worker continues in same slot and session');
     writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '.queue-lock'), '', {flag:'wx'});
     const batch = await Promise.all(Array.from({length:20}, (_,i) =>
       launchDetached(self,['execute'],{...options,name:'concurrent-'+i})));
