@@ -1,12 +1,12 @@
 // 真实 detach 监督器配假 app-server：验证插话送到当前 turn，嵌套启动不覆盖外层身份。
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const scratch = `/tmp/fleet-continue-gate/detach-say-${process.pid}`;
-mkdirSync(scratch, { recursive: true });
+const scratch = mkdtempSync(join(tmpdir(), 'detach-say-'));
 const cli = resolve('bin/agent-fleet.mjs');
 const mock = join(scratch, 'codex.cjs');
 writeFileSync(mock, `#!/usr/bin/env node
@@ -86,7 +86,14 @@ try {
   assert.equal(JSON.parse(run(['status', '--running', '--json'])).find(s => s.runId === outer.runId).state, 'running');
   run(['say', 'outer', '修订后的具体要求']);
   run(['say', nested.runId, '嵌套任务要求']);
-  run(['wait', outer.runId]); run(['wait', nested.runId]);
+  // Both mock turns finish immediately on steer. Read their supervisor records
+  // after finalization so wait cannot reconcile a stale running snapshot on exit.
+  for (const { runId } of [outer, nested]) {
+    const state = () => JSON.parse(readFileSync(join(scratch, runId + '.json'), 'utf8'));
+    await waitFor(() => state().status !== 'running');
+    assert.equal(state().status, 'done');
+    run(['wait', runId]);
+  }
   const trace = readFileSync(env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
   assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '修订后的具体要求'));
   assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '嵌套任务要求'));

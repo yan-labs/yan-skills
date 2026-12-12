@@ -737,7 +737,17 @@ with mini.parent_slot_released():
     for(const id of [...local,fourth]) release(id);
     for(const id of [...local,fourth]) await waitDetached(id);
     saveCodexQuota({primary:{usedPercent:81,resetsAt:Math.floor(Date.now()/1000)+3600}});
-    const quota=await start('quota',[],null,'mini','gpt-6.1-sol');assert(!began(quota));
+    // This fixture must wait on the original model's quota. Rerouting has its own suite.
+    const oldReroute = process.env.FLEET_REROUTE;
+    let quota;
+    try {
+      process.env.FLEET_REROUTE = '0';
+      quota = await start('quota', [], null, 'mini', 'gpt-6.1-sol');
+    } finally {
+      if (oldReroute === undefined) delete process.env.FLEET_REROUTE;
+      else process.env.FLEET_REROUTE = oldReroute;
+    }
+    assert(!began(quota));
     saveCodexQuota({primary:{usedPercent:80}});
     await until(()=>began(quota),'quota clears at 80 percent');release(quota);await waitDetached(quota);
     const codexHome = process.env.CODEX_HOME;
