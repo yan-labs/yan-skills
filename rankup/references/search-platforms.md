@@ -59,6 +59,31 @@ pnpm exec wrangler deploy --config dist/server/wrangler.json && node scripts/ind
 - 若设了 `HTTPS_PROXY`，务必把 `api.cloudflare.com` 加进 `NO_PROXY`（如 `NODE_USE_ENV_PROXY=1 NO_PROXY=api.cloudflare.com node scripts/gsc-domain-verify.mjs add-site --domain <域名>`）。
 - 原则：**一次性验证文件 / DNS TXT > 长期 OAuth 授权**；文件比 meta 更省页面字节。若平台只提供「下载验证文件」按钮，内容必须从真实产物读取（不要猜「文件内容 = token」），可在页内临时包 `URL.createObjectURL` 并在 `finally` 中还原以捕获真实 blob 字节。
 
+```js
+async function captureDownloadedBlob(clickIt, waitMs = 800) {
+  const orig = URL.createObjectURL
+  const blobs = []                                   // ← 每次调用一份新的，绝不跨调用累积
+  const wrapper = function (b) { blobs.push(b); return orig.call(URL, b) }
+  try { URL.createObjectURL = wrapper } catch { /* 属性被冻住，装不上 */ }
+  const installed = URL.createObjectURL === wrapper   // ← 装没装上，当场记，别事后猜
+  let displaced = false
+  try {
+    clickIt()                                        // 点「下载验证文件」
+    await new Promise((r) => setTimeout(r, waitMs))
+  } finally {
+    // 只有还是我们那层时才写回；否则说明页面在我们之上又换了一次实现，
+    // 硬覆盖回去等于把页面自己的实现抹掉。
+    if (URL.createObjectURL === wrapper) URL.createObjectURL = orig
+    else displaced = true
+  }
+  if (blobs.length) return { ok: true, 个数: blobs.length, 内容: await blobs[0].text() }
+  // 三种「拿不到」不是一回事，别塌成一句「没抓到」：
+  if (!installed) return { ok: false, 原因: "hook-not-installed —— 钩子没装上（属性被冻住 / 注入被拦）" }
+  if (displaced) return { ok: false, 原因: "hook-displaced —— 页面换了下载实现，我们那层被顶掉了" }
+  return { ok: false, 原因: "no-blob-observed —— 钩子在，但这次点击没走 createObjectURL（可能是直链下载）" }
+}
+```
+
 ### GSC 数据读取（接口优先、浏览器兜底）与写操作分工
 
 - **只读取数优先走 Search Console API**（`scripts/gsc-api.mjs`，零依赖，默认读 `~/.config/gsc-api/oauth.json` 或 `~/.config/gsc-api/sa.json`，支持 `sites` / `query` / `ai` / `sitemaps` / `inspect`）：普通搜索效果按 `query,page,date,country,device` 自动翻页不截断；生成式 AI 效果（`scope: generativeAi`，数据自 2026-05-18 起）返回点击、展示与 CTR（无 `query` 与 `position` 维度），无行记「无数据」不写 0。
