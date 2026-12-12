@@ -18,7 +18,7 @@ try {
   const setOrder = rows => writeFileSync(orderFile, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n' +
     [...rows, ['全局', '正常']].map(([who, state]) => `| ${who} | ${state} | 用户另说 | 测试 |`).join('\n') + '\n');
   setOrder([]);
-  const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: join(scratch, 'runs'), FLEET_DEFAULT_ON: 'local' };
+  const env = { ...process.env, FLEET_LINE: 'brief-fixture', HOME: home, AGENT_FLEET_RUNS_DIR: join(scratch, 'runs'), FLEET_DEFAULT_ON: 'local' };
   for (const key of ['FLEET_STRICT', 'FLEET_BRIEF_GATE', 'FLEET_RUN_ID', 'FLEET_PARENT']) delete env[key];
   const go = (args, input = '', extra = {}) => spawnSync(join(root, 'bin/fleet-go'),
     [...args, ...(args[0] === 'new' ? ['--workspace', 'local'] : []), '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, input, encoding: 'utf8', timeout: 60000 });
