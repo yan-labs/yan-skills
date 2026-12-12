@@ -31,7 +31,7 @@ export const suites = {
     'fleet-go-test.mjs', 'ambition-cli-test.mjs', 'brief-gate-test.mjs', 'progress-roots-test.mjs',
     'routing-test.py', 'review-record-test.py', 'worktree-adopt-test.py',
     'deploy-test-auth-test.mjs', 'order-test.mjs', 'dispatch-examples.mjs', 'redact-test.py',
-    'mini-test.py', 'status-cache-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
+    'mini-test.py', 'status-cache-test.py', 'status-list-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
     'clean-test.py', 'watch-busy-test.py', 'watch-bounded-test.py', 'watch-durable-test.py',
     'watch-contention-test.py',
   ],

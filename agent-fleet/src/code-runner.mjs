@@ -742,8 +742,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           } finally { wakeParkProbe = null; }
           if (result === interruptedProbe) { result = null; continue; }
           const probeNow = Date.now();
-          const probeInterval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 5000 : entry.until === 'review' ? 5000 : 30000;
-          nextConditionCheck = Math.min(nextTimerAt(entry, probeNow), probeNow + probeInterval);
+          nextConditionCheck = Math.min(nextTimerAt(entry, probeNow), probeNow + events.interval);
           inbox.pump();
           // A reply may arrive while a condition probe is awaiting external I/O.
           if (offsetQueue.length !== seenReplies) { result = null; continue; }

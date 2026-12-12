@@ -53,7 +53,7 @@ if (args.includes('--summary')) {
       const base = ({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方', 'queue-blocked':'排在不可用执行者上，核对改道', 'queue-stale':'排队超 15 分钟，查容量或改派'})[r.category];
       const hint = r.panelHints?.length ? `建议开评审团(${r.panelHints.join('、')})` : '';
       const advice = hint ? (base === '-' ? hint : `${base}；${hint}`) : base;
-      console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${advice}`);
+      console.log(`${r.name || r.runId}｜${r.category}｜${r.waiting || '-'}｜${Math.floor(r.lastProgressMs/1000)}s｜${r.pending.length}｜${advice}${r.parkWarning ? '，' + r.parkWarning : ''}`);
     }
     const queue = queueAnomalies();
     console.log('全机排队异常（零进展）:');

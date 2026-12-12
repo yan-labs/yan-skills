@@ -217,6 +217,14 @@ function writeYieldLocked(id, entry) {
   appendFileSync(pathFor(id, 'log'), fleetEvent(entry.type) + '\n');
   return rec;
 }
+// File watchers are hints. Both runners and the stall check use this fallback.
+export function parkInterval(until) {
+  return /^(?:file|run|compat-run|job|all|any):/.test(until) || until === 'review' ? 5000 : 30000;
+}
+// One snapshot per run, independent of status/patrol reads and external API throttling.
+export function recordParkCheck(id, entry, checkedAt) {
+  save(pathFor(validId(id), 'park-check'), { start: entry.at, yieldId: entry.yieldId, checkedAt });
+}
 // Old parked workers have no deadlineAt; preserve their original observation window.
 export function parkDeadline(entry) {
   return Number.isFinite(entry.deadlineAt) ? entry.deadlineAt : entry.at + entry.timeoutMs;

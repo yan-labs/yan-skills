@@ -43,7 +43,7 @@ import { createProgress, runsDir } from '../src/progress.mjs';
 import { tailLatestLog } from '../src/tail-log.mjs';
 import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
-import { collectStatus, deliverSay, formatStatusHuman, requestStop, statusGroup } from '../src/control.mjs';
+import { collectStatus, deliverSay, formatStatusHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
@@ -375,8 +375,13 @@ async function cmdStatus(argv, cachedRows) {
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
     .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingForStatus(r.runId); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
-  if (!flags.json) await Promise.all(selected.filter(r => r.state === 'parked').map(async r => {
-    try { const y = JSON.parse(readFileSync(join(runsDir(), `${r.runId}.yield`), 'utf8')); r.parkWarning = await parkAlert(r, y); } catch {}
+  await Promise.all(selected.filter(r => r.state === 'parked').map(async r => {
+    r.parkSummary = r.parkWarning = null;
+    try {
+      const y = JSON.parse(readFileSync(join(runsDir(), `${r.runId}.yield`), 'utf8'));
+      r.parkSummary = parkSummary(y);
+      r.parkWarning = await parkAlert(r, y, { readOnly: Boolean(flags.json) });
+    } catch {}
   }));
   process.stdout.write(flags.json ? `${JSON.stringify(flags.compact ? selected.map(compactStatus) : selected, null, 2)}\n`
     : selected.length ? ['交付中', '定时/后台挂机'].map(group => {

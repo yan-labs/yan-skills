@@ -4114,7 +4114,12 @@ def main():
         rows.sort(key=lambda r: r.get('startedAt') or '', reverse=True)
         for r in rows:
             warning = '⚠ ' if r.get('launchDetached') else ''
-            print(f"{warning}{r['runId'][-16:]} {r.get('status', '?')} {r.get('duration', '?')} {Path(r.get('briefPath') or r.get('name') or '?').name} {r.get('model', '?')} {r.get('location', 'local')}")
+            elapsed = r.get('duration', '?')
+            if r.get('status') == 'parked':
+                elapsed = f"总计{elapsed} {r.get('parkSummary') or '本轮等待时间未知'}"
+                if r.get('parkWarning'):
+                    elapsed += f" ⚠ {r['parkWarning']}"
+            print(f"{warning}{r['runId'][-16:]} {r.get('status', '?')} {elapsed} {Path(r.get('briefPath') or r.get('name') or '?').name} {r.get('model', '?')} {r.get('location', 'local')}")
             if warning:
                 print('请用 fleet wait ' + r['runId'] + ' 挂上通知。')
         if not rows:

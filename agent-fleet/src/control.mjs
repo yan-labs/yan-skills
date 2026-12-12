@@ -100,13 +100,26 @@ export function statusGroup(row) {
   } catch { return '交付中'; }
 }
 
+const parkReasons = new Map(Object.entries({
+  reply: '答复', review: '复核', at: '定时', after: '定时', job: '后台作业',
+  run: '其他任务', 'compat-run': '其他任务', file: '文件', 'gh-run': 'GitHub 运行',
+  'gh-pr': '合并请求检查', deploy: '部署', cmd: '命令', all: '全部条件', any: '任一条件',
+  lock: '锁', land: '合入',
+}));
+export function parkSummary(y) {
+  if (y?.type !== 'park' || y.resolvedAt || !Number.isFinite(y.at)) return null;
+  const reason = parkReasons.get(String(y.until).split(':', 1)[0]) || '条件';
+  return `本轮等待（${reason}）${formatDuration(new Date(y.at).toISOString())}`;
+}
+
 export function formatStatusHuman(rows) {
   if (rows.length === 0) return '没有运行中的任务。\n';
   const lines = rows.map((r) => {
     const queueHint = r.state === 'queued' && r.agyQueue?.waiting
       ? `  排队=agy席位满(${r.agyQueue.limit}/${r.agyQueue.limit})`
       : '';
-    const line = `${r.runId}  ${r.name ?? '(无短名)'}  ${r.model}  ${r.state}  ${r.duration}  cwd=${r.cwd}  report=${r.reportPath ?? '(无)'}  最后心跳=${r.heartbeatAt ?? '(无)'}${queueHint}`;
+    const elapsed = r.state === 'parked' ? `总计${r.duration}  ${r.parkSummary || '本轮等待时间未知'}` : r.duration;
+    const line = `${r.runId}  ${r.name ?? '(无短名)'}  ${r.model}  ${r.state}  ${elapsed}  cwd=${r.cwd}  report=${r.reportPath ?? '(无)'}  最后心跳=${r.heartbeatAt ?? '(无)'}${queueHint}`;
     if (r.state !== 'abnormal' && !r.abnormalExit) return line;
     const interrupted = Date.parse(r.heartbeatAt) < Date.parse(r.startedAt) + 600_000;
     return `${line}  异常终止（可能被外部信号杀掉）${interrupted ? `；可能因机器重启/强制休眠中断，可用 fleet resume ${r.runId}` : ''}`;

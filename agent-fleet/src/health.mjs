@@ -90,13 +90,12 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000, readOn
     // hide a genuinely stuck wakeup until the timer fires.
     const composite = /^(?:all|any):/.test(String(y.until || ''));
     const deadline = Number.isFinite(y.deadlineAt) ? y.deadlineAt : y.at + y.timeoutMs;
-    if (Number.isFinite(deadline) && now >= deadline + graceMs) category = 'stale-wait';
+    if (parkWarning || (Number.isFinite(deadline) && now >= deadline + graceMs)) category = 'stale-wait';
     else if (composite && conditionResult?.status && Number.isFinite(targetAt) && now < targetAt) category = 'stale-wait';
     else if (Number.isFinite(targetAt) && now < targetAt) category = 'valid-wait';
     else if (direct && Number.isFinite(targetAt)) category = now >= targetAt + graceMs ? 'stale-wait' : 'valid-wait';
-    else if (/^job:/.test(y.until)) category = parkWarning || conditionResult?.status ? 'stale-wait' : 'valid-wait';
-    else if (/^(?:file|gh-run):/.test(y.until)) category = parkWarning ? 'stale-wait' : 'valid-wait';
-    else if (parkWarning) category = 'stale-wait';
+    else if (/^job:/.test(y.until)) category = conditionResult?.status ? 'stale-wait' : 'valid-wait';
+    else if (/^(?:file|gh-run):/.test(y.until)) category = 'valid-wait';
     else if (conditionResult?.status) category = 'stale-wait';
     else category = now - Math.max(y.at, last) >= 1800000 ? 'stale-wait' : 'valid-wait';
   } else if (active && (pid.supervision || rec.genericSupervision)?.hits?.some(hit => ['repeat','stalled'].includes(hit))) category = 'no-progress';

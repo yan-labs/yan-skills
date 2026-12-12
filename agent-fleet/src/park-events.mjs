@@ -3,7 +3,7 @@
 import { watch, existsSync, statSync } from 'node:fs';
 import { dirname, basename, join, resolve } from 'node:path';
 import { runsDir } from './progress.mjs';
-import { duration } from './yield.mjs';
+import { duration, parkInterval, recordParkCheck } from './yield.mjs';
 
 function leaves(condition) {
   return /^(all|any):/.test(condition)
@@ -19,6 +19,16 @@ export function nextTimerAt(entry, now = Date.now()) {
 
 export function parkEvents(entry, id, cwd) {
   const root = runsDir();
+  // Only the actual wait loop advances this clock. A separate timer could
+  // keep reporting progress even when a condition probe never returns.
+  let lastCheck = -Infinity;
+  const markCheck = () => {
+    const now = Date.now();
+    if (now >= lastCheck && now - lastCheck < 250) return;
+    try { recordParkCheck(id, entry, now); lastCheck = now; }
+    catch { /* diagnostics must never prevent a wake */ }
+  };
+  markCheck();
   const existingFiles = new Set();
   const dirSources = new Map();
   const addDir = (dir, name) => {
@@ -121,9 +131,11 @@ export function parkEvents(entry, id, cwd) {
     } catch { /* polling fallback */ }
   }
   return {
+    interval: parkInterval(entry.until),
     wake() { trigger(); },
-    changed() { const value = dirty; dirty = false; return value; },
+    changed() { markCheck(); const value = dirty; dirty = false; return value; },
     wait(ms, signal) {
+      markCheck(); // a slow probe finished, about to sleep for another interval
       if (dirty || signal?.aborted) return Promise.resolve();
       return new Promise(resolve => {
         const done = () => {

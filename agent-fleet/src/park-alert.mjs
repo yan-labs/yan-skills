@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parkInterval } from './yield.mjs';
 import { runsDir } from './progress.mjs';
 const exec = promisify(execFile);
 const grace = 300_000, stagnant = 90 * 60_000;
@@ -11,6 +12,15 @@ const actions = /^gh-run:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/run
 export async function parkAlert(rec, y, { now = Date.now(), fetchRun, readOnly = false } = {}) {
   if (rec.state !== 'parked' || y?.type !== 'park' || y.resolvedAt || !Number.isFinite(y.at)) return null;
   const condition = y.until || '';
+  // Old runtimes have no marker. A previous park, even on the same condition,
+  // cannot say anything about this wait. Allow one second of scheduling jitter.
+  try {
+    const check = JSON.parse(readFileSync(join(runsDir(), rec.runId + '.park-check'), 'utf8'));
+    const age = now - check.checkedAt;
+    if (check.start === y.at && check.yieldId === y.yieldId && Number.isFinite(check.checkedAt) &&
+        age > parkInterval(condition) + 1000)
+      return `本轮等待检查已 ${Math.floor(age / 1000)} 秒未更新，请核查探测进度`;
+  } catch { /* no matching worker evidence */ }
   if (condition.startsWith('file:')) {
     const path = resolve(rec.cwd || process.cwd(), condition.slice(5));
     try {

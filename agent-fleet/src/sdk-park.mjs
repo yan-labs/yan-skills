@@ -6,9 +6,6 @@ import { localCondition, resolveYield, writeYield, parkDeadline, renewObjectiveW
 // deliver a wake prompt until the slot is back in running.
 export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, stopping, inbox }) {
   const parkedAt = Date.now();
-  // File/job/run/composite conditions wake immediately via parkEvents file watchers;
-  // 5s fallback covers dropped events without busy-polling.
-  const interval = /^(?:file|run|compat-run|job|all|any):/.test(entry.until) ? 5000 : entry.until === 'review' ? 5000 : 30000;
   const stopped = () => {
     resolveYield(runId, entry, { status: 'stopped' });
     return { waitedMs: Date.now() - parkedAt };
@@ -37,7 +34,7 @@ export async function parkSdkTurn({ runId, entry, cwd, idle, pump, messages, sto
       if (stopping()) break;
       if (messages.length) continue; // a reply during a probe takes precedence
       if (result || (Date.now() >= deadline && !renewObjectiveWait(entry))) break;
-      const ms = Math.max(0, Math.min(checkedAt + interval, nextTimerAt(entry, checkedAt), deadline) - Date.now());
+      const ms = Math.max(0, Math.min(checkedAt + events.interval, nextTimerAt(entry, checkedAt), deadline) - Date.now());
       await idle(ms, signal => events.wait(ms, signal));
     }
   } finally {
