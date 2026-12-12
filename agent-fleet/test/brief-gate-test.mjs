@@ -120,7 +120,7 @@ try {
 
   test('复审 brief 自带原单执行者、brief 与报告路径、风险档、全局原则和给指导的要求', () => {
     const r = review('rv-context', 'mk-plain');
-    assert.match(r.stdout, /## 复核对象与要求\n- 原单：mk-plain，执行者 GPT Terra。brief：\S+mk-plain\.brief\.md；报告：\S+mk-plain\.md/);
+    assert.match(r.stdout, /## 复核对象与要求\n- 原单：mk-plain，执行者 GPT Astra。brief：\S+mk-plain\.brief\.md；报告：\S+mk-plain\.md/);
     assert.match(r.stdout, /- 前几轮复审：无，这是第一轮。/);
     assert.match(r.stdout, /避免过度优化、过度防御、过多门槛/);
     assert.match(r.stdout, /不加监控、自动回退、自动暂停、层层门槛/);
