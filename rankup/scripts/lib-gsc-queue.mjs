@@ -7,7 +7,7 @@
  * 反滥用限流（PERMISSION_DENIED）。解法是全机只有一个队列、一个消费者：
  *
  *   任何任务线要请求收录 → 往同一个队列放（站点、地址、优先级、来源）
- *   → 一处按优先级和额度窗口消费（同一时刻只有一个消费者持 drain.lock）
+ *   → 一处按站轮流、按页优先级和额度窗口消费（同一时刻只有一个消费者持 drain.lock）
  *   → 提交前先用 Search Console API 做零配额 inspect，已收录的直接出队、不占额度
  *   → 撞限就把闸门关到下一个窗口，之后的调用只入队、不再碰浏览器。
  *
@@ -323,11 +323,29 @@ export function compact(state, t = Date.now()) {
 
 /* ── 排序、额度窗口 ───────────────────────────────────────────── */
 
-export function pendingOrder(state, t = Date.now(), { eligibleOnly = false } = {}) {
+// 用已成功提交的账本续接轮次，分次启动、切换资源或跳过已收录页都不会重置。
+// 同一站点的不同 URL 前缀资源共享轮次，站点偏好只在本机设置。
+export function pendingOrder(state, t = Date.now(), { eligibleOnly = false, env = process.env } = {}) {
+  const preferred = new Set((env.GSC_QUEUE_PRIORITY_SITES ?? "").toLowerCase().split(",").map(s => s.trim()))
+  const site = e => new URL(e.url).hostname.replace(/^www\./, "")
+  const cutoff = t - (state.settings?.windowHours ?? DEFAULTS.windowHours) * HOUR
+  const rounds = new Map()
+  for (const row of state.ledger) {
+    if (!row.url || Date.parse(row.at) <= cutoff) continue
+    const host = site(row)
+    rounds.set(host, (rounds.get(host) ?? 0) + 1)
+  }
   return Object.values(state.entries)
-    .filter((e) => e.status === "pending")
-    .filter((e) => !eligibleOnly || !e.nextAttemptAt || Date.parse(e.nextAttemptAt) <= t)
+    .filter(e => e.status === "pending" && (!eligibleOnly || !e.nextAttemptAt || Date.parse(e.nextAttemptAt) <= t))
     .sort((a, b) => b.priority - a.priority || a.seq - b.seq)
+    .map(entry => {
+      const host = site(entry)
+      const round = rounds.get(host) ?? 0
+      rounds.set(host, round + 1)
+      return { entry, round, preferred: preferred.has(host) }
+    })
+    .sort((a, b) => a.round - b.round || b.preferred - a.preferred)
+    .map(row => row.entry)
 }
 
 /** 滚动窗口统计：已用、剩余、下个名额释放时间、闸门。时间都是毫秒时间戳。 */
@@ -414,7 +432,9 @@ export function applyChunkResults(st, chunk, res, tApply, { env = process.env, s
       summary.failed.push({ url: e.url, error: e.lastError })
     }
   }
-  if (res.crashed && processed.size === 0) {
+  // 浏览器登录态故障属于整机，不能耗尽每个 URL 的重试次数。
+  if (res.exitCode === 3) stop ??= "session-unavailable"
+  else if (res.crashed && processed.size === 0) {
     for (const c of chunk) { const e = st.entries[c.url]; if (e?.status === "pending") { recordFailure(e, res.crashed, tApply); summary.failed.push({ url: e.url, error: e.lastError }) } }
     stop = stop ?? "driver-crash"
   }
@@ -432,7 +452,7 @@ export function applyChunkResults(st, chunk, res, tApply, { env = process.env, s
  * 返回 { status: ok|busy|dry-run, stopReason, requested[], indexed[], failed[], chunks, stats }。
  *
  * stopReason：queue-empty / window-full / blocked:quota / blocked:service-error / quota / service-error /
- *             driver-crash / driver-no-result / max-requests / guard
+ *             driver-crash / driver-no-result / session-unavailable / max-requests / guard
  */
 export async function drain(opts = {}) {
   const dir = opts.dir ?? queueDir()
@@ -446,7 +466,7 @@ export async function drain(opts = {}) {
     const st = loadState(dir)
     const t = now()
     const stats = windowStats(st, t, { env })
-    const order = pendingOrder(st, t, { eligibleOnly: true })
+    const order = pendingOrder(st, t, { eligibleOnly: true, env })
     summary.status = "dry-run"
     summary.stats = stats
     summary.plan = stats.canSubmit ? order.slice(0, stats.remaining).map((e) => e.url) : []
@@ -510,13 +530,13 @@ export async function drain(opts = {}) {
       const budget = opts.maxRequests === undefined ? Infinity : opts.maxRequests - summary.requested.length
       if (!stats.canSubmit || budget <= 0) {
         summary.stopReason = budget <= 0 ? "max-requests" : stats.blocked ? `blocked:${stats.blocked.reason}` : "window-full"
-        await prunePass()
+        if (env.GSC_QUEUE_SCHEDULED !== "1") await prunePass()
         break
       }
-      const order = pendingOrder(snap, t, { eligibleOnly: true })
+      const order = pendingOrder(snap, t, { eligibleOnly: true, env })
       if (!order.length) { summary.stopReason = "queue-empty"; break }
 
-      // 取一块：严格按优先级，同一资源连续的最多 slots 条（浏览器一次只服务一个资源）
+      // 取一块：按站轮流，同一资源连续的最多 slots 条（浏览器一次只服务一个资源）
       const slots = Math.min(stats.remaining, budget)
       const chunk = []
       let prop = null
@@ -602,7 +622,7 @@ export function createDefaultDriver({ env = process.env, log = () => {}, extraAr
       "--session", sessionName, "--limit", String(urls.length), ...extraArgs]
     const timeoutMs = (urls.length * DEFAULTS.driverTimeoutPerUrlMin + 5) * 60_000
     const child = spawn(process.execPath, args, {
-      stdio: ["ignore", "inherit", "inherit"],
+      stdio: env.GSC_QUEUE_SCHEDULED === "1" ? "ignore" : ["ignore", "inherit", "inherit"],
       env: { ...env, GSC_QUEUE_WORKER_TOKEN: token, GSC_QUEUE_DIR: dir },
     })
     let timedOut = false
@@ -638,9 +658,9 @@ export function createDefaultDriver({ env = process.env, log = () => {}, extraAr
     clearTimeout(killer)
     process.removeListener("SIGINT", onSignal)
     process.removeListener("SIGTERM", onSignal)
-    if (timedOut || signal || (code !== 0 && code !== 1 && code !== 2)) closeBrowserSession(sessionName)
+    if (timedOut || signal || ![0, 1, 2, 3].includes(code)) closeBrowserSession(sessionName)
     const results = readResults()
-    const crashed = Object.keys(results).length === 0 && (code !== 0 && code !== 2 ? `worker 退出码 ${code ?? signal}${timedOut ? "（超时被杀）" : ""}` : null)
+    const crashed = Object.keys(results).length === 0 && (![0, 2, 3].includes(code) ? `worker 退出码 ${code ?? signal}${timedOut ? "（超时被杀）" : ""}` : null)
     log(`  worker 结束：退出码 ${code ?? signal}，拿到 ${Object.keys(results).length}/${urls.length} 条结果`)
     return { results, exitCode: code, crashed }
   }
@@ -668,6 +688,7 @@ export function explainStop(summary, t = Date.now()) {
     case "blocked:service-error": case "service-error": return `Google 暂时无法处理请求（反滥用限流），冷却到 ${at(s.blocked?.until ?? s.openAt)}`
     case "busy": return `另一个消费者正在处理（pid ${summary.holder?.pid ?? "?"}），本次只入队、不重复起浏览器`
     case "max-requests": return "已达本次请求条数上限"
+    case "session-unavailable": return "GSC 登录或浏览器未恢复，保留待办，下次重试"
     case "driver-crash": return "浏览器 worker 异常退出，已记失败并退避重试"
     case "driver-no-result": return "浏览器 worker 没有返回任何结果，先停下"
     case "dry-run": return "只演练，没有动队列"
@@ -710,7 +731,7 @@ export function fmtRel(ms, t = Date.now()) {
 export function queueSnapshot(dir, t = Date.now(), env = process.env) {
   const st = loadState(dir)
   const stats = windowStats(st, t, { env })
-  const pending = pendingOrder(st, t)
+  const pending = pendingOrder(st, t, { env })
   const counts = {}
   for (const e of Object.values(st.entries)) counts[e.status] = (counts[e.status] ?? 0) + 1
   const owner = readOwner(join(dir, "drain.lock"))
