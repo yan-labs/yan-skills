@@ -29,6 +29,14 @@
 - `.env` 以 `0600` 存在 `~/.agent-fleet/.env`，每次发布复制过去。发布只在新建 `.stage-*` 里 `pnpm install --frozen-lockfile --ignore-workspace`，四项冒烟通过才切 `current`；绝不在发布目录原地装依赖或软链 `node_modules`。
 - 首次发布后将 PATH 里的 `fleet`/`fleet-go`/`fleet-deploy` 和两处 Skill 原子软链到 `~/.agent-fleet/runtime/current/agent-fleet/...`。发布时清理未被运行进程引用的旧版本，也可运行 `fleet-deploy --prune` 清理；用 `readlink ~/.agent-fleet/runtime/current` 和 `fleet status --json` 回读。
 
+## 修改 agent-fleet 后怎么测试
+
+在 yan-skills 源码的 `agent-fleet/` 目录运行。小改动跑 `pnpm test:quick`，再单独验证改到的场景，两项通过即可交付。例如，查调遣令可用 `node test/assert-helper.mjs --isolated node test/order-test.mjs`，Python 用 `node test/assert-helper.mjs --isolated python3 test/routing-test.py`。
+
+- quick 固定跑假上游冒烟、brief、队列健康、结论和测试入口自测。它从本地 `origin/main` 与 HEAD 的共同祖先算起，包含分支提交、暂存、未暂存和未跟踪的文件。没有该远端引用时只比较 HEAD 与工作区。按同名文件、引用和入口映射选测，间接依赖和新增场景仍要定向验证。
+- 只有队列、路由、授权或安全改动需要全量。用 `fleet bg -- pnpm test` 在后台跑，记下 jobId，继续其他工作，无需专门 park 干等。报告写实际终态、耗时和失败文件，运行中不能记为通过。
+- 全量清单在 `test/suites.mjs`。新增顶层测试放入对应组，跨语言或间接调用按需补 `test/run.mjs` 的选测映射。每个文件有独立的 HOME、临时目录、运行记录和账本，任一失败都会让整组失败。
+
 ## 依赖与运行时版本
 
 - **包管理**：`agent-fleet` 依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm add --save-exact`、`pnpm test`）。

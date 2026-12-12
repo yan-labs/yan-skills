@@ -4,20 +4,27 @@ import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, readFileSync, exist
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { detachParts } from './suites.mjs';
+
+const part = process.argv[2];
+if (part && !detachParts.includes(part)) throw new Error('Unknown detach scenario: ' + part);
+const includes = name => !part || part === name;
 
 function launchTimeout(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 2000;
 }
-for (const value of [undefined, '', 'abc', '0', '-1', 'Infinity']) assert.equal(launchTimeout(value), 2000);
-assert.equal(launchTimeout('10000'), 10000);
 const launchTimeoutMs = launchTimeout(process.env.FLEET_TEST_LAUNCH_TIMEOUT_MS);
 
+if (includes('launch')) {
+for (const value of [undefined, '', 'abc', '0', '-1', 'Infinity']) assert.equal(launchTimeout(value), 2000);
+assert.equal(launchTimeout('10000'), 10000);
 execFileSync(process.execPath, [resolve('test/assert-helper.mjs'), '--isolated', process.execPath, resolve('test/detach-ipc-test.mjs')], {stdio:'inherit'});
 execFileSync(process.execPath, [resolve('test/assert-helper.mjs'), '--isolated', process.execPath, resolve('test/detach-start-test.mjs')], {stdio:'inherit'});
 const { killGroup } = await import('../src/detach.mjs');
 const realKill = process.kill;
 try { process.kill = () => { throw Object.assign(new Error('denied'), {code:'EPERM'}); }; assert.doesNotThrow(() => killGroup(99999999, 'SIGTERM')); } finally { process.kill = realKill; }
+}
 
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-detach-'));
 const cli = resolve('bin/agent-fleet.mjs');
@@ -115,6 +122,8 @@ function psReceipt(pids) {
   return `ps -o pid=,ppid=,pgid=,command= -p ${pids.join(',')}: (empty)`;
 }
 function alive(pid) { try {process.kill(pid,0);return true;}catch{return false;} }
+
+if (includes('launch')) {
 const fallbackPath = join(scratch, 'fallback-report.md');
 const fallbackId = await launch('code', {}, ['--review', '--report', fallbackPath]);
 const fallbackWait = await cliRun(['wait', fallbackId]);
@@ -149,6 +158,9 @@ assert.equal((await cliRun(['say',speaking,'hello gateway'])).code,0);
 assert.equal((await cliRun(['wait',speaking])).code,0);assert.match(readFileSync(state(speaking).logPath,'utf8'),/收到插话.*hello gateway/);
 assert.equal((await cliRun(['resume',gateway,'continue','--models-config',cfg])).code,0);
 assert.match((await cliRun(['resume',code])).stderr,/Codex.*没有/);
+}
+
+if (includes('resume')) {
 const sessionId = await launch('code', { FLEET_TEST_SESSION:'detached-thread' }, ['--low','--review','--name','codex-continued','--report',join(scratch,'report.md')]);
 const sessionWait=await cliRun(['wait',sessionId]);
 assert.equal(sessionWait.code,0);
@@ -293,7 +305,9 @@ assert.equal(state(queued).verdict,'ok');
 assert.equal(state(queued).brief.numTurns,2);
 assert.equal(readFileSync(queuedPrompts,'utf8').match(/hello deferred exec/g)?.length,1);
 assert.doesNotMatch(readFileSync(state(queued).logPath,'utf8'),/Codex 退出码 SIGINT/);
+}
 
+if (includes('heartbeat')) {
 // 等完整 30 秒心跳；顺带验证 SIGHUP 和 wait 超时。
 const beat=await launch('code',{FLEET_TEST_SLEEP:'34'});
 await sleep(500);const before=state(beat).heartbeatAt;process.kill(state(beat).pid,'SIGHUP');
@@ -338,7 +352,9 @@ assert.equal(orphanWait.code,1);assert.match(orphanWait.stdout,/心跳异常/);a
 assert.equal((await cliRun(['stop',abnormal])).code,0);
 assert.equal(state(abnormal).status,'stopped');assert(!alive(abnormalRec.childPid));
 const front=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--json','--attach']);assert.equal(front.code,0);assert.equal(JSON.parse(front.stdout).verdict,'ok');
+}
 
+if (includes('blocking')) {
 // 默认 launcher 阻塞，保持 JSON/全文简报，并覆盖快捷别名与批量路径。
 const briefFile=join(scratch,'default-brief.md');
 writeFileSync(briefFile,'归类：(a) 默认桩任务\nREPORT: '+join(scratch,'report.md')+'\n完成桩任务');
@@ -401,7 +417,9 @@ assert(abnormalRows.every(r=>['running','abnormal'].includes(r.status ?? r.state
 assert(abnormalRows.some(r=>r.runId===synthetic.runId && r.status==='abnormal'));
 assert.match((await cliRun(['status','--running'])).stdout,/可能因机器重启\/强制休眠中断，可用 fleet resume synthetic-abnormal/);
 console.log('PASS default blocking / no-wait / attach / aliases / batch / metadata / status filtering / finished wait');
+}
 
+if (includes('guard')) {
 // 仅用已有执行器桩：短命 shell 退出，真实模拟 launcher 孤儿化。
 for (const [label, marker, warned] of [
   ['claudecode', {CLAUDECODE:'1', CLAUDE_CODE_ENTRYPOINT:''}, true],
@@ -444,7 +462,9 @@ assert.equal(normalGuard.code,0);assert.equal(normalGuard.stderr,'','normal pare
 const normalRow=JSON.parse((await cliRun(['status','--json'])).stdout).find(r=>r.name==='normal-guard');
 assert(!Object.hasOwn(normalRow,'launchDetached'));assert(!readFileSync(normalRow.logPath,'utf8').includes('检测到脱离启动'));
 console.log('PASS launch guard: CLAUDECODE / ENTRYPOINT orphan warnings, log head, running and terminal status; terminal orphan and normal parent silent');
+}
 
+if (includes('survival')) {
 // 默认启动独立子shell：launcher仍在等待时杀整组，新shell按短名发现和等待。
 const demoOut=join(scratch,'demo-launch.txt');const demoErr=join(scratch,'demo-launch.err');
 const demoCommand='"$FLEET_NODE" "$FLEET_CLI" run --model stub --prompt demo --models-config "$FLEET_CFG" --cwd "$FLEET_CWD" --name survival-demo --report "$FLEET_REPORT" > "$FLEET_DEMO_OUT" 2> "$FLEET_DEMO_ERR"';
@@ -470,13 +490,14 @@ const discovery=await newShell('"$FLEET_NODE" "$FLEET_CLI" status --running --js
 const discovered=JSON.parse(discovery.stdout).find(r=>r.runId===demoId);
 assert.equal(discovered.name,'survival-demo');assert.equal(discovered.reportPath,demoEnv.FLEET_REPORT);assert.equal(discovered.status,'running');
 const demo=await newShell('"$FLEET_NODE" "$FLEET_CLI" wait survival-demo');assert.equal(demo.code,0);assert.equal(state(demoId).status,'done');
-instant=Date.now();assert.equal((await newShell('"$FLEET_NODE" "$FLEET_CLI" wait survival-demo')).code,0);assert(Date.now()-instant<2000);
+const instant=Date.now();assert.equal((await newShell('"$FLEET_NODE" "$FLEET_CLI" wait survival-demo')).code,0);assert(Date.now()-instant<2000);
 console.log(`DEMO default launcher group ${dispatcher.pid} SIGKILL; supervisor ${state(demoId).pid} survived; new shell status name=${discovered.name} report=${discovered.reportPath}; wait exit=${demo.code}\n${pgids}${demo.stdout}`);
 writeFileSync(join(scratch,'demo-evidence.json'),JSON.stringify({demoCommand,dispatcherPid:dispatcher.pid,runId:demoId,pgids,discovered,state:state(demoId),wait:demo},null,2));
 console.log(`PASS detach integration; artifacts: ${scratch}`);
+}
 
 // Step 3: real supervisors and isolated state, but no model/backend process.
-{
+if (includes('queue')) {
   const queueRuns = join(scratch, 'queue-runs');
   mkdirSync(queueRuns);
   const oldRuns = process.env.AGENT_FLEET_RUNS_DIR;
