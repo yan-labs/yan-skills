@@ -193,6 +193,11 @@ def verify_lines(root, runs, repo, seat):
         context['FLEET_DISPATCH_SESSION'] = session
         reply = run([fleet, 'code', 'fixture', '--terra', '--no-wait'], cwd=repo, env=context, check=True)
         run_id = next(line.split()[1] for line in reply.stdout.splitlines() if line.startswith('runId: '))
+        # This checks line binding after completion, not live wait health.
+        deadline = time.monotonic() + 30
+        while not json.loads((runs / (run_id + '.json')).read_text()).get('admissionReleased'):
+            assert time.monotonic() < deadline, 'supervisor did not release ' + run_id
+            time.sleep(0.03)
         run([fleet, 'wait', run_id], env=context, check=True)
         saved = json.loads((runs / (run_id + '.json')).read_text())
         assert saved['dispatchSession'] == session and saved['watchSeat'] == f'{seat}#{line}'

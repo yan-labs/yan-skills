@@ -54,10 +54,22 @@ elif [ -n "$FLEET_TEST_PROMPTS" ]; then
 else
   cat >/dev/null
 fi
+if [ -n "$FLEET_TEST_RELEASE" ]; then
+  # Keep the orphan alive through the running-state assertions, then release it
+  # immediately. A failed test must not leave a waiting stub behind.
+  node -e '
+    const fs = require("node:fs"), file = process.env.FLEET_TEST_RELEASE;
+    const ready = () => { if (fs.existsSync(file)) process.exit(0); };
+    fs.watch(require("node:path").dirname(file), ready);
+    setTimeout(() => process.exit(1), 30000);
+    ready();
+  ' || exit 1
+else
 sleep "$FLEET_TEST_SLEEP" &
 kid=$!
 printf '%s %s\\n' "$$" "$kid" > "$FLEET_TEST_PIDS"
 wait "$kid"
+fi
 printf 'stub completed\\n' > "$out"
 printf 'stub log\\n'
 exit "$FLEET_TEST_EXIT"
@@ -109,6 +121,15 @@ function cliRun(args, extra={}) {
   });
 }
 const state = id => JSON.parse(readFileSync(join(runs,`${id}.json`),'utf8'));
+// Terminal-result checks must not race the supervisor's slot release.
+// Live wait/timeout and stopped-process scenarios still call the CLI directly.
+async function awaitRelease(id) {
+  const deadline = Date.now() + 30_000;
+  while (!state(id).admissionReleased) {
+    assert(Date.now() < deadline, 'supervisor did not release ' + id);
+    await sleep(30);
+  }
+}
 async function launch(command='code', extra={}, prefix=[]) {
   const hasCodexTier = prefix.some(a => ['--terra','--simple','--sol','--luna','--astra'].includes(a));
   const args=command==='code' ? ['code','stub brief',...(hasCodexTier ? [] : ['--terra']),'--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
@@ -306,6 +327,7 @@ await runnerReady(queuedPids);
 const queuedSay=await cliRun(['say',queued,'hello deferred exec']);
 assert.equal(queuedSay.code,0,queuedSay.stderr);
 assert.match(queuedSay.stdout,/已排队，当前轮结束后续会话/);
+await awaitRelease(queued);
 assert.equal((await cliRun(['wait',queued])).code,0);
 assert.equal(state(queued).verdict,'ok');
 assert.equal(state(queued).brief.numTurns,2);
@@ -391,6 +413,7 @@ instant=Date.now();
 const noWait=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--name','no-wait-only','--no-wait'],{FLEET_TEST_SLEEP:'3'});
 assert.equal(noWait.code,0);assert(Date.now()-instant<launchTimeoutMs);
 assert.equal(state(noWait.stdout.match(/runId: (.+)/)[1]).status,'running');
+await awaitRelease(noWait.stdout.match(/runId: (.+)/)[1]);
 assert.equal((await cliRun(['wait','no-wait-only'])).code,0);
 const defaultFail=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--expect-changes']);
 assert.equal(defaultFail.code,1);assert.match(defaultFail.stdout,/verdict: suspect/);
@@ -434,7 +457,7 @@ for (const [label, marker, warned] of [
 ]) {
   const outPath=join(scratch,`orphan-${label}.out`), errPath=join(scratch,`orphan-${label}.err`);
   const orphanEnv={...env,...marker,FLEET_NODE:process.execPath,FLEET_CLI:cli,FLEET_CWD:scratch,
-    FLEET_OUT:outPath,FLEET_ERR:errPath,FLEET_NAME:`orphan-${label}`,FLEET_TEST_SLEEP:'15'};
+    FLEET_OUT:outPath,FLEET_ERR:errPath,FLEET_NAME:`orphan-${label}`,FLEET_TEST_RELEASE:join(scratch, label + '.release')};
   const shell=spawn('/bin/sh',['-c','"$FLEET_NODE" "$FLEET_CLI" code fixture --terra --cwd "$FLEET_CWD" --name "$FLEET_NAME" > "$FLEET_OUT" 2> "$FLEET_ERR" &'],{env:orphanEnv,stdio:'ignore'});
   await new Promise((resolve,reject)=>{shell.once('error',reject);shell.once('close',resolve);});
   await sleep(2200);
@@ -456,6 +479,8 @@ for (const [label, marker, warned] of [
   } else {
     assert.equal(stderr,'');assert(!Object.hasOwn(row,'launchDetached'));assert(!log.includes('检测到脱离启动'));
   }
+  writeFileSync(orphanEnv.FLEET_TEST_RELEASE, 'ready');
+  await awaitRelease(row.runId);
   assert.equal((await cliRun(['wait',row.runId])).code,0,'execution exit unchanged');
   const finalRow=JSON.parse((await cliRun(['status','--json'])).stdout).find(r=>r.runId===row.runId);
   assert.equal(Boolean(finalRow.launchDetached),warned,'terminal metadata keeps guard result');

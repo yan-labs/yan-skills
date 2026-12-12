@@ -25,7 +25,12 @@ trace({ args });
 trace({ nodeProxy: process.env.NODE_USE_ENV_PROXY, proxyInherited: process.env.HTTPS_PROXY === process.env.FLEET_EXPECTED_PROXY });
 process.on('SIGINT', () => { trace({ signal: 'SIGINT', backend: args[0] }); process.exit(130); });
 if (args[0] === 'app-server') {
-  if (mode === 'silent-exit') process.exit(2);
+  // Consume initialize without replying. Exiting before the first write can
+  // produce EPIPE instead of the silent exit this case distinguishes from it.
+  if (mode === 'silent-exit') {
+    process.stdin.once('data', () => process.exit(2));
+    return;
+  }
   let starts = 0, threads = 0;
   let stopTicks = false;
   const complete = () => {
