@@ -423,6 +423,8 @@ async function cmdStop(argv) {
   }
 }
 
+const defaultCodexResumePrompt = '继续完成上次未完成的工作，给出最终结论。';
+
 async function cmdResume(argv) {
   const { flags, positionals } = splitShortArgs(argv);
   const spec = positionals[0];
@@ -510,7 +512,7 @@ async function cmdResume(argv) {
     }
     const cwd = flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd();
     const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
-    const args = ['code', extra || '继续完成上次未完成的工作，给出最终结论。',
+    const args = ['code', extra || defaultCodexResumePrompt,
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
     if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
     const rawFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
@@ -851,7 +853,9 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
           tempRoot: join(homedir(), '.agent-fleet/gcpx/bridge'), fleetBin: join(PKG_ROOT, 'bin/fleet') } });
       workspace.localRepoPath = sourceCwd;
     }
-    result = await runCode({ handoff: Boolean(flags.handoff), prompt, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+    // Store only the operator's text, without the injected ambition block or a supervisor retry.
+    const resumeInstruction = flags.prompt === undefined && originalPrompt !== defaultCodexResumePrompt ? originalPrompt : null;
+    result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   } finally { if (workspace) await workspace.close(); }
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;

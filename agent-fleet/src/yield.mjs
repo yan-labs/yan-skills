@@ -862,11 +862,9 @@ export function normalizeStageState(state) {
 // The original brief and ordered revisions are retained verbatim, never summarized.
 export function stageState(id, anchor) {
   const existing = readJSON(pathFor(validId(id), 'stages.json'));
-  const state = existing
+  return existing
     ? normalizeStageState(existing)
     : { anchor, stages: (anchor.match(/^阶段[:：].+$/gm) || []).filter(line => !isIgnoredPlanLine(line)), baton: 1, stage: 0 };
-  save(pathFor(id, 'stages.json'), state);
-  return state;
 }
 export function saveStages(id, state) { save(pathFor(validId(id), 'stages.json'), state); }
 export async function alignStage(state, text, kind, judge, { details = false } = {}) {
