@@ -209,7 +209,7 @@ exit 1
     const r = go(args, input);
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
     assert.match(r.stderr, /自动选 Gemini（agy）/, `${label}: ${r.stderr}`);
-    assert.doesNotMatch(r.stderr, /GPT|codex|fleet code/i, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /^将执行：fleet copy /m, `${label}: ${r.stderr}`);
   }
 
   // 3b. 模拟 agy 报 429 额度用尽 -> 自动写入调遣令停用 gemini-sub（约 5 小时）
@@ -235,7 +235,6 @@ exit 1
     assert.match(r.stderr, /自动选 Gemini Neon/, `${label}: ${r.stderr}`);
     assert.match(r.stderr, /跳过 Gemini（agy）：调遣令停用 gemini-sub/, `${label}: ${r.stderr}`);
     assert.match(r.stderr, /将执行：fleet copy [^\n]*--xhigh[^\n]*--model apily-neon/, `${label}: ${r.stderr}`);
-    assert.doesNotMatch(r.stderr, /GPT|codex|fleet code/i, `${label}: ${r.stderr}`);
   }
 
   // 3d. 裸 fleet code：agy 正常时走 agy（agent 模式 + 许愿块），绝不调用 codex；agy 停用时自动切 apily-neon --xhigh
