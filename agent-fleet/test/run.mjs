@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { detachParts, suites } from './suites.mjs';
 
 const all = Object.values(suites).flat();
+const contention = 'watch-contention-test.py';
 const core = ['smoke-test.mjs', 'brief-check-test.mjs', 'queue-health-test.mjs', 'verdict-test.mjs', 'runner-test.mjs'];
 
 // A branch includes committed work. Also include staged, unstaged, deleted and new files.
@@ -101,8 +102,10 @@ export function command(task) {
 
 async function runFile(file, temp) {
   const start = performance.now();
+  const env = { ...process.env, TMPDIR: temp };
+  if (file === contention) env.FLEET_CONTENTION_SECONDS = '30';
   const child = spawn(process.execPath, ['test/assert-helper.mjs', '--isolated', ...command(file)], {
-    env: { ...process.env, TMPDIR: temp }, stdio: ['ignore', 'pipe', 'pipe'],
+    env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) {
@@ -115,13 +118,15 @@ async function runFile(file, temp) {
   const seconds = ((performance.now() - start) / 1000).toFixed(2);
   console.log(`${code === 0 ? 'PASS' : 'FAIL'} ${file} ${seconds}s`);
   if (code !== 0) console.error(output);
+  else if (file === contention) console.log(output.trim());
   return code === 0;
 }
 
 // Longest suites start first. A worker pulls its next file as soon as it is free.
 const long = ['fleet-go-test.mjs', 'detach-test.mjs', 'code-continue-test.mjs',
   'shortcuts-test.mjs', 'security-e2e-test.mjs', 'openai-park-test.mjs', 'child-park-test.mjs',
-  'agy-default-parallel-test.mjs', 'brief-gate-test.mjs', 'agy-park-test.mjs'];
+  'agy-default-parallel-test.mjs', 'brief-gate-test.mjs', 'agy-park-test.mjs',
+  'worktree-test.py', 'ambition-cli-test.mjs', 'review-record-test.py'];
 
 export function schedule(files) {
   const ordered = [...long.filter(f => files.includes(f)), ...files.filter(f => !long.includes(f))];
@@ -130,7 +135,8 @@ export function schedule(files) {
 }
 
 export async function run(tasks, jobs, execute = runFile) {
-  const pending = [...tasks];
+  // The contention test itself starts 20 clients. Keep it away from latency checks.
+  const pending = tasks.filter(task => task !== contention);
   const failed = [];
   const temp = mkdtempSync(join(os.tmpdir(), 'ft-'));
   async function worker() {
@@ -145,7 +151,11 @@ export async function run(tasks, jobs, execute = runFile) {
     }
   }
   try {
-    await Promise.all(Array.from({ length: Math.min(jobs, tasks.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(jobs, pending.length) }, worker));
+    if (tasks.includes(contention)) {
+      pending.push(contention);
+      await worker();
+    }
   } finally {
     rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
   }

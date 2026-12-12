@@ -53,7 +53,11 @@ try {
 
 const seen = [];
 let active = 0, peak = 0;
-const failed = await run(['slow', 'broken', 'last'], 2, async file => {
+const failed = await run(['slow', 'watch-contention-test.py', 'broken', 'last'], 2, async file => {
+  if (file === 'watch-contention-test.py') {
+    assert.equal(active, 0);
+    assert.equal(seen.length, 3);
+  }
   seen.push(file);
   peak = Math.max(peak, ++active);
   await new Promise(resolve => setImmediate(resolve));
@@ -61,5 +65,5 @@ const failed = await run(['slow', 'broken', 'last'], 2, async file => {
   return file !== 'broken';
 });
 assert.equal(peak, 2);
-assert.deepEqual(seen.sort(), ['broken', 'last', 'slow']);
+assert.deepEqual(seen.sort(), ['broken', 'last', 'slow', 'watch-contention-test.py']);
 assert.deepEqual(failed, ['broken']);
