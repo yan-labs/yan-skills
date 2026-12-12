@@ -442,6 +442,31 @@ try {
   assert(resumedTrace.some(e=>e.method==='thread/resume' && e.params.threadId==='old-thread'));
   assert.match(resumedTrace.find(e=>e.method==='turn/start').params.input[0].text,/醒来执行指定动作/);
   console.log('PASS - handoff full anchor/new thread and durable park resume');
+  // Replaying a yield must not lose a narrower instruction on the next fresh thread.
+  for (const backend of ['app', 'exec']) for (const entry of [
+    {type:'blocked', need:'input', what:'缺范围', tried:'核对报告', who:'派单方'},
+    {type:'park', until:'file:ready', say:'核对回执'},
+    {type:'plan', text:'阶段：核对范围'},
+    {type:'handoff', text:'已核对清单', next:'检查范围'},
+  ]) {
+    const id = 'revision-' + backend + '-' + entry.type, old = id + '-old';
+    if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
+    Object.assign(process.env, { FLEET_DETACHED_RUN_ID:id, MODE:'handoff', TRACE:join(scratch,id+'.trace'), YIELD_FILE:join(scratch,id+'.yield') });
+    const prior = '更新所有副本', prompt = '只读核对第一份，禁止更新副本';
+    const original = JSON.stringify({anchor:'核对清单\n\n修订 1：\n'+prior, revisions:[prior], stages:[], stage:0, baton:1});
+    const oldFile = join(scratch,old+'.stages.json');
+    writeFileSync(oldFile, original);
+    writeYield(old, entry);
+    await runCode({prompt,cwd:scratch,codexBin:mock,noContinue:true,resume:'old-thread',resumedFrom:old,continuationJudge:async()=>({ok:false})});
+    const trace = readFileSync(process.env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
+    const inputs = backend === 'exec' ? trace.filter(e=>e.args).map(e=>e.prompt)
+      : trace.filter(e=>e.method==='turn/start').map(e=>e.params.input[0].text);
+    assert.deepEqual(inputs.map(text=>text.split(prompt).length-1), [1,1], id);
+    assert(inputs[1].indexOf(prior) >= 0 && inputs[1].indexOf(prior) < inputs[1].indexOf(prompt), id);
+    assert.deepEqual(JSON.parse(readFileSync(join(scratch,id+'.stages.json'))).revisions, [prior,prompt], id);
+    assert.equal(readFileSync(oldFile,'utf8'), original, id);
+  }
+  console.log('PASS - both backends keep resume restrictions exactly once across handoff for all four yield types');
   for (const backend of ['app', 'exec']) for (const state of ['pending', 'persisted', 'accepted']) {
     if (backend === 'exec') process.env.FLEET_CODEX_BACKEND = 'exec'; else delete process.env.FLEET_CODEX_BACKEND;
     const old = `crash-${backend}-${state}`, id = `recover-${backend}-${state}`;

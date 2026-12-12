@@ -5,7 +5,7 @@
 // 4. fleet resume（SDK/Gateway 如 kollab-gateway-neon）：走 detach 保留短名/报告/brief 并纳入 fleet-watch 追踪；Anthropic 协议启用 fleetPark，park 在 gh-run 时状态保持 parked，CI 绿后自动唤醒并续接原会话。
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -264,6 +264,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     assert.match(trace.find(e => e.method === 'turn/start').params.input[0].text, /中断后接着做/);
   }
 
+  {
+    const runs = process.env.AGENT_FLEET_RUNS_DIR;
+    const file = join(runs, 'codex-resumed-restart.stages.json');
+    const stages = {anchor:'原任务', stages:[], stage:0, baton:1};
+    writeFileSync(join(runs,'parent.stages.json'), JSON.stringify(stages));
+    const current = {...stages, anchor:'原任务\n\n修订 1：\n只读', revisions:['只读']};
+    writeFileSync(file, JSON.stringify(current));
+    const {trace} = await runCodexScenario('resumed-restart', {resume:'old', resumedFrom:'parent', prompt:IDLE_PROMPT});
+    assert.equal(trace.find(e=>e.method==='turn/start').params.input[0].text, IDLE_PROMPT);
+    assert.deepEqual(JSON.parse(readFileSync(file)), current);
+  }
+
   // 2026-12-12 两次真实失败的最小状态。只保留运行编号和阻断类型，使用假会话与隔离目录。
   for (const [runId, failedRun, need] of [
     ['2026-12-12T10-30-20-657Z-detach-01cbad46', '03e0aa52', 'access'],
@@ -278,6 +290,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       finished: true, cwd: dir, threadId, sessionId: threadId, yield: blocked };
     for (const ext of ['json', 'pid.json', 'yield'])
       writeFileSync(join(runs, runId + '.' + ext), JSON.stringify(ext === 'yield' ? blocked : rec));
+    const oldStages = runId + '.stages.json';
+    if (need === 'auth') writeFileSync(join(runs, oldStages), JSON.stringify({anchor:'原任务',stages:[],stage:0,baton:1}));
     const env = { ...process.env, HOME: dir, AGENT_FLEET_RUNS_DIR: runs, FLEET_WATCH_DIR: join(dir, 'watch'),
       AGENT_FLEET_LEDGER: join(dir, 'ledger'), FLEET_NO_CONTINUE: '1', FLEET_NO_ARCHIVE_SWEEP: '1',
       FLEET_CODEX_BIN: codexMock, MOCK_MODE: 'archived-ok', MOCK_TRACE: join(dir, 'trace'), MOCK_STATE: join(dir, 'state') };
@@ -296,6 +310,12 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     assert.equal(input.split(extra).length, 2);
     assert.ok(input.includes(blocked.what));
     assert.match(input, /授权/);
+    const nextStages = readdirSync(runs).filter(f=>f.endsWith('.stages.json') && f !== oldStages);
+    assert.equal(nextStages.length, 1);
+    const stages = JSON.parse(readFileSync(join(runs,nextStages[0])));
+    if (need === 'auth') assert.deepEqual(stages.revisions, [extra]);
+    else assert.equal(existsSync(join(runs,oldStages)), false);
+    assert.equal(stages.anchor.split(extra).length, 2);
     assert.deepEqual(JSON.parse(readFileSync(join(runs, runId + '.yield'))), blocked);
   }
 

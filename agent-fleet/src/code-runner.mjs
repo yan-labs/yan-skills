@@ -177,7 +177,7 @@ export function isCompleteHandoff(text) {
   });
 }
 
-export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
+export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
   codexBin = process.env.FLEET_CODEX_BIN || 'codex', gcpWorkspace = null, gitTransport = remoteGit }) {
   const wantTerra = Boolean(simple || terra);
   if ([low, high, xhigh, max].filter(Boolean).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
@@ -247,11 +247,20 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
   briefPath ??= slot?.briefPath;
   const briefMetaInit = briefPath && readJSON(briefPath.replace(/\.md$/, '.json'));
-  const sourceId = resumedFrom || runId;
+  const appendRevision = text => {
+    stages.revisions = [...(stages.revisions || []), text];
+    stages.anchor += '\n\n修订 ' + stages.revisions.length + '：\n' + text;
+  };
   let inheritedStages = false;
   let stages;
-  if (resumedFrom) {
-    stages = stageState(sourceId, prompt);
+  // A supervisor restart keeps the run ID and replaces the prompt. Keep this
+  // run's revisions instead of importing the parent again or recording the retry.
+  if (resume && existsSync(base + '.stages.json')) {
+    stages = stageState(runId, prompt);
+  } else if (resumedFrom) {
+    stages = stageState(resumedFrom, prompt);
+    if (resumeInstruction && stages.anchor !== prompt && stages.anchor !== resumeInstruction)
+      appendRevision(resumeInstruction);
   } else {
     const prevStagesId = briefMetaInit?.previous_stages_run_id;
     const prevStagesRaw = prevStagesId && /^[\w.-]+$/.test(prevStagesId)
@@ -269,7 +278,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         ...(prevNormalized.waitReceipt ? { waitReceipt: prevNormalized.waitReceipt } : {}),
       };
     } else {
-      stages = stageState(sourceId, prompt);
+      stages = stageState(runId, prompt);
     }
   }
   // Fresh relaunches can have a historical receipt even without a
@@ -281,8 +290,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     if (historical?.condition && typeof historical.condition === 'string') stages.waitReceipt = historical;
   }
   syncStageProgress(stages, initial);
-  saveStages(runId, stages);
-  const persistStages = () => { saveStages(sourceId, stages); saveStages(runId, stages); };
+  const persistStages = () => saveStages(runId, stages);
+  persistStages();
   const confirmHandoffDelivery = text => {
     if (!stages.pendingDelivery || !stages.latest || !String(text || '').includes(stages.latest)) return;
     delete stages.pendingDelivery;
@@ -558,8 +567,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     if (['stop', 'say', 'ask'].includes(entry.type)) { wakeParkProbe?.(); wakeParkWait?.(); }
     if (entry.type === 'stop') { stopping = true; wakeBackoff?.(); if (!yielding) void interrupt(); }
     else if (entry.type === 'say') {
-      stages.revisions = [...(stages.revisions || []), entry.text];
-      stages.anchor += '\n\n修订 ' + stages.revisions.length + '：\n' + entry.text;
+      appendRevision(entry.text);
       persistStages();
       offsetQueue.push(entry.text); schedule();
     }
@@ -791,8 +799,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     if (!pendingYield || pendingYield.resolvedAt) {
       if (stages.pendingDelivery && stages.latest && (!pendingYield ||
           (pendingYield.type === 'handoff' && pendingYield.result?.status === 'accepted')))
-        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE,
-          stages.anchor === prompt ? '' : prompt].filter(Boolean).join('\n\n') };
+        return { handoff: true, prompt: [stages.anchor, recoveredHandoffNote(), stageResumeNote(), waitResumeNote(), HANDOFF_RESUME_SCOPE].filter(Boolean).join('\n\n') };
       return null;
     }
     // blocked 是旧运行的终态。保留原记录供核对，不能在投递新说明前再次执行它。
@@ -817,7 +824,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       resolveYield(resumedFrom, transferred, { status: 'resumed', runId });
     }
     // 恢复等待、阶段计划或交接时，唤醒提示也不能覆盖本次续做说明。
-    if (wake?.prompt && !(wake.handoff && stages.anchor === prompt)) wake.prompt += '\n\n' + prompt;
+    if (wake?.prompt && !wake.handoff) wake.prompt += '\n\n' + prompt;
     return wake;
   };
   let previous, previousHandoff, stagnant = 0;
