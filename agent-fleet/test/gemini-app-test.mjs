@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { answer, checkDesktopFlags, cleanupDesktop, dispatchTurn, runDesktop, verifyMount } from '../src/gemini-app.mjs';
+import { prepareDesktopSnapshot, answer, checkDesktopFlags, cleanupDesktop, dispatchTurn, runDesktop, verifyMount } from '../src/gemini-app.mjs';
 import { processCommand } from '../src/pid.mjs';
 import { appendInbox, deferredMessages } from '../src/inbox.mjs';
-import { desktopBusy } from '../src/queue.mjs';
+import { splitShortArgs } from '../src/shortcuts.mjs';
+import { acquireSlot, registerQueue, setSlotState, desktopBusy } from '../src/queue.mjs';
 import { executorOf } from '../src/ledger.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'gemini-app-'));
@@ -137,6 +138,119 @@ try {
   assert.equal(calls.filter(action => action === 'send').length, 1);
   assert.equal(receipts.length, 1);
   assert.equal(await cleanupDesktop({ ...rec, status: 'failed', reportPath: partial, desktopReceipt: receipts[0] }, driver), cid);
+  // Review snapshots use the actual CLI and git. Only the model boundary is a fixture.
+  mkdirSync(join(home, 'PROJECT/kcsx/macmini'), { recursive: true });
+  const parent = realpathSync(join(home, 'PROJECT/kcsx/macmini'));
+  const outside = join(root, 'outside'), inside = join(parent, 'inside');
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+  for (const dir of [outside, inside]) {
+    mkdirSync(dir);
+    git(dir, 'init', '-q');
+    for (const text of ['candidate', 'later']) {
+      writeFileSync(join(dir, 'README.md'), text);
+      git(dir, 'add', 'README.md');
+      git(dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false', 'commit', '-qm', text);
+    }
+  }
+  const sha = git(outside, 'rev-parse', 'HEAD^');
+  const capture = join(root, 'launch.json'), bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'fleet'), `#!/usr/bin/env python3
+import sys,json,os
+if sys.argv[1]=='status':
+    print(json.dumps([dict(name="retry-app",runId="old-app",status="failed")]) if os.path.exists(os.environ['FAILED']) else '[]')
+else:
+    assert sys.argv[1]=='gemini-app'
+    with open(os.environ['CAPTURE'],'x') as f: json.dump(sys.argv[1:], f)
+`, { mode: 0o755 });
+  const oldReport = join(root, 'prior.md');
+  const invoke = (repo, args) => spawnSync(join(import.meta.dirname, '../bin/fleet-go'), args, {
+    env: { ...env, PATH: bin + ':' + env.PATH, CAPTURE: capture, FAILED: oldReport, FLEET_GO_NO_EXEC: '1' },
+    encoding: 'utf8', input: '## 入口\n仓库: ' + repo + '\n## 验收\n只读摘要\n',
+  });
+  const readArgs = ['new','retry-app','--to','gemini-app','--auth','review','--action','只读','--goal','只读摘要','--body','-', '--report',oldReport];
+  const local = invoke(inside, [...readArgs, '--dry-run']);
+  assert.equal(local.status, 0, local.stderr);
+  assert(local.stderr.includes('--cwd ' + inside), local.stderr);
+  assert(!local.stderr.includes('--desktop-source'));
+  const planned = join(parent, '.gemini-worktrees/outside/retry-app');
+  const previewRead = invoke(outside, [...readArgs, '--dry-run']);
+  assert.equal(previewRead.status, 0, previewRead.stderr);
+  assert(previewRead.stderr.includes('--cwd ' + planned), previewRead.stderr);
+  assert(previewRead.stderr.includes(git(outside, 'rev-parse', 'HEAD')));
+  assert(!existsSync(planned));
+  const first = invoke(outside, [...readArgs, '--candidate-sha', sha]);
+  assert.equal(first.status, 0, first.stderr);
+  const original = JSON.parse(readFileSync(capture));
+  assert.equal(original[original.indexOf('--desktop-revision') + 1], sha);
+  assert.equal(original[original.indexOf('--cwd') + 1], planned);
+  rmSync(capture);
+  writeFileSync(oldReport, '## 结论\n受阻，原报告。');
+  const again = ['relaunch', original[1]];
+  const refused = invoke(outside, again);
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /--new-session/);
+  assert(!existsSync(capture));
+  const retry = invoke(outside, [...again, '--new-session']);
+  assert.equal(retry.status, 0, retry.stderr);
+  const launched = JSON.parse(readFileSync(capture));
+  const { flags: retryFlags } = splitShortArgs(launched);
+  const meta = JSON.parse(readFileSync(original[1].replace(/\.md$/, '.json')));
+  assert.equal(meta.report, retryFlags.report);
+  assert.notEqual(meta.report, oldReport);
+  assert(!readFileSync(original[1], 'utf8').includes(oldReport));
+  assert(readFileSync(original[1], 'utf8').includes(meta.report.replace(/\.md$/, '.checkpoint.md')));
+  assert.equal(retryFlags.cwd, planned);
+  const remove = prepareDesktopSnapshot(retryFlags, parent);
+  assert.equal(git(planned, 'rev-parse', 'HEAD'), sha);
+  assert.equal(readFileSync(join(planned, 'README.md'), 'utf8'), 'candidate');
+  assert.throws(() => prepareDesktopSnapshot(retryFlags, parent));
+  assert.equal(readFileSync(join(outside, 'README.md'), 'utf8'), 'later');
+  const current = { model, runId: 'retry-app-run', name: 'retry-app', actions: ['只读'], status: 'running', detach: true,
+    pid: process.pid, command: processCommand(process.pid), reportPath: meta.report };
+  process.env.FLEET_DETACHED_RUN_ID = current.runId;
+  const save = () => writeFileSync(join(root, current.runId + '.json'), JSON.stringify(current));
+  save();
+  await registerQueue(current);
+  assert(await acquireSlot(current.runId));
+  await registerQueue({ model, name: 'second-app', runId: 'second-app', actions: ['只读'] });
+  const messages = [];
+  process.send = msg => messages.push(msg);
+  calls.length = 0;
+  const frames = ['busy','personal','ready'];
+  const collected = await runDesktop({ cwd: planned, prompt: '检查版本', reportPath: meta.report }, {
+    ...driver, ax: async req => {
+      if (req.action !== 'observe') return driver.ax(req);
+      assert.equal(req.cid, cid);
+      assert.equal(await acquireSlot('second-app'), false);
+      assert(!existsSync(meta.report));
+      const next = frames.shift();
+      if (next === 'busy') return { busy: true };
+      if (next === 'personal') return { unavailable: true };
+      assert.equal(next, 'ready');
+      const stamp = req.marker + '-1';
+      return { text: stamp + ' START\n## 结论\n完成，重派成功。\n' + stamp + ' END' };
+    },
+  });
+  assert.equal(collected.ok, true, collected.error);
+  assert.deepEqual(messages.slice(1), [{ desktopWaiting:true }, { desktopWaiting:false }]);
+  assert.deepEqual(calls, ['select','read','send']);
+  assert.equal(readFileSync(oldReport, 'utf8'), '## 结论\n受阻，原报告。');
+  assert.equal(readFileSync(meta.report, 'utf8'), '## 结论\n完成，重派成功。');
+  Object.assign(current, { status:'done', desktopReceipt: messages[0].desktopReceipt,
+    finishedAt:new Date().toISOString(), desktopCleanup:'pending' });
+  save();
+  assert.equal(await acquireSlot('second-app'), false);
+  assert.equal(await cleanupDesktop(current, driver), cid);
+  assert.deepEqual(calls, ['select','read','send','delete']);
+  remove();
+  assert(!existsSync(planned));
+  assert(!git(outside, 'worktree', 'list', '--porcelain').includes(planned));
+  current.desktopCleanup = 'verified';
+  save();
+  assert(await acquireSlot('second-app'));
+  await setSlotState('second-app','done');
+  console.log('PASS gemini-app: 3 snapshots, slot retained through cleanup, pinned read-only checkout removed, one new report and original preserved');
   console.log('PASS gemini-app: CLI, orders, concurrency, Carbon, same-session say, report and terminal deletion');
 } finally {
   rmSync(root, { recursive: true, force: true });

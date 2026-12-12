@@ -1163,7 +1163,8 @@ async function main() {
         const { flags, positionals } = splitShortArgs(rest);
         if (flags.help) { console.log(HELP_TEXT); break; }
         checkDesktopFlags(flags);
-        const prompt = resolveBrief(flags.prompt ?? positionals[0]);
+        let prompt = resolveBrief(flags.prompt ?? positionals[0]);
+        if (flags['desktop-source']) prompt = prompt.replaceAll(flags['desktop-source'], () => flags.cwd);
         const result = await runDesktop({ prompt, cwd: resolvePath(flags.cwd), reportPath: resolvePath(flags.report) });
         await printRunResult(result, outputOptions(flags));
         process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;

@@ -1442,6 +1442,16 @@ def execute(p):
             min_age_hours=p.get('min_age_hours', DEFAULT_MIGRATE_MIN_AGE_HOURS),
         )
     repo = Path(p['repo']).resolve()
+    if action == 'desktop-read':
+        parent = Path(p['desktop_parent']).resolve()
+        revision = p.get('revision')
+        if parent in repo.parents and not revision:
+            return None
+        resolved = git_try(repo, 'rev-parse', '--verify', '--end-of-options', (revision or 'HEAD') + '^{commit}')
+        if resolved.returncode or git(repo, 'rev-parse', '--show-toplevel') != str(repo):
+            raise ValueError('无法确认 Gemini 只读仓库根目录或指定提交，未投递。')
+        path = worktree_path(repo, p['task'], root=parent / '.gemini-worktrees')
+        return {'repo': p['repo'], 'path': str(path), 'sha': resolved.stdout.strip()}
     if action == 'exists':
         return {'exists': os.path.lexists(p['path'])}
     target = Path(p['path']).resolve()

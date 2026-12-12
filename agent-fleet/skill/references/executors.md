@@ -26,9 +26,9 @@
 
 ## Gemini 桌面版（仅 Mini）
 
-桌面版与 agy 额度独立，agy 没额度时仍可显式派给桌面版。示例为 `fleet-go new read-doc --to gemini-app --model carbon --auth review --action 只读 --goal "概括仓库说明" --body brief.md`。Mini 只选已关联的 `~/PROJECT/kcsx/macmini`，不会退回个人主目录。任务说明中写明仓库路径。写代码默认在 `~/PROJECT/kcsx/macmini/.gemini-worktrees/<仓库名>/<单名>` 建独立工作树。合并推送后用 `fleet-go worktree prune <单名>` 回收，未合入的改动保留。Mini 需运行中文 Gemini.app、安装 GeminiDock 并具备本机辅助功能权限。每次发送前选择 Carbon 并核对模型控件，无法确认就停止，不支持思考档位。默认一次一单，含只读单。独立停启用 `fleet-go order set gemini-app 停用` 和 `fleet-go order set gemini-app 正常`，不参与自动选人或改道。
+桌面版与 agy 额度独立，agy 没额度时仍可显式派给桌面版。示例为 `fleet-go new read-doc --to gemini-app --model carbon --auth review --action 只读 --goal "概括仓库说明" --body brief.md`。Mini 只选已关联的 `~/PROJECT/kcsx/macmini`，不会退回个人主目录。任务说明中写明仓库路径。关联目录内的只读单默认直接读取原仓库。目录外的只读单会在关联目录内临时检出原仓库当前提交，不包含未提交的改动。可用 `--candidate-sha` 固定待审提交。任务结束后回收临时工作树，有改动时保留并报告。写代码默认在 `~/PROJECT/kcsx/macmini/.gemini-worktrees/<仓库名>/<单名>` 建独立工作树。合并推送后用 `fleet-go worktree prune <单名>` 回收，未合入的改动保留。Mini 需运行中文 Gemini.app、安装 GeminiDock 并具备本机辅助功能权限。每次发送前选择 Carbon 并核对模型控件，无法确认就停止，不支持思考档位。默认一次一单，含只读单。独立停启用 `fleet-go order set gemini-app 停用` 和 `fleet-go order set gemini-app 正常`，不参与自动选人或改道。
 
-每单新建任务对话，不用复用池。巡检用 `fleet status`，运行中用 `fleet say <运行编号> "补充要求"`，本轮结束后在同一对话继续。报告由 fleet 从最后一轮回复回收。任务结束后核对创建编号和首条随机标记，删除后回读侧栏。手动追加的消息也会随本单删除。若切换对话、出现未发送的草稿或归属无法核实，保留对话并记录清理失败。终态后用新单继续。
+每单新建任务对话，不用复用池。巡检用 `fleet status`，运行中用 `fleet say <运行编号> "补充要求"`，本轮结束后在同一对话继续。报告由 fleet 从最后一轮回复回收。任务结束后核对创建编号和首条随机标记，删除后回读侧栏。手动追加的消息也会随本单删除。读取期间切到个人对话时，保留席位等待本单恢复，重新核实编号和首条标记后再读取。若有其他草稿或无法核实归属，保留对话并记录清理失败。终态后用 `fleet-go relaunch <单名> --new-session` 开新对话，另存报告，保留原报告。
 
 ## 选复审者
 

@@ -95,9 +95,15 @@ struct View {
         check(selected(button("发起新对话")) && rows.allSatisfy { !selected($0) } && headings.isEmpty, "未处于空白新对话")
         check(selected(button("任务")) && label(box) == "分配任务", "未处于任务模式")
     }
+    func selectedTask(_ cid: String) -> Element? {
+        let active = rows.filter(selected)
+        guard active.count == 1, id(active[0]) == cid else { return nil }
+        return active[0]
+    }
     func owned(_ cid: String) -> Element {
-        let row = one(rows.filter { selected($0) }, "选中的会话")
-        check(id(row) == cid && headings.first?.hasPrefix(request.marker + "。") == true, "创建编号或首条标记不符")
+        guard let row = selectedTask(cid), headings.first?.hasPrefix(request.marker + "。") == true else {
+            fail("创建编号或首条标记不符")
+        }
         return row
     }
     func mounted() {
@@ -205,16 +211,22 @@ func send() {
 func observe() {
     guard let cid = request.cid else { fail("缺少创建编号") }
     let v = View()
+    // Never read headings or response text from another selected chat.
+    guard v.selectedTask(cid) != nil else { emit(["unavailable": true]); return }
     _ = v.owned(cid)
     check(v.sheet.isEmpty, "任务出现确认弹窗")
     if v.busy { emit(["busy": true]); return }
     guard let index = v.nodes.lastIndex(where: { role($0) == "AXHeading" && label($0).hasPrefix(request.marker + "。") }) else { fail("未找到本单回答") }
     let body = v.nodes[(index+1)...].filter { role($0) == "AXStaticText" }.map { str($0,"AXValue") }.joined(separator:"\n")
+    let after = View()
+    guard after.selectedTask(cid) != nil else { emit(["unavailable": true]); return }
+    _ = after.owned(cid)
     emit(["busy": false, "text": body])
 }
 func removeTask() {
     guard let cid = request.cid, cid.hasPrefix(prefix) else { fail("没有创建凭证") }
     var v = View()
+    guard v.selectedTask(cid) != nil else { emit(["unavailable": true]); return }
     _ = v.owned(cid)
     if v.busy {
         // The worker can be stopped while Gemini is still answering.

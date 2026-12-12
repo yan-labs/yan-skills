@@ -1,4 +1,5 @@
-import { cleanupDesktop } from './gemini-app.mjs';
+import { splitShortArgs } from './shortcuts.mjs';
+import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
@@ -337,6 +338,7 @@ export async function supervise(cli) {
   }
   const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
   let idleRestart = false, unsafeToResume = false;
+  let removeDesktopSnapshot;
   let genericWatch, genericOffset = 0, genericFragment = '';
   let lastGitCheckAt = 0, cachedGitSig = '';
   if (!isCodexModel(rec.model)) {
@@ -345,7 +347,7 @@ export async function supervise(cli) {
   const sampleExternal = () => {
     if (!genericWatch || rec.status !== 'running') return;
     const at = Date.now(), state = queueRecord(rec.runId)?.state;
-    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting || rec.externalWait?.waiting) { genericWatch.pause(at); return; }
+    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting || rec.externalWait?.waiting || rec.desktopWaiting) { genericWatch.pause(at); return; }
     let sawOutput = false;
     try {
       const fd = openSync(rec.logPath, 'r');
@@ -446,6 +448,9 @@ export async function supervise(cli) {
         if (!stopping && await acquireSlot(rec.runId)) break;
       }
     }
+    if (!stopping && rec.model === 'gemini-app:carbon') {
+      removeDesktopSnapshot = prepareDesktopSnapshot(splitShortArgs(payload.args).flags);
+    }
     let outcome;
     const startWorker = () => {
       if (existsSync(stopPath(rec.runId))) stopping = true;
@@ -490,6 +495,11 @@ export async function supervise(cli) {
           const prevSig = rec.failureSignal;
           Object.assign(rec, meta);
           if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;
+          beat();
+        }
+        if (rec.model === 'gemini-app:carbon' && typeof msg.desktopWaiting === 'boolean') {
+          rec.desktopWaiting = msg.desktopWaiting;
+          genericWatch?.pause(Date.now());
           beat();
         }
         if (rec.model === 'gemini-app:carbon' && msg.desktopReceipt) {
@@ -629,6 +639,16 @@ export async function supervise(cli) {
         appendResidual(rec, [note]);
       }
       beat();
+    }
+    if (removeDesktopSnapshot) {
+      try {
+        removeDesktopSnapshot();
+        appendFileSync(rec.logPath, '[gemini-app] 已回收只读工作树\n');
+      } catch {
+        const note = '只读工作树未能安全回收，已保留 ' + rec.cwd;
+        appendFileSync(rec.logPath, note + '\n');
+        appendResidual(rec, [note]);
+      }
     }
     try {
       const notes = finishCleanup(rec, listDetached());

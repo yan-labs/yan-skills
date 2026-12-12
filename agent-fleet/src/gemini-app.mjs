@@ -1,8 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { attachArtifacts, fillReport, inspectGit, redactEvidence, snapshotGit } from './brief.mjs';
@@ -45,6 +45,36 @@ const desktop = {
   gate: () => invoke('python3', ['-c', "import order; order.gate('gemini-app'); print('true')"], null, source),
   mount: cwd => invoke(dock, ['resolve-mount', '--dir', cwd, '--json']),
 };
+
+// The supervisor owns this detached checkout, including when the worker fails.
+// Never adopt an existing path, delete a branch or force-remove local changes.
+export function prepareDesktopSnapshot(flags, parent = desktop.parent) {
+  const repo = flags['desktop-source'], sha = flags['desktop-revision'];
+  if (!repo && !sha) return;
+  const cwd = resolve(flags.cwd);
+  const root = join(realpathSync(parent), '.gemini-worktrees');
+  if (!repo || !/^[0-9a-f]{40}$/.test(sha) || dirname(dirname(cwd)) !== root || existsSync(cwd)) {
+    throw new Error('只读工作树路径或版本不符，未投递。');
+  }
+  for (const path of [root, dirname(cwd)]) {
+    if (!existsSync(path)) mkdirSync(path);
+    if (realpathSync(path) !== path) throw new Error('只读工作树目录不能是符号链接。');
+  }
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+  const verify = () => {
+    if (realpathSync(cwd) !== cwd || git(cwd, 'rev-parse', 'HEAD') !== sha ||
+        git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD') !== 'HEAD' ||
+        git(cwd, 'status', '--porcelain', '--ignored')) {
+      throw new Error('只读工作树版本或内容已改变，保留现场。');
+    }
+  };
+  git(repo, 'worktree', 'add', '--detach', cwd, sha);
+  verify();
+  return () => {
+    verify();
+    git(repo, 'worktree', 'remove', cwd);
+  };
+}
 
 export function verifyMount(cwd, info, parent = desktop.parent) {
   // Never fall back to a broader personal folder or a nested project bookmark.
@@ -116,12 +146,17 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
       record(false);
       for (const entry of batch) if (entry.messageId) acknowledgeMail(entry.messageId, runId);
       log(`第 ${turn} 轮已选择并回读 Carbon，已投递至 ${task.cid}`);
-      let response;
+      let response, waiting = false;
       do {
         if (stopped) throw new Error('任务已停止。');
         response = await driver.ax({ ...task, action: 'observe' });
-        if (response.busy) await delay(2000);
-      } while (response.busy);
+        if (Boolean(response.unavailable) !== waiting) {
+          waiting = Boolean(response.unavailable);
+          process.send({ desktopWaiting: waiting });
+          log(waiting ? '本单对话暂不可读，保留席位等待恢复' : '本单编号和首条标记已重新核实');
+        }
+        if (waiting || response.busy) await delay(2000);
+      } while (waiting || response.busy);
       result = answer(response.text, stamp);
       inbox.pump({ forceMail: true });
       batch = pending.splice(0);
@@ -148,7 +183,12 @@ export async function cleanupDesktop(rec, driver = desktop) {
       !rec.reportPath || !existsSync(rec.reportPath) || !readFileSync(rec.reportPath, 'utf8').trim()) {
     throw new Error('终态、对话归属或报告未确认，未删除。');
   }
-  const response = await driver.ax({ ...receipt, action: 'delete' });
+  // The selection may also change between collecting the report and cleanup.
+  let response;
+  do {
+    response = await driver.ax({ ...receipt, action: 'delete' });
+    if (response.unavailable) await delay(2000);
+  } while (response.unavailable);
   if (response.absent !== receipt.cid) throw new Error('删除后未能确认侧栏已移除对应编号。');
   return response.absent;
 }

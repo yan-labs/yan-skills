@@ -196,6 +196,41 @@ def desktop_parent(location):
     return Path(home) / 'PROJECT/kcsx/macmini'
 
 
+def desktop_workspace(meta, location, base):
+    """Plan on the execution host. No checkout during preview or while queued."""
+    repo = (meta.get('object') or {}).get('repo') or meta.get('project')
+    previous = meta.pop('desktop_snapshot', None)
+    if not repo or (base and base.startswith(('/', '~'))):
+        return base
+    if set(meta.get('actions') or []) != {'只读'}:
+        return '' if base is None and (meta.get('object') or {}).get('repo') else base
+    if meta.get('worktree'):
+        return base
+    source = mini.expand_path(repo)
+    if location == 'mini':
+        source = mini.remote_path(source)
+    plan = worktree_call({'action': 'desktop-read', 'repo': source, 'task': meta['name'],
+                          'desktop_parent': str(desktop_parent(location)),
+                          'revision': base or meta.get('candidate_sha') or (previous or {}).get('sha')}, location)
+    if plan:
+        meta['desktop_snapshot'] = plan
+    return None
+
+
+def desktop_report(meta, text, attempt):
+    old = Path(meta['report'])
+    stem = re.sub(r'\.retry-[a-f0-9]{12}$', '', old.stem)
+    new = old.with_name(f'{stem}.retry-{attempt[:12]}{old.suffix}')
+    for src, dst in [(old.with_suffix('.checkpoint.md'), new.with_suffix('.checkpoint.md')), (old, new)]:
+        text = text.replace(str(src), str(dst))
+        for fields in (meta, meta.get('object') or {}):
+            for key in ('paths', 'writes', 'parameterPaths'):
+                if key in fields:
+                    fields[key] = [str(dst) if v == str(src) else v for v in fields[key]]
+    meta['report'] = str(new)
+    return text
+
+
 def prepare_worktree(name, writes, base, location, repo=None, *, desktop=False):
     """worktree 以入口「仓库:」为准（没有才按 --write 推断），不看 cwd；统一建在 worktree 根目录下 <repo>/<task>，子模块只初始化可写路径所在的那几个。"""
     if not writes and not repo:
@@ -720,6 +755,10 @@ def command(meta):
         root = (meta.get('worktree') or {}).get('path') or (meta.get('object') or {}).get('repo') or meta.get('project')
         if not root or meta.get('workspace') == 'gcp':
             raise ValueError('gemini-app 需要 Mini 上已关联的仓库或项目。')
+        snapshot = meta.get('desktop_snapshot')
+        if snapshot:
+            args.extend(['--desktop-source', snapshot['repo'], '--desktop-revision', snapshot['sha']])
+            root = snapshot['path']
         args.extend(['--cwd', root])
     if to == 'jev':
         args.append(meta['questions'])
@@ -1466,7 +1505,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     candidates.sort(key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True)
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
     fresh = any((new_session, to, tier, model, simple, terra, sol, luna, astra))
-    if old_to == 'gemini-app' and not fresh and candidates:
+    if old_to == 'gemini-app' and not fresh and (candidates or Path(meta['report']).exists()):
         raise ValueError('桌面版任务结束后对话已关闭，重派请使用 --new-session。')
     previous = None if fresh else previous_run(candidates, meta, path, runs_root)
     if not fresh and not previous and candidates:
@@ -1598,8 +1637,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         if not resume_id and worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}: worktree_base = ''
     else:
         meta.pop('gemini_agent', None)
-    if target == 'gemini-app' and worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}:
-        worktree_base = ''
+    if target == 'gemini-app':
+        if fresh:
+            text = desktop_report(meta, text, attempt.attempt_id.replace('-', ''))
+        worktree_base = desktop_workspace(meta, on or 'mini', worktree_base)
     recorded, recorded_location = recorded_worktree(meta)
     if recorded and not worktree_call({**recorded, 'action': 'exists'}, recorded_location)['exists']:
         rebuild = shlex.join(['fleet-go', 'worktree', 'recreate', str(path)])
@@ -3375,8 +3416,8 @@ def new(args, prepare=False):
         meta['gemini_agent'] = True
         if repo and set(parse_actions(actions)) != {'只读'} and args.worktree is None:
             args.worktree = ''
-    if args.to == 'gemini-app' and repo and set(parse_actions(actions)) != {'只读'} and args.worktree is None:
-        args.worktree = ''
+    if args.to == 'gemini-app':
+        args.worktree = desktop_workspace(meta, location, args.worktree)
     if args.worktree is not None and workspace == 'gcp':
         if args.worktree: meta['gcpx_branch'] = args.worktree
     elif args.worktree is not None and not (args.dry_run or prepare):
@@ -3397,6 +3438,9 @@ def new(args, prepare=False):
             flags = {key: meta.get(key, False) for key in ('low', 'high', 'xhigh')}
             actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier'], json.dumps(flags)], text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
+        if meta.get('desktop_snapshot'):
+            snapshot = meta['desktop_snapshot']
+            text = text.replace(snapshot['repo'], snapshot['path'])
         if args.to == 'gemini-app' and args.worktree is not None and object_['repo']:
             base = args.worktree or ''
             planned = mini.expand_path(base) if base.startswith(('/', '~')) else str(worktree.worktree_path(
