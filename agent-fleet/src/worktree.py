@@ -1445,6 +1445,8 @@ def execute(p):
     if action == 'exists':
         return {'exists': os.path.lexists(p['path'])}
     target = Path(p['path']).resolve()
+    if p.get('desktop_parent') and Path(p['desktop_parent']).resolve() not in target.parents:
+        raise ValueError('Gemini 桌面工作树必须位于已关联的 macmini 目录下。')
     if action == 'prune':
         if not target.exists():
             entry = find_worktree_entry(repo, target)

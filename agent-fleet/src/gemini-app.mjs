@@ -40,14 +40,16 @@ function invoke(file, args, input, cwd) {
   });
 }
 const desktop = {
+  parent: join(homedir(), 'PROJECT/kcsx/macmini'),
   ax: req => invoke('/usr/bin/swift', [join(source, 'gemini-app.swift')], req),
   gate: () => invoke('python3', ['-c', "import order; order.gate('gemini-app'); print('true')"], null, source),
   mount: cwd => invoke(dock, ['resolve-mount', '--dir', cwd, '--json']),
 };
 
-export function verifyMount(cwd, info) {
-  if (!info.ok || !info.mount_dir || !info.connected_folders?.includes(info.mount_dir)) throw new Error('工作区未关联 Gemini。');
-  const mount = realpathSync(info.mount_dir);
+export function verifyMount(cwd, info, parent = desktop.parent) {
+  // Never fall back to a broader personal folder or a nested project bookmark.
+  if (!info.ok || !info.mount_dir || !info.connected_folders?.includes(parent)) throw new Error('工作区未关联 Gemini 的 macmini 目录。');
+  const mount = realpathSync(parent);
   const path = relative(mount, realpathSync(cwd));
   if (path === '..' || path.startsWith('..' + sep) ||
       info.connected_folders.filter(p => basename(p) === basename(mount)).length !== 1) {
@@ -98,7 +100,7 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
     if (entry.type === 'stop') stopped = true;
   }, { onMail: entry => pending.push(entry) });
   try {
-    task.mount = verifyMount(cwd, await driver.mount(cwd));
+    task.mount = verifyMount(cwd, await driver.mount(cwd), driver.parent);
     let instructions = prompt, batch = [];
     do {
       if (stopped) throw new Error('任务已停止。');
@@ -125,6 +127,7 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
     } while (instructions && !stopped);
   } catch (err) {
     error = redactEvidence(err.message);
+    if (result) error += '\n\n上轮已回收的报告（本次续做未完成）\n' + result;
   } finally {
     inbox.stop();
     record(true);

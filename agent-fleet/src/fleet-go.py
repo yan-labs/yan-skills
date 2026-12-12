@@ -191,7 +191,12 @@ def worktree_call(data, location):
     return json.loads(result.stdout)
 
 
-def prepare_worktree(name, writes, base, location, repo=None):
+def desktop_parent(location):
+    home = mini.REMOTE_HOME if location == 'mini' and mini.REMOTE_HOME else Path.home()
+    return Path(home) / 'PROJECT/kcsx/macmini'
+
+
+def prepare_worktree(name, writes, base, location, repo=None, *, desktop=False):
     """worktree 以入口「仓库:」为准（没有才按 --write 推断），不看 cwd；统一建在 worktree 根目录下 <repo>/<task>，子模块只初始化可写路径所在的那几个。"""
     if not writes and not repo:
         raise ValueError('--worktree 需要入口「仓库: <绝对路径>」或 --write。')
@@ -222,12 +227,16 @@ print(json.dumps({'roots':roots,'writes':rel}))
     if len(roots) != 1: raise ValueError('--worktree 的 --write 必须属于同一个仓库；或在入口写「仓库: <绝对路径>」指定。')
     root = roots[0]
     wt_root = convert(str(worktree.default_root())) if os.environ.get('FLEET_WORKTREE_ROOT', '').strip() else str(worktree.default_root(home=mini.REMOTE_HOME if (location == 'mini' and mini.REMOTE_HOME) else None))
+    if desktop:
+        wt_root = str(desktop_parent(location) / '.gemini-worktrees')
     target = str(worktree.worktree_path(root, name, root=wt_root))
     adopt = bool(base) and str(base).startswith(('/', '~'))
     if adopt:
         # --worktree <已有路径>：接回本单已有的 worktree，不当成基点。
         target, base = convert(base), None
     data = {'action': 'create', 'repo': root, 'path': target, 'branch': 'fleet/' + name + '-' + datetime.date.today().strftime('%Y%m%d'), 'base': base or None, 'writes': found['writes'], 'task': name, 'legacy_match': True}
+    if desktop:
+        data.update(managed_root=wt_root, desktop_parent=str(desktop_parent(location)))
     return worktree_call(data, location)
 
 
@@ -1589,6 +1598,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
         if not resume_id and worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}: worktree_base = ''
     else:
         meta.pop('gemini_agent', None)
+    if target == 'gemini-app' and worktree_base is None and (meta.get('object') or {}).get('repo') and set(meta.get('actions') or []) != {'只读'}:
+        worktree_base = ''
     recorded, recorded_location = recorded_worktree(meta)
     if recorded and not worktree_call({**recorded, 'action': 'exists'}, recorded_location)['exists']:
         rebuild = shlex.join(['fleet-go', 'worktree', 'recreate', str(path)])
@@ -1607,7 +1618,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
             meta['object']['repo'] = repo
             meta['object']['writes'] = [repo + v[len(old):] if v == old or v.startswith(old + '/') else v for v in meta['object']['writes']]
             meta.pop('worktree')
-        wt = meta.get('worktree') or prepare_worktree(name, (meta.get('object') or {}).get('writes') or meta.get('writes', []), worktree_base, location, (meta.get('object') or {}).get('repo') or None)
+        wt = meta.get('worktree') or prepare_worktree(name, (meta.get('object') or {}).get('writes') or meta.get('writes', []), worktree_base, location, (meta.get('object') or {}).get('repo') or None, desktop=target == 'gemini-app')
         if meta.get('worktree'):
             worktree_call(wt, meta.get('worktree_location', location))
         else:
@@ -3364,12 +3375,14 @@ def new(args, prepare=False):
         meta['gemini_agent'] = True
         if repo and set(parse_actions(actions)) != {'只读'} and args.worktree is None:
             args.worktree = ''
+    if args.to == 'gemini-app' and repo and set(parse_actions(actions)) != {'只读'} and args.worktree is None:
+        args.worktree = ''
     if args.worktree is not None and workspace == 'gcp':
         if args.worktree: meta['gcpx_branch'] = args.worktree
     elif args.worktree is not None and not (args.dry_run or prepare):
         wt = (retry or {}).get('worktree')
         if not wt or retry.get('worktree_location') != location:
-            wt = prepare_worktree(args.name, object_['writes'], args.worktree, location, object_['repo'] or None)
+            wt = prepare_worktree(args.name, object_['writes'], args.worktree, location, object_['repo'] or None, desktop=args.to == 'gemini-app')
         text = rewrite_worktree(text, meta, wt, location)
     if args.to == 'jev':
         meta['questions'] = str(path.with_suffix('.questions.json'))
@@ -3384,6 +3397,14 @@ def new(args, prepare=False):
             flags = {key: meta.get(key, False) for key in ('low', 'high', 'xhigh')}
             actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier'], json.dumps(flags)], text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
+        if args.to == 'gemini-app' and args.worktree is not None and object_['repo']:
+            base = args.worktree or ''
+            planned = mini.expand_path(base) if base.startswith(('/', '~')) else str(worktree.worktree_path(
+                object_['repo'], args.name, root=desktop_parent(location) / '.gemini-worktrees'))
+            preview = {'repo': object_['repo'], 'path': planned,
+                       'branch': 'fleet/' + args.name + '-' + datetime.date.today().strftime('%Y%m%d'),
+                       'base': base if base and not base.startswith(('/', '~')) else '默认基点'}
+            text = rewrite_worktree(text, meta, preview, location)
         if args.worktree is not None:
             print(f"将准备工作树：{object_['repo'] or '由 --write 推断'} / {args.name} / {args.worktree or '默认基点'}", file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):

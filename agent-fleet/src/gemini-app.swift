@@ -38,8 +38,8 @@ func openMenu(_ e: Element, _ action: String) {
     AXUIElementSetMessagingTimeout(e, 0.5)
     _ = AXUIElementPerformAction(e, action as CFString)
 }
-func until(_ name: String, _ predicate: () -> Bool) {
-    let end = Date().addingTimeInterval(10)
+func until(_ name: String, timeout: TimeInterval = 10, _ predicate: () -> Bool) {
+    let end = Date().addingTimeInterval(timeout)
     repeat {
         if predicate() { return }
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
@@ -79,6 +79,8 @@ struct View {
     }
     var rows: [Element] { sidebar() }
     var headings: [String] { nodes.filter { role($0) == "AXHeading" }.map(label) }
+    // Gemini also exposes progress labels such as “正在深入思考” as AXHeading.
+    var lastSubmission: String? { headings.last { $0.hasPrefix(request.marker + "。") } }
     var busy: Bool { buttons.contains { id($0) == "stop_button" || label($0).hasPrefix("停止回答") } }
     var sheet: [Element] { nodes.filter { role($0) == "AXSheet" } }
     var box: Element { one(nodes.filter { role($0) == "AXTextArea" }, "任务输入框") }
@@ -133,16 +135,33 @@ func prepare() {
 }
 func selectCarbon() {
     if request.cid == nil { prepare() }
-    let v = View()
-    v.target()
-    v.empty()
-    press(v.model)
-    func options() -> [Element] {
-        children(View().model).filter { role($0) == "AXPopover" }.flatMap { tree($0) }
-            .filter { role($0) == "AXButton" && (label($0) == "Carbon" || label($0).hasSuffix(" Carbon")) }
+    // After a task finishes, the composer can be replaced while the model
+    // menu opens. Reacquire the live control and retry only opening a closed menu.
+    var opened: Date?
+    var option: Element?
+    until("Carbon 选项") {
+        let v = View()
+        v.target()
+        v.empty()
+        let selector = v.model
+        guard attr(selector, "AXEnabled") as? Bool == true else { return false }
+        let menus = children(selector).filter { role($0) == "AXPopover" }
+        if menus.isEmpty {
+            if opened == nil || Date().timeIntervalSince(opened!) > 2 {
+                press(selector)
+                opened = Date()
+            }
+            return false
+        }
+        let choices = tree(one(menus, "模型菜单")).filter {
+            role($0) == "AXButton" && (label($0) == "Carbon" || label($0).hasSuffix(" Carbon"))
+        }
+        guard !choices.isEmpty else { return false }
+        option = one(choices, "Carbon")
+        return true
     }
-    until("Carbon 选项") { options().count == 1 }
-    press(one(options(), "Carbon"))
+    guard let carbon = option else { fail("未能选择 Carbon") }
+    press(carbon)
     until("Carbon 回读") { label(View().model) == "Carbon，选择模型" }
     let ready = View()
     ready.target()
@@ -163,9 +182,11 @@ func send() {
     check(str(v.box,"AXValue") == prompt && label(v.model) == "Carbon，选择模型", "发送前内容或模型变化")
     press(button)
     var created = ""
-    until("本单对话编号") {
+    // The first task can take longer than ordinary controls to appear in the
+    // sidebar. Wait for this exact turn, never press submit a second time.
+    until("本单对话编号", timeout: 75) {
         let now = View()
-        guard let row = now.rows.first(where: selected), now.headings.last?.hasPrefix(request.marker + "。") == true else { return false }
+        guard let row = now.rows.first(where: selected), now.lastSubmission == prompt else { return false }
         let key = id(row)
         guard request.cid.map({ $0 == key }) ?? !previous.contains(key) else { return false }
         _ = now.owned(key)
@@ -195,7 +216,12 @@ func removeTask() {
         v = View()
     }
     let row = v.owned(cid)
-    v.empty()
+    // Stopping a task restores the submitted prompt in the composer. A
+    // partial match is never sufficient to discard a draft.
+    let draft = str(v.box, "AXValue")
+    check(v.sheet.isEmpty && !v.busy &&
+          (draft.isEmpty || (draft.hasPrefix(request.marker + "。") && draft == v.lastSubmission)),
+          "存在弹窗、回答或其他草稿")
     guard let parent = attr(row, "AXParent") else { fail("侧栏行不可用") }
     let cell = parent as! Element
     func menus() -> [Element] { children(cell).filter { role($0) == "AXMenu" && id($0) == cid } }
