@@ -15,7 +15,8 @@ import {
   loadState, normalizeUrl, parsePriority, pendingOrder, queueDir, queueSnapshot, quotaBlockUntil, recordSubmission,
   renderStatus, resolveProperty, verifyWorkerToken, windowStats, withState,
 } from "../scripts/lib-gsc-queue.mjs"
-import { legacyRecordFor } from "../scripts/gsc-request-indexing.mjs"
+import { launchAgent, runDaily } from "../scripts/gsc-queue-daily.mjs"
+import { ensureSearchBoxReady, findExactThenIncludesMatch, legacyRecordFor, requireInspectionTarget } from "../scripts/gsc-request-indexing.mjs"
 import { main as queueMain, parseCli, stopExitCode } from "../scripts/gsc-queue.mjs"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -713,4 +714,176 @@ test("legacyRecordFor：队列结局映射回老状态文件的状态词", () =>
 test("queueDir：GSC_QUEUE_DIR 优先，其次 RANKUP_HOME/state/gsc-queue", () => {
   assert.equal(queueDir({ GSC_QUEUE_DIR: "/x/y" }), "/x/y")
   assert.equal(queueDir({ RANKUP_HOME: "/r" }), "/r/state/gsc-queue")
+})
+
+test("每日消费按站轮换，优先站先走，分两次触发仍按账本续排，已收录不占轮次", async () => {
+  const dir = fresh()
+  const env = { GSC_QUEUE_PRIORITY_SITES: "b.test,c.test", GSC_QUEUE_DAILY_LIMIT: "6" }
+  const page = (host, id, priority) => ({ url: `https://${host}.test/${id}`, property: `sc-domain:${host}.test`, priority })
+  await seed(dir, [
+    ...Array.from({ length: 7 }, (_, i) => page("a", i, 100)),
+    page("b", 1, 9), page("b", 2, 20), page("b", 3, 1),
+    page("c", 1, 10), page("c", 2, 5),
+  ])
+  const opts = { dir, env, now: () => T0, runDriver: fakeDriver({ calls: [] }),
+    inspect: async e => ({ ok: true, indexed: e.url === "https://b.test/2" }) }
+  const plan = (await drain({ ...opts, dryRun: true })).plan
+  assert.deepEqual(plan.slice(0, 3), ["https://b.test/2", "https://c.test/1", "https://a.test/0"])
+  const first = await drain({ ...opts, maxRequests: 2 })
+  assert.deepEqual(first.indexed, ["https://b.test/2"])
+  assert.deepEqual(first.requested, ["https://c.test/1", "https://b.test/1"])
+  const second = await drain(opts)
+  assert.deepEqual(second.requested, ["https://a.test/0", "https://c.test/2", "https://b.test/3", "https://a.test/1"])
+  assert.equal(second.stats.remaining, 0)
+  assert.equal((await drain({ ...opts, now: () => T0 + 24 * H })).requested.length, 5)
+})
+
+test("GSC 登录能自动恢复，错误资源和无法恢复的登录均不能继续提交", () => {
+  const base = "https://search.google.com/search-console?resource_id=sc-domain%3Aexample.com"
+  let steps = 0
+  const deps = { navigate: () => {}, wait: () => {}, advance: () => { steps++; return true },
+    evaluate: () => steps === 2 ? "OK" : "MISSING" }
+  ensureSearchBoxReady(base, deps)
+  assert.equal(steps, 2)
+  assert.throws(() => ensureSearchBoxReady(base, { ...deps, evaluate: () => "MISSING", advance: () => false }), /未恢复/)
+  assert.throws(() => ensureSearchBoxReady(base, { ...deps, navigate: () => { throw new Error("browser unavailable") } }), /未恢复/)
+})
+
+test("登录中断只记已成功的请求，连续失败仍留在待办，恢复后只交剩下的页面", async () => {
+  const dir = fresh()
+  await seed(dir, [{ url: u(1) }, { url: u(2) }])
+  const opts = { dir, env: {}, now: () => T0, noInspect: true }
+  const partial = await drain({ ...opts, runDriver: async () => ({
+    exitCode: 3, results: { [u(1)]: { status: "requested" } },
+  }) })
+  assert.equal(partial.stopReason, "session-unavailable")
+  assert.equal(stopExitCode(partial, true), 1)
+  for (let i = 0; i <= DEFAULTS.maxAttempts; i++) {
+    await drain({ ...opts, runDriver: async () => ({ exitCode: 3, results: {}, crashed: "worker exited" }) })
+  }
+  const st = loadState(dir)
+  assert.equal(st.entries[u(2)].attempts, 0)
+  assert.equal(st.entries[u(2)].status, "pending")
+  assert.equal(st.ledger.length, 1)
+  assert.deepEqual((await drain({ ...opts, runDriver: fakeDriver({ calls: [] }) })).requested, [u(2)])
+})
+
+test("launchd 每刻钟运行，日志路径独立，日常任务只输出汇总", async () => {
+  const dir = fresh()
+  const agent = launchAgent(["example.com"], dir)
+  assert.equal(agent.RunAtLoad, undefined)
+  assert.deepEqual(agent.StartCalendarInterval.map(x => x.Minute), [0, 15, 30, 45])
+  assert.equal(agent.StandardOutPath, join(dir, "Library/Logs/dev.rankup.gsc-queue-daily.log"))
+  assert.equal(agent.StandardErrorPath, agent.StandardOutPath)
+  assert.equal(agent.ProgramArguments.at(-1), "--run")
+  assert.equal(agent.EnvironmentVariables.GSC_QUEUE_PRIORITY_SITES, "example.com")
+  const env = { GSC_QUEUE_DIR: dir, GSC_QUEUE_TMP: join(dir, "tmp"), GSC_QUEUE_DRIVER_SCRIPT: fakeWorker(), FAKE_LOG: join(dir, "submitted") }
+  await seed(dir, Array.from({ length: 8 }, (_, i) => ({ url: u(i) })), { now: Date.now() })
+  const preview = runScript("gsc-queue-daily.mjs", ["--dry-run"], env)
+  assert.equal(preview.status, 0)
+  assert.equal(existsSync(env.FAKE_LOG), false)
+  const first = runScript("gsc-queue-daily.mjs", ["--run"], env)
+  assert.equal(first.status, 0, first.stderr)
+  assert.match(first.stdout, /提交 6，已收录 0，失败 0，待办 8 → 2，剩余名额 0/)
+  assert.doesNotMatch(first.stdout + first.stderr, /example\.com/)
+  const again = runScript("gsc-queue-daily.mjs", ["--run"], env)
+  assert.equal(again.status, 0)
+  assert.match(again.stdout, /暂停至/)
+  assert.equal(readFileSync(env.FAKE_LOG, "utf8").trim().split("\n").length, 6)
+})
+
+test("每日任务遇到闸门或忙锁不消费，登录失败按固定原因记录且不输出原始错误", async () => {
+  const dir = fresh()
+  const env = { GSC_QUEUE_DIR: dir }
+  const messages = []
+  const opts = { env, log: s => messages.push(s), drainFn: () => assert.fail("不应该消费") }
+  assert.equal(await runDaily(opts), 0)
+  await seed(dir, [{ url: u(1) }])
+  const lock = await acquireLock(join(dir, "drain.lock"))
+  try { assert.equal(await runDaily(opts), 0) } finally { lock.release() }
+  await withState(dir, st => { st.gate = { blockedUntil: new Date(Date.now() + H).toISOString(), reason: "quota" } })
+  assert.equal(await runDaily(opts), 0)
+  await withState(dir, st => { st.gate = {} })
+  const result = await runDaily({ ...opts, drainFn: async ({ log }) => {
+    log("private browser output")
+    return { stopReason: "session-unavailable", requested: [], indexed: [], failed: [] }
+  } })
+  assert.equal(result, 1)
+  assert.match(messages.at(-1), /未恢复，下次重试/)
+  assert.doesNotMatch(messages.join("\n"), /private browser output/)
+})
+
+test("资源错配只跳过故障站，登录失效才暂停两站，均不扣页面重试次数", async () => {
+  const dir = fresh()
+  const other = "https://other.test/ok"
+  const base = "https://search.google.com/search-console?resource_id=sc-domain%3Aexample.com"
+  const check = result => ensureSearchBoxReady(base, {
+    navigate() {}, wait() {}, evaluate: () => result, advance: () => false,
+  })
+  assert.throws(() => check("PROPERTY_MISMATCH"), /资源不匹配/)
+  assert.throws(() => check("MISSING"), /登录或浏览器未恢复/)
+  await seed(dir, [{ url: u(1) }, { url: u(2) }, { url: other, property: "sc-domain:other.test" }])
+  const calls = []
+  const opts = { dir, env: {}, noInspect: true, now: () => T0 }
+  const login = await drain({ ...opts, runDriver: async () => ({ exitCode: 3, results: {} }) })
+  assert.equal(login.stopReason, "session-unavailable")
+  assert.ok(Object.values(loadState(dir).entries).every(e => e.attempts === 0 && e.status === "pending"))
+  const result = await drain({ ...opts, runDriver: async ({ property, urls }) => {
+    calls.push(property)
+    if (property === P) return { exitCode: 4, results: {} }
+    return { exitCode: 0, results: { [urls[0]]: { status: "requested" } } }
+  } })
+  assert.deepEqual(calls, [P, "sc-domain:other.test"])
+  assert.deepEqual(result.requested, [other])
+  assert.deepEqual(result.failed.map(f => f.error), ["property-mismatch"])
+  const st = loadState(dir)
+  assert.deepEqual(st.ledger.map(e => e.url), [other])
+  assert.deepEqual(pendingOrder(st, T0).map(e => [e.url, e.attempts]), [[u(1), 0], [u(2), 0]])
+  assert.deepEqual((await drain({ ...opts, runDriver: fakeDriver({ calls: [] }) })).requested, [u(1), u(2)])
+})
+
+test("历史建议只有较长旧网址时按原输入检查，实际选中的完整网址与账本一致", async () => {
+  const dir = fresh()
+  const longer = "https://example.com/about-us", shorter = "https://example.com/about"
+  const history = [longer]
+  const selected = []
+  const inspect = (title, expected) => requireInspectionTarget(expected, P, script =>
+    Function("document", "location", script)(
+      { querySelectorAll: () => [{ getClientRects: () => [1], innerText: title }] },
+      new URL("https://search.google.com/search-console/inspect?resource_id=sc-domain%3Aexample.com")
+    ))
+  assert.equal(findExactThenIncludesMatch(history, shorter), -1)
+  assert.equal(findExactThenIncludesMatch(["历史记录: " + longer], shorter), -1)
+  assert.equal(findExactThenIncludesMatch([shorter + "?lang=en"], shorter), -1)
+  assert.throws(() => inspect(longer, shorter), /网址不匹配/)
+  await seed(dir, [{ url: longer }, { url: shorter }])
+  const opts = { dir, env: {}, now: () => T0, noInspect: true }
+  await drain({ ...opts, runDriver: async ({ urls }) => {
+    const results = {}
+    for (const url of urls) {
+      const actual = history[findExactThenIncludesMatch(history, url)] ?? url
+      inspect(actual, url)
+      selected.push(actual)
+      results[url] = { status: "requested" }
+    }
+    return { exitCode: 0, results }
+  } })
+  assert.deepEqual(selected, [longer, shorter])
+  assert.deepEqual(loadState(dir).ledger.map(row => row.url), selected)
+})
+
+test("检查结果错页时既不记已收录也不记已提交，同站下一页仍可提交", async () => {
+  const dir = fresh()
+  await seed(dir, [{ url: u(1) }, { url: u(2) }])
+  const result = await drain({ dir, env: {}, now: () => T0, noInspect: true, runDriver: async () => ({
+    exitCode: 0, results: { [u(1)]: { status: "url-mismatch" }, [u(2)]: { status: "requested" } }
+  }) })
+  assert.deepEqual(result.indexed, [])
+  assert.deepEqual(result.requested, [u(2)])
+  const st = loadState(dir)
+  assert.equal(st.entries[u(1)].status, "pending")
+  assert.equal(st.entries[u(1)].attempts, 0)
+  assert.equal(st.ledger.length, 1)
+  assert.equal(pendingOrder(st, T0, { eligibleOnly: true }).length, 0)
+  assert.equal(pendingOrder(st, T0 + H, { eligibleOnly: true }).length, 1)
 })

@@ -129,7 +129,7 @@ export async function cmdAdd(o, { dir = queueDir(), log = console.log, deps = {}
 }
 
 export function stopExitCode(summary, pendingLeft) {
-  if (summary.failed.length) return 1
+  if (summary.failed.length || summary.stopReason === "session-unavailable") return 1
   if (summary.status === "busy") return 2
   if (pendingLeft && ["window-full", "blocked:quota", "blocked:service-error", "quota", "service-error", "max-requests", "driver-crash", "driver-no-result"].includes(summary.stopReason)) return 2
   return 0
