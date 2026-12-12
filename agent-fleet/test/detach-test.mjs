@@ -120,12 +120,12 @@ function cliRun(args, extra={}) {
     p.once('error',reject);p.once('close',code=>r({code,stdout,stderr}));
   });
 }
-const state = id => JSON.parse(readFileSync(join(runs,`${id}.json`),'utf8'));
+const state = (id, dir = runs) => JSON.parse(readFileSync(join(dir,`${id}.json`),'utf8'));
 // Terminal-result checks must not race the supervisor's slot release.
 // Live wait/timeout and stopped-process scenarios still call the CLI directly.
-async function awaitRelease(id) {
+async function awaitRelease(id, dir = runs) {
   const deadline = Date.now() + 30_000;
-  while (!state(id).admissionReleased) {
+  while (!state(id, dir).admissionReleased) {
     assert(Date.now() < deadline, 'supervisor did not release ' + id);
     await sleep(30);
   }
@@ -133,7 +133,10 @@ async function awaitRelease(id) {
 async function launch(command='code', extra={}, prefix=[]) {
   const hasCodexTier = prefix.some(a => ['--terra','--simple','--sol','--luna','--astra'].includes(a));
   const args=command==='code' ? ['code','stub brief',...(hasCodexTier ? [] : ['--terra']),'--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
-  const start=Date.now();const out=await cliRun([...args,...prefix,'--detach','--no-wait'],extra);
+  // Report and resume fixtures only need a completed stub. Cases testing
+  // live behaviour (steer, heartbeat, stop) supply their own duration.
+  const start=Date.now();const out=await cliRun([...args,...prefix,'--detach','--no-wait'],
+    { FLEET_TEST_SLEEP: '0.1', ...extra });
   assert.equal(out.code,0,out.stderr);assert(Date.now()-start < launchTimeoutMs, 'launcher within configured time limit');
   const id=out.stdout.match(/runId: (.+)/)[1];
   assert(out.stdout.includes(`status: ${join(runs,`${id}.json`)}`));
@@ -150,16 +153,21 @@ function psReceipt(pids) {
 }
 function alive(pid) { try {process.kill(pid,0);return true;}catch{return false;} }
 
+async function waitForResult(id, spec = id) {
+  await awaitRelease(id);
+  return cliRun(['wait', spec]);
+}
+
 if (includes('launch')) {
 const fallbackPath = join(scratch, 'fallback-report.md');
 const fallbackId = await launch('code', {}, ['--review', '--report', fallbackPath]);
-const fallbackWait = await cliRun(['wait', fallbackId]);
+const fallbackWait = await waitForResult(fallbackId);
 assert.equal(fallbackWait.code, 0);
 assert.match(readFileSync(fallbackPath, 'utf8'), /stub completed/);
 assert.match(fallbackWait.stdout, /REPORT 由 result 回填/);
 writeFileSync(fallbackPath, 'existing report');
 const existingId = await launch('code', {}, ['--review', '--report', fallbackPath]);
-assert.equal((await cliRun(['wait', existingId])).code, 0);
+assert.equal((await waitForResult(existingId)).code, 0);
 assert.match(readFileSync(fallbackPath, 'utf8'), /^existing report[\s\S]*残留清单：/);
 const attachedPath = join(scratch, 'attached-report.md');
 const attachedResult = await cliRun(['code', 'test', '--terra', '--cwd', scratch, '--attach', '--review', '--report', attachedPath]);
@@ -167,29 +175,29 @@ assert.equal(attachedResult.code, 0, attachedResult.stderr);
 assert.match(readFileSync(attachedPath, 'utf8'), /stub completed/);
 assert.match(attachedResult.stdout, /REPORT 由 result 回填/);
 const code = await launch();
-assert.equal((await cliRun(['wait',code])).code,0);
+assert.equal((await waitForResult(code)).code,0);
 assert.equal(state(code).status,'done');assert.equal(state(code).brief.verdict,'ok');
 assert.match((await cliRun(['tail','--follow'])).stdout,/stub log/);
 assert.match((await cliRun(['status'])).stdout,/done/);
 const warning=await launch('code',{FLEET_FALLBACK_WARNING:'警告：Mini 不可达，已在 派单机 执行'});
-assert.equal((await cliRun(['wait',warning])).code,0);
+assert.equal((await waitForResult(warning)).code,0);
 assert.match(readFileSync(state(warning).resultPath,'utf8'), /警告：Mini 不可达/);
 const fail=await launch('code',{FLEET_TEST_EXIT:'1'});
-assert.equal((await cliRun(['wait',fail])).code,1);assert.equal(state(fail).status,'failed');
+assert.equal((await waitForResult(fail)).code,1);assert.equal(state(fail).status,'failed');
 const suspect=await launch('code',{},['--expect-changes']);
-assert.equal((await cliRun(['wait',suspect])).code,1);assert.equal(state(suspect).verdict,'suspect');
-const gateway=await launch('run');assert.equal((await cliRun(['wait','latest'])).code,0);
+assert.equal((await waitForResult(suspect)).code,1);assert.equal(state(suspect).verdict,'suspect');
+const gateway=await launch('run');assert.equal((await waitForResult(gateway, 'latest')).code,0);
 assert.equal(state(gateway).status,'done');
 const speaking=await launch('run',{FLEET_TEST_SLEEP:'3'});await sleep(500);
 assert.equal((await cliRun(['say',speaking,'hello gateway'])).code,0);
-assert.equal((await cliRun(['wait',speaking])).code,0);assert.match(readFileSync(state(speaking).logPath,'utf8'),/收到插话.*hello gateway/);
+assert.equal((await waitForResult(speaking)).code,0);assert.match(readFileSync(state(speaking).logPath,'utf8'),/收到插话.*hello gateway/);
 assert.equal((await cliRun(['resume',gateway,'continue','--models-config',cfg])).code,0);
 assert.match((await cliRun(['resume',code])).stderr,/Codex.*没有/);
 }
 
 if (includes('resume')) {
 const sessionId = await launch('code', { FLEET_TEST_SESSION:'detached-thread' }, ['--low','--review','--name','codex-continued','--report',join(scratch,'report.md')]);
-const sessionWait=await cliRun(['wait',sessionId]);
+const sessionWait=await waitForResult(sessionId);
 assert.equal(sessionWait.code,0);
 assert.match(sessionWait.stdout,/Codex：steer 0 次，resume 0 次/);
 assert.equal(state(sessionId).threadId,'detached-thread');
@@ -199,7 +207,7 @@ const resumeArgsPath=join(scratch,'resume-args');
 const continued=await cliRun(['resume',sessionId,'追加要求','--no-wait'],{FLEET_TEST_SESSION:'detached-thread',FLEET_TEST_ARGS:resumeArgsPath});
 assert.equal(continued.code,0,continued.stderr);
 const continuedId=continued.stdout.match(/runId: (.+)/)[1];
-assert.equal((await cliRun(['wait',continuedId])).code,0);
+assert.equal((await waitForResult(continuedId)).code,0);
 const continuedState=state(continuedId);
 assert.equal(continuedState.threadId,'detached-thread');
 assert.equal(continuedState.resumedFrom,sessionId);
@@ -212,13 +220,13 @@ assert(resumedArgs.includes('resume') && resumedArgs.includes('detached-thread')
 assert(resumedArgs.includes('danger-full-access') && resumedArgs.includes('model_reasoning_effort=low'));
 console.log('Codex CLI resume: preserved thread, low/review/name/report and metadata');
 const simpleId = await launch('code', { FLEET_TEST_SESSION:'simple-thread' }, ['--simple','--fast','--low','--name','simple-continued']);
-assert.equal((await cliRun(['wait',simpleId])).code,0);
+assert.equal((await waitForResult(simpleId)).code,0);
 assert.match(state(simpleId).model, /^gpt-[\d.]+-terra$/);
 const simpleArgsPath=join(scratch,'simple-resume-args');
 const simpleContinued=await cliRun(['resume',simpleId,'继续','--no-wait'], {FLEET_TEST_SESSION:'simple-thread',FLEET_TEST_ARGS:simpleArgsPath});
 assert.equal(simpleContinued.code,0,simpleContinued.stderr);
 const simpleContinuedId=simpleContinued.stdout.match(/runId: (.+)/)[1];
-assert.equal((await cliRun(['wait',simpleContinuedId])).code,0);
+assert.equal((await waitForResult(simpleContinuedId)).code,0);
 assert.match(state(simpleContinuedId).model, /^gpt-[\d.]+-terra$/);
 assert.equal(state(simpleContinuedId).simple,false);
 assert.equal(state(simpleContinuedId).terra,true);
@@ -239,7 +247,7 @@ const legacyTerraResumed = await cliRun(['resume', legacyTerraId, '继续', '--n
 assert.equal(legacyTerraResumed.code, 0, legacyTerraResumed.stderr);
 assert.doesNotMatch(legacyTerraResumed.stderr, /已停派.*改用 Sol/);
 const legacyTerraResumedId = legacyTerraResumed.stdout.match(/runId: (.+)/)[1];
-assert.equal((await cliRun(['wait', legacyTerraResumedId])).code, 0);
+assert.equal((await waitForResult(legacyTerraResumedId)).code, 0);
 assert.match(state(legacyTerraResumedId).model, /^gpt-[\d.]+-terra$/);
 assert.equal(state(legacyTerraResumedId).serviceTier, null);
 const legacyLunaId = 'legacy-luna-run';
@@ -249,7 +257,7 @@ const lunaContinued = await cliRun(['resume', legacyLunaId, '继续', '--no-wait
 assert.equal(lunaContinued.code, 0, lunaContinued.stderr);
 assert.match(lunaContinued.stderr, /已停派.*改用 Sol/);
 const lunaContinuedId = lunaContinued.stdout.match(/runId: (.+)/)[1];
-assert.equal((await cliRun(['wait', lunaContinuedId])).code, 0);
+assert.equal((await waitForResult(lunaContinuedId)).code, 0);
 assert.match(state(lunaContinuedId).model, /^gpt-[\d.]+-sol$/);
 assert.equal(state(lunaContinuedId).luna, false);
 assert.equal(state(lunaContinuedId).sol, true);
@@ -261,39 +269,39 @@ assert.equal(state(lunaContinuedId).tier, 'high');
 // 验证默认思考力度（用户定 2026-12-06）：Terra 默认 xhigh，Sol 默认 high，Astra 默认 high；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
 const solDefaultArgs = join(scratch, 'sol-default-args');
 const solDefaultId = await launch('code', { FLEET_TEST_ARGS: solDefaultArgs }, ['--sol', '--no-continue']);
-assert.equal((await cliRun(['wait', solDefaultId])).code, 0);
+assert.equal((await waitForResult(solDefaultId)).code, 0);
 assert.equal(state(solDefaultId).tier, 'high');
 assert(readFileSync(solDefaultArgs, 'utf8').includes('model_reasoning_effort=high'));
 const solLowArgs = join(scratch, 'sol-low-args');
 const solLowId = await launch('code', { FLEET_TEST_ARGS: solLowArgs }, ['--sol', '--low', '--no-continue']);
-assert.equal((await cliRun(['wait', solLowId])).code, 0);
+assert.equal((await waitForResult(solLowId)).code, 0);
 assert.equal(state(solLowId).tier, 'low');
 assert(readFileSync(solLowArgs, 'utf8').includes('model_reasoning_effort=low'));
 const solXhighArgs = join(scratch, 'sol-xhigh-args');
 const solXhighId = await launch('code', { FLEET_TEST_ARGS: solXhighArgs }, ['--sol', '--xhigh', '--no-continue']);
-assert.equal((await cliRun(['wait', solXhighId])).code, 0);
+assert.equal((await waitForResult(solXhighId)).code, 0);
 assert.equal(state(solXhighId).tier, 'xhigh');
 assert(readFileSync(solXhighArgs, 'utf8').includes('model_reasoning_effort=xhigh'));
 const solEnvArgs = join(scratch, 'sol-env-args');
 const solEnvId = await launch('code', { FLEET_TEST_ARGS: solEnvArgs, FLEET_CODEX_EFFORT: 'medium' }, ['--sol', '--no-continue']);
-assert.equal((await cliRun(['wait', solEnvId])).code, 0);
+assert.equal((await waitForResult(solEnvId)).code, 0);
 assert.equal(state(solEnvId).tier, 'medium');
 assert(readFileSync(solEnvArgs, 'utf8').includes('model_reasoning_effort=medium'));
 const terraDefaultArgs = join(scratch, 'terra-default-args');
 const terraDefaultId = await launch('code', { FLEET_TEST_ARGS: terraDefaultArgs }, ['--terra', '--no-continue']);
-assert.equal((await cliRun(['wait', terraDefaultId])).code, 0);
+assert.equal((await waitForResult(terraDefaultId)).code, 0);
 assert.equal(state(terraDefaultId).tier, 'xhigh');
 assert(readFileSync(terraDefaultArgs, 'utf8').includes('model_reasoning_effort=xhigh'));
 const terraHighArgs = join(scratch, 'terra-high-args');
 const terraHighId = await launch('code', { FLEET_TEST_ARGS: terraHighArgs }, ['--terra', '--high', '--no-continue']);
-assert.equal((await cliRun(['wait', terraHighId])).code, 0);
+assert.equal((await waitForResult(terraHighId)).code, 0);
 assert.equal(state(terraHighId).tier, 'high');
 assert(readFileSync(terraHighArgs, 'utf8').includes('model_reasoning_effort=high'));
 const astraDefaultArgs = join(scratch, 'astra-default-args');
 const previewGpt = await cliRun(['gpt', 'stub brief', '--cwd', scratch, '--no-continue', '--no-wait'], { FLEET_TEST_ARGS: astraDefaultArgs });
 assert.equal(previewGpt.code, 0, previewGpt.stderr);
 const astraDefaultId = previewGpt.stdout.match(/runId: (.+)/)[1];
-assert.equal((await cliRun(['wait', astraDefaultId])).code, 0);
+assert.equal((await waitForResult(astraDefaultId)).code, 0);
 assert.equal(state(astraDefaultId).tier, 'high');
 assert.match(state(astraDefaultId).model, /^gpt-[\d.]+-astra$/);
 assert.equal(state(astraDefaultId).astra, true);
@@ -301,12 +309,12 @@ assert(readFileSync(astraDefaultArgs, 'utf8').includes('model_reasoning_effort=h
 assert.equal((await cliRun(['code', 'x', '--luna', '--max'])).code, 1);
 assert.equal((await cliRun(['code', 'x', '--luna', '--simple'])).code, 1);
 const noFastId = await launch('code', { FLEET_TEST_SESSION:'no-fast-thread' }, ['--simple','--no-fast']);
-assert.equal((await cliRun(['wait',noFastId])).code,0);
+assert.equal((await waitForResult(noFastId)).code,0);
 const noFastArgsPath=join(scratch,'no-fast-resume-args');
 const noFastContinued=await cliRun(['resume',noFastId,'继续','--no-wait'], {FLEET_TEST_SESSION:'no-fast-thread',FLEET_TEST_ARGS:noFastArgsPath});
 assert.equal(noFastContinued.code,0,noFastContinued.stderr);
 const noFastContinuedId=noFastContinued.stdout.match(/runId: (.+)/)[1];
-assert.equal((await cliRun(['wait',noFastContinuedId])).code,0);
+assert.equal((await waitForResult(noFastContinuedId)).code,0);
 assert.match(state(noFastContinuedId).model, /^gpt-[\d.]+-terra$/);
 assert.equal(state(noFastContinuedId).serviceTier,null);
 assert(!readFileSync(noFastArgsPath,'utf8').includes('service_tier='));
@@ -327,8 +335,7 @@ await runnerReady(queuedPids);
 const queuedSay=await cliRun(['say',queued,'hello deferred exec']);
 assert.equal(queuedSay.code,0,queuedSay.stderr);
 assert.match(queuedSay.stdout,/已排队，当前轮结束后续会话/);
-await awaitRelease(queued);
-assert.equal((await cliRun(['wait',queued])).code,0);
+assert.equal((await waitForResult(queued)).code,0);
 assert.equal(state(queued).verdict,'ok');
 assert.equal(state(queued).brief.numTurns,2);
 assert.equal(readFileSync(queuedPrompts,'utf8').match(/hello deferred exec/g)?.length,1);
@@ -653,7 +660,12 @@ else {
     for(const mode of ['--attach','--no-wait']) {
       const resumed=await cliRun(['resume',readId,'continue',mode],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_SESSION:'priority-thread'});
       assert.equal(resumed.code,0,resumed.stderr);
-      if(mode==='--no-wait')assert.equal((await cliRun(['wait',resumed.stdout.match(/runId: (.+)/)[1]],{AGENT_FLEET_RUNS_DIR:queueRuns})).code,0);
+      if (mode === '--no-wait') {
+        const resumedId = resumed.stdout.match(/runId: (.+)/)[1];
+        await awaitRelease(resumedId, queueRuns);
+        const waited = await cliRun(['wait', resumedId], { AGENT_FLEET_RUNS_DIR: queueRuns });
+        assert.equal(waited.code, 0, waited.stderr);
+      }
     }
     release(full[0]);await until(()=>began(writingPatrol),'readonly does not block coding replacement');
     for(const id of [...full,...readers,writingPatrol])release(id);

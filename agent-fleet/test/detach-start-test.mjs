@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { launchDetached, supervise, readState, waitDetached } from '../src/detach.mjs';
+import { launchDetached, supervise, readState, waitDetached, listDetached } from '../src/detach.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -30,6 +30,20 @@ if (process.argv[2] === '__supervise') {
   process.env.AGENT_FLEET_RUNS_DIR = join(root, 'runs');
   mkdirSync(process.env.AGENT_FLEET_RUNS_DIR);
   process.env.FLEET_DETACH_START_TIMEOUT_MS = '100';
+  async function waitClosed(ids) {
+    // waitDetached sees the first terminal write, before slot release and the
+    // final log append. Keep the fixture alive through the last supervisor write.
+    const pending = new Set(ids);
+    const deadline = Date.now() + 10_000;
+    while (pending.size) {
+      for (const id of pending) {
+        if (existsSync(join(process.env.AGENT_FLEET_RUNS_DIR, id + '.closed'))) pending.delete(id);
+      }
+      if (!pending.size) break;
+      assert(Date.now() < deadline, 'supervisor cleanup did not finish: ' + [...pending].join(', '));
+      await sleep(20);
+    }
+  }
   try {
     const options = { cwd: root, model: 'gpt-test', noWait: true };
     process.env.MOCK_SLOW_START = '1';
@@ -57,6 +71,11 @@ if (process.argv[2] === '__supervise') {
       delete process.env.MOCK_GATE;
     }
     assert.equal(await waitDetached(first, { quiet: true, timeout: 30 }), 0);
+    // The rejected supervisor also releases its slot. All four must be
+    // finished before the stale-lock fixture takes exclusive ownership.
+    const previous = listDetached().map(record => record.runId);
+    assert.equal(previous.length, 4);
+    await waitClosed(previous);
     writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, '.queue-lock'), '', {flag:'wx'});
     const batch = await Promise.all(Array.from({length:20}, (_,i) =>
       launchDetached(self,['execute'],{...options,name:'concurrent-'+i})));
@@ -65,21 +84,14 @@ if (process.argv[2] === '__supervise') {
     const results = await Promise.all(batch.map(id => waitDetached(id,{quiet:true,timeout:120})));
     assert(results.every(code => code === 0));
     assert(batch.every(id => readState(id).status === 'done'));
-    // waitDetached sees the first terminal write, before slot release and the
-    // final log append. Keep the fixture alive through the last supervisor write.
-    const pending = new Set([slow, lost, first, ...batch]);
-    const deadline = Date.now() + 10_000;
-    while (pending.size) {
-      for (const id of pending) {
-        if (existsSync(join(process.env.AGENT_FLEET_RUNS_DIR, id + '.closed'))) pending.delete(id);
-      }
-      if (!pending.size) break;
-      assert(Date.now() < deadline, 'supervisor cleanup did not finish: ' + [...pending].join(', '));
-      await sleep(20);
-    }
+    await waitClosed(batch);
     console.log('PASS 20 concurrent detached launches, durable receipts and terminal results');
     console.log('PASS slow startup, lost IPC, durable ready and queue rejection');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+  } catch (error) {
+    // A cleanup error must not replace the original assertion failure.
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'launch and cleanup failed'); }
+    throw error;
   }
+  rmSync(root, { recursive: true, force: true });
 }
