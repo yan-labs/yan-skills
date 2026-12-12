@@ -388,17 +388,15 @@ export function quotaHit(text) {
  *  不用双引号插值——避免 URL / 文案里出现 `$`、反引号被 shell 展开。 */
 export function shq(s) { return `'${String(s).replace(/'/g, "'\\''")}'` }
 
-/**
- * 搜索框自动完成建议项匹配：精确文本优先，找不到再退化成包含匹配；都没有
- * 返回 -1。跟 `submitUrlInSearchBox()` 注入到页面里的匹配逻辑是同一个算法
- * （那份是浏览器内联版，两边手动保持同步，改一边记得改另一边）。
- */
+/** 只允许完整网址匹配。历史记录可以带文字标签，不能把较长的旧网址当作新网址。 */
 export function findExactThenIncludesMatch(candidateTexts, want) {
-  const norm = (s) => String(s ?? "").trim()
-  const target = norm(want)
-  const exact = candidateTexts.findIndex((t) => norm(t) === target)
+  const target = want.trim()
+  const exact = candidateTexts.findIndex(t => t.trim() === target)
   if (exact !== -1) return exact
-  return candidateTexts.findIndex((t) => norm(t).includes(target))
+  return candidateTexts.findIndex(t => {
+    const urls = t.match(/https?:\/\/\S+/g)
+    return urls?.length === 1 && urls[0] === target
+  })
 }
 
 /**
@@ -466,6 +464,8 @@ const SEARCH_BOX_SELECTOR = "form[role=search] input[role=combobox]"
 /** 每个 GSC 页面顶部都有「检查 <domain> 中的任何网址」搜索框，是本脚本驱动
  *  「网址检查」的唯一入口——深链方案已被证伪，见文件头说明。 */
 class SessionUnavailable extends Error {}
+class ResourceMismatch extends Error {}
+class InspectionMismatch extends Error {}
 
 // 只在 Google 登录页推进唯一的现有账号或浏览器已自动填好的步骤。
 // 不读取或返回表单内容，不猜多个账号，不处理验证码及授权确认。
@@ -491,11 +491,14 @@ export function ensureSearchBoxReady(baseUrl, {
 } = {}) {
   const expected = new URL(baseUrl).searchParams.get("resource_id")
   const ready = () => {
+    let result
     try {
       wait(SEARCH_BOX_SELECTOR, 20000)
-      return evaluate(`return location.origin === 'https://search.google.com' &&
-        new URL(location.href).searchParams.get('resource_id') === ${JSON.stringify(expected)} ? 'OK' : 'MISSING'`) === "OK"
+      result = evaluate(`if (location.origin !== 'https://search.google.com') return 'MISSING'
+        return new URL(location.href).searchParams.get('resource_id') === ${JSON.stringify(expected)} ? 'OK' : 'PROPERTY_MISMATCH'`)
     } catch { return false }
+    if (result === "PROPERTY_MISMATCH") throw new ResourceMismatch("GSC 资源不匹配，本轮跳过该资源")
+    return result === "OK"
   }
   try {
     navigate(baseUrl)
@@ -506,7 +509,7 @@ export function ensureSearchBoxReady(baseUrl, {
     // 重新打开原资源，复用已恢复的 Google 会话，同时处理浏览器短暂断连。
     navigate(baseUrl)
     if (ready()) return
-  } catch { /* 只上报固定原因，不把登录页或浏览器输出写入日志 */ }
+  } catch (e) { if (e instanceof ResourceMismatch) throw e }
   throw new SessionUnavailable("GSC 登录或浏览器未恢复")
 }
 
@@ -566,9 +569,8 @@ function findAndClickOption(url, timeoutMs) {
       const want=${JSON.stringify(url)};
       document.querySelectorAll('[data-rankup-target]').forEach(e=>e.removeAttribute('data-rankup-target'));
       const opts=[...document.querySelectorAll('[role=option]')].filter(e=>e.offsetParent);
-      const norm=e=>(e.innerText||e.textContent||'').trim();
-      let el=opts.find(e=>norm(e)===want);
-      if(!el) el=opts.find(e=>norm(e).includes(want));
+      const match=(${findExactThenIncludesMatch.toString()});
+      const el=opts[match(opts.map(e=>e.innerText||e.textContent||''),want)];
       if(!el) return 'NOT_FOUND';
       el.setAttribute('data-rankup-target','1');
       return 'OK';`
@@ -603,6 +605,17 @@ function submitUrlInSearchBox(url, optionTimeoutMs = 6000) {
     settle(1)
     clickSearchSubmitButton()
   }
+}
+
+// 2026-12-12 实测：结果页的搜索框已清空，正文还有其他网址。只认当前可见的检查标题。
+export function requireInspectionTarget(url, resource, evaluate = evalJs) {
+  const matches = evaluate(`
+    const titles = [...document.querySelectorAll('span.PuCZwf')].filter(e => e.getClientRects().length)
+    return location.origin === 'https://search.google.com' && location.pathname.includes('/inspect') &&
+      new URL(location.href).searchParams.get('resource_id') === ${JSON.stringify(resource)} &&
+      titles.length === 1 && titles[0].innerText.trim() === ${JSON.stringify(url)} ? 'MATCH' : 'MISMATCH'
+  `)
+  if (matches !== "MATCH") throw new InspectionMismatch("检查结果网址不匹配")
 }
 
 /**
@@ -860,6 +873,7 @@ async function main() {
       }
 
       if (verdict === "indexed" && !requestIndexed) {
+        requireInspectionTarget(url, property)
         console.log(`  已收录，跳过（不占配额）`)
         results.push({ url, status: "indexed" })
         state.urls[url] = { status: "indexed", checkedAt: new Date().toISOString() }
@@ -876,6 +890,7 @@ async function main() {
       let outcome = null
       let outcomeText = ""
       for (const attempt of [1, 2]) {
+        requireInspectionTarget(url, property)
         const clicked = stampAndClick(wanted("requestButton"))
         if (!clicked) {
           const s = scene(`url-${String(i + 1).padStart(2, "0")}-button-not-found`, { url })
@@ -932,7 +947,13 @@ async function main() {
       state.urls[url] = { status: "failed", checkedAt: new Date().toISOString(), error: "request-result-timeout" }
       persist()
     } catch (e) {
-      if (e instanceof SessionUnavailable) throw e
+      if (e instanceof SessionUnavailable || e instanceof ResourceMismatch) throw e
+      if (e instanceof InspectionMismatch) {
+        results.push({ url, status: "url-mismatch" })
+        state.urls[url] = { status: "url-mismatch", checkedAt: new Date().toISOString() }
+        persist()
+        continue
+      }
       const s = scene(`url-${String(i + 1).padStart(2, "0")}-error`, { url, error: e.message })
       console.error(`  ✗ ${e.message}`)
       results.push({ url, status: "failed", reason: "exception", error: e.message, scene: s.files })
@@ -982,9 +1003,9 @@ if (await invokedAsScript()) {
   const worker = verifyWorkerToken(process.env)
   try { await main() }
   catch (e) {
-    if (!(e instanceof SessionUnavailable)) throw e
+    if (!(e instanceof SessionUnavailable || e instanceof ResourceMismatch)) throw e
     console.error(e.message)
-    process.exitCode = 3
+    process.exitCode = e instanceof ResourceMismatch ? 4 : 3
   } finally {
     if (worker && !keepSession) { try { cli("close") } catch { /* 会话已关 */ } }
   }

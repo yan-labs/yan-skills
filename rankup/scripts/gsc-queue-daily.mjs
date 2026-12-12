@@ -50,6 +50,9 @@ export async function runDaily({ env = process.env, dryRun = false, drainFn = dr
   }
   const after = queueSnapshot(dir, Date.now(), env)
   const reason = result.stopReason === "session-unavailable" ? "GSC 登录或浏览器未恢复，下次重试" : result.stopReason
+  for (const [code, message] of [["property-mismatch", "资源不匹配，已跳过该站"], ["url-mismatch", "检查结果网址不匹配，已保留待办"]]) {
+    if (result.failed.some(f => f.error === code)) report(message)
+  }
   report(`${reason}，提交 ${result.requested.length}，已收录 ${result.indexed.length}，失败 ${result.failed.length}，待办 ${before.pending.length} → ${after.pending.length}，剩余名额 ${after.stats.remaining}`)
   return result.failed.length || ["session-unavailable", "driver-crash", "driver-no-result", "guard"].includes(result.stopReason) ? 1 : 0
 }

@@ -419,6 +419,11 @@ export function applyChunkResults(st, chunk, res, tApply, { env = process.env, s
     } else if (r.status === "indexed") {
       e.status = "indexed"; e.indexedAt = iso(tApply); e.updatedAt = iso(tApply)
       summary.indexed.push(e.url)
+    } else if (r.status === "url-mismatch") {
+      e.lastError = "url-mismatch"
+      e.updatedAt = iso(tApply)
+      e.nextAttemptAt = iso(tApply + DEFAULTS.retryBackoffMin * 60_000)
+      summary.failed.push({ url: e.url, error: e.lastError })
     } else if (r.status === "quota-stopped") {
       e.lastError = "quota"; e.updatedAt = iso(tApply)
       st.gate = { blockedUntil: iso(quotaBlockUntil(st, tApply, { env })), reason: "quota", setAt: iso(tApply), by: e.url }
@@ -434,7 +439,7 @@ export function applyChunkResults(st, chunk, res, tApply, { env = process.env, s
   }
   // 浏览器登录态故障属于整机，不能耗尽每个 URL 的重试次数。
   if (res.exitCode === 3) stop ??= "session-unavailable"
-  else if (res.crashed && processed.size === 0) {
+  else if (res.exitCode !== 4 && res.crashed && processed.size === 0) {
     for (const c of chunk) { const e = st.entries[c.url]; if (e?.status === "pending") { recordFailure(e, res.crashed, tApply); summary.failed.push({ url: e.url, error: e.lastError }) } }
     stop = stop ?? "driver-crash"
   }
@@ -485,6 +490,7 @@ export async function drain(opts = {}) {
   const heartbeat = setInterval(() => lock.touch(), 30_000)
   heartbeat.unref?.()
   const runId = `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`
+  const skippedProperties = new Set()
   let inspectFailures = 0
   let inspectOff = false
 
@@ -533,7 +539,7 @@ export async function drain(opts = {}) {
         if (env.GSC_QUEUE_SCHEDULED !== "1") await prunePass()
         break
       }
-      const order = pendingOrder(snap, t, { eligibleOnly: true, env })
+      const order = pendingOrder(snap, t, { eligibleOnly: true, env }).filter(e => !skippedProperties.has(e.property))
       if (!order.length) { summary.stopReason = "queue-empty"; break }
 
       // 取一块：按站轮流，同一资源连续的最多 slots 条（浏览器一次只服务一个资源）
@@ -561,6 +567,12 @@ export async function drain(opts = {}) {
       const tApply = now()
       const stop = await withState(dir, (st) => applyChunkResults(st, chunk, res, tApply, { env, summary }))
       if (stop) { summary.stopReason = stop; break }
+      if (res.exitCode === 4) {
+        skippedProperties.add(prop)
+        summary.failed.push({ url: chunk.find(e => !res.results?.[e.url])?.url ?? chunk[0].url, error: "property-mismatch" })
+        log("  GSC 资源不匹配，本轮跳过该资源，保留待办")
+        continue
+      }
       if (!Object.keys(res.results ?? {}).length) { summary.stopReason = "driver-no-result"; break } // 一条结果都没有，别原地打转
     }
   } finally {
@@ -658,9 +670,9 @@ export function createDefaultDriver({ env = process.env, log = () => {}, extraAr
     clearTimeout(killer)
     process.removeListener("SIGINT", onSignal)
     process.removeListener("SIGTERM", onSignal)
-    if (timedOut || signal || ![0, 1, 2, 3].includes(code)) closeBrowserSession(sessionName)
+    if (timedOut || signal || ![0, 1, 2, 3, 4].includes(code)) closeBrowserSession(sessionName)
     const results = readResults()
-    const crashed = Object.keys(results).length === 0 && (![0, 2, 3].includes(code) ? `worker 退出码 ${code ?? signal}${timedOut ? "（超时被杀）" : ""}` : null)
+    const crashed = Object.keys(results).length === 0 && (![0, 2, 3, 4].includes(code) ? `worker 退出码 ${code ?? signal}${timedOut ? "（超时被杀）" : ""}` : null)
     log(`  worker 结束：退出码 ${code ?? signal}，拿到 ${Object.keys(results).length}/${urls.length} 条结果`)
     return { results, exitCode: code, crashed }
   }
