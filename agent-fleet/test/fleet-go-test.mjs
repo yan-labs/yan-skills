@@ -866,7 +866,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     const review = run(['new','review-default','--to','gpt','--review','--goal','x','--dry-run']);
     assert.equal(review.status, 0);
-    assert(review.stderr.includes('--terra') && review.stderr.includes('--review') && !review.stderr.includes('--fast'));
+    assert(review.stderr.includes('--astra') && review.stderr.includes('--review') && !review.stderr.includes('--fast'));
     const reviewTerra = run(['new','review-terra','--to','gpt','--terra','--review','--goal','x','--dry-run']);
     assert.equal(reviewTerra.status, 0);
     assert.doesNotMatch(reviewTerra.stderr, /已停派 Terra，改用 Sol/);
@@ -877,7 +877,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert(!history().at(-1).args.includes('--simple') && !history().at(-1).args.includes('--terra') && !history().at(-1).args.includes('--fast') && !history().at(-1).args.includes('--no-fast'));
     reset();
     assert.equal(run(['relaunch','simple-mode','--to','gpt']).status, 7);
-    assert(history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--fast'));
+    assert(history().at(-1).args.includes('--astra') && !history().at(-1).args.includes('--fast'));
   });
   test('默认 Astra、已停派 Luna 升 Sol、旧任务迁移及互斥', () => {
     const dir=path.slice(0,path.lastIndexOf('/'));
