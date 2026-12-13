@@ -511,6 +511,15 @@ export async function registerQueue(rec, warn = console.error) {
   }
 }
 const quotaScript = fileURLToPath(new URL('./codex_quota.py', import.meta.url));
+export function readCodexQuotaSnapshot() {
+  try { return read(join(runsDir(), 'codex-quota.json')); } catch { return null; }
+}
+export function isCodexQuotaLimited(quota, now = Date.now()) {
+  if (!quota) return false;
+  if (quota.resetsAt && quota.resetsAt * 1000 <= now) return false;
+  const quotaLimit = process.env.FLEET_CODEX_QUOTA_LIMIT || (process.env.FLEET_STRICT === '1' ? '90' : '');
+  return quota.usedPercent >= 100 || Boolean(quotaLimit && quota.usedPercent > Number(quotaLimit));
+}
 function readCodexQuota() {
   const path = join(runsDir(), 'codex-quota.json');
   const cached = read(path);
@@ -537,15 +546,13 @@ export function desktopBusy(row, rows) {
 }
 export async function acquireSlot(id) {
   const pending = queueRecord(id);
-  const quota = pending?.state === 'queued' && /^gpt-/.test(pending.model) ? readCodexQuota() : null;
+  const quota = pending?.state === 'queued' ? readCodexQuota() : null;
   return locked(() => withProcessSnapshot(() => {
     const rows = refreshedRows(), row = rows.find(r => r.runId === id);
     if (!row || row.state !== 'queued') return row?.state === 'running';
     const dep = row.after && dependency(rows, row.after);
     if (dep && live.has(dep.state)) return false;
-    const quotaLimit = process.env.FLEET_CODEX_QUOTA_LIMIT || (process.env.FLEET_STRICT === '1' ? '90' : '');
-    const quotaLimited = quota && (!quota.resetsAt || quota.resetsAt * 1000 > Date.now()) &&
-      (quota.usedPercent >= 100 || (quotaLimit && quota.usedPercent > Number(quotaLimit)));
+    const quotaLimited = isCodexQuotaLimited(quota);
     if (/^gpt-/.test(row.model) && quotaLimited) return false;
     if (desktopBusy(row, rows)) return false;
     if (row.readonly) { row.state = 'running'; row.startedAt ??= Date.now(); write(row); return true; }
@@ -594,6 +601,7 @@ export async function setSlotState(id, state) {
     const row = queueRecord(id);
     if (!row) return;
     row.state = state;
+    if (state === 'queued') row.queuedAt = Date.now();
     if (!live.has(state)) row.finishedAt = Date.now();
     write(row);
   });
@@ -618,7 +626,7 @@ export async function releaseParentSlot(id = process.env.FLEET_SLOT_RUN_ID || pr
       if (!row || row.state !== 'waiting') return false;
       row.waiters = row.waiters.filter(w => w.token !== token && isRecordedProcessAlive(w.pid, w.command));
       if (row.waiters.length) { write(row); return false; }
-      row.state = 'queued'; write(row); return true;
+      row.state = 'queued'; row.queuedAt = Date.now(); write(row); return true;
     });
     if (resume) for (let attempt = 0; !(await acquireSlot(id)); attempt++) {
       if (queueRecord(id)?.state !== 'queued') break;

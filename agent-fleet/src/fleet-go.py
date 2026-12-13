@@ -1443,14 +1443,20 @@ def quota_fallback(target, review, original):
     if stopped and not codex.is_auto:
         return None
     exhausted = bool(stopped and codex.is_auto)
+    resets_text = None
     try:
         quota = read_quota(Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs'))
-        exhausted |= float(quota['usedPercent']) >= 100 and float(quota['resetsAt']) > time.time()
+        if quota and float(quota['usedPercent']) >= 100 and float(quota['resetsAt']) > time.time():
+            exhausted = True
+            resets_text = datetime.datetime.fromtimestamp(float(quota['resetsAt'])).astimezone().isoformat(timespec='minutes')
     except (OSError, ValueError, TypeError, KeyError):
         pass
     if not exhausted:
         return None
-    print('提示：Codex 订阅额度显示已耗尽，按点名继续派发。', file=sys.stderr)
+    if not resets_text and stopped and codex.until_raw and codex.until_raw != order.NO_LIMIT:
+        resets_text = codex.until_raw
+    until_hint = f'（等 Codex 额度到 {resets_text}）' if resets_text else ''
+    print(f'提示：Codex 订阅额度显示已耗尽{until_hint}，按点名继续派发（启动后将排队等额度或改道）。', file=sys.stderr)
     return None
 
 

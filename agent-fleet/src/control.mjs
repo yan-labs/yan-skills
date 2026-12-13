@@ -5,7 +5,7 @@ import { isCodexModel } from './model-family.mjs';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { detachedState, listDetached, readState, reconcileDetached, resolveDetached, stopDetached } from './detach.mjs';
 import { runsDir } from './progress.mjs';
-import { queueRecord } from './queue.mjs';
+import { isCodexQuotaLimited, queueRecord, readCodexQuotaSnapshot } from './queue.mjs';
 import { appendInbox, deferMessage } from './inbox.mjs';
 import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
 import {
@@ -37,8 +37,34 @@ export function collectStatus({ cwd, onDetached, active = false, reconcile = tru
   return withProcessSnapshot(() => scanStatus({ cwd, onDetached, active, reconcile }));
 }
 
+export const CODEX_QUOTA_WAIT_HINT_MS = 30 * 60_000;
+
+function formatLocalMinute(epochSeconds) {
+  const n = Number(epochSeconds);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const d = new Date(n * 1000);
+  const pad = v => String(v).padStart(2, '0');
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absOff = Math.abs(offsetMin);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}${sign}${pad(Math.floor(absOff / 60))}:${pad(absOff % 60)}`;
+}
+
+export function codexQuotaWaitHint(row, { quota = readCodexQuotaSnapshot(), queuedAt, now = Date.now() } = {}) {
+  if (row?.state !== 'queued' || !/^gpt-/.test(String(row.model || ''))) return null;
+  if (!isCodexQuotaLimited(quota, now)) return null;
+  const since = Number.isFinite(Number(queuedAt)) ? Number(queuedAt)
+    : Number.isFinite(Number(row.queuedAt)) ? Number(row.queuedAt)
+    : Date.parse(row.startedAt ?? '');
+  if (!Number.isFinite(since) || now - since < CODEX_QUOTA_WAIT_HINT_MS) return null;
+  const until = formatLocalMinute(quota.resetsAt);
+  return until ? `等 Codex 额度到 ${until}` : '等 Codex 额度重置';
+}
+
 function scanStatus({ cwd, onDetached, active, reconcile }) {
   const rows = [];
+  let codexQuota;
+  const getCodexQuota = () => (codexQuota === undefined ? (codexQuota = readCodexQuotaSnapshot()) : codexQuota);
   const filenames = existsSync(runsDir()) ? readdirSync(runsDir()) : [];
   const detached = listDetached({ indexed: true, active, filenames });
   onDetached?.(detached);
@@ -51,7 +77,11 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
     const state = detachedState(rec);
     const live = ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state);
     if (!live && (active || Date.now() - Date.parse(rec.finishedAt) > 86_400_000)) continue;
-    rows.push({ ...rec, status: state, state, duration: formatDuration(rec.startedAt, rec.finishedAt) });
+    const qRow = state === 'queued' ? queueRecord(rec.runId) : null;
+    const codexQuotaWait = state === 'queued'
+      ? codexQuotaWaitHint({ state, model: rec.model, startedAt: rec.startedAt }, { quota: getCodexQuota(), queuedAt: qRow?.queuedAt ?? qRow?.createdAt })
+      : null;
+    rows.push({ ...rec, status: state, state, duration: formatDuration(rec.startedAt, rec.finishedAt), ...(codexQuotaWait ? { codexQuotaWait } : {}) });
   }
   const detachedIds = new Set(detached.map(d => d.runId));
   for (const listed of pidRecords) {
@@ -70,6 +100,10 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
       const log = rec.logPath && existsSync(rec.logPath) ? readFileSync(rec.logPath, 'utf8') : '';
       state = rec.verdict ? rec.verdict === 'ok' ? 'done' : 'failed' : /^\[agent-fleet[^\]]*\] done error\b/m.test(log) ? 'failed' : 'done';
     }
+    const slotRow = state === 'queued' && rec.slotRunId ? queueRecord(rec.slotRunId) : null;
+    const codexQuotaWait = state === 'queued'
+      ? codexQuotaWaitHint({ state, model: rec.model, startedAt: rec.startedAt }, { quota: getCodexQuota(), queuedAt: slotRow?.queuedAt ?? slotRow?.createdAt })
+      : null;
     rows.push({
       runId: rec.runId,
       name: rec.name ?? null, reportPath: rec.reportPath ?? null, heartbeatAt: rec.heartbeatAt ?? null, status: state,
@@ -82,6 +116,7 @@ function scanStatus({ cwd, onDetached, active, reconcile }) {
       logPath: rec.logPath ?? null,
       activeMs: rec.activeMs, waitMs: rec.waitMs, pollCount: rec.pollCount,
       ...(rec.agyQueue ? { agyQueue: rec.agyQueue } : {}),
+      ...(codexQuotaWait ? { codexQuotaWait } : {}),
       ...(isCodexModel(rec.model) ? { backend: rec.backend, threadId: rec.threadId, sessionId: rec.sessionId,
         steerCount: rec.steerCount, resumeCount: rec.resumeCount, fallbacks: rec.fallbacks,
         low: rec.low, high: rec.high, xhigh: rec.xhigh, max: rec.max, terra: rec.terra, simple: rec.simple, sol: rec.sol, luna: rec.luna, astra: rec.astra, serviceTier: rec.serviceTier, review: rec.review, resumedFrom: rec.resumedFrom } : {}),
@@ -117,7 +152,9 @@ export function formatStatusHuman(rows) {
   const lines = rows.map((r) => {
     const queueHint = r.state === 'queued' && r.agyQueue?.waiting
       ? `  排队=agy席位满(${r.agyQueue.limit}/${r.agyQueue.limit})`
-      : '';
+      : r.state === 'queued' && r.codexQuotaWait
+        ? `  排队=${r.codexQuotaWait}`
+        : '';
     const elapsed = r.state === 'parked' ? `总计${r.duration}  ${r.parkSummary || '本轮等待时间未知'}` : r.duration;
     const line = `${r.runId}  ${r.name ?? '(无短名)'}  ${r.model}  ${r.state}  ${elapsed}  cwd=${r.cwd}  report=${r.reportPath ?? '(无)'}  最后心跳=${r.heartbeatAt ?? '(无)'}${queueHint}`;
     if (r.state !== 'abnormal' && !r.abnormalExit) return line;
