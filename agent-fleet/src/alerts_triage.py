@@ -106,8 +106,15 @@ def log(*a):
     print("[alert-triage]", *a, file=sys.stderr, flush=True)
 
 
-def run_cmd(args, input_text=None, timeout=60):
-    return subprocess.run(args, input=input_text, text=True, capture_output=True, timeout=timeout)
+def run_cmd(args, input_text=None, timeout=60, env=None):
+    return subprocess.run(args, input=input_text, text=True, capture_output=True, timeout=timeout, env=env)
+
+
+def detached_env():
+    """Environment for tasks that must outlive the caller. The Actions runner ends every job with "Cleaning up
+    orphan processes" and kills whatever still carries its RUNNER_TRACKING_ID, which killed the dispatched triage
+    task seconds after it started; a task launched without that marker is left alone."""
+    return {k: v for k, v in os.environ.items() if k != "RUNNER_TRACKING_ID"}
 
 
 def gh_api(path, method="GET", data=None, paginate=False):
@@ -813,7 +820,7 @@ def fleet_dispatch(name, alert, brief, money, drill):
     cmd = ["fleet-go", "new", name, "--to", "gemini", "--model", "apily-neon", "--xhigh", "--no-wait", "--no-ambition", "--scene", "alerts",
            "--project", str(NEXTSPACE), "--auth", "local-commit", "--action", "只读/改代码/本地提交/推送", "--type", "ops",
            "--goal", goal, "--body", "-"]
-    r = run_cmd(cmd, brief, timeout=180)
+    r = run_cmd(cmd, brief, timeout=180, env=detached_env())
     out = (r.stdout or "") + (r.stderr or "")
     log("fleet-go new rc=%d" % r.returncode)
     m = re.search(r"\d{4}-\d\d-\d\dT[\d-]+Z-detach-[0-9a-f]+", out)

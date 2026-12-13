@@ -41,3 +41,4 @@
 - 状态文件 `~/.agent-fleet/alerts/triage-state.json`（派单记录、每张单的跟踪状态、ETag），锁 `triage.lock`；`fleet alerts triage state` 查看。
 - runner 日志 `~/Library/Logs/actions.runner.next-space-alerts.macmini-alert-triage/`；watcher 日志 `~/.agent-fleet/alerts/watch.log`。
 - 标签：`fleet alerts triage labels` 创建 `triage:*` 与 `needs-owner`；`handling:*` 在认领时按需创建。
+- 坑：Actions runner 每个 job 结束都会「Cleaning up orphan processes」，杀掉所有带 `RUNNER_TRACKING_ID` 环境变量的进程。事件触发路径派出的分诊单曾因此在 job 结束的瞬间被杀（派单 3 秒后 `failed`）。`fleet_dispatch` 现在用去掉该变量的环境启动 `fleet-go new`；以后在这条路径里再起任何要比 job 活得久的进程，都要这样做。

@@ -409,6 +409,31 @@ class TriageTest(unittest.TestCase):
         finally:
             T.gh_api = real
 
+    def test_dispatch_drops_the_actions_runner_tracking_marker(self):
+        seen = {}
+
+        def fake_run(args, input_text=None, timeout=60, env=None):
+            seen["env"] = env
+            return type("R", (), {"returncode": 0, "stdout": "run 2026-12-13T17-39-31-708Z-detach-fb092987 started", "stderr": ""})()
+        real_run, real_env = T.run_cmd, dict(os.environ)
+        try:
+            T.run_cmd = fake_run
+            os.environ["RUNNER_TRACKING_ID"] = "github_abc"
+            os.environ["PATH"] = real_env.get("PATH", "")
+            alert = T.parse_alert(dict(self.issue_for_dispatch()))
+            run_id = T.fleet_dispatch("alert9-x", alert, "brief", False, True)
+        finally:
+            T.run_cmd = real_run
+            os.environ.clear()
+            os.environ.update(real_env)
+        self.assertEqual(run_id, "2026-12-13T17-39-31-708Z-detach-fb092987")
+        self.assertNotIn("RUNNER_TRACKING_ID", seen["env"])
+        self.assertIn("PATH", seen["env"])
+
+    def issue_for_dispatch(self):
+        self.hub.add_issue(9, labels=["env:test"], product="kollab", env="test", check="drill/x")
+        return self.hub.issues[9]
+
 
 if __name__ == "__main__":
     unittest.main()
