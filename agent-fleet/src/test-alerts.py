@@ -25,11 +25,13 @@ class FleetAlertsTest(unittest.TestCase):
             self.assertEqual(alerts.main(["claim","12","--run","fix-apily"]),0)
             status.assert_called_once_with(12,"investigating")
             self.assertIn("负责单: fix-apily",gh.call_args.args)
+            self.assertIn("handling:fix-apily",[x for c in gh.call_args_list for x in c.args])
 
     def test_close_with_merged_pr(self):
         url="https://github.com/yan-labs/api-platform/pull/123"
-        with patch.object(alerts,"gh",return_value=json.dumps({"state":"MERGED","mergedAt":"2026-12-09","url":url})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
+        with patch.object(alerts,"gh",return_value=json.dumps({"state":"MERGED","mergedAt":"2026-12-09","url":url})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"release_claims") as release, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
             self.assertEqual(alerts.main(["close","12","--pr",url,"--evidence","health=200"]),0)
+            release.assert_called_once_with(12)
             status.assert_called_once_with(12,"closed")
             self.assertIn("Merged PR: "+url,gh.call_args.args[-1])
 

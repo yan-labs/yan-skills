@@ -83,6 +83,15 @@ def onboard_product(a):
     print("Required request headers: User-Agent: "+CLIENT_UA+"; Authorization: Bearer <private product key>; Content-Type: application/json")
     print("Example: curl --fail-with-body -X POST "+config["url"]+"/v1/ingest/generic -H 'User-Agent: "+CLIENT_UA+"' -H \"Authorization: Bearer $ALERT_HUB_TOKEN\" -H 'Content-Type: application/json' --data-binary @event.json")
 
+def release_claims(number):
+    """Drop handling:* and triage:claimed labels once the alert is closed (best effort)."""
+    try:
+        labels=[x["name"] for x in api(API+"/issues/"+str(number))["labels"]]
+        stale=[x for x in labels if x.startswith("handling:") or x=="triage:claimed"]
+        if stale: api(API+"/issues/"+str(number),"PATCH",{"labels":[x for x in labels if x not in stale]})
+    except (subprocess.CalledProcessError,KeyError,TypeError,ValueError,OSError):
+        pass
+
 def merged_pr(url):
     if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+",url):
         raise ValueError("invalid PR URL")
@@ -90,9 +99,20 @@ def merged_pr(url):
     if pr["state"]!="MERGED" or not pr["mergedAt"]: raise ValueError("PR not merged")
     return pr
 
+def triage_main(argv):
+    """fleet alerts triage run|watch|labels|state: automatic triage (see alerts_triage.py)."""
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("alerts_triage",Path(__file__).with_name("alerts_triage.py"))
+    mod=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.main(argv)
+
 def main(argv=None):
+    raw=sys.argv[1:] if argv is None else list(argv)
+    if raw and raw[0]=="triage": return triage_main(raw[1:])
     p=argparse.ArgumentParser(prog="fleet alerts")
     sub=p.add_subparsers(dest="action",required=True)
+    sub.add_parser("triage",help="automatic triage: run N | watch | labels | state (fleet alerts triage --help)")
     ls=sub.add_parser("list")
     ls.add_argument("--status",choices=["open","closed","all"],default="open")
     ls.add_argument("--product")
@@ -129,6 +149,10 @@ def main(argv=None):
             if issue["state"]!="OPEN": raise ValueError("issue not open")
             status(a.id,"investigating")
             gh("issue","edit",str(a.id),"--repo",REPO,"--add-assignee","@me")
+            # Convention shared with automatic triage: handling:<run> tells everyone else to step aside.
+            label=("handling:"+a.run)[:50]
+            gh("label","create",label,"--repo",REPO,"--color","fef2c0","--description","有人或某个任务正在处理这张告警；冒号后是单名","--force")
+            gh("issue","edit",str(a.id),"--repo",REPO,"--add-label",label)
             gh("issue","comment",str(a.id),"--repo",REPO,"--body","负责单: "+a.run)
 
         elif a.action=="fixed":
@@ -152,6 +176,7 @@ def main(argv=None):
                 pr=merged_pr(a.pr)
                 note=(note+"\nMerged PR: "+pr["url"]).strip()
             status(a.id,"closed")
+            release_claims(a.id)
             args=["issue","close",str(a.id),"--repo",REPO]
             if note: args += ["--comment",note]
             gh(*args)
