@@ -457,6 +457,17 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     let networkRetries = 0;
     for (let turn = 0; ; turn++) {
       if (stopping()) { failed = true; break; }
+      // 上一回合里执行者已按 brief 把隔离工作区清掉（合并后 prune）：无处再起新回合。
+      // 不拦的话 spawn 的 cwd 不存在，Node 报的是误导性的 "spawn python3 ENOENT"，已做完的单被标成 failed。
+      if (turn > 0 && !existsSync(cwd)) {
+        progress.log(`[agy] 工作区已被执行者清除（${cwd}），不再起新回合`);
+        const undelivered = oneLine(redactEvidence([nextPrompt, pendingSay].filter(Boolean).join(' '))).slice(0, 600);
+        stdout = `${stdout}\n\n[fleet] 后续回合未执行（工作区已被执行者清除），待投递内容：${undelivered}`.trim();
+        pendingSay = null;
+        failed = exitCode !== 0;
+        if (failed) stderr = `${stderr}\n工作目录已不存在：${cwd}`.trim();
+        break;
+      }
       const args = buildAgyArgs({ prompt: nextPrompt, agent, handoff, effort, model: explicitModel, sessionId: resume ? sessionId : null });
       let turnRaw = '', turnPlain = '', lineBuf = '', errLineBuf = '', turnErr = '';
       const activeTools = new Set();
@@ -575,7 +586,12 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           errLineBuf = lines.pop() ?? '';
           for (const line of lines) handleErrLine(line);
         });
-        child.once('error', error => { clearIdleTimers(); resolveOutcome({ error, idleTimedOut }); });
+        child.once('error', error => {
+          clearIdleTimers();
+          // cwd 不存在时 Node 也报 "spawn <命令> ENOENT"，点名缺失的目录，免得被当成命令找不到。
+          if (error.code === 'ENOENT' && !existsSync(cwd)) error.message = `agy 工作目录不存在：${cwd}（${error.message}）`;
+          resolveOutcome({ error, idleTimedOut });
+        });
         child.once('close', (code, signal) => { clearIdleTimers(); resolveOutcome({ code, signal, idleTimedOut }); });
       });
       if (agent && lineBuf) handleLine(lineBuf);

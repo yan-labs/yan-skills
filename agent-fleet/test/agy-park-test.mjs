@@ -518,6 +518,54 @@ else emit({event:'result',result:{conversation_id:sid,status:'SUCCESS',response:
   assert.match(readFileSync(state.logPath,'utf8'),/连续中断/);
 });
 
+test('agy does not start a follow-up turn in a workspace the executor already removed', { timeout: 30000 }, async t => {
+  // 复现：执行者收尾时按 brief 把隔离工作区 prune 掉，同时还有一条待投递的插话（resume 接管旧棒时会带来持久消息）。
+  // 以前插话回合 spawn 的 cwd 已不存在，Node 报误导性的 "spawn python3 ENOENT"，把已完成的单标成 failed。
+  const f = createFixture(t, `
+const sid = 'cccccccc-cccc-cccc-cccc-cccccccccccc';
+const workspace = path.join(cwd, 'workspace');
+emit({ event: 'init', conversation_id: sid });
+if (step === 1) {
+  fs.writeFileSync(path.join(cwd, 'turn1-started'), '1');
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && !fs.existsSync(path.join(cwd, 'say-sent'))) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+  }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+  fs.rmSync(workspace, { recursive: true, force: true });
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '已完成并清理了工作区' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`);
+  const workspace = join(f.cwd, 'workspace');
+  mkdirSync(workspace);
+  const id = await f.start('工作区被清除后还有插话', ['--cwd', workspace]);
+  await f.until(() => existsSync(join(f.cwd, 'turn1-started')), 'turn 1 started');
+  await f.cliRun(['say', id, 'LATE_SAY_AFTER_PRUNE']);
+  writeFileSync(join(f.cwd, 'say-sent'), '1');
+  const state = await f.terminal(id, 'done');
+  assert.equal(f.trace().length, 1);
+  assert.equal(existsSync(workspace), false);
+  const log = readFileSync(join(f.runs, `${id}.log`), 'utf8');
+  assert.match(log, /工作区已被执行者清除/);
+  assert.doesNotMatch(log, /ENOENT/);
+  const result = readFileSync(join(f.runs, `${id}.result.md`), 'utf8');
+  assert.match(result, /已完成并清理了工作区/);
+  assert.match(result, /后续回合未执行[\s\S]*LATE_SAY_AFTER_PRUNE/);
+  assert.equal(state.status, 'done');
+});
+
+test('agy spawn failure in a missing workspace names the missing directory instead of the interpreter', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `emit({ event: 'result', result: { conversation_id: 'dddddddd-dddd-dddd-dddd-dddddddddddd', status: 'SUCCESS', response: 'unreachable' } });`);
+  const missing = join(f.cwd, 'never-created');
+  const id = await f.start('工作目录一开始就不存在', ['--cwd', missing]);
+  await f.terminal(id, 'failed');
+  assert.equal(f.trace().length, 0);
+  const log = readFileSync(join(f.runs, `${id}.log`), 'utf8');
+  assert.match(log, /工作目录不存在[^\n]*never-created/);
+});
+
 test('agy manual resume keeps agent mode, model and conversation', async t => {
   const f = createFixture(t, `
 emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-111111111111',status:'SUCCESS',response:'ok'}});
