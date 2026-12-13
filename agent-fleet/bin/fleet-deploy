@@ -134,7 +134,7 @@ def prepare(repo, commit):
 
 def prune(current):
     # A running supervisor or worker identifies its resolved release in ps.
-    processes = subprocess.check_output(["ps", "-Aww", "-o", "command="], text=True)
+    processes = subprocess.check_output(["ps", "-Aww", "-o", "command="], text=True, errors="replace")
     for entry in RUNTIME.iterdir():
         if not RELEASE.fullmatch(entry.name) or entry.is_symlink() or not (entry / ".fleet-release").is_file():
             continue
