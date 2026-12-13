@@ -275,8 +275,10 @@ def reports_mentioning(number, now, minutes=QUIET_MIN):
 
 
 # ---------------------------------------------------------------- gates
-def claim_reasons(alert, comments, runs, now, ours_names=()):
-    """Everything that says somebody else already owns this alert (empty list = free to take)."""
+def claim_reasons(alert, comments, runs, now, ours_names=(), explicit_request=False):
+    """Everything that says somebody else already owns this alert (empty list = free to take).
+    With explicit_request (someone added triage:run) only labels and assignees count: recent comments, reports and
+    run mentions usually come from whoever just asked, and the shared gh login makes them indistinguishable."""
     reasons = []
     for label in alert["labels"]:
         if label.startswith("handling:") and label[len("handling:"):] not in ours_names:
@@ -285,6 +287,8 @@ def claim_reasons(alert, comments, runs, now, ours_names=()):
         reasons.append("标签 %s（不是本机自动分诊单打的）" % L_CLAIMED)
     if alert["assignees"]:
         reasons.append("已指派给 %s（fleet alerts claim）" % ",".join(alert["assignees"]))
+    if explicit_request:
+        return reasons
     for r in runs_mentioning(alert["number"], runs, ours_names):
         reasons.append("在途 fleet 单 %s（brief 里写了这张告警）" % r.get("name"))
     for p in reports_mentioning(alert["number"], now):
@@ -634,7 +638,7 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             return observe_only(hub, alert, comments, gen, dry_run, state, now)
 
         ours = {d["name"] for d in state.open_dispatches(issue=number)}
-        reasons = claim_reasons(alert, comments, runs, now, ours)
+        reasons = claim_reasons(alert, comments, runs, now, ours, explicit_request=(event == "labeled"))
         if ours and not reasons and not force:
             track(state, number, gen, "taken", now)
             return Outcome(kind="skip", reason="our own task is already on it")

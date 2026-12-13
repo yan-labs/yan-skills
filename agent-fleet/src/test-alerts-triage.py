@@ -184,6 +184,15 @@ class TriageTest(unittest.TestCase):
                                          {"user": {"login": "someone"}, "body": "旧评论", "created_at": "2026-12-13T15:00:00Z"}])
         self.assertEqual(self.go(32)["kind"], "dispatch")
 
+
+    def test_explicit_run_label_ignores_recent_chatter_but_not_claims(self):
+        self.hub.add_issue(33, comments=[{"user": {"login": "yan-labs"}, "body": "刚评论", "created_at": "2026-12-13T16:59:00Z"}], labels=["triage:run"])
+        self.assertEqual(self.go(33, event="reopened")["kind"], "yield")
+        self.hub.add_issue(34, comments=[{"user": {"login": "yan-labs"}, "body": "刚评论", "created_at": "2026-12-13T16:59:00Z"}], labels=["triage:run"])
+        self.assertEqual(self.go(34, event="labeled")["kind"], "dispatch")
+        self.hub.add_issue(35, labels=["triage:run", "handling:someone"])
+        self.assertEqual(self.go(35, event="labeled")["kind"], "yield")
+
     # dedupe, capacity -------------------------------------------
     def test_same_code_only_one_task_per_30_minutes(self):
         self.hub.add_issue(40, check="BIN-1006")
