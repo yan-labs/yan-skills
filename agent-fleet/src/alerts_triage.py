@@ -654,7 +654,7 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         owner, cands, roll = deploy_link(alert, runs, roll, at)
         deploy = {"owner": owner, "candidates": cands, "rollouts": roll}
         money, drill = is_money(alert), is_drill(alert)
-        if owner and L_RULED_OUT not in alert["labels"] and not drill:
+        if owner and L_RULED_OUT not in alert["labels"]:
             res = forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run, state, now, say_fn, key)
             if res is not None:
                 return res
