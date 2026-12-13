@@ -26,6 +26,12 @@
 3. 涉及钱、删数据、生产库删行、权限、花钱：只读定因，评论结论，打 `needs-owner`，不动手。
 4. 同一张告警的分诊单失败（`failed` 或 `stopped`）两次就停手，打 `needs-owner`。失败后会在 30 分钟后重派一次。
 
+## 告警分两层（用户 2026-12-14 定）
+
+- 飞书卡片只给人看，只推严重的（整体不可用、影响用户的 critical、数据库磁盘 ≥95% 这类紧急线）；`next-space/alerts` 的 issue 是完整数据层，所有异常都进，info 和 warning 也建单，用 `severity:*`、`product:*`、`env:*` 标签区分。
+- 自动分诊和 15 分钟巡检只读 issue 层，不读飞书卡片。所以自动分诊对所有严重度的新单、重开单一视同仁地走判断顺序；区别只在 brief：它会带上严重度，info 和非生产的 warning 走轻量处理（只读确认还在不在发生，已恢复或噪声带证据关单，不为它们开 PR，除非根因是告警口径或发送端写错了）。
+- 发送端不自己按严重度丢事件，不绕开 hub 直发飞书（唯一例外：hub 自身挂了时的 `alert_platform_heartbeat.py`）；影响用户的异常必须报 critical。
+
 ## 认领约定（主会话和所有任务都要守）
 
 处理告警前给单子打 `handling:<你的单名>`，做完去掉。`fleet alerts claim N --run 单名` 会一次完成：状态改调查中、指派、打 `handling:<单名>`、写「负责单」评论；`fleet alerts close` 关单时会去掉 `handling:*` 和 `triage:claimed`。标签名最多 50 个字符，单名过长会被截断。

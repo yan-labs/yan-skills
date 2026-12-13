@@ -144,6 +144,7 @@ def parse_alert(issue):
         "url": issue.get("html_url") or "https://github.com/%s/issues/%s" % (REPO, issue["number"]),
         "title": issue.get("title", ""),
         "labels": labels,
+        "severity": next((l.split(":", 1)[1] for l in labels if l.startswith("severity:")), "warning"),
         "assignees": [a["login"] for a in issue.get("assignees", [])],
         "product": fields["Product"].lower(),
         "env": fields["Environment"].lower(),
@@ -156,6 +157,9 @@ def parse_alert(issue):
         "created_at": parse_ts(issue.get("created_at")),
         "body": issue.get("body") or "",
     }
+
+
+SEVERITY_TEXT = {"critical": "宕机或影响用户，飞书会推卡片", "outage": "整体不可用，飞书会推卡片", "warning": "异常但不影响用户，只在告警单里", "info": "仅记录，只在告警单里"}
 
 
 def alert_code(check):
@@ -551,9 +555,13 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill):
              "- 产品与环境：%s / %s；检查名：%s；首次出现 %s UTC，最近 %s UTC，累计 %s 次" % (
                  alert["product"], alert["env"], alert["check"],
                  iso(alert["first_seen"]) if alert["first_seen"] else "?", iso(alert["last_seen"]) if alert["last_seen"] else "?", alert["occurrences"] or "?"),
+             "- 严重度：%s（%s）" % (alert["severity"], SEVERITY_TEXT.get(alert["severity"], "按标签理解")),
              "- 来源给的诊断数字：%s" % (alert["diagnosis"] or "无"),
              "- 产品代码仓：%s（允许读写，但改代码只在它的独立 worktree 里做，先读该仓 AGENTS.md，流程按 nextspace 的 `.rankup/infra/dev-workflow.md`）" % repo,
              "- 这是第 %d 次自动处理（同一张告警失败 2 次就停手，交给人）。" % attempt, ""]
+    lines += ["- 分层说明：飞书卡片只推严重的（critical，以及影响用户的告警），给人看；告警单是完整数据层，info 和 warning 也都在这里。你读的是这一层，不要去找飞书卡片。", ""]
+    if alert["severity"] == "info" or (alert["severity"] == "warning" and alert["env"] != "prod"):
+        lines += ["- 低级别告警（info，或非生产的 warning）按轻量办法处理：只读确认现在还在不在发生；已恢复、重复或明显噪声就带实测证据关单；仍在发生就评论一句结论，不为它开 PR，除非查明根因就是告警口径或发送端代码写错了。", ""]
     if money:
         lines += ["- 涉钱告警：只读定因，不改任何业务数据，不关单，评论写清结论后打 `needs-owner`。", ""]
     if drill:

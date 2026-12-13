@@ -185,6 +185,19 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(self.go(32)["kind"], "dispatch")
 
 
+    def test_brief_carries_severity_and_the_two_layer_rule(self):
+        self.hub.add_issue(80, check="BIN-1006", labels=["severity:info", "env:test"], env="test")
+        self.go(80)
+        brief = self.dispatched[0]["brief"]
+        self.assertIn("严重度：info", brief)
+        self.assertIn("告警单是完整数据层", brief)
+        self.assertIn("低级别告警", brief)
+        self.hub.add_issue(81, check="BIN-1007", labels=["severity:critical"])
+        self.go(81)
+        brief = self.dispatched[-1]["brief"]
+        self.assertIn("严重度：critical", brief)
+        self.assertNotIn("低级别告警（info", brief)
+
     def test_explicit_run_label_ignores_recent_chatter_but_not_claims(self):
         self.hub.add_issue(33, comments=[{"user": {"login": "yan-labs"}, "body": "刚评论", "created_at": "2026-12-13T16:59:00Z"}], labels=["triage:run"])
         self.assertEqual(self.go(33, event="reopened")["kind"], "yield")
