@@ -361,6 +361,54 @@ class TriageTest(unittest.TestCase):
         T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
         self.assertEqual(calls[-1], (101, "reopened"))
 
+    def test_fallback_watch_stays_out_while_the_runner_is_online(self):
+        class WHub(FakeHub):
+            online = True
+            listed = 0
+
+            def runner_online(self):
+                return self.online
+
+            def list_open(self, etag=None):
+                self.listed += 1
+                return [x for x in self.issues.values() if x["state"] == "open"], "etag-1", True
+        hub = WHub()
+        hub.add_issue(100)
+        calls = []
+        triage = lambda n, ev: calls.append((n, ev)) or T.Outcome(kind="dispatch")
+        # runner online: the cycle is skipped before any GitHub issue read and nothing is triaged
+        self.assertEqual(T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True), [])
+        self.assertEqual((hub.listed, calls), (0, []))
+        self.assertIn("fallback_skipped_at", self.state.data)
+        # runner offline: the fallback baselines, then picks up a new alert
+        hub.online = False
+        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True)
+        hub.add_issue(101)
+        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True)
+        self.assertEqual(calls, [(101, "opened")])
+        # without the flag the old behaviour is unchanged even when the runner is online
+        hub.online = True
+        hub.add_issue(102)
+        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
+        self.assertEqual(calls[-1], (102, "opened"))
+
+    def test_runner_online_reads_status_and_label_and_fails_open(self):
+        real = T.gh_api
+        try:
+            payload = {"runners": [{"status": "online", "labels": [{"name": "self-hosted"}, {"name": "other"}]},
+                                   {"status": "offline", "labels": [{"name": T.RUNNER_LABEL}]}]}
+            T.gh_api = lambda *a, **k: payload
+            self.assertFalse(T.Hub().runner_online())  # online runner lacks the label, labelled runner is offline
+            payload["runners"][1]["status"] = "online"
+            self.assertTrue(T.Hub().runner_online())
+
+            def boom(*a, **k):
+                raise RuntimeError("network down")
+            T.gh_api = boom
+            self.assertFalse(T.Hub().runner_online())  # unreadable status means offline, so the fallback keeps working
+        finally:
+            T.gh_api = real
+
 
 if __name__ == "__main__":
     unittest.main()

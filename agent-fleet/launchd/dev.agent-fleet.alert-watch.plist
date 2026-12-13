@@ -8,7 +8,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>while true; do /ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet alerts triage watch --once || true; sleep 30; done</string>
+    <string>while true; do /ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet alerts triage watch --once --fallback || true; sleep 300; done</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

@@ -4,8 +4,8 @@
 One idempotent entry point (`fleet alerts triage N`) is fed by two triggers:
   * the GitHub Actions workflow `alert-triage.yml` (self-hosted runner on this Mac mini), which fires on
     issue opened/reopened and on the manual `triage:run` label;
-  * `fleet alerts watch`, a conditional-GET (ETag) watcher kept as a compensation path while the runner
-    cannot reach GitHub Actions' token hosts through the home proxy.
+  * `fleet alerts triage watch --once --fallback`, a conditional-GET (ETag) watcher kept as a low-frequency fallback:
+    it does nothing while the runner is online and only covers the time the runner is offline.
 Both end in `triage_issue`, which applies the gates in order (claim, per-code dedupe, capacity, deploy link)
 and then dispatches at most one Apily Neon task with `fleet-go new`.
 """
@@ -25,6 +25,8 @@ import urllib.request
 from pathlib import Path
 
 REPO = "next-space/alerts"
+RUNNER_LABEL = "alert-triage-mini"
+FALLBACK_INTERVAL = 300  # seconds between fallback cycles (the launchd loop sleeps this long)
 HOME = Path.home()
 RUNS_DIR = Path(os.environ.get("AGENT_FLEET_RUNS_DIR") or HOME / ".agent-fleet/runs")
 REPORTS_DIR = Path(os.environ.get("ALERT_TRIAGE_REPORTS_DIR") or HOME / ".agent-fleet/reports")
@@ -504,6 +506,16 @@ class Hub:
         if r.returncode and "already exists" not in (r.stderr or ""):
             log("label create:", (r.stderr or "")[:120])
 
+    def runner_online(self):
+        """True when a self-hosted runner carrying RUNNER_LABEL reports online. Any error counts as offline."""
+        try:
+            data = gh_api("repos/%s/actions/runners" % REPO) or {}
+        except Exception as e:
+            log("runner status unreadable, treating as offline:", str(e)[:120])
+            return False
+        return any(r.get("status") == "online" and RUNNER_LABEL in [l.get("name") for l in r.get("labels", [])]
+                   for r in data.get("runners", []))
+
     def list_open(self, etag=None):
         """Conditional GET of open issues. Returns (issues, etag, changed)."""
         tok = run_cmd(["gh", "auth", "token"]).stdout.strip()
@@ -857,10 +869,15 @@ def reconcile(state, hub, now, dry_run=False):
 
 
 # ---------------------------------------------------------------- watcher (compensation path)
-def watch_once(hub=None, state=None, now=None, triage=None):
+def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offline=False):
     hub = hub or Hub()
     state = state or State()
     now = now or now_utc()
+    if only_if_runner_offline and hub.runner_online():
+        # The Actions runner is up and handles opened/reopened/labeled events itself; stay out of its way.
+        with state.locked():
+            state.data["fallback_skipped_at"] = iso(now)
+        return []
     triage = triage or (lambda n, ev: triage_issue(n, event=ev, hub=hub, state=state))
     with state.locked():
         etag = state.data.get("etag")
@@ -913,11 +930,11 @@ def watch_once(hub=None, state=None, now=None, triage=None):
     return results
 
 
-def watch_loop(interval):
-    log("watching %s every %ds" % (REPO, interval))
+def watch_loop(interval, only_if_runner_offline=False):
+    log("watching %s every %ds%s" % (REPO, interval, " (only while the runner is offline)" if only_if_runner_offline else ""))
     while True:
         try:
-            for n, ev, out in watch_once():
+            for n, ev, out in watch_once(only_if_runner_offline=only_if_runner_offline):
                 log("#%d %s -> %s" % (n, ev, out.get("kind")))
         except Exception as e:
             log("watch cycle error:", e)
@@ -940,8 +957,9 @@ def main(argv=None):
     t.add_argument("--force", action="store_true", help="ignore claim, dedupe, capacity and the already-triaged marker")
     t.add_argument("--dry-run", action="store_true")
     w = sub.add_parser("watch", help="conditional-GET watcher; --once for a single cycle")
-    w.add_argument("--interval", type=int, default=30)
+    w.add_argument("--interval", type=int, default=FALLBACK_INTERVAL)
     w.add_argument("--once", action="store_true")
+    w.add_argument("--fallback", action="store_true", help="only act while the Actions runner is offline (skip a cycle when it is online)")
     sub.add_parser("labels", help="create the triage labels")
     s = sub.add_parser("state", help="print dispatch state")
     a = p.parse_args(argv)
@@ -954,10 +972,10 @@ def main(argv=None):
         return 1 if out.get("kind") == "error" else 0
     if a.cmd == "watch":
         if a.once:
-            for n, ev, out in watch_once():
+            for n, ev, out in watch_once(only_if_runner_offline=a.fallback):
                 print("#%d %s -> %s" % (n, ev, out.get("kind")))
             return 0
-        watch_loop(a.interval)
+        watch_loop(a.interval, only_if_runner_offline=a.fallback)
     if a.cmd == "labels":
         ensure_labels()
     if a.cmd == "state":

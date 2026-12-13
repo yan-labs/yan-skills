@@ -5,7 +5,7 @@
 ## 怎么被触发
 
 - **事件触发（主路径）**：`next-space/alerts` 的 `.github/workflows/alert-triage.yml` 在 issue `opened`、`reopened`，或有人给单子打 `triage:run` 标签时，交给 Mini 上的自托管 runner（标签 `alert-triage-mini`，目录 `~/actions-runner-alerts`，launchd 服务 `actions.runner.next-space-alerts.macmini-alert-triage`），runner 只做一件事：`fleet alerts triage run <编号> --event <事件>`。runner 主动连 GitHub，不开入站端口。
-- **补偿触发**：launchd `dev.yan.agent-fleet.alert-watch` 每 30 秒跑一次 `fleet alerts triage watch --once`（条件请求，没变化时 GitHub 回 304，不耗额度；每轮都是新进程，`fleet-deploy` 发新版后自动生效，不用重启）。它只在 runner 连不上 GitHub Actions 时补位：Mini 走家庭路由器代理，路由把 `*.actions.githubusercontent.com` 的令牌主机转到了不通的节点时，runner 会一直离线。两条路径调用同一个幂等命令，同时触发也只会处理一次。
+- **兜底触发**：launchd `dev.yan.agent-fleet.alert-watch` 每 5 分钟跑一次 `fleet alerts triage watch --once --fallback`（每轮都是新进程，`fleet-deploy` 发新版后自动生效，不用重启）。每轮先读 GitHub 上 runner 的状态：runner 在线就整轮跳过（事件触发已经在管，状态文件里记 `fallback_skipped_at`）；runner 离线或状态读不到，才用条件请求（没变化时 GitHub 回 304，不耗额度）看新开、重开单和 `triage:run` 标签。两条路径调用同一个幂等命令，同时触发也只会处理一次。runner 曾因 Mini 走家庭路由器代理、令牌主机 `*.actions.githubusercontent.com` 落到不通的节点而长期离线；2026-12-14 起路由规则 `DOMAIN-SUFFIX,actions.githubusercontent.com,AI`（`home-rules` 的 `manual-rules.add`）把它转到 AI 组，runner 已在线。再离线时先查这条规则和 AI 组当前节点。
 - 手动：`fleet alerts triage run N [--force] [--dry-run]`；给单子打 `triage:run` 标签等同手动触发（处理后标签自动去掉）。
 
 ## 判断顺序（每一步命中就停）
