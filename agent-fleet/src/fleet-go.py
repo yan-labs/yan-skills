@@ -4125,11 +4125,27 @@ def main():
                 elapsed = f"总计{elapsed} {r.get('parkSummary') or '本轮等待时间未知'}"
                 if r.get('parkWarning'):
                     elapsed += f" ⚠ {r['parkWarning']}"
-            print(f"{warning}{r['runId'][-16:]} {r.get('status', '?')} {elapsed} {Path(r.get('briefPath') or r.get('name') or '?').name} {r.get('model', '?')} {r.get('location', 'local')}")
+            orphan_hint = f" ⚠ 孤儿作业={len(r['orphanJobs'])}" if r.get('orphanJobs') else ''
+            print(f"{warning}{r['runId'][-16:]} {r.get('status', '?')} {elapsed} {Path(r.get('briefPath') or r.get('name') or '?').name} {r.get('model', '?')} {r.get('location', 'local')}{orphan_hint}")
             if warning:
                 print('请用 fleet wait ' + r['runId'] + ' 挂上通知。')
         if not rows:
             print('没有符合筛选条件的任务。')
+        if folder.is_dir() and any(folder.glob('*.job.json')):
+            watch_script = Path(__file__).resolve().parent.parent / 'bin' / 'fleet-watch.py'
+            if watch_script.is_file():
+                try:
+                    import runpy
+                    orphans = runpy.run_path(str(watch_script))['find_orphan_jobs'](folder)
+                except Exception:
+                    orphans = []
+                if orphans:
+                    print('【孤儿后台作业（父单已结束、作业仍在跑）】')
+                    for o in orphans:
+                        age = f"{int(o['ageMs'] // 1000)}s" if isinstance(o.get('ageMs'), (int, float)) else '?'
+                        parent = f"{o['parentName']}({o['parentRunId']}, {o['parentStatus']})" if o.get('parentName') else f"{o['parentRunId']}({o['parentStatus']})"
+                        cmd = f"  cmd={o['command']}" if o.get('command') else ''
+                        print(f"{o['jobId']}  pid={o.get('pid') or '?'}  父单={parent}  运行={age}{cmd}")
 
 
 if __name__ == '__main__':

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -378,7 +379,11 @@ def patrol(db, root, now, reviews=None):
             facts.update(evidence=evidence, nextReviewAt=due, reviewRequired=review_required,
                          reusedAt=reviewed, review=verdict, inputTokens=input_tokens)
             rows.append(facts)
-    return {'rows': rows, 'reviewBatch': [row['runId'] for row in rows if row['reviewRequired']]}
+    return {
+        'rows': rows,
+        'reviewBatch': [row['runId'] for row in rows if row['reviewRequired']],
+        'orphanJobs': find_orphan_jobs(root, now),
+    }
 
 
 def wake_legacy_review_parks(db, root, now):
@@ -760,6 +765,477 @@ def wake_legacy_job_parks(db, root, now):
             f.write(json.dumps(msg, ensure_ascii=False) + '\n')
 
 
+RUN_TERMINAL = {'done', 'failed', 'stopped', 'blocked', 'cancelled', 'canceled', 'timeout'}
+
+
+def _extract_job_ids(condition):
+    if not isinstance(condition, str) or not condition:
+        return []
+    if condition.startswith('job:'):
+        job_id = condition[4:]
+        return [job_id] if (RUN_ID.fullmatch(job_id) and job_id not in ('.', '..')) else []
+    if condition.startswith('all:') or condition.startswith('any:'):
+        try:
+            children = json.loads(condition[4:])
+        except ValueError:
+            return []
+        if not isinstance(children, list):
+            return []
+        seen = []
+        for child in children:
+            for jid in _extract_job_ids(child):
+                if jid not in seen:
+                    seen.append(jid)
+        return seen
+    return []
+
+
+def _ps_command(pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return ''
+    try:
+        return subprocess.run(
+            ['/bin/ps', '-ww', '-o', 'command=', '-p', str(pid)],
+            capture_output=True, text=True, errors='replace', timeout=2,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ''
+
+
+def _ps_pgid(pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    try:
+        out = subprocess.run(
+            ['/bin/ps', '-o', 'pgid=', '-p', str(pid)],
+            capture_output=True, text=True, errors='replace', timeout=2,
+        ).stdout.strip()
+        pgid = int(out)
+        return pgid if pgid > 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _collect_descendants(root_pid):
+    try:
+        out = subprocess.run(
+            ['/bin/ps', '-ax', '-o', 'pid=,ppid='],
+            capture_output=True, text=True, errors='replace', timeout=2,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
+    desc = []
+    stack = list(children.get(root_pid, ()))
+    seen = set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen or pid == root_pid:
+            continue
+        seen.add(pid)
+        desc.append(pid)
+        stack.extend(children.get(pid, ()))
+    return desc
+
+
+def _verify_job_wrapper_cmd(job_id, pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    cmd = _ps_command(pid)
+    return bool(cmd and '--job' in cmd and job_id in cmd)
+
+
+def _is_job_child_verified_alive(rec):
+    pid = rec.get('childPid')
+    expected = rec.get('childCommand')
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(expected, str) or not expected:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return _ps_command(pid) == expected
+
+
+def _same_host_and_boot(rec):
+    host = current_host()
+    if rec.get('host') and (not host or rec.get('host') != host):
+        return False
+    boot_at = current_boot_at()
+    rec_boot = rec.get('bootAt')
+    if _is_valid_boot_at(rec_boot) and _is_valid_boot_at(boot_at) and abs(rec_boot - boot_at) > 2:
+        return False
+    return True
+
+
+def _is_job_process_alive(job_id, rec):
+    if not isinstance(rec, dict) or not _same_host_and_boot(rec):
+        return False
+    if _verify_job_wrapper_cmd(job_id, rec.get('pid')):
+        return True
+    if _is_job_child_verified_alive(rec):
+        return True
+    return False
+
+
+def _find_archived_record(root, filename):
+    parent = root.parent
+    try:
+        dirs = sorted(
+            (d for d in parent.iterdir() if d.is_dir() and d.name.startswith('runs-archive-')),
+            key=lambda d: d.name,
+            reverse=True,
+        )
+    except OSError:
+        return {}
+    for arch in dirs:
+        candidate = arch / filename
+        if candidate.is_file():
+            return record(candidate)
+    return {}
+
+
+def _has_live_successor(root, run_id, entries=None):
+    cur = run_id
+    seen = set()
+    while isinstance(cur, str) and RUN_ID.fullmatch(cur) and cur not in ('.', '..') and cur not in seen:
+        seen.add(cur)
+        st = record(root / f'{cur}.json')
+        if not st:
+            break
+        if cur != run_id and st.get('status') in ('running', 'queued', 'parked', 'waiting'):
+            if record_alive(st.get('pid'), st.get('command')) or record_alive(st.get('childPid'), st.get('childCommand')):
+                return True
+        cur = st.get('successorRunId')
+    if entries is None:
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            entries = []
+    for entry in entries:
+        name = entry.name
+        if not name.endswith('.adopted.json') or name.startswith('.'):
+            continue
+        adopter = name[:-len('.adopted.json')]
+        if adopter == run_id or not RUN_ID.fullmatch(adopter) or adopter in ('.', '..'):
+            continue
+        st = record(root / f'{adopter}.json')
+        if not (st and st.get('status') in ('running', 'queued', 'parked', 'waiting') and
+                (record_alive(st.get('pid'), st.get('command')) or record_alive(st.get('childPid'), st.get('childCommand')))):
+            continue
+        # Walk adoption chain from adopter
+        stack = [adopter]
+        visited = set()
+        while stack:
+            node = stack.pop()
+            if node in visited:
+                continue
+            visited.add(node)
+            if node == run_id:
+                return True
+            adopted = record(root / f'{node}.adopted.json').get('runs')
+            if isinstance(adopted, list):
+                stack.extend(r for r in adopted if isinstance(r, str) and RUN_ID.fullmatch(r) and r not in ('.', '..'))
+    return False
+
+
+def parent_terminal_info(root, run_id, include_archive=True, entries=None):
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id) or run_id in ('.', '..'):
+        return None
+    state = record(root / f'{run_id}.json')
+    if not state and include_archive:
+        state = _find_archived_record(root, f'{run_id}.json')
+    if state.get('detach') or isinstance(state.get('status'), str):
+        if _has_live_successor(root, run_id, entries=entries):
+            return None
+        status = state.get('status')
+        if status in RUN_TERMINAL:
+            return {
+                'runId': run_id,
+                'name': state.get('name'),
+                'status': status,
+                'finishedAt': state.get('finishedAt'),
+                'cwd': state.get('cwd'),
+            }
+        if (status == 'running' and state.get('pid')
+                and not record_alive(state.get('pid'), state.get('command'))
+                and not record_alive(state.get('childPid'), state.get('childCommand'))):
+            return {
+                'runId': run_id,
+                'name': state.get('name'),
+                'status': 'dead',
+                'finishedAt': state.get('heartbeatAt'),
+                'cwd': state.get('cwd'),
+            }
+        return None
+    queue = record(root / f'{run_id}.queue.json')
+    if isinstance(queue.get('state'), str):
+        qstate = queue.get('state')
+        if qstate in RUN_TERMINAL:
+            fin = queue.get('finishedAt')
+            fin_iso = datetime.fromtimestamp(fin / 1000.0, tz=ZoneInfo('UTC')).isoformat().replace('+00:00', 'Z') if isinstance(fin, (int, float)) else None
+            return {'runId': run_id, 'name': queue.get('name'), 'status': qstate, 'finishedAt': fin_iso, 'cwd': queue.get('cwd')}
+        if queue.get('pid') and not record_alive(queue.get('pid'), queue.get('command')):
+            return {'runId': run_id, 'name': queue.get('name'), 'status': 'dead', 'finishedAt': None, 'cwd': queue.get('cwd')}
+        return None
+    pid_rec = record(root / f'{run_id}.pid.json')
+    if not pid_rec and include_archive:
+        pid_rec = _find_archived_record(root, f'{run_id}.pid.json')
+    if pid_rec:
+        if pid_rec.get('finished') is True:
+            verdict = pid_rec.get('verdict')
+            status = 'done' if verdict == 'ok' else ('stopped' if verdict == 'stopped' else 'failed')
+            return {'runId': run_id, 'name': pid_rec.get('name'), 'status': status, 'finishedAt': pid_rec.get('finishedAt'), 'cwd': pid_rec.get('cwd')}
+        if pid_rec.get('pid') and not record_alive(pid_rec.get('pid'), pid_rec.get('command')):
+            return {'runId': run_id, 'name': pid_rec.get('name'), 'status': 'dead', 'finishedAt': pid_rec.get('heartbeatAt'), 'cwd': pid_rec.get('cwd')}
+        return None
+    return None
+
+
+def find_orphan_jobs(root, now=None):
+    if now is None:
+        now = time.time()
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return []
+    live_jobs = []
+    for entry in entries:
+        name = entry.name
+        if not name.endswith('.job.json') or name.startswith('.'):
+            continue
+        job_id = name[:-len('.job.json')]
+        if not RUN_ID.fullmatch(job_id) or job_id in ('.', '..'):
+            continue
+        rec = record(Path(entry.path))
+        if not rec or not _is_job_process_alive(job_id, rec):
+            continue
+        live_jobs.append((job_id, rec))
+    if not live_jobs:
+        return []
+
+    active_waiters = {}
+    legacy_parents = {}
+    needs_legacy = any(not rec.get('parentRunId') for _, rec in live_jobs)
+    for entry in entries:
+        name = entry.name
+        if name.startswith('.'):
+            continue
+        if name.endswith('.yield'):
+            run_id = name[:-len('.yield')]
+            if not RUN_ID.fullmatch(run_id) or run_id in ('.', '..'):
+                continue
+            y = record(Path(entry.path))
+            until = y.get('until')
+            if not isinstance(until, str) or 'job:' not in until:
+                continue
+            jids = _extract_job_ids(until)
+            if y.get('type') == 'park' and not y.get('resolvedAt') and parent_terminal_info(root, run_id, include_archive=False, entries=entries) is None:
+                for jid in jids:
+                    active_waiters.setdefault(jid, set()).add(run_id)
+            if needs_legacy:
+                at = y.get('at') if isinstance(y.get('at'), (int, float)) else 0
+                for jid in jids:
+                    prev = legacy_parents.get(jid)
+                    if prev is None or at >= prev[1]:
+                        legacy_parents[jid] = (run_id, at)
+        elif needs_legacy and name.endswith('.wait-receipt.json'):
+            run_id = name[:-len('.wait-receipt.json')]
+            if not RUN_ID.fullmatch(run_id) or run_id in ('.', '..'):
+                continue
+            receipt = record(Path(entry.path))
+            cond = receipt.get('condition')
+            if not isinstance(cond, str) or 'job:' not in cond:
+                continue
+            at = receipt.get('deadlineAt') if isinstance(receipt.get('deadlineAt'), (int, float)) else 0
+            for jid in _extract_job_ids(cond):
+                prev = legacy_parents.get(jid)
+                if prev is None or at >= prev[1]:
+                    legacy_parents[jid] = (run_id, at)
+
+    now_ms = int(now * 1000)
+    orphans = []
+    for job_id, rec in live_jobs:
+        parent_id = rec.get('parentRunId') or (legacy_parents.get(job_id) or (None, 0))[0]
+        if not parent_id:
+            continue
+        parent = parent_terminal_info(root, parent_id, include_archive=True, entries=entries)
+        if not parent:
+            continue
+        if active_waiters.get(job_id):
+            continue
+        started_at = rec.get('startedAt')
+        age_ms = max(0, now_ms - int(started_at)) if isinstance(started_at, (int, float)) and not isinstance(started_at, bool) else None
+        orphans.append({
+            'jobId': job_id,
+            'pid': rec.get('pid'),
+            'childPid': rec.get('childPid'),
+            'status': _job_status(rec) or 'running',
+            'parentRunId': parent_id,
+            'parentName': parent.get('name'),
+            'parentStatus': parent.get('status'),
+            'parentFinishedAt': parent.get('finishedAt'),
+            'startedAt': started_at,
+            'ageMs': age_ms,
+            'cwd': rec.get('cwd') or parent.get('cwd'),
+            'command': rec.get('command'),
+            'logPath': rec.get('logPath') or str(root / f'{job_id}.job.log'),
+            'ownership': 'explicit' if rec.get('parentRunId') else 'yield-ref',
+        })
+    orphans.sort(key=lambda o: o.get('startedAt') or 0)
+    return orphans
+
+
+def terminate_orphan_job(root, orphan, now, grace=2.0):
+    job_id = orphan['jobId']
+    job_path = root / f'{job_id}.job.json'
+    rec = record(job_path)
+    if not rec or not _same_host_and_boot(rec):
+        return None
+    wrapper_pid = rec.get('pid') if isinstance(rec.get('pid'), int) and not isinstance(rec.get('pid'), bool) and rec.get('pid') > 0 else None
+    wrapper_verified = bool(wrapper_pid and _verify_job_wrapper_cmd(job_id, wrapper_pid))
+    child_pid = rec.get('childPid') if isinstance(rec.get('childPid'), int) and not isinstance(rec.get('childPid'), bool) and rec.get('childPid') > 0 else None
+    child_verified = bool(child_pid and _is_job_child_verified_alive(rec))
+    if not wrapper_verified and not child_verified:
+        return None
+
+    my_pid = os.getpid()
+    my_pgid = os.getpgrp()
+    desc_pids = set()
+    if wrapper_verified:
+        desc_pids.update(_collect_descendants(wrapper_pid))
+    if child_verified:
+        desc_pids.add(child_pid)
+        desc_pids.update(_collect_descendants(child_pid))
+    desc_pids.discard(my_pid)
+    if wrapper_pid:
+        desc_pids.discard(wrapper_pid)
+    descendants = []
+    for dpid in desc_pids:
+        cmd = _ps_command(dpid)
+        if cmd:
+            descendants.append((dpid, cmd))
+    safe_pgid = (
+        wrapper_pid
+        if (wrapper_verified and wrapper_pid != my_pid and _ps_pgid(wrapper_pid) == wrapper_pid and my_pgid != wrapper_pid)
+        else None
+    )
+
+    if wrapper_verified and wrapper_pid != my_pid:
+        try:
+            os.kill(wrapper_pid, signal.SIGTERM)
+        except OSError:
+            pass
+    for dpid, cmd in reversed(descendants):
+        if _ps_command(dpid) == cmd:
+            try:
+                os.kill(dpid, signal.SIGTERM)
+            except OSError:
+                pass
+    if safe_pgid and _verify_job_wrapper_cmd(job_id, wrapper_pid):
+        try:
+            os.kill(-safe_pgid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    def any_alive():
+        if wrapper_pid and _verify_job_wrapper_cmd(job_id, wrapper_pid):
+            return True
+        if child_pid and _is_job_child_verified_alive(rec):
+            return True
+        for dpid, cmd in descendants:
+            if _ps_command(dpid) == cmd:
+                return True
+        return False
+
+    deadline = time.monotonic() + max(0.0, float(grace))
+    while time.monotonic() < deadline and any_alive():
+        time.sleep(0.05)
+
+    escalated = False
+    if any_alive():
+        escalated = True
+        for dpid, cmd in reversed(descendants):
+            if _ps_command(dpid) == cmd:
+                try:
+                    os.kill(dpid, signal.SIGKILL)
+                except OSError:
+                    pass
+        if child_pid and _is_job_child_verified_alive(rec):
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        wrapper_still = bool(wrapper_pid and _verify_job_wrapper_cmd(job_id, wrapper_pid))
+        if wrapper_still and wrapper_pid != my_pid:
+            try:
+                os.kill(wrapper_pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if safe_pgid and (wrapper_still or any(_ps_command(dpid) == cmd and _ps_pgid(dpid) == safe_pgid for dpid, cmd in descendants)):
+            try:
+                os.kill(-safe_pgid, signal.SIGKILL)
+            except OSError:
+                pass
+        kill_deadline = time.monotonic() + 0.5
+        while time.monotonic() < kill_deadline and any_alive():
+            time.sleep(0.05)
+
+    exited = not any_alive()
+    reason = f"orphan-parent-{orphan.get('parentStatus') or 'terminal'}"
+    now_ms = int(now * 1000)
+    fresh = record(job_path) or rec
+    fresh_status = _job_status(fresh)
+    if fresh.get('readyFd') and fresh_status == 'done' and fresh.get('exitReason') == 'ready-signal':
+        atomic_write_json(job_path, {**fresh, 'terminatedAt': now_ms, 'stopReason': reason})
+    elif fresh_status in JOB_ACTIVE or fresh.get('exitReason') in ('wrapper-signal:SIGTERM', 'signal:SIGTERM', 'signal:SIGKILL'):
+        atomic_write_json(job_path, {
+            **fresh,
+            'status': 'stopped',
+            'code': None,
+            'exitCode': None,
+            'signal': 'SIGKILL' if escalated else (fresh.get('signal') or 'SIGTERM'),
+            'finishedAt': now_ms,
+            'endedAt': now_ms,
+            'exitReason': reason,
+        })
+    print(f"reaped orphan job {job_id} (parent={orphan['parentRunId']} {orphan['parentStatus']}, pid={wrapper_pid}, exited={exited})", file=sys.stderr, flush=True)
+    return {'jobId': job_id, 'exited': exited, 'escalated': escalated, 'reason': reason}
+
+
+def reap_orphan_jobs(root, now=None, grace=2.0):
+    if now is None:
+        now = time.time()
+    try:
+        settle_grace = max(0.0, float(os.environ.get('FLEET_ORPHAN_JOB_GRACE_SECONDS', '2')))
+    except ValueError:
+        settle_grace = 2.0
+    orphans = find_orphan_jobs(root, now)
+    results = []
+    for orphan in orphans:
+        finished_at = orphan.get('parentFinishedAt')
+        if finished_at and settle_grace > 0:
+            fin_sec = timestamp(finished_at, 0)
+            if fin_sec > 0 and now - fin_sec < settle_grace:
+                continue
+        res = terminate_orphan_job(root, orphan, now, grace=grace)
+        if res is not None:
+            results.append(res)
+    return results
+
+
 def next_due(timer, now):
     rule = timer['rule']
     if rule == 'once':
@@ -963,7 +1439,7 @@ def main():
                 print(json.dumps({'runs': sum(seats.values()), 'seats': seats}, ensure_ascii=False), flush=True)
                 previous = seats
             if args.dispatch:
-                action = lambda: (wake_legacy_review_parks(db, root, time.time()), wake_legacy_job_parks(db, root, time.time()), dispatch(db, time.time()))
+                action = lambda: (wake_legacy_review_parks(db, root, time.time()), wake_legacy_job_parks(db, root, time.time()), reap_orphan_jobs(root, time.time()), dispatch(db, time.time()))
                 if one_shot:
                     action()
                 else:

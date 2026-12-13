@@ -8,6 +8,7 @@ import { runsDir } from './progress.mjs';
 import { isCodexQuotaLimited, queueRecord, readCodexQuotaSnapshot } from './queue.mjs';
 import { appendInbox, deferMessage } from './inbox.mjs';
 import { isLiveRecord, resolveSuccessor } from './manager-guard.mjs';
+import { stopJobsForRun } from './yield.mjs';
 import {
   assertSafeToSignal,
   finalizeDeadPidRecord,
@@ -145,6 +146,26 @@ export function parkSummary(y) {
   if (y?.type !== 'park' || y.resolvedAt || !Number.isFinite(y.at)) return null;
   const reason = parkReasons.get(String(y.until).split(':', 1)[0]) || '条件';
   return `本轮等待（${reason}）${formatDuration(new Date(y.at).toISOString())}`;
+}
+
+function formatElapsedMs(ms) {
+  if (!Number.isFinite(ms)) return '?';
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${s}s`;
+}
+
+export function formatOrphanJobsHuman(orphans) {
+  if (!Array.isArray(orphans) || orphans.length === 0) return '';
+  const lines = orphans.map((o) => {
+    const age = Number.isFinite(o.ageMs) ? formatElapsedMs(o.ageMs) : '?';
+    const parent = o.parentName ? `${o.parentName}(${o.parentRunId}, ${o.parentStatus})` : `${o.parentRunId}(${o.parentStatus})`;
+    const cmd = o.command ? `  cmd=${o.command}` : '';
+    return `${o.jobId}  pid=${o.pid ?? '?'}  父单=${parent}  运行=${age}${cmd}  log=${o.logPath ?? '(无)'}`;
+  });
+  return `【孤儿后台作业（父单已结束、作业仍在跑）】\n${lines.join('\n')}\n`;
 }
 
 export function formatStatusHuman(rows) {
@@ -417,32 +438,56 @@ export async function requestStop(spec, { grace = 60, sleepFn = sleep, cwd } = {
   while (Date.now() < deadline) {
     const latest = readPidRecord(runId);
     if (!latest || latest.finished || !isRecordedProcessAlive(latest.pid, latest.command)) {
-      return { runId, delivered: true, signaled: false, exited: true };
+      const stoppedJobs = await stopJobsForRun(runId, { reason: 'parent-stopped' });
+      return {
+        runId,
+        delivered: true,
+        signaled: stoppedJobs.some(j => j.signaled),
+        exited: stoppedJobs.every(j => j.exited),
+        ...(stoppedJobs.length ? { stoppedJobs } : {}),
+      };
     }
     await sleepFn(200);
   }
 
   const latest = readPidRecord(runId);
   if (!latest || latest.finished || !isRecordedProcessAlive(latest.pid, latest.command)) {
-    return { runId, delivered: true, signaled: false, exited: true };
+    const stoppedJobs = await stopJobsForRun(runId, { reason: 'parent-stopped' });
+    return {
+      runId,
+      delivered: true,
+      signaled: stoppedJobs.some(j => j.signaled),
+      exited: stoppedJobs.every(j => j.exited),
+      ...(stoppedJobs.length ? { stoppedJobs } : {}),
+    };
   }
 
   const others = listAllPidRecords().filter(
     (r) => r.runId !== runId && !r.finished && r.pid === latest.pid && isRecordedProcessAlive(r.pid, r.command),
   );
   if (others.length > 0) {
+    const stoppedJobs = await stopJobsForRun(runId, { reason: 'parent-stopped' });
     return {
       runId,
       delivered: true,
-      signaled: false,
+      signaled: stoppedJobs.some(j => j.signaled),
       exited: false,
       skippedSignal: `pid ${latest.pid} 还被其它任务占用(${others.map((r) => r.runId).join(', ')}),不发 SIGTERM`,
+      ...(stoppedJobs.length ? { stoppedJobs } : {}),
     };
   }
 
   const check = assertSafeToSignal(latest);
   if (!check.ok) {
-    return { runId, delivered: true, signaled: false, exited: false, skippedSignal: check.reason };
+    const stoppedJobs = await stopJobsForRun(runId, { reason: 'parent-stopped' });
+    return {
+      runId,
+      delivered: true,
+      signaled: stoppedJobs.some(j => j.signaled),
+      exited: false,
+      skippedSignal: check.reason,
+      ...(stoppedJobs.length ? { stoppedJobs } : {}),
+    };
   }
 
   patchPidRecord(runId, { stopSignal: true });
@@ -452,10 +497,12 @@ export async function requestStop(spec, { grace = 60, sleepFn = sleep, cwd } = {
     const again = assertSafeToSignal(readPidRecord(runId) ?? latest);
     if (again.ok) signalProcessTree(latest.pid, 'SIGKILL');
   }
+  const stoppedJobs = await stopJobsForRun(runId, { reason: 'parent-stopped' });
   return {
     runId,
     delivered: true,
     signaled: true,
-    exited: !isRecordedProcessAlive(latest.pid, latest.command),
+    exited: !isRecordedProcessAlive(latest.pid, latest.command) && stoppedJobs.every(j => j.exited),
+    ...(stoppedJobs.length ? { stoppedJobs } : {}),
   };
 }

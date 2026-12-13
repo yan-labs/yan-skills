@@ -124,7 +124,13 @@ export async function stopTask(rec, stopRun) {
     return rows;
   });
   const results = await Promise.all(targets.map(stopRun));
-  return { runId: rec.runId, signaled: results.some(r => r.signaled), exited: results.every(r => r.exited) };
+  const stoppedJobs = results.flatMap(r => Array.isArray(r.stoppedJobs) ? r.stoppedJobs : []);
+  return {
+    runId: rec.runId,
+    signaled: results.some(r => r.signaled),
+    exited: results.every(r => r.exited),
+    ...(stoppedJobs.length ? { stoppedJobs } : {}),
+  };
 }
 
 // The worker must not execute if its supervisor died between spawn() and

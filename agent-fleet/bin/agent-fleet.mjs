@@ -7,7 +7,7 @@ import { heartbeatWaiter } from '../src/waiters.mjs';
 import { pendingRows, pendingFor, createPendingReader, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { land } from '../src/land.mjs';
-import { pushPrHead, currentRun, writeYield, ask, startBackground, watchBinding, watchRequest } from '../src/yield.mjs';
+import { pushPrHead, currentRun, writeYield, ask, startBackground, stopJobsForRun, listOrphanJobs, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
 // agent-fleet CLI 入口。
 //
@@ -43,7 +43,7 @@ import { createProgress, runsDir } from '../src/progress.mjs';
 import { tailLatestLog } from '../src/tail-log.mjs';
 import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
-import { collectStatus, deliverSay, formatStatusHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
+import { collectStatus, deliverSay, formatStatusHuman, formatOrphanJobsHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
@@ -85,7 +85,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet plan --file <阶段计划>   每行范围与完成条件，提交后自动继续
   fleet adopt <旧棒runId>[,...]   新棒接管已结束旧棒的在途子单与未答求助（总管换棒时用）
   fleet handoff --next <第一动作> --file <五项交接单，≤2KB>
-  fleet bg [--ready-fd] -- <命令> [参数]
+  fleet bg [--ready-fd] [--run <runId>] -- <命令> [参数]
   本地条件：file:<路径> / run:<本机runId> / job:<jobId> / after:2m / at:<ISO时间> / reply / review
   all:/any: 后接条件 JSON 数组；cmd:<命令> 探测间隔至少 2 分钟。
   Actions 使用 gh-run:<GitHub Actions URL>@<完整 SHA>，runner 对同条件限频读取。
@@ -367,14 +367,36 @@ function compactStatus(row) {
 async function cmdStatus(argv, cachedRows) {
   const flags = parseFlags(argv);
   const cwd = flags.cwd ? resolvePath(flags.cwd) : undefined;
+  if (flags.orphans) {
+    const orphans = listOrphanJobs({ cwd });
+    process.stdout.write(flags.json ? `${JSON.stringify(orphans, null, 2)}\n` : (formatOrphanJobsHuman(orphans) || '没有孤儿后台作业。\n'));
+    return;
+  }
   let reviewRecords;
   const rows = cachedRows ? cachedRows.filter(r => !cwd || sameCwd(r.cwd, cwd)) : collectStatus({ cwd, active: Boolean(flags.running), onDetached: records => { reviewRecords = records.filter(r => r.detach && r.runId); } });
   const pendingForStatus = createPendingReader(() => reviewRecords ??= requestRecords());
   // --name / --brief-path 只留同名或同 brief 的行(派单判重用),先过滤再算未答信号。
   const byName = typeof flags.name === 'string' ? flags.name : null;
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
+  const orphans = listOrphanJobs({ cwd });
+  const orphansByParent = new Map();
+  for (const o of orphans) {
+    if (!orphansByParent.has(o.parentRunId)) orphansByParent.set(o.parentRunId, []);
+    orphansByParent.get(o.parentRunId).push(o);
+  }
   const selected = rows.filter(r => !flags.running || ['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(r.state))
-    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => { if (cachedRows) return r; const pending = pendingForStatus(r.runId); return { ...r, pendingAskCount: pending.length, oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null, pendingSignals: pending }; });
+    .filter(r => (byName === null && byBrief === null) || (byName !== null && r.name === byName) || (byBrief !== null && r.briefPath === byBrief)).map(r => {
+      const rowOrphans = orphansByParent.get(r.runId);
+      if (cachedRows) return rowOrphans?.length ? { ...r, orphanJobs: rowOrphans } : r;
+      const pending = pendingForStatus(r.runId);
+      return {
+        ...r,
+        pendingAskCount: pending.length,
+        oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null,
+        pendingSignals: pending,
+        ...(rowOrphans?.length ? { orphanJobs: rowOrphans } : {}),
+      };
+    });
   await Promise.all(selected.filter(r => r.state === 'parked').map(async r => {
     r.parkSummary = r.parkWarning = null;
     try {
@@ -383,13 +405,17 @@ async function cmdStatus(argv, cachedRows) {
       r.parkWarning = await parkAlert(r, y, { readOnly: Boolean(flags.json) });
     } catch {}
   }));
-  process.stdout.write(flags.json ? `${JSON.stringify(flags.compact ? selected.map(compactStatus) : selected, null, 2)}\n`
-    : selected.length ? ['交付中', '定时/后台挂机'].map(group => {
-      const items = selected.filter(r => statusGroup(r) === group);
-      if (!items.length) return '';
-      return `【${group}】\n` + items.map(r =>
-        `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.pendingAskCount}\n`).join('');
-    }).join('') : formatStatusHuman(selected));
+  if (flags.json) {
+    process.stdout.write(`${JSON.stringify(flags.compact ? selected.map(compactStatus) : selected, null, 2)}\n`);
+    return;
+  }
+  const mainOutput = selected.length ? ['交付中', '定时/后台挂机'].map(group => {
+    const items = selected.filter(r => statusGroup(r) === group);
+    if (!items.length) return '';
+    return `【${group}】\n` + items.map(r =>
+      `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.pendingAskCount}\n`).join('');
+  }).join('') : formatStatusHuman(selected);
+  process.stdout.write(mainOutput + formatOrphanJobsHuman(orphans));
 }
 
 function cmdSay(argv) {
@@ -423,7 +449,8 @@ async function cmdStop(argv) {
       cwd: matchCwd(flags),
     });
     const extra = outcome.skippedSignal ? ` (${outcome.skippedSignal})` : '';
-    console.log(`已请求停止 ${outcome.runId}${outcome.signaled ? ' 并发送信号' : extra}`);
+    const jobsNote = outcome.stoppedJobs?.length ? `（终止后台作业 ${outcome.stoppedJobs.length} 个）` : '';
+    console.log(`已请求停止 ${outcome.runId}${outcome.signaled ? ' 并发送信号' : extra}${jobsNote}`);
   } catch (err) {
     console.error(err.message);
     process.exitCode = 1;
@@ -749,6 +776,7 @@ async function enterAttachedSlot(options) {
   const previous = process.env.FLEET_SLOT_RUN_ID;
   process.env.FLEET_SLOT_RUN_ID = id;
   return async () => {
+    try { await stopJobsForRun(id, { reason: `parent-${process.exitCode ? 'failed' : 'done'}` }); } catch {}
     await setSlotState(id, process.exitCode ? 'failed' : 'done');
     if (previous === undefined) delete process.env.FLEET_SLOT_RUN_ID;
     else process.env.FLEET_SLOT_RUN_ID = previous;
@@ -1073,10 +1101,17 @@ async function main() {
         break;
       }
       case 'bg': {
-        const readyFd = rest[0] === '--ready-fd';
-        const remaining = readyFd ? rest.slice(1) : rest;
-        const args = remaining[0] === '--' ? remaining.slice(1) : remaining;
-        console.log(JSON.stringify(startBackground(args, process.cwd(), { readyFd })));
+        let readyFd = false;
+        let parentRunId;
+        let idx = 0;
+        while (idx < rest.length) {
+          if (rest[idx] === '--') { idx++; break; }
+          if (rest[idx] === '--ready-fd') { readyFd = true; idx++; continue; }
+          if (rest[idx] === '--run' && idx + 1 < rest.length) { parentRunId = rest[idx + 1]; idx += 2; continue; }
+          break;
+        }
+        const args = rest.slice(idx);
+        console.log(JSON.stringify(startBackground(args, process.cwd(), { readyFd, ...(parentRunId !== undefined ? { parentRunId } : {}) })));
         break;
       }
       case 'wait': {

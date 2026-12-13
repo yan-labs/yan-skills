@@ -181,6 +181,9 @@ def status_rows(cli, fresh, running, filters=(), compact=False):
 def main():
     args = sys.argv[1:]
     cli = Path(__file__).resolve().parent.parent / 'bin' / 'agent-fleet.mjs'
+    if '--orphans' in args:
+        return subprocess.run([os.environ.get('FLEET_STATUS_NODE', 'node'), str(cli), 'status-render', *args],
+                              input='[]', text=True).returncode
     running = '--running' in args
     filters = tuple(part for flag in FILTERS if flag in args[:-1] for part in (flag, args[args.index(flag) + 1]))
     plain_json = '--json' in args and set(args) <= {'--json', '--running', '--fresh', '--full', *filters}

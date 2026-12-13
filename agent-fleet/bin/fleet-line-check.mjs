@@ -7,6 +7,7 @@ import { health } from '../src/health.mjs';
 import { detachedState } from '../src/detach.mjs';
 import { redactEvidence } from '../src/brief.mjs';
 import { queueAnomalies, formatAnomaly } from '../src/queue-reroute.mjs';
+import { listOrphanJobs } from '../src/yield.mjs';
 
 const args = process.argv.slice(2);
 const opt = key => args[args.indexOf(key) + 1];
@@ -80,6 +81,10 @@ for (const a of anchors) {
 }
 // 排队异常按全机列：自动建的单（如 CI 修复）常不在任何线里，只按线看会漏。
 for (const a of queueAnomalies()) issues.push(formatAnomaly(a));
+for (const o of listOrphanJobs()) {
+  const mins = Number.isFinite(o.ageMs) ? Math.floor(o.ageMs / 60000) : '?';
+  issues.push(`🔴 孤儿后台作业｜${o.jobId}｜pid=${o.pid ?? '?'}｜父单=${o.parentName || o.parentRunId}(${o.parentStatus})｜运行 ${mins}m｜${o.command || '-'}`);
+}
 for (const [title, rows] of [['在途单', live], ['待处置单（含未答 ask）', todo], ['锚项零进展或逾期', issues]]) {
   console.log(`## ${title}\n${rows.length ? rows.map(redactEvidence).join('\n') : '无'}`);
 }

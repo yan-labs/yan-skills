@@ -8,14 +8,15 @@ import { fileURLToPath } from 'node:url';
 import { constants as osConstants, hostname } from 'node:os';
 import { runsDir } from './progress.mjs';
 import { appendInbox, consumeReply } from './inbox.mjs';
-import { readPidRecord, patchPidRecord, listAllPidRecords, processCommand, signalProcessTree } from './pid.mjs';
+import { readPidRecord, patchPidRecord, listAllPidRecords, processCommand, signalProcessTree, collectDescendantPids, readPidPpidTable, isRecordedProcessAlive, sameCwd } from './pid.mjs';
+import { readArchivedJson } from './runs-archive.mjs';
 import { redactEvidence } from './brief.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { records, reviewAsk, linkedReview } from './requests.mjs';
 import { deploymentSpec, observeDeployment } from './deploy-wait.mjs';
 import { observePr, prCondition } from './pr-wait.mjs';
 import { replacementRun } from './actions-relay.mjs';
-import { resolveSuccessor } from './manager-guard.mjs';
+import { resolveSuccessor, lineage, isLiveRecord } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
 const validId = id => {
@@ -693,17 +694,479 @@ export function observeJob(jobId, {readOnly = false} = {}) {
     ...(rec.error ? { error: rec.error } : {}),
   };
 }
-export function startBackground(command, cwd = process.cwd(), { readyFd = false } = {}) {
+const RUN_TERMINAL_STATUSES = new Set(['done', 'failed', 'stopped', 'blocked', 'cancelled', 'canceled', 'timeout']);
+const VALID_ID_RE = /^[\w.-]+$/;
+const isValidRunOrJobId = id => typeof id === 'string' && VALID_ID_RE.test(id) && id !== '.' && id !== '..';
+
+export function extractJobIdsFromCondition(condition) {
+  if (typeof condition !== 'string' || !condition) return [];
+  if (condition.startsWith('job:')) {
+    const id = condition.slice(4);
+    return isValidRunOrJobId(id) ? [id] : [];
+  }
+  if (condition.startsWith('all:') || condition.startsWith('any:')) {
+    try {
+      const children = JSON.parse(condition.slice(4));
+      if (!Array.isArray(children)) return [];
+      return [...new Set(children.flatMap(extractJobIdsFromCondition))];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function verifyJobWrapperCommand(jobId, pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if (error.code !== 'EPERM') return false;
+  }
+  const cmd = processCommand(pid, { fresh: true });
+  return Boolean(cmd && cmd.includes('--job') && cmd.includes(jobId));
+}
+
+function processPgid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    const out = spawnSync('ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8', timeout: 2000 }).stdout || '';
+    const pgid = Number(out.trim());
+    return Number.isInteger(pgid) && pgid > 0 ? pgid : null;
+  } catch {
+    return null;
+  }
+}
+
+function isSameHostAndBoot(rec) {
+  const host = currentHost();
+  if (rec?.host && (!host || rec.host !== host)) return false;
+  const bootAt = currentBootAt();
+  if (isValidBootAt(rec?.bootAt) && isValidBootAt(bootAt) && Math.abs(rec.bootAt - bootAt) > 2) return false;
+  return true;
+}
+
+function isJobChildVerifiedAlive(rec) {
+  if (!Number.isInteger(rec?.childPid) || rec.childPid <= 0) return false;
+  if (typeof rec.childCommand !== 'string' || !rec.childCommand) return false;
+  try {
+    process.kill(rec.childPid, 0);
+  } catch (error) {
+    if (error.code !== 'EPERM') return false;
+  }
+  const cmd = processCommand(rec.childPid, { fresh: true });
+  return Boolean(cmd && cmd === rec.childCommand);
+}
+
+export function isJobProcessAlive(jobId, rec) {
+  if (!rec || typeof rec !== 'object' || !isValidRunOrJobId(jobId)) return false;
+  if (!isSameHostAndBoot(rec)) return false;
+  if (Number.isInteger(rec.pid) && rec.pid > 0 && verifyJobWrapperCommand(jobId, rec.pid)) return true;
+  if (isJobChildVerifiedAlive(rec)) return true;
+  return false;
+}
+
+function readJsonQuiet(filePath) {
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasLiveSuccessorFast(runId, dir, filenames) {
+  let cur = runId;
+  const seen = new Set();
+  while (isValidRunOrJobId(cur) && !seen.has(cur)) {
+    seen.add(cur);
+    const st = readJsonQuiet(join(dir, `${cur}.json`));
+    if (!st) break;
+    if (cur !== runId && isLiveRecord(st)) return true;
+    cur = st.successorRunId;
+  }
+  const names = filenames ?? (() => { try { return readdirSync(dir); } catch { return []; } })();
+  for (const name of names) {
+    if (!name.endsWith('.adopted.json') || name.startsWith('.')) continue;
+    const adopter = name.slice(0, -'.adopted.json'.length);
+    if (!isValidRunOrJobId(adopter) || adopter === runId) continue;
+    const st = readJsonQuiet(join(dir, `${adopter}.json`));
+    if (st && isLiveRecord(st) && lineage(adopter).includes(runId)) return true;
+  }
+  return false;
+}
+
+export function parentRunTerminalState(runId, { includeArchive = true, filenames } = {}) {
+  if (!isValidRunOrJobId(runId)) return null;
+  const dir = runsDir();
+  const state = readJsonQuiet(join(dir, `${runId}.json`)) || (includeArchive ? readArchivedJson(`${runId}.json`, dir) : null);
+  if (state?.detach || typeof state?.status === 'string') {
+    if (hasLiveSuccessorFast(runId, dir, filenames)) return null;
+    if (RUN_TERMINAL_STATUSES.has(state.status)) {
+      return {
+        runId,
+        name: state.name || null,
+        status: state.status,
+        finishedAt: state.finishedAt || null,
+        cwd: state.cwd || null,
+      };
+    }
+    if (state.status === 'running' && state.pid &&
+        !isRecordedProcessAlive(state.pid, state.command) &&
+        !(state.childPid && isRecordedProcessAlive(state.childPid, state.childCommand))) {
+      return {
+        runId,
+        name: state.name || null,
+        status: 'dead',
+        finishedAt: state.heartbeatAt || null,
+        cwd: state.cwd || null,
+        dead: true,
+      };
+    }
+    return null;
+  }
+  const queue = readJsonQuiet(join(dir, `${runId}.queue.json`));
+  if (queue && typeof queue.state === 'string') {
+    if (RUN_TERMINAL_STATUSES.has(queue.state)) {
+      return {
+        runId,
+        name: queue.name || null,
+        status: queue.state,
+        finishedAt: Number.isFinite(queue.finishedAt) ? new Date(queue.finishedAt).toISOString() : null,
+        cwd: queue.cwd || null,
+      };
+    }
+    if (queue.pid && !isRecordedProcessAlive(queue.pid, queue.command)) {
+      return {
+        runId,
+        name: queue.name || null,
+        status: 'dead',
+        finishedAt: null,
+        cwd: queue.cwd || null,
+        dead: true,
+      };
+    }
+    return null;
+  }
+  const pidRec = readPidRecord(runId, { includeArchive });
+  if (pidRec) {
+    if (pidRec.finished === true) {
+      const status = pidRec.verdict === 'ok' ? 'done' : pidRec.verdict === 'stopped' ? 'stopped' : 'failed';
+      return {
+        runId,
+        name: pidRec.name || null,
+        status,
+        finishedAt: pidRec.finishedAt || null,
+        cwd: pidRec.cwd || null,
+      };
+    }
+    if (pidRec.pid && !isRecordedProcessAlive(pidRec.pid, pidRec.command)) {
+      return {
+        runId,
+        name: pidRec.name || null,
+        status: 'dead',
+        finishedAt: pidRec.heartbeatAt || null,
+        cwd: pidRec.cwd || null,
+        dead: true,
+      };
+    }
+    return null;
+  }
+  return null;
+}
+
+function extractRunJobRefs(runId) {
+  const ids = new Set();
+  const dir = runsDir();
+  const y = readJsonQuiet(join(dir, `${runId}.yield`));
+  if (y?.until) for (const jid of extractJobIdsFromCondition(y.until)) ids.add(jid);
+  const receipt = readJsonQuiet(join(dir, `${runId}.wait-receipt.json`));
+  if (receipt?.condition) for (const jid of extractJobIdsFromCondition(receipt.condition)) ids.add(jid);
+  return ids;
+}
+
+function scanActiveJobWaiters(dir, filenames) {
+  const waiters = new Map(); // jobId -> Set<runId>
+  for (const name of filenames) {
+    if (!name.endsWith('.yield') || name.startsWith('.')) continue;
+    const runId = name.slice(0, -'.yield'.length);
+    if (!isValidRunOrJobId(runId)) continue;
+    const y = readJsonQuiet(join(dir, name));
+    if (y?.type !== 'park' || y.resolvedAt || typeof y.until !== 'string' || !y.until.includes('job:')) continue;
+    if (parentRunTerminalState(runId, { includeArchive: false, filenames })) continue;
+    for (const jid of extractJobIdsFromCondition(y.until)) {
+      if (!waiters.has(jid)) waiters.set(jid, new Set());
+      waiters.get(jid).add(runId);
+    }
+  }
+  return waiters;
+}
+
+function scanLegacyJobParents(dir, filenames) {
+  const parents = new Map(); // jobId -> { runId, at }
+  const recordRef = (jobId, runId, at) => {
+    const prev = parents.get(jobId);
+    if (!prev || at >= prev.at) parents.set(jobId, { runId, at });
+  };
+  for (const name of filenames) {
+    if (name.startsWith('.')) continue;
+    if (name.endsWith('.yield')) {
+      const runId = name.slice(0, -'.yield'.length);
+      if (!isValidRunOrJobId(runId)) continue;
+      const y = readJsonQuiet(join(dir, name));
+      if (!y?.until || !String(y.until).includes('job:')) continue;
+      const at = Number.isFinite(y.at) ? y.at : 0;
+      for (const jid of extractJobIdsFromCondition(y.until)) recordRef(jid, runId, at);
+    } else if (name.endsWith('.wait-receipt.json')) {
+      const runId = name.slice(0, -'.wait-receipt.json'.length);
+      if (!isValidRunOrJobId(runId)) continue;
+      const receipt = readJsonQuiet(join(dir, name));
+      if (!receipt?.condition || !String(receipt.condition).includes('job:')) continue;
+      const at = Number.isFinite(receipt.deadlineAt) ? receipt.deadlineAt : 0;
+      for (const jid of extractJobIdsFromCondition(receipt.condition)) recordRef(jid, runId, at);
+    }
+  }
+  const out = new Map();
+  for (const [jid, info] of parents) out.set(jid, info.runId);
+  return out;
+}
+
+export function findJobsForRun(runId) {
+  validId(runId);
+  const dir = runsDir();
+  if (!existsSync(dir)) return [];
+  const referenced = extractRunJobRefs(runId);
+  const matches = [];
+  const seen = new Set();
+  let names;
+  try { names = readdirSync(dir); } catch { return []; }
+  for (const name of names) {
+    if (!name.endsWith('.job.json') || name.startsWith('.')) continue;
+    const jobId = name.slice(0, -'.job.json'.length);
+    if (!isValidRunOrJobId(jobId) || seen.has(jobId)) continue;
+    const jobPath = join(dir, name);
+    const rec = readJsonQuiet(jobPath);
+    if (!rec) continue;
+    if (rec.parentRunId === runId || (!rec.parentRunId && referenced.has(jobId))) {
+      seen.add(jobId);
+      matches.push({ jobId, rec, jobPath });
+    }
+  }
+  return matches;
+}
+
+export async function stopJob(jobId, { reason = 'parent-stopped', graceMs = 2000, sleepFn = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  const id = validId(jobId);
+  const jobPath = pathFor(id, 'job.json');
+  const rec = readJsonQuiet(jobPath);
+  if (!rec) return { jobId: id, signaled: false, exited: true, skipped: 'missing' };
+  const host = currentHost();
+  if (rec.host && (!host || rec.host !== host)) {
+    return { jobId: id, signaled: false, exited: false, skipped: 'foreign-host' };
+  }
+  const bootAt = currentBootAt();
+  if (isValidBootAt(rec.bootAt) && isValidBootAt(bootAt) && Math.abs(rec.bootAt - bootAt) > 2) {
+    if (JOB_ACTIVE_STATUSES.has(statusOfJob(rec))) {
+      save(jobPath, finalizeJobRecord(rec, { status: 'failed', code: null, exitCode: null, signal: null, exitReason: 'host-rebooted' }));
+    }
+    return { jobId: id, signaled: false, exited: true };
+  }
+  const wrapperPid = Number.isInteger(rec.pid) && rec.pid > 0 ? rec.pid : null;
+  const wrapperVerified = Boolean(wrapperPid && verifyJobWrapperCommand(id, wrapperPid));
+  const childPid = Number.isInteger(rec.childPid) && rec.childPid > 0 ? rec.childPid : null;
+  const childVerified = Boolean(childPid && isJobChildVerifiedAlive(rec));
+  if (!wrapperVerified && !childVerified) {
+    if (JOB_ACTIVE_STATUSES.has(statusOfJob(rec))) {
+      save(jobPath, finalizeJobRecord(rec, { status: 'stopped', code: null, exitCode: null, signal: null, exitReason: reason }));
+    }
+    return { jobId: id, signaled: false, exited: true };
+  }
+  const table = readPidPpidTable();
+  const descPids = new Set();
+  if (wrapperVerified) {
+    for (const p of collectDescendantPids(wrapperPid, table)) descPids.add(p);
+  }
+  if (childVerified) {
+    descPids.add(childPid);
+    for (const p of collectDescendantPids(childPid, table)) descPids.add(p);
+  }
+  descPids.delete(process.pid);
+  if (wrapperPid) descPids.delete(wrapperPid);
+  const descendants = [...descPids].map(pid => ({ pid, command: processCommand(pid, { fresh: true }) })).filter(d => Boolean(d.command));
+  const myPgid = processPgid(process.pid);
+  const safePgid = wrapperVerified && wrapperPid !== process.pid && processPgid(wrapperPid) === wrapperPid && myPgid !== wrapperPid
+    ? wrapperPid : null;
+
+  // Send SIGTERM to wrapper first so a cooperative wrapper can cleanly tear down its child tree,
+  // then also signal verified descendants in case the wrapper is from an older runtime or wedged.
+  if (wrapperVerified && wrapperPid !== process.pid) {
+    try { process.kill(wrapperPid, 'SIGTERM'); } catch {}
+  }
+  for (const { pid, command } of [...descendants].reverse()) {
+    if (processCommand(pid, { fresh: true }) === command) {
+      try { process.kill(pid, 'SIGTERM'); } catch {}
+    }
+  }
+  if (safePgid && verifyJobWrapperCommand(id, wrapperPid)) {
+    try { process.kill(-safePgid, 'SIGTERM'); } catch {}
+  }
+
+  const anyAlive = () => {
+    if (wrapperPid && verifyJobWrapperCommand(id, wrapperPid)) return true;
+    if (childPid && isJobChildVerifiedAlive(rec)) return true;
+    for (const { pid, command } of descendants) {
+      if (processCommand(pid, { fresh: true }) === command) return true;
+    }
+    return false;
+  };
+
+  const deadline = Date.now() + Math.max(0, Number(graceMs) || 0);
+  while (Date.now() < deadline && anyAlive()) {
+    await sleepFn(50);
+  }
+
+  let escalated = false;
+  if (anyAlive()) {
+    escalated = true;
+    for (const { pid, command } of [...descendants].reverse()) {
+      if (processCommand(pid, { fresh: true }) === command) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+    if (childPid && isJobChildVerifiedAlive(rec)) {
+      try { process.kill(childPid, 'SIGKILL'); } catch {}
+    }
+    const wrapperStillMatches = Boolean(wrapperPid && verifyJobWrapperCommand(id, wrapperPid));
+    if (wrapperStillMatches && wrapperPid !== process.pid) {
+      try { process.kill(wrapperPid, 'SIGKILL'); } catch {}
+    }
+    if (safePgid && (wrapperStillMatches || descendants.some(d => processCommand(d.pid, { fresh: true }) === d.command && processPgid(d.pid) === safePgid))) {
+      try { process.kill(-safePgid, 'SIGKILL'); } catch {}
+    }
+    const killDeadline = Date.now() + 500;
+    while (Date.now() < killDeadline && anyAlive()) {
+      await sleepFn(50);
+    }
+  }
+
+  const exited = !anyAlive();
+  const fresh = readJsonQuiet(jobPath) || rec;
+  const freshStatus = statusOfJob(fresh);
+  if (fresh.readyFd && freshStatus === 'done' && fresh.exitReason === 'ready-signal') {
+    save(jobPath, { ...fresh, terminatedAt: Date.now(), stopReason: reason });
+  } else if (JOB_ACTIVE_STATUSES.has(freshStatus) || ['wrapper-signal:SIGTERM', 'signal:SIGTERM', 'signal:SIGKILL'].includes(fresh.exitReason)) {
+    save(jobPath, finalizeJobRecord(fresh, {
+      status: 'stopped',
+      code: null,
+      exitCode: null,
+      signal: escalated ? 'SIGKILL' : (fresh.signal || 'SIGTERM'),
+      exitReason: reason,
+    }));
+  }
+  return { jobId: id, signaled: true, escalated, exited };
+}
+
+export async function stopJobsForRun(runId, { reason = 'parent-stopped', graceMs = 2000, sleepFn } = {}) {
+  const candidates = findJobsForRun(runId);
+  if (!candidates.length) return [];
+  const live = candidates.filter(c => isJobProcessAlive(c.jobId, c.rec));
+  if (!live.length) return [];
+  const dir = runsDir();
+  let filenames = [];
+  try { filenames = readdirSync(dir); } catch {}
+  const waiters = scanActiveJobWaiters(dir, filenames);
+  const toStop = live.filter(c => {
+    const waitingRuns = waiters.get(c.jobId);
+    if (!waitingRuns) return true;
+    return ![...waitingRuns].some(other => other !== runId);
+  });
+  if (!toStop.length) return [];
+  return Promise.all(toStop.map(c => stopJob(c.jobId, { reason, graceMs, ...(sleepFn ? { sleepFn } : {}) })));
+}
+
+export function listOrphanJobs({ cwd, includeArchive = true } = {}) {
+  const dir = runsDir();
+  if (!existsSync(dir)) return [];
+  let filenames;
+  try { filenames = readdirSync(dir); } catch { return []; }
+  const liveJobs = [];
+  for (const name of filenames) {
+    if (!name.endsWith('.job.json') || name.startsWith('.')) continue;
+    const jobId = name.slice(0, -'.job.json'.length);
+    if (!isValidRunOrJobId(jobId)) continue;
+    const rec = readJsonQuiet(join(dir, name));
+    if (!rec || !isJobProcessAlive(jobId, rec)) continue;
+    liveJobs.push({ jobId, rec });
+  }
+  if (!liveJobs.length) return [];
+  const waiters = scanActiveJobWaiters(dir, filenames);
+  const needsLegacy = liveJobs.some(j => !j.rec.parentRunId);
+  const legacyParents = needsLegacy ? scanLegacyJobParents(dir, filenames) : new Map();
+  const orphans = [];
+  const now = Date.now();
+  for (const { jobId, rec } of liveJobs) {
+    const parentRunId = rec.parentRunId || legacyParents.get(jobId) || null;
+    if (!parentRunId) continue;
+    const parent = parentRunTerminalState(parentRunId, { includeArchive, filenames });
+    if (!parent) continue;
+    const waitingRuns = waiters.get(jobId);
+    if (waitingRuns && waitingRuns.size > 0) continue;
+    const effectiveCwd = rec.cwd || parent.cwd || null;
+    if (cwd && !(effectiveCwd && sameCwd(effectiveCwd, cwd))) continue;
+    orphans.push({
+      jobId,
+      pid: rec.pid ?? null,
+      childPid: rec.childPid ?? null,
+      status: statusOfJob(rec) || 'running',
+      parentRunId,
+      parentName: parent.name,
+      parentStatus: parent.status,
+      parentFinishedAt: parent.finishedAt,
+      startedAt: rec.startedAt ?? null,
+      ageMs: Number.isFinite(rec.startedAt) ? Math.max(0, now - rec.startedAt) : null,
+      cwd: effectiveCwd,
+      command: rec.command ? redactEvidence(rec.command) : null,
+      logPath: rec.logPath ?? pathFor(jobId, 'job.log'),
+      ownership: rec.parentRunId ? 'explicit' : 'yield-ref',
+    });
+  }
+  orphans.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+  return orphans;
+}
+
+export async function reapOrphanJobs({ graceMs = 2000, sleepFn } = {}) {
+  const orphans = listOrphanJobs();
+  if (!orphans.length) return [];
+  return Promise.all(orphans.map(o => stopJob(o.jobId, {
+    reason: `orphan-parent-${o.parentStatus}`,
+    graceMs,
+    ...(sleepFn ? { sleepFn } : {}),
+  })));
+}
+
+export function startBackground(command, cwd = process.cwd(), { readyFd = false, parentRunId } = {}) {
   if (!command.length) throw new Error('用法: fleet bg -- <命令> [参数]');
   mkdirSync(runsDir(), { recursive: true });
   const id = `job-${randomUUID()}`, logPath = pathFor(id, 'job.log'), jobPath = pathFor(id, 'job.json');
   const startedAt = Date.now();
   const host = currentHost();
   const bootAt = currentBootAt();
+  let ownerRunId = null;
+  if (parentRunId !== undefined) {
+    ownerRunId = parentRunId ? validId(parentRunId) : null;
+  } else {
+    const envOwner = process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || null;
+    if (isValidRunOrJobId(envOwner)) ownerRunId = envOwner;
+  }
+  const commandSummary = redactEvidence(command.join(' ').slice(0, 240));
   const fd = openSync(logPath, 'a', 0o600);
   let child;
   try {
-    child = spawn(process.execPath, [fileURLToPath(import.meta.url), readyFd ? '--job-ready' : '--job', id, cwd, ...command], { detached: true, stdio: ['ignore', fd, fd] });
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), readyFd ? '--job-ready' : '--job', id, cwd, ...command], {
+      detached: true,
+      stdio: ['ignore', fd, fd],
+      env: { ...process.env, FLEET_JOB_PARENT_RUN_ID: ownerRunId || '', FLEET_JOB_COMMAND: commandSummary },
+    });
   } finally {
     closeSync(fd);
   }
@@ -711,7 +1174,11 @@ export function startBackground(command, cwd = process.cwd(), { readyFd = false 
     status: 'running',
     logPath,
     startedAt,
-    ...(Number.isInteger(child.pid) && child.pid > 0 ? { pid: child.pid } : {}),
+    cwd,
+    command: commandSummary,
+    ...(ownerRunId ? { parentRunId: ownerRunId } : {}),
+    ...(readyFd ? { readyFd: true } : {}),
+    ...(Number.isInteger(child.pid) && child.pid > 0 ? { pid: child.pid, pgid: child.pid } : {}),
     ...(host ? { host } : {}),
     ...(bootAt ? { bootAt } : {}),
   };
@@ -723,7 +1190,7 @@ export function startBackground(command, cwd = process.cwd(), { readyFd = false 
       save(jobPath, finalizeJobRecord(current || initial, { error: error.message, exitReason: 'spawn-error' }));
     }
   });
-  return { jobId: id, until: `job:${id}`, logPath };
+  return { jobId: id, until: `job:${id}`, logPath, ...(ownerRunId ? { parentRunId: ownerRunId } : {}) };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url) && ['--job', '--job-ready'].includes(process.argv[2])) {
   const readyFd = process.argv[2] === '--job-ready';
@@ -731,15 +1198,24 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && ['--job', '--job-ready
   const jobPath = pathFor(id, 'job.json');
   const host = currentHost();
   const bootAt = currentBootAt();
+  const envOwner = process.env.FLEET_JOB_PARENT_RUN_ID;
+  const parentRunId = isValidRunOrJobId(envOwner) ? envOwner : undefined;
+  const commandSummary = process.env.FLEET_JOB_COMMAND || redactEvidence(command.join(' ').slice(0, 240));
   const base = {
     ...(readJSON(jobPath) || { logPath: pathFor(id, 'job.log'), startedAt: Date.now() }),
     status: 'running',
     pid: process.pid,
+    pgid: process.pid,
+    cwd,
+    command: commandSummary,
+    ...(parentRunId ? { parentRunId } : {}),
+    ...(readyFd ? { readyFd: true } : {}),
     ...(host ? { host } : {}),
     ...(bootAt ? { bootAt } : {}),
   };
   save(jobPath, base);
   let finalized = false;
+  let shuttingDown = false;
   let child = null;
   const finish = outcome => {
     if (finalized) return;
@@ -748,22 +1224,66 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && ['--job', '--job-ready
   };
   for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     process.once(sig, () => {
-      if (!finalized && child?.pid) try { signalProcessTree(child.pid, sig); } catch {}
-      finish({ signal: sig, exitReason: `wrapper-signal:${sig}` });
-      process.exit(128 + (osConstants.signals[sig] || 15));
+      if (shuttingDown) return;
+      shuttingDown = true;
+      const exitCode = 128 + (osConstants.signals[sig] || 15);
+      const complete = () => {
+        if (!finalized) {
+          finish({ signal: sig, exitReason: `wrapper-signal:${sig}` });
+        } else if (readyFd) {
+          const current = readJSON(jobPath) || base;
+          save(jobPath, { ...current, terminatedAt: Date.now(), stopSignal: sig });
+        }
+        process.exit(exitCode);
+      };
+      if (!child?.pid) {
+        complete();
+        return;
+      }
+      const targetChild = child;
+      const targetPid = targetChild.pid;
+      const desc = collectDescendantPids(targetPid, readPidPpidTable())
+        .map(pid => ({ pid, command: processCommand(pid, { fresh: true }) }))
+        .filter(d => Boolean(d.command));
+      try { signalProcessTree(targetPid, sig); } catch {}
+      const killTimer = setTimeout(() => {
+        for (const { pid, command: descCmd } of desc) {
+          if (processCommand(pid, { fresh: true }) === descCmd) {
+            try { process.kill(pid, 'SIGKILL'); } catch {}
+          }
+        }
+        try { signalProcessTree(targetPid, 'SIGKILL'); } catch {}
+        complete();
+      }, 1500);
+      killTimer.unref?.();
+      targetChild.once('exit', () => {
+        clearTimeout(killTimer);
+        for (const { pid, command: descCmd } of desc) {
+          if (processCommand(pid, { fresh: true }) === descCmd) {
+            try { process.kill(pid, 'SIGKILL'); } catch {}
+          }
+        }
+        complete();
+      });
     });
   }
   process.once('uncaughtException', error => {
-    if (!finalized && child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
+    if (child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
     finish({ error: error?.message || String(error), exitReason: 'wrapper-error' });
     process.exit(1);
   });
   process.once('unhandledRejection', error => {
-    if (!finalized && child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
+    if (child?.pid) try { signalProcessTree(child.pid, 'SIGTERM'); } catch {}
     finish({ error: error?.message || String(error), exitReason: 'wrapper-error' });
     process.exit(1);
   });
   child = spawn(command[0], command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe', ...(readyFd ? ['pipe'] : [])] });
+  if (Number.isInteger(child.pid) && child.pid > 0) {
+    base.childPid = child.pid;
+    const childCmd = processCommand(child.pid, { fresh: true });
+    if (childCmd) base.childCommand = childCmd;
+    save(jobPath, base);
+  }
   child.stdout.on('data', chunk => process.stdout.write(redactEvidence(chunk.toString())));
   child.stderr.on('data', chunk => process.stderr.write(redactEvidence(chunk.toString())));
   if (readyFd) {
@@ -791,7 +1311,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && ['--job', '--job-ready
     // Keep draining those pipes, but record the direct command's actual exit now.
     child.once('exit', (code, signal) => { child = null; resolve({ code, signal }); });
   });
-  finish(readyFd && !result.error ? { ...result, status: 'failed', exitReason: 'exited-before-ready' } : result);
+  if (!shuttingDown) {
+    finish(readyFd && !result.error ? { ...result, status: 'failed', exitReason: 'exited-before-ready' } : result);
+  }
 }
 
 const PLAN_HEADING_RE = /^#{1,6}(?:\s|$)/;

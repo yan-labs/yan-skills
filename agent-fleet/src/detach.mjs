@@ -10,7 +10,7 @@ import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
 import { isCodexModel } from './model-family.mjs';
-import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield } from './yield.mjs';
+import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield, stopJobsForRun } from './yield.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -620,6 +620,21 @@ export async function supervise(cli) {
     } catch (error) {
       console.error('[agent-fleet] 终态 park 收口失败：' + redactEvidence(error.message));
     }
+    try {
+      const stoppedJobs = await stopJobsForRun(rec.runId, { reason: `parent-${rec.status}` });
+      if (stoppedJobs.length) {
+        const okIds = stoppedJobs.filter(j => j.exited).map(j => j.jobId);
+        const stuckIds = stoppedJobs.filter(j => !j.exited).map(j => j.jobId);
+        if (okIds.length) appendFileSync(rec.logPath, `[agent-fleet] 已随父单结束终止后台作业：${okIds.join('、')}\n`);
+        if (stuckIds.length) {
+          const note = `后台作业未能确认退出：${stuckIds.join('、')}`;
+          appendFileSync(rec.logPath, `[agent-fleet] ${note}\n`);
+          appendResidual(rec, [note]);
+        }
+      }
+    } catch (error) {
+      appendFileSync(rec.logPath, `[agent-fleet] 终止本单后台作业失败：${redactEvidence(error.message)}\n`);
+    }
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
     rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
@@ -870,14 +885,25 @@ export async function stopDetached(rec) {
   return stopTask(rec, r => r.detach ? stopSingleDetached(r) : stopAttachedReservation(r));
 }
 async function stopAttachedReservation(rec) {
-  if (!isRecordedProcessAlive(rec.pid, rec.command)) return { runId: rec.runId, signaled: false, exited: true };
-  const check = assertSafeToSignal(rec);
-  if (!check.ok) throw new Error(check.reason);
-  signalProcessTree(rec.pid, 'SIGTERM');
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline && isRecordedProcessAlive(rec.pid, rec.command)) await new Promise(resolve => setTimeout(resolve, 100));
-  if (isRecordedProcessAlive(rec.pid, rec.command) && assertSafeToSignal(rec).ok) signalProcessTree(rec.pid, 'SIGKILL');
-  return { runId: rec.runId, signaled: true, exited: !isRecordedProcessAlive(rec.pid, rec.command) };
+  let signaled = false;
+  let exited = true;
+  if (isRecordedProcessAlive(rec.pid, rec.command)) {
+    const check = assertSafeToSignal(rec);
+    if (!check.ok) throw new Error(check.reason);
+    signalProcessTree(rec.pid, 'SIGTERM');
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && isRecordedProcessAlive(rec.pid, rec.command)) await new Promise(resolve => setTimeout(resolve, 100));
+    if (isRecordedProcessAlive(rec.pid, rec.command) && assertSafeToSignal(rec).ok) signalProcessTree(rec.pid, 'SIGKILL');
+    signaled = true;
+    exited = !isRecordedProcessAlive(rec.pid, rec.command);
+  }
+  const stoppedJobs = await stopJobsForRun(rec.runId, { reason: 'parent-stopped' });
+  return {
+    runId: rec.runId,
+    signaled: signaled || stoppedJobs.some(j => j.signaled),
+    exited: exited && stoppedJobs.every(j => j.exited),
+    ...(stoppedJobs.length ? { stoppedJobs } : {}),
+  };
 }
 async function stopSingleDetached(rec) {
   rec = readState(rec.runId) ?? rec;
@@ -886,9 +912,23 @@ async function stopSingleDetached(rec) {
     if (!isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
       const latest = reconcileDetached(rec, { status: 'stopped', reason: '收到停止请求时监督进程与执行进程均已不存在；按停止结束记录' });
       const alive = latest && (isRecordedProcessAlive(latest.pid, latest.command) || isRecordedProcessAlive(latest.childPid, latest.childCommand));
-      return { runId: rec.runId, signaled: false, exited: !alive };
+      const stoppedJobs = await stopJobsForRun(rec.runId, { reason: 'parent-stopped' });
+      return {
+        runId: rec.runId,
+        signaled: stoppedJobs.some(j => j.signaled),
+        exited: !alive && stoppedJobs.every(j => j.exited),
+        ...(stoppedJobs.length ? { stoppedJobs } : {}),
+      };
     }
-    if (rec.status !== 'running') return { runId: rec.runId, signaled: false, exited: false };
+    if (rec.status !== 'running') {
+      const stoppedJobs = await stopJobsForRun(rec.runId, { reason: 'parent-stopped' });
+      return {
+        runId: rec.runId,
+        signaled: stoppedJobs.some(j => j.signaled),
+        exited: false,
+        ...(stoppedJobs.length ? { stoppedJobs } : {}),
+      };
+    }
     const worker = readPidRecord(rec.runId);
     const record = worker?.pid === rec.childPid ? worker : { pid: rec.childPid, command: rec.childCommand };
     if (!record.command) throw new Error('监督进程已死，缺少执行器身份记录，拒绝误杀。');
@@ -904,6 +944,7 @@ async function stopSingleDetached(rec) {
     }
     if (isPidAlive(rec.childPid) && !assertSafeToSignal(record).ok) throw new Error('执行器身份已变化，拒绝误杀。');
     killGroup(rec.childPid, 'SIGKILL');
+    const stoppedJobs = await stopJobsForRun(rec.runId, { reason: 'parent-stopped' });
     rec.status = 'stopped'; rec.verdict = 'stopped'; rec.exitCode = 1;
     rec.finishedAt = new Date().toISOString();
     rec.failureSignal = makeFailureSignal({ code: 'stopped', raw: '监督进程异常退出后停止执行器', source: 'detach' });
@@ -913,9 +954,22 @@ async function stopSingleDetached(rec) {
     writeFileSync(rec.resultPath, `${redactEvidence(body)}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     writeState(rec);
     appendFileSync(rec.logPath, '[agent-fleet] done error stopped\n');
-    return { runId: rec.runId, signaled: true, exited: !isPidAlive(rec.childPid) };
+    return {
+      runId: rec.runId,
+      signaled: true,
+      exited: !isPidAlive(rec.childPid) && stoppedJobs.every(j => j.exited),
+      ...(stoppedJobs.length ? { stoppedJobs } : {}),
+    };
   }
-  if (rec.status !== 'running') return { runId: rec.runId, signaled: false, exited: !isPidAlive(rec.pid) };
+  if (rec.status !== 'running') {
+    const stoppedJobs = await stopJobsForRun(rec.runId, { reason: 'parent-stopped' });
+    return {
+      runId: rec.runId,
+      signaled: stoppedJobs.some(j => j.signaled),
+      exited: !isPidAlive(rec.pid) && stoppedJobs.every(j => j.exited),
+      ...(stoppedJobs.length ? { stoppedJobs } : {}),
+    };
+  }
   const check = assertSafeToSignal(rec);
   if (!check.ok) throw new Error(check.reason);
   writeFileSync(stopPath(rec.runId), 'stop');
@@ -928,5 +982,11 @@ async function stopSingleDetached(rec) {
     killGroup(rec.childPid, 'SIGKILL');
     process.kill(-rec.pid, 'SIGKILL');
   }
-  return { runId: rec.runId, signaled: true, exited: !isPidAlive(rec.pid) };
+  const stoppedJobs = await stopJobsForRun(rec.runId, { reason: 'parent-stopped' });
+  return {
+    runId: rec.runId,
+    signaled: true,
+    exited: !isPidAlive(rec.pid) && stoppedJobs.every(j => j.exited),
+    ...(stoppedJobs.length ? { stoppedJobs } : {}),
+  };
 }

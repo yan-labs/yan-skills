@@ -7,7 +7,7 @@ import { readState, reconcileDetached } from './detach.mjs';
 import { finalizeDeadPidRecord, readPidRecord } from './pid.mjs';
 import { ensureTracking, isOrphan } from './waiters.mjs';
 import { health } from './health.mjs';
-import { duration } from './yield.mjs';
+import { duration, listOrphanJobs } from './yield.mjs';
 import { expireAsks, allPending } from './requests.mjs';
 import { pendingFor } from './requests.mjs';
 import { runsDir } from './progress.mjs';
@@ -47,7 +47,8 @@ if (args.includes('--summary')) {
     const orphan = isOrphan(run);
     return {...a, ageMs:Date.now()-Date.parse(a.at), orphan};
   }).sort((a,b)=>Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || b.ageMs-a.ageMs);
-  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks, queue:queueAnomalies()}, null, 2));
+  const orphanJobs = listOrphanJobs();
+  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks, queue:queueAnomalies(), orphanJobs}, null, 2));
   else {
     for (const r of rows) {
       const base = ({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方', 'queue-blocked':'排在不可用执行者上，核对改道', 'queue-stale':'排队超 15 分钟，查容量或改派'})[r.category];
@@ -60,6 +61,13 @@ if (args.includes('--summary')) {
     for (const a of queue) console.log(formatAnomaly(a));
     console.log('未答 ask:');
     for (const a of asks) console.log(`${a.kind === 'challenge' ? '[CHALLENGE] ' : ''}${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
+    if (orphanJobs.length) {
+      console.log('孤儿后台作业（父单已结束、作业仍在跑）:');
+      for (const o of orphanJobs) {
+        const age = Number.isFinite(o.ageMs) ? `${Math.floor(o.ageMs / 1000)}s` : '?';
+        console.log(`${o.jobId}｜pid=${o.pid ?? '?'}｜父单=${o.parentName || o.parentRunId}(${o.parentStatus})｜运行=${age}｜${o.command || '-'}`);
+      }
+    }
   }
 } else if (!args.includes('--expire-asks')) for (const r of collectStatus({ active: true }).filter(r => ['running','queued','parked','waiting','abnormal'].includes(r.state))) {
   const y = read(join(runsDir(), `${r.runId}.yield`));
