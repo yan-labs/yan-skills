@@ -10,7 +10,7 @@ delete process.env.FLEET_SLOT_CAPACITY;
 delete process.env.FLEET_CODEX_QUOTA_LIMIT;
 delete process.env.FLEET_STRICT;
 
-const { registerQueue, acquireSlot, queueRecord, setSlotState, saveCodexQuota } = await import('../src/queue.mjs');
+const { registerQueue, acquireSlot, queueRecord, setSlotState, saveCodexQuota, isCodexQuotaLimited, readCodexCredits } = await import('../src/queue.mjs');
 const { collectStatus, formatStatusHuman, codexQuotaWaitHint, CODEX_QUOTA_WAIT_HINT_MS } = await import('../src/control.mjs');
 
 try {
@@ -109,6 +109,41 @@ try {
     null,
     '已过重置时间不提示',
   );
+
+  // 7. 积分开关：额度快照满、开关有效时 gpt 单照常拿槽位且不显示等额度提示；关闭、过期、写坏都回到排队
+  for (const id of ['gpt-long-q', 'gpt-short-q', 'agy-long-q']) await setSlotState(id, 'done');  // 前面场景留下的排队单，先收尾免得按先后顺序挡路
+  saveCodexQuota({ primary: { usedPercent: 100, resetsAt: futureReset } });
+  const creditsFile = join(dir, '.codex-credits.json');
+  const writeCredits = data => writeFileSync(creditsFile, typeof data === 'string' ? data : JSON.stringify(data));
+  const quota = { usedPercent: 100, resetsAt: futureReset };
+  const hour = 3600_000;
+  assert.equal(isCodexQuotaLimited(quota), true, '没有开关文件时按额度排队');
+  await registerQueue({ runId: 'credits-gpt', name: 'credits-gpt', model: 'gpt-6.3-astra' });
+  for (const [label, data] of [
+    ['关闭', { enabled: false, until: new Date(Date.now() + hour).toISOString() }],
+    ['已过期', { enabled: true, until: new Date(Date.now() - 1000).toISOString() }],
+    ['有效期写坏', { enabled: true, until: '明天' }],
+    ['enabled 不是 true', { enabled: 'yes' }],
+    ['文件损坏', '{坏'],
+  ]) {
+    writeCredits(data);
+    assert.equal(readCodexCredits(), null, label);
+    assert.equal(isCodexQuotaLimited(quota), true, label + '时仍按额度排队');
+    assert.equal(await acquireSlot('credits-gpt'), false, label + '时 gpt 单保持排队');
+  }
+  writeCredits({ enabled: true, until: new Date(Date.now() + hour).toISOString(), reason: '测试' });
+  assert.equal(isCodexQuotaLimited(quota), false, '开关有效时额度满也不算限制');
+  assert.equal(isCodexQuotaLimited(quota, Date.now() + 2 * hour), true, '到期后回到按额度排队');
+  assert.equal(
+    codexQuotaWaitHint({ state: 'queued', model: 'gpt-6.3-astra', startedAt: longStart }, { quota, queuedAt: now - CODEX_QUOTA_WAIT_HINT_MS, now: Date.now() }),
+    null, '开关有效时不提示等额度');
+  assert.equal(await acquireSlot('credits-gpt'), true, '开关有效时 gpt 单应拿到槽位');
+  assert.equal(queueRecord('credits-gpt').state, 'running');
+  await setSlotState('credits-gpt', 'done');
+  writeCredits({ enabled: true, until: null });
+  assert.equal(isCodexQuotaLimited(quota), false, '无期限开关有效');
+  rmSync(creditsFile);
+  assert.equal(isCodexQuotaLimited(quota), true, '开关文件删掉后按额度排队');
 
   console.log('PASS quota-queue');
 } finally {

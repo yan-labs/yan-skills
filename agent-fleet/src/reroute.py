@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from codex_quota import read_quota
+from codex_quota import parse_instant, read_credits, read_quota
 import order
 import routing
 
@@ -57,6 +57,8 @@ def executor_of(model, to=None):
 
 
 def codex_quota_full(root):
+    if read_credits():
+        return None  # 积分开关已开：额度快照满了也照常用 Codex（真报额度/402 的失败仍由 recent_failures 与调遣令拦）
     quota = read_quota(root)
     if not quota:
         return None
@@ -71,9 +73,11 @@ def codex_quota_full(root):
     return None
 
 
-def recent_failures(root, now_s=None):
-    """{执行者: 原因}：最近连续 RECENT_FAILS 张终态单都报额度/402/鉴权失败的执行者。"""
+def recent_failures(root, now_s=None, credits=None):
+    """{执行者: 原因}：最近连续 RECENT_FAILS 张终态单都报额度/402/鉴权失败的执行者。
+    积分开关打开之前就结束的 Codex 失败不算（打开开关就是在宣告额度状况变了）；开关之后的失败照算。"""
     now_s = now_s or time.time()
+    codex_since = parse_instant((credits or {}).get('setAt')) if credits else None
     rows = []
     try:
         entries = list(os.scandir(root))
@@ -92,6 +96,10 @@ def recent_failures(root, now_s=None):
         if not rec or rec.get('status') not in ('done', 'failed', 'blocked') or not rec.get('finishedAt'):
             continue
         executor = executor_of(rec.get('route') or rec.get('model'))
+        if executor == 'codex' and codex_since:
+            finished_at = parse_instant(rec['finishedAt'])
+            if finished_at and finished_at < codex_since:
+                continue
         if executor:
             rows.append((str(rec['finishedAt']), executor, rec))
     found = {}
@@ -120,7 +128,7 @@ class Availability:
         except (OSError, order.OrderError, UnicodeDecodeError):
             self.orders = {}
         self.codex = codex_quota_full(self.root)
-        self.failing = recent_failures(self.root)
+        self.failing = recent_failures(self.root, credits=read_credits())
 
     def blocked(self, executor):
         if not executor:

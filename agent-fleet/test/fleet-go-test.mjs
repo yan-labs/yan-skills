@@ -121,6 +121,12 @@ try {
     writeFileSync(join(runs,'codex-quota.json'),JSON.stringify({usedPercent:100,resetsAt:Date.now()/1000+3600}));
     r=run(['new','quota','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/Codex 订阅额度显示已耗尽（等 Codex 额度到 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}）/);
     r=run(['new','review-quota','--to','gpt','--review','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/Codex 订阅额度显示已耗尽（等 Codex 额度到 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}）/); reset();
+    // 积分开关有效：额度快照满也不再提示耗尽；关掉后恢复提示
+    const credits=join(runs,'.codex-credits.json');
+    writeFileSync(credits,JSON.stringify({enabled:true,until:new Date(Date.now()+3600e3).toISOString(),reason:'测试'}));
+    r=run(['new','credits-quota','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.doesNotMatch(r.stderr,/Codex 订阅额度显示已耗尽/);
+    writeFileSync(credits,JSON.stringify({enabled:false}));
+    r=run(['new','credits-off','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/Codex 订阅额度显示已耗尽/); reset();
   });
   // 使用输出的 REPORT 路径，避免日期 locale 与时区差异。
   const report = brief.match(/^REPORT: (.+)$/m)[1];

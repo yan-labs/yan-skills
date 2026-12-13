@@ -20,7 +20,7 @@ import time
 import tempfile
 import unicodedata
 import uuid
-from codex_quota import read_quota
+from codex_quota import read_credits, read_quota
 import mini
 import order
 import worktree
@@ -1445,7 +1445,7 @@ def quota_fallback(target, review, original):
     exhausted = bool(stopped and codex.is_auto)
     resets_text = None
     try:
-        quota = read_quota(Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs'))
+        quota = None if read_credits() else read_quota(Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs'))
         if quota and float(quota['usedPercent']) >= 100 and float(quota['resetsAt']) > time.time():
             exhausted = True
             resets_text = datetime.datetime.fromtimestamp(float(quota['resetsAt'])).astimezone().isoformat(timespec='minutes')

@@ -116,6 +116,53 @@ class QueueReroute(unittest.TestCase):
         (self.runs / 'old2.json').write_text(json.dumps({'runId': 'old2', 'model': 'gpt-6.1-terra', 'status': 'done', 'finishedAt': '2026-12-10T05:00:00Z'}))
         self.assertIsNone(reroute.decide('run1'))
 
+    def credits(self, enabled=True, until='+1d', reason='测试', set_at=None):
+        now = datetime.datetime.now().astimezone()
+        if until == '+1d':
+            until = (now + datetime.timedelta(days=1)).isoformat(timespec='minutes')
+        (self.runs / '.codex-credits.json').write_text(json.dumps(
+            {'enabled': enabled, 'until': until, 'reason': reason, 'setAt': set_at or now.isoformat(timespec='seconds')}))
+
+    def test_credits_switch_lifts_quota_full_block(self):
+        self.set_order(codex='正常', **{'全局': '正常'})
+        (self.runs / 'codex-quota.json').write_text(json.dumps({'usedPercent': 100, 'resetsAt': time.time() + 86400}))
+        self.assertIn('Codex 用量已满', reroute.decide('run1')['reason'])
+        self.credits()
+        self.assertIsNone(reroute.decide('run1'))
+        self.assertIsNone(reroute.codex_quota_full(self.runs))
+        self.credits(until=None)  # 无期限
+        self.assertIsNone(reroute.decide('run1'))
+        for label, write in [
+            ('关闭', lambda: self.credits(enabled=False)),
+            ('已过期', lambda: self.credits(until='2020-01-01T00:00+08:00')),
+            ('有效期写坏', lambda: self.credits(until='明天')),
+            ('文件损坏', lambda: (self.runs / '.codex-credits.json').write_text('{坏')),
+            ('enabled 不是 true', lambda: (self.runs / '.codex-credits.json').write_text(json.dumps({'enabled': 'yes'}))),
+        ]:
+            with self.subTest(label):
+                write()
+                self.assertIn('Codex 用量已满', reroute.decide('run1')['reason'])
+        (self.runs / '.codex-credits.json').unlink()
+        self.assertIn('Codex 用量已满', reroute.decide('run1')['reason'])
+
+    def test_credits_switch_keeps_manual_stop_and_real_failures(self):
+        (self.runs / 'codex-quota.json').write_text(json.dumps({'usedPercent': 100, 'resetsAt': time.time() + 86400}))
+        self.credits()
+        self.set_order(codex='停用', **{'全局': '正常'})  # 人工停用令不受积分开关影响
+        self.assertIn('调遣令停用 codex', reroute.decide('run1')['reason'])
+        self.set_order(codex='正常', **{'全局': '正常'})
+        self.assertIsNone(reroute.decide('run1'))
+        # 开关打开之前的额度失败不算；打开之后连续两张照旧拦
+        now = datetime.datetime.now().astimezone()
+        def failed(name, finished, code='quota'):
+            (self.runs / f'{name}.json').write_text(json.dumps({'runId': name, 'model': 'gpt-6.1-terra', 'status': 'failed',
+                                                                'finishedAt': finished, 'failureSignal': {'code': code}}))
+        self.credits(set_at=now.isoformat(timespec='seconds'))
+        failed('before0', (now - datetime.timedelta(hours=1)).isoformat()); failed('before1', (now - datetime.timedelta(minutes=30)).isoformat(), 'auth')
+        self.assertIsNone(reroute.decide('run1'))
+        failed('after0', (now + datetime.timedelta(minutes=1)).isoformat()); failed('after1', (now + datetime.timedelta(minutes=2)).isoformat(), 'auth')
+        self.assertIn('连续报额度/鉴权失败', reroute.decide('run1')['reason'])
+
     def test_stop_marker_wins(self):
         (self.runs / 'run1.stop').write_text('stop')
         self.assertIsNone(reroute.decide('run1'))

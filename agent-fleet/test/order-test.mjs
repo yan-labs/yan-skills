@@ -1,7 +1,7 @@
 // 调遣令:order show/set/clear、派单闸门(new/relaunch)、额度类失败自动记账(order auto、run 结束钩子、Mini 派单机路径)。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dirname, '..');
@@ -191,6 +191,66 @@ await test('自动记账:无结构化信号/非 quota/瞬时限流/并发 429 �
   writeFileSync(orderFile, seed.replace('| grok | 正常 | 用户另说 | |', '| grok | 省着用 | 用户另说 | 只给视频 |'));
   assert.match(auto({ runId: 'n6', name: 'n6', route: 'grok-cli:grok-4.7', failureSignal: quotaSig(grokText) }).stdout, /已记入/);
   assert.match(row('grok'), /^\| grok \| 停用 .*原令：省着用（只给视频），重置后请重新确认 \|$/);
+  reset();
+});
+
+await test('Codex 积分开关：on/off/show、order show 列出开关、到期自动失效；省略 --until 取额度重置时间；打开时只清自动停用令；积分开着仍报额度失败自动关闭', () => {
+  const creditsFile = join(temp, 'codex-credits.json'), runs = join(temp, 'credits-runs');
+  mkdirSync(runs, { recursive: true });
+  const x = { AGENT_FLEET_CODEX_CREDITS_FILE: creditsFile, AGENT_FLEET_RUNS_DIR: runs };
+  const credits = (...args) => go(['order', 'credits', ...args], x);
+  const state = () => JSON.parse(readFileSync(creditsFile, 'utf8'));
+  rmSync(creditsFile, { force: true });
+  assert.match(credits('show').stdout, /Codex 积分开关：关/);
+  assert.doesNotMatch(go(['order', 'show'], x).stdout, /积分开关/);
+  // 人工停用令（seed 里的 codex 停用）打开开关时不动
+  let r = credits('on', '--until', '+2d', '--reason', '用户 2026-12-14：额度满但有积分');
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stdout, /Codex 积分开关已打开，有效至 20\d\d-/); assert.doesNotMatch(r.stdout, /已清除/);
+  assert.equal(state().enabled, true); assert.match(state().reason, /额度满但有积分/);
+  assert.ok(Date.parse(state().until) > Date.now() + 1.9 * 86400000 && Date.parse(state().until) < Date.now() + 2.1 * 86400000);
+  assert.match(row('codex'), /^\| codex \| 停用 \| 用户另说 \| 用户:“别用 codex”/);
+  assert.match(go(['order', 'show'], x).stdout, /- Codex 积分开关：开（有效至 20\d\d-.*）：订阅额度显示满也照常派 Codex；用户 2026-12-14：额度满但有积分/);
+  assert.match(credits('show').stdout, /Codex 积分开关：开，有效至 20\d\d-/);
+  r = credits('off', '--reason', '测试关闭'); assert.equal(r.status, 0, r.stderr);
+  assert.equal(state().enabled, false); assert.match(credits('show').stdout, /关/); assert.doesNotMatch(go(['order', 'show'], x).stdout, /积分开关/);
+  // 已过期的开关等同没开；解析不了的有效期也当没开
+  writeFileSync(creditsFile, JSON.stringify({ enabled: true, until: '2020-01-01T00:00+08:00', reason: 'old' }));
+  assert.match(credits('show').stdout, /关/);
+  writeFileSync(creditsFile, JSON.stringify({ enabled: true, until: '明天', reason: 'bad' }));
+  assert.match(credits('show').stdout, /关/);
+  writeFileSync(creditsFile, '{坏的');
+  assert.match(credits('show').stdout, /关/);
+  assert.equal(credits('on', '--until', '2020-01-01').status, 1);
+  assert.equal(credits('on', '--until', '明天').status, 1);
+  // 省略 --until：有额度重置时间就取它，没有就 +7d
+  rmSync(creditsFile, { force: true });
+  const resetAt = Math.floor(Date.now() / 1000) + 3 * 86400;
+  writeFileSync(join(runs, 'codex-quota.json'), JSON.stringify({ usedPercent: 100, resetsAt: resetAt, updatedAt: Date.now() }));
+  assert.equal(credits('on').status, 0);
+  assert.equal(Date.parse(state().until) / 1000, Math.floor(resetAt / 60) * 60);
+  rmSync(join(runs, 'codex-quota.json'));
+  assert.equal(credits('on').status, 0);
+  assert.ok(Date.parse(state().until) > Date.now() + 6.9 * 86400000 && Date.parse(state().until) < Date.now() + 7.1 * 86400000);
+  assert.equal(credits('on', '--until', '用户另说').status, 0); assert.equal(state().until, null);
+  assert.match(credits('show').stdout, /有效至 用户另说/);
+  // 自动写下的 Codex 停用令被积分取代，打开时清掉
+  resetCodexFree();
+  assert.match(auto({ runId: 'cr0', name: 'cr0', route: 'gpt-6.1-sol', finishedAt: '2026-12-01T00:00:00Z', failureSignal: quotaSig('usage limit reached') }, x).stdout, /已记入/);
+  assert.match(row('codex'), /^\| codex \| 停用 \|.*自动：cr0/);
+  r = credits('on', '--until', '+1d', '--reason', '积分'); assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /已清除自动写下的 Codex 停用令/); assert.match(row('codex'), /^\| codex \| 正常 \| 用户另说 \| 已清除/);
+  // 开关打开之前就结束的额度失败不关开关；开关之后的真失败关掉开关并照常写停用令
+  assert.match(auto({ runId: 'cr1', name: 'cr1', route: 'gpt-6.1-sol', finishedAt: '2020-01-01T00:00:00Z', failureSignal: quotaSig('usage limit reached') }, x).stdout, /已记入/);
+  assert.equal(state().enabled, true);
+  resetCodexFree();
+  r = auto({ runId: 'cr2', name: 'cr2', route: 'gpt-6.1-sol', finishedAt: new Date(Date.now() + 5000).toISOString(), failureSignal: quotaSig('usage limit reached') }, x);
+  assert.match(r.stdout, /已记入调遣令：codex 停用.*Codex 积分开关已自动关闭/);
+  assert.equal(state().enabled, false); assert.match(state().reason, /自动关闭：积分开着仍报额度失败（cr2/);
+  assert.match(row('codex'), /^\| codex \| 停用 \|.*自动：cr2/);
+  // 其他执行者的额度失败不动开关
+  credits('on', '--until', '+1d');
+  assert.match(auto({ runId: 'cr3', name: 'cr3', route: 'grok-cli:grok-4.7', finishedAt: new Date(Date.now() + 5000).toISOString(), failureSignal: quotaSig(grokText, { httpStatus: 402 }) }, x).stdout, /已记入/);
+  assert.equal(state().enabled, true);
   reset();
 });
 

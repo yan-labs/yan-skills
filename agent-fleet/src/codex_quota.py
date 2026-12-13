@@ -13,6 +13,55 @@ import time
 MAX_AGE_MS = 3600_000
 
 
+# 积分开关：Codex 订阅额度快照显示满、但账户里还有积分可用时，用它让 Codex 单照常开跑。
+# 判定实现：这里（Python）与 queue.mjs 的 readCodexCredits（Node）必须保持一致；规则出处见 skill/references/fallback-chains.md。
+def credits_path():
+    override = os.environ.get('AGENT_FLEET_CODEX_CREDITS_FILE')
+    if override:
+        return Path(override).expanduser()
+    runs = os.environ.get('AGENT_FLEET_RUNS_DIR')
+    # runs 目录被改写（测试、隔离环境）时，开关跟着走，绝不读到真实机器上的开关。
+    return Path(runs) / '.codex-credits.json' if runs else Path.home() / '.agent-fleet' / 'codex-credits.json'
+
+
+def parse_instant(value):
+    """ISO 时间 -> 带时区的 datetime；无时区按本机时区；解析不了返回 None。"""
+    try:
+        parsed = datetime.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.astimezone()
+
+
+def read_credits(now=None):
+    """积分开关生效时返回 {enabled, until, reason, setAt}，否则 None。
+    文件不存在、损坏、enabled 不是 true、有效期已过或写得解析不了，一律当作没开，回到按额度排队的原逻辑。"""
+    try:
+        data = json.loads(credits_path().read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get('enabled') is not True:
+        return None
+    until = data.get('until')
+    if until not in (None, ''):
+        end = parse_instant(until)
+        current = now or datetime.datetime.now().astimezone()
+        if end is None or end <= current:
+            return None
+    return data
+
+
+def write_credits(enabled, until=None, reason='', now=None):
+    now = now or datetime.datetime.now().astimezone()
+    data = {'enabled': bool(enabled), 'until': until or None, 'reason': reason, 'setAt': now.isoformat(timespec='seconds')}
+    path = credits_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + f'.{os.getpid()}.tmp')
+    temp.write_text(json.dumps(data, ensure_ascii=False) + '\n')
+    os.replace(temp, path)
+    return data
+
+
 def read_snapshot(path):
     try:
         with path.open() as source:

@@ -17,6 +17,8 @@
 
 `fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
 
+Codex 订阅额度显示满、但账户里还有积分时，用 `fleet-go order credits on [--until <时间>] [--reason "原话与日期"]` 打开积分开关（`off` 关闭，`show` 查看；开关文件 `~/.agent-fleet/codex-credits.json`，省略 `--until` 取额度重置时间）：开着且未到期时，额度快照满不再让 Codex 单排队、也不再改道（`order show` 会列出开关）。真报额度、402 或鉴权失败的旧逻辑照旧：积分开着仍报额度失败会自动关掉开关，并照常写停用令。
+
 ## 应用内代理
 
 需要应用内工具、登录态或 MCP 时，才选择有相应能力的执行者。调用时显式指定模型，保持原授权边界。并发满先等通知或按全局顺位换手。回退后在报告记实际模型和保留的产物。普通执行者不继续派单；授权总管按 brief 分工。

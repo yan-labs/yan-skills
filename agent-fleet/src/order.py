@@ -4,6 +4,7 @@
 执行者 | 状态 | 有效至 | 原因与用户原话。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
 停用、省着用只用于自动选人和打一行提示；显式点名谁就派谁，不再拦截派单。
 排队中的单排在停用执行者上会自动改道（reroute.py，规则见 fallback-chains.md「排队单自动改道」）。
+Codex 积分开关（order credits on|off|show）也在这里：订阅额度显示满但账户有积分时，让 Codex 单照常开跑。
 """
 import argparse
 import contextlib
@@ -16,6 +17,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+from codex_quota import parse_instant, read_credits, read_snapshot, write_credits
 
 EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'gemini-app', 'kollab-gateway', 'apily', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
@@ -173,6 +176,9 @@ def show_text(path=None, now=None, compact=False):
         for o in live:
             if o.state == state:
                 out.append(f'- {state} {o.executor}（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}')
+    credits = read_credits(now)
+    if credits:
+        out.append(f'- Codex 积分开关：开（有效至 {credits.get("until") or NO_LIMIT}）：订阅额度显示满也照常派 Codex；{credits.get("reason") or "无原因"}')
     plain = [o.executor for o in live if o.state == '正常' and not o.reason]
     if plain:
         out.append('- 正常：' + '、'.join(plain))
@@ -495,7 +501,15 @@ def auto_record(info, now=None, warn=lambda m: print(m, file=sys.stderr)):
 
     written = write_order(executor, build, f'chore(order): 自动停用 {executor}' + (f' 至 {format_until(until)}' if until else ''),
                           warn=warn)
-    return (f'已记入调遣令：{executor} 停用，有效至 {written.until_raw}' if written else '调遣令已有更强或人工的令，未改。')
+    result = f'已记入调遣令：{executor} 停用，有效至 {written.until_raw}' if written else '调遣令已有更强或人工的令，未改。'
+    # 积分开着仍报额度失败，说明积分也用完了：关掉开关，别让后面的 Codex 单继续撞墙。开关打开之前就结束的失败不算。
+    credits = read_credits(now) if executor == 'codex' else None
+    if credits:
+        opened = parse_instant(credits.get('setAt'))
+        if not (opened and at < opened):
+            write_credits(False, None, f'自动关闭：积分开着仍报额度失败（{info.get("name") or info.get("runId")} {stamp}）', now)
+            result += '；Codex 积分开关已自动关闭'
+    return result
 
 
 def default_gemini_route(now=None):
@@ -521,6 +535,38 @@ def default_gemini_route(now=None):
     }
 
 
+# ---- Codex 积分开关 ----
+
+def credits_command(action, until=None, reason='', now=None):
+    now = now or now_local()
+    if action == 'show':
+        data = read_credits(now)
+        return (f'Codex 积分开关：开，有效至 {data.get("until") or NO_LIMIT}；{data.get("reason") or "无原因"}' if data
+                else 'Codex 积分开关：关（Codex 单按额度快照与调遣令排队、改道）。')
+    if action == 'off':
+        write_credits(False, None, reason or '手动关闭', now)
+        return 'Codex 积分开关已关闭。'
+    if until:
+        end = parse_until(until, now)
+    else:
+        runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+        snapshot = (read_snapshot(runs / 'codex-quota.json')[0] or {})
+        reset = float(snapshot.get('resetsAt') or 0)
+        end = epoch_to_dt(reset) if reset * 1000 > now.timestamp() * 1000 else now + datetime.timedelta(days=7)
+    if end is not None and end <= now:
+        raise OrderError('有效至已经过了：' + format_until(end))
+    write_credits(True, format_until(end) if end else None, reason, now)
+    note = ''
+    try:  # 额度失败自动写下的 Codex 停用令已被积分取代，人工停用令不动
+        old = load(order_path(), now)[0].get('codex')
+        if old and old.active(now) and old.state == '停用' and old.is_auto:
+            clear_order('codex', now)
+            note = '；已清除自动写下的 Codex 停用令'
+    except (OSError, OrderError, UnicodeDecodeError):
+        pass
+    return f'Codex 积分开关已打开，有效至 {format_until(end)}{note}。到期或积分用完（再报额度失败）自动关闭。'
+
+
 # ---- 命令行 ----
 
 def add_parser(sub):
@@ -536,6 +582,10 @@ def add_parser(sub):
     c = ops.add_parser('clear')
     c.add_argument('executor')
     ops.add_parser('auto', help='stdin 读 {runId,name,route,failureSignal,finishedAt,codexQuota}，结构化额度失败就记账')
+    k = ops.add_parser('credits', help='Codex 积分开关：订阅额度显示满但账户有积分时，让 Codex 单照常开跑')
+    k.add_argument('credits_action', choices=('on', 'off', 'show'))
+    k.add_argument('--until', help='ISO 时间、日期、+6h / +3d，或「' + NO_LIMIT + '」；省略时取额度重置时间，没有就 +7d')
+    k.add_argument('--reason', default='', help='原因与用户原话（含日期）')
 
 
 def main(args):
@@ -550,6 +600,8 @@ def main(args):
     elif args.order_action == 'clear':
         order = clear_order(args.executor)
         print(f'已恢复正常：{order.executor}')
+    elif args.order_action == 'credits':
+        print(credits_command(args.credits_action, args.until, args.reason))
     else:
         print(auto_record(json.loads(sys.stdin.read() or '{}')))
 

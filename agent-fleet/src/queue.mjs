@@ -2,7 +2,7 @@
 import { closeSync, openSync, existsSync, linkSync, rmdirSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { once } from 'node:events';
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -514,8 +514,28 @@ const quotaScript = fileURLToPath(new URL('./codex_quota.py', import.meta.url));
 export function readCodexQuotaSnapshot() {
   try { return read(join(runsDir(), 'codex-quota.json')); } catch { return null; }
 }
+// 积分开关：订阅额度快照满、账户里还有积分时让 Codex 单照常开跑。与 codex_quota.py 的 read_credits 同一套判定。
+export function codexCreditsPath() {
+  const override = process.env.AGENT_FLEET_CODEX_CREDITS_FILE;
+  if (override) return override.startsWith('~/') ? join(homedir(), override.slice(2)) : override;
+  // runs 目录被改写（测试、隔离环境）时，开关跟着走，绝不读到真实机器上的开关。
+  return process.env.AGENT_FLEET_RUNS_DIR
+    ? join(process.env.AGENT_FLEET_RUNS_DIR, '.codex-credits.json')
+    : join(homedir(), '.agent-fleet', 'codex-credits.json');
+}
+export function readCodexCredits(now = Date.now()) {
+  let data;
+  try { data = JSON.parse(readFileSync(codexCreditsPath(), 'utf8')); } catch { return null; }
+  if (!data || data.enabled !== true) return null;
+  if (data.until !== null && data.until !== undefined && data.until !== '') {
+    const end = Date.parse(data.until);
+    if (Number.isNaN(end) || end <= now) return null;  // 写得解析不了当作没开，回到按额度排队的原逻辑
+  }
+  return data;
+}
 export function isCodexQuotaLimited(quota, now = Date.now()) {
   if (!quota) return false;
+  if (readCodexCredits(now)) return false;
   if (quota.resetsAt && quota.resetsAt * 1000 <= now) return false;
   const quotaLimit = process.env.FLEET_CODEX_QUOTA_LIMIT || (process.env.FLEET_STRICT === '1' ? '90' : '');
   return quota.usedPercent >= 100 || Boolean(quotaLimit && quota.usedPercent > Number(quotaLimit));
