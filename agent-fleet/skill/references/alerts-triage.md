@@ -16,7 +16,11 @@
 4. **有人在处理就让开**，任何一项命中：标签 `handling:*`（不是本机自动分诊自己打的）或 `triage:claimed`；单子已指派给人；在途 fleet 单的 brief 里写了 `alerts#N`；30 分钟内更新过的报告里写了 `alerts#N`；30 分钟内有非机器人账号留言。让开时只在单子上留一句（每代一次），对方的标记消失后自动重新评估。
 5. **同一告警编码 30 分钟内只派一单**（编码取检查名里的 `FU-2102` 这类前缀，没有前缀就用整个检查名）。
 6. **并发上限 3**：自动分诊同时在跑的单达到 3 个，新单打 `triage:queued` 排队。
-7. **刚部署？** 同一产品同一环境 60 分钟内有部署，来源是 fleet 里带 `deploy-*` 授权的单（运行中或刚结束），加上 Buildin/FlowUs 生产集群 60 分钟内新建的 ReplicaSet（只读 kubectl）。有部署单：打 `triage:deploy-related` 和 `handling:<部署单名>`，用 `fleet say` 把告警转给它，不另起修复单；部署单若判断不是它引起的，换上 `triage:deploy-ruled-out` 并加 `triage:run`，自动分诊改走正常处理。部署单已结束收不到消息：改派分诊单并把部署线索写进 brief。只有集群里有发布、没有对应 fleet 部署单（同事走流水线发的）：照常派分诊单，brief 里带发布线索。
+7. **刚部署？** 同一产品同一环境、**同一相关服务** 60 分钟内有部署，综合三类信号判定：
+   - **集群滚动发布（只读 kubectl）**：FlowUs 查 `fu.yaml` 的 `online`（生产）/ `staging` / `test` 命名空间，Buildin 查 `bin.yaml` 的 `buildin`+`online`（生产）/ `staging` / `test` 命名空间，过滤掉 0/0 休眠副本，并记录容器镜像 digest。（团队脚本发布绕过 Jenkins Job，不生成 `build.xml`，Jenkins `:8080` 需登录且须经跳板/SSM，因此不查 Jenkins，直接以 K8s ReplicaSet 为权威发布记录。）
+   - **告警 → 服务映射**：按检查码和诊断内容映射到规范服务名（例如 `queue-guard/search_poll_lag` → `fe-api`/`fe-api-tasks`，`queue-guard/rocketmq_consumer_lag` → `history`/`java-biz-space-server`/`fe-api`，容器/XXL-JOB 告警从诊断提取具体服务，非应用发布类设施告警如构建机磁盘/`kind=guard_action` 不归因到普通应用部署单）。
+   - **fleet 部署单识别**：识别运行中、已 park 等待或刚结束且持有 `deploy-*` 授权的单；按仓库范围（如 `nextspace` / `api-platform` / `kollab`，排除 `yan-skills` 工具仓）和 brief 的 `部署目标:` 行提取产品与服务（剥离本地路径，避免 `/Users/.../PROJECT/fu/nextspace` 误命中 FlowUs）；按任务名去重旧失败棒；关联 `~/.agent-fleet/runs/job-*.job.json` 里 60 分钟内同环境的发布日志（digest / workload 与 K8s ReplicaSet 精确对齐）。
+   - 只有唯一可信归属单且仍在运行/park 中：打 `triage:deploy-related` 和 `handling:<部署单名>`，用 `fleet say` 把告警转给它（park 中的单会被唤醒），不另起修复单；部署单若判断不是它引起的，换上 `triage:deploy-ruled-out` 并加 `triage:run`，自动分诊改走正常处理。部署单已结束不发幽灵邮件，直接改派分诊单并把部署线索写进 brief。只有集群里有发布、没有对应 fleet 部署单（同事走流水线发的）：照常派分诊单，brief 里带发布线索。
 8. 以上都没命中：先打 `handling:alert<编号>-<编码>-<时分>` 与 `triage:claimed`，回读确认没被抢，再 `fleet-go new … --to gemini --model apily-neon --xhigh --no-wait` 派一张分诊单，评论一句说明。
 
 ## 分诊单能做什么（写进 brief）

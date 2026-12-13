@@ -75,14 +75,27 @@ class TriageTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write_run(self, name, status="running", auth=("review",), started="2026-12-13T16:00:00.000Z", finished=None, brief="", question="", repo=""):
-        run_id = "2026-12-13T16-00-00-000Z-detach-%08x" % abs(hash(name) % (16 ** 8))
-        bp = self.runs / (name + ".brief.md")
+    def write_run(self, name, status="running", auth=("review",), started="2026-12-13T16:00:00.000Z", finished=None, brief="", question="", repo="", external_wait=None, run_id=None):
+        run_id = run_id or ("2026-12-13T16-00-00-000Z-detach-%08x" % abs(hash((name, started, status)) % (16 ** 8)))
+        bp = self.runs / (run_id + ".brief.md")
         bp.write_text(brief)
-        (self.runs / (run_id + ".json")).write_text(json.dumps({
+        rec = {
             "runId": run_id, "name": name, "status": status, "auth": list(auth), "startedAt": started, "finishedAt": finished,
-            "briefPath": str(bp), "scopeObject": {"repo": repo, "question": question}}))
+            "briefPath": str(bp), "scopeObject": {"repo": repo, "question": question},
+        }
+        if external_wait is not None:
+            rec["externalWait"] = external_wait
+        (self.runs / (run_id + ".json")).write_text(json.dumps(rec))
         return run_id
+
+    def write_job(self, job_id, parent_run_id, started, finished, command, log_text="", status="done", exit_code=0):
+        lp = self.runs / (job_id + ".job.log")
+        lp.write_text(log_text)
+        (self.runs / (job_id + ".job.json")).write_text(json.dumps({
+            "status": status, "parentRunId": parent_run_id, "startedAt": started, "finishedAt": finished,
+            "command": command, "logPath": str(lp), "exitCode": exit_code,
+        }))
+        return job_id
 
     def dispatch_fn(self, name, alert, brief, money, drill):
         run_id = self.write_run(name, brief="x")
@@ -240,10 +253,262 @@ class TriageTest(unittest.TestCase):
     def test_deploy_run_that_finished_falls_back_to_a_task_with_clues(self):
         self.hub.add_issue(61, check="BIN-1006")
         self.write_run("swap-model-bin", status="done", auth=("deploy-prod",), started="2026-12-13T16:00:00.000Z", finished="2026-12-13T16:40:00.000Z", question="Buildin 发布")
-        self.say_fn = lambda run_id, msg: False
+        out_dry = self.go(61, dry_run=True, rollouts_fn=lambda p, a: [{"deployment": "ai", "at": NOW - dt.timedelta(minutes=30)}])
+        self.assertEqual(out_dry["kind"], "dispatch")
         out = self.go(61, rollouts_fn=lambda p, a: [{"deployment": "ai", "at": NOW - dt.timedelta(minutes=30)}])
         self.assertEqual(out["kind"], "dispatch")
+        self.assertEqual(self.said, [])  # do not drop deferred mail on an already-finished run
         self.assertIn("ai（", self.dispatched[0]["brief"])
+
+    def test_product_detection_ignores_shared_fu_path_and_respects_repo_bounds(self):
+        # Buildin run in /Users/yan/PROJECT/fu/nextspace must NOT be tagged as flowus because of /fu/ in the path.
+        rid_bin = self.write_run(
+            "rel-bin-ai-1006", status="done", auth=("deploy-prod",),
+            started="2026-12-13T15:22:00.000Z", finished="2026-12-13T16:33:00.000Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            question="Buildin 积分用完时提示充值",
+            brief="## 授权与边界\n部署目标: Buildin qa：积分不足错标修复 qa#194/#195\n## 目标\nBuildin 积分修复\n## 正文\n仓库 /Users/yan/PROJECT/fu/nextspace。\n",
+        )
+        self.assertEqual(T.detect_product(T.read_run(rid_bin)), {"buildin"})
+
+        # yan-skills tooling run mentioning FlowUs fe-api in its brief must NOT match flowus product deploys.
+        rid_tool = self.write_run(
+            "triage-deploy-link", status="running", auth=("deploy-test",),
+            started="2026-12-13T16:50:00.000Z", repo="/Users/yan/PROJECT/kcsx/macmini/yan-skills",
+            question="告警自动分诊识别 FlowUs fe-api 部署",
+            brief="## 目标\n告警自动分诊识别 FlowUs fe-api 部署\n",
+        )
+        self.assertEqual(T.detect_product(T.read_run(rid_tool)), set())
+
+        # nextspace run targeting FlowUs with Apily token injection must stay flowus only.
+        rid_fu = self.write_run(
+            "fu-apily-ramp2", status="running", auth=("deploy-prod",),
+            started="2026-12-13T16:30:00.000Z", repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="## 授权与边界\n部署目标: FlowUs rag-api、ai 的 Apily 令牌注入\n## 目标\n放量\n",
+        )
+        self.assertEqual(T.detect_product(T.read_run(rid_fu)), {"flowus"})
+
+    def test_k8s_rollouts_uses_flowus_online_namespace_and_filters_zero_replicas(self):
+        self.assertEqual(T.KUBE_TARGETS[("flowus", "prod")], ("fu.yaml", ("online",)))
+        self.assertEqual(T.KUBE_TARGETS[("buildin", "prod")], ("bin.yaml", ("buildin", "online")))
+        at = dt.datetime(2026, 12, 13, 19, 0, 16, tzinfo=dt.timezone.utc)
+        seen_cmds = []
+        payload = {"items": [
+            {"metadata": {"name": "fe-api-5fc5", "creationTimestamp": "2026-12-13T18:24:45Z",
+                          "ownerReferences": [{"kind": "Deployment", "name": "fe-api"}]},
+             "spec": {"replicas": 16, "template": {"spec": {"containers": [{"name": "fe-api", "image": "reg/online/fe-api@sha256:" + "a" * 64}]}}},
+             "status": {"replicas": 16, "readyReplicas": 16}},
+            {"metadata": {"name": "search-indexer-6b79", "creationTimestamp": "2026-12-13T18:24:46Z",
+                          "ownerReferences": [{"kind": "Deployment", "name": "search-indexer"}]},
+             "spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "search-indexer", "image": "reg/online/fe-api@sha256:" + "a" * 64}]}}},
+             "status": {"replicas": 0, "readyReplicas": 0}},
+            {"metadata": {"name": "fe-api-old", "creationTimestamp": "2026-12-13T14:23:48Z",
+                          "ownerReferences": [{"kind": "Deployment", "name": "fe-api"}]},
+             "spec": {"replicas": 0, "template": {"spec": {"containers": [{"name": "fe-api", "image": "reg/online/fe-api@sha256:" + "b" * 64}]}}},
+             "status": {"replicas": 0, "readyReplicas": 0}},
+        ]}
+        fake_home = Path(self.tmp.name) / "home"
+        (fake_home / ".agent-fleet/kube").mkdir(parents=True)
+        (fake_home / ".agent-fleet/kube/fu.yaml").write_text("kubeconfig")
+        real_home, real_cmd = T.HOME, T.run_cmd
+        try:
+            T.HOME = fake_home
+            def fake_run(args, input_text=None, timeout=60, env=None):
+                seen_cmds.append(args)
+                return type("R", (), {"returncode": 0, "stdout": json.dumps(payload), "stderr": ""})()
+            T.run_cmd = fake_run
+            rows = T.k8s_rollouts("flowus", at, env="prod")
+        finally:
+            T.HOME, T.run_cmd = real_home, real_cmd
+        self.assertEqual(len(seen_cmds), 1)
+        self.assertIn("online", seen_cmds[0])
+        self.assertEqual([r["deployment"] for r in rows], ["fe-api"])
+        self.assertEqual(rows[0]["digests"], ["sha256:" + "a" * 64])
+
+    def test_issue_248_and_325_real_scenario_forward_to_parked_fu_search_tail(self):
+        # Exact reconstruction of the 2026-12-14 03:00 CST incident:
+        # - fu-search-tail started 83m earlier, ran prod deploy job at 02:24-02:26, then parked on at:...
+        # - prior failed attempt of fu-search-tail ended at 01:31
+        # - fu-alipay-timeout (java-biz-space) is running/parked from 5h earlier
+        # - sleep-canary (fe-api) is parked from 36h earlier
+        # - rel-bin-ai-1006 (Buildin qa, path /Users/yan/PROJECT/fu/nextspace) finished 27m earlier
+        at_248 = dt.datetime(2026, 12, 13, 19, 0, 16, tzinfo=dt.timezone.utc)
+        at_325 = dt.datetime(2026, 12, 13, 19, 5, 15, tzinfo=dt.timezone.utc)
+        digest = "sha256:" + "7f9e733f" * 8
+        rid_tail = self.write_run(
+            "fu-search-tail", status="running", auth=("deploy-prod",),
+            started="2026-12-13T17:37:33.505Z",
+            repo="/Users/yan/.agent-fleet/worktrees/nextspace/fu-search-tail",
+            question="FlowUs 搜索长尾超 2 秒与 503 清零",
+            external_wait={"waiting": True, "reason": "park:at"},
+            brief="## 授权与边界\n部署目标: FlowUs fe-api 搜索（test、预发、生产，团队流水线）\n## 目标\nFlowUs 搜索长尾超 2 秒与 503 清零\n",
+        )
+        self.write_run(
+            "fu-search-tail", status="failed", auth=("deploy-prod",),
+            started="2026-12-13T10:07:40.000Z", finished="2026-12-13T17:31:50.000Z",
+            repo="/Users/yan/.agent-fleet/worktrees/nextspace/fu-search-tail",
+            question="FlowUs 搜索长尾超 2 秒与 503 清零",
+            brief="## 授权与边界\n部署目标: FlowUs fe-api 搜索\n## 目标\nFlowUs 搜索长尾\n",
+        )
+        self.write_run(
+            "fu-alipay-timeout", status="running", auth=("deploy-prod",),
+            started="2026-12-13T13:52:35.924Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            question="老支付宝续费待付单不再每晚报失败",
+            external_wait={"waiting": True, "reason": "park:at"},
+            brief="## 授权与边界\n部署目标: FlowUs java-biz-space：支付宝周期扣款加超时关闭\n## 目标\n老支付宝续费待付单不再每晚报失败\n",
+        )
+        self.write_run(
+            "sleep-canary", status="running", auth=("deploy-prod",),
+            started="2026-12-12T06:07:16.931Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            question="睡眠空间 100 个试点安全删行",
+            external_wait={"waiting": True, "reason": "park:at"},
+            brief="## 授权与边界\n部署目标: FlowUs fe-api 生产 #1760/#1761；100 个纯模板睡眠空间删行\n## 目标\n睡眠空间删行\n",
+        )
+        self.write_run(
+            "rel-bin-ai-1006", status="done", auth=("deploy-prod",),
+            started="2026-12-13T17:22:49.254Z", finished="2026-12-13T18:33:17.971Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            question="Buildin 积分用完时提示充值",
+            brief="## 授权与边界\n部署目标: Buildin qa：积分不足错标修复 qa#194/#195\n## 目标\nBuildin 积分修复\n## 正文\n仓库 /Users/yan/PROJECT/fu/nextspace。\n",
+        )
+        self.write_job(
+            "job-9555078e", rid_tail,
+            started="2026-12-13T18:24:09.245Z", finished="2026-12-13T18:26:32.617Z",
+            command="bash /tmp/fu-search-tail/prod3.sh",
+            log_text='{"image": "reg/online/fe-api@' + digest + '", "workloads": ["fe-api", "fe-api-byok-internal"]}\n'
+                     'kubectl rollout status deployment/fe-api -n online\ndeployment "fe-api" successfully rolled out\n',
+        )
+        rollouts = [
+            {"deployment": "fe-api", "namespace": "online", "at": dt.datetime(2026, 12, 13, 18, 24, 45, tzinfo=dt.timezone.utc), "digests": [digest]},
+            {"deployment": "fe-api-byok-internal", "namespace": "online", "at": dt.datetime(2026, 12, 13, 18, 24, 45, tzinfo=dt.timezone.utc), "digests": [digest]},
+        ]
+
+        # #248 queue-guard/search_poll_lag -> forward to fu-search-tail
+        self.hub.add_issue(248, product="flowus", env="prod", check="queue-guard/search_poll_lag", gen="1185",
+                           first="2026-12-13T19:00:16Z", diag="age_sec=743; lag=743; threshold=480")
+        out248 = T.triage_issue(248, event="reopened", hub=self.hub, state=self.state, now=at_248 + dt.timedelta(seconds=20),
+                                runs=T.read_runs(), rollouts_fn=lambda p, a: rollouts,
+                                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn)
+        self.assertEqual(out248["kind"], "deploy-forward")
+        self.assertEqual(out248["run"], "fu-search-tail")
+        self.assertEqual(out248["runId"], rid_tail)
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.said[0][0], rid_tail)
+        self.assertIn("匹配服务：fe-api", self.said[0][1])
+        self.assertTrue({"triage:deploy-related", "handling:fu-search-tail"} <= self.hub.labels(248))
+
+        # #325 queue-guard/rocketmq_consumer_lag -> also forward to fu-search-tail
+        self.hub.add_issue(325, product="flowus", env="prod", check="queue-guard/rocketmq_consumer_lag", gen="1186",
+                           first="2026-12-13T19:05:15Z", diag="lag=3738; threshold_warn=500; threshold_crit=2000")
+        out325 = T.triage_issue(325, event="reopened", hub=self.hub, state=self.state, now=at_325 + dt.timedelta(seconds=19),
+                                runs=T.read_runs(), rollouts_fn=lambda p, a: rollouts,
+                                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn)
+        self.assertEqual(out325["kind"], "deploy-forward")
+        self.assertEqual(out325["run"], "fu-search-tail")
+        self.assertEqual(self.dispatched, [])
+
+        # Also works without local deploy jobs (pure K8s rollout + 部署目标 service match)
+        owner_nojob, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(248)), T.read_runs(), rollouts, at_248, jobs={})
+        self.assertIsNotNone(owner_nojob)
+        self.assertEqual(owner_nojob["run"]["name"], "fu-search-tail")
+
+        # Unrelated services/infra alerts at the same timestamp must NOT forward to fu-search-tail
+        for idx, (check, diag) in enumerate([
+            ("FU-7001/legacy_renewal_failed", "failed=1"),
+            ("queue-guard/ai_agent_failures", "failures=4"),
+            ("FU-2001", "disk=92%"),
+            ("FU-2102/9adff8606ed73956", "route=/xxl/java-space-job-executor/4; failures=1"),
+            ("queue-guard/pod_crash_or_not_ready", "online/java-biz-space-server-7c9bb8d964-abcde OOMKilled"),
+        ], start=260):
+            self.hub.add_issue(idx, product="flowus", env="prod", check=check, first="2026-12-13T19:00:16Z", diag=diag)
+            o, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(idx)), T.read_runs(), rollouts, at_248)
+            self.assertIsNone(o, f"{check} ({diag}) should not link to fe-api deploy")
+
+        # Pod crash specifically naming fe-api pod DOES link to fu-search-tail
+        self.hub.add_issue(270, product="flowus", env="prod", check="queue-guard/pod_crash_or_not_ready",
+                           first="2026-12-13T19:00:16Z", diag="online/fe-api-5fc5d69d55-5ttx4 CrashLoopBackOff")
+        o_pod, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(270)), T.read_runs(), rollouts, at_248)
+        self.assertEqual(o_pod["run"]["name"], "fu-search-tail")
+
+    def test_long_running_deploy_with_recent_job_links_while_staging_job_does_not(self):
+        at = dt.datetime(2026, 12, 13, 19, 0, 0, tzinfo=dt.timezone.utc)
+        digest = "sha256:" + "c" * 64
+        # Run started 10 hours ago (>6h), still parked, ran a prod deploy job 20m ago -> must link
+        rid_long = self.write_run(
+            "fu-long-release", status="running", auth=("deploy-prod",),
+            started="2026-12-13T09:00:00.000Z", repo="/Users/yan/PROJECT/fu/nextspace",
+            external_wait={"waiting": True, "reason": "park:at"},
+            brief="## 授权与边界\n部署目标: FlowUs fe-api 生产\n## 目标\n长周期分批发布\n",
+        )
+        self.write_job(
+            "job-staging-only", rid_long,
+            started="2026-12-13T18:30:00.000Z", finished="2026-12-13T18:35:00.000Z",
+            command="bash /tmp/staging.sh",
+            log_text='kubectl rollout status deployment/fe-api -n staging\ndeployment "fe-api" successfully rolled out\n',
+        )
+        self.hub.add_issue(280, product="flowus", env="prod", check="queue-guard/search_poll_lag", first="2026-12-13T19:00:00Z")
+        roll = [{"deployment": "fe-api", "namespace": "online", "at": at - dt.timedelta(minutes=20), "digests": [digest]}]
+        # Staging job alone does not admit a >6h run for a prod alert
+        o_stg, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(280)), T.read_runs(), roll, at)
+        self.assertIsNone(o_stg)
+        # Adding the prod deploy job admits and links it via exact digest match
+        self.write_job(
+            "job-prod-real", rid_long,
+            started="2026-12-13T18:39:00.000Z", finished="2026-12-13T18:41:00.000Z",
+            command="bash /tmp/prod.sh",
+            log_text='{"image": "reg/online/fe-api@' + digest + '", "workloads": ["fe-api"]}\nkubectl rollout status deployment/fe-api -n online\n',
+        )
+        o_prod, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(280)), T.read_runs(), roll, at)
+        self.assertIsNotNone(o_prod)
+        self.assertEqual(o_prod["run"]["name"], "fu-long-release")
+        self.assertTrue(o_prod["digest_match"])
+
+    def test_guard_action_and_infra_alert_targeting(self):
+        at = dt.datetime(2026, 12, 13, 19, 0, 0, tzinfo=dt.timezone.utc)
+        self.write_run(
+            "bin-qa-rel", status="running", auth=("deploy-prod",), started="2026-12-13T18:20:00.000Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="## 授权与边界\n部署目标: Buildin qa：修复\n## 目标\n修复\n",
+        )
+        # BIN-1003 guard_action is security throttling, not a rag-api deploy regression
+        self.hub.add_issue(345, product="buildin", env="prod", check="BIN-1003/abc",
+                           first="2026-12-13T18:56:10Z", diag="kind=guard_action; tier=sensitive; action=shadow")
+        roll = [{"deployment": "rag-api", "namespace": "buildin", "at": at - dt.timedelta(minutes=40)}]
+        o, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(345)), T.read_runs(), roll, at)
+        self.assertIsNone(o)
+
+        # ES disk alert links to an active ES downsize run, not to an app deploy run
+        self.write_run(
+            "fu-search-downsize2", status="running", auth=("deploy-prod",), started="2026-12-13T18:20:00.000Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="## 授权与边界\n部署目标: FlowUs 腾讯云 ES es-67mlh0xu 副本、换盘、减节点\n## 目标\nES 缩容\n",
+        )
+        self.hub.add_issue(285, product="flowus", env="prod", check="queue-guard/es_disk", first="2026-12-13T19:00:00Z")
+        o_es, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(285)), T.read_runs(), [], at)
+        self.assertIsNotNone(o_es)
+        self.assertEqual(o_es["run"]["name"], "fu-search-downsize2")
+
+    def test_two_active_same_service_deploys_without_digest_stay_ambiguous(self):
+        at = dt.datetime(2026, 12, 13, 19, 0, 0, tzinfo=dt.timezone.utc)
+        self.write_run(
+            "fu-fe-api-a", status="running", auth=("deploy-prod",), started="2026-12-13T18:10:00.000Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="## 授权与边界\n部署目标: FlowUs fe-api 修复 A\n## 目标\n修复 A\n",
+        )
+        self.write_run(
+            "fu-fe-api-b", status="running", auth=("deploy-prod",), started="2026-12-13T18:20:00.000Z",
+            repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="## 授权与边界\n部署目标: FlowUs fe-api 修复 B\n## 目标\n修复 B\n",
+        )
+        self.hub.add_issue(290, product="flowus", env="prod", check="queue-guard/search_poll_lag", first="2026-12-13T19:00:00Z")
+        roll = [{"deployment": "fe-api", "namespace": "online", "at": at - dt.timedelta(minutes=25)}]
+        out = T.triage_issue(290, hub=self.hub, state=self.state, now=at, runs=T.read_runs(),
+                             rollouts_fn=lambda p, a: roll, dispatch_fn=self.dispatch_fn, say_fn=self.say_fn)
+        self.assertEqual(out["kind"], "dispatch")
+        self.assertIn("fu-fe-api-a", self.dispatched[0]["brief"])
+        self.assertIn("fu-fe-api-b", self.dispatched[0]["brief"])
 
     def test_no_deploy_signal_means_normal_task(self):
         self.hub.add_issue(62, check="BIN-1006")
