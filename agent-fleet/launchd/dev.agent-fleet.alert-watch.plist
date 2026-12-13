@@ -6,12 +6,9 @@
   <string>dev.yan.agent-fleet.alert-watch</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet</string>
-    <string>alerts</string>
-    <string>triage</string>
-    <string>watch</string>
-    <string>--interval</string>
-    <string>30</string>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>while true; do /ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet alerts triage watch --once || true; sleep 30; done</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
