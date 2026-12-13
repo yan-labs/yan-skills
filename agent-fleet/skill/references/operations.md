@@ -43,9 +43,9 @@
 ## 依赖与运行时版本
 
 - **包管理**：`agent-fleet` 依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm add --save-exact`、`pnpm test`）。
-- **当前已验证基线（2026-12-11，Mini）**：
-  - `agent-fleet` 依赖：`@anthropic-ai/claude-agent-sdk@0.3.341`（内置 Claude Code `2.1.341`），peer `@anthropic-ai/sdk@1.20.0`、`@modelcontextprotocol/sdk@1.32.2`、`zod@4.6.7`。
-  - Mini 运行环境 CLI：`claude 2.1.341`（pnpm 全局）、`agy 1.5.28`（`~/.local/bin/agy` 自更新）、`codex 0.175.0`（pnpm 全局）、`node v26.15.0`（brew）、`pnpm 12.28.0`（brew）、`uv 0.13.14`（`~/.local/bin/uv` 自更新；brew `0.13.13`）、`gh 2.106.1`（brew）、`python3 3.9.6`（系统 CLT；brew `python@3.14 3.14.11` / `python@3.15 3.15.3`）。
+- **当前已验证基线（2026-12-14，Mini）**：
+  - `agent-fleet` 依赖：`@anthropic-ai/claude-agent-sdk@0.3.346`（内置 Claude Code `2.1.346`），peer `@anthropic-ai/sdk@1.20.0`、`@modelcontextprotocol/sdk@1.32.2`、`zod@4.6.7`。
+  - Mini 运行环境 CLI：`claude 2.1.346`（pnpm 全局）、`agy 1.5.30`（`~/.local/bin/agy` 自更新）、`codex 0.177.4`（pnpm 全局）、`grok 1.0.112`（pnpm 全局）、`gemini-api 0.7.0`（`~/.local/bin/gemini-api`）、`opencli 2.0.3-yan.1`（pnpm 全局 link 定制 fork）、`ego-browser 0.6.4.33`（`/Applications/ego lite.app` 自更新）、`node v26.15.0`（brew）、`pnpm 12.28.0`（brew）、`uv 0.13.14`（`~/.local/bin/uv` 自更新；brew `0.13.13`）、`gh 2.106.1`（brew）、`python3 3.9.6`（系统 CLT；brew `python@3.14 3.14.11` / `python@3.15 3.15.3`）。
 
 ## 清理
 
