@@ -90,7 +90,12 @@ try {
   echo fixture-token
 elif [ "$4" = rate_limit ]; then
   printf '%s\\n' '{"resources":{"core":{"limit":5000,"remaining":5000,"reset":4102444800},"graphql":{"limit":5000,"remaining":5000,"reset":4102444800}}}'
-elif [ "$2" = view ]; then\n  printf '%s\\n' '{"state":"OPEN","headRefOid":"${deployed}","headRefName":"topic","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"fork"}}'\nelse\n  printf '%s\\n' "no required checks reported on the branch" >&2\n  exit 1\nfi\n`, {mode:0o755});
+elif [ "$2" = view ]; then\n  printf '%s\\n' '{"state":"OPEN","headRefOid":"${deployed}","headRefName":"topic","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"fork"}}'\nelif [ -f bucket ]; then
+  bucket=$(cat bucket)
+  printf '[{"name":"build","bucket":"%s"}]\\n' "$bucket"
+  if [ "$bucket" = pending ]; then exit 8; fi
+  exit 1
+else\n  printf '%s\\n' "no required checks reported on the branch" >&2\n  exit 1\nfi\n`, {mode:0o755});
   process.env.PATH = fixtureBin + ':' + oldPath;
   process.env.AGENT_FLEET_RUNS_DIR = fixtureDir;
   process.env.HOME = fixtureDir;
@@ -108,6 +113,13 @@ elif [ "$2" = view ]; then\n  printf '%s\\n' '{"state":"OPEN","headRefOid":"${de
     now += 1;
     assert.equal((await localCondition(condition, {id:'interval',entry,cwd:fixtureDir})).reason, 'no-required-checks');
   } finally { Date.now = originalNow; }
+  writeFileSync(join(fixtureDir, 'bucket'), 'fail');
+  const namedCheck = condition + '#build';
+  const beforeRerun = await localCondition(namedCheck, {id:'before-rerun',entry:{at:Date.now()},cwd:fixtureDir});
+  assert.equal(beforeRerun.status, 'failed');
+  writeFileSync(join(fixtureDir, 'bucket'), 'pending');
+  assert.equal(await localCondition(namedCheck, {id:'after-rerun',entry:{at:Date.now()},cwd:fixtureDir}), null);
+
 } finally {
   process.env.PATH = oldPath;
   process.env.HOME = oldHome;

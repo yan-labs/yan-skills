@@ -64,8 +64,12 @@ try {
   expire();
   assert.equal((await probe('manual', routes(1,1))).conclusion, 'cancelled');
   // A new wait after a GitHub rerun must read the run again.
-  entry = { at: ++now };
-  assert.equal(await probe('manual', routes(1,1,'success')), null, 'do not re-use the prior terminal snapshot');
+  entry = { at: originalNow() };
+  const pending = routes(1,1,'success');
+  pending['repos/team/app/actions/runs/1'].status = 'in_progress';
+  assert.equal(await probe('another-waiter', pending), null, 'ignore pre-registration terminal cache');
+  assert.equal(await probe('manual', pending), null, 'ignore pre-registration per-wait terminal state');
+  assert.equal((await probe('manual', routes(1,1,'success'))), null, 'reuse fresh pending observation');
   expire();
   assert.equal((await probe('manual', routes(1,1,'success'))).status, 'done');
 } finally {

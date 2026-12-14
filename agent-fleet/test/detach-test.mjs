@@ -622,14 +622,22 @@ else {
     for (const model of ['gpt-6.1-terra', 'gpt-6.1-sol', 'claude-sonnet', 'claude-opus', 'grok-cli:default', undefined]) assert.equal(slotPool(model), 'code');
     const poolIds = [];
     const addPool = async (id, model) => { await registerQueue({runId:id, name:id, model}); poolIds.push(id); return acquireSlot(id); };
-    for (let i=0; i<4; i++) assert.equal(await addPool(`code-pool-${i}`, 'gpt-6.1-terra'), true);
-    assert.equal(await addPool('code-pool-wait', 'gpt-6.2-astra'), false);
-    for (let i=0; i<10; i++) assert.equal(await addPool(`light-pool-${i}`, 'gpt-6-luna'), true);
-    assert.equal(await addPool('light-pool-wait', 'claude-haiku'), false);
-    await setSlotState('code-pool-0', 'done');
-    assert.equal(await addPool('code-pool-later', 'gpt-6.1-sol'), false);
-    assert.equal(await acquireSlot('code-pool-wait'), true);
-    for (const id of poolIds) await setSlotState(id, 'done');
+    // Exercise the shared pools independently of the per-executor Codex cap.
+    const codexCap = process.env.FLEET_CODEX_MAX_INFLIGHT;
+    process.env.FLEET_CODEX_MAX_INFLIGHT = '14';
+    try {
+      for (let i=0; i<4; i++) assert.equal(await addPool(`code-pool-${i}`, 'gpt-6.1-terra'), true);
+      assert.equal(await addPool('code-pool-wait', 'gpt-6.2-astra'), false);
+      for (let i=0; i<10; i++) assert.equal(await addPool(`light-pool-${i}`, 'gpt-6-luna'), true);
+      assert.equal(await addPool('light-pool-wait', 'claude-haiku'), false);
+      await setSlotState('code-pool-0', 'done');
+      assert.equal(await addPool('code-pool-later', 'gpt-6.1-sol'), false);
+      assert.equal(await acquireSlot('code-pool-wait'), true);
+      for (const id of poolIds) await setSlotState(id, 'done');
+    } finally {
+      if (codexCap === undefined) delete process.env.FLEET_CODEX_MAX_INFLIGHT;
+      else process.env.FLEET_CODEX_MAX_INFLIGHT = codexCap;
+    }
     process.env.FLEET_LIGHT_CAPACITY='1'; process.env.FLEET_CODE_CAPACITY='1';
     assert.equal(await addPool('light-override-1', 'jev'), true);
     assert.equal(await addPool('light-override-2', 'jev'), false);

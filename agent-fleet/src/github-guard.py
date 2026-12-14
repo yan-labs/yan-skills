@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Shared admission and short-lived observations for GitHub CLI readers."""
+from __future__ import annotations
+
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -14,10 +16,11 @@ import sqlite3
 import subprocess
 import sys
 import time
+from uuid import uuid4
 
 HOUR = 3600
-READ_BUDGET = 1800
 QUOTA_TTL = 90
+HEALTHY_QUOTA_TTL = 240
 RETRY = 15
 GITHUB = "github.com"
 SAFE_REPO = r"[\w.-]+/[\w.-]+"
@@ -78,7 +81,7 @@ def describe(args, host=GITHUB):
         return Read("local", None, host=host)
     first, second = (args + ["", ""])[:2]
     # Only record known command names. An alias or an argument can contain arbitrary text.
-    groups = {"api", "auth", "cache", "issue", "label", "org", "pr", "project", "release",
+    groups = {"api", "auth", "cache", "gist", "issue", "label", "org", "pr", "project", "release",
               "repo", "run", "search", "secret", "variable", "workflow"}
     verbs = {"cancel", "checks", "clone", "close", "comment", "create", "delete", "diff",
              "disable", "download", "edit", "enable", "fork", "list", "lock", "merge",
@@ -92,8 +95,12 @@ def describe(args, host=GITHUB):
         method = methods[-1].upper() if methods else ("POST" if fields or list(flags(args, "--input")) else "GET")
         route = api_route(args[1:]).lstrip("/")
         if route == "graphql":
-            query = next((field[6:].lstrip() for field in fields if field.startswith("query=")), "")
-            if re.match(r"mutation\b", query):
+            queries = [field[6:] for field in fields if field.startswith("query=")]
+            # Only a single inline query is proven read-only. gh can load files or
+            # stdin, and operationName can select another operation in a document.
+            if (list(flags(args, "--input")) or len(queries) != 1
+                    or any(field.startswith("operationName=") for field in fields)
+                    or not re.match(r"(?:[\s,\ufeff]|#[^\r\n]*(?:\r\n?|\n|$))*query\b", queries[0])):
                 return Read("api graphql write", None, host=api_host)
             return Read("api graphql", "graphql", 10 if "--paginate" in args else 2, host=api_host)
         if method not in {"GET", "HEAD"}:
@@ -112,6 +119,7 @@ def describe(args, host=GITHUB):
     if first == "auth" and second != "status":
         return Read("auth", None, host=host)
     writes = {
+        "gist": {"create", "delete", "edit", "rename"},
         "cache": {"delete"}, "issue": {"close", "comment", "create", "delete", "edit", "lock", "pin", "reopen", "transfer", "unlock", "unpin"},
         "label": {"clone", "create", "delete", "edit"}, "pr": {"close", "comment", "create", "edit", "lock", "merge", "ready", "reopen", "revert", "review", "unlock", "update-branch"},
         "project": {"close", "copy", "create", "delete", "edit", "field-create", "field-delete", "item-add", "item-archive", "item-create", "item-delete", "item-edit", "link", "mark-template", "unlink"},
@@ -129,37 +137,7 @@ def describe(args, host=GITHUB):
                 and args[5:7] == ["--json", fields] and tail in ([], ["--required"])):
             key = f"pr/{args[4].lower()}/{args[2]}/{second}/{'required' if tail else 'all'}"
             return Read(label, "graphql", 6 if second == "checks" else 2, key, host)
-    if first in {"run", "pr"} and second == "view":
-        cache = metadata_view(args)
-        if cache:
-            return Read(label, "core" if first == "run" else "graphql", 2, cache, host)
-    return Read(label, "search" if first == "search" else "mixed", 10, host=host)
-
-
-def metadata_view(args):
-    # Cache explicit status-only output. Keep the caller's output mode in the key.
-    if len(args) < 5 or len(args) % 2 != 1:
-        return None
-    options = dict(zip(args[3::2], args[4::2]))
-    if len(options) != (len(args) - 3) // 2:
-        return None
-    kind, number = args[0], args[2]
-    repo = options.pop("-R", None) or options.pop("--repo", "")
-    if not repo:
-        route = "actions/runs" if kind == "run" else "pull"
-        match = re.fullmatch(rf"https://github\.com/({SAFE_REPO})/{route}/([0-9]+)", number, re.I)
-        if match:
-            repo, number = match.groups()
-    fields = options.pop("--json", "").split(",")
-    jq = options.pop("--jq", None) or options.pop("-q", "")
-    allowed = {"status", "conclusion", "headSha", "url", "updatedAt", "createdAt",
-               "attempt", "databaseId", "headBranch", "workflowName"} if kind == "run" else {
-                   "state", "headRefOid", "headRefName", "baseRefOid", "baseRefName",
-                   "number", "url", "isDraft", "mergeable", "mergeStateStatus"}
-    if (not options and re.fullmatch(SAFE_REPO, repo) and re.fullmatch(r"[0-9]+", number)
-            and set(fields) <= allowed and (not jq or jq in {"." + field for field in fields})):
-        return f"{kind}/{repo.lower()}/{number}/view/{','.join(fields)}/{jq}"
-    return None
+    return Read(label, "search" if first == "search" else "mixed", 1, host=host)
 
 
 def raw_gh():
@@ -172,8 +150,8 @@ def raw_gh():
     raise FileNotFoundError("gh")
 
 
-def run(command, timeout, *, capture=True, env=None):
-    with subprocess.Popen(command, stdout=subprocess.PIPE if capture else None,
+def run(command, timeout, *, env=None):
+    with subprocess.Popen(command, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, env=env) as child:
         old = signal.signal(signal.SIGTERM, lambda *_: child.terminate())
         try:
@@ -195,9 +173,6 @@ def content(read, result):
         if b"no required checks reported" in result.stderr.lower():
             return (b"", b"no required checks reported\n")
         return None
-    # Preserve CLI formatting, including plain-text scalar projections.
-    if re.fullmatch(r"(?:pr|run)/.+/view/[^/]+/(?:\.[A-Za-z]+)?", read.cache):
-        return (result.stdout, b"") if len(result.stdout) < 4096 else None
     try:
         data = json.loads(result.stdout)
         if re.fullmatch(RUN_ROUTE, read.cache):
@@ -233,26 +208,55 @@ class Guard:
         self.now = now
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
 
+    def open_db(self, path):
+        db = sqlite3.connect(path, timeout=1)
+        try:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS quotas (
+                    account TEXT PRIMARY KEY, at REAL, snapshot TEXT, retry REAL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS observations (
+                    key TEXT PRIMARY KEY, at REAL, until REAL, code INTEGER, data BLOB, error BLOB);
+                CREATE TABLE IF NOT EXISTS calls (
+                    at REAL, run TEXT, pid INTEGER, parent INTEGER, command TEXT, outcome TEXT, cost INTEGER);
+                CREATE INDEX IF NOT EXISTS calls_at ON calls(at);
+                CREATE TABLE IF NOT EXISTS leases (
+                    key TEXT PRIMARY KEY, owner TEXT, until REAL);
+            """)
+            return db
+        except BaseException:
+            db.close()
+            raise
+
+    def repair(self, path, error):
+        # Python 3.9 does not expose sqlite_errorcode. Never quarantine a healthy
+        # database for a transient lock, filesystem error, or permission failure.
+        if not re.search(r"not a database|database disk image is malformed", str(error), re.I):
+            raise error
+        suffix = f".corrupt-{uuid4().hex}"
+        for file in (path, *(path.with_name(path.name + tail) for tail in ("-journal", "-wal", "-shm"))):
+            if file.exists():
+                file.rename(file.with_name(file.name + suffix))
+        return self.open_db(path)
+
     @contextmanager
-    def lock(self, wait):
+    def lock(self, wait=True):
         with (self.root / "admission.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             except BlockingIOError:
                 raise Deferred(self.now() + RETRY, "busy") from None
-            db = sqlite3.connect(self.root / "reads.sqlite3")
+            path = self.root / "reads.sqlite3"
             try:
-                db.executescript("""
-                    CREATE TABLE IF NOT EXISTS quotas (
-                        account TEXT PRIMARY KEY, at REAL, snapshot TEXT, retry REAL DEFAULT 0);
-                    CREATE TABLE IF NOT EXISTS observations (
-                        key TEXT PRIMARY KEY, at REAL, until REAL, code INTEGER, data BLOB, error BLOB);
-                    CREATE TABLE IF NOT EXISTS calls (
-                        at REAL, run TEXT, pid INTEGER, parent INTEGER, command TEXT, outcome TEXT, cost INTEGER);
-                    CREATE INDEX IF NOT EXISTS calls_at ON calls(at);
-                """)
+                db = self.open_db(path)
+            except sqlite3.DatabaseError as error:
+                db = self.repair(path, error)
+            try:
                 yield db
                 db.commit()
+            except sqlite3.DatabaseError as error:
+                db.close()
+                self.repair(path, error).close()
+                raise
             finally:
                 db.close()
 
@@ -260,82 +264,127 @@ class Guard:
         db.execute("INSERT INTO calls VALUES (?, ?, ?, ?, ?, ?, ?)",
                    (self.now(), run_id, os.getpid(), os.getppid(), read.label, outcome, cost))
 
-    def quota(self, db, account, fetch_quota):
+    def claim(self, db, key):
         at = self.now()
-        previous = db.execute("SELECT at, snapshot, retry FROM quotas WHERE account=?", (account,)).fetchone()
-        checked, resources, retry = (previous[0], json.loads(previous[1]), previous[2]) if previous else (0, {}, 0)
-        if retry > at:
-            raise Deferred(retry, "upstream-limit")
-        if resources and at - checked < QUOTA_TTL:
-            return resources
+        db.execute("DELETE FROM leases WHERE until <= ?", (at,))
+        owner = uuid4().hex
+        # Both network calls have hard timeouts. An abandoned lease expires
+        # even if its process was killed before it could release it.
+        taken = db.execute("INSERT OR IGNORE INTO leases VALUES (?, ?, ?)", (key, owner, at + 30))
+        return owner if taken.rowcount else None
+
+    def release(self, db, key, owner):
+        return db.execute("DELETE FROM leases WHERE key=? AND owner=?", (key, owner)).rowcount
+
+    def quota(self, db, account):
+        row = db.execute("SELECT at, snapshot, retry FROM quotas WHERE account=?", (account,)).fetchone()
+        return (row[0], json.loads(row[1]), row[2]) if row else (0, {}, 0)
+
+    def refresh_quota(self, account, fetch_quota):
+        key = "quota:" + account
+        with self.lock() as db:
+            at = self.now()
+            checked, previous, retry = self.quota(db, account)
+            healthy = previous and all(q["remaining"] * 2 >= q["limit"] for bucket, q in previous.items()
+                                       if bucket in {"core", "graphql"})
+            ttl = HEALTHY_QUOTA_TTL if healthy else QUOTA_TTL
+            if retry > at or (previous and at - checked < ttl):
+                return
+            owner = self.claim(db, key)
+        if not owner:
+            return
         try:
             resources = fetch_quota()
         except (OSError, ValueError, KeyError, TypeError):
-            db.execute("REPLACE INTO quotas VALUES (?, ?, ?, ?)", (account, checked, json.dumps(resources), at + QUOTA_TTL))
-            raise Deferred(at + QUOTA_TTL, "quota-unknown") from None
-        db.execute("REPLACE INTO quotas VALUES (?, ?, ?, 0)", (account, at, json.dumps(resources)))
-        return resources
+            # Keep the short lease as a retry window. Ordinary callers may
+            # proceed without a sample, and probes can reuse a previous one.
+            return
+        with self.lock() as db:
+            if self.release(db, key, owner):
+                _, latest, retry = self.quota(db, account)
+                # Account for estimates booked while the quota call was in flight.
+                for bucket, q in resources.items():
+                    if bucket in previous and bucket in latest and previous[bucket]["reset"] == q["reset"]:
+                        q["remaining"] -= max(0, previous[bucket]["remaining"] - latest[bucket]["remaining"])
+                db.execute("REPLACE INTO quotas VALUES (?, ?, ?, ?)",
+                           (account, at, json.dumps(resources), retry))
 
-    def read(self, account, read, args, scope, probe, fetch_quota, request, run_id):
-        with self.lock(wait=not probe) as db:
+    def admit(self, account, read, probe, fetch_quota, run_id):
+        self.refresh_quota(account, fetch_quota)
+        with self.lock() as db:
             at = self.now()
+            _, resources, retry = self.quota(db, account)
+            buckets = ("core", "graphql") if read.bucket == "mixed" else (read.bucket,)
+            relevant = [resources[bucket] for bucket in buckets if bucket in resources]
+            reserved = [max(q["reset"], at + RETRY) for bucket, q in resources.items()
+                        if bucket in {"core", "graphql"} and q["remaining"] * 10 < q["limit"]]
+            unavailable = reserved + [max(q["reset"], at + RETRY) for q in relevant
+                                      if (q["remaining"] - read.cost) * 10 < q["limit"]]
+            deferred = None
+            if retry > at:
+                deferred = Deferred(retry, "upstream-limit")
+            elif unavailable:
+                deferred = Deferred(max(unavailable), "write-reserve")
+            elif probe and not resources:
+                deferred = Deferred(at + RETRY, "quota-pending")
             db.execute("DELETE FROM calls WHERE at <= ?", (at - HOUR,))
-            db.execute("DELETE FROM observations WHERE until <= ?", (at,))
-            db.execute("DELETE FROM quotas WHERE at <= ? AND retry <= ?", (at - HOUR, at))
-            key = digest(account, read.cache, scope) if read.cache else None
-            try:
-                resources = self.quota(db, account, fetch_quota)
-                buckets = (("core", "graphql") if read.bucket == "mixed" else (read.bucket,))
-                relevant = [(bucket, resources[bucket]) for bucket in buckets if bucket in resources]
-                reserved = [max(q["reset"], at + RETRY) for bucket, q in resources.items()
-                            if bucket in {"core", "graphql"} and q["remaining"] * 10 < q["limit"]]
-                unavailable = reserved + [max(q["reset"], at + RETRY) for _, q in relevant
-                                          if (q["remaining"] - read.cost) * 10 < q["limit"]]
-                if unavailable:
-                    raise Deferred(max(unavailable), "write-reserve")
-                if key:
-                    hit = db.execute("SELECT at, code, data, error FROM observations WHERE key=?", (key,)).fetchone()
-                    if hit:
-                        self.log(db, read, "cache", 0, run_id)
-                        return hit
-                used, oldest = db.execute("SELECT COALESCE(SUM(cost),0), MIN(CASE WHEN cost>0 THEN at END) FROM calls").fetchone()
-                if used + read.cost > READ_BUDGET:
-                    raise Deferred(oldest + HOUR, "hourly-budget")
-            except Deferred as error:
-                self.log(db, read, error.reason, 0, run_id)
+            if deferred:
+                self.log(db, read, deferred.reason, 0, run_id)
                 db.commit()
-                raise
+                raise deferred
             self.log(db, read, "upstream", read.cost, run_id)
-            for _, q in relevant:
+            for q in relevant:
                 q["remaining"] -= read.cost
             db.execute("UPDATE quotas SET snapshot=? WHERE account=?", (json.dumps(resources), account))
-            # Preserve debits if the caller is cancelled during the network request.
-            db.commit()
+            return min((q["remaining"] / q["limit"] for q in relevant), default=1)
+
+    def read(self, account, read, args, scope, probe, fetch_quota, request, run_id, *, not_before=0):
+        # Version the observations because older releases timestamped responses
+        # after completion and allowed ordinary CLI calls to populate the cache.
+        key = digest("probe-start", account, read.cache, scope) if probe and read.cache else None
+        owner = None
+        if key:
+            with self.lock(wait=False) as db:
+                at = self.now()
+                db.execute("DELETE FROM observations WHERE until <= ?", (at,))
+                hit = db.execute("SELECT at, code, data, error FROM observations WHERE key=? AND at>=?",
+                                 (key, not_before)).fetchone()
+                if hit:
+                    self.log(db, read, "cache", 0, run_id)
+                    return hit
+                owner = self.claim(db, key)
+                if not owner:
+                    raise Deferred(at + RETRY, "observation-pending")
+        try:
+            ratio = self.admit(account, read, probe, fetch_quota, run_id)
+            observed = float(self.now())
             result = request(args)
-            limited = re.search(rb"rate limit|HTTP 429", result.stderr, re.I) if result.returncode else None
-            if limited:
+            if result.returncode and re.search(rb"rate limit|HTTP 429", result.stderr, re.I):
                 retry = max(self.now() + QUOTA_TTL, getattr(result, "retry_at", 0))
-                db.execute("UPDATE quotas SET retry=? WHERE account=?", (retry, account))
-                self.log(db, read, "upstream-limit", 0, run_id)
-                if probe:
-                    db.commit()
-                    raise Deferred(retry, "upstream-limit")
-            if key and not limited and (payload := content(read, result)) is not None:
-                provider = min((q["remaining"] / q["limit"] for _, q in relevant), default=1)
-                ratio = min(provider, (READ_BUDGET - used - read.cost) / READ_BUDGET)
+                with self.lock() as db:
+                    db.execute("UPDATE quotas SET retry=MAX(retry, ?) WHERE account=?", (retry, account))
+                    self.log(db, read, "upstream-limit", 0, run_id)
+                raise Deferred(retry, "upstream-limit")
+            payload = content(read, result) if key else None
+            if payload is not None:
                 ttl = 300 if ratio < .25 else 120 if ratio < .50 else 60
-                observed = self.now()
-                db.execute("INSERT OR REPLACE INTO observations VALUES (?, ?, ?, ?, ?, ?)",
-                           (key, observed, observed + ttl, result.returncode, *payload))
-                if probe:
-                    return (observed, result.returncode, *payload)
-            return (self.now(), result.returncode, result.stdout, result.stderr)
+                with self.lock() as db:
+                    if self.release(db, key, owner):
+                        db.execute("INSERT OR REPLACE INTO observations VALUES (?, ?, ?, ?, ?, ?)",
+                                   (key, observed, self.now() + ttl, result.returncode, *payload))
+                owner = None
+                return (observed, result.returncode, *payload)
+            return (observed, result.returncode, result.stdout, result.stderr)
+        finally:
+            if owner:
+                with self.lock() as db:
+                    self.release(db, key, owner)
 
 
-def request(gh, args, env, probe, capture):
-    with_headers = probe and args[0] == "api"
+def request(gh, args, env):
+    with_headers = args[0] == "api"
     cmd = [gh, "api", "--include", *args[1:]] if with_headers else [gh, *args]
-    result = run(cmd, 12 if probe else 120, capture=capture, env=env)
+    result = run(cmd, 12, env=env)
     if with_headers and result.stdout.startswith(b"HTTP/"):
         headers, _, result.stdout = result.stdout.replace(b"\r\n", b"\n").partition(b"\n\n")
         retry = re.search(rb"^retry-after:\s*(\d+)", headers, re.I | re.M)
@@ -400,37 +449,49 @@ def main(args):
     args = args[2:] if probe else args
     gh = raw_gh()
     host = os.environ.get("GH_HOST") or GITHUB
-    read = describe(args, host)
-    if args[:2] == ["run", "watch"] or (args[:2] == ["pr", "checks"] and
-                                         any(a == "--watch" or a == "--watch=true" for a in args[2:])):
+    disabled = os.environ.get("FLEET_GITHUB_GUARD") == "0"
+    if not disabled and (args[:2] == ["run", "watch"] or (args[:2] == ["pr", "checks"] and
+                            any(a == "--watch" or a == "--watch=true" for a in args[2:]))):
         print("fleet: use fleet park (gh-run or gh-pr) for GitHub waits", file=sys.stderr)
         return 64
-    if read.bucket is None:
+    read = describe(args, host)
+    if not probe and (disabled or read.bucket is None):
         os.execv(gh, [gh, *args])
-    if not probe and (args[0] == "api" or args[:2] == ["pr", "checks"]):
-        read = replace(read, cache=None)  # Preserve native CLI output and diagnostics.
-    # Keep diagnostics from printing any HTTP trace or credential material.
+    # Keep captured diagnostics free of HTTP tracing and credential material.
     env = {key: value for key, value in os.environ.items() if key not in {"GH_DEBUG", "DEBUG"}}
-    auth = run([gh, "auth", "token", "--hostname", read.host], 4, env=env)
-    if auth.returncode or not auth.stdout.strip():
-        if not probe:
-            os.execv(gh, [gh, *args])
-        raise Deferred(time.time() + QUOTA_TTL, "credential-unavailable")
-    account = digest(read.host.lower(), auth.stdout.strip().hex())
-    run_id = os.environ.get("FLEET_GH_CALLER") if probe else None
-    run_id = run_id or os.environ.get("FLEET_SLOT_RUN_ID") or os.environ.get("FLEET_DETACHED_RUN_ID")
-    run_id = run_id if run_id and re.fullmatch(r"[\w.-]{1,160}", run_id) else "outside-fleet"
-    guard = Guard(root)
-    # Preserve streamed/binary output for other CLI callers. Probes are JSON metadata only.
-    capture = probe or read.cache is not None
-    at, code, out, err = guard.read(account, read, args, scope, probe,
-                                    lambda: quota_snapshot(gh, read.host, env),
-                                    lambda argv: request(gh, argv, env, probe, capture),
-                                    run_id)
-    if probe and out:
+    checks = args[:2] == ["pr", "checks"]
+    if disabled:
+        at = time.time()
+        result = request(gh, args, env)
+        return probe_reply(at, result.returncode, result.stdout, result.stderr, checks=checks)
+    try:
+        auth = run([gh, "auth", "token", "--hostname", read.host], 4, env=env)
+        if auth.returncode or not auth.stdout.strip():
+            if not probe:
+                os.execv(gh, [gh, *args])
+            raise Deferred(time.time() + QUOTA_TTL, "credential-unavailable")
+        account = digest(read.host.lower(), auth.stdout.strip().hex())
+        run_id = os.environ.get("FLEET_GH_CALLER") if probe else None
+        run_id = run_id or os.environ.get("FLEET_SLOT_RUN_ID") or os.environ.get("FLEET_DETACHED_RUN_ID")
+        run_id = run_id if run_id and re.fullmatch(r"[\w.-]{1,160}", run_id) else "outside-fleet"
+        guard = Guard(root)
+        fetch_quota = lambda: quota_snapshot(gh, read.host, env)
+        if probe:
+            not_before = int(os.environ.get("FLEET_GH_NOT_BEFORE_MS", "0")) / 1000
+            reply = guard.read(account, read, args, scope, True, fetch_quota,
+                               lambda argv: request(gh, argv, env), run_id, not_before=not_before)
+            return probe_reply(*reply, checks=checks)
+        guard.admit(account, read, False, fetch_quota, run_id)
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+        if probe:
+            raise Deferred(time.time() + RETRY, "guard-unavailable") from None
+        # Keep manual and automated CLI callers usable during local guard failures.
+    os.execv(gh, [gh, *args])
+
+
+def probe_reply(at, code, out, err, *, checks):
+    if out and (code == 0 or checks and code in {1, 8}):
         print(json.dumps({"at": str(int(at * 1_000_000)), "data": json.loads(out)}))
-    else:
-        sys.stdout.buffer.write(out)
     sys.stderr.buffer.write(err)
     return code if code >= 0 else 128 - code
 

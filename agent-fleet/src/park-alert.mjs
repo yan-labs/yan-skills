@@ -54,7 +54,7 @@ export async function parkAlert(rec, y, { now = Date.now(), fetchRun, readOnly =
   }
   let run;
   try {
-    run = fetchRun ? await fetchRun(repo, runId) : (await githubProbe(['api', `repos/${repo.toLowerCase()}/actions/runs/${runId}`], { id: rec.runId, cwd: rec.cwd })).data;
+    run = fetchRun ? await fetchRun(repo, runId) : (await githubProbe(['api', `repos/${repo.toLowerCase()}/actions/runs/${runId}`], { id: rec.runId, cwd: rec.cwd, notBefore: y.at })).data;
   } catch { return null; }
   if (run.head_sha?.toLowerCase() !== sha.toLowerCase() || !run.status) return null;
   // Cancelled PR runs can have a replacement: let the existing relay resolve it.

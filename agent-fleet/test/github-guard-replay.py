@@ -49,7 +49,7 @@ class GitHubFixture:
                 for bucket in ("graphql", "core")}
 
     def summary(self):
-        return {"requests": self.attempts.total(), "rateLimit403": self.denied, **self.attempts}
+        return {"requests": sum(self.attempts.values()), "rateLimit403": self.denied, **self.attempts}
 
 
 def replay(guarded, root):
@@ -109,5 +109,5 @@ with TemporaryDirectory() as temporary:
 print(json.dumps({"simulatedSeconds": gh.HOUR, "prWaiters": WAITERS, "prs": PRS,
                   "actionsWaiters": ACTION_WAITERS, "runs": ACTIONS, "before": before, "after": after}))
 assert before["rateLimit403"] > 0
-assert after["requests"] <= 2000
+assert after["requests"] <= 1000
 assert after["rateLimit403"] == 0

@@ -5,11 +5,12 @@ import { fileURLToPath } from 'node:url';
 const exec = promisify(execFile);
 const guard = fileURLToPath(new URL('./github-guard.py', import.meta.url));
 
-export async function githubProbe(args, { cwd, id, signal, scope = '' } = {}) {
+export async function githubProbe(args, { cwd, id, signal, scope = '', notBefore = 0 } = {}) {
   try {
     const { stdout } = await exec('python3', [guard, '--probe', scope, ...args], {
       cwd, signal, timeout: 25_000,
-      env: { ...process.env, GH_HOST: 'github.com', FLEET_GH_CALLER: id || '' },
+      env: { ...process.env, GH_HOST: 'github.com', FLEET_GH_CALLER: id || '',
+        FLEET_GH_NOT_BEFORE_MS: String(notBefore) },
     });
     return JSON.parse(stdout);
   } catch (error) {

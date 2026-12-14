@@ -170,8 +170,8 @@ SDK 运行时将 `CLAUDE_CONFIG_DIR` 指向 `~/.agent-fleet/claude-config/`，�
 
 ## GitHub 读请求
 
-通过 fleet 启动的执行器继承 GitHub CLI 代理。PR 与 Actions 等待共用当前系统账号下的读额度和短期缓存，查看同一 PR 检查或运行的多个任务复用查询。PR 检查进入终态后，会再次核对 PR 头。Actions 取消接力需要新的服务端观察。
+通过 fleet 启动的执行器继承 GitHub CLI 代理。普通 GitHub CLI 命令每次直接读取 GitHub。PR 与 Actions 等待共用同一凭据的短期缓存，多项等待可复用登记之后发出的查询。PR 检查进入终态后，会再次核对 PR 头。Actions 取消接力需要新的服务端观察。
 
-`fleet github-reads` 汇总最近一小时由代理处理的上游命令、缓存命中和限流响应，按任务 ID、父进程 PID 和命令类型列前五。额度按 GitHub 返回的数据采样，并用 1,800 个每小时读入账单位限频。单条 CLI 命令可能发多个请求，入账单位按命令类型估算。按本机读预算与 GitHub 剩余额度中更紧的一项延长共享观察间隔。GitHub 核心或 GraphQL 剩余额度低于 10% 时，代理暂缓读请求，推送和合并使用预留额度。`fleet-go merge-test-pr` 仍会现场核对目标分支和 PR 头。
+`fleet github-reads` 汇总最近一小时由代理处理的上游命令、缓存命中和限流响应，按任务 ID、父进程 PID 和命令类型列前五。额度按 GitHub 返回的数据采样。单条 CLI 命令可能发多个请求，读单位按命令类型估算。GitHub 剩余额度下降时，共享观察缓存的有效期从 60 秒最多延长至 300 秒。GitHub 核心或 GraphQL 剩余额度低于 10% 时，等待先使用有效缓存，其他读请求暂缓，推送和合并使用预留额度。`fleet-go merge-test-pr` 仍会现场核对目标分支和 PR 头。SQLite 发现损坏后自动隔离旧库并重建。目录不可写期间普通命令直接执行 GitHub CLI，等待稍后重试。设置 `FLEET_GITHUB_GUARD=0` 可关闭限频与缓存。
 
 这一统计只覆盖从 fleet 进入的 GitHub CLI 和运行时探针。绝对路径调用、独立进程和 SDK 仍需各自接入。缓存按主机和凭据分隔，只保存等待用的元数据和受支持的 JSON 状态查询。

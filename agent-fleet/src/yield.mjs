@@ -436,7 +436,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       // Cache checks only for this head observation. A verification must follow
       // that check batch, including for a waiter arriving after a force-push.
       const scope = verify ? 'verify:' + checkProbe : args[1] === 'checks' ? 'head:' + headProbe : '';
-      const { data, at: observedAt } = await githubProbe(args, { cwd, id, signal, scope });
+      const { data, at: observedAt } = await githubProbe(args, { cwd, id, signal, scope, notBefore: entry.at });
       if (args[1] === 'checks') checkProbe = observedAt;
       if (args[1] === 'view' && !verify) headProbe = observedAt;
       if (data.headRefOid && !state.head) { state.head = data.headRefOid; save(path, state); }
@@ -467,14 +467,11 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const at = Date.now();
     if (previous && at < (previous.retryAt || previous.at + 120_000)) return null;
     const target = previous?.target || { number, sha };
-    // A new park of a previously completed run can follow a manual rerun.
-    const ignoreObservation = previous?.ignoreObservation ?? (stored?.terminal ? stored.observedAt : undefined);
-    const snapshot = { ...previous, start: entry.at, at, target, ignoreObservation, retryAt: undefined };
+    const snapshot = { ...previous, start: entry.at, at, target, retryAt: undefined };
     save(probe, snapshot);
-    const api = (path, scope) => githubProbe(['api', `repos/${repo.toLowerCase()}/${path}`], { cwd, id, signal, scope });
+    const api = (path, scope) => githubProbe(['api', `repos/${repo.toLowerCase()}/${path}`], { cwd, id, signal, scope, notBefore: entry.at });
     try {
       const { data: run, at: observedAt } = await api(`actions/runs/${target.number}`);
-      if (observedAt === ignoreObservation) return null;
       if (run.head_sha?.toLowerCase() !== target.sha.toLowerCase())
         return { status: 'failed', reason: 'run-sha-mismatch', sha: run.head_sha };
       const result = actionsTerminal({ ...run, headSha: run.head_sha }, target.sha);
@@ -497,7 +494,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
         }
       }
       const terminal = { ...result, runId: target.number, originalSha: sha };
-      save(probe, { ...snapshot, observedAt, terminal });
+      save(probe, { ...snapshot, terminal });
       return terminal;
     } catch (error) {
       if (signal?.aborted) return null;

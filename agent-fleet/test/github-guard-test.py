@@ -34,7 +34,7 @@ class GuardTest(unittest.TestCase):
         self.args = ["api", "repos/owner/repo/actions/runs/42"]
         self.requests = 0
 
-    def read(self, account="account", args=None, scope="", core=5000, graphql=5000):
+    def read(self, account="account", args=None, scope="", core=5000, graphql=5000, not_before=0):
         args = args or self.args
 
         def request(_):
@@ -42,7 +42,7 @@ class GuardTest(unittest.TestCase):
             return result({"id": 42, "status": "queued", "extra": "not part of wait metadata"})
 
         return self.guard.read(account, gh.describe(args), args, scope, True,
-                               lambda: quota(self.now, core, graphql), request, "a-fleet-run")
+                               lambda: quota(self.now, core, graphql), request, "a-fleet-run", not_before=not_before)
 
     def test_cache_partitions_credentials_scope_and_expiry(self):
         observed, code, data, _ = self.read()
@@ -75,14 +75,38 @@ class GuardTest(unittest.TestCase):
         self.read(account="exhausted")
         self.assertEqual(self.requests, 3)
 
-    def test_budget_is_shared_between_accounts(self):
-        with self.guard.lock(wait=True) as db:
-            self.guard.log(db, gh.describe(self.args), "upstream", gh.READ_BUDGET, "older-task")
+    def test_cli_usage_does_not_exhaust_wait_budget(self):
+        read = gh.describe(["pr", "list", "--repo", "owner/repo"])
+        self.assertEqual(read.cost, 1)
+        for _ in range(185):
+            self.guard.admit("account", read, False, lambda: quota(self.now), "older-task")
+        self.assertEqual(self.read()[1], 0)
+
+    def test_cache_precedes_reserve_and_respects_wait_registration(self):
+        first = self.read()
+        with self.guard.lock() as db:
+            db.execute("UPDATE quotas SET snapshot=?", (json.dumps(quota(self.now, core=499)),))
+        self.assertEqual(self.read(not_before=self.now), first)
         with self.assertRaises(gh.Deferred) as held:
-            self.read(account="a-different-account")
-        self.assertEqual(held.exception.reason, "hourly-budget")
-        self.now += 3601
-        self.read()
+            self.read(not_before=self.now + 0.001)
+        self.assertEqual(held.exception.reason, "write-reserve")
+        self.assertEqual(self.requests, 1)
+
+    def test_network_calls_do_not_hold_admission_lock(self):
+        def fetch_quota():
+            with self.guard.lock(wait=False):
+                return quota(self.now)
+
+        def request(_):
+            with self.guard.lock(wait=False):
+                self.now += 2
+                return result({"id": 42})
+
+        start = self.now
+        observed, *_ = self.guard.read("account", gh.describe(self.args), self.args, "", True,
+                                       fetch_quota, request, "wait")
+        self.assertEqual(observed, start)
+        self.assertEqual(self.read(not_before=start + 1)[0], start + 2)
         self.assertEqual(self.requests, 1)
 
     def test_secondary_limit_backoff_is_shared(self):
@@ -104,29 +128,24 @@ class GuardTest(unittest.TestCase):
         self.read()
         self.assertEqual(self.requests, 1)
 
-    def test_cli_metadata_cache_keys_preserve_output_mode(self):
-        base = ["run", "view", "42", "--repo", "owner/repo", "--json", "status,conclusion"]
-        projection = gh.describe(base + ["-q", ".status"])
-        self.assertNotEqual(gh.describe(base).cache, projection.cache)
-        link = ["run", "view", "https://github.com/Owner/Repo/actions/runs/42",
-                "--json", "status,conclusion", "--jq", ".status"]
-        self.assertEqual(gh.describe(link).cache, projection.cache)
-        self.assertIsNone(gh.describe(base + ["-q", '"literal"']).cache)
-        self.assertIsNone(gh.describe(base + ["--json", "url"]).cache)
-        self.assertEqual(gh.content(projection, subprocess.CompletedProcess([], 0, b"queued\n", b"")),
-                         (b"queued\n", b""))
-
     def test_writes_bypass_the_guard(self):
         writes = (["pr", "merge", "1"], ["api", "repos/o/r", "-XPATCH"],
                   ["api", "--method=POST", "repos/o/r", "--input", "-"],
-                  ["api", "graphql", "-f", "query=mutation { x }"])
+                  ["api", "graphql", "-f", "query=mutation { x }"],
+                  ["api", "graphql", "-f", "query=# query { x }\nmutation { x }"],
+                  ["api", "graphql", "-f", "query=# query { x }"],
+                  ["api", "graphql", "-F", "query=@file"],
+                  ["api", "graphql", "--input", "-"],
+                  ["api", "graphql", "-f", "query=query { x }", "--input=body"],
+                  ["api", "graphql", "-f", "query=query { x }", "-f", "operationName=Other"],
+                  ["gist", "create", "file"])
         for argv in writes:
             self.assertIsNone(gh.describe(argv).bucket, argv)
         self.assertEqual(gh.describe(["api", "--method=POST", "graphql", "-f",
-                                      "query=query { x }"]).bucket, "graphql")
+                                      "query= # comment\n query { x }"]).bucket, "graphql")
         self.assertEqual(gh.describe(["repo", "deploy-key", "list"]).bucket, "mixed")
 
-    def test_cli_and_park_share_a_cold_miss_between_processes(self):
+    def test_only_probes_share_a_cold_miss_between_processes(self):
         executable = self.root / "gh"
         executable.write_text("""#!/usr/bin/env python3
 import json, os, pathlib, sys, time
@@ -149,7 +168,8 @@ else:
         env = {**os.environ, "HOME": str(self.root),
                "PATH": os.pathsep.join((str(FLEET / "shims" / "github"), str(self.root), os.environ["PATH"])),
                "GUARD_FIXTURE": str(self.root)}
-        command = [str(FLEET / "shims" / "github" / "gh"), "--probe", "", *self.args]
+        shim = str(FLEET / "shims" / "github" / "gh")
+        command = [shim, "--probe", "", *self.args]
         children = [subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE) for _ in range(12)]
         replies = [child.communicate(timeout=10) for child in children]
@@ -165,7 +185,10 @@ else:
         db_path = self.root / ".agent-fleet" / "github-guard" / "reads.sqlite3"
         with sqlite3.connect(db_path) as db:
             db.execute("UPDATE quotas SET at=0")
-        hold = subprocess.run(command, env=env, capture_output=True, timeout=10)
+        cached = subprocess.run(command, env=env, capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(cached.stdout)["data"]["id"], 42)
+        hold = subprocess.run([shim, "--probe", "miss", *self.args], env=env,
+                              capture_output=True, timeout=10)
         self.assertEqual(hold.returncode, 75)
         self.assertIn(b"write-reserve", hold.stderr)
         write = subprocess.run([str(FLEET / "shims" / "github" / "gh"), "pr", "merge", "42"], env=env,
@@ -175,6 +198,26 @@ else:
                                capture_output=True, check=True, timeout=10)
         self.assertEqual(json.loads(stats.stdout)["totals"][0], 2)
         self.assertNotIn(b"fixture-credential", db_path.read_bytes())
+
+        (self.root / "reserve").unlink()
+        db_path.write_bytes(b"corrupt")
+        recovered = subprocess.run([shim, *self.args], env=env, capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(recovered.stdout)["rawBody"], "raw")
+        (backup,) = db_path.parent.glob(db_path.name + ".corrupt-*")
+        self.assertEqual(backup.read_bytes(), b"corrupt")
+        with sqlite3.connect(db_path) as db:
+            self.assertEqual(db.execute("PRAGMA quick_check").fetchone(), ("ok",))
+        subprocess.run(command, env=env, capture_output=True, check=True, timeout=10)
+
+        blocker = self.root / "blocked-home"
+        blocker.mkdir()
+        (blocker / ".agent-fleet").write_text("not a directory")
+        subprocess.run([shim, *self.args], env={**env, "HOME": str(blocker)},
+                       capture_output=True, check=True, timeout=10)
+
+        bypass = {**env, "HOME": str(blocker), "FLEET_GITHUB_GUARD": "0"}
+        disabled = subprocess.run(command, env=bypass, capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(disabled.stdout)["data"]["rawBody"], "raw")
 
 
 if __name__ == "__main__":
