@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 
 import {
   DEFAULTS, acquireLock, addEntries, applyInspect, compact, drain, dailyLimitOf, emptyState, enqueue, importLegacyState,
-  loadState, normalizeUrl, parsePriority, pendingOrder, queueDir, queueSnapshot, quotaBlockUntil, recordSubmission,
+  isIndexedSatisfied, loadState, normalizeUrl, parsePriority, parseRecrawlBefore, pendingOrder, queueDir, queueSnapshot, quotaBlockUntil, recordSubmission,
   renderStatus, resolveProperty, verifyWorkerToken, windowStats, withState,
 } from "../scripts/lib-gsc-queue.mjs"
 import { launchAgent, runDaily } from "../scripts/gsc-queue-daily.mjs"
@@ -886,4 +886,154 @@ test("检查结果错页时既不记已收录也不记已提交，同站下一�
   assert.equal(st.ledger.length, 1)
   assert.equal(pendingOrder(st, T0, { eligibleOnly: true }).length, 0)
   assert.equal(pendingOrder(st, T0 + H, { eligibleOnly: true }).length, 1)
+})
+
+/* ── recrawlBefore（已收录但抓取陈旧的重抓支持） ──────────────────── */
+
+test("parseRecrawlBefore：归一化合法 ISO 时间，空值返回 null，非法值报错", () => {
+  assert.equal(parseRecrawlBefore(undefined), null)
+  assert.equal(parseRecrawlBefore(""), null)
+  assert.equal(parseRecrawlBefore("2026-12-05T12:22:45Z"), "2026-12-05T12:22:45.000Z")
+  assert.equal(parseRecrawlBefore("2026-12-05T20:22:45+08:00"), "2026-12-05T12:22:45.000Z")
+  assert.equal(parseRecrawlBefore("2026-12-05"), "2026-12-05T00:00:00.000Z")
+  assert.throws(() => parseRecrawlBefore("not-a-date"), /recrawlBefore/)
+  assert.throws(() => parseRecrawlBefore("1234567890"), /recrawlBefore/)
+})
+
+test("isIndexedSatisfied 与 applyInspect：带 recrawlBefore 时仅 lastCrawlTime >= 阈值才出队", () => {
+  const st = emptyState()
+  const cutoff = "2026-12-05T12:22:45Z"
+  addEntries(st, [{ url: u(1), recrawlBefore: cutoff }, { url: u(2), recrawlBefore: cutoff }, { url: u(3), recrawlBefore: cutoff }, { url: u(4) }], { property: P, now: T0 })
+
+  // PASS 但 lastCrawlTime 早于 cutoff：保留 pending 并记录 lastCrawlTime
+  assert.equal(applyInspect(st, u(1), { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-03T20:15:09Z" }, T0), false)
+  assert.equal(st.entries[u(1)].status, "pending")
+  assert.equal(st.entries[u(1)].lastInspect.lastCrawlTime, "2026-12-03T20:15:09Z")
+
+  // PASS 但 lastCrawlTime 缺失：不能证明已重抓，保留 pending
+  assert.equal(applyInspect(st, u(2), { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: null }, T0), false)
+  assert.equal(st.entries[u(2)].status, "pending")
+
+  // PASS 且 lastCrawlTime >= cutoff：正常出队为 indexed
+  assert.equal(applyInspect(st, u(3), { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-05T19:01:38Z" }, T0), true)
+  assert.equal(st.entries[u(3)].status, "indexed")
+
+  // 边界：exact equality 视为已满足
+  assert.equal(isIndexedSatisfied({ recrawlBefore: "2026-12-05T12:22:45.000Z" }, { indexed: true, lastCrawlTime: "2026-12-05T12:22:45Z" }), true)
+
+  // 无 recrawlBefore 的常规条目：PASS 直接出队（原有语义不变）
+  assert.equal(applyInspect(st, u(4), { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-01T00:00:00Z" }, T0), true)
+  assert.equal(st.entries[u(4)].status, "indexed")
+})
+
+test("addEntries：合并 recrawlBefore 取较晚值；对已 indexed 条目按 lastCrawlTime 决定跳过或重排", () => {
+  const st = emptyState()
+  // 合并取较晚时间，并清掉旧 lastInspect 以便重新预查
+  addEntries(st, [{ url: u(1), recrawlBefore: "2026-12-05T12:00:00Z" }], { property: P, now: T0 })
+  st.entries[u(1)].lastInspect = { at: new Date(T0).toISOString(), verdict: "PASS", lastCrawlTime: "2026-12-04T00:00:00Z" }
+  let r = addEntries(st, [{ url: u(1), recrawlBefore: "2026-12-06T00:00:00Z" }], { property: P, now: T0 + 1000 })
+  assert.equal(r[0].action, "merged")
+  assert.equal(st.entries[u(1)].recrawlBefore, "2026-12-06T00:00:00.000Z")
+  assert.equal(st.entries[u(1)].lastInspect, null)
+  // 较早时间不会回退覆盖较晚时间
+  addEntries(st, [{ url: u(1), recrawlBefore: "2026-12-05T00:00:00Z" }], { property: P, now: T0 + 2000 })
+  assert.equal(st.entries[u(1)].recrawlBefore, "2026-12-06T00:00:00.000Z")
+
+  // 已 indexed 且 24h 内：lastCrawlTime < 新 recrawlBefore → 绕过 indexed-recently 重新入队
+  addEntries(st, [{ url: u(2) }], { property: P, now: T0 })
+  applyInspect(st, u(2), { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-03T00:00:00Z" }, T0 + 1000)
+  assert.equal(st.entries[u(2)].status, "indexed")
+  r = addEntries(st, [{ url: u(2), recrawlBefore: "2026-12-05T12:22:45Z" }], { property: P, now: T0 + H })
+  assert.equal(r[0].action, "requeued")
+  assert.equal(st.entries[u(2)].status, "pending")
+  assert.equal(st.entries[u(2)].recrawlBefore, "2026-12-05T12:22:45.000Z")
+
+  // 已 indexed 且 24h 内，且 lastCrawlTime >= recrawlBefore → 仍按 indexed-recently 跳过
+  addEntries(st, [{ url: u(3) }], { property: P, now: T0 })
+  applyInspect(st, u(3), { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-06T00:00:00Z" }, T0 + 1000)
+  r = addEntries(st, [{ url: u(3), recrawlBefore: "2026-12-05T12:22:45Z" }], { property: P, now: T0 + H })
+  assert.equal(r[0].action, "skipped")
+  assert.equal(r[0].reason, "indexed-recently")
+
+  // 非法 recrawlBefore 单条报错不影响队列
+  r = addEntries(st, [{ url: u(4), recrawlBefore: "bad-time" }], { property: P, now: T0 })
+  assert.equal(r[0].action, "error")
+  assert.match(r[0].reason, /recrawlBefore/)
+})
+
+test("drain 与 prunePass：陈旧 PASS 页在窗口满时不误出队，有额度时与普通页分块并仅对重抓块传 --request-indexed", async () => {
+  const dir = fresh()
+  const cutoff = "2026-12-05T12:22:45Z"
+  await seed(dir, [
+    { url: u(1), priority: "high", recrawlBefore: cutoff },   // PASS 且抓取陈旧 → 需提交重抓
+    { url: u(2), priority: "high", recrawlBefore: cutoff },   // PASS 且已重抓 → 出队不占额度
+    { url: u(3), priority: "normal" },                        // 普通未收录页 → 需提交（不带 --request-indexed）
+  ])
+
+  // 1) 窗口满时 prunePass：u(2) 出队，u(1) 与 u(3) 留 pending
+  await withState(dir, (st) => {
+    for (let i = 0; i < 6; i++) st.ledger.push({ at: new Date(T0 - (4 + i) * H).toISOString(), url: u(100 + i), property: P, source: "old" })
+  })
+  const inspectMock = async (e) => {
+    if (e.url === u(1)) return { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-03T20:15:09Z" }
+    if (e.url === u(2)) return { ok: true, indexed: true, verdict: "PASS", lastCrawlTime: "2026-12-05T19:01:38Z" }
+    return { ok: true, indexed: false, verdict: "NEUTRAL", lastCrawlTime: null }
+  }
+  let driverRuns = 0
+  const pruned = await drain({ dir, now: () => T0, env: {}, inspect: inspectMock, runDriver: async () => { driverRuns++; return { results: {} } } })
+  assert.equal(driverRuns, 0)
+  assert.deepEqual(pruned.indexed, [u(2)])
+  assert.equal(loadState(dir).entries[u(1)].status, "pending")
+  assert.equal(loadState(dir).entries[u(2)].status, "indexed")
+  assert.equal(loadState(dir).entries[u(3)].status, "pending")
+
+  // 2) 窗口释放后通过真实 createDefaultDriver + 记录 argv 的 fake worker 验证分块与 --request-indexed
+  const argvLog = join(root, "recrawl-worker-argv.jsonl")
+  const recWorker = join(root, "recrawl-worker.mjs")
+  writeFileSync(recWorker, `
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs"
+import { verifyWorkerToken } from ${JSON.stringify(LIB_URL)}
+const a = process.argv.slice(2)
+const get = (k) => a[a.indexOf(k) + 1]
+if (!verifyWorkerToken(process.env)) process.exit(9)
+const urls = readFileSync(get("--urls"), "utf8").split("\\n").filter(Boolean)
+appendFileSync(process.env.ARGV_LOG, JSON.stringify({ urls, requestIndexed: a.includes("--request-indexed") }) + "\\n")
+const st = { property: get("--property"), urls: Object.fromEntries(urls.map(u => [u, { status: "requested", checkedAt: new Date().toISOString() }])) }
+writeFileSync(get("--state"), JSON.stringify(st))
+process.exit(0)
+`)
+  // 清空账本模拟次日窗口打开
+  await withState(dir, (st) => { st.ledger = [] })
+  const env = { ...process.env, GSC_QUEUE_DIR: dir, GSC_QUEUE_TMP: join(root, "tmp-recrawl"), GSC_QUEUE_DRIVER_SCRIPT: recWorker, ARGV_LOG: argvLog, GSC_QUEUE_NO_INSPECT: "1" }
+  const r = spawnSync(process.execPath, [join(SCRIPTS, "gsc-queue.mjs"), "drain"], { env, encoding: "utf8" })
+  assert.equal(r.status, 0, r.stdout + r.stderr)
+  const calls = readFileSync(argvLog, "utf8").trim().split("\n").map((l) => JSON.parse(l))
+  assert.deepEqual(calls, [
+    { urls: [u(1)], requestIndexed: true },
+    { urls: [u(3)], requestIndexed: false },
+  ])
+  const stAfter = loadState(dir)
+  assert.equal(stAfter.entries[u(1)].status, "requested")
+  assert.equal(stAfter.entries[u(3)].status, "requested")
+})
+
+test("CLI：add --recrawl-before 与 status --json / renderStatus 正确回读", async () => {
+  const dir = fresh()
+  await withEnvDir(dir, async () => {
+    const out = []
+    const log = (s) => out.push(s)
+    assert.equal(await queueMain([
+      "add", "--no-drain", "--property", P, "--source", "redesign", "--priority", "high",
+      "--recrawl-before", "2026-12-05T12:22:45Z", "--note", "v9改版", u(1),
+    ], { log }), 0)
+    assert.match(out.join("\n"), /新增 1/)
+    out.length = 0
+    assert.equal(await queueMain(["status", "--json"], { log }), 0)
+    const j = JSON.parse(out.join("\n"))
+    assert.equal(j.pending[0].recrawlBefore, "2026-12-05T12:22:45.000Z")
+    assert.equal(loadState(dir).entries[u(1)].note, "v9改版")
+    out.length = 0
+    assert.equal(await queueMain(["status"], { log }), 0)
+    assert.match(out.join("\n"), /重抓<2026-12-05T12:22:45\.000Z/)
+  })
 })

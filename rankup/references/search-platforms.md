@@ -102,9 +102,9 @@ async function captureDownloadedBlob(clickIt, waitMs = 800) {
 
 ```bash
 # 入队（来源填任务线名；优先级 urgent/high/normal/low 或 0–100，缺省 normal；同一地址重复入队合并、优先级取大）
-node <rankup-skill-dir>/scripts/gsc-queue.mjs add --property sc-domain:example.com --source <任务线名> --priority high <url...>
+node <rankup-skill-dir>/scripts/gsc-queue.mjs add --property sc-domain:example.com --source <任务线名> --priority high [--recrawl-before <ISO时间>] <url...>
 node <rankup-skill-dir>/scripts/gsc-queue.mjs add --property sc-domain:example.com --sitemap https://example.com/sitemap.xml
-node <rankup-skill-dir>/scripts/gsc-queue.mjs add --from-json items.json   # [{url, property?, priority?, source?, note?}]；不给 property 按已验证资源推断
+node <rankup-skill-dir>/scripts/gsc-queue.mjs add --from-json items.json   # [{url, property?, priority?, source?, note?, recrawlBefore?}]；不给 property 按已验证资源推断
 # 一条命令看全貌：队列内容（按提交顺序）、滚动 24 小时已用额度、下个窗口何时开、消费者忙不忙、近期账本
 node <rankup-skill-dir>/scripts/gsc-queue.mjs status [--json]
 # 消费一轮（add 默认会顺带跑一轮；窗口没开就只入队）
@@ -116,7 +116,7 @@ node <rankup-skill-dir>/scripts/gsc-queue.mjs import-state <旧--state文件...>
 ```
 
 - **老入口照旧能用**：`gsc-request-indexing.mjs` 的参数、`--state` 文件与退出码（0 全处理完 / 1 有失败 / 2 还在排队）不变，内部改为「入队 → 顺带消费一轮 → 把你这批 URL 的结局写回 `--state`」；另有 `--source`、`--priority`、`--no-drain`。消费优先轮到当前窗口已提交少的站，同轮优先重点站，再按页面优先级和入队时间挑页面，不一定先轮到调用方自己的；没轮到的留在队列里，不会丢，也不用再调。
-- **消费规则**：同一时刻只有一个消费者（`drain.lock`，持有者进程死了或 15 分钟没心跳即可接管）；浏览器 worker 只认消费者的令牌（环境变量 `GSC_QUEUE_WORKER_TOKEN`，持锁期间有效），没有有效令牌时 `gsc-request-indexing.mjs` 一律走队列路径、不会起浏览器。提交前先用 Search Console API 零配额 `inspect`，已收录（PASS）的直接出队不占额度；窗口已满或闸门关着时不碰浏览器，只顺手 inspect 清理已收录的待办。撞配额（RESOURCE_EXHAUSTED）闸门关到账本里最早一条滚出窗口之后；遇限流（PERMISSION_DENIED）冷却 30 分钟，都不计失败次数；普通失败按次数退避，累计 4 次转 `failed`，需要 `retry`。已请求过的地址 14 天内不会重新入队（重复请求不改队列顺序，只白费额度）。
+- **消费规则**：同一时刻只有一个消费者（`drain.lock`，持有者进程死了或 15 分钟没心跳即可接管）；浏览器 worker 只认消费者的令牌（环境变量 `GSC_QUEUE_WORKER_TOKEN`，持锁期间有效），没有有效令牌时 `gsc-request-indexing.mjs` 一律走队列路径、不会起浏览器。提交前先用 Search Console API 零配额 `inspect`，已收录（PASS）的直接出队不占额度；若条目带 `recrawlBefore`（改版发布 ISO 时间）且 `lastCrawlTime` 早于该时间（或未知），则保留待办并带 `--request-indexed` 提交重抓。窗口已满或闸门关着时不碰浏览器，只顺手 inspect 清理已收录的待办。撞配额（RESOURCE_EXHAUSTED）闸门关到账本里最早一条滚出窗口之后；遇限流（PERMISSION_DENIED）冷却 30 分钟，都不计失败次数；普通失败按次数退避，累计 4 次转 `failed`，需要 `retry`。已请求过的地址 14 天内不会重新入队（重复请求不改队列顺序，只白费额度）。
 - **macOS 每日自动消费**：`node scripts/gsc-queue-daily.mjs --install [优先域名...]` 安装用户任务 `~/Library/LaunchAgents/dev.rankup.gsc-queue-daily.plist`，每刻钟按剩余名额消费，登录未恢复则下次重试，日志用 `tail ~/Library/Logs/dev.rankup.gsc-queue-daily.log` 查看。
 - **账本要如实**：只有消费者记账。队列之外交过的请求（手工、别的工具）必须用 `record` 补记，否则队列会以为还有名额而撞限；撞限时闸门按账本推算，账本为空则先停 6 小时。
 - **位置与排错**：队列与账本在 `~/.rankup/state/gsc-queue/queue.json`（机器级运行状态，不进 Git；`GSC_QUEUE_DIR` 或 `RANKUP_HOME` 可改；只在跑浏览器的那台机器上有一份）；临时文件在 `/tmp/gsc-queue/`，每轮结束即清。队列文件损坏时不会自动重置，需人工检查。API 不可用时设 `GSC_QUEUE_NO_INSPECT=1` 或加 `--no-inspect`，只靠浏览器侧核对。离线测试：`node --test tests/gsc-queue.test.mjs`。

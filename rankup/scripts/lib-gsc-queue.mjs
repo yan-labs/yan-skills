@@ -197,6 +197,28 @@ export function parsePriority(v, fallback = PRIORITY_LEVELS.normal) {
   return Math.max(0, Math.min(100, Math.round(n)))
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i
+
+export function parseRecrawlBefore(v) {
+  if (v === undefined || v === null || v === "") return null
+  const s = String(v).trim()
+  const ms = Date.parse(s)
+  if (!ISO_DATE_RE.test(s) || !Number.isFinite(ms)) {
+    throw new Error(`无效 recrawlBefore 时间：${v}（需为 ISO 时间，如 2026-12-05T12:22:45Z）`)
+  }
+  return iso(ms)
+}
+
+/** 判断一次 inspect 结果是否满足条目要求（可出队）。有 recrawlBefore 时要求 PASS 且 lastCrawlTime >= recrawlBefore。 */
+export function isIndexedSatisfied(entry, r) {
+  if (!r?.indexed) return false
+  if (!entry?.recrawlBefore) return true
+  const threshold = Date.parse(entry.recrawlBefore)
+  if (!Number.isFinite(threshold)) return true
+  const crawled = r.lastCrawlTime ? Date.parse(r.lastCrawlTime) : NaN
+  return Number.isFinite(crawled) && crawled >= threshold
+}
+
 export function dailyLimitOf(state, env = process.env) {
   const fromEnv = Number(env.GSC_QUEUE_DAILY_LIMIT)
   if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv
@@ -215,8 +237,8 @@ function pushUnique(arr, v, cap = 8) {
 
 /**
  * 往 state 里加一批条目（在 withState 里调用）。
- * item: { url, property?, priority?, source?, note? }
- * opts: { property, priority, source, now, resubmit, requestedCooldownDays }
+ * item: { url, property?, priority?, source?, note?, recrawlBefore? }
+ * opts: { property, priority, source, note, recrawlBefore, now, resubmit, requestedCooldownDays }
  * 返回每条的结果：{ url, action: added|merged|requeued|skipped|error, reason? }
  */
 export function addEntries(state, items, opts = {}) {
@@ -228,7 +250,10 @@ export function addEntries(state, items, opts = {}) {
     try { key = normalizeUrl(item.url) } catch (e) { out.push({ url: String(item.url), action: "error", reason: e.message }); continue }
     let priority
     try { priority = parsePriority(item.priority ?? opts.priority) } catch (e) { out.push({ url: key, action: "error", reason: e.message }); continue }
+    let recrawlBefore
+    try { recrawlBefore = parseRecrawlBefore(item.recrawlBefore ?? opts.recrawlBefore) } catch (e) { out.push({ url: key, action: "error", reason: e.message }); continue }
     const source = item.source ?? opts.source ?? "unknown"
+    const note = item.note ?? opts.note
     const existing = state.entries[key]
     const property = item.property ?? opts.property ?? existing?.property
     if (!property) { out.push({ url: key, action: "error", reason: "缺少 property（站点资源），也没能从已验证资源里推断出来" }); continue }
@@ -236,7 +261,9 @@ export function addEntries(state, items, opts = {}) {
     if (!existing) {
       state.entries[key] = {
         url: key, property, priority, seq: ++state.seq, status: "pending", sources: [source],
-        addedAt: iso(t), updatedAt: iso(t), attempts: 0, ...(item.note ? { note: item.note } : {}),
+        addedAt: iso(t), updatedAt: iso(t), attempts: 0,
+        ...(note ? { note } : {}),
+        ...(recrawlBefore ? { recrawlBefore } : {}),
       }
       out.push({ url: key, action: "added" })
       continue
@@ -245,7 +272,14 @@ export function addEntries(state, items, opts = {}) {
       existing.priority = Math.max(existing.priority, priority)
       pushUnique(existing.sources, source)
       if (!existing.property) existing.property = property
-      if (item.note && !existing.note) existing.note = item.note
+      if (note && !existing.note) existing.note = note
+      if (recrawlBefore) {
+        const prevMs = existing.recrawlBefore ? Date.parse(existing.recrawlBefore) : -Infinity
+        if (Date.parse(recrawlBefore) > prevMs) {
+          existing.recrawlBefore = recrawlBefore
+          existing.lastInspect = null
+        }
+      }
       existing.updatedAt = iso(t)
       out.push({ url: key, action: "merged" })
       continue
@@ -256,13 +290,24 @@ export function addEntries(state, items, opts = {}) {
     }
     if (existing.status === "indexed" && !opts.resubmit) {
       const age = t - Date.parse(existing.indexedAt ?? existing.updatedAt)
-      if (age < DEFAULTS.indexedRecheckHours * HOUR) { out.push({ url: key, action: "skipped", reason: "indexed-recently", at: existing.indexedAt }); continue }
+      const satisfiedByCrawl = !recrawlBefore || (
+        existing.lastInspect?.lastCrawlTime
+        && Number.isFinite(Date.parse(existing.lastInspect.lastCrawlTime))
+        && Date.parse(existing.lastInspect.lastCrawlTime) >= Date.parse(recrawlBefore)
+      )
+      if (satisfiedByCrawl && age < DEFAULTS.indexedRecheckHours * HOUR) {
+        out.push({ url: key, action: "skipped", reason: "indexed-recently", at: existing.indexedAt })
+        continue
+      }
     }
-    // 已完成但过了冷却 / failed 被再次 add / 显式 resubmit：重新入队
+    // 已完成但过了冷却 / failed 被再次 add / 显式 resubmit / 带更新的 recrawlBefore：重新入队
     Object.assign(existing, {
       status: "pending", property, priority, seq: ++state.seq, attempts: 0, updatedAt: iso(t),
-      sources: [source], addedAt: iso(t), nextAttemptAt: null, lastError: null,
+      sources: [source], addedAt: iso(t), nextAttemptAt: null, lastError: null, lastInspect: null,
     })
+    if (note) existing.note = note
+    if (recrawlBefore) existing.recrawlBefore = recrawlBefore
+    else delete existing.recrawlBefore
     out.push({ url: key, action: "requeued" })
   }
   return out
@@ -380,8 +425,13 @@ export function quotaBlockUntil(state, t, { limit, env = process.env } = {}) {
 export function applyInspect(state, url, r, t) {
   const e = state.entries[url]
   if (!e || e.status !== "pending" || !r?.ok) return false
-  e.lastInspect = { at: iso(t), verdict: r.verdict ?? null, coverageState: r.coverageState ?? null }
-  if (r.indexed) { e.status = "indexed"; e.indexedAt = iso(t); e.updatedAt = iso(t); return true }
+  e.lastInspect = {
+    at: iso(t),
+    verdict: r.verdict ?? null,
+    coverageState: r.coverageState ?? null,
+    lastCrawlTime: r.lastCrawlTime ?? null,
+  }
+  if (isIndexedSatisfied(e, r)) { e.status = "indexed"; e.indexedAt = iso(t); e.updatedAt = iso(t); return true }
   return false
 }
 
@@ -511,6 +561,9 @@ export async function drain(opts = {}) {
     const t = now()
     const hit = await withState(dir, (st) => applyInspect(st, e.url, r, t))
     if (hit) { summary.indexed.push(e.url); log(`  已收录，出队（不占额度）：${e.url}`) }
+    else if (r.indexed && e.recrawlBefore) {
+      log(`  已收录但上次抓取（${r.lastCrawlTime ?? "未知"}）早于 ${e.recrawlBefore}，保留待办重抓：${e.url}`)
+    }
     return hit
   }
 
@@ -542,15 +595,18 @@ export async function drain(opts = {}) {
       const order = pendingOrder(snap, t, { eligibleOnly: true, env }).filter(e => !skippedProperties.has(e.property))
       if (!order.length) { summary.stopReason = "queue-empty"; break }
 
-      // 取一块：按站轮流，同一资源连续的最多 slots 条（浏览器一次只服务一个资源）
+      // 取一块：按站轮流，同一资源且重抓模式一致的连续最多 slots 条（浏览器一次只服务一个资源）
       const slots = Math.min(stats.remaining, budget)
       const chunk = []
       let prop = null
+      let chunkRecrawl = null
       for (const e of order) {
         if (chunk.length >= slots) break
-        if (prop !== null && e.property !== prop) break
+        const wantRecrawl = Boolean(e.recrawlBefore)
+        if (prop !== null && (e.property !== prop || wantRecrawl !== chunkRecrawl)) break
         if (!fresh(e, t) && (await inspectOne(e))) continue
         prop = e.property
+        chunkRecrawl = wantRecrawl
         chunk.push(e)
       }
       if (!chunk.length) continue // 扫到的全是已收录、已出队，回头重新取
@@ -630,8 +686,9 @@ export function createDefaultDriver({ env = process.env, log = () => {}, extraAr
     const stateFile = join(tmp, `state-${index}.json`)
     writeFileSync(urlsFile, urls.join("\n") + "\n")
     const sessionName = `gsc-queue-${runId}-${index}`
+    const requestIndexed = Boolean(entries?.length) && entries.every((e) => Boolean(e.recrawlBefore))
     const args = [workerScriptPath(env), "--property", property, "--urls", urlsFile, "--state", stateFile,
-      "--session", sessionName, "--limit", String(urls.length), ...extraArgs]
+      "--session", sessionName, "--limit", String(urls.length), ...(requestIndexed ? ["--request-indexed"] : []), ...extraArgs]
     const timeoutMs = (urls.length * DEFAULTS.driverTimeoutPerUrlMin + 5) * 60_000
     const child = spawn(process.execPath, args, {
       stdio: env.GSC_QUEUE_SCHEDULED === "1" ? "ignore" : ["ignore", "inherit", "inherit"],
@@ -771,7 +828,8 @@ export function renderStatus(snap, { rows = 30 } = {}) {
     snap.pending.slice(0, rows).forEach((e, i) => {
       const retry = e.nextAttemptAt && Date.parse(e.nextAttemptAt) > t ? ` 重试于 ${fmtLocal(Date.parse(e.nextAttemptAt))}` : ""
       const err = e.lastError ? ` 上次：${e.lastError}` : ""
-      out.push(`${String(i + 1).padStart(3)}. [${String(e.priority).padStart(3)}] ${e.url}  ${e.property}  来源 ${e.sources.join(",")}${err}${retry}`)
+      const recrawl = e.recrawlBefore ? ` 重抓<${e.recrawlBefore}` : ""
+      out.push(`${String(i + 1).padStart(3)}. [${String(e.priority).padStart(3)}] ${e.url}  ${e.property}  来源 ${e.sources.join(",")}${recrawl}${err}${retry}`)
     })
   }
   const recent = snap.ledger.slice().sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 10)

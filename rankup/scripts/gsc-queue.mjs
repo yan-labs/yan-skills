@@ -11,7 +11,8 @@
  *       https://example.com/a https://example.com/b
  *   node gsc-queue.mjs add --property sc-domain:example.com --sitemap https://example.com/sitemap.xml
  *   node gsc-queue.mjs add --urls urls.txt            # 不给 --property 时按已验证资源自动推断
- *   node gsc-queue.mjs add --from-json items.json     # [{url, property?, priority?, source?, note?}, ...]
+ *   node gsc-queue.mjs add --from-json items.json     # [{url, property?, priority?, source?, note?, recrawlBefore?}, ...]
+ *   node gsc-queue.mjs add --property sc-domain:example.com --recrawl-before 2026-12-05T12:22:45Z https://example.com/a
  *
  *   # 消费一轮（窗口开着才会碰浏览器；先 inspect，已收录的出队不占额度）
  *   node gsc-queue.mjs drain [--dry-run] [--max N] [--no-inspect]
@@ -30,6 +31,7 @@
  *   --source <名>       来源（哪条任务线），缺省取环境变量 GSC_QUEUE_SOURCE，再缺省 unknown
  *   --priority <p>      urgent(90) / high(70) / normal(50，缺省) / low(30) 或 0–100 数字；同一地址重复入队取较大值
  *   --note <文字>       备注
+ *   --recrawl-before <ISO>  已收录但上次抓取时间早于该 ISO 时间（如改版发布时间）时仍排队请求重抓
  *   --resubmit          已请求/已收录的地址也重新入队（会占额度，慎用）
  *   --no-drain          只入队，不顺带消费
  *   --no-inspect        消费时不做 API 预查（只用浏览器侧核对）
@@ -47,7 +49,7 @@ import {
   recordSubmission, importLegacyState, resolveProperty, normalizeUrl, windowStats, DEFAULTS,
 } from "./lib-gsc-queue.mjs"
 
-const VALUE_FLAGS = new Set(["property", "source", "priority", "note", "urls", "from-json", "sitemap", "max", "rows", "url", "at"])
+const VALUE_FLAGS = new Set(["property", "source", "priority", "note", "recrawl-before", "urls", "from-json", "sitemap", "max", "rows", "url", "at"])
 const BOOL_FLAGS = new Set(["resubmit", "no-drain", "no-inspect", "dry-run", "json", "help"])
 
 export function parseCli(argv) {
@@ -119,7 +121,10 @@ export async function cmdAdd(o, { dir = queueDir(), log = console.log, deps = {}
     }
   }
   const source = o.source ?? process.env.GSC_QUEUE_SOURCE ?? "unknown"
-  const results = await enqueue(dir, items, { property: o.property, source, priority: o.priority, resubmit: o.resubmit })
+  const results = await enqueue(dir, items, {
+    property: o.property, source, priority: o.priority, note: o.note,
+    recrawlBefore: o["recrawl-before"], resubmit: o.resubmit,
+  })
   const by = {}
   for (const r of results) (by[r.action] ??= []).push(r)
   log(`入队结果：新增 ${by.added?.length ?? 0}，合并到已有待办 ${by.merged?.length ?? 0}，重新入队 ${by.requeued?.length ?? 0}，跳过 ${by.skipped?.length ?? 0}，出错 ${by.error?.length ?? 0}`)
@@ -168,7 +173,7 @@ export async function main(argv = process.argv.slice(2), { log = console.log } =
           openAt: new Date(stats.openAt).toISOString(),
         },
         consumer: snap.consumer, counts: snap.counts, lastDrain: snap.lastDrain,
-        pending: snap.pending.map((e) => ({ url: e.url, property: e.property, priority: e.priority, sources: e.sources, attempts: e.attempts, lastError: e.lastError ?? null, nextAttemptAt: e.nextAttemptAt ?? null, addedAt: e.addedAt })),
+        pending: snap.pending.map((e) => ({ url: e.url, property: e.property, priority: e.priority, sources: e.sources, recrawlBefore: e.recrawlBefore ?? null, lastCrawlTime: e.lastInspect?.lastCrawlTime ?? null, attempts: e.attempts, lastError: e.lastError ?? null, nextAttemptAt: e.nextAttemptAt ?? null, addedAt: e.addedAt })),
         ledger: snap.ledger,
       }, null, 2))
     } else {
