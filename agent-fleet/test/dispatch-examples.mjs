@@ -1,11 +1,49 @@
 // Run self-contained examples from both public dispatch guides in an isolated repository.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
+const docsRoot = join(root, '..');
+const excludedDirs = new Set(['node_modules', 'test', 'tests', 'fixtures', 'evals']);
+const executor = String.raw`(?:\b(?:codex|gpt|gemini|agy|apily(?:[- ]neon)?|neon|claude|sonnet|opus|haiku|fable|grok|jev|astra|terra|sol)\b)`;
+const task = String.raw`(?:编码|编程|代码|修复|文案|翻译|调研|复核|复盘|拆解|写\s*brief|巡检|画布|设计|方向判断|\b(?:coding|review|copywriting|research)\b)`;
+// Look for assignment language in prose and tables. Fenced command examples are checked separately.
+const policy = new RegExp([
+  `${task}[^。；：:|\\n]{0,24}(?:主力|默认|优先|交给?|只?(?:能|要)?派给?|固定用|一律用|只能用)\\s*[^。；|\\n]{0,16}${executor}`,
+  `${task}\\s*用\\s*${executor}`,
+  `${executor}[^。；|\\n]{0,24}(?:主力|只派|仅派|负责|专做|省着用)[^。；|\\n]{0,18}${task}`,
+  `${executor}\\s*(?:只|仅)(?:做|负责)?\\s*${task}`,
+  `(?:不派|不用|只用|仅用|优先(?:用|派)?|默认(?:用|派)?)\\s*${executor}[^。；|\\n]{0,22}(?:做|写|来做|来写)?\\s*${task}`,
+  `(?:由|交给?|派给?|改派|换成)\\s*${executor}[^。；|\\n]{0,18}(?:处理|执行|${task})`,
+  `^\\s*\\|\\s*${task}[^|\\n]{0,40}\\|\\s*${executor}\\s*\\|`,
+  `(?:assign|route|delegate)\\b[^.!?\\n]{0,32}${task}[^.!?\\n]{0,20}\\bto\\s+${executor}`,
+  `${executor}\\s+(?:is\\s+)?(?:only|reserved)\\s+(?:used\\s+)?for\\s+${task}`,
+].join('|'), 'i');
+
+function* markdownFiles(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.') || entry.name.endsWith('-workspace') || excludedDirs.has(entry.name)) continue;
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) yield* markdownFiles(file);
+    if (entry.isFile() && entry.name.endsWith('.md')) yield file;
+  }
+}
+
+for (const file of markdownFiles(docsRoot)) {
+  let fence;
+  for (const [index, line] of readFileSync(file, 'utf8').split(/\r?\n/).entries()) {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker && !fence) fence = marker;
+    else if (fence && marker?.startsWith(fence) && line.trim() === marker) fence = undefined;
+    else if (!fence && policy.test(line.replace(/[`*_]/g, ''))) {
+      console.warn(`WARN ${relative(docsRoot, file)}:${index + 1} 写死了派单分工，请指向 ~/.agent-fleet/README.md「派单分工」。`);
+    }
+  }
+}
+
 const temp = mkdtempSync(join(tmpdir(), 'fleet-examples-'));
 const home = join(temp, 'home'), repo = join(temp, 'repo');
 const results = [];

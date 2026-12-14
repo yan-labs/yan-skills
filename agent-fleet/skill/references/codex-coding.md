@@ -2,7 +2,9 @@
 
 ## 适用范围与档位
 
-按 `~/.agent-fleet/README.md`「派单分工」，Codex（`--to gpt`）省着用，**只派独立复核、复盘与方向判断，不派编程**（编码、修复、文案、调研默认交 Apily Neon）。派复核用 `fleet-go new <名> --for <原单名> --to gpt --auth review --action 只读`，底层为 `fleet code`（`--cwd` 指定仓库，`--review` 走 brief 只读约定）。默认使用缓存最新 Astra（`high`），缓存不可用时用 `gpt-6.3-astra`；`--terra` 默认 `xhigh`，`--sol` 默认 `high`，可用 `--low`/`--high`/`--xhigh` 或 `FLEET_CODEX_EFFORT` 覆盖，fast 默认关。不可用时按[换手顺位](fallback-chains.md)换手。
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。
+
+`--to gpt` 走 Codex。默认用缓存中最新的 Astra（`high`），缓存不可用时用 `gpt-6.3-astra`。`--terra` 默认 `xhigh`，`--sol` 默认 `high`。用 `--low`、`--high`、`--xhigh` 或 `FLEET_CODEX_EFFORT` 覆盖思考档，fast 默认关。只读复核参数见[选复审者](executors.md#选复审者)。
 
 ## 插话、续跑与阶段接力
 

@@ -7,7 +7,8 @@ import { detachParts, shortcutChildren, suites } from './suites.mjs';
 
 const all = Object.values(suites).flat();
 const contention = 'watch-contention-test.py';
-const core = ['smoke-test.mjs', 'brief-check-test.mjs', 'queue-health-test.mjs', 'verdict-test.mjs', 'runner-test.mjs'];
+const core = ['smoke-test.mjs', 'brief-check-test.mjs', 'queue-health-test.mjs', 'verdict-test.mjs', 'runner-test.mjs',
+  'dispatch-examples.mjs'];
 
 // A branch includes committed work. Also include staged, unstaged, deleted and new files.
 // Archives without Git metadata must not report a misleading green diff check.
@@ -123,7 +124,9 @@ async function runFile(file, temp) {
   const seconds = ((performance.now() - start) / 1000).toFixed(2);
   console.log(`${code === 0 ? 'PASS' : 'FAIL'} ${file} ${seconds}s`);
   if (code !== 0) console.error(output);
-  else if (file === contention) console.log(output.trim());
+  else if (file === 'dispatch-examples.mjs') {
+    for (const warning of output.match(/^WARN .*$/gm) ?? []) console.warn(warning);
+  } else if (file === contention) console.log(output.trim());
   return code === 0;
 }
 

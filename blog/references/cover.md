@@ -12,4 +12,4 @@
 - 做不出就如实报告，不交占位图、纯色块或下载图。
 
 ## 做法
-`/imagegen`（Codex `image_gen`）后台启动，brief 写：输出绝对路径、尺寸、风格、`No text, no letters, no logos, no watermarks.`，并要求回报每个文件的路径、实际像素、字节数。产出由 Claude 抽看（或交只读复核）后再入库。
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。后台用 `/imagegen`，写明输出绝对路径、尺寸、风格和画面限制。交付每张图的路径、像素尺寸和字节数，入库前只读抽查。

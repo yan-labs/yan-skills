@@ -419,7 +419,7 @@ KD 与 SERP、用 Semrush 核对搜索量、检查可玩供给，结果统一写
 
 ### [`blog`](blog/) — 示例站点 文章类页面流程（非通用）
 
-我们自己的文章做法：X 调研交 Grok、资料采集交 Claude、成文交 Gemini 3.8 Flash、review 交 Claude Sonnet；不自编、只拼有出处的资料；页面必备 YouTube iframe、X 评论墙、参数/对比表、Prompt 集合卡与引导 card；最后用哥飞评分、AITDK、ChatGPT 匿名问答评判。与 `rankup`、`agent-fleet`、`write`、`gefei`、`opencli`、`design` 联动。
+流程覆盖取证、成文、复核和上线。按 `~/.agent-fleet/README.md`「派单分工」选执行者。文章只用有出处的资料，页面含视频、社区评价、参数或对比表、Prompt 集合与引导入口。评判用哥飞评分、AITDK 和 ChatGPT 匿名问答。
 
 ### [`write`](write/) — 中文写作唯一入口
 

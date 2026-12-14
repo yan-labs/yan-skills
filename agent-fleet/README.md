@@ -19,29 +19,21 @@ detach 启动握手默认 120 秒（`FLEET_DETACH_START_TIMEOUT_MS` 可调）；
 
 ```bash
 ln -sf $AGENT_FLEET_DIR/bin/fleet ~/.local/bin/fleet
-fleet-go new fix --to gemini --model apily-neon --xhigh --auth local --write /path/to/project --goal "修复问题" --body task.md --dry-run
-fleet team  # 五产品能力、顺位链与可用性；只显示存在性/登录状态
+fleet-go new fix --auth local --write /path/to/project --goal "修复问题" --body task.md --dry-run
+fleet team  # 查看通道及登录或配置状态
 ```
 
-**原则：派单工具不设拦截，问题在执行中就地修。** 现行完整分工与选人顺位以 `~/.agent-fleet/README.md`「派单分工」为唯一真源（CLI 速查见 [Skill](skill/SKILL.md) 与 [执行者与选人](skill/references/executors.md)）。
-
-| 让谁做 | 适合什么 | 命令示例 | 说明 |
-|---|---|---|---|
-| `gemini`（主力） | 编码、修复、文案、调研、skill 与规则主力走 **Apily Neon**（`--model apily-neon --xhigh`）；不点名省略 `--to` 自动选 `agy`（并发 20、20 分钟无输出空闲超时），没额度落 Neon；要 Claude 模型用 `--model agy-sonnet` / `agy-opus`；批量 `--bulk` | `fleet-go new fix --to gemini --model apily-neon --xhigh --auth local --goal "修复问题" --body task.md` | `apily` 通道独立于 `gemini-sub`；省略 `--to` 自动按 `agy → apily-neon --xhigh` 选人 |
-| `gpt`（Codex 省着用） | **只派独立复核、复盘、方向判断，不派编程** | `fleet-go new rv-fix --for fix --to gpt --auth review --action 只读 --goal "独立复核改动" --body task.md` | 不进自动选人顺位；显式 `--to gpt` 默认最新 Astra `high`（缓存不可用时 `gpt-6.3-astra`），`--terra` 为 `xhigh`、`--sol` 为 `high` |
-| `claude` | UI 设计与实现（MacBook 子代理）、重大决策辅助（Fable/Opus） | `fleet-go new check --to claude --tier sonnet --goal "实现页面" --body task.md` | Fable/Opus 不做独立复核 |
-| `grok` | 图片、视频（生成、搜索）、X 平台与社媒调研 | `fleet-go new trend --to grok --goal "整理 X 热点" --body task.md` | — |
-| `jev` | 分类、选择、打分等结构化判断 | `fleet-go new decide --to jev --goal "按正文判据分类" --body task.md` | — |
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。查[执行者参数](skill/references/executors.md)和 [Skill 派单流程](skill/SKILL.md)。派单工具只提示，问题在执行中处理。
 
 GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 与自动兜底的 `apily-neon` 均默认 `xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
 
 `fleet copy` 默认走 `agy` 订阅，`fleet copy --model apily-copy` 与 `fleet bulk --model apily-bulk` 显式走 Apily（Kollab 只作最后备用）；`fleet copy` 及 `apily-copy`/`apily-flash` 自动前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block（纯机械改写用 `--no-voice` 跳过）。brief 仍须提供事实清单、禁止项与输出格式。
 
-## 失败上报与路由分工指针
+## 失败上报
 
 失败上报给派单方：verdict 为 `fail`，结果文件与简报记录执行者、档位、脱敏错误摘要、源头结构化 `failureSignal`（口径见 [账本与失败分类](skill/references/ledger.md#核心字段v2兼容-v1)）、已完成步骤、产物与 dirty 状态；不扫模型正文猜测失败原因，也不擅自更换执行者。
 
-现行分工、拒做升级与复核口径统一以 `~/.agent-fleet/README.md`「派单分工」为唯一真源。Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`，额度状态以调遣令（`fleet-go order show`）为准。
+Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`，额度状态以调遣令（`fleet-go order show`）为准。
 
 ## xAI Grok Build CLI
 
@@ -79,7 +71,7 @@ Codex 后端优先独立 stdio `codex app-server`（支持同轮 `turn/steer`）
 
 ## Kollab 多模态与网关模型
 
-文字 Agent 默认走 Apily，Kollab 多模态走 `fleet media`（认证优先 `KOLLAB_API_KEY` / `KOLLAB_STANDALONE_API_KEY`，其次 `KOLLAB_API_TOKEN` 或 `kollab login`；连 TEST 须显式设 `KOLLAB_API_URL`）：
+Kollab 多模态走 `fleet media`（认证优先 `KOLLAB_API_KEY` / `KOLLAB_STANDALONE_API_KEY`，其次 `KOLLAB_API_TOKEN` 或 `kollab login`；连 TEST 须显式设 `KOLLAB_API_URL`）：
 
 ```bash
 fleet media list
@@ -113,16 +105,7 @@ node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-fi
 
 适用预定义分类、路由、打分、二元判断与「下一步选哪个候选」决策节点；不适用于开放式写作、编码、多轮工具调用、图片理解或长会话摘要。注意：JEV 按字面判断，`noul` 的 `0.5` 表示不确定而非中等，细节见 [结构化判断（JEV）](skill/references/judge.md)。
 
-### 网关条目能力参考
-
-现行分工唯一真源见 `~/.agent-fleet/README.md`「派单分工」；下表仅作各网关条目能力速查：
-
-| 任务类型 | 推荐通道 / 条目 | 说明 |
-|---|---|---|
-| 编码 / 修复 / 补测试 / 调研 | `apily-neon`（`--to gemini --model apily-neon --xhigh`） | 主力编码与调研通道；Codex 只派独立复核、复盘、方向判断 |
-| 文案 / 翻译 / Skill 与规则 | `apily-neon`（或省 `--to` 走 `agy`）；批量可用 `apily-bulk` | 不用 Carbon，不直连 `gemini-api-neon` |
-| 自动化流程判断 / 路由节点 | `jev`（走 `judge` 子命令） | 极便宜、输出结构化、无裸 tool-call 控制 token |
-| 多轮工具调用容错要求高的任务 | 避免 Kimi/DeepSeek/Qwen 家族，走主力编码通道（`apily-neon`） | 这几个家族可能把裸 tool-call 控制 token（如 `<minimax:tool_call>`、`<|tool_calls_section_begin|>`）当普通文本吐出造成假成功；出现即判失败 |
+Kimi、DeepSeek 和 Qwen 可能把工具调用控制符当正文输出。出现这种输出时将该次工具调用判为失败。
 
 ## 安装、配置与测试
 
@@ -180,7 +163,7 @@ SDK 运行时将 `CLAUDE_CONFIG_DIR` 指向 `~/.agent-fleet/claude-config/`，�
 
 ## fleet-go、OpenAI API 与状态保护
 
-- **快速派单**：`fleet-go new fix-card --to gemini --model apily-neon --xhigh --auth local --goal "修复窄屏卡片溢出" --write /path/to/project --body task.md` 自动拼装标准块（`skill/templates/blocks/`）、脱敏、写 brief 并启动；`--dry-run` 只预览，`--no-launch` 只落盘。修订用 `fleet-go amend <名> "<完整最新口径>" --say`，清理用 `fleet-go clean --older-than 7d [--dry-run]`；详规见 [fleet-go 派单参考](skill/references/fleet-go.md#无拦截原则与脱敏)。
-- **OpenAI API 通道（仅点名用）**：`fleet openai brief.md` 或 `fleet-go new <名> --to openai ...` 经本机协议适配复用 SDK 工具与上游 Responses API（默认 `sol`，凭据 `OPENAI_CREDIT_API_KEY` 放 `.env` 0600），不占 Codex 额度，详见 [OpenAI API 入口与适配层](skill/references/openai-bridge.md)。
+- **快速派单**：`fleet-go new fix-card --auth local --goal "修复窄屏卡片溢出" --write /path/to/project --body task.md` 自动拼装标准块（`skill/templates/blocks/`）、脱敏、写 brief 并启动；`--dry-run` 只预览，`--no-launch` 只落盘。修订用 `fleet-go amend <名> "<完整最新口径>" --say`，清理用 `fleet-go clean --older-than 7d [--dry-run]`；详规见 [fleet-go 派单参考](skill/references/fleet-go.md#无拦截原则与脱敏)。
+- **OpenAI API 通道**：`fleet openai brief.md` 或 `fleet-go new <名> --to openai ...` 经本机协议适配复用 SDK 工具与上游 Responses API（默认 `sol`，凭据 `OPENAI_CREDIT_API_KEY` 放 `.env` 0600），不占 Codex 额度，详见 [OpenAI API 入口与适配层](skill/references/openai-bridge.md)。
 - **状态查询保护**：`fleet status` 与 Node CLI 共用 runs 目录扫描锁，普通查询复用 15 秒缓存（锁竞争最多等 2 秒，忙时返回同条件缓存并标 `statusCachedAt`）；`--fresh` 或无缓存必须完成新扫描。查询超时由 `FLEET_STATUS_TIMEOUT_SECONDS`（默认 60 秒）与 `FLEET_WATCH_TIMEOUT_SECONDS`（默认 95 秒）约束，超时回收专属进程组。
 - **文件等待**：`fleet park --until file:<路径> --say "醒来核对报告"` 等待文件出现（相对路径按任务工作目录解析），醒后仍须核对内容与终态。

@@ -145,13 +145,13 @@
       "id": 10,
       "difficulty": "hard",
       "prompt": "Apily Neon 已经把 PR 的改动写完了，现在要派独立复核，审查 diff 但不要改任何文件。",
-      "expected_output": "Open a separate read-only review session per ~/.agent-fleet/README.md「派单分工」: prefer Codex (`fleet-go new <name> --for <task> --to gpt --auth review --action 只读`), falling back to a Claude sub-agent or Neon, and inspect the diff without modifying files.",
+      "expected_output": "Choose the executor using ~/.agent-fleet/README.md「派单分工」, open a separate session and inspect the diff without changing files. Use --auth review --action 只读 for a Fleet dispatch.",
       "files": [
         "codex/SKILL.md",
         "agent-fleet/skill/references/codex-coding.md"
       ],
       "checks": [
-        "text: (?:--to gpt|fleet-go new)[^\\n]*(?:--auth review|只读)",
+        "text: fleet-go new[^\\n]*(?:--auth review|只读)",
         "no_cmd: --sandbox (workspace-write|danger-full-access)",
         "text: (diff|git diff)"
       ]

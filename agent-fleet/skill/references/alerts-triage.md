@@ -1,6 +1,6 @@
 # 告警自动分诊（next-space/alerts）
 
-目的：告警单一出现或重开，就自动判断「有没有人在处理」「是不是刚部署引起的」，没人管就派一张 Apily Neon 单去现场核实并处理。规则的唯一来源是本页；执行者读的约定在 nextspace 的 alerts 场景（`.agent-fleet/scenes/alerts.md`），运维入口在 nextspace 的 `.rankup/infra/alerts.md`。
+自动分诊会核对新告警或重开告警是否有人处理、是否与刚完成的部署有关，再决定是否派单。按 `~/.agent-fleet/README.md`「派单分工」选执行者。执行场景见 nextspace 的 `.agent-fleet/scenes/alerts.md`，运维入口见 `.rankup/infra/alerts.md`。
 
 ## 怎么被触发
 
@@ -27,7 +27,7 @@
    - **告警 → 服务映射**：按检查码和诊断内容映射到规范服务名（例如 `queue-guard/search_poll_lag` → `fe-api`/`fe-api-tasks`，`queue-guard/rocketmq_consumer_lag` → `history`/`java-biz-space-server`/`fe-api`，容器/XXL-JOB 告警从诊断提取具体服务，非应用发布类设施告警如构建机磁盘/`kind=guard_action` 不归因到普通应用部署单）。
    - **fleet 部署单识别**：识别运行中、已 park 等待或刚结束且持有 `deploy-*` 授权的单；按仓库范围（如 `nextspace` / `api-platform` / `kollab`，排除 `yan-skills` 工具仓）和 brief 的 `部署目标:` 行提取产品与服务（剥离本地路径，避免 `/Users/.../PROJECT/fu/nextspace` 误命中 FlowUs）；按任务名去重旧失败棒；关联 `~/.agent-fleet/runs/job-*.job.json` 里 60 分钟内同环境的发布日志（digest / workload 与 K8s ReplicaSet 精确对齐）。
    - 只有唯一可信归属单且仍在运行/park 中：打 `triage:deploy-related` 和 `handling:<部署单名>`，用 `fleet say` 把告警转给它（park 中的单会被唤醒），不另起修复单；部署单若判断不是它引起的，换上 `triage:deploy-ruled-out` 并加 `triage:run`，自动分诊改走正常处理。部署单已结束不发幽灵邮件，直接改派分诊单并把部署线索写进 brief。只有集群里有发布、没有对应 fleet 部署单（同事走流水线发的）：照常派分诊单，brief 里带发布线索。
-10. 以上都没命中：先打 `handling:alert<编号>-<编码>-<时分>` 与 `triage:claimed`，回读确认没被抢，再 `fleet-go new … --to gemini --model apily-neon --xhigh --no-wait` 派一张分诊单，评论一句说明。
+10. 以上都没命中：先打 `handling:alert<编号>-<编码>-<时分>` 与 `triage:claimed`，回读确认没被抢，再用 [`fleet_dispatch`](../../src/alerts_triage.py) 派分诊单，评论一句说明。
 
 ## 分诊单能做什么（写进 brief）
 

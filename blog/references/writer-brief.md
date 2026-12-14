@@ -1,8 +1,10 @@
 # 成文与复核 brief 模板
 
-## 成文（Apily Neon）
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。将所选执行者参数加到以下命令。
+
+## 成文
 ```sh
-fleet-go new blog-<slug>-write --to gemini --model apily-neon --xhigh --goal "按资料写 <模型/主题> 文章" --body body.md
+fleet-go new blog-<slug>-write --goal "按资料写 <模型/主题> 文章" --body body.md
 ```
 body 必含：
 1. 输入：`sources/<slug>.json`（全部条目都要用上或说明不用原因）、站内参数表数据（代码生成的 JSON，直接引用不改数字）、文章骨架（frontmatter 字段与章节顺序）。
@@ -13,9 +15,9 @@ body 必含：
 6. 写法纪律（给指针不抄规则）：读 write 的 `references/executor.md`、`references/check.md`、`references/official/google-content.md`，交稿前跑 `scripts/check.py` 且硬禁清零；语气遵守 `agent-fleet` 的 copy-voice 规范。
 
 ## 成文核对（独立复核）
-按 `~/.agent-fleet/README.md`「派单分工」另开新会话只读复核（优先 Codex，没额度用 Claude 子代理或 Neon）：
+另开新会话只读复核。
 ```sh
-fleet-go new blog-<slug>-review --for blog-<slug>-write --to gpt --auth review --action 只读 --goal "对照 sources 核对 <slug> 文章" --body body.md
+fleet-go new blog-<slug>-review --for blog-<slug>-write --auth review --action 只读 --goal "对照 sources 核对 <slug> 文章" --body body.md
 ```
 核对清单（逐条答「通过 / 不通过 / 证据位置」，列出必修改动项，修改完成并复验通过后再入库）：
 1. 每个事实、数字、引文都能对上 `sources` 条目，对不上的删除或标缺口。

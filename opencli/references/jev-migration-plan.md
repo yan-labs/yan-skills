@@ -200,7 +200,7 @@ ledger.mjs upsert + transition（写台账，`submitted`/`public`/`indexed`/`rel
 
 | 阶段 | 做什么 | 谁做 | 对应现状 |
 |---|---|---|---|
-| ① 内容准备 | 定稿 `product-profile.json`：品牌、canonical URL、按长度档的描述变体（50/150/500 字符）、分类、联系邮箱 | Claude 审核字段真实性（不编造）；文案初稿可交给 agent-fleet 的 `kollab-gateway-copy` 生成候选变体，Claude 过一遍 | `directory-run-playbook.md` 一："提交文案必须事先定稿，不能让驱动器现编" |
+| ① 内容准备 | 定稿 `product-profile.json`：品牌、canonical URL、按长度档的描述变体（50/150/500 字符）、分类、联系邮箱 | 起草文案并核对字段出处。按 `~/.agent-fleet/README.md`「派单分工」选执行者。 | `directory-run-playbook.md` 一："提交文案必须事先定稿，不能让驱动器现编" |
 | ① 候选清单 | `third-party-list-ingest.mjs` → `probe-submission-targets.mjs` → `merge-submission-targets.mjs`，产出 `data/submission-targets.json` | 脚本，纯本地/匿名 HTTP，维持现状不变 | 已有实现，不改 |
 | ①→② 之间【硬闸】 | 候选清单摆给用户，圈定这一轮实际要提交的子集 | 用户 | `rankup` SKILL.md 段六，第 7 节展开，**不可绕过、自动提交也不能绕过** |
 | ② JEV+OpenCLI 批量填 | 对用户圈定的子集，按 `targets-select.mjs --cohort open --free-only` 分批，逐目标派生会话名后调用 `opencli browser <site-session> auto --goal "..." --data payload-<slug>.json --max-steps 20 --min-confidence 0.55 --json`（不传 `--allow-submit`） | JEV 做字段映射判断 + OpenCLI 执行点击/填写；外层是一个新的薄编排脚本（角色类似现在的 `submit-directory.mjs`，但把"摸索"环节换成调 `auto`） | 替换的是 `inspect-page.mjs` 之后 Claude 现场判断这一段 |
