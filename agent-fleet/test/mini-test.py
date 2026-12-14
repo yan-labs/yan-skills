@@ -76,6 +76,36 @@ with tempfile.TemporaryDirectory() as tmp:
     assert '## 远端执行机\n源码仓：未取到' in out.getvalue(), out.getvalue()
     assert '候选删除场景 remote-used' not in out.getvalue(), out.getvalue()
 
+    # 诊断在本地和远端各领先 5 条时都不报警，任一边达到 6 条即报警，且不改检查对象。
+    config, peer = local / 'config', remote / 'config'
+    def git(cwd, *args):
+        return subprocess.check_output(['git', '-C', str(cwd), '-c', 'user.name=test',
+                                        '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
+                                        *args], text=True, env={**os.environ, 'GIT_CONFIG_GLOBAL': '/dev/null'}).strip()
+
+    def diagnose():
+        out = io.StringIO()
+        with patch.dict(os.environ, {'HOME': str(local)}), redirect_stdout(out):
+            go.machine_checks(repo, config)
+        return out.getvalue()
+
+    peer.mkdir()
+    git(peer, 'init', '-q', '-b', 'main')
+    git(peer, 'commit', '-qm', 'seed', '--allow-empty')
+    git(local, 'clone', '-q', str(peer), str(config))
+    before = git(config, 'rev-parse', '@{upstream}')
+    for n in range(5):
+        for side in (config, peer):
+            git(side, 'commit', '-qm', side.parent.name + str(n), '--allow-empty')
+    assert '警告：全局配置仓' not in diagnose()
+    git(peer, 'commit', '-qm', 'sixth remote', '--allow-empty')
+    assert '警告：全局配置仓领先 5 条、落后 6 条' in diagnose()
+    assert git(config, 'rev-parse', '@{upstream}') == before
+    assert not (config / '.git/FETCH_HEAD').exists()
+    git(config, 'commit', '-qm', 'sixth local', '--allow-empty')
+    git(config, 'remote', 'set-url', 'origin', str(local / 'offline'))
+    assert '警告：全局配置仓领先 6 条、落后 0 条（按上次拉取记录）' in diagnose()
+
 # Empty environment overrides must not mask configured Mini paths.
 with tempfile.TemporaryDirectory() as home:
     config = Path(home) / '.agent-fleet/mini.json'

@@ -681,7 +681,7 @@ def wait(rec, pull=False, quiet=False):
 
 
 def record_quota_order(rec, row):
-    """Mini 上的 run 失败结束：只读 Mini 端结构化状态文件里的 failureSignal 和 Codex 用量记录，交给调遣令自动记账；绝不扫 .log / .result.md 自由文本。错误一律吞掉。"""
+    """Mini 上的 run 失败结束：只读 Mini 端结构化状态文件里的 failureSignal 和 Codex 用量记录，交给调遣令自动记账；绝不扫 .log / .result.md 自由文本。失败告警，不影响任务。"""
     try:
         if row.get('verdict') == 'ok' or row.get('status') == 'stopped': return
         result = row.get('resultPath') or ''
@@ -710,7 +710,9 @@ except Exception: pass
 print(json.dumps({'failureSignal':signal,'codexQuota':quota}))
 '''
         p = call(script, {'state': state_path, 'runId': rec.get('id')}, timeout=20)
-        if p.returncode: return
+        if p.returncode:
+            print('警告：无法读取 Mini 任务状态，未检查额度调遣令。', file=sys.stderr)
+            return
         data = json.loads(p.stdout)
         signal = data.get('failureSignal')
         if not isinstance(signal, dict) or signal.get('code') != 'quota':
@@ -719,8 +721,8 @@ print(json.dumps({'failureSignal':signal,'codexQuota':quota}))
         order.auto_record({'runId': rec['id'], 'name': rec.get('name'), 'route': row.get('route') or row.get('model'), 'finishedAt': row.get('finishedAt'),
                            'failureSignal': signal, 'codexQuota': data.get('codexQuota')},
                           warn=lambda message: print(message, file=sys.stderr))
-    except Exception:
-        pass
+    except Exception as error:
+        print(f'警告：Mini 额度调遣令自动记账失败（{type(error).__name__}）。', file=sys.stderr)
 
 def wait_events(run, terminal):
     script = PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys

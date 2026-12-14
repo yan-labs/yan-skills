@@ -292,12 +292,12 @@ def push_orders(top, target):
                 and order_commits_only(top, path, upstream, head)
                 and git_ok(top, 'diff', '--quiet', upstream, head, '--', '.', ':!' + path)):
             return False
-        return git_ok(top, 'push', '--no-follow-tags', '--', remote, head + ':' + ref, timeout=12)
+        return git_ok(top, 'push', '--no-follow-tags', '--', remote, head + ':' + ref, timeout=5)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
 
-def reconcile_orders(top, target):
+def reconcile_orders(top, target, warn=lambda m: print(m, file=sys.stderr)):
     """只合并本机调遣令提交。隔离冲突，主工作区只做快进。"""
     def read(*args):
         return subprocess.run(['git', '-C', str(top), *args], text=True,
@@ -345,6 +345,7 @@ def reconcile_orders(top, target):
                      base + '..' + ref, '--', path)
         return int(stamp) if stamp else None
 
+    replaced = []
     for key, line in local.items():
         old, peer = original.get(key), remote.get(key)
         if line in (old, peer):
@@ -355,13 +356,19 @@ def reconcile_orders(top, target):
                 return False
             a, b = load_one(line), load_one(peer)
             if a.is_auto and b.state == '停用' and not b.is_auto:
-                continue
-            if not (b.is_auto and a.state == '停用' and not a.is_auto):
+                take_local = False
+            elif b.is_auto and a.state == '停用' and not a.is_auto:
+                take_local = True
+            else:
                 ours = modified(head, key)
                 if ours is None or theirs is None or ours == theirs:
                     return False
-                if ours < theirs:
-                    continue
+                take_local = ours > theirs
+            # 仅记录受控字段和可追查原行的提交，原因和期限可能含敏感文本。
+            side, ref, lost, kept = ('远端', upstream, b, a) if take_local else ('本地', head, a, b)
+            replaced.append(f'{key}：替代{side} {ref[:12]} 的「{lost.state}」，保留「{kept.state}」')
+            if not take_local:
+                continue
         if peer is None:
             contents.insert(1 + max(i for i, row in enumerate(contents) if load_one(row)), line)
         else:
@@ -382,20 +389,25 @@ def reconcile_orders(top, target):
             if (not git_ok(work, 'add', '--', path)
                     or not git_ok(work, 'diff', '--cached', '--quiet', upstream, '--', '.', ':!' + path)):
                 return False
-            if not git_ok(work, 'commit', '-m', 'chore(order): 合并两端调遣令'):
+            body = ['-m', '\n'.join(replaced)] if replaced else []
+            if not git_ok(work, 'commit', '-m', 'chore(order): 合并两端调遣令', *body):
                 return False
             merged = git(work, 'rev-parse', 'HEAD').stdout.strip()
-            return (read('rev-parse', 'HEAD') == head and not read('status', '--porcelain', '-uno')
-                    and git_ok(top, 'merge', '--ff-only', merged))
+            if (read('rev-parse', 'HEAD') != head or read('status', '--porcelain', '-uno')
+                    or not git_ok(top, 'merge', '--ff-only', merged)):
+                return False
+            for detail in replaced:
+                warn('调遣令冲突：' + detail)
+            return True
         finally:
             git_ok(top, 'worktree', 'remove', '--force', str(work))
 
 
-def sync_orders(top, target):
+def sync_orders(top, target, warn=lambda m: print(m, file=sys.stderr)):
     try:
-        if not git_ok(top, 'fetch', timeout=12):
+        if not git_ok(top, 'fetch', timeout=5):
             return False
-        return git_ok(top, 'merge', '--ff-only', '--no-autostash', '@{upstream}') or reconcile_orders(top, target)
+        return git_ok(top, 'merge', '--ff-only', '--no-autostash', '@{upstream}') or reconcile_orders(top, target, warn)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -411,37 +423,48 @@ def write_order(executor, build, message, warn=lambda m: print(m, file=sys.stder
         remote = top and (git_ok(top, 'rev-parse', '--verify', '@{upstream}')
                           or git_ok(top, 'remote', 'get-url', 'origin'))
         sync = remote and path.absolute() != target
+        pending = False
         if sync:
             state = git(top, 'rev-parse', '--absolute-git-dir')
-            markers = ('rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')
+            markers = ('rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_START')
             if (state.returncode or not git_ok(top, 'symbolic-ref', '-q', 'HEAD')
                     or any((Path(state.stdout.strip()) / marker).exists() for marker in markers)):
                 raise OrderError('调遣令仓库不在正常分支上或有未完成的 Git 操作，未写入。')
-            if not git_ok(top, 'diff', '--quiet', 'HEAD', '--', str(target)):
-                raise OrderError('调遣令已有未提交改动，未覆盖，未同步。')
-        pulled = not sync or sync_orders(top, target)
+            # 上次写文件成功、提交失败会留下已暂存或未暂存的调遣令。先带上它提交，再拉取。
+            status = git(top, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all')
+            path_in_repo = target.relative_to(top).as_posix()
+            only_order = status.stdout[:2] in (' M', 'M ', 'MM') and status.stdout[2:] == f' {path_in_repo}\0'
+            if status.returncode or (status.stdout and not only_order):
+                raise OrderError('配置仓有其他未提交改动或冲突，未写入，未同步。')
+            pending = bool(status.stdout)
+        pulled = not sync or (not pending and sync_orders(top, target, warn))
         lines = target.read_text().splitlines()
         row = next((i for i, line in enumerate(lines) if (c := split_row(line)) and c[0] == executor), None)
         order = build(load_one(lines[row]) if row is not None else None)
-        if order is None:
-            if sync and not (pulled and push_orders(top, target)):
-                warn('警告：调遣令未改动，已有提交未确认同步。')
+        if order is not None:
+            if row is not None:
+                lines[row] = order.line()
+            else:
+                last = max((i for i, line in enumerate(lines) if split_row(line)), default=len(lines) - 1)
+                lines.insert(last + 1, order.line())
+            tmp = target.with_name(target.name + '.tmp')
+            tmp.write_text('\n'.join(lines) + '\n')
+            os.replace(tmp, target)
+        elif not sync:
             return None
-        if row is not None:
-            lines[row] = order.line()
         else:
-            last = max((i for i, line in enumerate(lines) if split_row(line)), default=len(lines) - 1)
-            lines.insert(last + 1, order.line())
-        tmp = target.with_name(target.name + '.tmp')
-        tmp.write_text('\n'.join(lines) + '\n')
-        os.replace(tmp, target)
+            message = 'chore(order): 补交上次未提交的调遣令'
         if top:
-            committed = commit_order(top, target, message) or commit_order(top, target, message)
+            committed = order is None and not pending
+            if not committed:
+                committed = commit_order(top, target, message) or commit_order(top, target, message)
+            if committed and pending:
+                pulled = sync_orders(top, target, warn)
             pushed = committed and (not remote or (pulled and push_orders(top, target)))
-            if committed and sync and not pushed:
-                pulled = sync_orders(top, target)
-                pushed = pulled and push_orders(top, target)
-            if not (pulled and pushed):
+            # 只为推送竞争重试。拉取已失败时保留本地提交，避免离线时反复占用全局锁。
+            if committed and sync and pulled and not pushed:
+                pushed = sync_orders(top, target, warn) and push_orders(top, target)
+            if not pushed:
                 warn('警告：调遣令已在本地生效，未同步。请检查调遣令仓库的 git status 和上游分支。')
         return order
 

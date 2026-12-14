@@ -302,11 +302,13 @@ mini.call = lambda *a, **k: (_ for _ in ()).throw(OSError('boom'))
 mini.record_quota_order({'id': 'm2', 'name': 'x'}, {'verdict': 'fail', 'status': 'failed', 'model': 'grok-cli:grok-4.7', 'resultPath': '/x/m2.result.md'})
 mini.record_quota_order({'id': 'm3', 'name': 'ok'}, {'verdict': 'ok', 'status': 'done', 'model': 'grok-cli:grok-4.7'})`;
   const r = sh('python3', ['-I', '-c', py]); assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /Mini 额度调遣令自动记账失败/);
+  assert.doesNotMatch(r.stderr, /boom/);
   assert.match(row('grok'), /^\| grok \| 停用 .*自动：mini-job 2026-11-13 \d\d:01 报/);
   reset();
 });
 
-await test('默认新旧路径与软链 Git 同步：show 快进、set/clear/auto 推送、失败重试及本地回退', () => {
+await test('默认新旧路径与软链 Git 同步：show 快进、set/clear/auto 推送、失败重试及本地回退', async () => {
   const userDir = join(home, '.agent-fleet');
   const oldDir = join(home, '.agents');
   mkdirSync(userDir, { recursive: true });
@@ -318,6 +320,7 @@ await test('默认新旧路径与软链 Git 同步：show 快进、set/clear/aut
 
   const remote = join(temp, 'remote.git'), peer = join(temp, 'peer');
   const ok = result => { assert.equal(result.status, 0, result.stderr); return result.stdout.trim(); };
+  rmSync(join(repo, 'other.txt')); // 前面已验证本地模式不会提交无关文件，软链同步从干净仓开始。
   ok(git('commit', '--allow-empty', '-am', 'reset fixture'));
   ok(sh('git', ['init', '--bare', remote]));
   const branch = ok(git('branch', '--show-current'));
@@ -358,9 +361,9 @@ git -C "$FLEET_TEST_PEER" push
   assert.equal(remoteHead(), head());
   ok(go(['order', 'clear', 'codex'], automatic));
   assert.equal(remoteHead(), head());
-  const auto = spawnSync(script, ['order', 'auto'], { encoding: 'utf8', env: { ...env, ...automatic },
+  const firstAuto = spawnSync(script, ['order', 'auto'], { encoding: 'utf8', env: { ...env, ...automatic },
     input: JSON.stringify({ name: 'sync-quota', route: 'grok-cli', failureSignal: quotaSig('usage balance exhausted') }) });
-  ok(auto);
+  ok(firstAuto);
   assert.equal(remoteHead(), head());
   writeFileSync(gitHook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const failed = go(['order', 'set', 'codex', '省着用'], automatic);
@@ -382,6 +385,25 @@ git -C "$FLEET_TEST_PEER" push
   assert.equal(ok(git('worktree', 'list', '--porcelain')).split('worktree ').length, 2);
   assert.equal(ok(git('status', '--porcelain', '-uno')), '');
 
+  await test('提交被钩子阻断后，下一次写入带上未提交的令并同步', () => {
+    const hook = join(repo, '.git/hooks/pre-commit');
+    writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const before = head();
+    const blocked = go(['order', 'set', 'gemini', '停用', '--reason', '离线期间远端又改了'], automatic);
+    ok(blocked);
+    assert.match(blocked.stderr, /未同步/);
+    assert.equal(head(), before);
+    assert.match(ok(git('status', '--porcelain')), /dispatch-order.md/);
+    rmSync(hook);
+    const next = go(['order', 'set', 'claude-api', '优先'], automatic);
+    ok(next);
+    assert.doesNotMatch(next.stderr, /未同步/);
+    assert.match(row('gemini'), /停用/);
+    assert.match(row('claude-api'), /优先/);
+    assert.equal(ok(git('status', '--porcelain')), '');
+    assert.equal(remoteHead(), head());
+  });
+
   // 人工停用让自动记账没有新内容，也要送达上次离线时的调遣令。
   writeFileSync(gitHook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   ok(go(['order', 'set', 'grok', '停用', '--reason', '人工停用'], automatic));
@@ -395,12 +417,43 @@ git -C "$FLEET_TEST_PEER" push
   assert.match(text(), /另一端更新/);
   assert.equal(remoteHead(), head());
 
+  await test('自动记账无新令也补交草稿，远端不可达时本地保存，重连后恢复', () => {
+    const info = { name: 'auto-recover', route: 'grok-cli', failureSignal: quotaSig('usage balance exhausted') };
+    writeFileSync(orderFile, text().replace('人工停用', '人工停用草稿'));
+    const unchanged = auto(info, automatic);
+    ok(unchanged);
+    assert.match(unchanged.stdout, /未改/);
+    assert.match(row('grok'), /人工停用草稿/);
+    assert.equal(ok(git('status', '--porcelain')), '');
+    assert.equal(remoteHead(), head());
+    ok(git('remote', 'set-url', 'origin', join(temp, 'missing.git')));
+    const started = Date.now();
+    const offline = go(['order', 'clear', 'claude-api'], automatic);
+    const elapsed = Date.now() - started;
+    ok(offline);
+    console.log('不可达远端写入耗时 ' + elapsed + ' ms');
+    assert.ok(elapsed < 10000);
+    assert.match(offline.stderr, /本地生效，未同步/);
+    assert.match(row('claude-api'), /正常/);
+    assert.notEqual(remoteHead(), head());
+    ok(git('remote', 'set-url', 'origin', remote));
+    ok(auto(info, automatic));
+    assert.equal(remoteHead(), head());
+    const marker = join(repo, '.git/MERGE_HEAD');
+    writeFileSync(marker, head() + '\n');
+    const refused = auto(info, automatic);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /未完成的 Git 操作/);
+    rmSync(marker);
+    assert.equal(remoteHead(), head());
+  });
+
   // 同一执行者以更新的指令为准。时间相同、内容不同则保留双方，明确告警。
   const offlineChange = (state, localTime, peerTime) => {
     ok(sh('git', ['-C', peer, 'pull', '--ff-only']));
     const before = row('codex');
     const line = value => `| codex | ${value} | 用户另说 | |`;
-    writeFileSync(orderFile, text().replace(before, line('停用')));
+    writeFileSync(orderFile, text().replace(before, line('停用').replace('另说 | |', '另说 | 私人原因 |')));
     const dated = (cwd, at, name) => ok(sh('git', ['-C', cwd, 'commit', '-am', 'chore(order): codex ' + name],
       { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at }));
     dated(repo, localTime, '停用');
@@ -415,6 +468,11 @@ git -C "$FLEET_TEST_PEER" push
   ok(newer);
   assert.doesNotMatch(newer.stderr, /未同步/);
   assert.match(row('codex'), /优先/);
+  const body = ok(git('log', '-1', '--merges', '--format=%b'));
+  for (const notice of [newer.stderr, body]) {
+    assert.match(notice, /codex：替代本地 [a-f0-9]{12} 的「停用」，保留「优先」/);
+    assert.doesNotMatch(notice, /私人原因/);
+  }
   assert.equal(remoteHead(), head());
   // 本地有其他人未推的提交时，仍允许本机记令，但不替他人发布。
   const isolated = join(temp, 'foreign-ahead');
@@ -432,9 +490,15 @@ git -C "$FLEET_TEST_PEER" push
 
   const localDraft = readFileSync(isolatedLink, 'utf8') + '本机未提交内容';
   writeFileSync(isolatedLink, localDraft);
-  const dirty = go(['order', 'clear', 'jev'], { AGENT_FLEET_ORDER_FILE: isolatedLink });
-  assert.notEqual(dirty.status, 0);
-  assert.match(dirty.stderr, /未提交改动/);
+  for (const filename of ['other.txt', 'notes.md']) {
+    const other = join(isolated, filename);
+    writeFileSync(other, '他人改动');
+    const dirty = go(['order', 'clear', 'jev'], { AGENT_FLEET_ORDER_FILE: isolatedLink });
+    assert.notEqual(dirty.status, 0);
+    assert.match(dirty.stderr, /未提交改动/);
+    assert.equal(readFileSync(other, 'utf8'), '他人改动');
+    if (filename === 'other.txt') rmSync(other);
+  }
   assert.equal(readFileSync(isolatedLink, 'utf8'), localDraft);
   assert.equal(remoteHead(), head());
 

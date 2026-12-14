@@ -1336,13 +1336,34 @@ def memory_findings(paths):
 
 
 def machine_checks(source, config):
-    def git(repo, *args):
+    import tempfile
+
+    def git(repo, *args, **env):
         try:
             result = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, timeout=5,
-                                    env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'})
+                                    env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', **env})
             return result.stdout.strip() if result.returncode == 0 else ''
         except (OSError, subprocess.SubprocessError):
             return ''
+
+    def check_order_lag(repo, head, remote):
+        if remote and remote[0] == head:
+            return
+        counts = git(repo, 'rev-list', '--left-right', '--count', head + '...' + remote[0]) if remote else ''
+        if remote and not counts:
+            # 远端新提交尚未拉取。只借用本地对象，在临时目录补齐历史，不移动任何引用。
+            objects = git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'objects')
+            with tempfile.TemporaryDirectory(prefix='fleet-doctor-') as tmp:
+                env = dict(GIT_OBJECT_DIRECTORY=tmp, GIT_ALTERNATE_OBJECT_DIRECTORIES=objects)
+                git(repo, 'fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance',
+                    '--no-recurse-submodules', '--refmap=', 'origin', 'HEAD', **env)
+                counts = git(repo, 'rev-list', '--left-right', '--count', head + '...' + remote[0], **env)
+        label = '' if counts else '（按上次拉取记录）'
+        counts = counts or git(repo, 'rev-list', '--left-right', '--count', head + '...@{upstream}')
+        if counts:
+            ahead, behind = map(int, counts.split())
+            if max(ahead, behind) > 5:
+                print(f'警告：全局配置仓领先 {ahead} 条、落后 {behind} 条{label}，调遣令可能未同步。')
 
     def main_clone(repo):
         common = git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
@@ -1360,6 +1381,8 @@ def machine_checks(source, config):
             print(f'{name}：未取到；请检查安装和 Git 路径')
             continue
         remote = git(repo, 'ls-remote', 'origin', remote_ref).split()
+        if name == '全局配置仓':
+            check_order_lag(repo, head, remote)
         if not remote:
             print(f'{name}：远端未取到；运行 git -C {shlex.quote(str(repo))} ls-remote origin {remote_ref}')
         elif head != remote[0] or git(repo, 'status', '--porcelain'):
