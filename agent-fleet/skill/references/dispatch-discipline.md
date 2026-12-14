@@ -37,7 +37,7 @@
 - **可预见的环境缺口**：正文写「缺 X 自己装/先开日志，不算受阻」；只读进生产容器只用 `cat`/`ls`/`/proc` 等不落盘命令，不启 `jshell`/`jcmd`/REPL。
 - **等独立复核**：先 `fleet review-request` 登记仓库与候选 SHA，再 `fleet park --until review --say "..."`，派单方带 `--review-request-id --candidate-sha --for` 启动复核。
 - **续做、返修与口径**：未完成续做用 `fleet-go amend <名> "<完整口径>" --say`（单节覆盖「当前有效口径」，旧节含手写 `主线裁定`/`当前有效口径` 自动归档至 `.brief.history.md`；不靠口径扩权）。已结案返修开新单：`fleet-go new <新名> --rework-of <原单名> --goal "<返修要求>"`（对已结案原单 `amend`/`relaunch` 会提示）。
-- **拒做或零工具停手**：先读日志与原话区分真安全红线与技术退出。真红线交派单方裁定；其余一律关旧会话开新会话重派（`--rework-of` 或 `relaunch`），先升思考档，仍失败时按全局派单分工换人。非总管单首轮零工具停手由监督器自动新会话重试一次，二次仍零工具记疑似拒做；`fleet refusals --date YYYY-MM-DD` 查当日记录。
+- **拒做或零工具停手**：先读日志与原话区分真安全红线与技术退出。真红线交派单方裁定；其余不在原执行者上重试，立即换一家续派（`fleet-go relaunch <名> --to <另一家> --new-session`，规则见 ~/.agent-fleet/README.md「执行者拒做」）。非总管单首轮零工具停手由监督器自动新会话重试一次，二次仍零工具记疑似拒做；`fleet refusals --date YYYY-MM-DD` 查当日记录。
 
 ## 发布、灰度与开关止损闸门
 
