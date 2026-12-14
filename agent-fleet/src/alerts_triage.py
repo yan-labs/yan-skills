@@ -62,6 +62,7 @@ L_DEPLOY = "triage:deploy-related"
 L_RULED_OUT = "triage:deploy-ruled-out"
 L_QUEUED = "triage:queued"
 L_RUN = "triage:run"
+L_PR_OPEN = "triage:pr-open"
 L_OWNER = "needs-owner"
 LABELS = {
     L_CLAIMED: ("1d76db", "自动分诊已接手，有 handling:<单名> 标明谁在做"),
@@ -70,8 +71,11 @@ LABELS = {
     L_QUEUED: ("ededed", "自动分诊排队中（并发已满）"),
     L_RUN: ("0e8a16", "给单子打上它，立刻触发一次自动分诊"),
     L_OWNER: ("b60205", "需要人决定，自动处理已停手"),
-    "triage:pr-open": ("5319e7", "已开修复 PR，等审核和发布"),
+    L_PR_OPEN: ("5319e7", "已开修复 PR，等审核和发布"),
 }
+CRITICAL_SEVERITIES = frozenset({"critical", "outage"})
+PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)")
+MAX_PR_LOOKUPS = 10
 
 MONEY_WORDS = {"billing", "bill", "renew", "renewal", "payment", "pay", "charge", "refund", "withdraw",
                "balance", "wallet", "invoice", "subscription"}
@@ -323,13 +327,15 @@ def parse_alert(issue):
     if not all(k in fields for k in ("Product", "Environment", "Check")):
         return None
     labels = [x["name"] if isinstance(x, dict) else x for x in issue.get("labels", [])]
+    severities = [l.split(":", 1)[1].lower() for l in labels if l.lower().startswith("severity:")]
+    severity = max(severities, key=lambda s: SEVERITY_RANK.get(s, 0)) if severities else "warning"
     return {
         "number": issue["number"],
         "state": issue.get("state"),
         "url": issue.get("html_url") or "https://github.com/%s/issues/%s" % (REPO, issue["number"]),
         "title": issue.get("title", ""),
         "labels": labels,
-        "severity": next((l.split(":", 1)[1] for l in labels if l.startswith("severity:")), "warning"),
+        "severity": severity,
         "assignees": [a["login"] for a in issue.get("assignees", [])],
         "product": fields["Product"].lower(),
         "env": fields["Environment"].lower(),
@@ -345,6 +351,119 @@ def parse_alert(issue):
 
 
 SEVERITY_TEXT = {"critical": "宕机或影响用户，飞书会推卡片", "outage": "整体不可用，飞书会推卡片", "warning": "异常但不影响用户，只在告警单里", "info": "仅记录，只在告警单里"}
+SEVERITY_RANK = {"outage": 4, "critical": 3, "warning": 2, "info": 1}
+
+
+def is_critical_severity(alert):
+    if (alert.get("severity") or "").lower() in CRITICAL_SEVERITIES:
+        return True
+    return any(
+        l.lower().startswith("severity:") and l.lower().split(":", 1)[1] in CRITICAL_SEVERITIES
+        for l in alert.get("labels", ())
+    )
+
+
+def _pr_key(owner, repo, number):
+    return (owner.lower(), repo.lower(), int(number))
+
+
+def _extract_pr_refs(alert, comments):
+    """Extract unique (owner, repo, number, url) PR URLs from non-bot comments (newest first) and issue body."""
+    refs = []
+    seen = set()
+    sources = []
+    for c in reversed(comments or ()):
+        user = (c.get("user") or {}).get("login", "")
+        body = c.get("body") or ""
+        if user.endswith("[bot]") or "<!-- alert-triage:" in body or "<!-- alert-hub" in body:
+            continue
+        sources.append(body)
+    sources.append(alert.get("body") or "")
+    for text in sources:
+        for owner, repo, num in PR_URL_RE.findall(text):
+            key = _pr_key(owner, repo, num)
+            if key in seen:
+                continue
+            seen.add(key)
+            refs.append((owner, repo, int(num), "https://github.com/%s/%s/pull/%s" % (owner, repo, num)))
+    return refs
+
+
+def inspect_linked_prs(hub, alert, comments):
+    """Discover linked fix PRs via issue timeline cross-references and PR URLs in comments/body.
+    Returns dict: {open: [...], closed: [...], unknown: [...], timeline_error: bool}."""
+    by_key = {}
+    order = []
+    timeline_error = False
+
+    if hasattr(hub, "timeline"):
+        try:
+            events = hub.timeline(alert["number"]) or []
+        except Exception as e:
+            log("timeline fetch failed for #%d: %s" % (alert["number"], str(e)[:160]))
+            events = []
+            timeline_error = True
+        for ev in events:
+            if not isinstance(ev, dict) or ev.get("event") != "cross-referenced":
+                continue
+            src = (ev.get("source") or {}).get("issue") or {}
+            if "pull_request" not in src:
+                continue
+            html_url = src.get("html_url") or ""
+            m = PR_URL_RE.search(html_url)
+            if not m:
+                continue
+            state = (src.get("state") or "").lower()
+            if state not in ("open", "closed"):
+                continue
+            owner, repo, num = m.group(1), m.group(2), int(m.group(3))
+            key = _pr_key(owner, repo, num)
+            merged = bool((src.get("pull_request") or {}).get("merged_at"))
+            if key not in by_key:
+                order.append(key)
+            by_key[key] = {
+                "url": "https://github.com/%s/%s/pull/%d" % (owner, repo, num),
+                "state": state,
+                "merged": merged,
+            }
+
+    unknown = []
+    lookups = 0
+    for owner, repo, num, url in _extract_pr_refs(alert, comments):
+        key = _pr_key(owner, repo, num)
+        if key in by_key:
+            continue
+        if not hasattr(hub, "pull"):
+            continue
+        if lookups >= MAX_PR_LOOKUPS:
+            unknown.append(url)
+            continue
+        lookups += 1
+        try:
+            pr = hub.pull(owner, repo, num) or {}
+        except Exception as e:
+            msg = str(e)
+            log("PR fetch failed for %s: %s" % (url, msg[:160]))
+            if "404" in msg or "Not Found" in msg:
+                continue
+            unknown.append(url)
+            continue
+        state = (pr.get("state") or "").lower()
+        if state not in ("open", "closed"):
+            unknown.append(url)
+            continue
+        merged = bool(pr.get("merged") or pr.get("merged_at"))
+        order.append(key)
+        by_key[key] = {"url": url, "state": state, "merged": merged}
+
+    open_prs = [by_key[k] for k in order if by_key[k]["state"] == "open"]
+    closed_prs = [by_key[k] for k in order if by_key[k]["state"] != "open"]
+    return {
+        "open": open_prs,
+        "closed": closed_prs,
+        "unknown": unknown,
+        "timeline_error": timeline_error,
+    }
 
 
 def alert_code(check):
@@ -1094,6 +1213,12 @@ class Hub:
     def comments(self, n):
         return gh_api("repos/%s/issues/%d/comments?per_page=100" % (REPO, n), paginate=True) or []
 
+    def timeline(self, n):
+        return gh_api("repos/%s/issues/%d/timeline?per_page=100" % (REPO, n), paginate=True) or []
+
+    def pull(self, owner, repo, pr_num):
+        return gh_api("repos/%s/%s/pulls/%d" % (owner, repo, int(pr_num)))
+
     def comment(self, n, body):
         gh_api("repos/%s/issues/%d/comments" % (REPO, n), "POST", {"body": body})
 
@@ -1167,7 +1292,21 @@ def rollout_text(rollouts):
     return "；".join("%s（%s 北京时间）" % (r["deployment"], bj(r["at"])) for r in rollouts[:8])
 
 
-def build_brief(alert, comments, deploy, name, attempt, money, drill):
+def _format_pr_refs(prs, include_state=False):
+    parts = []
+    for p in prs[:5]:
+        if include_state:
+            st = "已合并" if p.get("merged") else ("开着" if p.get("state") == "open" else "已关闭")
+            parts.append("%s（%s）" % (p["url"], st))
+        else:
+            parts.append(p["url"])
+    text = "、".join(parts)
+    if len(prs) > 5:
+        text += " 等 %d 个 PR" % len(prs)
+    return text
+
+
+def build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context=None):
     repo = PRODUCT_REPO.get(alert["product"], str(NEXTSPACE))
     lines = ["## 这张告警", "",
              "- 告警单：%s（next-space/alerts#%d）" % (alert["url"], alert["number"]),
@@ -1181,6 +1320,15 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill):
     lines += ["- 分层说明：飞书卡片只推严重的（critical，以及影响用户的告警），给人看；告警单是完整数据层，info 和 warning 也都在这里。你读的是这一层，不要去找飞书卡片。", ""]
     if alert["severity"] == "info" or (alert["severity"] == "warning" and alert["env"] != "prod"):
         lines += ["- 低级别告警（info，或非生产的 warning）按轻量办法处理：只读确认现在还在不在发生；已恢复、重复或明显噪声就带实测证据关单；仍在发生就评论一句结论，不为它开 PR，除非查明根因就是告警口径或发送端代码写错了。", ""]
+    if pr_context:
+        reason = pr_context.get("reason")
+        prs = pr_context.get("prs") or []
+        if reason == "critical" and prs:
+            lines += ["- 关联修复 PR 仍在途（%s），但本告警严重度已为 `%s`，因此照常派单：请优先核实线上影响，评估是否需加速既有 PR 合并上线或先止血，勿重复开同类 PR。" % (_format_pr_refs(prs), alert["severity"]), ""]
+        elif reason == "closed" and prs:
+            lines += ["- 此前关联的修复 PR 均已合并或关闭（%s），但告警仍然复发（说明修复未生效或尚未上线），已移除过期的 `%s` 标签并照常派单：请核实发布状态与根因。" % (_format_pr_refs(prs, include_state=True), L_PR_OPEN), ""]
+        elif reason == "missing":
+            lines += ["- 本单带有 `%s` 标签但未查到仍开着的关联修复 PR，因此照常派单：请先核实是否已有在途 PR 并补充链接，或移除过期标签。" % L_PR_OPEN, ""]
     if money:
         lines += ["- 涉钱告警：只读定因，不改任何业务数据，不关单，评论写清结论后打 `needs-owner`。", ""]
     if drill:
@@ -1206,7 +1354,7 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill):
     lines.append("")
     lines += ["## 你可以做什么（按风险分三档）", "",
               "1. 直接做：现场只读核实（日志、监控、集群只读、数据库只读）；在告警单上评论结论；加 `false-positive` 标签；有实测证据的误报、已恢复、重复单，用 `fleet alerts close %d --evidence \"<实测输出>\"` 关单。不动单子正文里的 alert-hub 标记和字段行。" % alert["number"],
-              "2. 要改代码或阈值（含告警口径、发送端脚本、alert-hub 的 catalog）：在独立 worktree 开功能分支，开 PR，PR 正文写 `Refs next-space/alerts#%d`，请独立复核，然后停在 PR：给告警单打 `triage:pr-open`，评论写清 PR 链接和下一步。测试、预发、生产发布不在本单授权内，由主会话另派带部署授权的单。" % alert["number"],
+              "2. 要改代码或阈值（含告警口径、发送端脚本、alert-hub 的 catalog）：在独立 worktree 开功能分支，开 PR，PR 正文写 `Refs next-space/alerts#%d`，请独立复核，然后停在 PR：给告警单打 `triage:pr-open`，评论写清 PR 链接和下一步（有 `triage:pr-open` 且 PR 仍开着时，非 critical 复发会自动跳过，不必另加 `needs-owner`）。测试、预发、生产发布不在本单授权内，由主会话另派带部署授权的单。" % alert["number"],
               "3. 只读定因、评论、打 `needs-owner`，不动手：涉及钱（续费、扣费、退款、余额）、删数据、生产库删行或写入、权限变更、花钱的操作。",
               "", "## 认领与收尾（硬约定）", "",
               "- 本单开工时已经替你在告警单上打好 `handling:%s` 和 `triage:claimed`。别的任务看到它们会让开。" % name,
@@ -1267,10 +1415,30 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             return observe_only(hub, alert, comments, gen, dry_run, state, now)
 
         ours = {d["name"] for d in state.open_dispatches(issue=number)}
-        reasons = claim_reasons(alert, comments, runs, now, ours, explicit_request=(event == "labeled"))
-        if ours and not reasons and not force:
+        explicit_claims = claim_reasons(alert, comments, runs, now, ours, explicit_request=True)
+        if ours and not explicit_claims and not force:
             track(state, number, gen, "taken", now)
             return Outcome(kind="skip", reason="our own task is already on it")
+        if explicit_claims and not force:
+            return yield_to_others(hub, alert, comments, gen, explicit_claims, dry_run, state, now)
+
+        pr_context = None
+        if L_PR_OPEN in alert["labels"] and not force:
+            pr_info = inspect_linked_prs(hub, alert, comments)
+            open_prs = pr_info["open"]
+            closed_prs = pr_info["closed"]
+            if open_prs and not is_critical_severity(alert):
+                return skip_pr_open(hub, alert, comments, gen, open_prs, dry_run, state, now)
+            if open_prs:
+                pr_context = {"reason": "critical", "prs": open_prs}
+            elif closed_prs and not pr_info["unknown"] and not pr_info["timeline_error"]:
+                if not dry_run and hub.remove_label(number, L_PR_OPEN):
+                    alert["labels"] = [l for l in alert["labels"] if l != L_PR_OPEN]
+                pr_context = {"reason": "closed", "prs": closed_prs}
+            else:
+                pr_context = {"reason": "missing", "prs": closed_prs}
+
+        reasons = [] if event == "labeled" else claim_reasons(alert, comments, runs, now, ours, explicit_request=False)
         if reasons and not force:
             return yield_to_others(hub, alert, comments, gen, reasons, dry_run, state, now)
 
@@ -1291,7 +1459,7 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             res = forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run, state, now, say_fn, key)
             if res is not None:
                 return res
-        return dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key)
+        return dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, pr_context=pr_context)
 
 
 def track(state, number, gen, status, now, retry=None):
@@ -1319,6 +1487,25 @@ def observe_only(hub, alert, comments, gen, dry_run, state, now):
     post_once(hub, alert["number"], comments, marker("skip", gen, extra="observing"), text, dry_run)
     track(state, alert["number"], gen, "observing", now)
     return Outcome(kind="observe", reason="status:recovering")
+
+
+def skip_pr_open(hub, alert, comments, gen, open_prs, dry_run, state, now):
+    at = alert["last_seen"] or alert["first_seen"] or now
+    occ = alert["occurrences"] or "?"
+    pr_list = _format_pr_refs(open_prs)
+    text = (
+        "🤖 自动分诊跳过：关联修复 PR 仍在途（%s），本次不再重复派单。\n"
+        "- 累计发生次数：%s；最近时间：%s UTC（%s 北京时间）\n"
+        "- 若关联 PR 合并或关闭后告警仍复发，或严重度升至 `critical`，自动分诊会照常派单。"
+        % (pr_list, occ, iso(at), bj(at))
+    )
+    post_once(hub, alert["number"], comments, marker("skip", gen, extra="pr-open"), text, dry_run)
+    if not dry_run:
+        track(state, alert["number"], gen, "pr-open", now)
+    out = Outcome(kind="pr-open", prs=[p["url"] for p in open_prs])
+    if dry_run:
+        out["dry_run"] = True
+    return out
 
 
 def yield_to_others(hub, alert, comments, gen, reasons, dry_run, state, now):
@@ -1394,9 +1581,9 @@ def forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run
     return Outcome(kind="deploy-forward", run=name, runId=run["runId"])
 
 
-def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key):
+def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, pr_context=None):
     name = task_name(alert, now)
-    brief = build_brief(alert, comments, deploy, name, attempt, money, drill)
+    brief = build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context=pr_context)
     if dry_run:
         return Outcome(kind="dispatch", name=name, dry_run=True, brief=brief)
     label_run = "handling:" + name

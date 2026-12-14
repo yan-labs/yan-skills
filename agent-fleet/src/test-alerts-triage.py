@@ -13,28 +13,51 @@ spec.loader.exec_module(T)
 NOW = dt.datetime(2026, 12, 13, 17, 0, tzinfo=dt.timezone.utc)
 
 
-def body(product="buildin", env="prod", check="BIN-1006", gen="100", first="2026-12-13T16:55:00Z", diag="failures=4"):
-    return ("<!-- alert-hub:abc -->\n- Product: %s\n- Environment: %s\n- Check: %s\n- Occurrences: 1\n- First seen: %s\n- Last seen: %s\n"
-            "- Event sequence: %s\n- Triage generation: %s\n- Diagnosis: %s" % (product, env, check, first, first, gen, gen, diag))
+def body(product="buildin", env="prod", check="BIN-1006", gen="100", first="2026-12-13T16:55:00Z", diag="failures=4", occurrences="1", last=None):
+    return ("<!-- alert-hub:abc -->\n- Product: %s\n- Environment: %s\n- Check: %s\n- Occurrences: %s\n- First seen: %s\n- Last seen: %s\n"
+            "- Event sequence: %s\n- Triage generation: %s\n- Diagnosis: %s" % (product, env, check, occurrences, first, last or first, gen, gen, diag))
 
 
 class FakeHub:
     def __init__(self):
         self.issues = {}
         self.cmts = {}
+        self.timelines = {}
+        self.pulls = {}
         self.labels_created = set()
         self.writes = []
 
-    def add_issue(self, n, labels=(), assignees=(), state="open", comments=(), **kw):
+    def add_issue(self, n, labels=(), assignees=(), state="open", comments=(), timeline=(), **kw):
         self.issues[n] = {"number": n, "state": state, "title": "t", "body": body(**kw), "created_at": "2026-12-13T16:55:00Z",
                           "labels": [{"name": l} for l in labels], "assignees": [{"login": a} for a in assignees]}
         self.cmts[n] = list(comments)
+        self.timelines[n] = list(timeline)
+
+    def set_pr(self, owner, repo, num, state="open", merged=False, error=None):
+        self.pulls[(owner.lower(), repo.lower(), int(num))] = (
+            error if error is not None else {"state": state, "merged": merged, "merged_at": "2026-12-13T16:00:00Z" if merged else None}
+        )
 
     def issue(self, n):
         return json.loads(json.dumps(self.issues[n]))
 
     def comments(self, n):
         return list(self.cmts[n])
+
+    def timeline(self, n):
+        ev = self.timelines.get(n, [])
+        if isinstance(ev, Exception):
+            raise ev
+        return list(ev)
+
+    def pull(self, owner, repo, pr_num):
+        key = (owner.lower(), repo.lower(), int(pr_num))
+        if key not in self.pulls:
+            raise RuntimeError("gh api GET repos/%s/%s/pulls/%s failed: HTTP 404 Not Found" % (owner, repo, pr_num))
+        val = self.pulls[key]
+        if isinstance(val, Exception):
+            raise val
+        return dict(val)
 
     def comment(self, n, text):
         self.writes.append(("comment", n, text))
@@ -698,6 +721,247 @@ class TriageTest(unittest.TestCase):
     def issue_for_dispatch(self):
         self.hub.add_issue(9, labels=["env:test"], product="kollab", env="test", check="drill/x")
         return self.hub.issues[9]
+
+    # triage:pr-open --------------------------------------------
+    @staticmethod
+    def xref_pr(url, state="open", merged_at=None):
+        return {
+            "event": "cross-referenced",
+            "source": {
+                "issue": {
+                    "html_url": url,
+                    "state": state,
+                    "pull_request": {"merged_at": merged_at},
+                }
+            },
+        }
+
+    def test_pr_open_with_open_timeline_pr_skips_and_comments_per_generation(self):
+        pr_url = "https://github.com/next-space/nextspace/pull/592"
+        # Include an unrelated cross-referenced issue (not a PR) and a recent agent comment (<30m ago).
+        self.hub.add_issue(
+            348,
+            product="flowus",
+            check="queue-guard/ai_run_stalled",
+            labels=["severity:warning", "triage:pr-open"],
+            gen="1251",
+            occurrences="2",
+            first="2026-12-13T15:00:00Z",
+            last="2026-12-13T16:55:00Z",
+            comments=[{"user": {"login": "yan-labs"}, "body": "已开修复 PR " + pr_url, "created_at": "2026-12-13T16:50:00Z"}],
+            timeline=[
+                {"event": "cross-referenced", "source": {"issue": {"html_url": "https://github.com/next-space/alerts/issues/248", "state": "open"}}},
+                self.xref_pr(pr_url, state="open"),
+            ],
+        )
+        out = self.go(348, event="reopened")
+        self.assertEqual(out["kind"], "pr-open")
+        self.assertEqual(out["prs"], [pr_url])
+        self.assertEqual(self.dispatched, [])
+        self.assertIn("triage:pr-open", self.hub.labels(348))
+        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
+        self.assertEqual(len(comments), 1)
+        self.assertIn("<!-- alert-triage:skip:gen-1251:pr-open -->", comments[0])
+        self.assertIn(pr_url, comments[0])
+        self.assertIn("累计发生次数：2", comments[0])
+        self.assertIn("2026-12-13T16:55:00Z", comments[0])
+
+        # Same generation called again: idempotent, no duplicate comment.
+        out_again = self.go(348, event="reopened")
+        self.assertEqual(out_again["kind"], "pr-open")
+        self.assertEqual(len([w for w in self.hub.writes if w[0] == "comment"]), 1)
+
+        # Reopened with a new generation & incremented occurrences: still skips, appends one short comment.
+        self.hub.issues[348]["body"] = body(
+            product="flowus", check="queue-guard/ai_run_stalled", gen="1260",
+            occurrences="3", first="2026-12-13T15:00:00Z", last="2026-12-13T17:30:00Z",
+        )
+        out_dry = T.triage_issue(
+            348, event="reopened", dry_run=True, hub=self.hub, state=self.state,
+            now=NOW + dt.timedelta(minutes=35), dispatch_fn=self.dispatch_fn, say_fn=self.say_fn,
+            runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out_dry["kind"], "pr-open")
+        self.assertTrue(out_dry.get("dry_run"))
+        self.assertEqual(len([w for w in self.hub.writes if w[0] == "comment"]), 1)
+        self.assertEqual(self.state.data["tracked"]["348"]["gen"], "1251")
+
+        out_reopen = T.triage_issue(
+            348, event="reopened", hub=self.hub, state=self.state,
+            now=NOW + dt.timedelta(minutes=35), dispatch_fn=self.dispatch_fn, say_fn=self.say_fn,
+            runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out_reopen["kind"], "pr-open")
+        self.assertEqual(self.dispatched, [])
+        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
+        self.assertEqual(len(comments), 2)
+        self.assertIn("<!-- alert-triage:skip:gen-1260:pr-open -->", comments[1])
+        self.assertIn("累计发生次数：3", comments[1])
+        self.assertIn("2026-12-13T17:30:00Z", comments[1])
+
+    def test_pr_open_with_comment_only_urls_skips_when_any_pr_is_open(self):
+        # Like alerts#350: no timeline cross-reference, PR URLs live only in comments (one merged + one open).
+        merged_url = "https://github.com/next-space/fe-api/pull/1951"
+        open_url = "https://github.com/next-space/nextspace/pull/594"
+        self.hub.set_pr("next-space", "fe-api", 1951, state="closed", merged=True)
+        self.hub.set_pr("next-space", "nextspace", 594, state="open", merged=False)
+        self.hub.add_issue(
+            350,
+            product="flowus",
+            check="FU-1004/abc",
+            labels=["severity:warning", "triage:pr-open"],
+            occurrences="5",
+            comments=[{
+                "user": {"login": "yan-labs"},
+                "body": "关联 PR：%s 和 [next-space/nextspace#594](%s)" % (merged_url, open_url),
+                "created_at": "2026-12-13T14:00:00Z",
+            }],
+        )
+        out = self.go(350, event="reopened")
+        self.assertEqual(out["kind"], "pr-open")
+        self.assertEqual(out["prs"], [open_url])
+        self.assertEqual(self.dispatched, [])
+        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
+        self.assertEqual(len(comments), 1)
+        self.assertIn(open_url, comments[0])
+        self.assertNotIn(merged_url, comments[0])
+
+    def test_pr_open_dispatches_and_clears_stale_label_when_prs_merged_or_closed(self):
+        # Merged PR via timeline
+        pr_merged = "https://github.com/next-space/nextspace/pull/592"
+        self.hub.add_issue(
+            360,
+            product="flowus",
+            check="queue-guard/ai_run_stalled",
+            labels=["severity:warning", "triage:pr-open"],
+            timeline=[self.xref_pr(pr_merged, state="closed", merged_at="2026-12-13T16:00:00Z")],
+        )
+        # dry_run should NOT remove the stale label
+        out_dry = self.go(360, event="reopened", dry_run=True)
+        self.assertEqual(out_dry["kind"], "dispatch")
+        self.assertIn("triage:pr-open", self.hub.labels(360))
+        self.assertIn("已合并", out_dry["brief"])
+
+        out = self.go(360, event="reopened")
+        self.assertEqual(out["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertNotIn("triage:pr-open", self.hub.labels(360))
+        self.assertIn(pr_merged + "（已合并）", self.dispatched[0]["brief"])
+
+        # Closed-unmerged PR via comment URL
+        pr_closed = "https://github.com/next-space/fe-api/pull/1931"
+        self.hub.set_pr("next-space", "fe-api", 1931, state="closed", merged=False)
+        self.hub.add_issue(
+            361,
+            product="flowus",
+            check="queue-guard/rocketmq_consumer_lag",
+            labels=["severity:warning", "triage:pr-open"],
+            comments=[{"user": {"login": "yan-labs"}, "body": "PR: " + pr_closed, "created_at": "2026-12-13T14:00:00Z"}],
+        )
+        out2 = self.go(361, event="reopened")
+        self.assertEqual(out2["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 2)
+        self.assertNotIn("triage:pr-open", self.hub.labels(361))
+        self.assertIn(pr_closed + "（已关闭）", self.dispatched[1]["brief"])
+
+    def test_pr_open_dispatches_when_severity_is_critical_or_outage(self):
+        pr_url = "https://github.com/next-space/fe-api/pull/1955"
+        # First skipped as warning (posts our skip comment at T+0)
+        self.hub.add_issue(
+            370,
+            product="flowus",
+            check="queue-guard/rocketmq_consumer_lag",
+            labels=["severity:warning", "triage:pr-open"],
+            gen="100",
+            occurrences="2",
+            timeline=[self.xref_pr(pr_url, state="open")],
+        )
+        self.assertEqual(self.go(370, event="reopened")["kind"], "pr-open")
+        self.assertEqual(self.dispatched, [])
+
+        # 5 minutes later (inside QUIET_MIN=30m): escalates to severity:critical -> must dispatch immediately!
+        self.hub.issues[370]["labels"] = [{"name": "severity:critical"}, {"name": "triage:pr-open"}]
+        self.hub.issues[370]["body"] = body(
+            product="flowus", check="queue-guard/rocketmq_consumer_lag", gen="105",
+            occurrences="3", first="2026-12-13T16:55:00Z", last="2026-12-13T17:05:00Z",
+        )
+        out = T.triage_issue(
+            370, event="reopened", hub=self.hub, state=self.state,
+            now=NOW + dt.timedelta(minutes=5), dispatch_fn=self.dispatch_fn, say_fn=self.say_fn,
+            runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertIn("triage:pr-open", self.hub.labels(370))  # PR is still open, keep label
+        self.assertIn(pr_url, self.dispatched[0]["brief"])
+        self.assertIn("严重度已为 `critical`", self.dispatched[0]["brief"])
+
+        # severity:outage and dual-label race (severity:warning + severity:critical) also dispatch
+        self.hub.add_issue(
+            371,
+            product="buildin",
+            check="BIN-1001",
+            labels=["severity:outage", "triage:pr-open"],
+            timeline=[self.xref_pr(pr_url, state="open")],
+        )
+        self.assertEqual(self.go(371, event="reopened")["kind"], "dispatch")
+
+        self.hub.add_issue(
+            372,
+            product="buildin",
+            check="BIN-1002",
+            labels=["severity:warning", "severity:critical", "triage:pr-open"],
+            timeline=[self.xref_pr(pr_url, state="open")],
+        )
+        self.assertEqual(self.go(372, event="reopened")["kind"], "dispatch")
+        self.assertIn("严重度：critical", self.dispatched[-1]["brief"])
+
+    def test_pr_open_edge_cases_missing_pr_api_error_force_and_explicit_claim(self):
+        # 1. No PR link anywhere -> do not blackhole, dispatch normally and keep label for human/agent cleanup
+        self.hub.add_issue(380, check="BIN-1006", labels=["severity:warning", "triage:pr-open"])
+        out_missing = self.go(380, event="reopened")
+        self.assertEqual(out_missing["kind"], "dispatch")
+        self.assertIn("未查到仍开着的关联修复 PR", self.dispatched[-1]["brief"])
+
+        # 2. Transient PR API error -> dispatch fail-open, preserve triage:pr-open
+        self.hub.set_pr("next-space", "fe-api", 1999, error=RuntimeError("network timeout"))
+        self.hub.add_issue(
+            381, check="BIN-1007", labels=["severity:warning", "triage:pr-open"],
+            comments=[{"user": {"login": "yan-labs"}, "body": "https://github.com/next-space/fe-api/pull/1999", "created_at": "2026-12-13T14:00:00Z"}],
+        )
+        out_err = self.go(381, event="reopened")
+        self.assertEqual(out_err["kind"], "dispatch")
+        self.assertIn("triage:pr-open", self.hub.labels(381))
+
+        # 3. Timeline API error still falls back to open PR URL in comments and skips
+        pr_fallback = "https://github.com/next-space/nextspace/pull/594"
+        self.hub.set_pr("next-space", "nextspace", 594, state="open", merged=False)
+        self.hub.add_issue(
+            384, check="BIN-1010", labels=["severity:warning", "triage:pr-open"],
+            comments=[{"user": {"login": "yan-labs"}, "body": "修复 PR: " + pr_fallback, "created_at": "2026-12-13T14:00:00Z"}],
+        )
+        self.hub.timelines[384] = RuntimeError("timeline 502")
+        out_fb = self.go(384, event="reopened")
+        self.assertEqual(out_fb["kind"], "pr-open")
+        self.assertEqual(out_fb["prs"], [pr_fallback])
+
+        # 4. Explicit handling:* label still takes priority over triage:pr-open
+        pr_url = "https://github.com/next-space/nextspace/pull/592"
+        self.hub.add_issue(
+            382, check="BIN-1008", labels=["severity:warning", "triage:pr-open", "handling:manual-owner"],
+            timeline=[self.xref_pr(pr_url, state="open")],
+        )
+        out_claim = self.go(382, event="reopened")
+        self.assertEqual(out_claim["kind"], "yield")
+
+        # 5. --force overrides triage:pr-open
+        self.hub.add_issue(
+            383, check="BIN-1009", labels=["severity:warning", "triage:pr-open"],
+            timeline=[self.xref_pr(pr_url, state="open")],
+        )
+        out_force = self.go(383, event="manual", force=True)
+        self.assertEqual(out_force["kind"], "dispatch")
+        self.assertIn("triage:pr-open", self.hub.labels(383))
 
 
 if __name__ == "__main__":
