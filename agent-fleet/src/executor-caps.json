@@ -58,23 +58,23 @@
     "code": {
       "label": "编码",
       "preferred": [],
-      "capable": ["codex", "neon", "agy", "grok"]
+      "capable": ["codex", "neon", "agy"]
     },
     "review": {
       "label": "复核/复盘/方向判断",
       "preferred": ["codex"],
-      "capable": ["agy", "neon", "grok"],
+      "capable": ["neon", "agy"],
       "excludeMaker": true
     },
     "research": {
       "label": "调研/探索/大批量改动",
       "preferred": ["neon"],
-      "capable": ["agy", "codex", "grok"]
+      "capable": ["codex", "agy"]
     },
     "copy": {
       "label": "文案/Skill 与规则/写 brief/巡检",
       "preferred": ["agy", "neon"],
-      "capable": ["codex", "grok"]
+      "capable": ["codex"]
     },
     "media": {
       "label": "图片/视频/社媒",

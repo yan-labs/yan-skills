@@ -301,6 +301,16 @@ try {
   assert.equal(classifyTask({ skills: ['design'] }).hintOnly, true);
   assert.equal(classifyTask({}).kind, 'code');
   assert.ok(EXECUTOR_SPECIALTIES.review.excludeMaker);
+  // Exact capable lists: non-media NEVER includes Grok; media ONLY Grok; UI hint-only
+  assert.deepEqual(EXECUTOR_SPECIALTIES.code.capable, ['codex', 'neon', 'agy']);
+  assert.deepEqual([...EXECUTOR_SPECIALTIES.review.preferred, ...EXECUTOR_SPECIALTIES.review.capable], ['codex', 'neon', 'agy']);
+  assert.deepEqual([...EXECUTOR_SPECIALTIES.copy.preferred, ...EXECUTOR_SPECIALTIES.copy.capable], ['agy', 'neon', 'codex']);
+  assert.deepEqual([...EXECUTOR_SPECIALTIES.research.preferred, ...EXECUTOR_SPECIALTIES.research.capable], ['neon', 'codex', 'agy']);
+  assert.deepEqual([...EXECUTOR_SPECIALTIES.media.preferred, ...EXECUTOR_SPECIALTIES.media.capable], ['grok']);
+  for (const kind of ['code', 'review', 'copy', 'research']) {
+    assert.ok(!EXECUTOR_SPECIALTIES[kind].preferred.includes('grok') && !EXECUTOR_SPECIALTIES[kind].capable.includes('grok'),
+      `${kind} 能做名单不得包含 grok`);
+  }
 
   // Rewrite args works from Codex -> Neon, Neon -> Grok, Neon -> Codex, Neon -> agy
   const rwToNeon = rewriteArgsForCandidate(['code', '/tmp/a.brief.md', '--cwd', '/tmp/wt', '--report', '/tmp/a.md', '--astra', '--no-fast'], { capKey: 'neon', name: 'neon', model: 'apily-neon' });
@@ -316,36 +326,42 @@ try {
 
   console.log('PASS - 统一在途上限表（默认 6）、擅长分类与双向参数改写');
 
-  // 2. 24-task burst (4 x 6 exact cluster capacity): EVERY executor strictly <= 6 running+queued at every instant
-  const b24 = await runStressBatch('24-exact', Array.from({ length: 24 }, (_, i) => ({
-    name: `c24-${String(i + 1).padStart(2, '0')}`,
+  // 2. 18-task burst (3 non-media executors x 6 exact capacity): strictly <= 6 running+queued, Grok = 0
+  const b18 = await runStressBatch('18-exact', Array.from({ length: 18 }, (_, i) => ({
+    name: `c18-${String(i + 1).padStart(2, '0')}`,
   })));
-  for (const k of ['neon', 'codex', 'agy', 'grok']) {
-    assert.ok((b24.peaks[k]?.inflight || 0) <= 6, `24单压测 ${k} 峰值在途应 ≤6，实际 ${JSON.stringify(b24.peaks[k])}`);
-    assert.equal(b24.dist[k], 6, `24单压测 ${k} 应正好分得 6 单，实际 ${JSON.stringify(b24.dist)}`);
+  for (const k of ['neon', 'codex', 'agy']) {
+    assert.ok((b18.peaks[k]?.inflight || 0) <= 6, `18单压测 ${k} 峰值在途应 ≤6，实际 ${JSON.stringify(b18.peaks[k])}`);
+    assert.equal(b18.dist[k], 6, `18单压测 ${k} 应正好分得 6 单，实际 ${JSON.stringify(b18.dist)}`);
   }
-  assert.equal(b24.liveMissingModelOrRoute, 0, '在途 run 记录 model/route 不得为空');
-  assert.equal(b24.queueMissingModelOrRoute, 0, '在途 queue 记录 model/route 不得为空');
+  assert.equal(b18.dist.grok || 0, 0, `18单编码压测 Grok 应分到 0 单，实际 ${JSON.stringify(b18.dist)}`);
+  assert.equal(b18.peaks.grok?.inflight || 0, 0, '18单编码压测 Grok 峰值应为 0');
+  assert.equal(b18.liveMissingModelOrRoute, 0, '在途 run 记录 model/route 不得为空');
+  assert.equal(b18.queueMissingModelOrRoute, 0, '在途 queue 记录 model/route 不得为空');
 
-  // 3. 30-task burst pointing at Neon (4 executors x 6 = 24 + 6 all-full queued without dropping)
+  // 3. 30-task burst pointing at Neon (3 capable x 6 = 18 + 12 all-full queued without dropping, Grok = 0)
   const b30 = await runStressBatch('30-neon', Array.from({ length: 30 }, (_, i) => ({
     name: `c30-${String(i + 1).padStart(2, '0')}`,
   })));
-  for (const k of ['neon', 'codex', 'agy', 'grok']) {
+  for (const k of ['neon', 'codex', 'agy']) {
     assert.ok((b30.peaks[k]?.running || 0) <= 6, `30单压测 ${k} 峰值在跑应 ≤6，实际 ${JSON.stringify(b30.peaks[k])}`);
   }
+  assert.equal(b30.dist.grok || 0, 0, `30单编码压测三家全满时应队内排队，Grok 必须为 0，实际 ${JSON.stringify(b30.dist)}`);
+  assert.equal(b30.peaks.grok?.inflight || 0, 0, '30单编码压测 Grok 瞬时在途必须始终为 0');
+  assert.equal((b30.dist.neon || 0) + (b30.dist.codex || 0) + (b30.dist.agy || 0), 30, '30单全由三家非媒体执行者承接，0丢单');
   assert.equal(b30.ledgerRows.length, 30, '30单零丢单，账本记满 30 条');
   assert.equal(b30.liveMissingModelOrRoute, 0, '30单压测在途 model/route 为空数应为 0');
-  assert.ok(b30.decisionTimes.length >= 22 && b30.decisionTimes.every(ms => Number.isFinite(ms) && ms <= 100),
+  assert.ok(b30.decisionTimes.length >= 20 && b30.decisionTimes.every(ms => Number.isFinite(ms) && ms <= 100),
     `改派判断耗时应 ≤100ms，实际最大 ${Math.max(...b30.decisionTimes)}ms`);
-  const rerouted30 = b30.ledgerRows.filter(r => /^Neon 超限改派到 .+（原因：(擅长|负载)）$/.test(String(r.reroute || '')));
-  assert.ok(rerouted30.length >= 22, `超出部分应全部改派并记入台账，实际 ${rerouted30.length}`);
-  console.log(`PASS - 24/30单 Neon 压测（24单 6/6/6/6 严格 ≤6；30单在跑峰值全 ≤6、分布 ${JSON.stringify(b30.dist)}、0丢单、最大判断 ${Math.max(...b30.decisionTimes).toFixed(1)}ms）`);
+  const rerouted30 = b30.ledgerRows.filter(r => /^Neon 超限改派到 (Codex|agy)（原因：(擅长|负载)）$/.test(String(r.reroute || '')));
+  assert.ok(rerouted30.length >= 20, `超出部分应改派至 Codex/agy 并记入台账，实际 ${rerouted30.length}`);
+  assert.equal(b30.ledgerRows.filter(r => String(r.reroute || '').includes('Grok')).length, 0, '编码台账不得出现改派到 Grok');
+  console.log(`PASS - 18/30单 Neon 压测（18单 6/6/6/Grok 0 严格 ≤6；30单在跑峰值全 ≤6、分布 ${JSON.stringify(b30.dist)}、Grok 0、0丢单、最大判断 ${Math.max(...b30.decisionTimes).toFixed(1)}ms）`);
 
-  // 4. Three 10-task specialty batches (Neon pre-filled 6/6 -> 100% overflow obeys specialty table!)
+  // 4. Three 10-task specialty batches (Neon pre-filled 6/6 -> 100% overflow obeys capable list, Grok = 0!)
   const prefill6 = Array.from({ length: 6 }, (_, i) => ({ name: `pre-neon-${i + 1}`, model: 'apily-neon' }));
 
-  // 4a. 10 review tasks pointing at Neon (maker = neon) -> first 6 go to Codex (擅长), next 4 split agy/grok (负载), 0 back to neon
+  // 4a. 10 review tasks pointing at Neon (maker = neon) -> first 6 go to Codex (擅长), next 4 go to agy (负载), 0 back to neon, 0 to Grok
   const bRev = await runStressBatch('10-review', Array.from({ length: 10 }, (_, i) => ({
     name: `rev-${i + 1}`,
     review: true,
@@ -355,12 +371,13 @@ try {
     type: 'review',
   })), { prefill: prefill6 });
   assert.equal(bRev.dist.codex, 6, `复核 10 单应先满 6 单到 Codex（擅长），实际 ${JSON.stringify(bRev.dist)}`);
-  assert.equal((bRev.dist.agy || 0) + (bRev.dist.grok || 0), 4, `复核剩余 4 单应落到 agy/grok（负载），实际 ${JSON.stringify(bRev.dist)}`);
+  assert.equal(bRev.dist.agy, 4, `复核剩余 4 单应全部落到 agy（负载），实际 ${JSON.stringify(bRev.dist)}`);
+  assert.equal(bRev.dist.grok || 0, 0, `复核不得溢出到 Grok，实际 ${JSON.stringify(bRev.dist)}`);
   assert.equal(bRev.dist.neon || 0, 0, '复核不得派回写这单的 Neon');
   const revSkillLedger = bRev.ledgerRows.filter(r => r.reroute === 'Neon 超限改派到 Codex（原因：擅长）');
   assert.equal(revSkillLedger.length, 6, '台账应记 6 条「Neon 超限改派到 Codex（原因：擅长）」');
 
-  // 4b. Review maker exclusion: maker = codex -> NEVER routes back to Codex!
+  // 4b. Review maker exclusion: maker = codex -> NEVER routes back to Codex and NEVER to Grok!
   const bRevCodexMaker = await runStressBatch('review-no-maker', Array.from({ length: 4 }, (_, i) => ({
     name: `rev-cm-${i + 1}`,
     review: true,
@@ -370,31 +387,35 @@ try {
     type: 'review',
   })), { prefill: prefill6 });
   assert.equal(bRevCodexMaker.dist.codex || 0, 0, `maker 为 Codex 时复核绝不能派回 Codex，实际 ${JSON.stringify(bRevCodexMaker.dist)}`);
-  assert.equal((bRevCodexMaker.dist.agy || 0) + (bRevCodexMaker.dist.grok || 0), 4);
+  assert.equal(bRevCodexMaker.dist.agy, 4, `maker 为 Codex 且 Neon 满时应全给 agy，实际 ${JSON.stringify(bRevCodexMaker.dist)}`);
+  assert.equal(bRevCodexMaker.dist.grok || 0, 0, '复核排除 maker 后仍不得溢出到 Grok');
 
-  // 4c. 10 copy tasks pointing at Neon -> first 6 go to agy (擅长), next 4 split codex/grok (负载)
+  // 4c. 10 copy tasks pointing at Neon -> first 6 go to agy (擅长), next 4 go to Codex (负载), 0 to Grok
   const bCopy = await runStressBatch('10-copy', Array.from({ length: 10 }, (_, i) => ({
     name: `cpy-${i + 1}`,
     type: 'copy',
     skills: ['write'],
   })), { prefill: prefill6 });
   assert.equal(bCopy.dist.agy, 6, `文案 10 单应先满 6 单到 agy（擅长），实际 ${JSON.stringify(bCopy.dist)}`);
-  assert.equal((bCopy.dist.codex || 0) + (bCopy.dist.grok || 0), 4, `文案剩余 4 单应落到 codex/grok（负载），实际 ${JSON.stringify(bCopy.dist)}`);
+  assert.equal(bCopy.dist.codex, 4, `文案剩余 4 单应全部落到 Codex（负载），实际 ${JSON.stringify(bCopy.dist)}`);
+  assert.equal(bCopy.dist.grok || 0, 0, `文案不得溢出到 Grok，实际 ${JSON.stringify(bCopy.dist)}`);
   const copySkillLedger = bCopy.ledgerRows.filter(r => r.reroute === 'Neon 超限改派到 agy（原因：擅长）');
   assert.equal(copySkillLedger.length, 6, '台账应记 6 条「Neon 超限改派到 agy（原因：擅长）」');
 
-  // 4d. 10 coding tasks pointing at Neon -> evenly distributed across codex/agy/grok (4/3/3) by load
+  // 4d. 10 coding tasks pointing at Neon -> evenly distributed across codex/agy (5/5) by load, 0 to Grok
   const bCode = await runStressBatch('10-code', Array.from({ length: 10 }, (_, i) => ({
     name: `cod-${i + 1}`,
     type: 'code',
   })), { prefill: prefill6 });
-  assert.equal((bCode.dist.codex || 0) + (bCode.dist.agy || 0) + (bCode.dist.grok || 0), 10);
-  assert.ok(Math.max(bCode.dist.codex, bCode.dist.agy, bCode.dist.grok) - Math.min(bCode.dist.codex, bCode.dist.agy, bCode.dist.grok) <= 1,
-    `编码 10 单应均匀分给其余三家，实际 ${JSON.stringify(bCode.dist)}`);
+  assert.equal(bCode.dist.codex, 5, `编码 10 单 Codex 应分得 5 单，实际 ${JSON.stringify(bCode.dist)}`);
+  assert.equal(bCode.dist.agy, 5, `编码 10 单 agy 应分得 5 单，实际 ${JSON.stringify(bCode.dist)}`);
+  assert.equal(bCode.dist.grok || 0, 0, `编码不得溢出到 Grok，实际 ${JSON.stringify(bCode.dist)}`);
+  const nonMediaGrokTotal = (bRev.dist.grok || 0) + (bCopy.dist.grok || 0) + (bCode.dist.grok || 0);
+  assert.equal(nonMediaGrokTotal, 0, '复核+文案+编码三组 30 单中 Grok 分到的非媒体单必须为 0');
 
-  console.log(`PASS - 三组 10 单擅长改派（复核 ${JSON.stringify(bRev.dist)}；文案 ${JSON.stringify(bCopy.dist)}；编码 ${JSON.stringify(bCode.dist)}；复核排除 maker 命中 100%）`);
+  console.log(`PASS - 三组 10 单擅长改派（复核 ${JSON.stringify(bRev.dist)}；文案 ${JSON.stringify(bCopy.dist)}；编码 ${JSON.stringify(bCode.dist)}；Grok 非媒体总计 ${nonMediaGrokTotal}；复核排除 maker 命中 100%）`);
 
-  // 5. Media only Grok + UI hint-only (no auto-reroute) + all-stopped non-intercept
+  // 5. All 3 non-media full + Grok idle -> queues in capable set (NEVER Grok) + Research + Media only Grok + UI hint-only
   const orderFile = join(scratch, 'unit-order.md');
   writeOrder(orderFile, [
     ['apily', '正常'],
@@ -403,6 +424,41 @@ try {
     ['grok', '正常'],
   ]);
   const sixNeon = Array.from({ length: 6 }, (_, k) => ({ runId: `n${k}`, model: 'apily-neon', state: 'running' }));
+  const allThreeFull = [
+    ...sixNeon,
+    ...Array.from({ length: 6 }, (_, k) => ({ runId: `c${k}`, model: 'gpt-6.3-astra', state: 'running' })),
+    ...Array.from({ length: 6 }, (_, k) => ({ runId: `a${k}`, model: 'agy', state: 'running' })),
+  ];
+  for (const [label, meta] of [
+    ['code', { type: 'code' }],
+    ['review', { type: 'review', stage: 'review', for: 'mk1', maker: 'neon' }],
+    ['copy', { type: 'copy', skills: ['write'] }],
+    ['research', { type: 'research', skills: ['deep-research'] }],
+  ]) {
+    const p = pickOverflowCandidate(allThreeFull, {
+      sourceKey: 'neon',
+      taskInfo: classifyTask(meta),
+      env: { AGENT_FLEET_ORDER_FILE: orderFile },
+    });
+    assert.ok(p.candidate && p.candidate.capKey !== 'grok',
+      `${label} 三家全满且 Grok 空闲时必须队内排队，不得溢出给 Grok，实际 ${JSON.stringify(p.candidate)}`);
+    assert.ok(p.candidate.allFull, `${label} 三家全满时应标记 allFull=true`);
+  }
+  const sixCodex = Array.from({ length: 6 }, (_, k) => ({ runId: `cx${k}`, model: 'gpt-6.3-astra', state: 'running' }));
+  const resPick = pickOverflowCandidate(sixCodex, {
+    sourceKey: 'codex',
+    taskInfo: classifyTask({ type: 'research' }),
+    env: { AGENT_FLEET_ORDER_FILE: orderFile },
+  });
+  assert.equal(resPick.candidate?.capKey, 'neon', '调研探索 Codex 满时优先改派 Neon');
+  assert.equal(resPick.reasonTag, '擅长');
+  const resNeonFull = pickOverflowCandidate(sixNeon, {
+    sourceKey: 'neon',
+    taskInfo: classifyTask({ type: 'research' }),
+    env: { AGENT_FLEET_ORDER_FILE: orderFile },
+  });
+  assert.equal(resNeonFull.candidate?.capKey, 'codex', '调研探索 Neon 满时按名单顺位优先挑 Codex（Codex、agy）');
+  assert.equal(resNeonFull.reasonTag, '负载');
   const mediaPick = pickOverflowCandidate(sixNeon, {
     sourceKey: 'neon',
     taskInfo: classifyTask({ type: 'media', skills: ['imagegen'] }),
