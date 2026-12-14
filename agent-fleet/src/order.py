@@ -431,7 +431,7 @@ def write_order(executor, build, message, warn=lambda m: print(m, file=sys.stder
                     or any((Path(state.stdout.strip()) / marker).exists() for marker in markers)):
                 raise OrderError('调遣令仓库不在正常分支上或有未完成的 Git 操作，未写入。')
             # 上次写文件成功、提交失败会留下已暂存或未暂存的调遣令。先带上它提交，再拉取。
-            status = git(top, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all')
+            status = git(top, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=no')
             path_in_repo = target.relative_to(top).as_posix()
             only_order = status.stdout[:2] in (' M', 'M ', 'MM') and status.stdout[2:] == f' {path_in_repo}\0'
             if status.returncode or (status.stdout and not only_order):
@@ -447,9 +447,15 @@ def write_order(executor, build, message, warn=lambda m: print(m, file=sys.stder
             else:
                 last = max((i for i, line in enumerate(lines) if split_row(line)), default=len(lines) - 1)
                 lines.insert(last + 1, order.line())
-            tmp = target.with_name(target.name + '.tmp')
-            tmp.write_text('\n'.join(lines) + '\n')
-            os.replace(tmp, target)
+            # 同目录原子替换，不占用或覆盖遗留的同名 .tmp 文件。
+            fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=target.name + '.', suffix='.tmp')
+            try:
+                with os.fdopen(fd, 'w') as stream:
+                    stream.write('\n'.join(lines) + '\n')
+                    os.fchmod(fd, target.stat().st_mode & 0o777)
+                os.replace(tmp, target)
+            finally:
+                Path(tmp).unlink(missing_ok=True)
         elif not sync:
             return None
         else:

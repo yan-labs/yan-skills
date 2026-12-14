@@ -359,12 +359,26 @@ git -C "$FLEET_TEST_PEER" push
   const remoteHead = () => ok(sh('git', ['--git-dir', remote, 'rev-parse', branch]));
   const head = () => ok(git('rev-parse', 'HEAD'));
   assert.equal(remoteHead(), head());
-  ok(go(['order', 'clear', 'codex'], automatic));
-  assert.equal(remoteHead(), head());
-  const firstAuto = spawnSync(script, ['order', 'auto'], { encoding: 'utf8', env: { ...env, ...automatic },
-    input: JSON.stringify({ name: 'sync-quota', route: 'grok-cli', failureSignal: quotaSig('usage balance exhausted') }) });
-  ok(firstAuto);
-  assert.equal(remoteHead(), head());
+  await test('未跟踪的系统文件、编辑器文件和残留临时文件不阻塞写入，也不被覆盖或推送', () => {
+    const files = ['.DS_Store', '.dispatch-order.md.swp', 'dispatch-order.md.tmp', 'other.txt'];
+    for (const file of files) writeFileSync(join(repo, file), '保留 ' + file);
+    const tracked = ok(git('ls-files'));
+    const synced = result => {
+      ok(result);
+      assert.doesNotMatch(result.stderr, /未同步/);
+      assert.equal(remoteHead(), head());
+      assert.equal(ok(git('ls-tree', '--name-only', 'HEAD')), tracked);
+      for (const file of files) assert.equal(readFileSync(join(repo, file), 'utf8'), '保留 ' + file);
+    };
+    synced(go(['order', 'set', 'codex', '优先'], automatic));
+    assert.match(row('codex'), /优先/);
+    synced(go(['order', 'clear', 'codex'], automatic));
+    assert.match(row('codex'), /正常/);
+    synced(auto({ name: 'sync-quota', route: 'grok-cli', failureSignal: quotaSig('usage balance exhausted') }, automatic));
+    assert.match(row('grok'), /自动：sync-quota/);
+    for (const file of files) rmSync(join(repo, file));
+    assert.equal(ok(git('status', '--porcelain')), '');
+  });
   writeFileSync(gitHook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const failed = go(['order', 'set', 'codex', '省着用'], automatic);
   assert.equal(failed.status, 0, failed.stderr);
@@ -490,14 +504,16 @@ git -C "$FLEET_TEST_PEER" push
 
   const localDraft = readFileSync(isolatedLink, 'utf8') + '本机未提交内容';
   writeFileSync(isolatedLink, localDraft);
-  for (const filename of ['other.txt', 'notes.md']) {
-    const other = join(isolated, filename);
-    writeFileSync(other, '他人改动');
+  // notes.md 已提交到本地分支，工作区和暂存区的改动都必须阻止写入。
+  const notes = join(isolated, 'notes.md');
+  writeFileSync(notes, '他人改动');
+  for (const staged of [false, true]) {
+    if (staged) ok(sh('git', ['-C', isolated, 'add', 'notes.md']));
     const dirty = go(['order', 'clear', 'jev'], { AGENT_FLEET_ORDER_FILE: isolatedLink });
     assert.notEqual(dirty.status, 0);
     assert.match(dirty.stderr, /未提交改动/);
-    assert.equal(readFileSync(other, 'utf8'), '他人改动');
-    if (filename === 'other.txt') rmSync(other);
+    assert.equal(readFileSync(notes, 'utf8'), '他人改动');
+    assert.equal(ok(sh('git', ['-C', isolated, 'show', ':notes.md'])), staged ? '他人改动' : 'unpublished');
   }
   assert.equal(readFileSync(isolatedLink, 'utf8'), localDraft);
   assert.equal(remoteHead(), head());
