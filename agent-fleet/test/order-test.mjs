@@ -368,6 +368,84 @@ git -C "$FLEET_TEST_PEER" push
   assert.match(failed.stderr, /本地生效，未同步/);
   assert.match(row('codex'), /省着用/);
   assert.notEqual(remoteHead(), head());
+
+  // 上次推送失败后另一台机器也改令，下一次写入应收敛，且两端内容都在。
+  rmSync(gitHook);
+  updatePeer('保留远端改动', '离线期间远端又改了');
+  const recovered = go(['order', 'set', 'jev', '优先'], automatic);
+  ok(recovered);
+  assert.doesNotMatch(recovered.stderr, /未同步/);
+  assert.match(text(), /离线期间远端又改了/);
+  assert.match(row('codex'), /省着用/);
+  assert.match(row('jev'), /优先/);
+  assert.equal(remoteHead(), head());
+  assert.equal(ok(git('worktree', 'list', '--porcelain')).split('worktree ').length, 2);
+  assert.equal(ok(git('status', '--porcelain', '-uno')), '');
+
+  // 人工停用让自动记账没有新内容，也要送达上次离线时的调遣令。
+  writeFileSync(gitHook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  ok(go(['order', 'set', 'grok', '停用', '--reason', '人工停用'], automatic));
+  assert.notEqual(remoteHead(), head());
+  rmSync(gitHook);
+  updatePeer('离线期间远端又改了', '另一端更新');
+  const skipped = spawnSync(script, ['order', 'auto'], { encoding: 'utf8', env: { ...env, ...automatic },
+    input: JSON.stringify({ name: 'sync-existing', route: 'grok-cli', failureSignal: quotaSig('usage balance exhausted') }) });
+  ok(skipped);
+  assert.match(row('grok'), /人工停用/);
+  assert.match(text(), /另一端更新/);
+  assert.equal(remoteHead(), head());
+
+  // 同一执行者以更新的指令为准。时间相同、内容不同则保留双方，明确告警。
+  const offlineChange = (state, localTime, peerTime) => {
+    ok(sh('git', ['-C', peer, 'pull', '--ff-only']));
+    const before = row('codex');
+    const line = value => `| codex | ${value} | 用户另说 | |`;
+    writeFileSync(orderFile, text().replace(before, line('停用')));
+    const dated = (cwd, at, name) => ok(sh('git', ['-C', cwd, 'commit', '-am', 'chore(order): codex ' + name],
+      { GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at }));
+    dated(repo, localTime, '停用');
+    const file = join(peer, 'dispatch-order.md');
+    writeFileSync(file, readFileSync(file, 'utf8').replace(before, line(state)));
+    dated(peer, peerTime, state);
+    ok(sh('git', ['-C', peer, 'push']));
+  };
+  const early = '2026-01-01T00:00:00Z', late = '2026-01-01T00:01:00Z';
+  offlineChange('优先', early, late);
+  const newer = go(['order', 'clear', 'jev'], automatic);
+  ok(newer);
+  assert.doesNotMatch(newer.stderr, /未同步/);
+  assert.match(row('codex'), /优先/);
+  assert.equal(remoteHead(), head());
+  // 本地有其他人未推的提交时，仍允许本机记令，但不替他人发布。
+  const isolated = join(temp, 'foreign-ahead');
+  ok(sh('git', ['clone', '-b', branch, remote, isolated]));
+  const isolatedLink = join(temp, 'foreign-order.md');
+  symlinkSync(join(isolated, 'dispatch-order.md'), isolatedLink);
+  writeFileSync(join(isolated, 'notes.md'), 'unpublished');
+  ok(sh('git', ['-C', isolated, 'add', 'notes.md']));
+  ok(sh('git', ['-C', isolated, 'commit', '-m', 'unrelated']));
+  const foreign = go(['order', 'set', 'jev', '优先'], { AGENT_FLEET_ORDER_FILE: isolatedLink });
+  ok(foreign);
+  assert.match(foreign.stderr, /未同步/);
+  assert.equal(remoteHead(), head());
+  assert.equal(readFileSync(join(isolated, 'notes.md'), 'utf8'), 'unpublished');
+
+  const localDraft = readFileSync(isolatedLink, 'utf8') + '本机未提交内容';
+  writeFileSync(isolatedLink, localDraft);
+  const dirty = go(['order', 'clear', 'jev'], { AGENT_FLEET_ORDER_FILE: isolatedLink });
+  assert.notEqual(dirty.status, 0);
+  assert.match(dirty.stderr, /未提交改动/);
+  assert.equal(readFileSync(isolatedLink, 'utf8'), localDraft);
+  assert.equal(remoteHead(), head());
+
+  offlineChange('正常', late, late);
+  const peerTip = remoteHead();
+  const tie = go(['order', 'set', 'jev', '优先'], automatic);
+  ok(tie);
+  assert.match(tie.stderr, /未同步/);
+  assert.equal(remoteHead(), peerTip);
+  assert.match(row('codex'), /停用/);
+  assert.equal(ok(git('status', '--porcelain', '-uno')), '');
 });
 
 console.log(`\n调遣令测试全部通过(${checks} 组)。`);

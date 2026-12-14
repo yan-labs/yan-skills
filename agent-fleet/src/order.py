@@ -253,7 +253,8 @@ def pull_for_show(path):
     target = path.resolve()
     if path.absolute() != target and target.is_file():
         # Bound the entire Git operation, including repository and upstream discovery.
-        git_ok(target.parent, 'pull', '--ff-only', timeout=3)
+        if not git_ok(target.parent, 'pull', '--ff-only', '--no-autostash', timeout=3):
+            print('警告：调遣令拉取失败，当前显示本地版本。', file=sys.stderr)
 
 
 def commit_order(top, target, message):
@@ -264,22 +265,139 @@ def commit_order(top, target, message):
     return git_ok(top, 'commit', '-m', message, '--', str(target))
 
 
-def push_order(top, can_rebase):
-    if git_ok(top, 'push'):
-        return True
-    # Rebase only when the command started from the upstream tip.
-    if can_rebase:
+def order_commits_only(top, path, upstream, head):
+    pending = upstream + '..' + head
+    subjects = git(top, 'log', '--format=%s', pending)
+    paths = git(top, 'log', '--format=', '--name-only', pending, '--', '.', ':!' + path)
+    return (not subjects.returncode and bool(subjects.stdout.strip())
+            and all(line.startswith('chore(order): ') for line in subjects.stdout.splitlines())
+            and not paths.returncode and not paths.stdout.strip())
+
+
+def push_orders(top, target):
+    """仅推送已核对的提交到当前跟踪分支，避免夹带其他本地提交。"""
+    try:
+        branch = git(top, 'symbolic-ref', '-q', 'HEAD').stdout.strip()
+        if not branch:
+            return False
+        dest = git(top, 'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch)
+        remote, ref = dest.stdout.strip().split()
+        if dest.returncode or remote in ('.', '') or not ref.startswith('refs/heads/'):
+            return False
+        head, upstream = git(top, 'rev-parse', 'HEAD', '@{upstream}').stdout.splitlines()
+        if head == upstream:
+            return True
+        path = target.relative_to(top).as_posix()
+        if not (git_ok(top, 'merge-base', '--is-ancestor', upstream, head)
+                and order_commits_only(top, path, upstream, head)
+                and git_ok(top, 'diff', '--quiet', upstream, head, '--', '.', ':!' + path)):
+            return False
+        return git_ok(top, 'push', '--no-follow-tags', '--', remote, head + ':' + ref, timeout=12)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def reconcile_orders(top, target):
+    """只合并本机调遣令提交。隔离冲突，主工作区只做快进。"""
+    def read(*args):
+        return subprocess.run(['git', '-C', str(top), *args], text=True,
+                              capture_output=True, timeout=5, check=True).stdout.strip()
+
+    path = target.relative_to(top).as_posix()
+    head, upstream = read('rev-parse', 'HEAD', '@{upstream}').splitlines()
+    base = read('merge-base', head, upstream)
+    if base in (head, upstream):
+        return git_ok(top, 'merge', '--ff-only', upstream)
+    if read('status', '--porcelain', '-uno') or not read('symbolic-ref', '-q', 'HEAD'):
+        return False
+    if not order_commits_only(top, path, upstream, head):
+        return False
+
+    def table(ref):
+        text = git(top, 'show', ref + ':' + path)
+        if text.returncode or not text.stdout.endswith('\n'):
+            raise OrderError('调遣令文件不完整')
+        lines = text.stdout.splitlines()
+        rows = {}
+        other = []
+        for line in lines:
+            o = load_one(line)
+            if not o:
+                if line.lstrip().startswith('|') and not re.fullmatch(r'[ |:-]+', line) and not re.match(r'^\s*\|\s*执行者\s*\|', line):
+                    raise OrderError('调遣令有无法解析的行')
+                other.append(line)
+            elif o.executor in rows or o.bad_until:
+                raise OrderError('调遣令有重复行或无效期限')
+            else:
+                rows[o.executor] = line
+        if not rows:
+            raise OrderError('无有效调遣令')
+        return lines, rows, other
+
+    _, original, notes = table(base)
+    _, local, local_notes = table(head)
+    contents, remote, _ = table(upstream)
+    if notes != local_notes or not original.keys() <= local.keys():
+        return False
+
+    def modified(ref, key):
+        stamp = read('log', '-1', '--format=%at', '-G', r'^\| *' + re.escape(key) + r' *\|',
+                     base + '..' + ref, '--', path)
+        return int(stamp) if stamp else None
+
+    for key, line in local.items():
+        old, peer = original.get(key), remote.get(key)
+        if line in (old, peer):
+            continue
+        theirs = modified(upstream, key)
+        if peer != old or theirs is not None:
+            if peer is None:
+                return False
+            a, b = load_one(line), load_one(peer)
+            if a.is_auto and b.state == '停用' and not b.is_auto:
+                continue
+            if not (b.is_auto and a.state == '停用' and not a.is_auto):
+                ours = modified(head, key)
+                if ours is None or theirs is None or ours == theirs:
+                    return False
+                if ours < theirs:
+                    continue
+        if peer is None:
+            contents.insert(1 + max(i for i, row in enumerate(contents) if load_one(row)), line)
+        else:
+            contents[contents.index(peer)] = line
+
+    with tempfile.TemporaryDirectory(prefix='fleet-order-') as folder:
+        work = Path(folder) / 'merge'
+        read('worktree', 'add', '--detach', str(work), head)
         try:
-            state = git(top, 'rev-parse', '--absolute-git-dir', timeout=2)
-            directory = Path(state.stdout.strip())
-            def rebasing():
-                return any((directory / name).exists() for name in ('rebase-merge', 'rebase-apply'))
-            if state.returncode == 0 and not rebasing():
-                if not git_ok(top, 'pull', '--rebase', '--no-autostash') and rebasing():
-                    git_ok(top, 'rebase', '--abort')
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return git_ok(top, 'push')
+            merge = git(work, 'merge', '--no-ff', '--no-commit', upstream)
+            if merge.returncode and git(work, 'diff', '--name-only', '--diff-filter=U').stdout.splitlines() != [path]:
+                return False
+            if not git_ok(work, 'rev-parse', '--verify', 'MERGE_HEAD'):
+                return False
+            if (work / path).is_symlink() or not (work / path).resolve().is_relative_to(work.resolve()):
+                return False
+            (work / path).write_text('\n'.join(contents) + '\n')
+            if (not git_ok(work, 'add', '--', path)
+                    or not git_ok(work, 'diff', '--cached', '--quiet', upstream, '--', '.', ':!' + path)):
+                return False
+            if not git_ok(work, 'commit', '-m', 'chore(order): 合并两端调遣令'):
+                return False
+            merged = git(work, 'rev-parse', 'HEAD').stdout.strip()
+            return (read('rev-parse', 'HEAD') == head and not read('status', '--porcelain', '-uno')
+                    and git_ok(top, 'merge', '--ff-only', merged))
+        finally:
+            git_ok(top, 'worktree', 'remove', '--force', str(work))
+
+
+def sync_orders(top, target):
+    try:
+        if not git_ok(top, 'fetch', timeout=12):
+            return False
+        return git_ok(top, 'merge', '--ff-only', '--no-autostash', '@{upstream}') or reconcile_orders(top, target)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def write_order(executor, build, message, warn=lambda m: print(m, file=sys.stderr)):
@@ -293,14 +411,21 @@ def write_order(executor, build, message, warn=lambda m: print(m, file=sys.stder
         remote = top and (git_ok(top, 'rev-parse', '--verify', '@{upstream}')
                           or git_ok(top, 'remote', 'get-url', 'origin'))
         sync = remote and path.absolute() != target
-        pulled = not sync or git_ok(top, 'pull', '--ff-only')
-        if not pulled:
-            pulled = git_ok(top, 'pull', '--ff-only')
-        can_rebase = sync and pulled and git_ok(top, 'merge-base', '--is-ancestor', 'HEAD', '@{upstream}')
+        if sync:
+            state = git(top, 'rev-parse', '--absolute-git-dir')
+            markers = ('rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')
+            if (state.returncode or not git_ok(top, 'symbolic-ref', '-q', 'HEAD')
+                    or any((Path(state.stdout.strip()) / marker).exists() for marker in markers)):
+                raise OrderError('调遣令仓库不在正常分支上或有未完成的 Git 操作，未写入。')
+            if not git_ok(top, 'diff', '--quiet', 'HEAD', '--', str(target)):
+                raise OrderError('调遣令已有未提交改动，未覆盖，未同步。')
+        pulled = not sync or sync_orders(top, target)
         lines = target.read_text().splitlines()
         row = next((i for i, line in enumerate(lines) if (c := split_row(line)) and c[0] == executor), None)
         order = build(load_one(lines[row]) if row is not None else None)
         if order is None:
+            if sync and not (pulled and push_orders(top, target)):
+                warn('警告：调遣令未改动，已有提交未确认同步。')
             return None
         if row is not None:
             lines[row] = order.line()
@@ -312,7 +437,10 @@ def write_order(executor, build, message, warn=lambda m: print(m, file=sys.stder
         os.replace(tmp, target)
         if top:
             committed = commit_order(top, target, message) or commit_order(top, target, message)
-            pushed = committed and (not remote or push_order(top, can_rebase))
+            pushed = committed and (not remote or (pulled and push_orders(top, target)))
+            if committed and sync and not pushed:
+                pulled = sync_orders(top, target)
+                pushed = pulled and push_orders(top, target)
             if not (pulled and pushed):
                 warn('警告：调遣令已在本地生效，未同步。请检查调遣令仓库的 git status 和上游分支。')
         return order
