@@ -2,11 +2,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { parkInterval } from './yield.mjs';
 import { runsDir } from './progress.mjs';
-const exec = promisify(execFile);
+import { githubProbe } from './github-probe.mjs';
 const grace = 300_000, stagnant = 90 * 60_000;
 const actions = /^gh-run:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)@([a-f0-9]{40})$/i;
 export async function parkAlert(rec, y, { now = Date.now(), fetchRun, readOnly = false } = {}) {
@@ -56,7 +54,7 @@ export async function parkAlert(rec, y, { now = Date.now(), fetchRun, readOnly =
   }
   let run;
   try {
-    run = fetchRun ? await fetchRun(repo, runId) : JSON.parse((await exec('gh', ['api', '--cache', '90s', `repos/${repo}/actions/runs/${runId}`], {timeout: 8000})).stdout);
+    run = fetchRun ? await fetchRun(repo, runId) : (await githubProbe(['api', `repos/${repo.toLowerCase()}/actions/runs/${runId}`], { id: rec.runId, cwd: rec.cwd })).data;
   } catch { return null; }
   if (run.head_sha?.toLowerCase() !== sha.toLowerCase() || !run.status) return null;
   // Cancelled PR runs can have a replacement: let the existing relay resolve it.

@@ -2102,7 +2102,13 @@ def merge_test_pr(args):
     if args.repo and repo_slug(args.repo) != slug:
         raise ValueError(f'--repo {args.repo} 和本单登记的仓库 {slug}（{where} 的 origin）不一致，未合并。这条命令只合本单仓库里的 PR。')
     repo = ['-R', slug]
-    view = subprocess.run(['gh', 'pr', 'view', args.pr, '--json', 'baseRefName,headRefOid,state', *repo], capture_output=True, text=True)
+    # This fresh read is part of the merge, including when polling is suspended.
+    guard = Path(__file__).with_name('github-guard.py')
+    try:
+        view = subprocess.run([sys.executable, str(guard), '--merge-preflight', slug, args.pr],
+                              capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f'核对 PR #{args.pr} 超时，未合并。') from exc
     if view.returncode:
         raise ValueError(f'读不到 PR #{args.pr}，未合并：' + (view.stderr or '').strip()[:300])
     try:

@@ -167,3 +167,11 @@ SDK 运行时将 `CLAUDE_CONFIG_DIR` 指向 `~/.agent-fleet/claude-config/`，�
 - **OpenAI API 通道**：`fleet openai brief.md` 或 `fleet-go new <名> --to openai ...` 经本机协议适配复用 SDK 工具与上游 Responses API（默认 `sol`，凭据 `OPENAI_CREDIT_API_KEY` 放 `.env` 0600），不占 Codex 额度，详见 [OpenAI API 入口与适配层](skill/references/openai-bridge.md)。
 - **状态查询保护**：`fleet status` 与 Node CLI 共用 runs 目录扫描锁，普通查询复用 15 秒缓存（锁竞争最多等 2 秒，忙时返回同条件缓存并标 `statusCachedAt`）；`--fresh` 或无缓存必须完成新扫描。查询超时由 `FLEET_STATUS_TIMEOUT_SECONDS`（默认 60 秒）与 `FLEET_WATCH_TIMEOUT_SECONDS`（默认 95 秒）约束，超时回收专属进程组。
 - **文件等待**：`fleet park --until file:<路径> --say "醒来核对报告"` 等待文件出现（相对路径按任务工作目录解析），醒后仍须核对内容与终态。
+
+## GitHub 读请求
+
+通过 fleet 启动的执行器继承 GitHub CLI 代理。PR 与 Actions 等待共用当前系统账号下的读额度和短期缓存，查看同一 PR 检查或运行的多个任务复用查询。PR 检查进入终态后，会再次核对 PR 头。Actions 取消接力需要新的服务端观察。
+
+`fleet github-reads` 汇总最近一小时由代理处理的上游命令、缓存命中和限流响应，按任务 ID、父进程 PID 和命令类型列前五。额度按 GitHub 返回的数据采样，并用 1,800 个每小时读入账单位限频。单条 CLI 命令可能发多个请求，入账单位按命令类型估算。按本机读预算与 GitHub 剩余额度中更紧的一项延长共享观察间隔。GitHub 核心或 GraphQL 剩余额度低于 10% 时，代理暂缓读请求，推送和合并使用预留额度。`fleet-go merge-test-pr` 仍会现场核对目标分支和 PR 头。
+
+这一统计只覆盖从 fleet 进入的 GitHub CLI 和运行时探针。绝对路径调用、独立进程和 SDK 仍需各自接入。缓存按主机和凭据分隔，只保存等待用的元数据和受支持的 JSON 状态查询。

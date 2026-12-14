@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { localCondition } from '../src/yield.mjs';
 
 const cwd = mkdtempSync(join(tmpdir(), 'actions-relay-'));
 process.env.AGENT_FLEET_RUNS_DIR = cwd;
+process.env.HOME = cwd;
 process.env.PATH = cwd + ':' + process.env.PATH;
 const sha = n => n.toString(16).padStart(40, '0');
 const condition = 'gh-run:https://github.com/team/app/actions/runs/1@' + sha(1);
@@ -15,6 +17,11 @@ const run = (id, conclusion) => ({
 });
 writeFileSync(join(cwd, 'gh'), `#!/usr/bin/env node
 const fs = require('node:fs');
+if (process.argv[2] === 'auth') { console.log('fixture-token'); process.exit(); }
+if (process.argv.at(-1) === 'rate_limit') {
+  const q = {limit:5000,remaining:5000,reset:Date.now()/1000+3600};
+  console.log(JSON.stringify({resources:{core:q,graphql:q}})); process.exit();
+}
 const routes = JSON.parse(fs.readFileSync('routes.json'));
 const route = process.argv.at(-1);
 if (!Object.hasOwn(routes, route)) process.exit(1);
@@ -48,10 +55,18 @@ try {
   assert.equal(result.status, 'done');
   assert.equal(result.sha, sha(4));
   assert.equal(result.originalSha, sha(1));
+  const expire = () => execFileSync('python3', ['-c',
+    'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute("UPDATE observations SET until=0"); db.commit()',
+    join(cwd, '.agent-fleet', 'github-guard', 'reads.sqlite3')]);
+  expire();
   assert.equal(await probe('manual', routes(1,1)), null);
+  assert.equal(await probe('manual', routes(1,1)), null, 'a cache hit cannot confirm a cancellation twice');
+  expire();
   assert.equal((await probe('manual', routes(1,1))).conclusion, 'cancelled');
   // A new wait after a GitHub rerun must read the run again.
   entry = { at: ++now };
+  assert.equal(await probe('manual', routes(1,1,'success')), null, 'do not re-use the prior terminal snapshot');
+  expire();
   assert.equal((await probe('manual', routes(1,1,'success'))).status, 'done');
 } finally {
   Date.now = originalNow;

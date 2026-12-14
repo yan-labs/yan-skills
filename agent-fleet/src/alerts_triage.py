@@ -19,9 +19,7 @@ import re
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 REPO = "next-space/alerts"
@@ -1261,22 +1259,23 @@ class Hub:
 
     def list_open(self, etag=None):
         """Conditional GET of open issues. Returns (issues, etag, changed)."""
-        tok = run_cmd(["gh", "auth", "token"]).stdout.strip()
         issues, page, new_etag = [], 1, None
         while True:
-            req = urllib.request.Request("https://api.github.com/repos/%s/issues?state=open&sort=updated&direction=desc&per_page=100&page=%d" % (REPO, page),
-                                         headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json", "User-Agent": "fleet-alert-watch"})
+            route = "%s/issues?state=open&sort=updated&direction=desc&per_page=100&page=%d" % (REPO, page)
+            args = ["gh", "api", "--include", "repos/" + route]
             if page == 1 and etag:
-                req.add_header("If-None-Match", etag)
-            try:
-                with urllib.request.urlopen(req, timeout=30) as resp:
-                    rows = json.load(resp)
-                    if page == 1:
-                        new_etag = resp.headers.get("ETag")
-            except urllib.error.HTTPError as e:
-                if e.code == 304:
-                    return [], etag, False
-                raise
+                args += ["-H", "If-None-Match: " + etag]
+            result = run_cmd(args)
+            headers, _, body = result.stdout.partition("\n\n")
+            status = re.match(r"HTTP/[^ ]+ (\d+)\b", headers)
+            if status and status[1] == "304":
+                return [], etag, False
+            if result.returncode or not status:
+                raise RuntimeError("GitHub open issues read did not complete")
+            rows = json.loads(body)
+            if page == 1:
+                match = re.search(r"^etag: (.+)$", headers, re.I | re.M)
+                new_etag = match[1].strip() if match else None
             issues.extend(x for x in rows if "pull_request" not in x)
             if len(rows) < 100:
                 return issues, new_etag, True
