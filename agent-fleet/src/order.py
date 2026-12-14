@@ -20,8 +20,9 @@ import tempfile
 
 from codex_quota import parse_instant, read_credits, read_snapshot, write_credits
 
-EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'gemini-app', 'kollab-gateway', 'apily', 'jev', '全局')
+EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'agy-claude', 'gemini-app', 'kollab-gateway', 'apily', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
+           'agy-third-party': 'agy-claude', 'agy-sonnet': 'agy-claude', 'agy-opus': 'agy-claude',
            'global': '全局'}
 STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
@@ -38,11 +39,17 @@ def is_kollab_gateway_model(model):
     return value == 'kollab-gateway' or value.startswith('kollab-gateway-')
 
 
+def is_agy_claude_model(model):
+    value = str(model or '').strip()
+    return bool(re.match(r'^(?:agy:(?:claude-|gpt-)|agy-(?:sonnet|opus)$|claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$)', value, re.I))
+
+
 # 额度类失败策略表：fleet run 的 route（模型路由名）归到调遣令执行者。
 # 是否属于额度失败由源头 runner 写入的结构化 failureSignal（code == 'quota'）唯一决定；
 # order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
-ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
+ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$|^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$', 'agy-claude'),
+                  (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
                   (r'^agy', 'gemini-sub'), (r'^apily-', 'apily'), (r'^kollab-gateway-research', 'grok-api'), (r'^kollab-gateway-gpt', 'openai-api'), (r'^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$', 'kollab-gateway'), (r'^gemini-app(?:$|:)', 'gemini-app'), (r'gemini', 'gemini'), (r'^jev', 'jev')]
 QUOTA_RULES = {
     'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
@@ -50,7 +57,8 @@ QUOTA_RULES = {
     'claude-api': {'reset': ['fields', 'try_again', 'est:month'], 'label': 'Claude API 月度额度'},
     'grok': {'reset': ['fields', 'try_again', 'est:week'], 'label': 'Grok Build 额度'},
     'grok-api': {'reset': ['fields', 'est:hour'], 'label': 'Grok 网关预算'},
-    'gemini-sub': {'reset': ['est:5h'], 'label': 'agy 额度'},
+    'gemini-sub': {'reset': ['fields', 'try_again', 'est:5h'], 'label': 'agy Gemini 额度'},
+    'agy-claude': {'reset': ['fields', 'try_again', 'est:week'], 'label': 'agy 第三方（Claude/GPT）额度'},
     'gemini': {'reset': ['fields', 'est:hour'], 'label': 'Gemini API 预算'},
     'kollab-gateway': {'reset': ['fields', 'est:hour'], 'label': 'Kollab 网关预算'},
     'apily': {'reset': ['fields', 'est:hour'], 'label': 'Apily 网关预算'},
@@ -202,7 +210,10 @@ def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), 
     """调遣令检查（仅提示，不拦截）：显式指定 kollab-gateway-* 走独立通道 kollab-gateway，
     停用或省着用只打一行提示，始终放行（不再要求 --override-order）。"""
     now = now or now_local()
-    executor = 'apily' if str(model or '').startswith('apily-') else 'kollab-gateway' if is_kollab_gateway_model(model) else TO_EXECUTOR[to]
+    executor = ('apily' if str(model or '').startswith('apily-')
+                else 'kollab-gateway' if is_kollab_gateway_model(model)
+                else 'agy-claude' if (to == 'gemini' and is_agy_claude_model(model))
+                else TO_EXECUTOR[to])
     try:
         orders, _ = load(order_path(), now)
     except FileNotFoundError:
@@ -381,13 +392,13 @@ def parse_fields(text, now):
 
 
 def parse_try_again(text, now):
-    m = re.search(r'(?i)try again in ((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[ ,and]*)+)', text)
+    m = re.search(r'(?i)(?:try again|resets?)\s+in\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?:\b|(?=\d))[ ,and]*)+)', text)
     if not m:
         return None
     seconds = 0
-    for number, unit in re.findall(r'(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b', m[1]):
+    for number, unit in re.findall(r'(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?:\b|(?=\d))', m[1]):
         seconds += int(number) * {'d': 86400, 'h': 3600, 'm': 60, 's': 1}[unit[0].lower()]
-    return now + datetime.timedelta(seconds=seconds)
+    return now + datetime.timedelta(seconds=seconds) if seconds > 0 else None
 
 
 def estimate(kind, now):
@@ -432,11 +443,14 @@ def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
     if not isinstance(failure_signal, dict) or failure_signal.get('code') != 'quota':
         return None
     now = now or now_local()
+    raw = re.sub(r'\s+', ' ', str(failure_signal.get('raw') or '')).strip()
     executor = executor_of_route(route)
+    # agy 两个额度池分开：Third-party quota reached（Claude/GPT 池）只停用 agy-claude，不动 gemini-sub。
+    if executor == 'gemini-sub' and re.search(r'third[- ]party\s+quota', raw, re.I):
+        executor = 'agy-claude'
     rule = QUOTA_RULES.get(executor)
     if not rule:
         return None
-    raw = re.sub(r'\s+', ' ', str(failure_signal.get('raw') or '')).strip()
     until, estimated, basis = None, False, ''
     sig_until, sig_basis = parse_signal_reset(failure_signal, now)
     if sig_until:

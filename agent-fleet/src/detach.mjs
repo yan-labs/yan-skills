@@ -161,7 +161,7 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   }
   const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, dispatchAttempt: process.env.FLEET_DISPATCH_ATTEMPT || null, detach: true, runId, status: 'running', pid: null, childPid: null,
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
-    exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
+    exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, route: model ?? null, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
     ...(resumedFrom ? { resumedFrom } : {}),
     ...(args.includes('--handoff') ? { handoffOnly: true } : {}),
     ...(args.includes('--resume-session') ? { sessionId: args[args.indexOf('--resume-session') + 1] } : {}),
@@ -416,7 +416,7 @@ export async function supervise(cli) {
   };
   timer = setInterval(() => { try { sampleExternal(); } catch (error) { console.error(`[监督] ${error.message}`); } beat(); }, 30_000);
   try {
-    writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, cwd: rec.cwd,
+    writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, route: rec.route ?? rec.model ?? null, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
     const warnings = [];
     const { admitted, rerouted } = await registerAndAdmit(rec, {
@@ -427,13 +427,15 @@ export async function supervise(cli) {
       const rewritten = rewriteArgsForCandidate(payload.args, rerouted.candidate);
       payload.args = rewritten.args;
       rec.model = rewritten.model;
+      rec.route = rewritten.route ?? rewritten.model;
       rec.overflowFrom = rerouted.fromModel;
       rec.rerouteReason = rerouted.ledgerNote;
       if (rewritten.tier) rec.tier = rewritten.tier;
       else delete rec.tier;
       if (isCodexModel(rec.model)) genericWatch = null;
-      try { patchPidRecord(rec.runId, { model: rec.model }); } catch { /* ignore */ }
-      const notice = `提示：${rerouted.reason}，已自动改派到 ${rerouted.candidate.label}（brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`;
+      else if (!genericWatch) genericWatch = createExternalSupervision(Date.now());
+      try { patchPidRecord(rec.runId, { model: rec.model, route: rec.route }); } catch { /* ignore */ }
+      const notice = `提示：${rerouted.reason}，已自动改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`;
       warnings.push(notice);
       appendFileSync(rec.logPath, `[agent-fleet] ${rerouted.ledgerNote}（${rerouted.reason}，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）\n`);
       beat();

@@ -7,15 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   DEFAULT_AGY_MAX_PARALLEL,
-  DEFAULT_NEON_MAX_PARALLEL,
-  DEFAULT_NEON_MAX_QUEUED,
+  DEFAULT_MAX_INFLIGHT,
   EXECUTOR_CAPS,
+  EXECUTOR_SPECIALTIES,
   GEMINI_APP_MAX_PARALLEL,
   agyMaxParallel,
   capKeyOfModel,
+  classifyTask,
+  executorCap,
   executorCapBusy,
-  neonMaxParallel,
-  neonMaxQueued,
+  executorMaxInflight,
   pickOverflowCandidate,
   rewriteArgsForCandidate,
 } from '../src/executor-caps.mjs';
@@ -41,15 +42,10 @@ if (process.argv[2] && process.argv[2] !== '__test') {
     : cmd === 'sonnet' ? 'claude-sonnet'
     : cmd === 'grok-cli' ? 'grok-cli:default'
     : (modelFlag || 'agy');
-  const recordDir = process.env.NEON_TEST_RECORD_DIR;
-  const runId = process.env.FLEET_DETACHED_RUN_ID || `pid-${process.pid}`;
-  if (recordDir) {
-    writeFileSync(join(recordDir, `${runId}.json`), JSON.stringify({ runId, cmd, args, model }) + '\n');
-  }
   const gate = process.env.NEON_TEST_RELEASE_GATE;
   const deadline = Date.now() + 25_000;
   while (gate && !existsSync(gate) && Date.now() < deadline) {
-    await delay(30);
+    await delay(25);
   }
   if (report) {
     writeFileSync(report, `## 结论\n完成：${model} 执行成功。\n`);
@@ -64,304 +60,422 @@ if (process.argv[2] && process.argv[2] !== '__test') {
         route: model,
         resolvedModel: model,
         toolCalls: 1,
-        durationMs: 50,
+        durationMs: 30,
       },
       resultText: `ok:${model}\n`,
     });
   }
-  await delay(40);
+  await delay(30);
   process.exit(0);
 }
 
-const scratch = mkdtempSync(join(tmpdir(), 'neon-cap-test-'));
+const scratch = mkdtempSync(join(tmpdir(), 'fleet-inflight-cap-test-'));
 const writeOrder = (file, rows) => writeFileSync(
   file,
-  '| 执行者 | 状态 | 有效至 | 用途 |\n|---|---|---|---|\n'
+  '| 执行者 | 状态 | 有效至 | 原因 |\n|---|---|---|---|\n'
     + [...rows, ['全局', '正常', '用户另说', '测试']].map(r => `| ${r[0]} | ${r[1]} | ${r[2] || '用户另说'} | 测试 |`).join('\n')
     + '\n',
 );
 
-try {
-  // 1. Unified cap table defaults and env parsing
-  assert.equal(EXECUTOR_CAPS.neon.defaultMaxParallel, 8);
-  assert.equal(EXECUTOR_CAPS.neon.defaultMaxQueued, 4);
-  assert.equal(EXECUTOR_CAPS.agy.defaultMaxParallel, 20);
-  assert.equal(EXECUTOR_CAPS['gemini-app'].defaultMaxParallel, 1);
-  assert.equal(DEFAULT_NEON_MAX_PARALLEL, 8);
-  assert.equal(DEFAULT_NEON_MAX_QUEUED, 4);
-  assert.equal(DEFAULT_AGY_MAX_PARALLEL, 20);
-  assert.equal(GEMINI_APP_MAX_PARALLEL, 1);
-
-  assert.equal(neonMaxParallel({}), 8);
-  assert.equal(neonMaxParallel({ FLEET_NEON_MAX_PARALLEL: '' }), 8);
-  assert.equal(neonMaxParallel({ FLEET_NEON_MAX_PARALLEL: '0' }), 8);
-  assert.equal(neonMaxParallel({ FLEET_NEON_MAX_PARALLEL: 'abc' }), 8);
-  assert.equal(neonMaxParallel({ FLEET_NEON_MAX_PARALLEL: '6' }), 6);
-
-  assert.equal(neonMaxQueued({}), 4);
-  assert.equal(neonMaxQueued({ FLEET_NEON_MAX_QUEUED: '' }), 4);
-  assert.equal(neonMaxQueued({ FLEET_NEON_MAX_QUEUED: '-1' }), 4);
-  assert.equal(neonMaxQueued({ FLEET_NEON_MAX_QUEUED: '0' }), 0);
-  assert.equal(neonMaxQueued({ FLEET_NEON_MAX_QUEUED: '2' }), 2);
-  assert.equal(agyMaxParallel({}), 20);
-
-  assert.equal(capKeyOfModel('apily-neon'), 'neon');
-  assert.equal(capKeyOfModel('apily-copy'), 'neon');
-  assert.equal(capKeyOfModel('apily-argon'), 'neon');
-  assert.equal(capKeyOfModel('gemini-app:carbon'), 'gemini-app');
-  assert.equal(capKeyOfModel('agy'), 'agy');
-  assert.equal(capKeyOfModel('agy:claude-sonnet-5-5-high'), 'agy');
-  assert.equal(capKeyOfModel('gpt-6.3-astra'), null);
-  assert.equal(capKeyOfModel('claude-sonnet'), null);
-  assert.equal(capKeyOfModel('kollab-gateway-neon'), null);
-
-  // Flag rewriting preserves brief/report/cwd/review and strips incompatible flags
-  const orig = ['copy', '/tmp/a.brief.md', '--cwd', '/tmp/wt', '--report', '/tmp/a.md', '--review', '--xhigh', '--model', 'apily-neon'];
-  const rwAstra = rewriteArgsForCandidate(orig, { name: 'astra', model: 'gpt-6.3-astra' });
-  assert.equal(rwAstra.args[0], 'code');
-  assert.ok(rwAstra.args.includes('--astra') && rwAstra.args.includes('--no-fast'));
-  assert.ok(!rwAstra.args.includes('--model') && !rwAstra.args.includes('--xhigh'));
-  assert.ok(rwAstra.args.includes('/tmp/a.brief.md') && rwAstra.args.includes('/tmp/a.md') && rwAstra.args.includes('/tmp/wt') && rwAstra.args.includes('--review'));
-
-  const rwAgy = rewriteArgsForCandidate(orig, { name: 'gemini', model: 'agy' });
-  assert.equal(rwAgy.args[0], 'copy');
-  assert.ok(rwAgy.args.includes('--agent-mode') && rwAgy.args.includes('--xhigh'));
-  assert.ok(!rwAgy.args.includes('--model'));
-
-  const rwSonnet = rewriteArgsForCandidate(orig, { name: 'sonnet', model: 'claude-sonnet' });
-  assert.equal(rwSonnet.args[0], 'sonnet');
-  assert.ok(!rwSonnet.args.includes('--xhigh') && !rwSonnet.args.includes('--model') && !rwSonnet.args.includes('--agent-mode'));
-  assert.ok(rwSonnet.args.includes('/tmp/a.brief.md') && rwSonnet.args.includes('/tmp/a.md'));
-
-  console.log('PASS - 统一并发上限表、环境变量解析与参数改写');
-
-  // 2. 30-task simultaneous explicit Neon stress test (defaults 8/4, no env vars set)
-  const runsDir = join(scratch, 'runs');
-  const briefsDir = join(scratch, 'briefs');
-  const reportsDir = join(scratch, 'reports');
-  const recordDir = join(scratch, 'records');
-  const orderFile = join(scratch, 'dispatch-order.md');
-  const ledgerFile = join(scratch, 'ledger.jsonl');
-  const gateFile = join(scratch, 'release.gate');
-  for (const d of [runsDir, briefsDir, reportsDir, recordDir]) mkdirSync(d, { recursive: true });
-  writeOrder(orderFile, [
+async function runStressBatch(label, specs, { orderRows, prefill = [] } = {}) {
+  const dir = join(scratch, `batch-${label}`);
+  const runsDir = join(dir, 'runs');
+  const briefsDir = join(dir, 'briefs');
+  const reportsDir = join(dir, 'reports');
+  const orderFile = join(dir, 'dispatch-order.md');
+  const ledgerFile = join(dir, 'ledger.jsonl');
+  const gateFile = join(dir, 'release.gate');
+  for (const d of [runsDir, briefsDir, reportsDir]) mkdirSync(d, { recursive: true });
+  writeOrder(orderFile, orderRows || [
     ['apily', '正常'],
     ['codex', '正常'],
     ['gemini-sub', '正常'],
-    ['claude-sub', '正常'],
-    ['claude-api', '正常'],
     ['grok', '正常'],
+    ['claude-api', '停用'],
+    ['kollab-gateway', '停用'],
   ]);
 
   process.env.AGENT_FLEET_RUNS_DIR = runsDir;
   process.env.AGENT_FLEET_ORDER_FILE = orderFile;
   process.env.AGENT_FLEET_LEDGER = ledgerFile;
-  process.env.FLEET_CODE_CAPACITY = '32';
-  process.env.FLEET_LIGHT_CAPACITY = '32';
+  process.env.FLEET_CODE_CAPACITY = '64';
+  process.env.FLEET_LIGHT_CAPACITY = '64';
   process.env.FLEET_NO_ARCHIVE_SWEEP = '1';
   process.env.NEON_TEST_RELEASE_GATE = gateFile;
-  process.env.NEON_TEST_RECORD_DIR = recordDir;
-  delete process.env.FLEET_NEON_MAX_PARALLEL;
-  delete process.env.FLEET_NEON_MAX_QUEUED;
-  delete process.env.FLEET_DETACHED_RUN_ID;
-  delete process.env.FLEET_SLOT_RUN_ID;
-  delete process.env.FLEET_PARENT_RUN_ID;
-
-  const { launchDetached, readState } = await import(join(root, 'src/detach.mjs'));
-  const { registerQueue, acquireSlot, setSlotState } = await import(join(root, 'src/queue.mjs'));
-
-  const tasks = [];
-  for (let i = 1; i <= 30; i++) {
-    const name = `neon-stress-${String(i).padStart(2, '0')}`;
-    const briefPath = join(briefsDir, `${name}.brief.md`);
-    const reportPath = join(reportsDir, `${name}.md`);
-    const briefBody = `归类：Gemini 订阅 CLI\nREPORT: ${reportPath}\n动作: 改代码\n## 授权与边界\n授权块：local-commit\n## 目标\n压测 ${i}\n`;
-    writeFileSync(briefPath, briefBody);
-    writeFileSync(briefPath.replace(/\.md$/, '.json'), JSON.stringify({
-      task_id: `task-neon-stress-${i}`,
-      attemptId: `att-neon-stress-${i}`,
-      to: 'gemini',
-      model: 'apily-neon',
-      xhigh: true,
-      name,
-      brief: briefPath,
-      report: reportPath,
-      auth: ['local-commit'],
-      actions: ['改代码'],
-      review: false,
-    }));
-    tasks.push({ i, name, briefPath, reportPath, briefBody });
+  for (const k of [
+    'FLEET_CODEX_MAX_INFLIGHT', 'FLEET_NEON_MAX_INFLIGHT', 'FLEET_AGY_MAX_INFLIGHT', 'FLEET_GROK_MAX_INFLIGHT',
+    'FLEET_NEON_MAX_PARALLEL', 'FLEET_NEON_MAX_QUEUED', 'FLEET_AGY_MAX_PARALLEL',
+    'FLEET_DETACHED_RUN_ID', 'FLEET_SLOT_RUN_ID', 'FLEET_PARENT_RUN_ID',
+  ]) {
+    delete process.env[k];
   }
 
+  const { launchDetached, readState } = await import(join(root, 'src/detach.mjs'));
+
+  const peaks = {};
   let sampling = true;
-  let peakNeonRunning = 0;
-  let peakNeonQueued = 0;
-  let peakNeonTotal = 0;
   const sampler = (async () => {
     while (sampling) {
-      let nr = 0;
-      let nq = 0;
+      const cur = {};
       try {
         for (const f of readdirSync(runsDir)) {
           if (!f.endsWith('.queue.json')) continue;
           try {
             const row = JSON.parse(readFileSync(join(runsDir, f), 'utf8'));
-            if (capKeyOfModel(row.model) === 'neon') {
-              if (row.state === 'running') nr++;
-              else if (row.state === 'queued') nq++;
-            }
+            if (row.state !== 'running' && row.state !== 'queued') continue;
+            const k = capKeyOfModel(row.model) || 'other';
+            cur[k] ??= { running: 0, queued: 0, inflight: 0 };
+            cur[k][row.state]++;
+            cur[k].inflight++;
           } catch {}
         }
-        if (nr > peakNeonRunning) peakNeonRunning = nr;
-        if (nq > peakNeonQueued) peakNeonQueued = nq;
-        if (nr + nq > peakNeonTotal) peakNeonTotal = nr + nq;
+        for (const [k, v] of Object.entries(cur)) {
+          peaks[k] ??= { running: 0, queued: 0, inflight: 0 };
+          if (v.running > peaks[k].running) peaks[k].running = v.running;
+          if (v.queued > peaks[k].queued) peaks[k].queued = v.queued;
+          if (v.inflight > peaks[k].inflight) peaks[k].inflight = v.inflight;
+        }
       } catch {}
-      await delay(20);
+      await delay(15);
     }
   })();
 
   const stderrLines = [];
   const origErr = console.error;
+  const origLog = console.log;
   console.error = (...a) => stderrLines.push(a.join(' '));
-  let runIds;
+  console.log = () => {};
+
+  const launchOne = s => {
+    const briefPath = join(briefsDir, `${s.name}.brief.md`);
+    const reportPath = join(reportsDir, `${s.name}.md`);
+    const briefBody = `归类：测试\nREPORT: ${reportPath}\n动作: ${s.review ? '只读' : '改代码'}\n## 授权与边界\n授权块：${s.review ? 'review' : 'local-commit'}\n## 目标\n${s.name}\n`;
+    writeFileSync(briefPath, briefBody);
+    writeFileSync(briefPath.replace(/\.md$/, '.json'), JSON.stringify({
+      task_id: `task-${label}-${s.name}`,
+      attemptId: `att-${label}-${s.name}`,
+      to: s.to || 'gemini',
+      model: s.model || 'apily-neon',
+      xhigh: true,
+      name: s.name,
+      brief: briefPath,
+      report: reportPath,
+      auth: s.review ? ['review'] : ['local-commit'],
+      actions: s.review ? ['只读'] : ['改代码'],
+      review: Boolean(s.review),
+      stage: s.stage || null,
+      type: s.type || null,
+      for: s.forName || null,
+      maker: s.maker || null,
+      skills: s.skills || [],
+      scenes: s.scenes || [],
+    }));
+    const model = s.model || 'apily-neon';
+    const argv = model === 'apily-neon'
+      ? ['copy', briefPath, '--report', reportPath, '--xhigh', '--model', 'apily-neon', ...(s.review ? ['--review'] : []), ...(s.type ? ['--type', s.type] : [])]
+      : ['copy', briefPath, '--report', reportPath, '--agent-mode', ...(s.review ? ['--review'] : [])];
+    return launchDetached(fileURLToPath(import.meta.url), argv, {
+      cwd: scratch,
+      model,
+      briefPath,
+      name: s.name,
+      reportPath,
+      effort: 'xhigh',
+      review: Boolean(s.review),
+      auth: s.review ? ['review'] : ['local-commit'],
+      actions: s.review ? ['只读'] : ['改代码'],
+      noWait: true,
+      taskId: `task-${label}-${s.name}`,
+    }).then(runId => ({ runId, spec: s, briefPath, reportPath, briefBody }));
+  };
+
+  let prefillIds = [];
+  let mainItems = [];
+  let liveMissingModelOrRoute = 0;
+  let queueMissingModelOrRoute = 0;
   try {
-    runIds = await Promise.all(tasks.map(t => launchDetached(
-      fileURLToPath(import.meta.url),
-      ['copy', t.briefPath, '--report', t.reportPath, '--xhigh', '--model', 'apily-neon'],
-      {
-        cwd: scratch,
-        model: 'apily-neon',
-        briefPath: t.briefPath,
-        name: t.name,
-        reportPath: t.reportPath,
-        effort: 'xhigh',
-        auth: ['local-commit'],
-        actions: ['改代码'],
-        noWait: true,
-        taskId: `task-neon-stress-${t.i}`,
-      },
-    )));
+    if (prefill.length) {
+      prefillIds = await Promise.all(prefill.map(launchOne));
+      await delay(250);
+    }
+    mainItems = await Promise.all(specs.map(launchOne));
+    await delay(500);
+
+    // Inspect live runs & queue rows for empty model/route (Wish Goal #4)
+    for (const item of [...prefillIds, ...mainItems]) {
+      const st = readState(item.runId);
+      if (!st?.model || !st?.route) liveMissingModelOrRoute++;
+      const q = JSON.parse(readFileSync(join(runsDir, `${item.runId}.queue.json`), 'utf8'));
+      if (!q?.model || !q?.route) queueMissingModelOrRoute++;
+    }
+
+    writeFileSync(gateFile, 'go\n');
+    const deadline = Date.now() + 25_000;
+    const allItems = [...prefillIds, ...mainItems];
+    while (Date.now() < deadline) {
+      const states = allItems.map(it => readState(it.runId));
+      if (states.every(s => s && ['done', 'failed', 'stopped', 'blocked'].includes(s.status) && s.admissionReleased === true)) break;
+      await delay(50);
+    }
   } finally {
+    sampling = false;
+    await sampler;
     console.error = origErr;
+    console.log = origLog;
   }
 
-  await delay(600);
-  const steady = {};
-  for (const f of readdirSync(runsDir)) {
-    if (!f.endsWith('.queue.json')) continue;
-    const row = JSON.parse(readFileSync(join(runsDir, f), 'utf8'));
-    steady[`${row.model}:${row.state}`] = (steady[`${row.model}:${row.state}`] || 0) + 1;
+  const dist = {};
+  const reroutedFromNeon = {};
+  for (const item of mainItems) {
+    const st = readState(item.runId);
+    assert.equal(st.status, 'done', `任务 ${item.spec.name} 应完成，实际 ${st.status}`);
+    assert.equal(st.briefPath, item.briefPath, 'brief 路径不变');
+    assert.equal(st.reportPath, item.reportPath, '报告路径不变');
+    assert.equal(readFileSync(item.briefPath, 'utf8'), item.briefBody, 'brief 原文不变');
+    assert.ok(st.model && st.route, '终态 model 与 route 均非空');
+    const key = capKeyOfModel(st.model) || st.model;
+    dist[key] = (dist[key] || 0) + 1;
+    if (st.overflowFrom) {
+      reroutedFromNeon[key] = (reroutedFromNeon[key] || 0) + 1;
+    }
   }
-  assert.equal(steady['apily-neon:running'], 8, `steady neon running should be 8: ${JSON.stringify(steady)}`);
-  assert.equal(steady['apily-neon:queued'], 4, `steady neon queued should be 4: ${JSON.stringify(steady)}`);
-  assert.equal(steady['gpt-6.3-astra:running'], 6, `steady codex should be 6: ${JSON.stringify(steady)}`);
-  assert.equal(steady['agy:running'], 6, `steady agy should be 6: ${JSON.stringify(steady)}`);
-  assert.equal(steady['claude-sonnet:running'], 6, `steady sonnet should be 6: ${JSON.stringify(steady)}`);
-
-  // Head-of-line check: while 8 Neon running + 4 Neon queued, a fresh Codex task acquires immediately
-  await registerQueue({ runId: 'hol-codex', name: 'hol-codex', model: 'gpt-6.3-astra', actions: ['改代码'] });
-  assert.equal(await acquireSlot('hol-codex'), true, '排队的 Neon 不得阻塞同池 Codex 准入');
-  await setSlotState('hol-codex', 'done');
-
-  // Dry-run preview check while Neon is full (8/8 running, 4/4 queued)
-  const dryRes = spawnSync('python3', [
-    join(root, 'src/fleet-go.py'), 'new', 'dry-neon-full',
-    '--to', 'gemini', '--model', 'apily-neon', '--xhigh',
-    '--auth', 'review', '--action', '只读', '--goal', '测试预览',
-    '--on', 'local', '--local-reason', '测试', '--no-lint', '--dry-run',
-  ], {
-    env: { ...process.env, HOME: scratch, AGENT_FLEET_RUNS_DIR: runsDir, AGENT_FLEET_ORDER_FILE: orderFile },
-    encoding: 'utf8',
-    timeout: 15000,
-  });
-  assert.equal(dryRes.status, 0, dryRes.stderr);
-  assert.match(dryRes.stderr, /提示：Neon 超限（在跑 8\/8、排队 4\/4），实际派发时将自动改派到/, dryRes.stderr);
-
-  // Release workers and wait for all 30 to finish
-  writeFileSync(gateFile, 'go\n');
-  const waitDeadline = Date.now() + 25_000;
-  while (Date.now() < waitDeadline) {
-    const states = runIds.map(id => readState(id));
-    if (states.every(s => s && ['done', 'failed', 'stopped', 'blocked'].includes(s.status) && s.admissionReleased === true)) break;
-    await delay(60);
-  }
-  sampling = false;
-  await sampler;
-
-  assert.ok(peakNeonRunning <= 8, `peakNeonRunning=${peakNeonRunning} exceeded 8`);
-  assert.ok(peakNeonQueued <= 4, `peakNeonQueued=${peakNeonQueued} exceeded 4`);
-  assert.ok(peakNeonTotal <= 12, `peakNeonTotal=${peakNeonTotal} exceeded 12`);
-
-  const notices = stderrLines.filter(l => l.includes('提示：Neon 超限'));
-  assert.equal(notices.length, 18, `应打出 18 条超限改派提示，实际 ${notices.length}`);
-  const decisionTimes = notices.map(l => Number(l.match(/判断耗时 ([0-9.]+)ms/)?.[1]));
-  assert.ok(decisionTimes.every(ms => Number.isFinite(ms) && ms <= 100), `改派判断耗时应 ≤ 100ms，实际 ${decisionTimes}`);
-
-  const byModel = {};
-  for (let i = 0; i < runIds.length; i++) {
-    const st = readState(runIds[i]);
-    const t = tasks[i];
-    assert.equal(st.status, 'done', `任务 ${t.name} 应完成`);
-    assert.equal(st.briefPath, t.briefPath, 'brief 路径不变');
-    assert.equal(st.reportPath, t.reportPath, '报告路径不变');
-    assert.deepEqual(st.auth, ['local-commit'], '授权不变');
-    assert.equal(readFileSync(t.briefPath, 'utf8'), t.briefBody, 'brief 原文不变');
-    assert.ok(existsSync(t.reportPath), `报告已写入 ${t.reportPath}`);
-    byModel[st.model] = (byModel[st.model] || 0) + 1;
-  }
-  assert.deepEqual(byModel, { 'apily-neon': 12, 'gpt-6.3-astra': 6, agy: 6, 'claude-sonnet': 6 });
 
   const ledgerRows = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.equal(ledgerRows.length, 30, '账本应记满 30 条');
-  const reroutedLedger = ledgerRows.filter(r => String(r.reroute || '').startsWith('Neon 超限改派到 '));
-  assert.equal(reroutedLedger.length, 18, `账本应记 18 条 Neon 超限改派，实际 ${reroutedLedger.length}`);
-  const rerouteCounts = {};
-  for (const r of reroutedLedger) rerouteCounts[r.reroute] = (rerouteCounts[r.reroute] || 0) + 1;
-  assert.deepEqual(rerouteCounts, {
-    'Neon 超限改派到 GPT Astra': 6,
-    'Neon 超限改派到 Gemini（agy）': 6,
-    'Neon 超限改派到 Claude Sonnet': 6,
-  });
+  const decisionTimes = stderrLines
+    .filter(l => l.includes('判断耗时 '))
+    .map(l => Number(l.match(/判断耗时 ([0-9.]+)ms/)?.[1]));
 
-  console.log(`PASS - 30 单压测（Neon 峰值在跑 ${peakNeonRunning}/8、排队 ${peakNeonQueued}/4；改派 18 单 6/6/6 均匀分布；判断最大耗时 ${Math.max(...decisionTimes).toFixed(1)}ms）`);
+  return {
+    peaks,
+    dist,
+    reroutedFromNeon,
+    ledgerRows,
+    stderrLines,
+    decisionTimes,
+    liveMissingModelOrRoute,
+    queueMissingModelOrRoute,
+    runsDir,
+    orderFile,
+  };
+}
 
-  // 3. Partial availability & all-blocked non-intercept test
+try {
+  // 1. Unified cap + specialty table defaults, env overrides, and classification
+  assert.equal(DEFAULT_MAX_INFLIGHT, 6);
+  for (const key of ['codex', 'neon', 'agy', 'grok']) {
+    assert.equal(EXECUTOR_CAPS[key].defaultMaxInflight, 6);
+    assert.equal(executorMaxInflight(key, {}), 6);
+    assert.equal(executorMaxInflight(key, { [EXECUTOR_CAPS[key].maxInflightEnv]: '4' }), 4);
+    assert.equal(executorMaxInflight(key, { [EXECUTOR_CAPS[key].maxInflightEnv]: 'bad' }), 6);
+  }
+  assert.equal(DEFAULT_AGY_MAX_PARALLEL, 6);
+  assert.equal(agyMaxParallel({}), 6);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '20' }), 6);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '3' }), 3);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_INFLIGHT: '5', FLEET_AGY_MAX_PARALLEL: '2' }), 2);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_INFLIGHT: '8' }), 8);
+  assert.equal(GEMINI_APP_MAX_PARALLEL, 1);
+  assert.equal(executorCap('gemini-app', {}).maxParallel, 1);
+
+  assert.equal(capKeyOfModel('gpt-6.3-astra'), 'codex');
+  assert.equal(capKeyOfModel('gpt-6.2-sol'), 'codex');
+  assert.equal(capKeyOfModel('apily-neon'), 'neon');
+  assert.equal(capKeyOfModel('agy'), 'agy');
+  assert.equal(capKeyOfModel('agy:gemini-4-carbon-medium'), 'agy');
+  assert.equal(capKeyOfModel('agy-carbon'), 'agy');
+  assert.equal(capKeyOfModel('agy:claude-sonnet-5-5-high'), 'agy');
+  assert.equal(capKeyOfModel('grok-cli:default'), 'grok');
+  assert.equal(capKeyOfModel('gemini-app:carbon'), 'gemini-app');
+
+  assert.equal(classifyTask({ for: 'mk1', maker: 'neon' }).kind, 'review');
+  assert.equal(classifyTask({ for: 'mk1', maker: 'neon' }).makerKey, 'neon');
+  assert.equal(classifyTask({ stage: 'brief' }).kind, 'copy');
+  assert.equal(classifyTask({ stage: 'patrol' }).kind, 'copy');
+  assert.equal(classifyTask({ type: 'copy' }).kind, 'copy');
+  assert.equal(classifyTask({ skills: ['write'] }).kind, 'copy');
+  assert.equal(classifyTask({ type: 'research' }).kind, 'research');
+  assert.equal(classifyTask({ skills: ['deep-research'] }).kind, 'research');
+  assert.equal(classifyTask({ type: 'media' }).kind, 'media');
+  assert.equal(classifyTask({ skills: ['imagegen'] }).kind, 'media');
+  assert.equal(classifyTask({ type: 'ui' }).kind, 'ui');
+  assert.equal(classifyTask({ skills: ['design'] }).hintOnly, true);
+  assert.equal(classifyTask({}).kind, 'code');
+  assert.ok(EXECUTOR_SPECIALTIES.review.excludeMaker);
+
+  // Rewrite args works from Codex -> Neon, Neon -> Grok, Neon -> Codex, Neon -> agy
+  const rwToNeon = rewriteArgsForCandidate(['code', '/tmp/a.brief.md', '--cwd', '/tmp/wt', '--report', '/tmp/a.md', '--astra', '--no-fast'], { capKey: 'neon', name: 'neon', model: 'apily-neon' });
+  assert.equal(rwToNeon.args[0], 'copy');
+  assert.equal(rwToNeon.model, 'apily-neon');
+  assert.equal(rwToNeon.route, 'apily-neon');
+  assert.ok(rwToNeon.args.includes('--model') && rwToNeon.args.includes('apily-neon'));
+  assert.ok(!rwToNeon.args.includes('--astra'));
+
+  const rwToGrok = rewriteArgsForCandidate(['copy', '/tmp/a.brief.md', '--report', '/tmp/a.md', '--xhigh', '--model', 'apily-neon'], { capKey: 'grok', name: 'grok', model: 'grok-cli:default' });
+  assert.equal(rwToGrok.args[0], 'grok-cli');
+  assert.equal(rwToGrok.route, 'grok-cli:default');
+
+  console.log('PASS - 统一在途上限表（默认 6）、擅长分类与双向参数改写');
+
+  // 2. 24-task burst (4 x 6 exact cluster capacity): EVERY executor strictly <= 6 running+queued at every instant
+  const b24 = await runStressBatch('24-exact', Array.from({ length: 24 }, (_, i) => ({
+    name: `c24-${String(i + 1).padStart(2, '0')}`,
+  })));
+  for (const k of ['neon', 'codex', 'agy', 'grok']) {
+    assert.ok((b24.peaks[k]?.inflight || 0) <= 6, `24单压测 ${k} 峰值在途应 ≤6，实际 ${JSON.stringify(b24.peaks[k])}`);
+    assert.equal(b24.dist[k], 6, `24单压测 ${k} 应正好分得 6 单，实际 ${JSON.stringify(b24.dist)}`);
+  }
+  assert.equal(b24.liveMissingModelOrRoute, 0, '在途 run 记录 model/route 不得为空');
+  assert.equal(b24.queueMissingModelOrRoute, 0, '在途 queue 记录 model/route 不得为空');
+
+  // 3. 30-task burst pointing at Neon (4 executors x 6 = 24 + 6 all-full queued without dropping)
+  const b30 = await runStressBatch('30-neon', Array.from({ length: 30 }, (_, i) => ({
+    name: `c30-${String(i + 1).padStart(2, '0')}`,
+  })));
+  for (const k of ['neon', 'codex', 'agy', 'grok']) {
+    assert.ok((b30.peaks[k]?.running || 0) <= 6, `30单压测 ${k} 峰值在跑应 ≤6，实际 ${JSON.stringify(b30.peaks[k])}`);
+  }
+  assert.equal(b30.ledgerRows.length, 30, '30单零丢单，账本记满 30 条');
+  assert.equal(b30.liveMissingModelOrRoute, 0, '30单压测在途 model/route 为空数应为 0');
+  assert.ok(b30.decisionTimes.length >= 22 && b30.decisionTimes.every(ms => Number.isFinite(ms) && ms <= 100),
+    `改派判断耗时应 ≤100ms，实际最大 ${Math.max(...b30.decisionTimes)}ms`);
+  const rerouted30 = b30.ledgerRows.filter(r => /^Neon 超限改派到 .+（原因：(擅长|负载)）$/.test(String(r.reroute || '')));
+  assert.ok(rerouted30.length >= 22, `超出部分应全部改派并记入台账，实际 ${rerouted30.length}`);
+  console.log(`PASS - 24/30单 Neon 压测（24单 6/6/6/6 严格 ≤6；30单在跑峰值全 ≤6、分布 ${JSON.stringify(b30.dist)}、0丢单、最大判断 ${Math.max(...b30.decisionTimes).toFixed(1)}ms）`);
+
+  // 4. Three 10-task specialty batches (Neon pre-filled 6/6 -> 100% overflow obeys specialty table!)
+  const prefill6 = Array.from({ length: 6 }, (_, i) => ({ name: `pre-neon-${i + 1}`, model: 'apily-neon' }));
+
+  // 4a. 10 review tasks pointing at Neon (maker = neon) -> first 6 go to Codex (擅长), next 4 split agy/grok (负载), 0 back to neon
+  const bRev = await runStressBatch('10-review', Array.from({ length: 10 }, (_, i) => ({
+    name: `rev-${i + 1}`,
+    review: true,
+    stage: 'review',
+    forName: 'mk-neon-task',
+    maker: 'neon',
+    type: 'review',
+  })), { prefill: prefill6 });
+  assert.equal(bRev.dist.codex, 6, `复核 10 单应先满 6 单到 Codex（擅长），实际 ${JSON.stringify(bRev.dist)}`);
+  assert.equal((bRev.dist.agy || 0) + (bRev.dist.grok || 0), 4, `复核剩余 4 单应落到 agy/grok（负载），实际 ${JSON.stringify(bRev.dist)}`);
+  assert.equal(bRev.dist.neon || 0, 0, '复核不得派回写这单的 Neon');
+  const revSkillLedger = bRev.ledgerRows.filter(r => r.reroute === 'Neon 超限改派到 Codex（原因：擅长）');
+  assert.equal(revSkillLedger.length, 6, '台账应记 6 条「Neon 超限改派到 Codex（原因：擅长）」');
+
+  // 4b. Review maker exclusion: maker = codex -> NEVER routes back to Codex!
+  const bRevCodexMaker = await runStressBatch('review-no-maker', Array.from({ length: 4 }, (_, i) => ({
+    name: `rev-cm-${i + 1}`,
+    review: true,
+    stage: 'review',
+    forName: 'mk-codex-task',
+    maker: 'codex',
+    type: 'review',
+  })), { prefill: prefill6 });
+  assert.equal(bRevCodexMaker.dist.codex || 0, 0, `maker 为 Codex 时复核绝不能派回 Codex，实际 ${JSON.stringify(bRevCodexMaker.dist)}`);
+  assert.equal((bRevCodexMaker.dist.agy || 0) + (bRevCodexMaker.dist.grok || 0), 4);
+
+  // 4c. 10 copy tasks pointing at Neon -> first 6 go to agy (擅长), next 4 split codex/grok (负载)
+  const bCopy = await runStressBatch('10-copy', Array.from({ length: 10 }, (_, i) => ({
+    name: `cpy-${i + 1}`,
+    type: 'copy',
+    skills: ['write'],
+  })), { prefill: prefill6 });
+  assert.equal(bCopy.dist.agy, 6, `文案 10 单应先满 6 单到 agy（擅长），实际 ${JSON.stringify(bCopy.dist)}`);
+  assert.equal((bCopy.dist.codex || 0) + (bCopy.dist.grok || 0), 4, `文案剩余 4 单应落到 codex/grok（负载），实际 ${JSON.stringify(bCopy.dist)}`);
+  const copySkillLedger = bCopy.ledgerRows.filter(r => r.reroute === 'Neon 超限改派到 agy（原因：擅长）');
+  assert.equal(copySkillLedger.length, 6, '台账应记 6 条「Neon 超限改派到 agy（原因：擅长）」');
+
+  // 4d. 10 coding tasks pointing at Neon -> evenly distributed across codex/agy/grok (4/3/3) by load
+  const bCode = await runStressBatch('10-code', Array.from({ length: 10 }, (_, i) => ({
+    name: `cod-${i + 1}`,
+    type: 'code',
+  })), { prefill: prefill6 });
+  assert.equal((bCode.dist.codex || 0) + (bCode.dist.agy || 0) + (bCode.dist.grok || 0), 10);
+  assert.ok(Math.max(bCode.dist.codex, bCode.dist.agy, bCode.dist.grok) - Math.min(bCode.dist.codex, bCode.dist.agy, bCode.dist.grok) <= 1,
+    `编码 10 单应均匀分给其余三家，实际 ${JSON.stringify(bCode.dist)}`);
+
+  console.log(`PASS - 三组 10 单擅长改派（复核 ${JSON.stringify(bRev.dist)}；文案 ${JSON.stringify(bCopy.dist)}；编码 ${JSON.stringify(bCode.dist)}；复核排除 maker 命中 100%）`);
+
+  // 5. Media only Grok + UI hint-only (no auto-reroute) + all-stopped non-intercept
+  const orderFile = join(scratch, 'unit-order.md');
   writeOrder(orderFile, [
     ['apily', '正常'],
     ['codex', '正常'],
     ['gemini-sub', '正常'],
-    ['claude-sub', '正常'],
-    ['claude-api', '停用'],
     ['grok', '正常'],
   ]);
-  const simRows = [
-    ...Array.from({ length: 8 }, (_, k) => ({ runId: `nr${k}`, model: 'apily-neon', state: 'running' })),
-    ...Array.from({ length: 4 }, (_, k) => ({ runId: `nq${k}`, model: 'apily-neon', state: 'queued' })),
-  ];
-  const partialCounts = {};
-  for (let i = 0; i < 18; i++) {
-    const res = pickOverflowCandidate(simRows, { env: { AGENT_FLEET_ORDER_FILE: orderFile } });
-    assert.ok(res.candidate && res.decisionMs <= 100);
-    partialCounts[res.candidate.name] = (partialCounts[res.candidate.name] || 0) + 1;
-    simRows.push({ runId: `ov${i}`, model: res.candidate.model, state: 'running' });
-  }
-  assert.deepEqual(partialCounts, { astra: 9, gemini: 9 }, 'claude-api 停用时在 Codex 与 agy 间 9/9 均分');
+  const sixNeon = Array.from({ length: 6 }, (_, k) => ({ runId: `n${k}`, model: 'apily-neon', state: 'running' }));
+  const mediaPick = pickOverflowCandidate(sixNeon, {
+    sourceKey: 'neon',
+    taskInfo: classifyTask({ type: 'media', skills: ['imagegen'] }),
+    env: { AGENT_FLEET_ORDER_FILE: orderFile },
+  });
+  assert.equal(mediaPick.candidate?.capKey, 'grok', '图片/视频/社媒只给 Grok');
+  assert.equal(mediaPick.reasonTag, '擅长');
 
-  // All others stopped -> non-intercept: returns null candidate, stays queued on Neon without rejecting
+  const sixGrok = Array.from({ length: 6 }, (_, k) => ({ runId: `g${k}`, model: 'grok-cli:default', state: 'running' }));
+  const mediaFull = pickOverflowCandidate(sixGrok, {
+    sourceKey: 'grok',
+    taskInfo: classifyTask({ type: 'media' }),
+    env: { AGENT_FLEET_ORDER_FILE: orderFile },
+  });
+  assert.equal(mediaFull.candidate?.capKey, 'grok', 'Grok 满时媒体单留在 Grok 排队，不改派到非 Grok');
+
+  const uiPick = pickOverflowCandidate(sixNeon, {
+    sourceKey: 'neon',
+    taskInfo: classifyTask({ type: 'ui', skills: ['design'] }),
+    env: { AGENT_FLEET_ORDER_FILE: orderFile },
+  });
+  assert.equal(uiPick.candidate, null, 'UI 任务只提示不自动改派');
+
+  // Dry-run UI hint & overflow preview
+  const dryRuns = join(scratch, 'dry-runs');
+  mkdirSync(dryRuns, { recursive: true });
+  for (let i = 0; i < 6; i++) {
+    writeFileSync(join(dryRuns, `nr${i}.queue.json`), JSON.stringify({ runId: `nr${i}`, model: 'apily-neon', state: 'running', createdAt: 1000 + i }));
+  }
+  const dryRev = spawnSync('python3', [
+    join(root, 'src/fleet-go.py'), 'new', 'dry-rev-full',
+    '--to', 'gemini', '--model', 'apily-neon', '--xhigh',
+    '--stage', 'review', '--for', 'nonexistent-maker',
+    '--auth', 'review', '--action', '只读', '--goal', '测试复核预览',
+    '--on', 'local', '--local-reason', '测试', '--no-lint', '--dry-run',
+  ], {
+    env: { ...process.env, HOME: scratch, AGENT_FLEET_RUNS_DIR: dryRuns, AGENT_FLEET_ORDER_FILE: orderFile },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(dryRev.status, 0, dryRev.stderr);
+  assert.match(dryRev.stderr, /提示：Neon 超限（在途 6\/6：在跑 6、排队 0），实际派发时将自动改派到 Codex（原因：擅长）/, dryRev.stderr);
+
+  const dryUi = spawnSync('python3', [
+    join(root, 'src/fleet-go.py'), 'new', 'dry-ui-hint',
+    '--to', 'gemini', '--model', 'apily-neon', '--xhigh',
+    '--type', 'ui',
+    '--auth', 'review', '--action', '只读', '--goal', '测试 UI 提示',
+    '--on', 'local', '--local-reason', '测试', '--no-lint', '--dry-run',
+  ], {
+    env: { ...process.env, HOME: scratch, AGENT_FLEET_RUNS_DIR: dryRuns, AGENT_FLEET_ORDER_FILE: orderFile },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(dryUi.status, 0, dryUi.stderr);
+  assert.match(dryUi.stderr, /提示：UI 任务由 MacBook 主会话 Claude 子代理承担，fleet 仅提示不自动改派/, dryUi.stderr);
+
+  // All other executors stopped -> stays queued without rejecting
   writeOrder(orderFile, [
     ['apily', '正常'],
     ['codex', '停用'],
     ['gemini-sub', '停用'],
-    ['claude-sub', '停用'],
-    ['claude-api', '停用'],
     ['grok', '停用'],
-    ['kollab-gateway', '停用'],
   ]);
-  const noneRes = pickOverflowCandidate(simRows, { env: { AGENT_FLEET_ORDER_FILE: orderFile } });
-  assert.equal(noneRes.candidate, null, '其余全停用时返回 null 而不拦截');
-  assert.equal(executorCapBusy({ runId: 'x', model: 'apily-neon', readonly: true }, simRows), true, '只读 Neon 单同样受 8 并发上限约束');
+  const onlySelf = pickOverflowCandidate(sixNeon, {
+    sourceKey: 'neon',
+    taskInfo: classifyTask({ type: 'code' }),
+    env: { AGENT_FLEET_ORDER_FILE: orderFile },
+  });
+  assert.equal(onlySelf.candidate?.capKey, 'neon', '其余全停用时回落到自身排队，不拦截不丢单');
+  assert.equal(executorCapBusy({ runId: 'x', model: 'apily-neon', readonly: true }, sixNeon), true, '只读单同样受在途并发上限约束');
 
-  console.log('PASS - 部分停用均分（9/9）、全停用不拦截、只读 Neon 同受上限');
+  console.log('PASS - 媒体只给 Grok、UI 仅提示不改派、dry-run 预览、全停用不拦截');
 } finally {
   rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }

@@ -10,17 +10,21 @@ import { runsDir } from './progress.mjs';
 import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
 import { fleetEvent } from './timeline.mjs';
 import {
+  DEFAULT_MAX_INFLIGHT,
   GEMINI_APP_MAX_PARALLEL,
   capKeyOfModel,
+  capKeyOfRow,
   capLiveCounts,
+  classifyTask,
   executorCap,
   executorCapBusy,
+  executorMaxInflight,
   neonMaxParallel,
   neonMaxQueued,
   pickOverflowCandidate,
 } from './executor-caps.mjs';
 
-export { GEMINI_APP_MAX_PARALLEL, executorCapBusy, neonMaxParallel, neonMaxQueued };
+export { DEFAULT_MAX_INFLIGHT, GEMINI_APP_MAX_PARALLEL, executorCapBusy, executorMaxInflight, neonMaxParallel, neonMaxQueued };
 
 const live = new Set(['queued', 'running', 'parked', 'waiting']);
 const pathFor = id => join(runsDir(), `${id}.queue.json`);
@@ -505,7 +509,7 @@ function prepareQueueRow(rec, rows, warn) {
   if (rec.taskId) identity.taskId = rec.taskId;
   delete identity.firstAttemptId; delete identity.firstRoute;
   const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: currentProcessCommand(),
-    machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
+    machine: hostname(), model: rec.model, route: rec.route ?? rec.model ?? null, briefPath: rec.briefPath, object, ...identity, after: object?.after,
     watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
     ...(rec.sessionId ? { sessionId: rec.sessionId } : {}),
     createdAt: Date.now(), state: 'queued' };
@@ -570,51 +574,74 @@ export async function registerQueue(rec, warn = console.error) {
     throw error;
   }
 }
-// 原子登记 + 准入 + 超限改派：在同一把 .queue-lock 内完成，确保高并发下 Neon 任意时刻在跑 ≤ 上限、排队 ≤ 上限。
+// 原子登记 + 统一在途上限检查 + 按擅长/负载超限改派：在同一把 .queue-lock 内完成，确保任意时刻每家在跑+排队 ≤ 上限（全满排队不丢单）。
 export async function registerAndAdmit(rec, { warn = console.error, allowOverflowReroute = false } = {}) {
   const quota = readCodexQuotaSnapshot();
   try {
     return await locked(() => withProcessSnapshot(() => {
       const rows = refreshedRows();
       const row = prepareQueueRow(rec, rows, warn);
-      if (canAdmitRow(row, rows, quota)) {
-        row.state = 'running';
-        row.startedAt = Date.now();
-        write(row);
-        return { row, admitted: true, rerouted: null };
+      const briefMeta = rec.briefPath ? read(rec.briefPath.replace(/\.md$/, '.json')) : null;
+      const taskInfo = classifyTask(briefMeta, {
+        review: row.review,
+        type: rec.type,
+        stage: rec.stage,
+        scene: rec.scene,
+        scenes: rec.scenes,
+        skill: rec.skill,
+        skills: rec.skills,
+        for: rec.for,
+        maker: rec.maker,
+        bulk: rec.bulk,
+      });
+      if (taskInfo.hintOnly && taskInfo.hint) {
+        warn(`提示：${taskInfo.hint}。`);
       }
+
       let rerouted = null;
-      const capKey = capKeyOfModel(row.model);
+      const capKey = capKeyOfRow(row);
       const cap = capKey ? executorCap(capKey) : null;
-      if (allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && cap?.overflowReroute && cap.maxQueued != null) {
+      if (allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && cap?.overflowReroute && !taskInfo.hintOnly) {
         const counts = capLiveCounts(capKey, rows, row.runId);
-        if (counts.queued >= cap.maxQueued) {
-          const picked = pickOverflowCandidate(rows, { quota, isCodexQuotaLimited, excludeRunId: row.runId });
-          if (picked.candidate) {
+        if (counts.inflight >= cap.maxInflight) {
+          const picked = pickOverflowCandidate(rows, {
+            sourceKey: capKey,
+            taskInfo,
+            quota,
+            isCodexQuotaLimited,
+            excludeRunId: row.runId,
+          });
+          if (picked.candidate && picked.candidate.capKey !== capKey) {
             const origModel = row.model;
-            const ledgerNote = `${cap.label} 超限改派到 ${picked.candidate.label}`;
+            const reasonTag = picked.reasonTag || '负载';
+            const ledgerNote = `${cap.label} 超限改派到 ${picked.candidate.label}（原因：${reasonTag}）`;
             row.model = picked.candidate.model;
+            row.route = picked.candidate.model;
             row.overflowFrom = origModel;
             row.rerouteReason = ledgerNote;
             rerouted = {
+              fromKey: capKey,
+              fromLabel: cap.label,
               fromModel: origModel,
               candidate: picked.candidate,
-              neonRunning: counts.running,
-              neonQueued: counts.queued,
-              maxParallel: cap.maxParallel,
-              maxQueued: cap.maxQueued,
-              reason: `${cap.label} 超限（在跑 ${counts.running}/${cap.maxParallel}、排队 ${counts.queued}/${cap.maxQueued}）`,
+              reasonTag,
+              taskKind: taskInfo.kind,
+              sourceRunning: counts.running,
+              sourceQueued: counts.queued,
+              sourceInflight: counts.inflight,
+              maxInflight: cap.maxInflight,
+              reason: `${cap.label} 超限（在途 ${counts.inflight}/${cap.maxInflight}：在跑 ${counts.running}、排队 ${counts.queued}）`,
               ledgerNote,
               decisionMs: picked.decisionMs,
             };
-            if (canAdmitRow(row, rows, quota)) {
-              row.state = 'running';
-              row.startedAt = Date.now();
-            }
-          } else {
-            warn(`提示：${cap.label} 超限（在跑 ${counts.running}/${cap.maxParallel}、排队 ${counts.queued}/${cap.maxQueued}），其他执行者当前均不可用，继续在 ${cap.label} 排队。`);
+          } else if (!picked.candidate) {
+            warn(`提示：${cap.label} 超限（在途 ${counts.inflight}/${cap.maxInflight}），其他执行者当前均不可用，继续在 ${cap.label} 排队。`);
           }
         }
+      }
+      if (canAdmitRow(row, rows, quota)) {
+        row.state = 'running';
+        row.startedAt = Date.now();
       }
       write(row);
       return { row, admitted: row.state === 'running', rerouted };

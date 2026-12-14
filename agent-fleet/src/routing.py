@@ -15,15 +15,20 @@ import re
 NEON_ROUTES = ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon')
 # 只映射显式 agy-* 简写；claude-sonnet / claude-opus 保留给 Anthropic 官方端点（--to claude）。
 AGY_MODEL_ALIASES = {
-    'agy-sonnet': 'claude-sonnet-5-5',
-    'agy-opus': 'claude-opus-5-5',
+    'agy-sonnet': ('claude-sonnet-5-5', 'high', ('low', 'medium', 'high')),
+    'agy-opus': ('claude-opus-5-5', 'high', ('low', 'medium', 'high')),
+    'agy-carbon': ('gemini-4-carbon', 'medium', ('low', 'medium', 'high')),
+    'agy-neon': ('gemini-4-neon', 'high', ('low', 'medium', 'high', 'xhigh')),
 }
 AGY_CLAUDE_MODEL_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$')
+AGY_GEMINI_MODEL_RE = re.compile(r'^(?:gemini-4-(?:neon|hydrogen)-(?:low|medium|high|xhigh)|gemini-4-carbon-(?:low|medium|high))$')
 CANDIDATES = {
     'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
     'sonnet': {'label': 'Claude Sonnet', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'sonnet'},
-    'agy-sonnet': {'label': 'Claude Sonnet（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-sonnet-5-5-high', 'channel': 'gemini-sub'},
-    'agy-opus': {'label': 'Claude Opus（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-opus-5-5-high', 'channel': 'gemini-sub'},
+    'agy-sonnet': {'label': 'Claude Sonnet（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-sonnet-5-5-high', 'channel': 'agy-claude'},
+    'agy-opus': {'label': 'Claude Opus（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-opus-5-5-high', 'channel': 'agy-claude'},
+    'agy-carbon': {'label': 'Gemini Carbon（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-4-carbon-medium', 'channel': 'gemini-sub'},
+    'agy-neon': {'label': 'Gemini Neon（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-4-neon-high', 'channel': 'gemini-sub'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
@@ -48,15 +53,22 @@ ESCALATE_AFTER = 2
 
 
 def resolve_agy_model(model, effort=None):
-    """把 agy Claude 简写（agy-sonnet / agy-opus）或原生 agy Claude 模型 ID
-    （如 claude-sonnet-5-5-high / claude-opus-5-5-high）解析为 agy CLI 接收的完整模型 ID；其余返回 None。"""
+    """把 agy 简写（agy-carbon / agy-neon / agy-sonnet / agy-opus）或原生 agy 模型 ID
+    （如 gemini-4-carbon-medium / gemini-4-neon-high / claude-sonnet-5-5-high）解析为 agy CLI 接收的完整模型 ID；其余返回 None。"""
     raw = str(model or '').strip()
     if not raw:
         return None
     if raw in AGY_MODEL_ALIASES:
-        tier = 'low' if effort == 'low' else 'medium' if effort == 'medium' else 'high'
-        return f'{AGY_MODEL_ALIASES[raw]}-{tier}'
-    if AGY_CLAUDE_MODEL_RE.fullmatch(raw):
+        base, default_tier, allowed = AGY_MODEL_ALIASES[raw]
+        req = str(effort or '').strip().lower()
+        if req in allowed:
+            tier = req
+        elif req == 'xhigh' and 'high' in allowed:
+            tier = 'high'
+        else:
+            tier = default_tier
+        return f'{base}-{tier}'
+    if AGY_CLAUDE_MODEL_RE.fullmatch(raw) or AGY_GEMINI_MODEL_RE.fullmatch(raw):
         return raw
     return None
 
@@ -88,7 +100,13 @@ def identity(meta):
     if to == 'gemini':
         agy_m = resolve_agy_model(meta.get('model'))
         if agy_m:
-            return 'agy-opus' if agy_m.startswith('claude-opus-') else 'agy-sonnet'
+            if agy_m.startswith('claude-opus-'):
+                return 'agy-opus'
+            if agy_m.startswith('claude-sonnet-'):
+                return 'agy-sonnet'
+            if agy_m.startswith('gemini-4-carbon-'):
+                return 'agy-carbon'
+            return 'gemini'
         return 'neon' if meta.get('model') in NEON_ROUTES else 'gemini'
     return to if to in CANDIDATES else None
 

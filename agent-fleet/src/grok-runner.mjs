@@ -37,11 +37,12 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
   const timeline = event => appendFileSync(logPath, `\n${JSON.stringify(event)}\n`);
   timeline({ method: 'grok/start', emittedAtMs: startedAt });
   const record = finished => {
+    const modelId = `grok-cli:${selectedModel || 'default'}`;
     writePidRecord(runId, { pid: process.pid, command: processCommand(process.pid),
-      model: `grok-cli:${selectedModel || 'default'}`, cwd: workdir,
+      model: modelId, route: modelId, cwd: workdir,
       startedAt: new Date(startedAt).toISOString(), logPath, finished, ...metadata });
     writeFileSync(`${base}.grok.json`, `${JSON.stringify({ ...metadata }, null, 2)}\n`);
-    process.send?.({ grokMetadata: { ...metadata } });
+    process.send?.({ grokMetadata: { route: modelId, ...metadata } });
   };
   writeFileSync(resultPath, '');
   appendFileSync(logPath, '[grok-cli] checking authentication and default model\n');

@@ -910,8 +910,8 @@ def command(meta):
     if os.environ.get('FLEET_WAIT_QUIET') == '1': args.append('--quiet')
     if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1': args.append('--no-wait')
     if meta.get('model'):
-        # 网关单带标准路由名；agy Claude 单把简写解析成完整 agy 模型 ID（如 claude-sonnet-5-5-high）。
-        effort = 'low' if meta.get('low') else 'high' if meta.get('high') else None
+        # 网关单带标准路由名；agy 显式模型单把简写解析成完整 agy 模型 ID（如 gemini-4-carbon-medium / claude-sonnet-5-5-high）。
+        effort = 'low' if meta.get('low') else 'high' if meta.get('high') else 'xhigh' if meta.get('xhigh') else None
         resolved_model = routing.gateway_route(to, meta['model']) or (routing.resolve_agy_model(meta['model'], effort) if to == 'gemini' else None) or meta['model']
         args.extend(['--model', resolved_model])
     return args
@@ -1737,7 +1737,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if model and target not in ('grok', 'gemini', 'gemini-app'):
         raise ValueError('--model 仅用于 --to grok|gemini|gemini-app。')
     if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy Claude 模型名/简写（如 agy-sonnet、agy-opus、claude-sonnet-5-5-high、claude-opus-5-5-high）；不带 --model 走默认 agy。')
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-carbon、agy-neon、agy-sonnet、agy-opus、gemini-4-carbon-medium、claude-sonnet-5-5-high）；不带 --model 走默认 agy。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=terra, simple=simple, sol=sol, luna=luna, astra=astra,
@@ -3302,7 +3302,7 @@ def new(args, prepare=False):
         if sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
     if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy Claude 模型名/简写（如 agy-sonnet、agy-opus、claude-sonnet-5-5-high、claude-opus-5-5-high）；不带 --model 走默认 agy。')
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-carbon、agy-neon、agy-sonnet、agy-opus、gemini-4-carbon-medium、claude-sonnet-5-5-high）；不带 --model 走默认 agy。')
     if args.make == 'video' and args.to != 'grok':
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):
@@ -3537,7 +3537,7 @@ def new(args, prepare=False):
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
-            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+            'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull or workspace == 'gcp'):
@@ -3605,16 +3605,30 @@ def new(args, prepare=False):
             text = rewrite_worktree(text, meta, preview, location)
         if args.worktree is not None:
             print(f"将准备工作树：{object_['repo'] or '由 --write 推断'} / {args.name} / {args.worktree or '默认基点'}", file=sys.stderr)
-        if location == 'local' and executor_caps.cap_key_of_model(meta.get('model')) == 'neon':
-            max_p, max_q = executor_caps.neon_limits()
-            runs_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
-            live_rows = executor_caps.live_queue_rows(runs_dir)
-            neon_running = sum(1 for r in live_rows if r.get('state') == 'running' and executor_caps.cap_key_of_model(r.get('model')) == 'neon')
-            neon_queued = sum(1 for r in live_rows if r.get('state') == 'queued' and executor_caps.cap_key_of_model(r.get('model')) == 'neon')
-            if neon_running >= max_p and neon_queued >= max_q:
-                cand, _ = executor_caps.pick_overflow_candidate(live_rows, executor_available)
-                target_label = routing.CANDIDATES[cand]['label'] if cand else '（其他执行者当前均不可用，将继续排队）'
-                print(f'提示：Neon 超限（在跑 {neon_running}/{max_p}、排队 {neon_queued}/{max_q}），实际派发时将自动改派到 {target_label}（不拦截）。', file=sys.stderr)
+        if location == 'local':
+            task_info = executor_caps.classify_task(meta)
+            if task_info.get('hintOnly') and task_info.get('hint'):
+                print(f'提示：{task_info["hint"]}。', file=sys.stderr)
+            cap_key = executor_caps.cap_key_of_meta(meta)
+            cap = executor_caps.executor_cap(cap_key) if cap_key else None
+            if cap and cap.get('overflowReroute') and not task_info.get('hintOnly'):
+                runs_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+                live_rows = executor_caps.live_queue_rows(runs_dir)
+                cnt = executor_caps.inflight_counts(live_rows).get(cap_key, {'running': 0, 'queued': 0, 'inflight': 0})
+                if cnt['inflight'] >= cap['maxInflight']:
+                    cand, reason_tag, _ = executor_caps.pick_overflow_candidate(
+                        live_rows,
+                        executor_available,
+                        source_key=cap_key,
+                        task_info=task_info,
+                    )
+                    if cand:
+                        target_key = next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == cand), '')
+                        target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or routing.CANDIDATES[cand]['label']
+                        target_desc = f'{target_label}（原因：{reason_tag or "负载"}）'
+                    else:
+                        target_desc = '（其他执行者当前均不可用，将继续排队）'
+                    print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将自动改派到 {target_desc}（不拦截）。', file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):
             print('使用默认回滚：发布前版本或开关 0%。', file=sys.stderr)
         blocks = {'header': parts[0], 'executor-guide': guide_text,

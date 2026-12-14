@@ -1,17 +1,35 @@
-"""统一执行者并发与排队上限表（与 executor-caps.mjs 共用 executor-caps.json）。"""
+"""统一执行者「在跑+排队」上限与擅长改派表（与 executor-caps.mjs 共用 executor-caps.json）。"""
 import json
 import os
 from pathlib import Path
 import re
 
 CAPS_PATH = Path(__file__).with_name('executor-caps.json')
-EXECUTOR_CAPS = json.loads(CAPS_PATH.read_text(encoding='utf-8'))
+_CAPS_CONFIG = json.loads(CAPS_PATH.read_text(encoding='utf-8'))
+DEFAULT_MAX_INFLIGHT = _CAPS_CONFIG.get('defaultMaxInflight', 6)
+EXECUTOR_CAPS = _CAPS_CONFIG['executors']
+EXECUTOR_SPECIALTIES = _CAPS_CONFIG['specialties']
 
 NEON_MODEL_RE = re.compile(r'^apily-(?:neon|copy|argon)$', re.I)
+CODEX_MODEL_RE = re.compile(r'^(?:gpt-[\d.]+-(?:sol|terra|luna|astra)(?:-[\d-]+)?|codex)$', re.I)
 AGY_CLAUDE_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$')
-LIVE_STATES = frozenset(('queued', 'running', 'parked', 'waiting'))
-OVERFLOW_PRIMARY = ('astra', 'gemini', 'sonnet')
-OVERFLOW_FALLBACK = ('agy-sonnet', 'grok', 'neon-kollab')
+AGY_GEMINI_RE = re.compile(r'^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$')
+INFLIGHT_STATES = frozenset(('queued', 'running'))
+
+UI_SKILLS = frozenset(('design', 'frontend-design', 'gemini-frontend-design', 'ui-sdk'))
+MEDIA_SKILLS = frozenset((
+    'imagegen', 'brandkit', 'anthropic-art', 'ip-as-logo', 'app-store-screenshots',
+    'sprite-stacking', 'card-xiaohongshu', 'write-xiaohongshu',
+))
+COPY_SKILLS = frozenset(('write', 'blog', 'skill-link-check', 'agy-customizations'))
+RESEARCH_SKILLS = frozenset(('deep-research', 'pagesift', 'agent-reach', 'gefei'))
+
+CAP_TO_CANDIDATE = {
+    'codex': 'astra',
+    'neon': 'neon',
+    'agy': 'gemini',
+    'grok': 'grok',
+}
 
 
 def _read_env_file(path):
@@ -36,6 +54,8 @@ def _read_env_file(path):
 
 def lookup_env(name, env=None):
     """按 env.mjs 同口径读取环境变量：进程环境 > ~/.agent-fleet/.env > 包内 .env。"""
+    if not name:
+        return None
     source = os.environ if env is None else env
     if name in source:
         return source[name]
@@ -65,51 +85,157 @@ def cap_key_of_model(model):
     text = str(model or '').strip()
     if not text:
         return None
+    if CODEX_MODEL_RE.fullmatch(text):
+        return 'codex'
     if NEON_MODEL_RE.fullmatch(text):
         return 'neon'
-    if text == 'gemini-app:carbon':
+    if text in ('gemini-app:carbon', 'gemini-app'):
         return 'gemini-app'
-    if text == 'agy' or text.startswith('agy:') or AGY_CLAUDE_RE.fullmatch(text):
+    if (text in ('agy', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus')
+            or text.startswith('agy:')
+            or AGY_CLAUDE_RE.fullmatch(text)
+            or AGY_GEMINI_RE.fullmatch(text)):
         return 'agy'
+    if text.lower().startswith('grok'):
+        return 'grok'
     return None
+
+
+def cap_key_of_row(row):
+    if not isinstance(row, dict):
+        return None
+    return cap_key_of_model(row.get('model') or row.get('route'))
+
+
+def cap_key_of_meta(meta):
+    if not isinstance(meta, dict):
+        return None
+    to = meta.get('to')
+    model = meta.get('model')
+    if to == 'gpt':
+        return 'codex'
+    if to == 'grok':
+        return 'grok'
+    if to == 'gemini-app':
+        return 'gemini-app'
+    if to == 'gemini':
+        return cap_key_of_model(model) or 'agy'
+    return cap_key_of_model(model)
+
+
+def normalize_maker_key(maker):
+    text = str(maker or '').strip().lower()
+    if not text:
+        return None
+    if text in ('codex', 'gpt', 'astra', 'sol', 'terra', 'luna') or text.startswith('gpt-'):
+        return 'codex'
+    if text in ('neon', 'apily', 'apily-neon', 'apily-copy', 'apily-argon') or text.startswith('apily-'):
+        return 'neon'
+    if (text in ('agy', 'gemini', 'gemini-sub', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus')
+            or text.startswith('agy:') or AGY_CLAUDE_RE.fullmatch(text) or AGY_GEMINI_RE.fullmatch(text)):
+        return 'agy'
+    if text == 'grok' or text.startswith('grok'):
+        return 'grok'
+    if text == 'gemini-app' or text.startswith('gemini-app:'):
+        return 'gemini-app'
+    return None
+
+
+def executor_max_inflight(key, env=None):
+    spec = EXECUTOR_CAPS.get(key) if key else None
+    if not spec:
+        return DEFAULT_MAX_INFLIGHT
+    fallback = spec.get('defaultMaxInflight', DEFAULT_MAX_INFLIGHT)
+    primary = lookup_env(spec.get('maxInflightEnv'), env)
+    inflight = _parse_int(primary, fallback, 1) if (primary is not None and str(primary).strip() != '') else fallback
+    # 旧变量 FLEET_AGY_MAX_PARALLEL / FLEET_NEON_MAX_PARALLEL 仅允许收紧（取较小值），绝不突破新默认上限 6。
+    legacy = lookup_env(spec.get('legacyMaxParallelEnv'), env)
+    if legacy is not None and str(legacy).strip() != '':
+        return min(inflight, _parse_int(legacy, inflight, 1))
+    return inflight
 
 
 def executor_cap(key, env=None):
     spec = EXECUTOR_CAPS.get(key) if key else None
     if not spec:
         return None
-    max_p_env = spec.get('maxParallelEnv')
-    max_q_env = spec.get('maxQueuedEnv')
+    max_inflight = executor_max_inflight(key, env)
+    default_p = spec.get('defaultMaxParallel')
+    max_parallel = min(default_p, max_inflight) if default_p is not None else max_inflight
     return {
         'key': key,
         'label': spec['label'],
-        'maxParallel': _parse_int(lookup_env(max_p_env, env), spec['defaultMaxParallel'], 1) if max_p_env else spec['defaultMaxParallel'],
-        'maxQueued': _parse_int(lookup_env(max_q_env, env), spec['defaultMaxQueued'], 0) if max_q_env else spec['defaultMaxQueued'],
+        'maxInflight': max_inflight,
+        'maxParallel': max_parallel,
         'enforceInQueue': bool(spec.get('enforceInQueue')),
         'overflowReroute': bool(spec.get('overflowReroute')),
+        'candidate': spec.get('candidate'),
+        'channels': spec.get('channels') or [],
     }
 
 
 def neon_limits(env=None):
     cap = executor_cap('neon', env)
-    return cap['maxParallel'], cap['maxQueued']
+    return cap['maxParallel'], cap['maxInflight']
 
 
-def _matches_candidate(name, model):
-    text = str(model or '')
-    if name == 'astra':
-        return text.startswith('gpt-') or text == 'codex'
-    if name == 'gemini':
-        return text == 'agy'
-    if name == 'sonnet':
-        return bool(re.fullmatch(r'claude-(?:haiku|sonnet|opus|fable)', text))
-    if name == 'agy-sonnet':
-        return text.startswith('agy:claude-')
-    if name == 'grok':
-        return text.lower().startswith('grok')
-    if name == 'neon-kollab':
-        return text == 'kollab-gateway' or text.startswith('kollab-gateway-')
-    return False
+def _to_list(val):
+    if not val:
+        return []
+    if isinstance(val, (list, tuple, set)):
+        return [str(v).strip().lower() for v in val if str(v or '').strip()]
+    return [p.strip().lower() for p in str(val).split(',') if p.strip()]
+
+
+def classify_task(meta=None, fallback=None):
+    """从 --stage / --scene / --for / --skill / --type 提取任务类型，取不到按编码（code）。"""
+    m = meta if isinstance(meta, dict) else {}
+    fb = fallback if isinstance(fallback, dict) else {}
+    stage = str(m.get('stage') or fb.get('stage') or '').strip().lower()
+    task_type = str(m.get('type') or fb.get('type') or '').strip().lower()
+    scenes = _to_list(m.get('scenes')) + _to_list(m.get('scene')) + _to_list(fb.get('scenes')) + _to_list(fb.get('scene'))
+    skills = _to_list(m.get('skills')) + _to_list(m.get('skill')) + _to_list(fb.get('skills')) + _to_list(fb.get('skill'))
+    for_name = str(m.get('for') or fb.get('for') or '').strip()
+    is_review = bool(m.get('review') or fb.get('review') or for_name)
+    is_bulk = bool(m.get('bulk') or fb.get('bulk'))
+    maker_key = normalize_maker_key(m.get('maker') or m.get('maker_executor') or fb.get('maker'))
+
+    def has_scene(pattern):
+        return any(re.search(pattern, s) for s in scenes)
+
+    kind = 'code'
+    if task_type in ('ui', 'frontend', 'design') or has_scene(r'(?:^|[-_])(ui|design|frontend)(?:$|[-_])') or any(s in UI_SKILLS for s in skills):
+        kind = 'ui'
+    elif task_type in ('media', 'image', 'video', 'social') or has_scene(r'(?:^|[-_])(media|image|video|social|xiaohongshu|twitter)(?:$|[-_])') or any(s in MEDIA_SKILLS for s in skills):
+        kind = 'media'
+    elif (stage in ('review', 'retro', 'postmortem', 'decision', 'direction')
+          or is_review
+          or task_type in ('review', 'retro', 'postmortem', 'decision', 'direction')
+          or has_scene(r'(?:^|[-_])(review|retro|postmortem|decision|direction)(?:$|[-_])')):
+        kind = 'review'
+    elif (stage in ('brief', 'patrol')
+          or task_type in ('copy', 'translation', 'docs', 'doc', 'skill', 'rules', 'brief', 'patrol')
+          or has_scene(r'(?:^|[-_])(copy|writing|docs|skill|rules|brief|patrol|blog)(?:$|[-_])')
+          or any(s in COPY_SKILLS for s in skills)):
+        kind = 'copy'
+    elif (stage in ('research', 'explore', 'bulk')
+          or is_bulk
+          or task_type in ('research', 'explore', 'bulk', 'batch', 'survey')
+          or has_scene(r'(?:^|[-_])(research|explore|bulk|batch|survey)(?:$|[-_])')
+          or any(s in RESEARCH_SKILLS for s in skills)):
+        kind = 'research'
+
+    spec = EXECUTOR_SPECIALTIES.get(kind) or EXECUTOR_SPECIALTIES['code']
+    return {
+        'kind': kind,
+        'label': spec['label'],
+        'preferred': list(spec.get('preferred') or []),
+        'capable': list(spec.get('capable') or []),
+        'excludeMaker': bool(spec.get('excludeMaker')),
+        'makerKey': maker_key,
+        'hintOnly': bool(spec.get('hintOnly')),
+        'hint': spec.get('hint'),
+    }
 
 
 def live_queue_rows(runs_root):
@@ -124,33 +250,88 @@ def live_queue_rows(runs_root):
             row = json.loads(Path(entry.path).read_text(encoding='utf-8'))
         except (OSError, ValueError):
             continue
-        if isinstance(row, dict) and row.get('state') in LIVE_STATES:
+        if isinstance(row, dict) and row.get('state') in INFLIGHT_STATES:
             rows.append(row)
     return rows
 
 
-def pick_overflow_candidate(rows, candidate_ok, env=None, exclude_run_id=None):
-    """按当前在途（running + queued）最少选出可用候选；返回 (name_or_None, [(name, reason), ...])。"""
-    active = [r for r in rows if r.get('state') in LIVE_STATES and (not exclude_run_id or r.get('runId') != exclude_run_id)]
-    agy_limit = executor_cap('agy', env)['maxParallel']
-    agy_live = sum(1 for r in active if cap_key_of_model(r.get('model')) == 'agy')
+def inflight_counts(rows, exclude_run_id=None):
+    counts = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if exclude_run_id and r.get('runId') == exclude_run_id:
+            continue
+        state = r.get('state')
+        if state not in INFLIGHT_STATES:
+            continue
+        key = cap_key_of_row(r)
+        if not key:
+            continue
+        entry = counts.setdefault(key, {'running': 0, 'queued': 0, 'inflight': 0})
+        entry[state] += 1
+        entry['inflight'] += 1
+    return counts
+
+
+def pick_overflow_candidate(rows, candidate_ok, *, source_key='neon', task_info=None, env=None, exclude_run_id=None, strict_better_than=None):
+    """先从擅长这类活的执行者里选在途最少的；都满才给其他能做的；全满排到最少者队里。
+    返回 (candidate_name_or_None, reason_tag_or_None, [(candidate_name, reason), ...])。"""
+    info = task_info or classify_task(None)
+    if info.get('hintOnly'):
+        return None, None, [('ui', info.get('hint') or 'UI 任务仅提示不改派')]
+
+    counts = inflight_counts(rows, exclude_run_id=exclude_run_id)
     skipped = []
 
-    def evaluate(names):
+    def evaluate(keys, *, allow_full=False, allow_source=False):
         eligible = []
-        for idx, name in enumerate(names):
-            ok, why = candidate_ok(name)
+        for idx, key in enumerate(keys):
+            cand = CAP_TO_CANDIDATE.get(key)
+            if not cand:
+                continue
+            if not allow_source and key == source_key:
+                continue
+            if info.get('excludeMaker') and info.get('makerKey') and key == info['makerKey']:
+                skipped.append((cand, '与写这单的执行者相同'))
+                continue
+            ok, why = candidate_ok(cand)
             if not ok:
-                skipped.append((name, why or '不可用'))
+                skipped.append((cand, why or '不可用'))
                 continue
-            if name in ('gemini', 'agy-sonnet') and agy_live >= agy_limit:
-                skipped.append((name, f'agy 达到并发上限（{agy_live}/{agy_limit}）'))
+            cnt = counts.get(key, {'running': 0, 'queued': 0, 'inflight': 0})
+            limit = executor_max_inflight(key, env)
+            if not allow_full and cnt['inflight'] >= limit:
+                skipped.append((cand, f'达到在途上限（{cnt["inflight"]}/{limit}）'))
                 continue
-            live_count = sum(1 for r in active if _matches_candidate(name, r.get('model')))
-            running_count = sum(1 for r in active if r.get('state') == 'running' and _matches_candidate(name, r.get('model')))
-            eligible.append((live_count, running_count, idx, name))
+            if strict_better_than is not None and cnt['inflight'] >= strict_better_than:
+                continue
+            eligible.append((cnt['inflight'], cnt['running'], 1 if key == source_key else 0, idx, key, cand))
         eligible.sort()
-        return eligible[0][3] if eligible else None
+        return eligible[0] if eligible else None
 
-    chosen = evaluate(OVERFLOW_PRIMARY) or evaluate(OVERFLOW_FALLBACK)
-    return chosen, skipped
+    preferred = [k for k in info['preferred'] if k in CAP_TO_CANDIDATE]
+    capable = [k for k in info['capable'] if k in CAP_TO_CANDIDATE and k not in preferred]
+    all_capable = preferred + capable
+
+    chosen = None
+    reason_tag = None
+    if preferred:
+        chosen = evaluate(preferred, allow_full=False, allow_source=False)
+        if chosen:
+            reason_tag = '擅长'
+    if not chosen and capable:
+        chosen = evaluate(capable, allow_full=False, allow_source=False)
+        if chosen:
+            reason_tag = '负载'
+    if not chosen and all_capable:
+        chosen = evaluate(all_capable, allow_full=True, allow_source=True)
+        if chosen:
+            key = chosen[4]
+            if key == source_key:
+                return None, None, skipped
+            reason_tag = '擅长' if key in preferred else '负载'
+
+    if not chosen:
+        return None, None, skipped
+    return chosen[5], reason_tag, skipped

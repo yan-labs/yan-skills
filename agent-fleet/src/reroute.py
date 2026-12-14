@@ -48,6 +48,8 @@ def executor_of(model, to=None):
             return 'apily'
         if order.is_kollab_gateway_model(text):
             return 'kollab-gateway'
+        if order.is_agy_claude_model(text):
+            return 'agy-claude'
         return 'gemini-sub'
     found = order.executor_of_route(model)
     if found:
@@ -189,18 +191,23 @@ def decide(run_id, avail=None):
     if not reason:
         cap_key = executor_caps.cap_key_of_model(model)
         cap = executor_caps.executor_cap(cap_key) if cap_key else None
-        if cap and cap.get('overflowReroute') and cap.get('maxQueued') is not None:
+        task_info = executor_caps.classify_task(meta, {'review': row.get('review')})
+        if cap and cap.get('overflowReroute') and not task_info.get('hintOnly'):
             live_rows = executor_caps.live_queue_rows(root)
+            counts = executor_caps.inflight_counts(live_rows)
+            my = counts.get(cap_key, {'running': 0, 'queued': 0, 'inflight': 0})
             same_queued = sorted(
-                [r for r in live_rows if r.get('state') == 'queued' and executor_caps.cap_key_of_model(r.get('model')) == cap_key],
+                [r for r in live_rows if r.get('state') == 'queued' and executor_caps.cap_key_of_row(r) == cap_key],
                 key=lambda r: (float(r.get('createdAt') or 0), str(r.get('runId') or '')),
             )
             pos = next((i for i, r in enumerate(same_queued) if r.get('runId') == run_id), -1)
-            if pos >= cap['maxQueued']:
-                running = sum(1 for r in live_rows if r.get('state') == 'running' and executor_caps.cap_key_of_model(r.get('model')) == cap_key)
-                reason = f'{cap["label"]} 超限（在跑 {running}/{cap["maxParallel"]}、排队 {len(same_queued)}/{cap["maxQueued"]}）'
+            if my['inflight'] > cap['maxInflight'] and my['running'] + pos >= cap['maxInflight']:
+                reason = f'{cap["label"]} 超限（在途 {my["inflight"]}/{cap["maxInflight"]}：在跑 {my["running"]}、排队 {my["queued"]}）'
                 overflow = True
                 cap_label = cap['label']
+                source_cap_key = cap_key
+                source_inflight = my['inflight']
+                overflow_task_info = task_info
     if not reason:
         return None
     result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
@@ -213,18 +220,28 @@ def decide(run_id, avail=None):
     if (root / f'{run_id}.stop').exists():
         return None
     if overflow:
-        name, skipped = executor_caps.pick_overflow_candidate(
+        name, reason_tag, skipped = executor_caps.pick_overflow_candidate(
             live_rows or [],
             lambda n: avail.candidate_ok(n, source),
+            source_key=source_cap_key,
+            task_info=overflow_task_info,
             exclude_run_id=run_id,
+            strict_better_than=source_inflight - 1,
         )
+        if not name:
+            return None
     else:
+        reason_tag = None
         name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
-    result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped]
+    result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped if n in routing.CANDIDATES]
     if name:
         result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
         if overflow and cap_label:
-            result['ledgerNote'] = f'{cap_label} 超限改派到 {result["candidate"]["label"]}'
+            target_label = executor_caps.EXECUTOR_CAPS.get(
+                next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == name), ''),
+                {},
+            ).get('label', result['candidate']['label'])
+            result['ledgerNote'] = f'{cap_label} 超限改派到 {target_label}（原因：{reason_tag or "负载"}）'
     return result
 
 

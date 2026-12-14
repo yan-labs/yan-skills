@@ -123,7 +123,7 @@ export async function runDesktop({ prompt, cwd, reportPath }, driver = desktop) 
   const log = note => appendFileSync(logPath, '[gemini-app] ' + note + '\n');
   const task = { marker: 'Fleet-' + randomUUID(), cid: null };
   const record = finished => writePidRecord(runId, { pid: process.pid, command: processCommand(process.pid),
-    startedAt: new Date(started).toISOString(), model, cwd, logPath, finished, sessionId: task.cid, resumeBlocked: true });
+    startedAt: new Date(started).toISOString(), model, route: model, cwd, logPath, finished, sessionId: task.cid, resumeBlocked: true });
   let stopped = false, error, result, turn = 0;
   const pending = [];
   record(false);

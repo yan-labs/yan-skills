@@ -190,31 +190,43 @@ class QueueReroute(unittest.TestCase):
         marker = json.loads((self.runs / 'run1.auto-fallback').read_text())
         self.assertEqual((marker['state'], marker['kind'], marker['exitCode']), ('finished', 'queue-reroute', 0))
 
-    def test_neon_queue_overflow_reroutes_least_loaded(self):
-        self.set_order(apily='正常', codex='正常', **{'全局': '正常', 'gemini-sub': '正常', 'claude-sub': '正常', 'claude-api': '正常'})
+    def test_neon_queue_overflow_reroutes_by_specialty_and_load(self):
+        self.set_order(apily='正常', codex='正常', grok='正常', **{'全局': '正常', 'gemini-sub': '正常'})
         self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report)}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
-        # 8 running + 5 queued on Neon -> 5th queued (index 4 >= default 4) triggers overflow reroute
-        for i in range(8):
+        # Unified cap=6: 6 running + 1 queued on Neon (inflight=7 > 6) triggers overflow reroute
+        for i in range(6):
             self.queue(f'nr{i}', 'apily-neon', state='running', created=1000 + i)
-        for i in range(5):
-            self.queue(f'nq{i}', 'apily-neon', state='queued', created=2000 + i)
-        # First 4 queued stay on Neon
-        for i in range(4):
-            self.assertIsNone(reroute.decide(f'nq{i}'))
-        # setUp 已放了 1 条 gpt-6.2-sol（codex 负载=1），故最闲的候选依次是 gemini(0) -> sonnet(0) -> astra(1)
-        d1 = reroute.decide('nq4')
+        self.queue('nq0', 'apily-neon', state='queued', created=2000)
+        # setUp placed 1 gpt-6.2-sol (codex=1), so least-loaded coding peers are agy(0) -> grok(0) -> codex(1)
+        d1 = reroute.decide('nq0')
         self.assertIsNotNone(d1)
         self.assertEqual(d1['candidate']['name'], 'gemini')
-        self.assertEqual(d1['ledgerNote'], 'Neon 超限改派到 Gemini（agy）')
+        self.assertEqual(d1['ledgerNote'], 'Neon 超限改派到 agy（原因：负载）')
         self.queue('agy1', 'agy', state='running', created=3000)
-        d2 = reroute.decide('nq4')
-        self.assertEqual(d2['candidate']['name'], 'sonnet')
-        self.assertEqual(d2['ledgerNote'], 'Neon 超限改派到 Claude Sonnet')
-        self.queue('cl1', 'claude-sonnet', state='running', created=3001)
-        d3 = reroute.decide('nq4')
+        d2 = reroute.decide('nq0')
+        self.assertEqual(d2['candidate']['name'], 'grok')
+        self.assertEqual(d2['ledgerNote'], 'Neon 超限改派到 Grok（原因：负载）')
+        # Specialty: review prefers Codex even though codex=1 vs grok=0
+        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon'}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        d3 = reroute.decide('nq0')
         self.assertEqual(d3['candidate']['name'], 'astra')
-        self.assertEqual(d3['ledgerNote'], 'Neon 超限改派到 GPT Astra')
+        self.assertEqual(d3['ledgerNote'], 'Neon 超限改派到 Codex（原因：擅长）')
+
+    def test_agy_claude_third_party_pool_isolated_from_gemini_sub(self):
+        self.set_order(**{'agy-claude': '停用', 'gemini-sub': '正常', 'apily': '正常', '全局': '正常'})
+        self.queue('run1', 'agy:gemini-4-carbon-medium')
+        self.meta = {'to': 'gemini', 'model': 'agy-carbon', 'name': 'job', 'report': str(self.report)}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        self.assertIsNone(reroute.decide('run1'))
+        self.queue('run1', 'agy:claude-sonnet-5-5-high')
+        self.meta = {'to': 'gemini', 'model': 'agy-sonnet', 'name': 'job', 'report': str(self.report)}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        d = reroute.decide('run1')
+        self.assertIsNotNone(d)
+        self.assertEqual(d['source'], 'agy-claude')
+        self.assertEqual(d['candidate']['name'], 'gemini')
 
     def test_scan_lists_stale_and_blocked(self):
         self.queue('old', 'agy', created=time.time() * 1000 - 20 * 60_000)

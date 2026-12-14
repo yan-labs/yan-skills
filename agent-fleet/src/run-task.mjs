@@ -159,6 +159,7 @@ export async function runTask({ handoff = false, friendlyModel, prompt, cwd, con
     pid: process.pid,
     ppid: process.ppid,
     model: friendlyModel,
+    route: friendlyModel,
     cwd,
     startedAt: new Date(startedAt).toISOString(),
     logPath: output.logPath,
@@ -509,8 +510,8 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   };
   const providerRequestCount = () => bridge ? bridge.getMessageRequests() : assistantTurnMessages + syntheticErrors;
   let reportedSessionId = null;
-  if ((resumedFrom || resume) && process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
-    process.send?.({ sdkMetadata: { ...(resumedFrom ? { resumedFrom } : {}), ...(resume ? { sessionId: resume } : {}) } });
+  if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
+    process.send?.({ sdkMetadata: { route: friendlyModel, ...(resumedFrom ? { resumedFrom } : {}), ...(resume ? { sessionId: resume } : {}) } });
     if (resume) reportedSessionId = resume;
   }
   let parkEntry = null;
