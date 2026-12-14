@@ -190,6 +190,62 @@ class QueueReroute(unittest.TestCase):
         marker = json.loads((self.runs / 'run1.auto-fallback').read_text())
         self.assertEqual((marker['state'], marker['kind'], marker['exitCode']), ('finished', 'queue-reroute', 0))
 
+    def test_neon_queue_overflow_reroutes_by_specialty_and_load(self):
+        self.set_order(apily='正常', codex='正常', grok='正常', **{'全局': '正常', 'gemini-sub': '正常'})
+        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report)}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        # Unified cap=6: 6 running + 1 queued on Neon (inflight=7 > 6) triggers overflow reroute
+        for i in range(6):
+            self.queue(f'nr{i}', 'apily-neon', state='running', created=1000 + i)
+        self.queue('nq0', 'apily-neon', state='queued', created=2000)
+        # setUp placed 1 gpt-6.2-sol (codex=1), so least-loaded coding peers are agy(0) -> codex(1); Grok is NOT capable for code
+        d1 = reroute.decide('nq0')
+        self.assertIsNotNone(d1)
+        self.assertEqual(d1['candidate']['name'], 'gemini')
+        self.assertEqual(d1['ledgerNote'], 'Neon 超限改派到 agy（原因：负载）')
+        self.queue('agy1', 'agy', state='running', created=3000)
+        d2 = reroute.decide('nq0')
+        self.assertEqual(d2['candidate']['name'], 'astra')
+        self.assertEqual(d2['ledgerNote'], 'Neon 超限改派到 Codex（原因：负载）')
+        # Specialty: review prefers Codex
+        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon'}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        d3 = reroute.decide('nq0')
+        self.assertEqual(d3['candidate']['name'], 'astra')
+        self.assertEqual(d3['ledgerNote'], 'Neon 超限改派到 Codex（原因：擅长）')
+        # All 3 non-media executors full (codex=6, agy=6, neon=7) while Grok=0 -> stay queued, NEVER overflow to Grok
+        for i in range(5):
+            self.queue(f'cx{i}', 'gpt-6.3-astra', state='running', created=4000 + i)
+            self.queue(f'ag{i}', 'agy', state='running', created=5000 + i)
+        for kind_meta in (
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'code'},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'copy'},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'research'},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon'},
+        ):
+            self.brief.with_suffix('.json').write_text(json.dumps(kind_meta))
+            self.assertIsNone(reroute.decide('nq0'))
+        # Media still routes to Grok when Neon is full
+        self.brief.with_suffix('.json').write_text(json.dumps({'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'media'}))
+        d_media = reroute.decide('nq0')
+        self.assertIsNotNone(d_media)
+        self.assertEqual(d_media['candidate']['name'], 'grok')
+        self.assertEqual(d_media['ledgerNote'], 'Neon 超限改派到 Grok（原因：擅长）')
+
+    def test_agy_claude_third_party_pool_isolated_from_gemini_sub(self):
+        self.set_order(**{'agy-claude': '停用', 'gemini-sub': '正常', 'apily': '正常', '全局': '正常'})
+        self.queue('run1', 'agy:gemini-4-carbon-medium')
+        self.meta = {'to': 'gemini', 'model': 'agy-carbon', 'name': 'job', 'report': str(self.report)}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        self.assertIsNone(reroute.decide('run1'))
+        self.queue('run1', 'agy:claude-sonnet-5-5-high')
+        self.meta = {'to': 'gemini', 'model': 'agy-sonnet', 'name': 'job', 'report': str(self.report)}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        d = reroute.decide('run1')
+        self.assertIsNotNone(d)
+        self.assertEqual(d['source'], 'agy-claude')
+        self.assertEqual(d['candidate']['name'], 'gemini')
+
     def test_scan_lists_stale_and_blocked(self):
         self.queue('old', 'agy', created=time.time() * 1000 - 20 * 60_000)
         rows = {r['runId']: r for r in reroute.scan()}

@@ -6,7 +6,7 @@
 
 按 `~/.agent-fleet/README.md`「派单分工」选执行者。显式通道用 `--to`，命令默认行为见[执行者参数](executors.md#省略执行者参数时)。关联前端单用 `--brief-from <前端单名>`，复核用 `--auth review --action 只读`，调档用 `--risk high|normal`。
 
-档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 走 Claude 用 `--model agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；显式 `--to gpt` 默认最新 Astra `high`，可用 `--terra`（`xhigh`）或 `--sol`（`high`），fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。
+档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 显式点名用 `--model agy-carbon|agy-neon|agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；`--to gpt` 默认最新 Astra `high`，可用 `--terra`/`--sol`，fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。
 
 ## 授权与动作
 
@@ -49,7 +49,7 @@ BRIEF
 
 ## 无拦截原则与脱敏
 
-- **调遣令与兼容参数**：`停用`/`省着用` 只用于自动选人跳过与打一行提示；显式点名谁就派谁。`apily` 通道与 `gemini`/`gemini-sub` 独立。`--override-order`、`--no-lint`、`--force`、`--no-ambition` 仅保留为无操作兼容参数（`--no-ambition` 不再豁免许愿块与前置四步）。
+- **调遣令与兼容参数**：点名「停用」通道不拦截，按 `src/executor-caps.json` 直接改派并记台账（`--override-order` 保留原通道）；`省着用` 只打提示。`apily` 与 `gemini-sub` 独立。`--no-lint`/`--force`/`--no-ambition` 为无操作兼容参数。
 - **无 brief 预检拦截**：缺分支/仓库/可写路径、动作与授权组合、续做节、叫停语等一律不拦；检测到疑似密钥字面量会在派发前自动替换为 `[REDACTED]` 并打一行提示。仅真正跑不起来的 CLI 参数错误（如未知授权块、无效任务名、`--body` 传非文件、同名 brief/报告已占用）会报错退出并给出修正命令。
 
 ## 工作树、重派与续做

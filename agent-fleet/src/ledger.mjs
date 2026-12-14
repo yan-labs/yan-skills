@@ -399,8 +399,15 @@ function resolvePromptTemplate(rec, brief, meta) {
 }
 
 function resolveReroute(rec, brief, meta, prev, executor) {
-  const explicit = rec.reroute ?? brief.reroute ?? meta.reroute_reason;
-  if (explicit) return safeTag(explicit, 64);
+  const rawReroute = rec.rerouteReason
+    ?? (typeof rec.reroute === 'string'
+      ? rec.reroute
+      : (rec.reroute && typeof rec.reroute === 'object'
+        ? (rec.reroute.ledgerNote ?? (rec.reroute.candidate?.label ? `排队改道→${rec.reroute.candidate.label}` : null))
+        : null))
+    ?? brief.reroute
+    ?? meta.reroute_reason;
+  if (rawReroute) return safeTag(rawReroute, 64);
   if (meta.fallback_deviation) return 'quota-fallback';
   if (rec.fallbackWarning) return 'env-fallback';
   if (prev && prev.executor && prev.executor !== executor) {

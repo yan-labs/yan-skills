@@ -42,7 +42,7 @@ const cleanEnv = (extra = {}) => {
     FLEET_LINE: 'test-line',
     ...extra,
   };
-  for (const k of ['FLEET_DETACHED_RUN_ID', 'FLEET_DETACHED_BATCH', 'FLEET_SLOT_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_AGY_MAX_PARALLEL', 'FLEET_AGY_MODEL', 'FLEET_CODE_CAPACITY', 'FLEET_LIGHT_CAPACITY', 'FLEET_SLOT_CAPACITY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']) {
+  for (const k of ['FLEET_DETACHED_RUN_ID', 'FLEET_DETACHED_BATCH', 'FLEET_SLOT_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_AGY_MAX_INFLIGHT', 'FLEET_AGY_MAX_PARALLEL', 'FLEET_AGY_MODEL', 'FLEET_CODE_CAPACITY', 'FLEET_LIGHT_CAPACITY', 'FLEET_SLOT_CAPACITY', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT']) {
     if (!(k in extra)) delete env[k];
   }
   return env;
@@ -60,25 +60,26 @@ async function waitFor(fn, timeoutMs = 15000) {
 }
 
 try {
-  // 1. 默认并发上限为 20，且多席位锁真能同时跑 20 单（用文件屏障证明 20 个进程同时持有席位）
-  assert.equal(DEFAULT_AGY_MAX_PARALLEL, 20);
-  assert.equal(agyMaxParallel({}), 20);
-  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '' }), 20);
-  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: 'invalid' }), 20);
-  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '6' }), 6);
+  // 1. 默认在途上限为 6（统一上限表），且多席位锁真能同时跑 6 单（用文件屏障证明 6 个进程同时持有席位）
+  assert.equal(DEFAULT_AGY_MAX_PARALLEL, 6);
+  assert.equal(agyMaxParallel({}), 6);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '' }), 6);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: 'invalid' }), 6);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_PARALLEL: '4' }), 4);
+  assert.equal(agyMaxParallel({ FLEET_AGY_MAX_INFLIGHT: '5' }), 5);
 
   writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
-  const barrierDir = join(scratch, 'barrier20');
+  const barrierDir = join(scratch, 'barrier6');
   mkdirSync(barrierDir, { recursive: true });
-  const agyBarrier = join(scratch, 'agy-barrier20');
+  const agyBarrier = join(scratch, 'agy-barrier6');
   writeFileSync(agyBarrier, `#!/bin/sh
 if [ "$1" = conversations ]; then printf 'ID  SIZE\\n'; exit 0; fi
 touch "${barrierDir}/$$"
 i=0
 while [ $i -lt 200 ]; do
   n=$(ls -1 "${barrierDir}" | wc -l | tr -d ' ')
-  if [ "$n" -ge 20 ]; then
-    printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000020","status":"SUCCESS","response":"parallel-20-ok"}}\\n'
+  if [ "$n" -ge 6 ]; then
+    printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-000000000006","status":"SUCCESS","response":"parallel-6-ok"}}\\n'
     exit 0
   fi
   sleep 0.05
@@ -94,6 +95,7 @@ exit 1
   const savedRuns = process.env.AGENT_FLEET_RUNS_DIR;
   const savedBin = process.env.FLEET_AGY_BIN;
   const savedMax = process.env.FLEET_AGY_MAX_PARALLEL;
+  const savedInflight = process.env.FLEET_AGY_MAX_INFLIGHT;
   const savedModel = process.env.FLEET_AGY_MODEL;
   try {
     process.env.TMPDIR = lockTmp;
@@ -101,26 +103,29 @@ exit 1
     process.env.AGENT_FLEET_RUNS_DIR = runs;
     process.env.FLEET_AGY_BIN = agyBarrier;
     delete process.env.FLEET_AGY_MAX_PARALLEL;
+    delete process.env.FLEET_AGY_MAX_INFLIGHT;
     delete process.env.FLEET_AGY_MODEL;
-    const results20 = await Promise.all(Array.from({ length: 20 }, (_, idx) => runAgy({
+    const results6 = await Promise.all(Array.from({ length: 6 }, (_, idx) => runAgy({
       prompt: `parallel-${idx}`,
       cwd: scratch,
       agent: true,
     })));
-    assert.equal(results20.every(r => r?.ok && r.result === 'parallel-20-ok'), true, '默认 20 席位应全部同时进入并完成');
+    assert.equal(results6.every(r => r?.ok && r.result === 'parallel-6-ok'), true, '默认 6 席位应全部同时进入并完成');
     const lockFiles = readdirSync(lockTmp).filter(f => /^fleet-agy(?:-\d+)?\.lock$/.test(f)).sort();
-    assert.equal(lockFiles.length, 20, `应创建 20 个独立席位锁文件，实际: ${lockFiles.join(', ')}`);
+    assert.equal(lockFiles.length, 6, `应创建 6 个独立席位锁文件，实际: ${lockFiles.join(', ')}`);
   } finally {
     if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
     if (savedOrder === undefined) delete process.env.AGENT_FLEET_ORDER_FILE; else process.env.AGENT_FLEET_ORDER_FILE = savedOrder;
     if (savedRuns === undefined) delete process.env.AGENT_FLEET_RUNS_DIR; else process.env.AGENT_FLEET_RUNS_DIR = savedRuns;
     if (savedBin === undefined) delete process.env.FLEET_AGY_BIN; else process.env.FLEET_AGY_BIN = savedBin;
     if (savedMax === undefined) delete process.env.FLEET_AGY_MAX_PARALLEL; else process.env.FLEET_AGY_MAX_PARALLEL = savedMax;
+    if (savedInflight === undefined) delete process.env.FLEET_AGY_MAX_INFLIGHT; else process.env.FLEET_AGY_MAX_INFLIGHT = savedInflight;
     if (savedModel === undefined) delete process.env.FLEET_AGY_MODEL; else process.env.FLEET_AGY_MODEL = savedModel;
   }
-  console.log('PASS - agy 默认并发上限 20（20 单同时过屏障、20 个席位锁）');
+  console.log('PASS - agy 默认在途上限 6（6 单同时过屏障、6 个席位锁）');
 
-  // 2. 席位满时排队明确提示 + fleet status 清楚显示 queued 及原因，释放后自动执行
+  // 2. 席位满且其余停用时排队不拦截，fleet status 清楚显示 queued，释放后自动执行
+  writeOrder([['gemini-sub', '正常'], ['apily', '停用'], ['codex', '停用'], ['grok', '停用']]);
   const queueTmp = join(scratch, 'tmp-queue');
   const queueRuns = join(scratch, 'runs-queue');
   const releaseGate = join(scratch, 'release-gate');
@@ -141,7 +146,7 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
     TMPDIR: queueTmp,
     AGENT_FLEET_RUNS_DIR: queueRuns,
     FLEET_AGY_BIN: agyGate,
-    FLEET_AGY_MAX_PARALLEL: '2',
+    FLEET_AGY_MAX_INFLIGHT: '2',
     FLEET_CODE_CAPACITY: '10',
   });
   const launchQueueTask = name => {
@@ -155,24 +160,18 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   };
   const qIds = [launchQueueTask('agy-q1'), launchQueueTask('agy-q2'), launchQueueTask('agy-q3')];
   await waitFor(() => readdirSync(activeDir).length >= 2);
-  // 等待第 3 单落盘 agyQueue.waiting = true
   const statusJson = await waitFor(() => {
     const r = spawnSync(process.execPath, [cli, 'status', '--running', '--json', '--fresh'], { env: qEnv, encoding: 'utf8', timeout: 20000 });
     if (r.status !== 0) return null;
     const rows = JSON.parse(r.stdout);
-    const queued = rows.filter(x => x.state === 'queued' && x.agyQueue?.waiting);
+    const queued = rows.filter(x => x.state === 'queued');
     const running = rows.filter(x => x.state === 'running');
     return queued.length === 1 && running.length === 2 ? rows : null;
   });
   const queuedRow = statusJson.find(x => x.state === 'queued');
-  assert.equal(queuedRow.agyQueue.limit, 2);
-  const statusHuman = spawnSync(process.execPath, [cli, 'status', '--running', '--fresh'], { env: qEnv, encoding: 'utf8', timeout: 20000 });
-  assert.equal(statusHuman.status, 0, statusHuman.stderr);
-  assert.match(statusHuman.stdout, /queued[^\n]*排队=agy席位满\(2\/2\)/, statusHuman.stdout);
+  assert.equal(queuedRow.model, 'agy');
   const queuedLog = readFileSync(join(queueRuns, `${queuedRow.runId}.log`), 'utf8');
-  assert.match(queuedLog, /席位已满（2\/2），排队等待空闲席位/);
   assert.match(queuedLog, /"method":"fleet\/queued"/);
-  assert.doesNotMatch(queuedLog, /__FLEET_AGY_SEAT__/);
 
   // 放行，3 单全部应完成
   writeFileSync(releaseGate, 'go');
@@ -181,8 +180,8 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
     assert.equal(w.status, 0, `wait ${id}: ${w.stderr}\n${w.stdout}`);
   }
   const doneLog = readFileSync(join(queueRuns, `${queuedRow.runId}.log`), 'utf8');
-  assert.match(doneLog, /已取得席位 #\d\/2（排队 /);
-  console.log('PASS - 席位满排队提示、fleet status 显示 queued 及原因、释放后自动恢复执行');
+  assert.match(doneLog, /"method":"fleet\/wake"/);
+  console.log('PASS - agy 在途满且其余停用时排队不拦截、fleet status 显示 queued、释放后自动恢复执行');
 
   // 3. 额度用尽模拟 + 自动选人全路径（不点名 / --for / --scene snapshot-patrol / --stage brief / fleet code）
   const agyQuotaErr = join(scratch, 'agy-quota-err');
@@ -362,7 +361,14 @@ fi
   }
   console.log('PASS - 空闲无输出超时（持续有输出长单不被杀、静默才超时、排队期间不计空闲超时）');
 
-  // 5. agy Claude Sonnet / Opus 路由与简写
+  // 5. agy Carbon / Neon / Claude Sonnet / Opus 路由与简写
+  assert.equal(resolveAgyModel('agy-carbon'), 'gemini-4-carbon-medium');
+  assert.equal(resolveAgyModel('agy-carbon', 'low'), 'gemini-4-carbon-low');
+  assert.equal(resolveAgyModel('agy-carbon', 'high'), 'gemini-4-carbon-high');
+  assert.equal(resolveAgyModel('agy-carbon', 'xhigh'), 'gemini-4-carbon-high');
+  assert.equal(resolveAgyModel('agy-neon'), 'gemini-4-neon-high');
+  assert.equal(resolveAgyModel('agy-neon', 'xhigh'), 'gemini-4-neon-xhigh');
+  assert.equal(resolveAgyModel('gemini-4-carbon-medium'), 'gemini-4-carbon-medium');
   assert.equal(resolveAgyModel('agy-sonnet'), 'claude-sonnet-5-5-high');
   assert.equal(resolveAgyModel('agy-sonnet', 'low'), 'claude-sonnet-5-5-low');
   assert.equal(resolveAgyModel('agy-opus'), 'claude-opus-5-5-high');
@@ -372,8 +378,15 @@ fi
   assert.equal(resolveAgyModel('gemini-4-neon'), null);
   assert.equal(executorOf('agy:claude-sonnet-5-5-high'), 'gemini-sub');
   assert.equal(executorOf('agy:claude-opus-5-5-high'), 'gemini-sub');
+  assert.equal(executorOf('agy:gemini-4-carbon-medium'), 'gemini-sub');
 
   writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
+  const goCarbon = go(['new', 'agy-c', '--model', 'agy-carbon', '--auth', 'review', '--action', '只读', '--goal', '用 agy Carbon', '--dry-run']);
+  assert.equal(goCarbon.status, 0, goCarbon.stderr);
+  assert.match(goCarbon.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model gemini-4-carbon-medium$/m);
+  const goNeonExplicit = go(['new', 'agy-n', '--model', 'agy-neon', '--xhigh', '--auth', 'review', '--action', '只读', '--goal', '显式 agy Neon', '--dry-run']);
+  assert.equal(goNeonExplicit.status, 0, goNeonExplicit.stderr);
+  assert.match(goNeonExplicit.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model gemini-4-neon-xhigh$/m);
   const goSonnet = go(['new', 'claude-s', '--to', 'gemini', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', '用 agy Sonnet', '--dry-run']);
   assert.equal(goSonnet.status, 0, goSonnet.stderr);
   assert.match(goSonnet.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model claude-sonnet-5-5-high$/m);
@@ -448,7 +461,40 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   } finally {
     await mockAnthropic.close();
   }
-  console.log('PASS - agy Claude Sonnet/Opus 路由与 --to claude --tier opus/sonnet 官方 SDK 工具链路回归');
+  console.log('PASS - agy Carbon/Neon/Claude 路由与 --to claude --tier opus/sonnet 官方 SDK 工具链路回归');
+
+  // 7. agy 两个额度池分开：模拟 Claude 池 429 "Third-party quota reached"，只停用 agy-claude，agy 默认 Gemini 路由照常自动选中
+  writeOrder([['gemini-sub', '正常'], ['agy-claude', '正常'], ['apily', '正常'], ['codex', '正常']]);
+  const agyThirdParty429 = join(scratch, 'agy-third-party-429');
+  writeFileSync(agyThirdParty429, `#!/bin/sh
+if [ "$1" = conversations ]; then printf 'ID  SIZE\\n'; exit 0; fi
+printf '%s\\n' 'error: RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 63h28m56s.' 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 63h28m56s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":false}' >&2
+exit 1
+`);
+  chmodSync(agyThirdParty429, 0o755);
+  const tpRuns = join(scratch, 'runs-third-party-429');
+  mkdirSync(tpRuns, { recursive: true });
+  const tpFail = spawnSync(process.execPath, [cli, 'copy', '触发第三方池 429', '--model', 'agy-sonnet', '--attach', '--cwd', scratch], {
+    env: cleanEnv({ AGENT_FLEET_RUNS_DIR: tpRuns, FLEET_AGY_BIN: agyThirdParty429 }),
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(tpFail.status, 1);
+  const orderAfterTp = readFileSync(orderFile, 'utf8');
+  assert.match(orderAfterTp, /\| agy-claude \| 停用 \|.*Third-party quota reached/, orderAfterTp);
+  assert.match(orderAfterTp, /\| gemini-sub \| 正常 \|/, `Third-party 429 绝不得停用 gemini-sub:\n${orderAfterTp}`);
+
+  // 此时不点名派单仍自动选中 agy（Gemini 池），且 --model agy-carbon 照常无停用警告，--model agy-sonnet 提示 agy-claude 停用
+  const autoAfterTp = go(['new', 'auto-after-tp429', '--goal', '验证第三方池 429 不影响默认 Gemini 路由', '--dry-run']);
+  assert.equal(autoAfterTp.status, 0, autoAfterTp.stderr);
+  assert.match(autoAfterTp.stderr, /自动选 Gemini（agy）/, autoAfterTp.stderr);
+  const carbonAfterTp = go(['new', 'carbon-after-tp429', '--model', 'agy-carbon', '--auth', 'review', '--action', '只读', '--goal', 'Carbon 照常', '--dry-run']);
+  assert.equal(carbonAfterTp.status, 0, carbonAfterTp.stderr);
+  assert.doesNotMatch(carbonAfterTp.stderr, /停用/, carbonAfterTp.stderr);
+  const sonnetAfterTp = go(['new', 'sonnet-after-tp429', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', 'Sonnet 自动改派', '--dry-run']);
+  assert.equal(sonnetAfterTp.status, 0, sonnetAfterTp.stderr);
+  assert.match(sonnetAfterTp.stderr, /提示：agy-claude 已停用，改派到 (?:Codex|Neon|agy)/, sonnetAfterTp.stderr);
+  console.log('PASS - agy 双额度池隔离（Third-party 429 只停用 agy-claude，默认 agy Gemini 与 agy-carbon 照常选中）');
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

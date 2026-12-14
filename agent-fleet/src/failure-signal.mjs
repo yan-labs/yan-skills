@@ -22,6 +22,7 @@ export const FAILURE_CODES = Object.freeze([
   'zombie',
   'quota',
   'capacity',
+  'channel-unavailable',
   'auth',
   'env-location',
   'env-tool',
@@ -63,7 +64,7 @@ export function categoryForCode(code) {
   const c = String(code || '').trim();
   if (c === 'program-bug' || c === 'zombie') return 'program-bug';
   if (c === 'quota' || c === 'capacity') return 'quota';
-  if (c === 'auth') return 'auth';
+  if (c === 'auth' || c === 'channel-unavailable') return 'auth';
   if (c === 'env-tool' || c === 'env-location' || c === 'network' || c === 'timeout' || c === 'output-limit') return 'env-tool';
   if (c === 'external-wait') return 'external-wait';
   if (c === 'brief-unclear') return 'brief-unclear';
@@ -78,7 +79,7 @@ export function legacyFailureForCode(code) {
   if (c === 'zombie') return 'zombie';
   if (c === 'quota') return 'quota';
   if (c === 'capacity') return 'capacity';
-  if (c === 'auth' || c === 'network' || c === 'timeout') return 'auth-gateway';
+  if (c === 'auth' || c === 'channel-unavailable' || c === 'network' || c === 'timeout') return 'auth-gateway';
   if (c === 'stopped') return 'stopped';
   if (CAPABILITY_CODES.has(c)) return 'capability';
   return 'unknown';
@@ -169,6 +170,7 @@ const MACHINE_CAPACITY_CODES = new Set([
   'overloaded_error',
   'at_capacity',
 ]);
+const MACHINE_CHANNEL_UNAVAILABLE_CODES = new Set(['model_not_found']);
 const MACHINE_AUTH_CODES = new Set([
   'invalid_api_key',
   'authentication_error',
@@ -200,6 +202,7 @@ export function classifyMachineError({ httpStatus, errorObject, errCode, errorIn
   if (lowerCodes.some(c => MACHINE_REFUSAL_CODES.has(c))) return 'refusal';
   if (lowerCodes.some(c => MACHINE_QUOTA_CODES.has(c))) return 'quota';
   if (lowerCodes.some(c => MACHINE_CAPACITY_CODES.has(c))) return 'capacity';
+  if (lowerCodes.some(c => MACHINE_CHANNEL_UNAVAILABLE_CODES.has(c))) return 'channel-unavailable';
   if (lowerCodes.some(c => MACHINE_AUTH_CODES.has(c))) return 'auth';
   if (codes.some(c => MACHINE_TIMEOUT_CODES.has(c))) return 'timeout';
   if (codes.some(c => MACHINE_NETWORK_CODES.has(c))) return 'network';
@@ -336,6 +339,7 @@ const RUNNER_QUOTA_RE = new RegExp(
 const RUNNER_CAPACITY_RE = /at capacity|(?:status|http|code|rejected|error)[:(\s"']{0,6}429\b|\b429\s+too many|rate.?limit|concurrent request|overloaded|too many requests/i;
 const RUNNER_TIMEOUT_RE = /\b(?:ETIMEDOUT|ESOCKETTIMEDOUT|504)\b|timed?\s*out|timeout|超时/i;
 const RUNNER_NETWORK_RE = /\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|502|503)\b|fetch failed|\bssl\b|\btls\b|certificate|hostname mismatch|network error|socket hang up|connection reset|connection dropped|workspace routing discovery failed|responseStreamDisconnected|stream disconnected|(?::\s*|\bunexpected\s+)EOF\b/i;
+const RUNNER_CHANNEL_UNAVAILABLE_RE = /issue with the selected model|may not exist or you may not have access|does not exist or you do not have access|\bmodel_not_found\b|you do not have access to (?:this |the )?model/i;
 const RUNNER_AUTH_RE = /(?:status|http|code|error)[:(\s"']{0,6}(?:401|403)\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|authentication|not logged in|login (?:required|expired)|登录失效|鉴权|failed to refresh|not scoped to a workspace|unrecognized_model|unsupported_role|API_KEY 未配置|缺少.*凭据/i;
 const RUNNER_ENV_TOOL_RE = /\b(?:ENOENT|ENOSPC|EADDRINUSE|EACCES)\b|command not found|not found in PATH|GCP workspace execution unavailable|worktree 已移除|docker daemon/i;
 const RUNNER_REFUSAL_RE = /content[_ ]policy|safety[_ ]filter|policy violation|\brefusal\b/i;
@@ -420,6 +424,9 @@ export function classifyRunnerErrorChannel({
     }
     if (RUNNER_NETWORK_RE.test(combined)) {
       return makeFailureSignal({ code: 'network', raw, source, httpStatus });
+    }
+    if (RUNNER_CHANNEL_UNAVAILABLE_RE.test(combined)) {
+      return makeFailureSignal({ code: 'channel-unavailable', raw, source, httpStatus });
     }
     if (RUNNER_AUTH_RE.test(combined)) {
       return makeFailureSignal({ code: 'auth', raw, source, httpStatus });

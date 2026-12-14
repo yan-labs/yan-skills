@@ -17,13 +17,14 @@ import sys
 import time
 
 from codex_quota import parse_instant, read_credits, read_quota
+import executor_caps
 import order
 import routing
 
 # 同一执行者最近这么多张终态单都报额度、402 或鉴权失败，视为不可用。
 RECENT_FAILS = 2
 RECENT_WINDOW_S = 6 * 3600
-FAIL_CODES = ('quota', 'auth')
+FAIL_CODES = ('quota', 'auth', 'channel-unavailable')
 QUEUE_STALE_MS = 15 * 60_000
 
 
@@ -47,6 +48,8 @@ def executor_of(model, to=None):
             return 'apily'
         if order.is_kollab_gateway_model(text):
             return 'kollab-gateway'
+        if order.is_agy_claude_model(text):
+            return 'agy-claude'
         return 'gemini-sub'
     found = order.executor_of_route(model)
     if found:
@@ -168,8 +171,8 @@ def chain_for(meta):
 
 
 def decide(run_id, avail=None):
-    """返回 {source, reason, candidate, ...}；排队中但执行者可用、或不是 fleet-go 派的单返回 None。
-    执行者不可用但没有可用候选时 candidate 为 None（交巡检报出）。"""
+    """返回 {source, reason, candidate, ...}；排队中但执行者可用且未超限时返回 None。
+    执行者不可用或 Neon 排队超限但没有可用候选时 candidate 为 None（交巡检报出）。"""
     root = runs_root()
     row = read(root / f'{run_id}.queue.json')
     if not row or row.get('state') != 'queued':
@@ -178,9 +181,33 @@ def decide(run_id, avail=None):
     brief = row.get('briefPath') or rec.get('briefPath')
     meta = read(Path(brief).with_suffix('.json')) if brief else None
     to = (meta or {}).get('to')
-    source = executor_of(row.get('model') or rec.get('model'), to)
+    model = row.get('model') or rec.get('model')
+    source = executor_of(model, to)
     avail = avail or Availability(root)
     reason = avail.blocked(source)
+    overflow = False
+    cap_label = None
+    live_rows = None
+    if not reason:
+        cap_key = executor_caps.cap_key_of_model(model)
+        cap = executor_caps.executor_cap(cap_key) if cap_key else None
+        task_info = executor_caps.classify_task(meta, {'review': row.get('review')})
+        if cap and cap.get('overflowReroute') and not task_info.get('hintOnly'):
+            live_rows = executor_caps.live_queue_rows(root)
+            counts = executor_caps.inflight_counts(live_rows)
+            my = counts.get(cap_key, {'running': 0, 'queued': 0, 'inflight': 0})
+            same_queued = sorted(
+                [r for r in live_rows if r.get('state') == 'queued' and executor_caps.cap_key_of_row(r) == cap_key],
+                key=lambda r: (float(r.get('createdAt') or 0), str(r.get('runId') or '')),
+            )
+            pos = next((i for i, r in enumerate(same_queued) if r.get('runId') == run_id), -1)
+            if my['inflight'] > cap['maxInflight'] and my['running'] + pos >= cap['maxInflight']:
+                reason = f'{cap["label"]} 超限（在途 {my["inflight"]}/{cap["maxInflight"]}：在跑 {my["running"]}、排队 {my["queued"]}）'
+                overflow = True
+                cap_label = cap['label']
+                source_cap_key = cap_key
+                source_inflight = my['inflight']
+                overflow_task_info = task_info
     if not reason:
         return None
     result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
@@ -192,10 +219,42 @@ def decide(run_id, avail=None):
         return result
     if (root / f'{run_id}.stop').exists():
         return None
-    name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
-    result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped]
+    if overflow:
+        name, reason_tag, skipped = executor_caps.pick_overflow_candidate(
+            live_rows or [],
+            lambda n: avail.candidate_ok(n, source),
+            source_key=source_cap_key,
+            task_info=overflow_task_info,
+            exclude_run_id=run_id,
+            strict_better_than=source_inflight - 1,
+        )
+        if not name:
+            return None
+    else:
+        reason_tag = None
+        task_info = executor_caps.classify_task(meta, {'review': row.get('review')})
+        if task_info.get('kind') == 'review':
+            live_rows = executor_caps.live_queue_rows(root)
+            name, reason_tag, skipped = executor_caps.pick_disabled_candidate(
+                live_rows,
+                lambda n: avail.candidate_ok(n, source),
+                source_channel=source,
+                task_info=task_info,
+                exclude_run_id=run_id,
+            )
+        else:
+            name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
+    result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped if n in routing.CANDIDATES]
     if name:
         result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
+        target_label = executor_caps.EXECUTOR_CAPS.get(
+            next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == name), ''),
+            {},
+        ).get('label', result['candidate']['label'])
+        if overflow and cap_label:
+            result['ledgerNote'] = f'{cap_label} 超限改派到 {target_label}（原因：{reason_tag or "负载"}）'
+        elif reason_tag:
+            result['ledgerNote'] = f'{source} 已停用，改派到 {target_label}（原因：{reason_tag}）'
     return result
 
 
@@ -274,8 +333,10 @@ def handoff(run_id):
         insert_line(brief, line)
         env = dict(os.environ)
         for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE',
-                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_AUTO_FALLBACK_SOURCE'):
+                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_AUTO_FALLBACK_SOURCE', 'FLEET_REROUTE_REASON'):
             env.pop(key, None)
+        if decision.get('ledgerNote'):
+            env['FLEET_REROUTE_REASON'] = str(decision['ledgerNote'])
         started = int(time.time() * 1000)
         proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)
         # 记下新 runId，方便 fleet status / 报告追溯；只在启动后短时间内找，不长轮询。

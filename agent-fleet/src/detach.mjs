@@ -18,10 +18,11 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
 import { findArchivedFile } from './runs-archive.mjs';
-import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
+import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord, patchPidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
-import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { registerAndAdmit, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { rewriteArgsForCandidate } from './executor-caps.mjs';
 import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
 import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
@@ -160,7 +161,7 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   }
   const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, dispatchAttempt: process.env.FLEET_DISPATCH_ATTEMPT || null, detach: true, runId, status: 'running', pid: null, childPid: null,
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
-    exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
+    exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, route: model ?? null, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
     ...(resumedFrom ? { resumedFrom } : {}),
     ...(args.includes('--handoff') ? { handoffOnly: true } : {}),
     ...(args.includes('--resume-session') ? { sessionId: args[args.indexOf('--resume-session') + 1] } : {}),
@@ -415,16 +416,38 @@ export async function supervise(cli) {
   };
   timer = setInterval(() => { try { sampleExternal(); } catch (error) { console.error(`[监督] ${error.message}`); } beat(); }, 30_000);
   try {
-    writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, cwd: rec.cwd,
+    writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, route: rec.route ?? rec.model ?? null, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
     const warnings = [];
-    await registerQueue(rec, warning => warnings.push(redactEvidence(warning)));
+    const rewritableCommands = new Set(['code', 'copy', 'bulk', 'sonnet', 'opus', 'haiku', 'fable', 'grok-cli', 'openai']);
+    const { admitted, rerouted } = await registerAndAdmit(rec, {
+      warn: warning => warnings.push(redactEvidence(warning)),
+      allowOverflowReroute: !rec.resumedFrom && !rec.autoFallbackFrom && !payload.args.includes('--resume-session') && rewritableCommands.has(payload.args[0]),
+    });
+    if (rerouted) {
+      const rewritten = rewriteArgsForCandidate(payload.args, rerouted.candidate);
+      payload.args = rewritten.args;
+      rec.model = rewritten.model;
+      rec.route = rewritten.route ?? rewritten.model;
+      rec.overflowFrom = rerouted.fromModel;
+      rec.rerouteReason = rerouted.ledgerNote;
+      if (rewritten.tier) rec.tier = rewritten.tier;
+      else delete rec.tier;
+      if (isCodexModel(rec.model)) genericWatch = null;
+      else if (!genericWatch) genericWatch = createExternalSupervision(Date.now());
+      try { patchPidRecord(rec.runId, { model: rec.model, route: rec.route }); } catch { /* ignore */ }
+      const notice = rerouted.kind === 'disabled'
+        ? `提示：${rerouted.fromChannel} 已停用，改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`
+        : `提示：${rerouted.reason}，已自动改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`;
+      warnings.push(notice);
+      appendFileSync(rec.logPath, `[agent-fleet] ${rerouted.ledgerNote}（${rerouted.reason}，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）\n`);
+      beat();
+    }
     const acknowledge = () => {
       rec.readyAt = new Date().toISOString();
       beat();
       if (process.connected) process.send({ ready: true, warnings });
     };
-    const admitted = await acquireSlot(rec.runId);
     if (!admitted) {
       appendFileSync(rec.logPath, queueEvent('queued'));
       acknowledge();
@@ -636,7 +659,7 @@ export async function supervise(cli) {
       appendFileSync(rec.logPath, `[agent-fleet] 终止本单后台作业失败：${redactEvidence(error.message)}\n`);
     }
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
-    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping && !existsSync(stopPath(rec.runId)));
+    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true) && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);

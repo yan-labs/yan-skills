@@ -1,24 +1,25 @@
 # 执行者不可用时的换手
 
-按 `~/.agent-fleet/README.md`「派单分工」选执行者。用 `fleet-go relaunch <名> --to <执行者>` 换手并保留原 brief 与验收。新开任务名时用 `fleet-go new --task-id <原任务 ID>` 归并账本。正在运行的任务继续到明确交接点。网络抖动先核对目标，可安全重试时同档试一次。
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。用 `fleet-go relaunch <名> --to <执行者>` 换手并保留原 brief 与验收；新开任务名传 `--task-id <原任务 ID>` 归并账本。运行中任务继续到明确交接点；网络抖动确认可安全重试再同档试一次。
 
 | 信号 | 动作 |
 |---|---|
-| `agy` 额度耗尽 | 调遣令会暂停 `gemini-sub` 约 5 小时，省略 `--to` 的新单由自动路由选人 |
-| 并发满 | 任务排队，`fleet status` 显示 `queued` |
-| 402 与限流 | 先区分账户额度、模型过载、请求预算和并发限制。额度更新写调遣令，短时限流按通道容量处理 |
-| 应用内代理后台失败 | 检查最后的证据和产物。原会话恢复后可用 `SendMessage` 接续 |
-| 必需工具不可用 | 换能取得同等证据的通道，否则按实际缺口交回 |
+| `agy` 额度耗尽 | 两个额度池分开记：Gemini 池停用 `gemini-sub`；报 `Third-party quota reached` 只停用 `agy-claude`（`agy-sonnet`/`agy-opus`），Gemini 路由照常可选 |
+| 在途超限 | 上限与能做名单见 `src/executor-caps.json`（`.env` 用 `FLEET_<执行者>_MAX_INFLIGHT` 覆盖）；超限只在名单内按擅长→负载改派，全满排队不外溢，台账记「X 超限改派到 Y（原因：擅长/负载）」 |
+| 停用/不可用 | 点名「停用」通道不拦截，按 `src/executor-caps.json` 能做名单改派（复核排除原执行者），打「X 已停用，改派到 Y」并记台账；运行中报模型不可用/无权或余额不足时自动记停用（「自动：」开头）并自动改派续跑 |
+| 402 与限流 | 区分额度、过载与并发；额度写调遣令并自动改派，短时限流按通道容量处理 |
+| 应用内代理失败 | 核对最后产物，原会话恢复后用 `SendMessage` 接续 |
+| 必需工具不可用 | 换可取同等证据的通道，否则按实缺口交回 |
 | 执行者拒做或空转 | 按[派单纪律](dispatch-discipline.md#常见授权与边界写法)核实原因并换手 |
 
-## 排队单自动改道
+## 准入与排队自动改道
 
-排队（`queued`）期间，监督器每分钟核一次本单执行者（实现 `src/reroute.py`）：调遣令里是 `停用`、Codex 用量已满，或该执行者最近 2 张终态单都报额度、402 或鉴权失败，就算不可用，立即按本单角色的换手顺位（默认、复核、巡检，见 `src/routing.py`）挑第一个可用候选，用 `fleet-go relaunch <名> --to <执行者> --keep-brief` 改派。已绑定原会话的续跑单不改道，其他显式点名的单同样改道；只管排队阶段，不拦启动，已开跑的单不动。改道记录一行（原执行者、新执行者、原因、原 runId），写进 brief，新单结束后再补进报告；原单记 `stopped`，`fleet wait` 会跟到新单。没有可用候选或不是 `fleet-go` 派的单留在队里并记 `queueBlocked`，由巡检报出：`patrol --summary` 和 `fleet-line-check` 的零进展表都按全机列出排队超 15 分钟或排在不可用执行者上的单。临时关闭用 `FLEET_REROUTE=0`。
+准入阶段（`fleet-go`、`src/queue.mjs`、`src/executor-caps.json`）：点名通道停用或在途达上限时，直接按能做名单擅长→负载改派（复核排除原执行者，UI 仅提示），无可用候选则留队不丢单，保留原 brief 与报告。
 
-`fleet-go order show` 读取调遣令。额度失败命中机读规则时由 fleet 更新状态，运行在 fleet 之外的通道需手工记录。按 `fleet-go order set --help` 填执行者、状态、期限和抽象原因，实际恢复后可用 `fleet-go order clear`。额度判定查实现中的 `QUOTA_RULES`。
+排队（`queued`）期间每分钟复核（`src/reroute.py`）：执行者停用、Codex 满额、近 2 单连报额度/鉴权/通道不可用或超限时自动改派（`relaunch --keep-brief`），原单记 `stopped`，`fleet wait` 自动跟进；无候选留队记 `queueBlocked` 由巡检报出（`FLEET_REROUTE=0` 可关）。
 
-Codex 订阅额度显示满、但账户里还有积分时，用 `fleet-go order credits on [--until <时间>] [--reason "一句结论"]` 打开积分开关（`off` 关闭，`show` 查看；开关文件 `~/.agent-fleet/codex-credits.json`，省略 `--until` 取额度重置时间）：开着且未到期时，额度快照满不再让 Codex 单排队、也不再改道（`order show` 会列出开关）。真报额度、402 或鉴权失败的旧逻辑照旧：积分开着仍报额度失败会自动关掉开关，并照常写停用令。
+`fleet-go order show/set/clear` 管理调遣令；机读额度与通道不可用失败自动记停用（`QUOTA_RULES`）。Codex 满额有积分用 `order credits on|off|show` 放行，真报额度失败自动关闭。
 
 ## 应用内代理
 
-需要应用内工具、登录态或 MCP 时，才选择有相应能力的执行者。调用时显式指定模型，保持原授权边界。并发满先等通知或按全局顺位换手。回退后在报告记实际模型和保留的产物。普通执行者不继续派单；授权总管按 brief 分工。
+仅在需要应用内工具、登录态或 MCP 时选用，显式指定模型并保持原授权。满并发先等通知或换手，回退后记实际模型与产物。普通执行者不往下派单；授权总管按 brief 分工。

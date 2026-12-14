@@ -159,6 +159,7 @@ export async function runTask({ handoff = false, friendlyModel, prompt, cwd, con
     pid: process.pid,
     ppid: process.ppid,
     model: friendlyModel,
+    route: friendlyModel,
     cwd,
     startedAt: new Date(startedAt).toISOString(),
     logPath: output.logPath,
@@ -212,6 +213,8 @@ export async function runTask({ handoff = false, friendlyModel, prompt, cwd, con
 }
 
 
+const BILLING_EXHAUSTED_RE = /payment required|credit[_ ]balance[_ ]exhausted|insufficient[_ ](?:quota|credits?|balance)|billing[_ ]hard[_ ]limit|balance (?:exhausted|insufficient)|credits? remaining|credit balance is too low|not enough (?:credits?|balance)|quota[_ ]exceeded|(?:exceeded|out of|over)[_ ]?(?:your |the |current |monthly |daily |max )?budget|budget(?:[_ ]limit)?[_ ](?:exceeded|exhausted|reached)|额度耗尽|余额不足/i;
+
 // Only the first provider request can prove this session has not executed work.
 // An SDK tool hook and the assistant stream both invalidate this narrow proof.
 export function firstRequest402Evidence({ status, error, message, failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) {
@@ -219,8 +222,19 @@ export function firstRequest402Evidence({ status, error, message, failureSignal,
       toolCalls !== 0 || assistantTurnMessages !== 0 || queryCount !== 1 || resume || resumedFrom) return false;
   // A structured HTTP status alone is not enough if the error payload does
   // not affirm a billing failure. Unknown provider responses fail closed.
-  const billing = /payment required|credit[_ ]balance[_ ]exhausted|insufficient[_ ](?:quota|credits?|balance)|billing[_ ]hard[_ ]limit|balance (?:exhausted|insufficient)|credits? remaining|credit balance is too low|not enough (?:credits?|balance)|quota[_ ]exceeded|(?:exceeded|out of|over)[_ ]?(?:your |the |current |monthly |daily |max )?budget|budget(?:[_ ]limit)?[_ ](?:exceeded|exhausted|reached)|额度耗尽|余额不足/i;
-  return billing.test([message, JSON.stringify(error ?? {})].join(' ')) && !hasRefusalOrAuthEvidence(message, error);
+  return BILLING_EXHAUSTED_RE.test([message, JSON.stringify(error ?? {})].join(' ')) && !hasRefusalOrAuthEvidence(message, error);
+}
+
+// First-request channel-unavailable proof (model not accessible or credit balance exhausted,
+// regardless of HTTP status code when the SDK wraps the error without status 402).
+export function firstRequestChannelUnavailableEvidence({ error, message, failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) {
+  if (explicitRefusal || preToolObserved || toolCalls !== 0 || assistantTurnMessages !== 0 ||
+      queryCount !== 1 || resume || resumedFrom) return false;
+  const code = failureSignal?.code;
+  if (code !== 'channel-unavailable' && code !== 'quota') return false;
+  if (hasRefusalOrAuthEvidence(message, error)) return false;
+  if (code === 'channel-unavailable') return true;
+  return BILLING_EXHAUSTED_RE.test([message, JSON.stringify(error ?? {})].join(' '));
 }
 
 export const STOP_USER_MESSAGE = '请立即收尾：停止新工作，简要写出当前进度与结果';
@@ -509,8 +523,8 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   };
   const providerRequestCount = () => bridge ? bridge.getMessageRequests() : assistantTurnMessages + syntheticErrors;
   let reportedSessionId = null;
-  if ((resumedFrom || resume) && process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
-    process.send?.({ sdkMetadata: { ...(resumedFrom ? { resumedFrom } : {}), ...(resume ? { sessionId: resume } : {}) } });
+  if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
+    process.send?.({ sdkMetadata: { route: friendlyModel, ...(resumedFrom ? { resumedFrom } : {}), ...(resume ? { sessionId: resume } : {}) } });
     if (resume) reportedSessionId = resume;
   }
   let parkEntry = null;
@@ -552,9 +566,9 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       if (message.type !== 'result' && !(message.type === 'system' && message.subtype === 'init') && message.type !== 'assistant') preToolObserved = true;
       if (message.type === 'assistant' && message.parent_tool_use_id) preToolObserved = true;
       if (message.type === 'assistant' && !message.parent_tool_use_id) {
-        if (message.message?.model === '<synthetic>' && message.error) {
+        if (message.message?.model === '<synthetic>') {
           syntheticErrors += 1;
-          if (syntheticErrors > 1 || hasRefusalOrAuthEvidence(message.error, message.message?.content)) preToolObserved = true;
+          if (syntheticErrors > 1 || (message.error && hasRefusalOrAuthEvidence(message.error, message.message?.content))) preToolObserved = true;
         } else assistantTurnMessages += 1;
         if (message.message?.model) resolved.actualModel = message.message.model;
         // The provider was contacted; no checkpoint replay is safe past here.
@@ -805,6 +819,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       errorObject: err.error ?? { code: err.code, type: err.type, message: err.message }, stderr: err.stderr,
       toolCalls,
       ...(!stopped && firstRequest402Evidence({ status: httpStatus, error: err.error ?? {code: err.code, type: err.type}, message: [err.message, err.stderr].filter(Boolean).join('\n'), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
+      ...(!stopped && firstRequestChannelUnavailableEvidence({ error: err.error ?? {code: err.code, type: err.type}, message: [err.message, err.stderr].filter(Boolean).join('\n'), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { channelUnavailable: true } : {}),
       durationMs: wallClockDurationMs(startedAt),
       stopped,
       signal: signalName,
@@ -904,6 +919,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     ...(finalResult.is_error ? { error: errorText } : {}),
     failureSignal,
     ...(!wasStopped && finalResult.is_error && firstRequest402Evidence({ status: httpStatus, error: finalResult.error, message: [errorText, finalResult.result].filter(x => typeof x === 'string').join(' '), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
+    ...(!wasStopped && finalResult.is_error && firstRequestChannelUnavailableEvidence({ error: finalResult.error, message: [errorText, finalResult.result].filter(x => typeof x === 'string').join(' '), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { channelUnavailable: true } : {}),
     stopped: wasStopped,
     signal: signalName,
     ...(resumedFrom ? { resumedFrom } : {}),

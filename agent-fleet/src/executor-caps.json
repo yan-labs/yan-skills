@@ -1,0 +1,92 @@
+{
+  "defaultMaxInflight": 6,
+  "executors": {
+    "codex": {
+      "label": "Codex",
+      "maxInflightEnv": "FLEET_CODEX_MAX_INFLIGHT",
+      "defaultMaxInflight": 6,
+      "defaultMaxParallel": null,
+      "enforceInQueue": true,
+      "overflowReroute": true,
+      "candidate": "astra",
+      "channels": ["codex"]
+    },
+    "neon": {
+      "label": "Neon",
+      "maxInflightEnv": "FLEET_NEON_MAX_INFLIGHT",
+      "legacyMaxParallelEnv": "FLEET_NEON_MAX_PARALLEL",
+      "defaultMaxInflight": 6,
+      "defaultMaxParallel": null,
+      "enforceInQueue": true,
+      "overflowReroute": true,
+      "candidate": "neon",
+      "channels": ["apily"]
+    },
+    "agy": {
+      "label": "agy",
+      "maxInflightEnv": "FLEET_AGY_MAX_INFLIGHT",
+      "legacyMaxParallelEnv": "FLEET_AGY_MAX_PARALLEL",
+      "defaultMaxInflight": 6,
+      "defaultMaxParallel": null,
+      "enforceInQueue": true,
+      "overflowReroute": true,
+      "candidate": "gemini",
+      "channels": ["gemini-sub"]
+    },
+    "grok": {
+      "label": "Grok",
+      "maxInflightEnv": "FLEET_GROK_MAX_INFLIGHT",
+      "defaultMaxInflight": 6,
+      "defaultMaxParallel": null,
+      "enforceInQueue": true,
+      "overflowReroute": true,
+      "candidate": "grok",
+      "channels": ["grok"]
+    },
+    "gemini-app": {
+      "label": "Gemini 桌面版",
+      "maxInflightEnv": "FLEET_GEMINI_APP_MAX_INFLIGHT",
+      "defaultMaxInflight": 6,
+      "defaultMaxParallel": 1,
+      "enforceInQueue": true,
+      "overflowReroute": false,
+      "candidate": null,
+      "channels": ["gemini-app"]
+    }
+  },
+  "specialties": {
+    "code": {
+      "label": "编码",
+      "preferred": [],
+      "capable": ["codex", "neon", "agy"]
+    },
+    "review": {
+      "label": "复核/复盘/方向判断",
+      "preferred": ["codex"],
+      "capable": ["neon", "agy"],
+      "excludeMaker": true
+    },
+    "research": {
+      "label": "调研/探索/大批量改动",
+      "preferred": ["neon"],
+      "capable": ["codex", "agy"]
+    },
+    "copy": {
+      "label": "文案/Skill 与规则/写 brief/巡检",
+      "preferred": ["agy", "neon"],
+      "capable": ["codex"]
+    },
+    "media": {
+      "label": "图片/视频/社媒",
+      "preferred": ["grok"],
+      "capable": []
+    },
+    "ui": {
+      "label": "UI",
+      "preferred": ["claude-sub"],
+      "capable": [],
+      "hintOnly": true,
+      "hint": "UI 任务由 MacBook 主会话 Claude 子代理承担，fleet 仅提示不自动改派"
+    }
+  }
+}

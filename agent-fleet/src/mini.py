@@ -715,7 +715,7 @@ print(json.dumps({'failureSignal':signal,'codexQuota':quota}))
             return
         data = json.loads(p.stdout)
         signal = data.get('failureSignal')
-        if not isinstance(signal, dict) or signal.get('code') != 'quota':
+        if not isinstance(signal, dict) or signal.get('code') not in ('quota', 'channel-unavailable'):
             return
         import order
         order.auto_record({'runId': rec['id'], 'name': rec.get('name'), 'route': row.get('route') or row.get('model'), 'finishedAt': row.get('finishedAt'),

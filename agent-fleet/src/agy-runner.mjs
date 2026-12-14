@@ -16,6 +16,7 @@ import { parkSdkTurn } from './sdk-park.mjs';
 import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
+import { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel } from './executor-caps.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
@@ -48,31 +49,32 @@ export function isAgyLocationError(errChannel) {
   const fatal = agyFatalError(errChannel);
   return Boolean(fatal) && location.test(fatal);
 }
-export const DEFAULT_AGY_MAX_PARALLEL = 20;
-export function agyMaxParallel(env = process.env) {
-  const raw = String(env.FLEET_AGY_MAX_PARALLEL ?? '').trim();
-  if (!raw) return DEFAULT_AGY_MAX_PARALLEL;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_AGY_MAX_PARALLEL;
-}
+export { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel };
 
 // 只映射显式 agy-* 简写；绝不把 claude-sonnet / claude-opus 收进 agy 别名，
 // 否则会劫持 models.config.json 里的 Anthropic 官方端点（fleet sonnet / fleet opus / --to claude）。
 const AGY_MODEL_ALIASES = Object.freeze({
-  'agy-sonnet': 'claude-sonnet-5-5',
-  'agy-opus': 'claude-opus-5-5',
+  'agy-sonnet': { base: 'claude-sonnet-5-5', defaultTier: 'high', allowed: ['low', 'medium', 'high'] },
+  'agy-opus': { base: 'claude-opus-5-5', defaultTier: 'high', allowed: ['low', 'medium', 'high'] },
+  'agy-carbon': { base: 'gemini-4-carbon', defaultTier: 'medium', allowed: ['low', 'medium', 'high'] },
+  'agy-neon': { base: 'gemini-4-neon', defaultTier: 'high', allowed: ['low', 'medium', 'high', 'xhigh'] },
 });
 const AGY_CLAUDE_MODEL_RE = /^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$/;
+const AGY_GEMINI_MODEL_RE = /^(?:gemini-4-(?:neon|hydrogen)-(?:low|medium|high|xhigh)|gemini-4-carbon-(?:low|medium|high))$/;
 
-/** 解析 agy 原生模型名或简写（如 agy-sonnet / agy-opus / claude-sonnet-5-5-high）；非显式 agy 模型返回 null。 */
+/** 解析 agy 原生模型名或简写（如 agy-carbon / agy-neon / agy-sonnet / agy-opus / gemini-4-carbon-medium）；非显式 agy 模型返回 null。 */
 export function resolveAgyModel(model, effort = null) {
   const raw = String(model ?? '').trim();
   if (!raw) return null;
   if (Object.hasOwn(AGY_MODEL_ALIASES, raw)) {
-    const tier = effort === 'low' ? 'low' : effort === 'medium' ? 'medium' : 'high';
-    return `${AGY_MODEL_ALIASES[raw]}-${tier}`;
+    const spec = AGY_MODEL_ALIASES[raw];
+    const req = String(effort ?? '').trim().toLowerCase();
+    const tier = spec.allowed.includes(req)
+      ? req
+      : (req === 'xhigh' && spec.allowed.includes('high') ? 'high' : spec.defaultTier);
+    return `${spec.base}-${tier}`;
   }
-  if (AGY_CLAUDE_MODEL_RE.test(raw)) return raw;
+  if (AGY_CLAUDE_MODEL_RE.test(raw) || AGY_GEMINI_MODEL_RE.test(raw)) return raw;
   return null;
 }
 
@@ -82,9 +84,13 @@ sys.path.insert(0,sys.argv[1])
 import order
 try: order.gate('gemini-sub',warn=lambda x:None)
 except order.OrderError as e: sys.stderr.write('agy gate: '+str(e)); sys.exit(75)
-raw_limit=(os.environ.get('FLEET_AGY_MAX_PARALLEL') or '').strip()
-try: limit=max(1,int(raw_limit)) if raw_limit else 20
-except ValueError: limit=20
+raw_inflight=(os.environ.get('FLEET_AGY_MAX_INFLIGHT') or '').strip()
+try: limit=max(1,int(raw_inflight)) if raw_inflight else ${DEFAULT_AGY_MAX_PARALLEL}
+except ValueError: limit=${DEFAULT_AGY_MAX_PARALLEL}
+raw_legacy=(os.environ.get('FLEET_AGY_MAX_PARALLEL') or '').strip()
+if raw_legacy:
+ try: limit=min(limit, max(1,int(raw_legacy)))
+ except ValueError: pass
 locks=[]; seat=None; queued_at=None; child=None; got_sig=None; armed_alarm=False
 def forward(signum, _frame):
  global got_sig, armed_alarm
@@ -396,10 +402,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     activeChild.kill('SIGINT');
   };
   writePidRecord(runId, {
-    pid: process.pid, command: processCommand(process.pid), model: displayModel, cwd, startedAt,
+    pid: process.pid, command: processCommand(process.pid), model: displayModel, route: displayModel, cwd, startedAt,
     logPath: progress.logPath, sessionId, agyAgent: agent, finished: false,
   });
-  emitAgyMeta({ agyAgent: agent, sessionId });
+  emitAgyMeta({ agyAgent: agent, sessionId, route: displayModel });
   if (fleetPark && resumedFrom && resumedFrom !== runId) {
     try { adopt(runId, [resumedFrom], { manager: false }); }
     catch (error) { progress.log('[agy] 未接管旧棒：' + redactEvidence(error.message)); }
@@ -784,7 +790,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       const resultPath = writeResultFile(progress.logPath, resultText || raw);
       return attachArtifacts({
         ok: false, stopped: true, signal: signalName, error: raw, result: resultText,
-        model: displayModel, route: 'agy', toolCalls, failureSignal,
+        model: displayModel, route: displayModel, toolCalls, failureSignal,
         promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
         tier: effectiveTier,
         durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
@@ -799,7 +805,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       const finalText = stdout.trim() || blockedYield.what || '任务受阻';
       const resultPath = writeResultFile(progress.logPath, finalText);
       return attachArtifacts({
-        ok: true, result: finalText, model: displayModel, route: 'agy', toolCalls,
+        ok: true, result: finalText, model: displayModel, route: displayModel, toolCalls,
         promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
         tier: effectiveTier,
         durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,
@@ -830,7 +836,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         progress.log(marker);
         try {
           const saved = spawnSync('python3', [order, 'auto'], {
-            input: JSON.stringify({ route: 'agy', runId, failureSignal }),
+            input: JSON.stringify({ route: displayModel, runId, failureSignal }),
             timeout: 40000,
             stdio: ['pipe', 'ignore', 'ignore'],
           });
@@ -856,7 +862,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     emitAgyMeta({ failureSignal: null, ...(waitState ? { externalWait: waitState } : {}), ...(waitedMs ? { waitMs: waitedMs } : {}), ...(wakeCount ? { wakeCount } : {}) });
     const resultPath = writeResultFile(progress.logPath, stdout.trim());
     return attachArtifacts({
-      ok: true, result: stdout.trim(), model: displayModel, route: 'agy', toolCalls, failureSignal: null,
+      ok: true, result: stdout.trim(), model: displayModel, route: displayModel, toolCalls, failureSignal: null,
       promptTemplate: agent ? 'agy/agent' : noVoice ? 'copy/no-voice' : 'copy/voice',
       tier: effectiveTier,
       durationMs: Date.now() - startedMs, cwd, resultPath, logPath: progress.logPath,

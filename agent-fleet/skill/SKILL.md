@@ -8,7 +8,7 @@ allowed-tools: Bash(fleet-go context*)
 
 **第一基准是自明性**（`~/.agents/AGENTS.md`「置顶：自明性」）：派单、巡检、报告和本 Skill 的文字，没参与的人一读即懂目标、结论与下一步。
 
-读到本 Skill 不等于可直接派单：每张单派发前必走四步并写入 brief；执行者自选路径，主会话按实测与风险验收。全局原则见[派单纪律](references/dispatch-discipline.md#全局原则)：**派单工具不设拦截，问题在执行中就地修**（密钥字面量自动脱敏为 `[REDACTED]`，`--auth` 只决定授权块，调遣令只影响自动选人、提示与[排队改道](references/fallback-chains.md#排队单自动改道)）；不加监控、自动回退、自动暂停或层层门槛。
+读到本 Skill 不等于可直接派单：每张单派发前必走四步并写入 brief；执行者自选路径，主会话按实测与风险验收。全局原则见[派单纪律](references/dispatch-discipline.md#全局原则)：**派单工具不设拦截，问题在执行中就地修**（密钥字面量自动脱敏为 `[REDACTED]`，`--auth` 只决定授权块，调遣令控制自动选人与[自动改道](references/fallback-chains.md#准入与排队自动改道)）；不加监控、自动回退、自动暂停或层层门槛。
 
 ## 上下文
 
