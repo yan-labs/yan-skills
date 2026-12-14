@@ -28,7 +28,7 @@ assert.equal(selection.length, new Set(selection).size);
 assert.ok(!selection.includes('fleet-go-test.mjs'));
 assert.ok(quickTests(['test/fixtures/legacy-queue.mjs']).includes('queue-lock-test.mjs'));
 assert.ok(quickTests(['test/grok-runner-test.mjs']).includes('shortcuts-test.mjs'));
-assert.ok(quickTests(['src/gh-probe.py']).includes('actions-relay-runtime-test.mjs'));
+assert.ok(quickTests(['src/github-guard.py']).includes('actions-relay-runtime-test.mjs'));
 assert.deepEqual(quickTests(['test/runner-test.mjs']), quickTests([]));
 
 const repo = mkdtempSync(join(tmpdir(), 'diff-'));

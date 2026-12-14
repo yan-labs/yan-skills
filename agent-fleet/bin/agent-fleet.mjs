@@ -88,7 +88,8 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet bg [--ready-fd] [--run <runId>] -- <命令> [参数]
   本地条件：file:<路径> / run:<本机runId> / job:<jobId> / after:2m / at:<ISO时间> / reply / review
   all:/any: 后接条件 JSON 数组；cmd:<命令> 探测间隔至少 2 分钟。
-  Actions 使用 gh-run:<GitHub Actions URL>@<完整 SHA>，runner 对同条件限频读取。
+  Actions 使用 gh-run:<GitHub Actions URL>@<完整 SHA>，所有等待共享读取和额度。
+  fleet github-reads  统计最近一小时经 fleet 转发的 GitHub 读命令、缓存命中和限频。
   远程条件由 watchd 写 runs/<runId>.wake.json：{condition,at(毫秒),status:done|failed,logPath?}。
   plan/handoff/park/blocked/ask/adopt 在任务内定位本单，独立调用可用 --run <runId>。
   有在途子单或未答求助时，Codex 回合结束不收尾，自动挂起等子单（FLEET_MANAGER_GUARD=0 关闭）。

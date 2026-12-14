@@ -11,6 +11,11 @@ Object.assign(process.env, { HOME: dir, AGENT_FLEET_RUNS_DIR: runs, AGENT_FLEET_
 for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_CODEX_BACKEND']) delete process.env[key];
 const gh = join(bin, 'gh');
 writeFileSync(gh, `#!/usr/bin/env node
+if (process.argv[2] === 'auth') { console.log('fixture-token'); process.exit(); }
+if (process.argv.at(-1) === 'rate_limit') {
+ const q = {limit:5000,remaining:5000,reset:Date.now()/1000+3600};
+ console.log(JSON.stringify({resources:{core:q,graphql:q}})); process.exit();
+}
 require('fs').writeFileSync(process.env.TEST_DIR+'/gh-started','yes');
 setTimeout(()=>console.log(JSON.stringify({status:'in_progress',headSha:'${'a'.repeat(40)}'})),5000);
 `, { mode: 0o755 });

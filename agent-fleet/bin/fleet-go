@@ -12,4 +12,5 @@ dir=$(CDPATH= cd -P "$(dirname "$script")"; pwd -P)
 if [ -f "$dir/../../.fleet-release" ]; then
   export PATH="$dir:$PATH"
 fi
+export PATH="$dir/../shims/github:$PATH"
 exec python3 "$dir/../src/fleet-go.py" "$@"

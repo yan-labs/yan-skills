@@ -685,6 +685,14 @@ process.stdout.write('agy 正常结果\\n');
     // Fake gh CLI: marks probed, waits for ci-green marker, then returns completed/success.
     const fakeGh = join(parkBin, 'gh');
     writeFileSync(fakeGh, `#!/bin/sh
+case "$*" in
+  "auth token --hostname github.com") printf 'fixture-token\\n'; exit 0 ;;
+  "api --hostname github.com rate_limit")
+    printf '%s\\n' '{"resources":{"core":{"limit":5000,"remaining":5000,"reset":4102444800},"graphql":{"limit":5000,"remaining":5000,"reset":4102444800}}}'
+    exit 0 ;;
+  "api --include repos/example-org/example-api/actions/runs/10000000001") ;;
+  *) exit 2 ;;
+esac
 printf '1\\n' > ${JSON.stringify(ghProbed)}
 while [ ! -f ${JSON.stringify(ciGreen)} ]; do
   sleep 0.05

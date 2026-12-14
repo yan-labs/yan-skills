@@ -16,6 +16,7 @@ import { records, reviewAsk, linkedReview } from './requests.mjs';
 import { deploymentSpec, observeDeployment } from './deploy-wait.mjs';
 import { observePr, prCondition } from './pr-wait.mjs';
 import { replacementRun } from './actions-relay.mjs';
+import { githubProbe } from './github-probe.mjs';
 import { resolveSuccessor, lineage, isLiveRecord } from './manager-guard.mjs';
 
 const pathFor = (id, suffix) => join(runsDir(), `${id}.${suffix}`);
@@ -427,19 +428,19 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const at = Date.now();
     // Leave room for the three bounded gh subprocesses within the two-minute
     // wake target, rather than spending the entire budget between probes.
-    if (previous?.start === entry.at && at - previous.at < 45_000) return null;
+    if (previous?.start === entry.at && at < (previous.retryAt || previous.at + 45_000)) return null;
     const state = { start: entry.at, at, head: previous?.start === entry.at ? previous.head : value.match(prCondition)[3] };
     save(path, state);
-    const gh = async args => {
-      try {
-        const { stdout } = await promisify(execFile)('gh', args, { cwd, timeout: 15_000, signal });
-        const data = JSON.parse(stdout);
-        if (data.headRefOid && !state.head) { state.head = data.headRefOid; save(path, state); }
-        return data;
-      } catch (error) {
-        if ([1, 8].includes(error.code) && error.stdout?.trim().startsWith('[')) return JSON.parse(error.stdout);
-        throw error;
-      }
+    let headProbe, checkProbe;
+    const gh = async (args, verify) => {
+      // Cache checks only for this head observation. A verification must follow
+      // that check batch, including for a waiter arriving after a force-push.
+      const scope = verify ? 'verify:' + checkProbe : args[1] === 'checks' ? 'head:' + headProbe : '';
+      const { data, at: observedAt } = await githubProbe(args, { cwd, id, signal, scope, notBefore: entry.at });
+      if (args[1] === 'checks') checkProbe = observedAt;
+      if (args[1] === 'view' && !verify) headProbe = observedAt;
+      if (data.headRefOid && !state.head) { state.head = data.headRefOid; save(path, state); }
+      return data;
     };
     try {
       const result = await observePr(value.match(prCondition), state.head, gh, (repo, branch, sha) => {
@@ -451,6 +452,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       if (result.status) return result;
       save(path, { ...state, head: result.head });
     } catch (error) {
+      if (error.retryAt) save(path, { ...state, retryAt: error.retryAt });
       if (/HTTP 404|Could not resolve to a PullRequest/.test(error.stderr || ''))
         return { status: 'failed', reason: 'pr-unavailable' };
     }
@@ -463,32 +465,30 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     const previous = stored?.start === entry.at ? stored : null;
     if (previous?.terminal) return previous.terminal;
     const at = Date.now();
-    if (previous && at - previous.at < 120_000) return null;
+    if (previous && at < (previous.retryAt || previous.at + 120_000)) return null;
     const target = previous?.target || { number, sha };
-    const snapshot = { ...previous, start: entry.at, at, target };
+    const snapshot = { ...previous, start: entry.at, at, target, retryAt: undefined };
     save(probe, snapshot);
-    const api = async path => {
-      const { stdout } = await promisify(execFile)('python3', [fileURLToPath(new URL('./gh-probe.py', import.meta.url)), runsDir(), `repos/${repo}/${path}`], { cwd, timeout: 30_000, signal });
-      return JSON.parse(stdout);
-    };
+    const api = (path, scope) => githubProbe(['api', `repos/${repo.toLowerCase()}/${path}`], { cwd, id, signal, scope, notBefore: entry.at });
     try {
-      const run = await api(`actions/runs/${target.number}`);
+      const { data: run, at: observedAt } = await api(`actions/runs/${target.number}`);
       if (run.head_sha?.toLowerCase() !== target.sha.toLowerCase())
         return { status: 'failed', reason: 'run-sha-mismatch', sha: run.head_sha };
       const result = actionsTerminal({ ...run, headSha: run.head_sha }, target.sha);
       if (!result) return null;
       if (run.conclusion === 'cancelled' && run.event === 'pull_request' && run.pull_requests?.length === 1) {
-        const pr = await api(`pulls/${run.pull_requests[0].number}`);
+        const relay = `relay:${observedAt}`;
+        const { data: pr } = await api(`pulls/${run.pull_requests[0].number}`, relay);
         if (pr.state === 'open') {
-          const list = await api(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=100`);
+          const { data: list } = await api(`actions/workflows/${run.workflow_id}/runs?event=pull_request&head_sha=${pr.head.sha}&per_page=100`, relay);
           const next = replacementRun(run, pr, list.workflow_runs);
           if (next) {
             save(probe, { start: entry.at, at, target: { number: next.id, sha: next.head_sha } });
             return null;
           }
           // Allow one observation window for asynchronous workflow registration.
-          if (!previous?.cancelSeen) {
-            save(probe, { ...snapshot, cancelSeen: true });
+          if (!previous?.cancelSeen || previous.cancelSeen === observedAt) {
+            save(probe, { ...snapshot, cancelSeen: observedAt });
             return null;
           }
         }
@@ -498,6 +498,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       return terminal;
     } catch (error) {
       if (signal?.aborted) return null;
+      if (error.retryAt) save(probe, { ...snapshot, retryAt: error.retryAt });
       if (/HTTP 404\b/.test(error.stderr || ''))
         return { status: 'failed', reason: 'run-unavailable', text: 'GitHub 返回 404，运行已删除或不可见。' };
       if (!error.code && !error.killed && !(error instanceof SyntaxError)) throw error;

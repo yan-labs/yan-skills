@@ -84,11 +84,21 @@ await assert.rejects(() => observePr(match, deployed, async args => {
 const fixtureDir = mkdtempSync(join(tmpdir(), 'fleet-pr-no-required-'));
 const fixtureBin = join(fixtureDir, 'bin');
 mkdirSync(fixtureBin);
-const oldPath = process.env.PATH, oldRuns = process.env.AGENT_FLEET_RUNS_DIR;
+const oldPath = process.env.PATH, oldRuns = process.env.AGENT_FLEET_RUNS_DIR, oldHome = process.env.HOME;
 try {
-  writeFileSync(join(fixtureBin, 'gh'), `#!/bin/sh\nif [ "$2" = view ]; then\n  printf '%s\\n' '{"state":"OPEN","headRefOid":"${deployed}","headRefName":"topic","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"fork"}}'\nelse\n  printf '%s\\n' "no required checks reported on the branch" >&2\n  exit 1\nfi\n`, {mode:0o755});
+  writeFileSync(join(fixtureBin, 'gh'), `#!/bin/sh\nif [ "$1" = auth ]; then
+  echo fixture-token
+elif [ "$4" = rate_limit ]; then
+  printf '%s\\n' '{"resources":{"core":{"limit":5000,"remaining":5000,"reset":4102444800},"graphql":{"limit":5000,"remaining":5000,"reset":4102444800}}}'
+elif [ "$2" = view ]; then\n  printf '%s\\n' '{"state":"OPEN","headRefOid":"${deployed}","headRefName":"topic","headRepository":{"name":"app"},"headRepositoryOwner":{"login":"fork"}}'\nelif [ -f bucket ]; then
+  bucket=$(cat bucket)
+  printf '[{"name":"build","bucket":"%s"}]\\n' "$bucket"
+  if [ "$bucket" = pending ]; then exit 8; fi
+  exit 1
+else\n  printf '%s\\n' "no required checks reported on the branch" >&2\n  exit 1\nfi\n`, {mode:0o755});
   process.env.PATH = fixtureBin + ':' + oldPath;
   process.env.AGENT_FLEET_RUNS_DIR = fixtureDir;
+  process.env.HOME = fixtureDir;
   const condition = `gh-pr:https://github.com/team/repo/pull/3@${deployed}`;
   const observed = await localCondition(condition, {id:'fixture',entry:{at:Date.now()},cwd:fixtureDir});
   assert.deepEqual(observed, {status:'interrupted',reason:'no-required-checks',sha:deployed});
@@ -103,8 +113,16 @@ try {
     now += 1;
     assert.equal((await localCondition(condition, {id:'interval',entry,cwd:fixtureDir})).reason, 'no-required-checks');
   } finally { Date.now = originalNow; }
+  writeFileSync(join(fixtureDir, 'bucket'), 'fail');
+  const namedCheck = condition + '#build';
+  const beforeRerun = await localCondition(namedCheck, {id:'before-rerun',entry:{at:Date.now()},cwd:fixtureDir});
+  assert.equal(beforeRerun.status, 'failed');
+  writeFileSync(join(fixtureDir, 'bucket'), 'pending');
+  assert.equal(await localCondition(namedCheck, {id:'after-rerun',entry:{at:Date.now()},cwd:fixtureDir}), null);
+
 } finally {
   process.env.PATH = oldPath;
+  process.env.HOME = oldHome;
   if (oldRuns === undefined) delete process.env.AGENT_FLEET_RUNS_DIR; else process.env.AGENT_FLEET_RUNS_DIR = oldRuns;
   rmSync(fixtureDir,{recursive:true,force:true});
 }
