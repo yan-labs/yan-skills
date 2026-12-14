@@ -624,11 +624,17 @@ else {
     const addPool = async (id, model) => { await registerQueue({runId:id, name:id, model}); poolIds.push(id); return acquireSlot(id); };
     for (let i=0; i<4; i++) assert.equal(await addPool(`code-pool-${i}`, 'gpt-6.1-terra'), true);
     assert.equal(await addPool('code-pool-wait', 'gpt-6.2-astra'), false);
-    for (let i=0; i<10; i++) assert.equal(await addPool(`light-pool-${i}`, 'gpt-6-luna'), true);
+    // Terra 和 Luna 共用 6 个 Codex 名额，轻量池其余名额可由其他执行者使用。
+    for (let i=0; i<2; i++) assert.equal(await addPool(`light-pool-${i}`, 'gpt-6-luna'), true);
+    assert.equal(await addPool('luna-wait', 'gpt-6-luna'), false);
+    for (let i=2; i<10; i++) assert.equal(await addPool(`light-pool-${i}`, 'jev'), true);
     assert.equal(await addPool('light-pool-wait', 'claude-haiku'), false);
     await setSlotState('code-pool-0', 'done');
     assert.equal(await addPool('code-pool-later', 'gpt-6.1-sol'), false);
     assert.equal(await acquireSlot('code-pool-wait'), true);
+    assert.equal(await acquireSlot('luna-wait'), false);
+    await setSlotState('light-pool-0', 'done');
+    assert.equal(await acquireSlot('luna-wait'), true);
     for (const id of poolIds) await setSlotState(id, 'done');
     process.env.FLEET_LIGHT_CAPACITY='1'; process.env.FLEET_CODE_CAPACITY='1';
     assert.equal(await addPool('light-override-1', 'jev'), true);
