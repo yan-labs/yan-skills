@@ -297,15 +297,26 @@ def detached_env():
     return {k: v for k, v in os.environ.items() if k != "RUNNER_TRACKING_ID"}
 
 
+TRANSIENT_GH_RE = re.compile(r"\bEOF\b|connection reset|TLS handshake timeout|i/o timeout|unexpected EOF", re.I)
+
+
 def gh_api(path, method="GET", data=None, paginate=False):
     args = ["gh", "api", path, "--method", method]
     if paginate:
         args += ["--paginate", "--slurp"]
     if data is not None:
         args += ["--input", "-"]
-    r = run_cmd(args, json.dumps(data) if data is not None else None, timeout=90)
-    if r.returncode:
-        raise RuntimeError("gh api %s %s failed: %s" % (method, path, (r.stderr or r.stdout)[:200]))
+    payload = json.dumps(data) if data is not None else None
+    attempts = 3 if method.upper() == "GET" else 1
+    for attempt in range(attempts):
+        r = run_cmd(args, payload, timeout=90)
+        if r.returncode == 0:
+            break
+        err = (r.stderr or r.stdout)[:200]
+        if attempt + 1 < attempts and TRANSIENT_GH_RE.search(err):
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        raise RuntimeError("gh api %s %s failed: %s" % (method, path, err))
     if not r.stdout.strip():
         return None
     out = json.loads(r.stdout)

@@ -963,6 +963,32 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(out_force["kind"], "dispatch")
         self.assertIn("triage:pr-open", self.hub.labels(383))
 
+    def test_gh_api_retries_transient_eof_on_get_only(self):
+        calls = []
+        real_run, real_sleep = T.run_cmd, T.time.sleep
+        try:
+            T.time.sleep = lambda _s: None
+            def fake_get(args, input_text=None, timeout=60, env=None):
+                calls.append(args)
+                if len(calls) == 1:
+                    return type("R", (), {"returncode": 1, "stdout": "", "stderr": 'Get "https://api.github.com/x": EOF'})()
+                return type("R", (), {"returncode": 0, "stdout": '{"ok": true}', "stderr": ""})()
+            T.run_cmd = fake_get
+            self.assertEqual(T.gh_api("repos/x/y/pulls/1"), {"ok": True})
+            self.assertEqual(len(calls), 2)
+
+            # POST must never retry on EOF (avoid duplicate writes)
+            calls.clear()
+            def fake_post(args, input_text=None, timeout=60, env=None):
+                calls.append(args)
+                return type("R", (), {"returncode": 1, "stdout": "", "stderr": 'Post "https://api.github.com/x": EOF'})()
+            T.run_cmd = fake_post
+            with self.assertRaises(RuntimeError):
+                T.gh_api("repos/x/y/issues/1/comments", method="POST", data={"body": "hi"})
+            self.assertEqual(len(calls), 1)
+        finally:
+            T.run_cmd, T.time.sleep = real_run, real_sleep
+
 
 if __name__ == "__main__":
     unittest.main()
