@@ -1,7 +1,7 @@
 """调遣令：全局唯一的临时调度令（dispatch-order.md）的读写、提示检查与额度类失败自动记账。
 
 文件默认 ~/.agent-fleet/dispatch-order.md（AGENT_FLEET_ORDER_FILE 可改），主体是一张表：
-执行者 | 状态 | 有效至 | 原因与用户原话。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
+执行者 | 状态 | 有效至 | 原因。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
 停用、省着用只用于自动选人和打一行提示；显式点名谁就派谁，不再拦截派单。
 排队中的单排在停用执行者上会自动改道（reroute.py，规则见 fallback-chains.md「排队单自动改道」）。
 Codex 积分开关（order credits on|off|show）也在这里：订阅额度显示满但账户有积分时，让 Codex 单照常开跑。
@@ -28,7 +28,7 @@ STATES = ('优先', '正常', '省着用', '停用')
 # gemini 是 agy 订阅通道；kollab-gateway 是 Kollab 网关通道（kollab-gateway-*），独立于 gemini / gemini-sub 停用状态。
 TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-app': 'gemini-app', 'gemini-api': 'gemini', 'apily': 'apily', 'kollab-gateway': 'kollab-gateway', 'jev': 'jev'}
 NO_LIMIT = '用户另说'
-HEADER = ('执行者', '状态', '有效至', '原因与用户原话')
+HEADER = ('执行者', '状态', '有效至', '原因')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
 MIN_RESET_SECONDS = 600
 
@@ -194,7 +194,7 @@ def show_text(path=None, now=None, compact=False):
         out.append(f'- 过期忽略 {o.executor} {o.state}（有效至 {o.until_raw}）：{note}（fleet-go order clear {o.executor}）；原因：{o.reason}')
     if bad:
         out.append(f'提示：表里有 {bad} 行无法解析，已跳过。')
-    out.append('改令：fleet-go order set <执行者> <优先|正常|省着用|停用> [--until <ISO|+6h|+3d|' + NO_LIMIT + '>] [--reason "原话与日期"]；恢复：fleet-go order clear <执行者>')
+    out.append('改令：fleet-go order set <执行者> <优先|正常|省着用|停用> [--until <ISO|+6h|+3d|' + NO_LIMIT + '>] [--reason "一句结论"]；恢复：fleet-go order clear <执行者>')
     return '\n'.join(out)
 
 
@@ -337,7 +337,7 @@ def set_order(executor, state, until=None, reason='', now=None):
 def clear_order(executor, now=None):
     executor = normalize_executor(executor)
     now = now or now_local()
-    order = Order(executor, '正常', NO_LIMIT, '已清除（' + now.date().isoformat() + '）', now)
+    order = Order(executor, '正常', NO_LIMIT, '', now)
     write_order(executor, lambda old: order, f'chore(order): {executor} 恢复正常')
     return order
 
@@ -578,14 +578,14 @@ def add_parser(sub):
     s.add_argument('executor')
     s.add_argument('state', choices=STATES)
     s.add_argument('--until', help='ISO 时间、日期、+6h / +3d，或「' + NO_LIMIT + '」（默认）')
-    s.add_argument('--reason', default='', help='原因与用户原话（含日期）')
+    s.add_argument('--reason', default='', help='一句结论')
     c = ops.add_parser('clear')
     c.add_argument('executor')
     ops.add_parser('auto', help='stdin 读 {runId,name,route,failureSignal,finishedAt,codexQuota}，结构化额度失败就记账')
     k = ops.add_parser('credits', help='Codex 积分开关：订阅额度显示满但账户有积分时，让 Codex 单照常开跑')
     k.add_argument('credits_action', choices=('on', 'off', 'show'))
     k.add_argument('--until', help='ISO 时间、日期、+6h / +3d，或「' + NO_LIMIT + '」；省略时取额度重置时间，没有就 +7d')
-    k.add_argument('--reason', default='', help='原因与用户原话（含日期）')
+    k.add_argument('--reason', default='', help='一句结论')
 
 
 def main(args):

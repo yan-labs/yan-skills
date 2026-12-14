@@ -55,7 +55,14 @@ await test('show:列出生效的令、当前优先;过期的令忽略并提示�
   let r = go(['order', 'show']); assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /- 停用 codex（有效至 用户另说）/); assert.match(r.stdout, /- 优先 claude-sub/); assert.match(r.stdout, /当前优先：claude-sub/);
   assert.match(r.stdout, /- 正常 gemini：仍只做文案/);
-  writeFileSync(orderFile, seed.replace('| grok | 正常 | 用户另说 |', '| grok | 停用 | 2020-01-01T00:00+08:00 |'));
+  assert.match(r.stdout, /\[--reason "一句结论"\]/); assert.doesNotMatch(r.stdout, /原话与日期/);
+  for (const sub of ['set', 'credits']) {
+    const h = go(['order', sub, '--help']); assert.equal(h.status, 0, h.stderr);
+    assert.match(h.stdout, /--reason[\s\S]*一句结论/); assert.doesNotMatch(h.stdout, /原话|含日期/);
+  }
+  const hdr = sh('python3', ['-I', '-c', `import sys; sys.path.insert(0, ${JSON.stringify(join(root, 'src'))}); import order; print('|'.join(order.HEADER))`]);
+  assert.equal(hdr.status, 0, hdr.stderr); assert.equal(hdr.stdout.trim(), '执行者|状态|有效至|原因');
+  writeFileSync(orderFile, seed.replace('| 原因与用户原话 |', '| 原因 |').replace('| grok | 正常 | 用户另说 |', '| grok | 停用 | 2020-01-01T00:00+08:00 |'));
   r = go(['order', 'show']);
   assert.match(r.stdout, /过期忽略 grok 停用.*已到重置时间，已恢复，可清理/); assert.doesNotMatch(r.stdout, /- 停用 grok/);
   reset();
@@ -71,7 +78,10 @@ await test('set/clear:只改一行、其余原文保留、只提交这一个文�
   assert.equal(git('show', '--name-only', '--format=', 'HEAD').stdout.trim(), 'dispatch-order.md');
   assert.match(git('status', '--porcelain').stdout, /other\.txt/);
   r = go(['order', 'set', 'gpt', '停用']); assert.equal(r.status, 0, r.stderr); assert.match(row('codex'), /^\| codex \| 停用 \| 用户另说 \|/);
-  r = go(['order', 'clear', 'grok']); assert.equal(r.status, 0, r.stderr); assert.match(row('grok'), /^\| grok \| 正常 \| 用户另说 \| 已清除/);
+  r = go(['order', 'clear', 'grok']); assert.equal(r.status, 0, r.stderr); assert.match(row('grok'), /^\| grok \| 正常 \| 用户另说 \|\s*\|$/);
+  const afterClear = go(['order', 'show']).stdout;
+  assert.doesNotMatch(afterClear, /已清除|- 正常 grok：/);
+  assert.match(afterClear, /- 正常：.*grok/);
   assert.equal(go(['order', 'set', 'nobody', '停用']).status, 1);
   assert.equal(go(['order', 'set', 'grok', '停用', '--until', '明天']).status, 1);
   assert.equal(go(['order', 'set', 'grok', '睡觉']).status, 2);
@@ -238,7 +248,7 @@ await test('Codex 积分开关：on/off/show、order show 列出开关、到期�
   assert.match(auto({ runId: 'cr0', name: 'cr0', route: 'gpt-6.1-sol', finishedAt: '2026-12-01T00:00:00Z', failureSignal: quotaSig('usage limit reached') }, x).stdout, /已记入/);
   assert.match(row('codex'), /^\| codex \| 停用 \|.*自动：cr0/);
   r = credits('on', '--until', '+1d', '--reason', '积分'); assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /已清除自动写下的 Codex 停用令/); assert.match(row('codex'), /^\| codex \| 正常 \| 用户另说 \| 已清除/);
+  assert.match(r.stdout, /已清除自动写下的 Codex 停用令/); assert.match(row('codex'), /^\| codex \| 正常 \| 用户另说 \|\s*\|$/);
   // 开关打开之前就结束的额度失败不关开关；开关之后的真失败关掉开关并照常写停用令
   assert.match(auto({ runId: 'cr1', name: 'cr1', route: 'gpt-6.1-sol', finishedAt: '2020-01-01T00:00:00Z', failureSignal: quotaSig('usage limit reached') }, x).stdout, /已记入/);
   assert.equal(state().enabled, true);
