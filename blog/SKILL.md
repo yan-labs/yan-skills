@@ -5,61 +5,51 @@ description: 站内文章与模型页上线（/models/、blog、模型产品对�
 
 # blog · 我们自己的文章流程
 
-这个 Skill 记录文章类页面做法，只服务 示例站点 一类站点。它不重复别的 Skill 的内容，只规定“谁做什么、按什么顺序、哪些不许做”，细节指到对应 Skill 去读。
+本 Skill 规定示例站点一类站点的文章页生产顺序、分工与硬约束，细节指到对应 Skill。
 
-配图（封面图）与正文同等重要，是写文章的一部分：每篇文章都要有一张海报式封面，走 `/imagegen`，见 `references/cover.md`。
+## 核心铁律：不自编
 
-## 为什么这样做
-
-文章的价值在可信：写的是别人已经说清楚的东西，我们负责挑选、衔接、梳理。自己编的数字、效果、评价一出错，就是 EEAT 的硬伤。所以流程把“找资料”和“写”拆开，资料先落成带出处的文件，写作模型只能用这个文件里的东西，再由另一个模型对着文件逐条核对。
-
-## 一条铁律（其余规则都从它来）
-
-**不自编。** 文章里每一个事实、数字、引文、评价都要能指回一条真实可访问的来源（`sources/<slug>.json` 里的一项）。我们自己的东西只有两类：衔接与梳理的话，以及站内计价/参数（由代码生成，不手写）。拿不到来源的内容宁可不写，写进报告“缺口”。
+文章价值在可信：把“找资料”“写”“核对”拆开。每个事实、数字、引文、评价都要能指回 `sources/<slug>.json` 中可访问的一手来源；我们只写衔接梳理与代码生成的站内计价/参数。拿不到来源的内容不写，记入报告「缺口」。
 
 ## 谁做什么
 
+全局派单分工以 `~/.agent-fleet/README.md`「派单分工」为唯一真源；派单一律用 `fleet-go new`（`run_in_background`，不加 `&`），模板见 `references/roles.md` 与 `references/writer-brief.md`。
+
 | 环节 | 执行者 | 说明 |
 |---|---|---|
-| X 平台上的任何调研（找帖子、热点、社区评价、对比资料） | **Grok**（`fleet-go new … --to grok`） | 帖子要带原始链接、作者、日期、是否含视频 |
-| YouTube 参考视频、Reddit、官方 blog/文档/定价 | **Claude**（`fleet-go new … --to claude --tier sonnet`，需浏览器时 `opencli`） | 官方与一手资料优先 |
-| 画布设计（UI library 与“文章页标准”页） | **Claude**（画布 agent，executor-sonnet；读写画布需本应用 Artifact 工具） | 先 UI library，后页面（见 `/design`） |
-| 组件/schema/深链接/数据源等架构决策 | **Claude Opus** | 复杂取舍 |
-| 套用模板、页面迁移、机械编辑 | **Claude Sonnet** | |
-| **成文** | **Gemini 3.8 Flash**（`fleet-go new … --to gemini`） | 把全部资料写进去，只做衔接与梳理，正面表述 |
-| **成文后 review** | **Claude Sonnet** | 对着 sources 核对事实、引用、语气、夸大 |
-| 代码/SEO 复核 | **Claude Opus**（只读）；Sol 只读也可 | maker 与 checker 不同人 |
-| **封面图**（每篇文章一张海报式封面） | **Codex `image_gen`**（`/imagegen`，`fleet-go new … --to gpt --make image`） | 好莱坞大片感：夸张、强冲击力、视觉焦点鲜明；不出现文字/logo/商标/真实人物；详见 `references/cover.md` |
-| 部署与线上回读 | 按 agent-fleet 的部署模板，生产只读回读 | 生产不做真实付费验证 |
-
-派单一律用 `agent-fleet` 的 `fleet-go new`（run_in_background，不加 `&`），写作 brief 模板见 `references/writer-brief.md`。
+| X 平台调研（帖子、热点、评价、对比） | **Grok**（`--to grok`） | 带原始链接、作者、日期、是否含视频 |
+| YouTube / Reddit / 官方文档与定价调研 | **Apily Neon**（`--to gemini --model apily-neon --xhigh --auth readonly-web`） | 一手资料优先，需浏览器用 `opencli` |
+| 画布设计与 UI 组件/页面实现 | **Claude Sonnet 子代理**（画布上传交 Haiku 子代理） | 先 UI library 后页面（见 `/design`） |
+| 非 UI 编码（schema、深链接、数据源、迁移） | **Apily Neon**（`--to gemini --model apily-neon --xhigh`） | 重大架构取舍可加 Fable/Opus |
+| **成文** | **Apily Neon**（`--to gemini --model apily-neon --xhigh`） | 仅用 `sources` 资料做衔接与梳理，正面表述 |
+| **成文 / 代码 / SEO 独立复核** | 新会话优先 **Codex**（`--to gpt --auth review --action 只读`），没额度用 Claude 子代理或 Neon | 不用 Opus/Fable；对照 `sources` 核事实与遗漏，maker 与 checker 不同会话 |
+| **封面图**（每篇一张海报式封面） | `/imagegen`（详见 `references/cover.md`） | 好莱坞大片感，无文字/logo/商标/真实人物 |
+| 部署与线上回读 | 按 `agent-fleet` 部署模板，生产只读回读 | 生产不做真实付费验证 |
 
 ## 流程（一次做完，不往后排期）
 
-每一步都有产物文件，写进 `~/.agent-reports/<日期>/` 并更新项目接力记录（`rankup` 的接力协议）。
+每步产物写入报告目录并更新项目接力记录（`rankup` 接力协议）：
 
-1. **摸底**：当前路由/组件/schema/深链接/计价数据源（只读，Sol 或 Claude）。
-2. **画布**：在同一张设计画布新建/更新“文章页标准”页，UI library 先定组件，再画 model 页、blog、模型对比、产品对比四种模板（`/design`，一页一页发布）。
-3. **组件实现**：公共组件 + 内容 schema（向后兼容）+ `/generator` 按模型参数深链接 + X 嵌入 + shadcn 图表 + 参数表与积分图表数据由站内计价自动生成（frontmatter 只声明 `model`/`xKind`，不写数字）。URL、canonical 不变，JSON-LD 只增不改。草稿与 manifest 的 `gaps` 不进构建产物。详见 `references/components.md`。
-4. **资料采集**：每篇文章一份 `sources/<slug>.json`，格式与来源规则见 `references/sources.md`。X 交 Grok，其余交 Claude。采集后逐条验证链接可打开、日期与作者对得上。
-5. **成文**：Gemini 3.8 Flash 按 `references/writer-brief.md` 写；输入是 sources 文件、站内参数表数据、文章骨架。
-6. **Review**：Claude Sonnet 按 `references/writer-brief.md` 的清单核对，改动写回；通过后才进仓库。
-6.5 **封面图**：每篇文章一张，按 `references/cover.md` 用 `/imagegen` 生成，落盘并转 webp，写进 frontmatter（cover、og 图同源）。
-7. **迁移与接入**：写入 `content/articles/**`，页面三处引导 card（首屏、文中、文末），YouTube iframe 必备，X 评论墙，Reddit 仅链接，Prompt 集合卡（有则内置），参数表/对比表。站建在站点引擎上时，改为通过引擎写入文章页并复用主题里的组件片段，细则见 write 的 `references/cards/site-page.md`「落稿与验收：有站点引擎时」。
-8. **复核**：Opus 只读复核代码与 SEO，Sonnet 复核内容；修必修项。
-9. **部署与回读**：生产部署后只读回读（页面、嵌入可播放、JSON-LD、canonical、截图并排）；IndexNow。站建在站点引擎上时改为引擎发布加正式域名回读。
-10. **评判**：见 `references/review-eval.md`（哥飞 AI 评分、AITDK 监测、ChatGPT 匿名问答），分数不达标回到第 5 步。
+1. **摸底**：只读核查当前路由、组件、schema、深链接与计价数据源（Apily Neon）。
+2. **画布**：在同一张设计画布新建/更新“文章页标准”页，先 UI library 再画 model 页、blog、模型对比、产品对比四类模板（`/design`）。
+3. **组件实现**：公共组件 + 向后兼容 schema + `/generator` 深链接 + X 嵌入 + shadcn 图表 + 站内计价自动生成参数表与积分图表（frontmatter 只声明 `model`/`xKind`，不手写数字）。URL、canonical 不变，JSON-LD 只增不改；草稿与 `gaps` 不进构建产物，详见 `references/components.md`。
+4. **资料采集**：每篇落盘 `sources/<slug>.json`（格式见 `references/sources.md`），X 交 Grok，其余交 Apily Neon；逐条验活并核对日期与作者。
+5. **成文**：Apily Neon 按 `references/writer-brief.md` 写；输入为 `sources`、站内参数表与文章骨架。
+6. **成文核对**：按 `references/writer-brief.md` 清单做只读独立复核，必修项改完后再入库。
+7. **封面图**：按 `references/cover.md` 用 `/imagegen` 生成并转 webp，写入 frontmatter（cover、og 图同源）。
+8. **迁移与接入**：写入 `content/articles/**`，配齐三处引导 card（首屏、文中、文末）、YouTube iframe、X 评论墙、Reddit 链接、Prompt 集合卡（如有）与参数/对比表。站点引擎建站按 write 的 `references/cards/site-page.md`「落稿与验收：有站点引擎时」写入。
+9. **代码与 SEO 复核**：按 `~/.agent-fleet/README.md`「派单分工」另开只读独立复核（优先 Codex `--to gpt --auth review --action 只读`），修必修项。
+10. **部署与回读**：生产部署后只读回读（页面、嵌入可播、JSON-LD、canonical、截图并排）并推 IndexNow；站点引擎改为引擎发布加正式域名回读。
+11. **评判**：按 `references/review-eval.md`（哥飞 AI 评分、AITDK、ChatGPT 匿名问答）检验，不达标回到第 5 步。
 
 ## 页面必备件（模型页）
 
-首屏（封面、标题、摘要、事实条、引导 card）→ 文章介绍 → YouTube 参考视频（宽屏 iframe，可全屏播放）→ 参数/价格表（入参出参、时长、每条与每秒积分）→ Prompt 集合卡（该模型有集合时）→ 社区评价墙（X share card，含可播放视频）+ Reddit 超链接 → 积分图表 → 文中引导 card → FAQ → 资料来源（官方文档/定价页在前，独立评测在后）→ 文末引导 card → 相关内链。引导 card 点击跳 `/generator` 并带模型参数。对比类文章把“参数表”换成“我们 vs 他们”的价格与功能表，竞品数据只引用有出处的采集。顺序与组件以 `references/components.md` 为准。
+首屏（封面、标题、摘要、事实条、引导 card）→ 文章介绍 → YouTube 宽屏 iframe → 参数/价格表（入参出参、时长、每条与每秒积分）→ Prompt 集合卡（如有）→ 社区评价墙（X share card）+ Reddit 链接 → 积分图表 → 文中引导 card → FAQ → 资料来源（官方在前、独立评测在后）→ 文末引导 card → 相关内链。引导 card 跳 `/generator` 并带模型参数；对比文将参数表换为「我们 vs 他们」价格功能表，竞品数据仅用有出处的采集。顺序与组件见 `references/components.md`。
 
 ## 联动的 Skill
 
-- `agent-fleet`：派单与插话；`rankup`：接力记录、SEO/GEO 判据、评判阶段的脚本与清单。
-- `write`：成文与 review 的写法纪律、红线和稿件体检 `scripts/check.py`，中英文稿都过；`gefei` 系列：评分与关键词；`opencli`：登录态浏览器取数；`design`/画布：组件设计；`imagegen`：配图。
-- 评判标准与脚本都在 rankup，不要在这里复制一份。
+- `agent-fleet`（派单与插话）、`rankup`（接力、SEO/GEO 判据与评判脚本，不在此重复）、`write`（写作纪律、红线与 `scripts/check.py`）、`gefei`（评分与关键词）、`opencli`（登录态浏览器）、`design`（画布）、`imagegen`（配图）。
 
 ## 做完怎么交
 
-报告给：每篇文章的 sources 条数与类型、缺口、Gemini 初稿与 Sonnet review 的改动摘要、评判分数、线上回读证据。没验证的写“未验证”。
+报告写明：每篇 `sources` 条数与类型、缺口、成文与独立复核的改动摘要、评判分数、线上回读证据；未验证项注明「未验证」。

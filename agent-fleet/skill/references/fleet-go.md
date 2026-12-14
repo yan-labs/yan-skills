@@ -1,12 +1,12 @@
 # fleet-go 派单参考
 
-**派单工具不设拦截，问题在执行中就地修。** 完整分工与顺位唯一真源见 `~/.agent-fleet/README.md`。
+**派单工具不设拦截，问题在执行中就地修。** 完整分工与顺位唯一真源见 `~/.agent-fleet/README.md`「派单分工」。
 
 ## 执行者与档位
 
-`new` 省略 `--to` 时按[执行者与选人](executors.md)和调遣令自动选人（默认 `agy` 优先，没额度自动落到 `apily-neon --xhigh`，不再自动选 Codex/GPT），覆盖普通不点名任务、前端单 `--stage brief`、独立复核 `--for <原单名>`（一律新会话，不用贵模型，`--risk high|normal` 调档）、快照巡检 `--scene snapshot-patrol`。显式指定可用 `--to gemini|gpt|openai|claude|grok|jev`。执行单可用 `--brief-from <前端单名>` 关联出处。
+按 `~/.agent-fleet/README.md`「派单分工」选执行者（编码、修复、文案、调研传 `--to gemini --model apily-neon --xhigh`；独立复核、复盘、方向判断传 `--to gpt`，复核必带 `--auth review --action 只读`，不可写「只读复核」）。省略 `--to` 自动选 `agy → apily-neon --xhigh`（含 `--stage brief`、`--for`、`--scene snapshot-patrol`，不自动选 Codex）；显式通道 `--to gemini|gpt|openai|claude|grok|jev|gemini-app`。关联前端单用 `--brief-from <前端单名>`，复核调档用 `--risk high|normal`。
 
-Gemini `agy` 默认并发 20（`FLEET_AGY_MAX_PARALLEL`，满席位排队并在 `fleet status` 显示 `queued`）、默认 `xhigh`、无墙钟硬超时（默认 20 分钟无输出空闲超时，`FLEET_AGY_IDLE_TIMEOUT_S`）；需要 Claude 模型时走 `agy` 的 Claude：`--to gemini --model agy-sonnet` / `--model agy-opus`（或省略 `--to`，亦支持原生名 `claude-sonnet-5-5-{low,medium,high}`、`claude-opus-5-5-{low,medium,high}`）；批量 `--bulk`，文案 `--type copy`；`agy` 停用时自动改走 `apily-neon --xhigh`（独立通道 `apily`）。GPT/Gemini 均可用 `--low`/`--high`/`--xhigh` 覆写思考档。显式 `--to gpt` 默认最新 Astra（`high`），可用 `--terra`（`xhigh`）或 `--sol`（`high`）切换，fast 默认关（`--fast`/`--no-fast`）。Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。纯机械小单用 `--no-ambition` 关默认许愿块。
+档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 走 Claude 用 `--model agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；显式 `--to gpt` 默认最新 Astra `high`，可用 `--terra`（`xhigh`）或 `--sol`（`high`），fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok；纯机械小单用 `--no-ambition`。
 
 ## 授权与动作
 
@@ -18,7 +18,7 @@ Gemini `agy` 默认并发 20（`FLEET_AGY_MAX_PARALLEL`，满席位排队并在 
 | `deploy-prod` | 正文指定的发布全流程（自动含本地编辑、提交、推送与 TEST 发布，无需叠写冲突块） |
 | `readonly-web` / `paid` / `review` | 只读联网 / 已授权付费验证 / 只读复核（可联网跑测试，仅临时目录与本单报告可写） |
 
-`--auth` 只决定写入授权块的内容，执行者照授权块办事，不做派单拦截；动作在正文写 `动作: 改代码 / 本地提交` 或传 `--action`；用户给预算才传 `--budget`。
+`--auth` 只决定写入授权块的内容，执行者照授权块办事；动作在正文写 `动作: 改代码 / 本地提交` 或传 `--action`；用户给预算才传 `--budget`。
 
 ## 入口、上下文与预览
 
@@ -41,7 +41,6 @@ BRIEF
 
 ## 无拦截原则与脱敏
 
-**派单工具不设拦截，问题在执行中就地修。**
 - **调遣令**：`停用`/`省着用` 只用于自动选人跳过与打一行提示；显式点名谁就派谁。`apily` 通道与 `gemini`/`gemini-sub` 独立。`--override-order`、`--no-lint`、`--force` 仅保留为无操作兼容参数。
 - **无 brief 预检拦截**：缺分支/仓库/可写路径、动作与授权组合、续做节、叫停语等一律不拦；检测到疑似密钥字面量会在派发前自动替换为 `[REDACTED]` 并打一行提示。仅真正跑不起来的 CLI 参数错误（如未知授权块、无效任务名、`--body` 传非文件、同名 brief/报告已占用）会报错退出并给出修正命令。
 

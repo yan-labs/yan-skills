@@ -58,7 +58,7 @@ description: 当用户说“autopilot”“自己搞定”“直接跑到底”�
 
 先查项目已有脚本、工具和专用 Skill；按必要阶段加载。缺少 Skill 时使用已有代码、标准工具或平台能力。任务模板见 [`references/phase-library.md`](references/phase-library.md)。
 
-只有独立子任务能清楚划分文件或资源、且委派节省总耗时，才使用子 Agent；先核对当前平台和项目对委派的要求。为每个子任务写清目标、输入、文件归属、禁区与验收，由主代理复核结果。模型路由以全局 `CLAUDE.md` §2 与 `agent-fleet` 为准，失败处置与执行纪律（第三方失败重试一次后停下告知用户、Claude subagent 不再派 Claude subagent、不设轮数与预算上限）见 [`references/model-and-delegation.md`](references/model-and-delegation.md)；并发细节见 [`references/concurrency-and-landing.md`](references/concurrency-and-landing.md)。
+只有独立子任务能清楚划分文件或资源、且委派节省总耗时，才使用子 Agent；先核对当前平台和项目对委派的要求。为每个子任务写清目标、输入、文件归属、禁区与验收，由主代理复核结果。派单分工以全局 `~/.agent-fleet/README.md`「派单分工」与 `agent-fleet` 为准，委派与失败换手纪律见 [`references/model-and-delegation.md`](references/model-and-delegation.md)；并发细节见 [`references/concurrency-and-landing.md`](references/concurrency-and-landing.md)。
 
 ## 交付
 

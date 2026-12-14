@@ -2,7 +2,7 @@
 
 ## 入口与额度
 
-`fleet-go new <名> --to openai --auth local --goal "任务" --body task.md`，或底层 `fleet openai task.md`。默认官方 `sol`（`openai-gpt-sol`），不开 fast，适合不急的正经编程。`--to gpt` / `fleet gpt` 默认走最新 Codex Astra（`high`），Codex 用满后改派见 [额度换手](fallback-chains.md)。
+仅用户显式点名时使用（现行分工见 `~/.agent-fleet/README.md`「派单分工」）：`fleet-go new <名> --to openai --auth local --goal "任务" --body task.md`，或底层 `fleet openai task.md`，默认官方 `sol`（`openai-gpt-sol`），不开 fast。`--to gpt` / `fleet gpt` 走 Codex（默认最新 Astra `high`，只派独立复核、复盘与方向判断），额度换手见[换手顺位](fallback-chains.md)。
 
 - 凭据变量 `OPENAI_CREDIT_API_KEY` 只放 agent-fleet 目录的 `.env`（0600），不写进 brief、命令或报告。
 - 先在 ChatGPT/API Billing 激活并关联正确的 API 组织，Key 必须属于该组织；普通 API 调用成功不等于赠送额度已到账。
