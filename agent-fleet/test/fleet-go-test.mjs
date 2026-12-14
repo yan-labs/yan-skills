@@ -1558,5 +1558,90 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.ok(existsSync(detWt));
     assert.ok(existsSync(meta2.worktree.path));
   });
+  test('动作含提交/推送/发布但授权为 local（含默认授权）时打一行提示，不拦截不改授权且不误报', () => {
+    const hintRe = /^提示：动作含([^\n]+)，但当前授权 local 仅允许本机改动、不允许提交\/推送\/发布；建议改用 --auth local-commit 或 --auth deploy-prod，仍按当前授权继续派发。$/m;
+    const entry = '## 入口\n仓库: /tmp\n可写路径: /tmp/example\n';
+    const preview = (name, extraArgs, input = entry) =>
+      spawnSync(script, ['new', name, '--to', 'gpt', '--goal', '检查授权提示', '--scene', 'none', '--dry-run', ...extraArgs],
+        { encoding: 'utf8', env, input });
+
+    // 1. 该提示的：--auth local（含叠加 paid）+ --action 或正文「动作:」含提交/推送/发布/部署
+    for (const [label, extraArgs, input, expected] of [
+      ['--action 提交 推送', ['--auth', 'local', '--action', '提交 推送'], entry, '提交/推送'],
+      ['--action 改代码 / 本地提交', ['--auth', 'local', '--action', '改代码 / 本地提交'], entry, '提交'],
+      ['--action 提交和推送', ['--auth', 'local', '--action', '提交和推送'], entry, '提交/推送'],
+      ['--action 发布', ['--auth', 'local', '--action', '发布'], entry, '发布'],
+      ['--action 部署', ['--auth', 'local', '--action', '部署'], entry, '部署'],
+      ['--action 上线', ['--auth', 'local', '--action', '上线'], entry, '发布'],
+      ['--action git commit / push / deploy', ['--auth', 'local', '--action', 'git commit / push / deploy'], entry, '提交/推送/部署'],
+      ['正文 动作: 改代码 提交 推送', ['--auth', 'local', '--body', '-'], '动作: 改代码 提交 推送\n' + entry, '提交/推送'],
+      ['正文全角冒号 动作：发布', ['--auth', 'local', '--body', '-'], '动作：发布\n' + entry, '发布'],
+      ['叠加 paid 仍只含 local', ['--auth', 'local,paid', '--action', '提交 推送'], entry, '提交/推送'],
+    ]) {
+      const r = preview('hint-hit', extraArgs, input);
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+      const m = r.stderr.match(hintRe);
+      assert.ok(m, `${label} 应输出提示，实际 stderr:\n${r.stderr}`);
+      assert.equal(m[1], expected, `${label} 命中动作类别`);
+      assert.match(r.stdout, /本地开发授权（`local`）/, `${label} 不得改写授权块`);
+      assert.match(r.stdout, /不含 git 提交\/推送、部署与线上写入/, `${label} 授权正文保持 local`);
+    }
+    // --no-launch 落盘元数据的 auth 仍保持 ['local']，不改授权也不拦截
+    const savedLocal = spawnSync(script, ['new', 'hint-saved-local', '--to', 'gpt', '--auth', 'local', '--action', '提交 推送', '--goal', '落盘校验', '--scene', 'none', '--no-launch'],
+      { encoding: 'utf8', env, input: entry });
+    assert.equal(savedLocal.status, 0, savedLocal.stderr);
+    assert.match(savedLocal.stderr, hintRe);
+    const savedBrief = savedLocal.stdout.match(/已生成：(.+)/)[1].trim();
+    assert.deepEqual(JSON.parse(readFileSync(savedBrief.replace(/\.md$/, '.json'), 'utf8')).auth, ['local']);
+
+    // 2. 不该提示的：非提交/推送/发布动作（含否定写法）或授权已含提交/发布能力
+    for (const [label, extraArgs, input] of [
+      ['local + 只读', ['--auth', 'local', '--action', '只读'], entry],
+      ['local + 改代码', ['--auth', 'local', '--action', '改代码'], entry],
+      ['local + 本地修改', ['--auth', 'local', '--action', '本地修改'], entry],
+      ['local + 改代码 / 本地修改', ['--auth', 'local', '--action', '改代码 / 本地修改'], entry],
+      ['local + 括号否定', ['--auth', 'local', '--action', '改代码（不提交、不推送）'], entry],
+      ['local + 否定前缀', ['--auth', 'local', '--action', '改代码 / 不提交 / 不推送 / 不发布 / 暂不提交'], entry],
+      ['local + 否定连词', ['--auth', 'local', '--action', '改代码 / 不提交和推送'], entry],
+      ['local + 付费', ['--auth', 'local', '--action', '付费'], entry],
+      ['local + 空动作', ['--auth', 'local'], entry],
+      ['local + 正文本地修改', ['--auth', 'local', '--body', '-'], '动作: 改代码 / 本地修改\n' + entry],
+      ['local-commit + 提交推送发布', ['--auth', 'local-commit', '--action', '改代码 / 本地提交 / 推送 / 发布'], entry],
+      ['local,local-commit 归一', ['--auth', 'local,local-commit', '--action', '提交 推送'], entry],
+      ['deploy-test + 提交推送发布', ['--auth', 'deploy-test', '--action', '改代码 / 本地提交 / 推送 / 部署'], entry],
+      ['local,deploy-test 归一', ['--auth', 'local,deploy-test', '--action', '提交 推送'], entry],
+      ['deploy-prod + 提交推送发布', ['--auth', 'deploy-prod', '--action', '改代码 / 本地提交 / 推送 / 发布'], entry],
+      ['local,deploy-prod 归一', ['--auth', 'local,deploy-prod', '--action', '提交 推送'], entry],
+      ['local-commit,deploy-prod', ['--auth', 'local-commit,deploy-prod', '--action', '提交 推送 发布'], entry],
+      ['review 授权', ['--auth', 'review', '--action', '提交'], entry],
+    ]) {
+      const r = preview('hint-miss', extraArgs, input);
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, hintRe, `${label} 不应误报，实际 stderr:\n${r.stderr}`);
+    }
+
+    // 3. 授权为默认值（省略 --auth）时的行为：默认授权即 local
+    const defHitCli = preview('hint-default-cli', ['--action', '提交 推送']);
+    assert.equal(defHitCli.status, 0, defHitCli.stderr);
+    assert.match(defHitCli.stderr, hintRe);
+    assert.match(defHitCli.stdout, /本地开发授权（`local`）/);
+
+    const defHitBody = preview('hint-default-body', ['--body', '-'], '动作: 改代码 / 本地提交 / 推送\n' + entry);
+    assert.equal(defHitBody.status, 0, defHitBody.stderr);
+    assert.match(defHitBody.stderr, hintRe);
+    assert.match(defHitBody.stdout, /本地开发授权（`local`）/);
+
+    const defMiss = preview('hint-default-miss', ['--action', '改代码 / 本地修改']);
+    assert.equal(defMiss.status, 0, defMiss.stderr);
+    assert.doesNotMatch(defMiss.stderr, hintRe);
+    assert.match(defMiss.stdout, /本地开发授权（`local`）/);
+
+    // 非 strict 模式（常规默认运行环境）下同样生效且不改写授权块
+    const nonStrict = spawnSync(script, ['new', 'hint-nonstrict', '--to', 'gpt', '--action', '提交 推送', '--goal', '常规环境检查', '--scene', 'none', '--dry-run'],
+      { encoding: 'utf8', env: { ...env, FLEET_STRICT: '' }, input: entry });
+    assert.equal(nonStrict.status, 0, nonStrict.stderr);
+    assert.match(nonStrict.stderr, hintRe);
+    assert.match(nonStrict.stdout, /授权块：local\n/);
+  });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

@@ -457,6 +457,49 @@ def infer_local_auth(text, auth):
     return auth
 
 
+LOCAL_RESTRICTED_ACTIONS = (
+    ('提交', re.compile(r'提交|\bcommit\b', re.I)),
+    ('推送', re.compile(r'推送|\bpush\b', re.I)),
+    ('发布', re.compile(r'发布|上线|发版|\bpublish\b', re.I)),
+    ('部署', re.compile(r'部署|\bdeploy\b', re.I)),
+)
+NEG_BEFORE_ACTION = re.compile(r'(?:(?:不|无|非|未|免|禁止|不得|勿|别)(?:本地|自动|直接|代码)?|(?:no|non|without|don\'?t)[-_ \t]+)[ \t]*$', re.I)
+
+
+def local_restricted_actions(action_text):
+    """返回动作文本中超出 local 授权范围的动作类别（提交/推送/发布/部署），忽略括号说明与否定前缀。"""
+    if not action_text:
+        return []
+    cleaned = re.sub(r'[（(].*?[）)]', '', action_text)
+    parts = [part for part in re.split(r'[/、,，;；\s]+', cleaned.strip()) if part]
+    found = []
+    for label, pattern in LOCAL_RESTRICTED_ACTIONS:
+        for part in parts:
+            if NEG_ACTION_PREFIX.match(part):
+                continue
+            if any(not NEG_BEFORE_ACTION.search(part[:m.start()]) for m in pattern.finditer(part)):
+                found.append(label)
+                break
+    return found
+
+
+def warn_local_auth_action(auth, action_text):
+    """动作含提交/推送/发布但授权仍是 local 时，在 stderr 打一行提示，不拦截、不改授权。"""
+    auth_set = set(auth or ())
+    if 'local' not in auth_set or auth_set & {'local-commit', 'deploy-test', 'deploy-prod'}:
+        return False
+    restricted = local_restricted_actions(action_text)
+    if not restricted:
+        return False
+    matched = '/'.join(restricted)
+    print(
+        f'提示：动作含{matched}，但当前授权 local 仅允许本机改动、不允许提交/推送/发布；'
+        '建议改用 --auth local-commit 或 --auth deploy-prod，仍按当前授权继续派发。',
+        file=sys.stderr,
+    )
+    return True
+
+
 # deploy-test 能合入的分支只有这几条内置的测试分支，写死在这里，不靠登记放行：
 # 登记项的 mergeBranch 只能从中选一条，登记成 master、staging 等别的分支一律无效。
 TEST_MERGE_BRANCHES = ('test', 'test-oversea', 'ai-dev', 'ai-dev-oversea')
@@ -3232,6 +3275,7 @@ def new(args, prepare=False):
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
         raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
     auth = normalize_auth_list(auth, notify=True)
+    warn_local_auth_action(auth, action.strip() or declared_action(body))
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
     if args.pitfalls is not None and pitfalls:
