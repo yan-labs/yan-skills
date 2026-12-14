@@ -17,6 +17,7 @@ import sys
 import time
 
 from codex_quota import parse_instant, read_credits, read_quota
+import executor_caps
 import order
 import routing
 
@@ -168,8 +169,8 @@ def chain_for(meta):
 
 
 def decide(run_id, avail=None):
-    """返回 {source, reason, candidate, ...}；排队中但执行者可用、或不是 fleet-go 派的单返回 None。
-    执行者不可用但没有可用候选时 candidate 为 None（交巡检报出）。"""
+    """返回 {source, reason, candidate, ...}；排队中但执行者可用且未超限时返回 None。
+    执行者不可用或 Neon 排队超限但没有可用候选时 candidate 为 None（交巡检报出）。"""
     root = runs_root()
     row = read(root / f'{run_id}.queue.json')
     if not row or row.get('state') != 'queued':
@@ -178,9 +179,28 @@ def decide(run_id, avail=None):
     brief = row.get('briefPath') or rec.get('briefPath')
     meta = read(Path(brief).with_suffix('.json')) if brief else None
     to = (meta or {}).get('to')
-    source = executor_of(row.get('model') or rec.get('model'), to)
+    model = row.get('model') or rec.get('model')
+    source = executor_of(model, to)
     avail = avail or Availability(root)
     reason = avail.blocked(source)
+    overflow = False
+    cap_label = None
+    live_rows = None
+    if not reason:
+        cap_key = executor_caps.cap_key_of_model(model)
+        cap = executor_caps.executor_cap(cap_key) if cap_key else None
+        if cap and cap.get('overflowReroute') and cap.get('maxQueued') is not None:
+            live_rows = executor_caps.live_queue_rows(root)
+            same_queued = sorted(
+                [r for r in live_rows if r.get('state') == 'queued' and executor_caps.cap_key_of_model(r.get('model')) == cap_key],
+                key=lambda r: (float(r.get('createdAt') or 0), str(r.get('runId') or '')),
+            )
+            pos = next((i for i, r in enumerate(same_queued) if r.get('runId') == run_id), -1)
+            if pos >= cap['maxQueued']:
+                running = sum(1 for r in live_rows if r.get('state') == 'running' and executor_caps.cap_key_of_model(r.get('model')) == cap_key)
+                reason = f'{cap["label"]} 超限（在跑 {running}/{cap["maxParallel"]}、排队 {len(same_queued)}/{cap["maxQueued"]}）'
+                overflow = True
+                cap_label = cap['label']
     if not reason:
         return None
     result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
@@ -192,10 +212,19 @@ def decide(run_id, avail=None):
         return result
     if (root / f'{run_id}.stop').exists():
         return None
-    name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
+    if overflow:
+        name, skipped = executor_caps.pick_overflow_candidate(
+            live_rows or [],
+            lambda n: avail.candidate_ok(n, source),
+            exclude_run_id=run_id,
+        )
+    else:
+        name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
     result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped]
     if name:
         result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
+        if overflow and cap_label:
+            result['ledgerNote'] = f'{cap_label} 超限改派到 {result["candidate"]["label"]}'
     return result
 
 
@@ -274,8 +303,10 @@ def handoff(run_id):
         insert_line(brief, line)
         env = dict(os.environ)
         for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE',
-                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_AUTO_FALLBACK_SOURCE'):
+                    'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_AUTO_FALLBACK_SOURCE', 'FLEET_REROUTE_REASON'):
             env.pop(key, None)
+        if decision.get('ledgerNote'):
+            env['FLEET_REROUTE_REASON'] = str(decision['ledgerNote'])
         started = int(time.time() * 1000)
         proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)
         # 记下新 runId，方便 fleet status / 报告追溯；只在启动后短时间内找，不长轮询。

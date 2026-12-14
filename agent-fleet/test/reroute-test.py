@@ -190,6 +190,32 @@ class QueueReroute(unittest.TestCase):
         marker = json.loads((self.runs / 'run1.auto-fallback').read_text())
         self.assertEqual((marker['state'], marker['kind'], marker['exitCode']), ('finished', 'queue-reroute', 0))
 
+    def test_neon_queue_overflow_reroutes_least_loaded(self):
+        self.set_order(apily='正常', codex='正常', **{'全局': '正常', 'gemini-sub': '正常', 'claude-sub': '正常', 'claude-api': '正常'})
+        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report)}
+        self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
+        # 8 running + 5 queued on Neon -> 5th queued (index 4 >= default 4) triggers overflow reroute
+        for i in range(8):
+            self.queue(f'nr{i}', 'apily-neon', state='running', created=1000 + i)
+        for i in range(5):
+            self.queue(f'nq{i}', 'apily-neon', state='queued', created=2000 + i)
+        # First 4 queued stay on Neon
+        for i in range(4):
+            self.assertIsNone(reroute.decide(f'nq{i}'))
+        # setUp 已放了 1 条 gpt-6.2-sol（codex 负载=1），故最闲的候选依次是 gemini(0) -> sonnet(0) -> astra(1)
+        d1 = reroute.decide('nq4')
+        self.assertIsNotNone(d1)
+        self.assertEqual(d1['candidate']['name'], 'gemini')
+        self.assertEqual(d1['ledgerNote'], 'Neon 超限改派到 Gemini（agy）')
+        self.queue('agy1', 'agy', state='running', created=3000)
+        d2 = reroute.decide('nq4')
+        self.assertEqual(d2['candidate']['name'], 'sonnet')
+        self.assertEqual(d2['ledgerNote'], 'Neon 超限改派到 Claude Sonnet')
+        self.queue('cl1', 'claude-sonnet', state='running', created=3001)
+        d3 = reroute.decide('nq4')
+        self.assertEqual(d3['candidate']['name'], 'astra')
+        self.assertEqual(d3['ledgerNote'], 'Neon 超限改派到 GPT Astra')
+
     def test_scan_lists_stale_and_blocked(self):
         self.queue('old', 'agy', created=time.time() * 1000 - 20 * 60_000)
         rows = {r['runId']: r for r in reroute.scan()}

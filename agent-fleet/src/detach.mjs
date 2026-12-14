@@ -18,10 +18,11 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
 import { findArchivedFile } from './runs-archive.mjs';
-import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord } from './pid.mjs';
+import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord, patchPidRecord } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
-import { registerQueue, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { registerAndAdmit, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
+import { rewriteArgsForCandidate } from './executor-caps.mjs';
 import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
 import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
@@ -418,13 +419,30 @@ export async function supervise(cli) {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
     const warnings = [];
-    await registerQueue(rec, warning => warnings.push(redactEvidence(warning)));
+    const { admitted, rerouted } = await registerAndAdmit(rec, {
+      warn: warning => warnings.push(redactEvidence(warning)),
+      allowOverflowReroute: !rec.resumedFrom && !payload.args.includes('--resume-session'),
+    });
+    if (rerouted) {
+      const rewritten = rewriteArgsForCandidate(payload.args, rerouted.candidate);
+      payload.args = rewritten.args;
+      rec.model = rewritten.model;
+      rec.overflowFrom = rerouted.fromModel;
+      rec.rerouteReason = rerouted.ledgerNote;
+      if (rewritten.tier) rec.tier = rewritten.tier;
+      else delete rec.tier;
+      if (isCodexModel(rec.model)) genericWatch = null;
+      try { patchPidRecord(rec.runId, { model: rec.model }); } catch { /* ignore */ }
+      const notice = `提示：${rerouted.reason}，已自动改派到 ${rerouted.candidate.label}（brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`;
+      warnings.push(notice);
+      appendFileSync(rec.logPath, `[agent-fleet] ${rerouted.ledgerNote}（${rerouted.reason}，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）\n`);
+      beat();
+    }
     const acknowledge = () => {
       rec.readyAt = new Date().toISOString();
       beat();
       if (process.connected) process.send({ ready: true, warnings });
     };
-    const admitted = await acquireSlot(rec.runId);
     if (!admitted) {
       appendFileSync(rec.logPath, queueEvent('queued'));
       acknowledge();

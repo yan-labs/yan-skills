@@ -1,0 +1,29 @@
+{
+  "neon": {
+    "label": "Neon",
+    "maxParallelEnv": "FLEET_NEON_MAX_PARALLEL",
+    "defaultMaxParallel": 8,
+    "maxQueuedEnv": "FLEET_NEON_MAX_QUEUED",
+    "defaultMaxQueued": 4,
+    "enforceInQueue": true,
+    "overflowReroute": true
+  },
+  "agy": {
+    "label": "agy",
+    "maxParallelEnv": "FLEET_AGY_MAX_PARALLEL",
+    "defaultMaxParallel": 20,
+    "maxQueuedEnv": null,
+    "defaultMaxQueued": null,
+    "enforceInQueue": false,
+    "overflowReroute": false
+  },
+  "gemini-app": {
+    "label": "Gemini 桌面版",
+    "maxParallelEnv": null,
+    "defaultMaxParallel": 1,
+    "maxQueuedEnv": null,
+    "defaultMaxQueued": null,
+    "enforceInQueue": true,
+    "overflowReroute": false
+  }
+}

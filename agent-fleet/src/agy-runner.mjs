@@ -16,6 +16,7 @@ import { parkSdkTurn } from './sdk-park.mjs';
 import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
+import { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel } from './executor-caps.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
@@ -48,13 +49,7 @@ export function isAgyLocationError(errChannel) {
   const fatal = agyFatalError(errChannel);
   return Boolean(fatal) && location.test(fatal);
 }
-export const DEFAULT_AGY_MAX_PARALLEL = 20;
-export function agyMaxParallel(env = process.env) {
-  const raw = String(env.FLEET_AGY_MAX_PARALLEL ?? '').trim();
-  if (!raw) return DEFAULT_AGY_MAX_PARALLEL;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_AGY_MAX_PARALLEL;
-}
+export { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel };
 
 // 只映射显式 agy-* 简写；绝不把 claude-sonnet / claude-opus 收进 agy 别名，
 // 否则会劫持 models.config.json 里的 Anthropic 官方端点（fleet sonnet / fleet opus / --to claude）。

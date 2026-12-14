@@ -27,6 +27,7 @@ import worktree
 import clean
 import review_record
 import routing
+import executor_caps
 from gcp_pool_plan import choose_workspace
 from types import SimpleNamespace
 
@@ -1856,7 +1857,10 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
         Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n')
-    if fallback:
+    explicit_reroute = (os.environ.get('FLEET_REROUTE_REASON') or '').strip()
+    if explicit_reroute:
+        meta['reroute_reason'] = explicit_reroute
+    elif fallback:
         meta['reroute_reason'] = 'quota-fallback:codex->openai'
     elif target != old_to:
         meta['reroute_reason'] = f'relaunch:{old_to}->{target}'
@@ -3601,6 +3605,16 @@ def new(args, prepare=False):
             text = rewrite_worktree(text, meta, preview, location)
         if args.worktree is not None:
             print(f"将准备工作树：{object_['repo'] or '由 --write 推断'} / {args.name} / {args.worktree or '默认基点'}", file=sys.stderr)
+        if location == 'local' and executor_caps.cap_key_of_model(meta.get('model')) == 'neon':
+            max_p, max_q = executor_caps.neon_limits()
+            runs_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+            live_rows = executor_caps.live_queue_rows(runs_dir)
+            neon_running = sum(1 for r in live_rows if r.get('state') == 'running' and executor_caps.cap_key_of_model(r.get('model')) == 'neon')
+            neon_queued = sum(1 for r in live_rows if r.get('state') == 'queued' and executor_caps.cap_key_of_model(r.get('model')) == 'neon')
+            if neon_running >= max_p and neon_queued >= max_q:
+                cand, _ = executor_caps.pick_overflow_candidate(live_rows, executor_available)
+                target_label = routing.CANDIDATES[cand]['label'] if cand else '（其他执行者当前均不可用，将继续排队）'
+                print(f'提示：Neon 超限（在跑 {neon_running}/{max_p}、排队 {neon_queued}/{max_q}），实际派发时将自动改派到 {target_label}（不拦截）。', file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):
             print('使用默认回滚：发布前版本或开关 0%。', file=sys.stderr)
         blocks = {'header': parts[0], 'executor-guide': guide_text,

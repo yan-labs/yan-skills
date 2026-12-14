@@ -9,6 +9,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runsDir } from './progress.mjs';
 import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
 import { fleetEvent } from './timeline.mjs';
+import {
+  GEMINI_APP_MAX_PARALLEL,
+  capKeyOfModel,
+  capLiveCounts,
+  executorCap,
+  executorCapBusy,
+  neonMaxParallel,
+  neonMaxQueued,
+  pickOverflowCandidate,
+} from './executor-caps.mjs';
+
+export { GEMINI_APP_MAX_PARALLEL, executorCapBusy, neonMaxParallel, neonMaxQueued };
 
 const live = new Set(['queued', 'running', 'parked', 'waiting']);
 const pathFor = id => join(runsDir(), `${id}.queue.json`);
@@ -439,74 +451,176 @@ export function slotPool(model) {
 function poolCapacity(pool) {
   return Number(process.env[pool === 'light' ? 'FLEET_LIGHT_CAPACITY' : 'FLEET_CODE_CAPACITY'] || (pool === 'light' ? 10 : 4));
 }
-export async function registerQueue(rec, warn = console.error) {
+function countLegacyPool(rows, samePool) {
+  // Older detached/foreground runs also occupy slots, without double-counting supervised children.
+  const known = new Set(rows.map(r => r.runId));
+  const legacy = new Set();
+  const registeredPids = new Set(rows.filter(r => live.has(r.state)).map(r => r.pid));
+  const root = runsDir();
+  const legacyNames = readRunsPartition(root).legacyNames;
+  if (terminalLegacyCache.size > 4096) terminalLegacyCache.clear();
+  for (const name of legacyNames) {
+    const fileId = name.replace(/(?:\.pid)?\.json$/, '');
+    if (known.has(fileId)) continue;
+    const path = join(root, name);
+    const before = fileSignature(path);
+    if (!before) continue;
+    if (terminalLegacyCache.get(name) === before) continue;
+    const rec = read(path);
+    const runId = rec?.runId || name.replace(/\.pid\.json$/, '');
+    if (!rec || (rec.detach ? rec.status !== 'running' : !name.endsWith('.pid.json') || rec.finished)) {
+      if (before === fileSignature(path)) terminalLegacyCache.set(name, before);
+      continue;
+    }
+    if (known.has(runId) || known.has(rec?.slotRunId) || registeredPids.has(rec.pid)) continue;
+    if (!taskIdentity(rec).readonly && samePool(rec) && isRecordedProcessAlive(rec.pid, rec.command)) legacy.add(runId);
+  }
+  return legacy.size;
+}
+function canAdmitRow(row, rows, quota) {
+  const dep = row.after && dependency(rows, row.after);
+  if (dep && live.has(dep.state)) return false;
+  const quotaLimited = isCodexQuotaLimited(quota);
+  if (/^gpt-/.test(row.model) && quotaLimited) return false;
+  if (executorCapBusy(row, rows)) return false;
+  if (row.readonly) return true;
+  const pool = slotPool(row.model);
+  const totalOverride = process.env.FLEET_SLOT_CAPACITY;
+  const samePool = r => totalOverride || slotPool(r.model) === pool;
+  const capacity = totalOverride ? Number(totalOverride) : poolCapacity(pool);
+  const active = rows.filter(r => (!row.runId || r.runId !== row.runId) && r.state === 'running' && !r.readonly && samePool(r)).length;
+  if (active >= capacity) return false;
+  if (active + countLegacyPool(rows, samePool) >= capacity) return false;
+  const earlier = rows.some(r => (!row.runId || r.runId !== row.runId) && r.state === 'queued' && !r.readonly && !executorCapBusy(r, rows) && slotPool(r.model) === pool &&
+    (r.createdAt < row.createdAt || (r.createdAt === row.createdAt && r.runId < row.runId)) &&
+    (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
+    !(/^gpt-/.test(r.model) && quotaLimited));
+  if (earlier) return false;
+  return true;
+}
+function prepareQueueRow(rec, rows, warn) {
   const quote = s => "'" + String(s).replaceAll("'", "'\\''") + "'";
-  let category = 'registration';
+  const object = taskObject(rec.briefPath);
+  const identity = taskIdentity(rec);
+  if (rec.taskId) identity.taskId = rec.taskId;
+  delete identity.firstAttemptId; delete identity.firstRoute;
+  const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: currentProcessCommand(),
+    machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
+    watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
+    ...(rec.sessionId ? { sessionId: rec.sessionId } : {}),
+    createdAt: Date.now(), state: 'queued' };
+  const strict = process.env.FLEET_STRICT === '1';
+  const artifacts = (brief, report) => [
+    ...(brief ? [brief, brief.replace(/\.md$/, '.json')] : []),
+    ...(report ? [report, report.slice(0, report.length - extname(report).length) + '.checkpoint.md'] : []),
+  ].map(canonicalPath);
+  row.reportPath = rec.reportPath && canonicalPath(rec.reportPath);
+  const outputs = artifacts(row.briefPath, rec.reportPath);
+  for (const other of rows) {
+    if (!live.has(other.state) || other.runId === row.runId) continue;
+    // A handoff owns a separate task and report but must serialize on the same transcript.
+    if (row.sessionId && row.sessionId === other.sessionId) {
+      throw Object.assign(new Error('原会话仍在运行，不能并发续跑或交接。'), { queueCategory: 'artifact-conflict' });
+    }
+    const sameName = (row.taskId && row.taskId === other.taskId) || (row.name && row.name === other.name);
+    const previousReport = outputs.length && (other.reportPath ?? read(join(runsDir(), other.runId + '.json'))?.reportPath);
+    if (sameName || (outputs.length && artifacts(other.briefPath, previousReport).some(path => outputs.includes(path)))) {
+      throw Object.assign(new Error(`任务名或报告与运行中任务冲突：${other.name || other.runId}。`), { queueCategory: 'artifact-conflict' });
+    }
+  }
+  if (row.after && !dependency(rows, row.after)) {
+    throw Object.assign(new Error(`--after 找不到前置单 ${row.after}。如已生成 brief，先运行：fleet-go relaunch ${quote(row.after)}`), { queueCategory: 'missing-predecessor' });
+  }
+  for (const other of rows) {
+    if (!object || !other.object || other.runId === row.runId) continue;
+    if (live.has(other.state) && pathsOverlap(object.writes, other.object.writes) && !follows(rows, row, other)) {
+      const pairs = object.writes.flatMap(a => other.object.writes.filter(b => pathsOverlap([a], [b])).map(b => `${a} ↔ ${b}`));
+      if (strict) throw Object.assign(new Error(`可写路径重叠：${other.name || other.runId}\n${pairs.join('\n')}\nfleet-go relaunch ${quote(row.name)} --worktree\nfleet-go relaunch ${quote(row.name)} --after ${quote(other.name || other.runId)}`), { queueCategory: 'write-overlap' });
+      warn(`提示：可写路径重叠：${other.name || other.runId}，${pairs.join('、')}。`);
+    }
+    if ((live.has(other.state) || Date.now() - (other.finishedAt || other.createdAt) < 86_400_000) &&
+        object.question && object.repo === other.object.repo && object.environment === other.object.environment &&
+        object.question.trim() === other.object.question?.trim() && (object.window ?? '') === (other.object.window ?? '') &&
+        other.name !== row.name && !follows(rows, row, other)) {
+      if (strict) throw Object.assign(new Error(`重复问题：${other.name || other.runId}。运行：fleet say ${quote(other.name || other.runId)} '请接续该目标'`), { queueCategory: 'duplicate-target' });
+      warn(`提示：重复问题：${other.name || other.runId}，可用独立名称区分。`);
+    }
+  }
+  return row;
+}
+function reportQueueReject(rec, error) {
+  let attempt;
+  try { attempt = rec.briefPath && read(rec.briefPath.replace(/\.md$/, '.json'))?.attemptId; } catch {}
+  if (!process.env.AGENT_FLEET_RUNS_DIR || process.env.AGENT_FLEET_GATE_REJECTS) {
+    spawnSync('python3', [fileURLToPath(new URL('./gate-reject.py', import.meta.url)), attempt || randomUUID(),
+      'queue', error.queueCategory || 'registration', rec.name || '',], { input: error.message, stdio: ['pipe', 'ignore', 'ignore'] });
+  }
+  error.dispatchRejected = true;
+}
+export async function registerQueue(rec, warn = console.error) {
   try {
     return await locked(() => withProcessSnapshot(() => {
       const rows = refreshedRows();
-      const object = taskObject(rec.briefPath);
-      const identity = taskIdentity(rec);
-      if (rec.taskId) identity.taskId = rec.taskId;
-      delete identity.firstAttemptId; delete identity.firstRoute;
-      const row = { runId: rec.runId, name: rec.name, pid: process.pid, command: currentProcessCommand(),
-        machine: hostname(), model: rec.model, briefPath: rec.briefPath, object, ...identity, after: object?.after,
-        watchSeat: rec.watchSeat, parentRunId: rec.parentRunId,
-        ...(rec.sessionId ? { sessionId: rec.sessionId } : {}),
-        createdAt: Date.now(), state: 'queued' };
-      const strict = process.env.FLEET_STRICT === '1';
-      const artifacts = (brief, report) => [
-        ...(brief ? [brief, brief.replace(/\.md$/, '.json')] : []),
-        ...(report ? [report, report.slice(0, report.length - extname(report).length) + '.checkpoint.md'] : []),
-      ].map(canonicalPath);
-      row.reportPath = rec.reportPath && canonicalPath(rec.reportPath);
-      const outputs = artifacts(row.briefPath, rec.reportPath);
-      for (const other of rows) {
-        if (!live.has(other.state) || other.runId === row.runId) continue;
-        // A handoff owns a separate task and report but must serialize on the same transcript.
-        if (row.sessionId && row.sessionId === other.sessionId) {
-          category = 'artifact-conflict';
-          throw new Error('原会话仍在运行，不能并发续跑或交接。');
-        }
-        const sameName = (row.taskId && row.taskId === other.taskId) || (row.name && row.name === other.name);
-        const previousReport = outputs.length && (other.reportPath ?? read(join(runsDir(), other.runId + '.json'))?.reportPath);
-        if (sameName || (outputs.length && artifacts(other.briefPath, previousReport).some(path => outputs.includes(path)))) {
-          category = 'artifact-conflict';
-          throw new Error(`任务名或报告与运行中任务冲突：${other.name || other.runId}。`);
-        }
-      }
-      if (row.after && !dependency(rows, row.after)) {
-        category = 'missing-predecessor';
-        throw new Error(`--after 找不到前置单 ${row.after}。如已生成 brief，先运行：fleet-go relaunch ${quote(row.after)}`);
-      }
-      for (const other of rows) {
-        if (!object || !other.object || other.runId === row.runId) continue;
-        if (live.has(other.state) && pathsOverlap(object.writes, other.object.writes) && !follows(rows, row, other)) {
-          const pairs = object.writes.flatMap(a => other.object.writes.filter(b => pathsOverlap([a], [b])).map(b => `${a} ↔ ${b}`));
-          if (strict) category = 'write-overlap';
-          if (strict) throw new Error(`可写路径重叠：${other.name || other.runId}\n${pairs.join('\n')}\nfleet-go relaunch ${quote(row.name)} --worktree\nfleet-go relaunch ${quote(row.name)} --after ${quote(other.name || other.runId)}`);
-          warn(`提示：可写路径重叠：${other.name || other.runId}，${pairs.join('、')}。`);
-        }
-        if ((live.has(other.state) || Date.now() - (other.finishedAt || other.createdAt) < 86_400_000) &&
-            object.question && object.repo === other.object.repo && object.environment === other.object.environment &&
-            object.question.trim() === other.object.question?.trim() && (object.window ?? '') === (other.object.window ?? '') &&
-            other.name !== row.name && !follows(rows, row, other)) {
-          if (strict) category = 'duplicate-target';
-          if (strict) throw new Error(`重复问题：${other.name || other.runId}。运行：fleet say ${quote(other.name || other.runId)} '请接续该目标'`);
-          warn(`提示：重复问题：${other.name || other.runId}，可用独立名称区分。`);
-        }
-      }
+      const row = prepareQueueRow(rec, rows, warn);
       write(row);
       return row;
     }));
   } catch (error) {
-    let attempt;
-    try { attempt = rec.briefPath && read(rec.briefPath.replace(/\.md$/, '.json'))?.attemptId; } catch {}
-    if (!process.env.AGENT_FLEET_RUNS_DIR || process.env.AGENT_FLEET_GATE_REJECTS) {
-      spawnSync('python3', [fileURLToPath(new URL('./gate-reject.py', import.meta.url)), attempt || randomUUID(),
-        'queue', category, rec.name || '',], { input: error.message, stdio: ['pipe', 'ignore', 'ignore'] });
-    }
-    error.dispatchRejected = true;
+    reportQueueReject(rec, error);
+    throw error;
+  }
+}
+// 原子登记 + 准入 + 超限改派：在同一把 .queue-lock 内完成，确保高并发下 Neon 任意时刻在跑 ≤ 上限、排队 ≤ 上限。
+export async function registerAndAdmit(rec, { warn = console.error, allowOverflowReroute = false } = {}) {
+  const quota = readCodexQuotaSnapshot();
+  try {
+    return await locked(() => withProcessSnapshot(() => {
+      const rows = refreshedRows();
+      const row = prepareQueueRow(rec, rows, warn);
+      if (canAdmitRow(row, rows, quota)) {
+        row.state = 'running';
+        row.startedAt = Date.now();
+        write(row);
+        return { row, admitted: true, rerouted: null };
+      }
+      let rerouted = null;
+      const capKey = capKeyOfModel(row.model);
+      const cap = capKey ? executorCap(capKey) : null;
+      if (allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && cap?.overflowReroute && cap.maxQueued != null) {
+        const counts = capLiveCounts(capKey, rows, row.runId);
+        if (counts.queued >= cap.maxQueued) {
+          const picked = pickOverflowCandidate(rows, { quota, isCodexQuotaLimited, excludeRunId: row.runId });
+          if (picked.candidate) {
+            const origModel = row.model;
+            const ledgerNote = `${cap.label} 超限改派到 ${picked.candidate.label}`;
+            row.model = picked.candidate.model;
+            row.overflowFrom = origModel;
+            row.rerouteReason = ledgerNote;
+            rerouted = {
+              fromModel: origModel,
+              candidate: picked.candidate,
+              neonRunning: counts.running,
+              neonQueued: counts.queued,
+              maxParallel: cap.maxParallel,
+              maxQueued: cap.maxQueued,
+              reason: `${cap.label} 超限（在跑 ${counts.running}/${cap.maxParallel}、排队 ${counts.queued}/${cap.maxQueued}）`,
+              ledgerNote,
+              decisionMs: picked.decisionMs,
+            };
+            if (canAdmitRow(row, rows, quota)) {
+              row.state = 'running';
+              row.startedAt = Date.now();
+            }
+          } else {
+            warn(`提示：${cap.label} 超限（在跑 ${counts.running}/${cap.maxParallel}、排队 ${counts.queued}/${cap.maxQueued}），其他执行者当前均不可用，继续在 ${cap.label} 排队。`);
+          }
+        }
+      }
+      write(row);
+      return { row, admitted: row.state === 'running', rerouted };
+    }));
+  } catch (error) {
+    reportQueueReject(rec, error);
     throw error;
   }
 }
@@ -558,11 +672,8 @@ export function saveCodexQuota(rateLimits) {
   });
   if (result.status !== 0) throw result.error || new Error('写入 Codex 额度快照失败');
 }
-// One foreground conversation per Gemini desktop session, including read-only tasks.
-export const GEMINI_APP_MAX_PARALLEL = 1;
 export function desktopBusy(row, rows) {
-  return row.model === 'gemini-app:carbon' &&
-    rows.filter(r => r.model === row.model && r.state === 'running').length >= GEMINI_APP_MAX_PARALLEL;
+  return row.model === 'gemini-app:carbon' && executorCapBusy(row, rows);
 }
 export async function acquireSlot(id) {
   const pending = queueRecord(id);
@@ -570,47 +681,7 @@ export async function acquireSlot(id) {
   return locked(() => withProcessSnapshot(() => {
     const rows = refreshedRows(), row = rows.find(r => r.runId === id);
     if (!row || row.state !== 'queued') return row?.state === 'running';
-    const dep = row.after && dependency(rows, row.after);
-    if (dep && live.has(dep.state)) return false;
-    const quotaLimited = isCodexQuotaLimited(quota);
-    if (/^gpt-/.test(row.model) && quotaLimited) return false;
-    if (desktopBusy(row, rows)) return false;
-    if (row.readonly) { row.state = 'running'; row.startedAt ??= Date.now(); write(row); return true; }
-    const pool = slotPool(row.model);
-    const totalOverride = process.env.FLEET_SLOT_CAPACITY;
-    const samePool = r => totalOverride || slotPool(r.model) === pool;
-    const capacity = totalOverride ? Number(totalOverride) : poolCapacity(pool);
-    const active = rows.filter(r => r.state === 'running' && !r.readonly && samePool(r)).length;
-    if (active >= capacity) return false;
-    // Older detached/foreground runs also occupy slots, without double-counting supervised children.
-    const known = new Set(rows.map(r => r.runId));
-    const legacy = new Set();
-    const registeredPids = new Set(rows.filter(r => live.has(r.state)).map(r => r.pid));
-    const root = runsDir();
-    const legacyNames = readRunsPartition(root).legacyNames;
-    if (terminalLegacyCache.size > 4096) terminalLegacyCache.clear();
-    for (const name of legacyNames) {
-      const fileId = name.replace(/(?:\.pid)?\.json$/, '');
-      if (known.has(fileId)) continue;
-      const path = join(root, name);
-      const before = fileSignature(path);
-      if (!before) continue;
-      if (terminalLegacyCache.get(name) === before) continue;
-      const rec = read(path);
-      const runId = rec?.runId || name.replace(/\.pid\.json$/, '');
-      if (!rec || (rec.detach ? rec.status !== 'running' : !name.endsWith('.pid.json') || rec.finished)) {
-        if (before === fileSignature(path)) terminalLegacyCache.set(name, before);
-        continue;
-      }
-      if (known.has(runId) || known.has(rec?.slotRunId) || registeredPids.has(rec.pid)) continue;
-      if (!taskIdentity(rec).readonly && samePool(rec) && isRecordedProcessAlive(rec.pid, rec.command)) legacy.add(runId);
-    }
-    if (active + legacy.size >= capacity) return false;
-    const earlier = rows.some(r => r.state === 'queued' && !r.readonly && !desktopBusy(r, rows) && slotPool(r.model) === pool &&
-      (r.createdAt < row.createdAt || (r.createdAt === row.createdAt && r.runId < row.runId)) &&
-      (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
-      !(/^gpt-/.test(r.model) && quotaLimited));
-    if (earlier) return false;
+    if (!canAdmitRow(row, rows, quota)) return false;
     row.state = 'running'; row.startedAt = Date.now(); write(row); return true;
   }));
 }
