@@ -6,6 +6,8 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
+import time
 import unittest
 
 FLEET = Path(__file__).resolve().parents[1]
@@ -94,11 +96,11 @@ class GuardTest(unittest.TestCase):
 
     def test_network_calls_do_not_hold_admission_lock(self):
         def fetch_quota():
-            with self.guard.lock(wait=False):
+            with self.guard.lock(timeout=0):
                 return quota(self.now)
 
         def request(_):
-            with self.guard.lock(wait=False):
+            with self.guard.lock(timeout=0):
                 self.now += 2
                 return result({"id": 42})
 
@@ -108,6 +110,56 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(observed, start)
         self.assertEqual(self.read(not_before=start + 1)[0], start + 2)
         self.assertEqual(self.requests, 1)
+
+    def test_probe_waits_for_brief_lock_contention(self):
+        ready = threading.Event()
+        release = threading.Event()
+
+        def hold_lock():
+            with self.guard.lock():
+                ready.set()
+                release.wait(timeout=5)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        try:
+            self.assertTrue(ready.wait(timeout=2))
+            start = time.monotonic()
+            with self.assertRaises(gh.Deferred) as held:
+                self.read()
+            self.assertEqual(held.exception.reason, "busy")
+            self.assertGreaterEqual(time.monotonic() - start, gh.PROBE_LOCK_TIMEOUT)
+            timer = threading.Timer(.1, release.set)
+            timer.start()
+            try:
+                self.assertEqual(self.read()[1], 0)
+            finally:
+                timer.cancel()
+                timer.join()
+        finally:
+            release.set()
+            holder.join()
+
+    def test_conditional_alert_read_respects_backoff_but_not_write_reserve(self):
+        read = gh.describe(["api", "--include", gh.ALERTS_OPEN_ISSUES, "-H", 'If-None-Match: W/"old"'])
+        self.assertTrue(read.conditional_alerts)
+        fetch = lambda: quota(self.now, core=499)
+        self.guard.admit("account", read, False, fetch, "alerts")
+        with self.guard.lock() as db:
+            self.assertEqual(self.guard.quota(db, "account")[1]["core"]["remaining"], 498)
+        for args in (["api", "--include", gh.ALERTS_OPEN_ISSUES],
+                     ["api", "--include", gh.ALERTS_OPEN_ISSUES, "-H", "If-None-Match: *"],
+                     ["api", "--include", gh.ALERTS_OPEN_ISSUES.replace("page=1", "page=2"),
+                      "-H", 'If-None-Match: "old"'],
+                     ["api", "--include", gh.ALERTS_OPEN_ISSUES, "-H", 'If-None-Match: "old"', "--paginate"]):
+            with self.assertRaises(gh.Deferred) as held:
+                self.guard.admit("account", gh.describe(args), False, fetch, "alerts")
+            self.assertEqual(held.exception.reason, "write-reserve", args)
+        with self.guard.lock() as db:
+            db.execute("UPDATE quotas SET retry=?", (self.now + 60,))
+        with self.assertRaises(gh.Deferred) as held:
+            self.guard.admit("account", read, False, fetch, "alerts")
+        self.assertEqual(held.exception.reason, "upstream-limit")
 
     def test_secondary_limit_backoff_is_shared(self):
         def limited(_):
@@ -129,7 +181,7 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(self.requests, 1)
 
     def test_writes_bypass_the_guard(self):
-        writes = (["pr", "merge", "1"], ["api", "repos/o/r", "-XPATCH"],
+        writes = (["pr", "merge", "1"], ["issue", "develop", "1"], ["api", "repos/o/r", "-XPATCH"],
                   ["api", "--method=POST", "repos/o/r", "--input", "-"],
                   ["api", "graphql", "-f", "query=mutation { x }"],
                   ["api", "graphql", "-f", "query=# query { x }\nmutation { x }"],
@@ -156,8 +208,11 @@ if args[0] == 'auth':
 elif args[-1] == 'rate_limit':
     q = dict(limit=5000, remaining=499 if (folder / 'reserve').exists() else 5000, reset=int(time.time())+3600)
     print(json.dumps(dict(resources=dict(core=q, graphql=q))))
-elif args[:2] == ['pr', 'merge']:
+elif args[:2] in (['pr', 'merge'], ['issue', 'develop']):
     print('write-dispatched')
+elif any(arg.startswith('If-None-Match:') for arg in args):
+    print('HTTP/2.0 304 Not Modified\\nETag: "old"\\n')
+    sys.exit(1)
 else:
     with (folder / 'calls').open('a') as log:
         print('server call', file=log)
@@ -198,6 +253,13 @@ else:
                                capture_output=True, check=True, timeout=10)
         self.assertEqual(json.loads(stats.stdout)["totals"][0], 2)
         self.assertNotIn(b"fixture-credential", db_path.read_bytes())
+        conditional = subprocess.run([shim, "api", "--include", gh.ALERTS_OPEN_ISSUES,
+                                      "-H", 'If-None-Match: "old"'], env=env, capture_output=True, timeout=10)
+        self.assertEqual(conditional.returncode, 1)
+        self.assertTrue(conditional.stdout.startswith(b"HTTP/2.0 304 Not Modified"))
+        develop = subprocess.run([shim, "issue", "develop", "42"], env=env,
+                                 capture_output=True, check=True, timeout=10)
+        self.assertEqual(develop.stdout.strip(), b"write-dispatched")
 
         (self.root / "reserve").unlink()
         db_path.write_bytes(b"corrupt")

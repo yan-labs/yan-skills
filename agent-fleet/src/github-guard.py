@@ -22,6 +22,7 @@ HOUR = 3600
 QUOTA_TTL = 90
 HEALTHY_QUOTA_TTL = 240
 RETRY = 15
+PROBE_LOCK_TIMEOUT = 1.5
 GITHUB = "github.com"
 SAFE_REPO = r"[\w.-]+/[\w.-]+"
 RUN_ROUTE = rf"repos/{SAFE_REPO}/actions/runs/\d+"
@@ -29,6 +30,7 @@ PR_ROUTE = rf"repos/{SAFE_REPO}/pulls/\d+"
 PUSH_ROUTE = rf"repos/{SAFE_REPO}/events\?per_page=100"
 WORKFLOW_ROUTE = rf"repos/{SAFE_REPO}/actions/workflows/\d+/runs\?event=pull_request&head_sha=[a-f0-9]{{40}}&per_page=100"
 PR_FIELDS = "state,headRefOid,headRefName,headRepository,headRepositoryOwner"
+ALERTS_OPEN_ISSUES = "repos/next-space/alerts/issues?state=open&sort=updated&direction=desc&per_page=100&page=1"
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class Read:
     cost: int = 1
     cache: str | None = None
     host: str = GITHUB
+    conditional_alerts: bool = False
 
 
 class Deferred(Exception):
@@ -83,7 +86,7 @@ def describe(args, host=GITHUB):
     # Only record known command names. An alias or an argument can contain arbitrary text.
     groups = {"api", "auth", "cache", "gist", "issue", "label", "org", "pr", "project", "release",
               "repo", "run", "search", "secret", "variable", "workflow"}
-    verbs = {"cancel", "checks", "clone", "close", "comment", "create", "delete", "diff",
+    verbs = {"cancel", "checks", "clone", "close", "comment", "create", "delete", "develop", "diff",
              "disable", "download", "edit", "enable", "fork", "list", "lock", "merge",
              "reopen", "rerun", "review", "run", "set", "status", "sync", "unlock",
              "upload", "view", "watch"}
@@ -108,7 +111,11 @@ def describe(args, host=GITHUB):
         cache = route if len(args) == 2 and any(re.fullmatch(pattern, route) for pattern in
                                                  (RUN_ROUTE, PR_ROUTE, PUSH_ROUTE, WORKFLOW_ROUTE)) else None
         bucket = ("code_search" if route.split("?", 1)[0] == "search/code" else "search") if route.startswith("search/") else "core"
-        return Read("api", bucket, 10 if "--paginate" in args else 1, cache, api_host)
+        conditional_alerts = (api_host.lower() == GITHUB and len(args) == 5
+                              and args[1:4] == ["--include", ALERTS_OPEN_ISSUES, "-H"]
+                              and re.fullmatch(r'If-None-Match:\s*(?:W/)?"[^"\r\n]*"', args[4], re.I) is not None)
+        label = "api alerts conditional" if conditional_alerts else "api"
+        return Read(label, bucket, 10 if "--paginate" in args else 1, cache, api_host, conditional_alerts)
     repo = next(flags(args, "-R", "--repo"), "")
     if not repo:
         repo = os.environ.get("GH_REPO", "")
@@ -120,7 +127,7 @@ def describe(args, host=GITHUB):
         return Read("auth", None, host=host)
     writes = {
         "gist": {"create", "delete", "edit", "rename"},
-        "cache": {"delete"}, "issue": {"close", "comment", "create", "delete", "edit", "lock", "pin", "reopen", "transfer", "unlock", "unpin"},
+        "cache": {"delete"}, "issue": {"close", "comment", "create", "delete", "develop", "edit", "lock", "pin", "reopen", "transfer", "unlock", "unpin"},
         "label": {"clone", "create", "delete", "edit"}, "pr": {"close", "comment", "create", "edit", "lock", "merge", "ready", "reopen", "revert", "review", "unlock", "update-branch"},
         "project": {"close", "copy", "create", "delete", "edit", "field-create", "field-delete", "item-add", "item-archive", "item-create", "item-delete", "item-edit", "link", "mark-template", "unlink"},
         "release": {"create", "delete", "delete-asset", "edit", "upload"}, "repo": {"archive", "autolink", "create", "delete", "deploy-key", "edit", "fork", "rename", "set-default", "sync", "unarchive"},
@@ -239,12 +246,21 @@ class Guard:
         return self.open_db(path)
 
     @contextmanager
-    def lock(self, wait=True):
+    def lock(self, timeout=None):
         with (self.root / "admission.lock").open("a") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
-            except BlockingIOError:
-                raise Deferred(self.now() + RETRY, "busy") from None
+            if timeout is None:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            else:
+                deadline = time.monotonic() + timeout
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise Deferred(self.now() + RETRY, "busy") from None
+                        time.sleep(min(remaining, .025))
             path = self.root / "reads.sqlite3"
             try:
                 db = self.open_db(path)
@@ -323,7 +339,7 @@ class Guard:
             deferred = None
             if retry > at:
                 deferred = Deferred(retry, "upstream-limit")
-            elif unavailable:
+            elif unavailable and (probe or not read.conditional_alerts):
                 deferred = Deferred(max(unavailable), "write-reserve")
             elif probe and not resources:
                 deferred = Deferred(at + RETRY, "quota-pending")
@@ -334,7 +350,8 @@ class Guard:
                 raise deferred
             self.log(db, read, "upstream", read.cost, run_id)
             for q in relevant:
-                q["remaining"] -= read.cost
+                # A conditional 200 can still cost a unit. The next sample corrects 304 estimates.
+                q["remaining"] = max(0, q["remaining"] - read.cost)
             db.execute("UPDATE quotas SET snapshot=? WHERE account=?", (json.dumps(resources), account))
             return min((q["remaining"] / q["limit"] for q in relevant), default=1)
 
@@ -344,7 +361,7 @@ class Guard:
         key = digest("probe-start", account, read.cache, scope) if probe and read.cache else None
         owner = None
         if key:
-            with self.lock(wait=False) as db:
+            with self.lock(timeout=PROBE_LOCK_TIMEOUT) as db:
                 at = self.now()
                 db.execute("DELETE FROM observations WHERE until <= ?", (at,))
                 hit = db.execute("SELECT at, code, data, error FROM observations WHERE key=? AND at>=?",
