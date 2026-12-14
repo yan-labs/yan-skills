@@ -21,7 +21,10 @@ import {
   executorMaxInflight,
   neonMaxParallel,
   neonMaxQueued,
+  orderChannelOfModel,
+  pickDisabledCandidate,
   pickOverflowCandidate,
+  readOrderStates,
 } from './executor-caps.mjs';
 
 export { DEFAULT_MAX_INFLIGHT, GEMINI_APP_MAX_PARALLEL, executorCapBusy, executorMaxInflight, neonMaxParallel, neonMaxQueued };
@@ -76,7 +79,7 @@ export function taskIdentity(rec) {
   const isReview = Boolean(rec.review || meta?.review || (meta?.for && grants.includes('review')));
   const readonly = !writing && (list.length > 0 || isReview ||
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-test', 'deploy-prod', 'paid'].includes(a))));
-  return { ...(meta?.first_attempt_id && meta.first_attempt_id === meta.attemptId && meta.attemptId === process.env.FLEET_DISPATCH_ATTEMPT && meta.task_id === process.env.FLEET_DISPATCH_TASK ? { firstAttemptId: meta.first_attempt_id, firstRoute: Object.fromEntries(['task_id','attemptId','first_attempt_id','to','model','tier','review','type','stage','workspace','rework_of','adopt_runs'].map(k => [k, meta[k]])) } : {}), reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id || rec.taskId ? { taskId: rec.taskId || meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
+  return { ...(meta?.first_attempt_id && meta.first_attempt_id === meta.attemptId && meta.attemptId === process.env.FLEET_DISPATCH_ATTEMPT && meta.task_id === process.env.FLEET_DISPATCH_TASK ? { firstAttemptId: meta.first_attempt_id, firstRoute: Object.fromEntries(['task_id','attemptId','first_attempt_id','to','model','tier','review','type','stage','workspace','rework_of','adopt_runs','for','maker','scenes','skills','bulk'].map(k => [k, meta[k]])) } : {}), reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id || rec.taskId ? { taskId: rec.taskId || meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
 }
 // Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
 export function slotRetryDelay(attempt) {
@@ -599,9 +602,48 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
       }
 
       let rerouted = null;
+      const sourceChannel = orderChannelOfModel(row.model);
+      const canAutoReroute = allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override;
+      if (canAutoReroute && sourceChannel && sourceChannel !== 'gemini-app' && sourceChannel !== 'jev') {
+        const orders = readOrderStates();
+        const globalOrder = orders.get('全局');
+        const channelOrder = orders.get(sourceChannel);
+        if (!(globalOrder?.active && globalOrder.state === '停用') && channelOrder?.active && channelOrder.state === '停用') {
+          const picked = pickDisabledCandidate(rows, {
+            sourceChannel,
+            taskInfo,
+            quota,
+            isCodexQuotaLimited,
+            excludeRunId: row.runId,
+          });
+          if (picked.candidate) {
+            const origModel = row.model;
+            const reasonTag = picked.reasonTag || '负载';
+            const ledgerNote = `${sourceChannel} 已停用，改派到 ${picked.candidate.label}（原因：${reasonTag}）`;
+            row.model = picked.candidate.model;
+            row.route = picked.candidate.model;
+            row.overflowFrom = origModel;
+            row.rerouteReason = ledgerNote;
+            rerouted = {
+              kind: 'disabled',
+              fromChannel: sourceChannel,
+              fromLabel: sourceChannel,
+              fromModel: origModel,
+              candidate: picked.candidate,
+              reasonTag,
+              taskKind: taskInfo.kind,
+              reason: `${sourceChannel} 已停用`,
+              ledgerNote,
+              decisionMs: picked.decisionMs,
+            };
+          } else {
+            warn(`提示：调遣令停用 ${sourceChannel}，其他能做执行者当前均不可用，继续按原通道派发。`);
+          }
+        }
+      }
       const capKey = capKeyOfRow(row);
       const cap = capKey ? executorCap(capKey) : null;
-      if (allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && cap?.overflowReroute && !taskInfo.hintOnly) {
+      if (!rerouted && canAutoReroute && cap?.overflowReroute) {
         const counts = capLiveCounts(capKey, rows, row.runId);
         if (counts.inflight >= cap.maxInflight) {
           const picked = pickOverflowCandidate(rows, {

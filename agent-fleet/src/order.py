@@ -206,14 +206,25 @@ def show_text(path=None, now=None, compact=False):
     return '\n'.join(out)
 
 
+def channel_of(to, model=None):
+    """把 fleet-go 的 (--to, --model) 归到调遣令的实际通道名。"""
+    text = str(model or '').strip()
+    if text.startswith('apily-'):
+        return 'apily'
+    if is_kollab_gateway_model(text):
+        return executor_of_route(text) or 'kollab-gateway'
+    if to == 'gemini' and is_agy_claude_model(text):
+        return 'agy-claude'
+    if to == 'claude':
+        return 'claude-api'
+    return TO_EXECUTOR.get(to)
+
+
 def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), model=None):
     """调遣令检查（仅提示，不拦截）：显式指定 kollab-gateway-* 走独立通道 kollab-gateway，
     停用或省着用只打一行提示，始终放行（不再要求 --override-order）。"""
     now = now or now_local()
-    executor = ('apily' if str(model or '').startswith('apily-')
-                else 'kollab-gateway' if is_kollab_gateway_model(model)
-                else 'agy-claude' if (to == 'gemini' and is_agy_claude_model(model))
-                else TO_EXECUTOR[to])
+    executor = channel_of(to, model)
     try:
         orders, _ = load(order_path(), now)
     except FileNotFoundError:
@@ -438,9 +449,10 @@ def parse_signal_reset(signal, now):
 
 
 def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
-    """只认源头结构化 failureSignal（code == 'quota'），不扫自由文本/stdout/日志。
-    命中额度类失败返回 {executor,until,estimated,basis,summary}，否则 None。瞬时限流（重置不足 10 分钟）也返回 None。"""
-    if not isinstance(failure_signal, dict) or failure_signal.get('code') != 'quota':
+    """只认源头结构化 failureSignal（code == 'quota' 或 'channel-unavailable'），不扫自由文本/stdout/日志。
+    命中返回 {executor,until,estimated,basis,summary}，否则 None。瞬时限流（重置不足 10 分钟）也返回 None。"""
+    code = failure_signal.get('code') if isinstance(failure_signal, dict) else None
+    if code not in ('quota', 'channel-unavailable'):
         return None
     now = now or now_local()
     raw = re.sub(r'\s+', ' ', str(failure_signal.get('raw') or '')).strip()
@@ -451,6 +463,7 @@ def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
     rule = QUOTA_RULES.get(executor)
     if not rule:
         return None
+    label = f'{executor} 通道不可用' if code == 'channel-unavailable' else rule['label']
     until, estimated, basis = None, False, ''
     sig_until, sig_basis = parse_signal_reset(failure_signal, now)
     if sig_until:
@@ -476,8 +489,8 @@ def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
             return None
     if until and not estimated and (until - now).total_seconds() < MIN_RESET_SECONDS:
         return None
-    summary = scrub(raw)[:120].strip() or rule['label']
-    return {'executor': executor, 'until': until, 'estimated': estimated, 'basis': basis, 'summary': summary, 'label': rule['label']}
+    summary = scrub(raw)[:120].strip() or label
+    return {'executor': executor, 'until': until, 'estimated': estimated, 'basis': basis, 'summary': summary, 'label': label}
 
 
 def auto_record(info, now=None, warn=lambda m: print(m, file=sys.stderr)):

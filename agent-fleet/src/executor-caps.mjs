@@ -31,6 +31,25 @@ function parseCapInt(raw, fallback, min = 1) {
   return Number.isInteger(n) && n >= min ? n : fallback;
 }
 
+export function orderChannelOfModel(model) {
+  const text = String(model ?? '').trim();
+  if (!text) return null;
+  if (isCodexModel(text) || /^gpt-/i.test(text) || text === 'codex') return 'codex';
+  if (/^openai-/i.test(text)) return 'openai-api';
+  if (/^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$/i.test(text) || AGY_CLAUDE_RE.test(text)) return 'agy-claude';
+  if (/^claude-/i.test(text)) return 'claude-api';
+  if (GROK_MODEL_RE.test(text)) return 'grok';
+  if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text)) return 'gemini-sub';
+  if (/^apily-/i.test(text)) return 'apily';
+  if (/^kollab-gateway-research/i.test(text)) return 'grok-api';
+  if (/^kollab-gateway-gpt/i.test(text)) return 'openai-api';
+  if (/^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$/i.test(text)) return 'kollab-gateway';
+  if (/^gemini-app(?:$|:)/i.test(text)) return 'gemini-app';
+  if (/gemini/i.test(text)) return 'gemini';
+  if (/^jev/i.test(text)) return 'jev';
+  return null;
+}
+
 export function capKeyOfModel(model) {
   const text = String(model ?? '').trim();
   if (!text) return null;
@@ -273,6 +292,123 @@ const CANDIDATE_SPECS = Object.freeze({
     model: () => 'grok-cli:default',
   },
 });
+
+export function pickDisabledCandidate(rows, {
+  sourceChannel = null,
+  taskInfo = null,
+  env = process.env,
+  quota = null,
+  isCodexQuotaLimited = () => false,
+  nowMs = Date.now(),
+  excludeRunId = null,
+} = {}) {
+  const t0 = performance.now();
+  const info = taskInfo || classifyTask(null);
+  if (info.hintOnly) {
+    return { candidate: null, reasonTag: null, skipped: [['UI', info.hint || '仅提示不改派']], decisionMs: performance.now() - t0 };
+  }
+  const orders = readOrderStates(env, nowMs);
+  const globalOrder = orders.get('全局');
+  if (globalOrder?.active && globalOrder.state === '停用') {
+    return { candidate: null, reasonTag: null, skipped: [['全局', '调遣令全局停用']], decisionMs: performance.now() - t0 };
+  }
+
+  const inflightRows = rows.filter(r => r && (!excludeRunId || r.runId !== excludeRunId) && INFLIGHT_STATES.has(r.state));
+  const countsByKey = {};
+  for (const r of inflightRows) {
+    const k = capKeyOfRow(r);
+    if (!k) continue;
+    countsByKey[k] ??= { running: 0, queued: 0, inflight: 0 };
+    if (r.state === 'running') countsByKey[k].running++;
+    else if (r.state === 'queued') countsByKey[k].queued++;
+    countsByKey[k].inflight++;
+  }
+
+  const skipped = [];
+  const checkAvailable = (key, { allowFull = false } = {}) => {
+    const spec = CANDIDATE_SPECS[key];
+    if (!spec) return { ok: false };
+    if (sourceChannel && spec.channels.includes(sourceChannel)) {
+      skipped.push([spec.label, '与已停用通道相同']);
+      return { ok: false };
+    }
+    if (info.excludeMaker && info.makerKey && key === info.makerKey) {
+      skipped.push([spec.label, '与写这单的执行者相同']);
+      return { ok: false };
+    }
+    for (const ch of spec.channels) {
+      const o = orders.get(ch);
+      if (o?.active && o.state === '停用') {
+        skipped.push([spec.label, `调遣令停用 ${ch}`]);
+        return { ok: false };
+      }
+    }
+    if (key === 'codex' && isCodexQuotaLimited(quota, nowMs)) {
+      skipped.push([spec.label, 'Codex 用量已满']);
+      return { ok: false };
+    }
+    const cnt = countsByKey[key] || { running: 0, queued: 0, inflight: 0 };
+    const limit = executorMaxInflight(key, env);
+    if (!allowFull && cnt.inflight >= limit) {
+      skipped.push([spec.label, `达到在途上限（${cnt.inflight}/${limit}）`]);
+      return { ok: false };
+    }
+    return { ok: true, spec, inflight: cnt.inflight, running: cnt.running, limit };
+  };
+
+  const pickBest = (keys, opts) => {
+    const eligible = [];
+    for (let idx = 0; idx < keys.length; idx++) {
+      const res = checkAvailable(keys[idx], opts);
+      if (!res.ok) continue;
+      eligible.push({ ...res, idx });
+    }
+    eligible.sort((a, b) => a.inflight - b.inflight || a.running - b.running || a.idx - b.idx);
+    return eligible[0] ?? null;
+  };
+
+  const preferred = info.preferred.filter(k => Object.hasOwn(CANDIDATE_SPECS, k));
+  const capable = info.capable.filter(k => Object.hasOwn(CANDIDATE_SPECS, k) && !preferred.includes(k));
+  const allCapable = [...preferred, ...capable];
+
+  let chosen = null;
+  let reasonTag = null;
+  if (preferred.length) {
+    chosen = pickBest(preferred, { allowFull: false });
+    if (chosen) reasonTag = '擅长';
+  }
+  if (!chosen && capable.length) {
+    chosen = pickBest(capable, { allowFull: false });
+    if (chosen) reasonTag = '负载';
+  }
+  if (!chosen && allCapable.length) {
+    chosen = pickBest(allCapable, { allowFull: true });
+    if (chosen) reasonTag = preferred.includes(chosen.spec.capKey) ? '擅长' : '负载';
+  }
+
+  const decisionMs = performance.now() - t0;
+  if (!chosen) return { candidate: null, reasonTag: null, skipped, decisionMs };
+
+  const { spec } = chosen;
+  return {
+    candidate: {
+      capKey: spec.capKey,
+      name: spec.name,
+      label: spec.label,
+      to: spec.to,
+      model: spec.model(),
+      tier: spec.tier || null,
+      effort: spec.effort || null,
+      liveCount: chosen.inflight,
+      inflightCount: chosen.inflight,
+      runningCount: chosen.running,
+      allFull: chosen.inflight >= chosen.limit,
+    },
+    reasonTag,
+    skipped,
+    decisionMs,
+  };
+}
 
 export function pickOverflowCandidate(rows, {
   sourceKey = 'neon',

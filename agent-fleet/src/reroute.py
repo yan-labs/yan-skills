@@ -24,7 +24,7 @@ import routing
 # 同一执行者最近这么多张终态单都报额度、402 或鉴权失败，视为不可用。
 RECENT_FAILS = 2
 RECENT_WINDOW_S = 6 * 3600
-FAIL_CODES = ('quota', 'auth')
+FAIL_CODES = ('quota', 'auth', 'channel-unavailable')
 QUEUE_STALE_MS = 15 * 60_000
 
 
@@ -232,16 +232,29 @@ def decide(run_id, avail=None):
             return None
     else:
         reason_tag = None
-        name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
+        task_info = executor_caps.classify_task(meta, {'review': row.get('review')})
+        if task_info.get('kind') == 'review':
+            live_rows = executor_caps.live_queue_rows(root)
+            name, reason_tag, skipped = executor_caps.pick_disabled_candidate(
+                live_rows,
+                lambda n: avail.candidate_ok(n, source),
+                source_channel=source,
+                task_info=task_info,
+                exclude_run_id=run_id,
+            )
+        else:
+            name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
     result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped if n in routing.CANDIDATES]
     if name:
         result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
+        target_label = executor_caps.EXECUTOR_CAPS.get(
+            next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == name), ''),
+            {},
+        ).get('label', result['candidate']['label'])
         if overflow and cap_label:
-            target_label = executor_caps.EXECUTOR_CAPS.get(
-                next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == name), ''),
-                {},
-            ).get('label', result['candidate']['label'])
             result['ledgerNote'] = f'{cap_label} 超限改派到 {target_label}（原因：{reason_tag or "负载"}）'
+        elif reason_tag:
+            result['ledgerNote'] = f'{source} 已停用，改派到 {target_label}（原因：{reason_tag}）'
     return result
 
 

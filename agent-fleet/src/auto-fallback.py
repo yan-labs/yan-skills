@@ -1,26 +1,54 @@
-"""First-request gateway 402 handoff. Unknown execution history fails closed."""
+"""First-request gateway 402 & channel-unavailable handoff. Unknown execution history fails closed."""
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from codex_quota import read_credits, read_quota
+import executor_caps
 import order
 import routing
 
 
-def select(rec, meta, rows, orders, now):
+def _codex_quota_blocked(root):
+    if read_credits():
+        return False
+    try:
+        quota = read_quota(root)
+    except (OSError, ValueError, TypeError):
+        return False
+    if not quota:
+        return False
+    resets = float(quota.get('resetsAt') or 0)
+    if resets and resets * 1000 <= time.time() * 1000:
+        return False
+    limit = os.environ.get('FLEET_CODEX_QUOTA_LIMIT') or ('90' if os.environ.get('FLEET_STRICT') == '1' else '')
+    used = float(quota.get('usedPercent') or 0)
+    return used >= 100 or bool(limit and used > float(limit))
+
+
+def _common_eligible(rec, meta, rows, orders, now):
     if (rec.get('status') != 'failed' or rec.get('stopped') or not rec.get('taskId') or
         rec.get('firstTaskAdmission') is not True or not rec.get('firstAttemptId') or rec['firstAttemptId'] != meta.get('first_attempt_id') or
         rec['firstAttemptId'] != meta.get('attemptId') or rec['taskId'] != meta.get('task_id') or
         meta.get('rework_of') or meta.get('adopt_runs') or rec.get('resumedFrom') or
-        rec.get('brief', {}).get('firstRequest402') is not True or
         rec.get('brief', {}).get('toolCalls') != 0 or
-        rec.get('failureSignal', {}).get('source') != 'run-task' or
+        rec.get('failureSignal', {}).get('source') != 'run-task'):
+        return False
+    if any(r.get('runId') != rec['runId'] and (r.get('taskId') == rec['taskId'] or r.get('briefPath') == rec.get('briefPath')) for r in rows):
+        return False
+    global_order = orders.get('全局')
+    if global_order and (global_order.bad_until or (global_order.active(now) and global_order.state == '停用')):
+        return False
+    return True
+
+
+def _legacy_gateway_402(rec, meta, orders, now):
+    if (rec.get('brief', {}).get('firstRequest402') is not True or
         rec.get('failureSignal', {}).get('code') != 'quota' or
         rec.get('failureSignal', {}).get('httpStatus') != 402):
-        return None
-    if any(r.get('runId') != rec['runId'] and (r.get('taskId') == rec['taskId'] or r.get('briefPath') == rec.get('briefPath')) for r in rows):
         return None
     global_order = orders.get('全局')
     if not global_order or global_order.bad_until or not global_order.active(now) or global_order.state not in ('正常', '优先'):
@@ -59,15 +87,96 @@ def select(rec, meta, rows, orders, now):
     return None
 
 
+def _source_channel(rec, meta):
+    ch = order.channel_of(meta.get('to'), meta.get('model'))
+    if ch:
+        return ch
+    return order.executor_of_route(rec.get('route') or rec.get('model'))
+
+
+def _channel_candidate_ok(orders, now, source_channel, codex_full=False):
+    def check(name):
+        cand = routing.CANDIDATES[name]
+        to = cand['to']
+        channels = [cand.get('channel') or order.TO_EXECUTOR[to], *({'claude': ['claude-api']}.get(to, [])), '全局']
+        if source_channel and source_channel in channels:
+            return False, '与不可用通道相同'
+        if to == 'gpt' and codex_full:
+            return False, 'Codex 用量已满'
+        for ch in channels:
+            item = orders.get(ch)
+            if item and (item.bad_until or (item.active(now) and item.state == '停用')):
+                return False, f'调遣令停用 {item.executor}'
+        return True, ''
+    return check
+
+
+def _channel_unavailable_eligible(rec, meta, rows, orders, now):
+    if not _common_eligible(rec, meta, rows, orders, now):
+        return False
+    if rec.get('brief', {}).get('channelUnavailable') is not True:
+        return False
+    return rec.get('failureSignal', {}).get('code') in ('channel-unavailable', 'quota')
+
+
+def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False):
+    if not _common_eligible(rec, meta, rows, orders, now):
+        return None
+    legacy = _legacy_gateway_402(rec, meta, orders, now)
+    if legacy:
+        return legacy
+    if not _channel_unavailable_eligible(rec, meta, rows, orders, now):
+        return None
+    source_channel = _source_channel(rec, meta)
+    if not source_channel or source_channel in ('gemini-app', 'jev'):
+        return None
+    task_info = executor_caps.classify_task(meta)
+    cand_name, reason_tag, _ = executor_caps.pick_disabled_candidate(
+        live_rows or [],
+        _channel_candidate_ok(orders, now, source_channel, codex_full=codex_full),
+        source_channel=source_channel,
+        task_info=task_info,
+        exclude_run_id=rec.get('runId'),
+    )
+    if not cand_name:
+        return None
+    cand = dict(routing.CANDIDATES[cand_name])
+    target_key = executor_caps.candidate_cap_key(cand_name)
+    target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or cand['label']
+    cand['ledgerNote'] = f'{source_channel} 不可用，自动改派到 {target_label}（原因：{reason_tag or "负载"}）'
+    return cand
+
+
+def _eligible_candidates(rec, meta, rows, orders, now, *, codex_full=False):
+    if not _common_eligible(rec, meta, rows, orders, now):
+        return []
+    out = []
+    legacy = _legacy_gateway_402(rec, meta, orders, now)
+    if legacy:
+        out.append(legacy)
+    if _channel_unavailable_eligible(rec, meta, rows, orders, now):
+        source_channel = _source_channel(rec, meta)
+        if source_channel and source_channel not in ('gemini-app', 'jev'):
+            task_info = executor_caps.classify_task(meta)
+            names = executor_caps.eligible_disabled_candidates(
+                _channel_candidate_ok(orders, now, source_channel, codex_full=codex_full),
+                source_channel=source_channel,
+                task_info=task_info,
+            )
+            for name in names:
+                out.append(routing.CANDIDATES[name])
+    return out
+
+
 def root_path():
     return Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
 
 
-def current_candidate(run_id, current_run=None):
+def _load_state(run_id, current_run=None):
     root = root_path()
     rec = json.loads((root / (run_id + '.json')).read_text())
     if (root / (run_id + '.stop')).exists() or not rec.get('admissionReleased'):
-        return rec, None
+        return root, rec, None, None, None, None
     meta = rec.get('firstRoute') or {}
     rows = []
     for path_row in root.glob('*.json'):
@@ -80,26 +189,64 @@ def current_candidate(run_id, current_run=None):
                 rows.append(row)
     now = order.now_local()
     orders, invalid = order.load(now=now)
-    return rec, None if invalid else select(rec, meta, rows, orders, now)
+    return root, rec, meta, rows, (None if invalid else orders), now
 
 
-def check_admission(run_id, brief, current_run=None):
-    rec, candidate = current_candidate(run_id, current_run)
-    if not candidate or rec.get('briefPath') != brief:
-        return False
-    meta = json.loads(Path(brief).with_suffix('.json').read_text())
-    return (meta.get('task_id') == rec.get('taskId') and
-            meta.get('attemptId') != rec.get('firstAttemptId') and
-            meta.get('to') == candidate['to'] and
+def current_candidate(run_id, current_run=None):
+    root, rec, meta, rows, orders, now = _load_state(run_id, current_run)
+    if orders is None:
+        return rec, None
+    live_rows = executor_caps.live_queue_rows(root)
+    codex_full = _codex_quota_blocked(root)
+    return rec, select(rec, meta, rows, orders, now, live_rows=live_rows, codex_full=codex_full)
+
+
+def _matches_candidate(meta, candidate):
+    return (meta.get('to') == candidate['to'] and
             (meta.get('model') or None) == candidate.get('model') and
             (not candidate.get('flag') or routing.identity(meta) == candidate['flag']) and
             (not candidate.get('tier') or meta.get('tier') == candidate['tier']))
 
 
+def check_admission(run_id, brief, current_run=None):
+    root, rec, first_meta, rows, orders, now = _load_state(run_id, current_run)
+    if orders is None or rec.get('briefPath') != brief:
+        return False
+    candidates = _eligible_candidates(rec, first_meta, rows, orders, now, codex_full=_codex_quota_blocked(root))
+    if not candidates:
+        return False
+    meta = json.loads(Path(brief).with_suffix('.json').read_text())
+    if meta.get('task_id') != rec.get('taskId') or meta.get('attemptId') == rec.get('firstAttemptId'):
+        return False
+    return any(_matches_candidate(meta, cand) for cand in candidates)
+
+
+def _record_unavailable_order(rec, root):
+    sig = rec.get('failureSignal')
+    if not isinstance(sig, dict) or sig.get('code') not in ('quota', 'channel-unavailable'):
+        return None
+    codex_quota = None
+    try:
+        codex_quota = json.loads((root / 'codex-quota.json').read_text())
+    except (OSError, ValueError):
+        pass
+    try:
+        return order.auto_record({
+            'runId': rec.get('runId'),
+            'name': rec.get('name'),
+            'route': rec.get('route') or rec.get('model'),
+            'finishedAt': rec.get('finishedAt'),
+            'failureSignal': sig,
+            'codexQuota': codex_quota,
+        })
+    except Exception:
+        return None
+
+
 def main(run_id):
     if not re.fullmatch(r'[\w-]+', run_id):
         raise ValueError('invalid run id')
-    root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+    root = root_path()
     marker = root / (run_id + '.auto-fallback')
     try:
         fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -108,11 +255,16 @@ def main(run_id):
     state = {'source': run_id, 'pid': os.getpid(), 'state': 'starting'}
     def save():
         temp = marker.with_name(marker.name + f'.{os.getpid()}.tmp')
-        temp.write_text(json.dumps(state) + '\n')
+        temp.write_text(json.dumps(state, ensure_ascii=False) + '\n')
         os.replace(temp, marker)
     with os.fdopen(fd, 'w') as stream:
         json.dump(state, stream)
     try:
+        raw_rec = json.loads((root / (run_id + '.json')).read_text())
+        recorded = _record_unavailable_order(raw_rec, root)
+        if recorded:
+            state['orderRecord'] = recorded
+            save()
         rec, candidate = current_candidate(run_id)
         path = Path(rec['briefPath'])
         meta = json.loads(path.with_suffix('.json').read_text())
@@ -121,8 +273,11 @@ def main(run_id):
             save()
             return
         state['candidate'] = candidate['label']
+        if candidate.get('ledgerNote'):
+            state['rerouteReason'] = candidate['ledgerNote']
         save()
-        args = [sys.executable, str(Path(__file__).with_name('fleet-go.py')), 'relaunch', str(path), '--to', candidate['to'], '--on', 'local', '--local-reason', '402 自动换线', '--keep-brief']
+        reason_text = '通道不可用自动改派' if rec.get('brief', {}).get('channelUnavailable') and not rec.get('brief', {}).get('firstRequest402') else '402 自动换线'
+        args = [sys.executable, str(Path(__file__).with_name('fleet-go.py')), 'relaunch', str(path), '--to', candidate['to'], '--on', 'local', '--local-reason', reason_text, '--keep-brief']
         if candidate.get('model'):
             args += ['--model', candidate['model']]
         if candidate.get('effort') == 'xhigh':
@@ -132,9 +287,11 @@ def main(run_id):
         if candidate.get('flag'):
             args.append('--' + candidate['flag'])
         env = dict(os.environ)
-        for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH'):
+        for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_REROUTE_REASON'):
             env.pop(key, None)
         env['FLEET_AUTO_FALLBACK_SOURCE'] = run_id
+        if candidate.get('ledgerNote'):
+            env['FLEET_REROUTE_REASON'] = str(candidate['ledgerNote'])
         # The admission lock revalidates this source and target before any worker starts.
         result = subprocess.run(args, env=env, check=False)
         state.update(state='finished', exitCode=result.returncode)

@@ -419,9 +419,10 @@ export async function supervise(cli) {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, route: rec.route ?? rec.model ?? null, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
     const warnings = [];
+    const rewritableCommands = new Set(['code', 'copy', 'bulk', 'sonnet', 'opus', 'haiku', 'fable', 'grok-cli', 'openai']);
     const { admitted, rerouted } = await registerAndAdmit(rec, {
       warn: warning => warnings.push(redactEvidence(warning)),
-      allowOverflowReroute: !rec.resumedFrom && !payload.args.includes('--resume-session'),
+      allowOverflowReroute: !rec.resumedFrom && !rec.autoFallbackFrom && !payload.args.includes('--resume-session') && rewritableCommands.has(payload.args[0]),
     });
     if (rerouted) {
       const rewritten = rewriteArgsForCandidate(payload.args, rerouted.candidate);
@@ -435,7 +436,9 @@ export async function supervise(cli) {
       if (isCodexModel(rec.model)) genericWatch = null;
       else if (!genericWatch) genericWatch = createExternalSupervision(Date.now());
       try { patchPidRecord(rec.runId, { model: rec.model, route: rec.route }); } catch { /* ignore */ }
-      const notice = `提示：${rerouted.reason}，已自动改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`;
+      const notice = rerouted.kind === 'disabled'
+        ? `提示：${rerouted.fromChannel} 已停用，改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`
+        : `提示：${rerouted.reason}，已自动改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`;
       warnings.push(notice);
       appendFileSync(rec.logPath, `[agent-fleet] ${rerouted.ledgerNote}（${rerouted.reason}，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）\n`);
       beat();
@@ -656,7 +659,7 @@ export async function supervise(cli) {
       appendFileSync(rec.logPath, `[agent-fleet] 终止本单后台作业失败：${redactEvidence(error.message)}\n`);
     }
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
-    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && rec.brief?.firstRequest402 === true && !stopping && !existsSync(stopPath(rec.runId)));
+    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true) && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);

@@ -10,7 +10,7 @@ import { extractFailureSignal } from './failure-signal.mjs';
 
 export function quotaEvidence(rec) {
   const signal = extractFailureSignal(rec);
-  return signal?.code === 'quota' ? (signal.raw || '') : '';
+  return (signal?.code === 'quota' || signal?.code === 'channel-unavailable') ? (signal.raw || '') : '';
 }
 
 export function recordQuotaOrder(rec, row) {
@@ -18,7 +18,7 @@ export function recordQuotaOrder(rec, row) {
     if (process.env.FLEET_MACHINE === 'mini') return;
     if (rec?.verdict === 'ok' || rec?.status === 'stopped' || row?.outcome === 'complete' || row?.outcome === 'handoff') return;
     const signal = extractFailureSignal(rec);
-    if (!signal || signal.code !== 'quota') return;
+    if (!signal || (signal.code !== 'quota' && signal.code !== 'channel-unavailable')) return;
     let codexQuota = null;
     try { codexQuota = JSON.parse(readFileSync(join(runsDir(), 'codex-quota.json'), 'utf8')); } catch { /* 没有就不用 */ }
     const input = JSON.stringify({

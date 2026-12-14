@@ -843,6 +843,89 @@ def desktop_model(model):
     return 'carbon'
 
 
+def _codex_quota_blocked(runs_dir):
+    if read_credits():
+        return False
+    try:
+        quota = read_quota(runs_dir)
+    except (OSError, ValueError, TypeError):
+        return False
+    if not quota:
+        return False
+    resets = float(quota.get('resetsAt') or 0)
+    if resets and resets * 1000 <= time.time() * 1000:
+        return False
+    limit = os.environ.get('FLEET_CODEX_QUOTA_LIMIT') or ('90' if os.environ.get('FLEET_STRICT') == '1' else '')
+    used = float(quota.get('usedPercent') or 0)
+    return used >= 100 or bool(limit and used > float(limit))
+
+
+def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs_dir=None):
+    """点名通道在调遣令里是「停用」时，不拦截、不报错，按能做名单（executor-caps.json）直接改派。
+    复核单优先 Codex 且不派回写这单的执行者；返回改派结果字典，未改派返回 None。"""
+    if not to or override_order or to in ('gemini-app', 'jev'):
+        return None
+    channel = order.channel_of(to, model)
+    if not channel:
+        return None
+    now = order.now_local()
+    try:
+        orders, _ = order.load(order.order_path(), now)
+    except (OSError, order.OrderError, UnicodeDecodeError):
+        return None
+    global_order = orders.get('全局')
+    if global_order and global_order.active(now) and global_order.state == '停用':
+        return None
+    item = orders.get(channel)
+    if not (item and item.active(now) and item.state == '停用'):
+        return None
+    task_info = executor_caps.classify_task(task_meta)
+    if task_info.get('hintOnly'):
+        return None
+    root = Path(runs_dir) if runs_dir else Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
+    live_rows = executor_caps.live_queue_rows(root)
+    codex_full = _codex_quota_blocked(root)
+
+    def candidate_ok(cand_name):
+        cand = routing.CANDIDATES[cand_name]
+        cand_to = cand['to']
+        cand_channels = [cand.get('channel') or order.TO_EXECUTOR[cand_to], *({'claude': ['claude-api']}.get(cand_to, [])), '全局']
+        if channel in cand_channels:
+            return False, '与已停用通道相同'
+        if cand_to == 'gpt' and codex_full:
+            return False, 'Codex 用量已满'
+        for ch in cand_channels:
+            o = orders.get(ch)
+            if o and o.active(now) and o.state == '停用':
+                return False, f'调遣令停用 {o.executor}（有效至 {o.until_raw or order.NO_LIMIT}）'
+        return True, ''
+
+    cand_name, reason_tag, skipped = executor_caps.pick_disabled_candidate(
+        live_rows,
+        candidate_ok,
+        source_channel=channel,
+        task_info=task_info,
+    )
+    if not cand_name:
+        return None
+    cand = routing.CANDIDATES[cand_name]
+    target_key = executor_caps.candidate_cap_key(cand_name)
+    target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or cand['label']
+    reason_label = reason_tag or '负载'
+    ledger_note = f'{channel} 已停用，改派到 {target_label}（原因：{reason_label}）'
+    print(f'提示：{channel} 已停用，改派到 {target_label}（原因：{reason_label}，有效至 {item.until_raw or order.NO_LIMIT}）。', file=sys.stderr)
+    return {
+        'channel': channel,
+        'candidate_name': cand_name,
+        'candidate': cand,
+        'target_key': target_key,
+        'target_label': target_label,
+        'reason_tag': reason_label,
+        'ledger_note': ledger_note,
+        'skipped': skipped,
+    }
+
+
 def default_gemini_model(to, model, override_order=None):
     """--to gemini 未指定 --model 且调遣令停用 gemini-sub 时，
     若 Apily 通道与全局均未停用，自动改走 apily-neon；gemini-sub 可用时保持原行为。"""
@@ -1651,12 +1734,32 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if target_to == 'gemini-app':
         eff_model = desktop_model(eff_model)
     override = override_order or meta.get('order_override')
-    if not resume_id and not eff_model and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
-        auto_neon = default_gemini_model(target_to, eff_model, override)
-        if auto_neon:
-            eff_model = auto_neon
-            if not (low or high or xhigh or max):
+    disabled_reroute = None
+    if not resume_id and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+        disabled_reroute = disabled_channel_failover(
+            target_to,
+            eff_model,
+            task_meta=meta,
+            override_order=override,
+            runs_dir=runs_root,
+        )
+        if disabled_reroute:
+            cand = disabled_reroute['candidate']
+            to = cand['to']
+            target_to = to
+            eff_model = cand.get('model')
+            tier = cand.get('tier')
+            terra = simple = fast = no_fast = luna = max = sol = astra = False
+            if cand.get('flag') == 'astra':
+                astra = True
+                low = high = xhigh = False
+            elif cand.get('flag') == 'sol':
+                sol = True
+                low = high = xhigh = False
+            elif cand.get('effort') == 'xhigh' and not (low or high or xhigh):
                 xhigh = True
+            elif to != 'gemini':
+                low = high = xhigh = False
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('simple', simple), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
     fallback = None if resume_id else dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
@@ -1860,6 +1963,8 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     explicit_reroute = (os.environ.get('FLEET_REROUTE_REASON') or '').strip()
     if explicit_reroute:
         meta['reroute_reason'] = explicit_reroute
+    elif disabled_reroute:
+        meta['reroute_reason'] = disabled_reroute['ledger_note']
     elif fallback:
         meta['reroute_reason'] = 'quota-fallback:codex->openai'
     elif target != old_to:
@@ -3187,11 +3292,6 @@ def new(args, prepare=False):
         resolve_on_mini_location(args)
         args._mini_resolved = True
     rework = apply_rework(args)
-    auto_neon = None if args.model else default_gemini_model(args.to, args.model, args.override_order)
-    if auto_neon:
-        args.model = auto_neon
-        if not (args.low or args.high or args.xhigh or args.max):
-            args.xhigh = True
     stage_info = resolve_stage(args)
     if args.to == 'gemini-app':
         args.model = desktop_model(args.model)
@@ -3253,6 +3353,49 @@ def new(args, prepare=False):
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
+    for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
+                             ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
+                             ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
+                             ('fast', ['gpt']), ('no_fast', ['gpt']),
+                             ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
+                             ('bulk', ['gemini'])]:
+        if getattr(args, option) and args.to not in products:
+            raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
+    disabled_task_meta = {
+        'stage': stage_info.get('stage'),
+        'type': args.type,
+        'review': bool(args.review or args.for_name),
+        'for': args.for_name,
+        'maker': stage_info.get('maker'),
+        'scenes': [name for name, _, _ in scenes],
+        'skills': list(args.skill or []),
+        'bulk': bool(args.bulk),
+    }
+    disabled_reroute = disabled_channel_failover(
+        args.to,
+        args.model,
+        task_meta=disabled_task_meta,
+        override_order=args.override_order,
+    )
+    if disabled_reroute:
+        cand = disabled_reroute['candidate']
+        prev_to = args.to
+        args.to = cand['to']
+        args.model = cand.get('model')
+        args.tier = cand.get('tier')
+        for key in ('terra', 'simple', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'max', 'subagents', 'bulk'):
+            setattr(args, key, False)
+        if cand.get('flag'):
+            setattr(args, cand['flag'], True)
+        if args.to == 'gpt':
+            if prev_to != 'gpt':
+                args.low = args.high = args.xhigh = False
+            scene_tier = None
+        elif args.to == 'gemini':
+            if cand.get('effort') == 'xhigh' and not (args.low or args.high or args.xhigh):
+                args.xhigh = True
+        else:
+            args.low = args.high = args.xhigh = False
     if args.to == 'gpt':
         preview_tier = scene_tier or 'astra'
         if args.terra or args.simple:
@@ -3275,14 +3418,6 @@ def new(args, prepare=False):
         for key in ('terra', 'simple', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'low', 'high', 'xhigh', 'max'):
             setattr(args, key, False)
     deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order, model=args.model))
-    for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
-                             ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
-                             ('terra', ['gpt']), ('simple', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
-                             ('fast', ['gpt']), ('no_fast', ['gpt']),
-                             ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
-                             ('bulk', ['gemini'])]:
-        if getattr(args, option) and args.to not in products:
-            raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
     if args.to == 'gpt':
         gpt_selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=args.terra, simple=args.simple, sol=args.sol, luna=args.luna, astra=args.astra,
@@ -3536,7 +3671,7 @@ def new(args, prepare=False):
             'writes': report_writes(args.write, report),
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
-            'reroute_reason': 'quota-fallback:codex->openai' if fallback else None,
+            'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.

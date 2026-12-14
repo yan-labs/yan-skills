@@ -271,7 +271,7 @@ try {
     setOrder([['apily', '停用']]);
     const explicitOff = go(['new', 'neon-explicit', '--stage', 'brief', '--to', 'gemini', '--model', 'apily-neon', '--goal', '搜索太慢', '--dry-run']);
     assert.equal(explicitOff.status, 0, explicitOff.stderr);
-    assert.match(explicitOff.stderr, /提示：调遣令把 apily 设为「停用」/);
+    assert.match(explicitOff.stderr, /提示：apily 已停用，改派到 agy/);
     // 网关通道停用不影响 agy：巡检照常选到 Gemini（agy）。
     assert.match(go(['new', 'neon-patrol', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n').stderr, /巡检自动选 Gemini（agy）/);
     setOrder([]);
@@ -559,22 +559,22 @@ try {
   test('--to gemini 未带 --model：gemini-sub 停用时自动走 apily-neon，可用时保持 agy 原行为', () => {
     const setOrderWithUntil = rows => writeFileSync(orderFile, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n' +
       [...rows, ['全局', '正常', '用户另说']].map(([who, state, until]) => `| ${who} | ${state} | ${until || '用户另说'} | 测试 |`).join('\n') + '\n');
-    // 1) gemini-sub 停用且 apily 可用（含过期停用及 gemini 停用）：自动选 apily-neon --xhigh。
+    // 1) gemini-sub 停用时，点名 --to gemini 按能做名单自动改派（codex 停用时落到 apily-neon --xhigh）。
     for (const rows of [
-      [['gemini-sub', '停用', '2099-12-08T16:00+08:00']],
-      [['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['gemini', '停用', '2099-12-08T16:00+08:00']],
-      [['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['apily', '停用', '2020-01-01T00:00+08:00']],
+      [['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['codex', '停用', '2099-12-08T16:00+08:00']],
+      [['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['codex', '停用', '2099-12-08T16:00+08:00'], ['gemini', '停用', '2099-12-08T16:00+08:00']],
+      [['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['codex', '停用', '2099-12-08T16:00+08:00'], ['apily', '停用', '2020-01-01T00:00+08:00']],
     ]) {
       setOrderWithUntil(rows);
       const r = go(['new', 'gem-fallback', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--dry-run']);
       assert.equal(r.status, 0, JSON.stringify(rows) + r.stderr);
-      assert.match(r.stderr, /提示：调遣令停用 gemini-sub（有效至 2099-12-08T16:00\+08:00），--to gemini 自动改走 apily-neon。/);
+      assert.match(r.stderr, /提示：gemini-sub 已停用，改派到 Neon/);
       const cmd = r.stderr.match(/将执行：(fleet [^\n]*)/)[1];
       assert.match(cmd, /^fleet copy \S+gem-fallback\.brief\.md --name gem-fallback --report \S+ --xhigh --model apily-neon$/);
       assert.doesNotMatch(cmd, /--agent-mode|--type/);
     }
-    // 落盘元信息同步记下 apily-neon 与 xhigh，且带代码仓时不误入 agy agent 模式。
-    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00']]);
+    // 落盘元信息同步记下 apily-neon、xhigh 与 reroute_reason，且带代码仓时不误入 agy agent 模式。
+    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['codex', '停用', '2099-12-08T16:00+08:00']]);
     const saved = go(['new', 'gem-fallback-saved', '--to', 'gemini', '--body', '-', '--no-launch'], '动作: 改代码\n' + entry + goodWish);
     assert.equal(saved.status, 0, saved.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
@@ -582,25 +582,28 @@ try {
     assert.equal(savedMeta.model, 'apily-neon');
     assert.equal(savedMeta.xhigh, true);
     assert.equal(savedMeta.gemini_agent, undefined);
+    assert.match(savedMeta.reroute_reason, /gemini-sub 已停用，改派到 Neon/);
     // 2) gemini-sub 停用时显式 --model 与 --override-order 保持各自语义（不拦截）。
     const explicitCopy = go(['new', 'gem-explicit-copy', '--to', 'gemini', '--model', 'apily-flash', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
     assert.equal(explicitCopy.status, 0, explicitCopy.stderr);
-    assert.doesNotMatch(explicitCopy.stderr, /自动改走 apily-neon/);
+    assert.doesNotMatch(explicitCopy.stderr, /已停用，改派到/);
     assert.match(explicitCopy.stderr, /--model apily-flash/);
     const forcedSub = go(['new', 'gem-override', '--to', 'gemini', '--type', 'copy', '--override-order', '测试 agy', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
     assert.equal(forcedSub.status, 0, forcedSub.stderr);
-    assert.doesNotMatch(forcedSub.stderr, /自动改走 apily-neon|apily-neon/);
+    assert.doesNotMatch(forcedSub.stderr, /已停用，改派到|apily-neon/);
     assert.match(forcedSub.stderr, /提示：调遣令把 gemini-sub 设为「停用」/);
-    // 3) gemini-sub 停用时对 Neon 原单做 --for mk-neon --to gemini 复审，自动改走 apily-neon --xhigh 并放行同执行者新会话复审。
-    const selfReview = go(['new', 'rv-neon-fallback-self', '--to', 'gemini', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
-    assert.equal(selfReview.status, 0, selfReview.stderr);
-    assert.match(selfReview.stderr, /将执行：fleet copy [^\n]* --xhigh --model apily-neon$/m);
-    // 4) gemini-sub 与 apily 同时停用：不自动切换 Neon，只打 gemini-sub 提示并照常放行。
-    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['apily', '停用', '2099-12-08T16:00+08:00']]);
-    const bothOff = go(['new', 'gem-both-off', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对', '--dry-run']);
-    assert.equal(bothOff.status, 0, bothOff.stderr);
-    assert.match(bothOff.stderr, /提示：调遣令把 gemini-sub 设为「停用」/);
-    assert.doesNotMatch(bothOff.stderr, /自动改走 apily-neon/);
+    // 3) gemini-sub 停用时对 Neon 原单做 --for mk-neon --to gemini 复审，优先改派 Codex（绝不派回 maker Neon）。
+    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00']]);
+    const reviewToCodex = go(['new', 'rv-neon-fallback-codex', '--to', 'gemini', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
+    assert.equal(reviewToCodex.status, 0, reviewToCodex.stderr);
+    assert.match(reviewToCodex.stderr, /提示：gemini-sub 已停用，改派到 Codex/);
+    assert.match(reviewToCodex.stderr, /将执行：fleet code [^\n]*--astra/m);
+    // 4) 全部能做执行者（gemini-sub、apily、codex）同时停用：无可用候选时不拦截，打 gemini-sub 提示并照常放行。
+    setOrderWithUntil([['gemini-sub', '停用', '2099-12-08T16:00+08:00'], ['apily', '停用', '2099-12-08T16:00+08:00'], ['codex', '停用', '2099-12-08T16:00+08:00']]);
+    const allOff = go(['new', 'gem-both-off', '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', '核对', '--dry-run']);
+    assert.equal(allOff.status, 0, allOff.stderr);
+    assert.match(allOff.stderr, /提示：调遣令把 gemini-sub 设为「停用」/);
+    assert.doesNotMatch(allOff.stderr, /已停用，改派到/);
     // 5) gemini-sub 可用（正常 / 省着用 / 停用已过期）：保持原行为（agy，默认 --xhigh，不走 Neon）。
     for (const rows of [
       [['gemini-sub', '正常', '用户另说']],
@@ -610,7 +613,7 @@ try {
       setOrderWithUntil(rows);
       const ok = go(['new', 'gem-agy', '--to', 'gemini', '--type', 'copy', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
       assert.equal(ok.status, 0, JSON.stringify(rows) + ok.stderr);
-      assert.doesNotMatch(ok.stderr, /自动改走 apily-neon|apily-neon/);
+      assert.doesNotMatch(ok.stderr, /已停用，改派到|apily-neon/);
       assert.match(ok.stderr, /将执行：fleet copy [^\n]*--type copy[^\n]*--xhigh/);
     }
     setOrder([]);

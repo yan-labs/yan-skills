@@ -2,7 +2,7 @@
 
 按 `~/.agent-fleet/README.md`「派单分工」选执行者。
 
-用 `fleet-go order show` 查可用性；`停用`/`省着用` 仅影响自动选人与提示，显式指定不拦截（Gemini 桌面版除外）。网关参数见 `models.config.json`，统一在途上限与擅长表见 `src/executor-caps.json`（`.env` 用 `FLEET_<执行者>_MAX_INFLIGHT` 覆盖），凭据边界见[操作细则](operations.md#凭据探测与安全边界)。
+用 `fleet-go order show` 查可用性；点名「停用」通道按 `src/executor-caps.json` 改派（`--override-order` 与桌面版除外）。网关见 `models.config.json`，上限见 `src/executor-caps.json`（`FLEET_<执行者>_MAX_INFLIGHT`），凭据见[操作细则](operations.md#凭据探测与安全边界)。
 
 ## 省略执行者参数时
 

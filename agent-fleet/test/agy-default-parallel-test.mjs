@@ -491,9 +491,9 @@ exit 1
   const carbonAfterTp = go(['new', 'carbon-after-tp429', '--model', 'agy-carbon', '--auth', 'review', '--action', '只读', '--goal', 'Carbon 照常', '--dry-run']);
   assert.equal(carbonAfterTp.status, 0, carbonAfterTp.stderr);
   assert.doesNotMatch(carbonAfterTp.stderr, /停用/, carbonAfterTp.stderr);
-  const sonnetAfterTp = go(['new', 'sonnet-after-tp429', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', 'Sonnet 提示停用', '--dry-run']);
+  const sonnetAfterTp = go(['new', 'sonnet-after-tp429', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', 'Sonnet 自动改派', '--dry-run']);
   assert.equal(sonnetAfterTp.status, 0, sonnetAfterTp.stderr);
-  assert.match(sonnetAfterTp.stderr, /调遣令把 agy-claude 设为「停用」/, sonnetAfterTp.stderr);
+  assert.match(sonnetAfterTp.stderr, /提示：agy-claude 已停用，改派到 (?:Codex|Neon|agy)/, sonnetAfterTp.stderr);
   console.log('PASS - agy 双额度池隔离（Third-party 429 只停用 agy-claude，默认 agy Gemini 与 agy-carbon 照常选中）');
 } finally {
   rmSync(scratch, { recursive: true, force: true });

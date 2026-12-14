@@ -110,14 +110,14 @@ try {
     assert.match(orchestrator.stdout,/可将边界清晰的子步骤派给/);
     assert.doesNotMatch(orchestrator.stdout,/不启动子代理或子线程/);
   });
-  test('Codex 额度耗尽及停用：仅提示不拦截，显式点名继续派发', () => {
+  test('Codex 停用自动改派与额度耗尽提示：停用直接改派，仅额度满时提示不拦截', () => {
     const orderFile=join(temp,'fallback-order.md'), runs=join(temp,'fallback-runs'); mkdirSync(runs);
     const setOrder=(reason, api='正常')=>writeFileSync(orderFile, `| codex | 停用 | 用户另说 | ${reason} |\n| openai-api | ${api} | 用户另说 | |\n`);
     const extra={AGENT_FLEET_ORDER_FILE:orderFile, AGENT_FLEET_RUNS_DIR:runs};
     setOrder('自动：额度用尽');
     let r=run(['new','fallback','--to','gpt','--sol','--fast','--goal','x','--dry-run'],extra);
-    assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/Codex 订阅额度显示已耗尽/);
-    setOrder('手动停用'); r=run(['new','manual','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/提示：调遣令把 codex 设为「停用」/);
+    assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/提示：codex 已停用，改派到 (?:Neon|agy)/);
+    setOrder('手动停用'); r=run(['new','manual','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/提示：codex 已停用，改派到 (?:Neon|agy)/);
     writeFileSync(orderFile,'| codex | 正常 | 用户另说 | |\n| openai-api | 正常 | 用户另说 | |\n');
     writeFileSync(join(runs,'codex-quota.json'),JSON.stringify({usedPercent:100,resetsAt:Date.now()/1000+3600}));
     r=run(['new','quota','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/Codex 订阅额度显示已耗尽（等 Codex 额度到 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}）/);

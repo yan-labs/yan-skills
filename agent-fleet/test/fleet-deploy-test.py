@@ -70,8 +70,8 @@ class DeployTest(unittest.TestCase):
                    '--on', 'local', '--local-reason', 'test fixture']
         cases = [
             ('quota only', '| codex | 正常 | — | |\n', 100, 'Codex 订阅额度显示已耗尽'),
-            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 'Codex 订阅额度显示已耗尽'),
-            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, '调遣令把 codex 设为「停用」'),
+            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 'codex 已停用，改派到'),
+            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, 'codex 已停用，改派到'),
             ('global stop', '| 全局 | 停用 | — | 测试 |\n', 0, '调遣令把 全局 设为「停用」'),
         ]
         for case, order, percent, reason in cases:

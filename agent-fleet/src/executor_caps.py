@@ -274,6 +274,93 @@ def inflight_counts(rows, exclude_run_id=None):
     return counts
 
 
+def candidate_cap_key(candidate_name):
+    return next((k for k, v in CAP_TO_CANDIDATE.items() if v == candidate_name), None)
+
+
+def pick_disabled_candidate(rows, candidate_ok, *, source_channel=None, task_info=None, env=None, exclude_run_id=None):
+    """点名停用或运行中不可用通道时，按能做名单（擅长优先→负载最低，复核排除原执行者）选可用候选。
+    返回 (candidate_name_or_None, reason_tag_or_None, [(candidate_name, reason), ...])。"""
+    info = task_info or classify_task(None)
+    if info.get('hintOnly'):
+        return None, None, [('ui', info.get('hint') or 'UI 任务仅提示不改派')]
+
+    counts = inflight_counts(rows, exclude_run_id=exclude_run_id)
+    skipped = []
+
+    def evaluate(keys, *, allow_full=False):
+        eligible = []
+        for idx, key in enumerate(keys):
+            cand = CAP_TO_CANDIDATE.get(key)
+            if not cand:
+                continue
+            spec = EXECUTOR_CAPS.get(key) or {}
+            if source_channel and source_channel in (spec.get('channels') or []):
+                skipped.append((cand, '与已停用通道相同'))
+                continue
+            if info.get('excludeMaker') and info.get('makerKey') and key == info['makerKey']:
+                skipped.append((cand, '与写这单的执行者相同'))
+                continue
+            ok, why = candidate_ok(cand)
+            if not ok:
+                skipped.append((cand, why or '不可用'))
+                continue
+            cnt = counts.get(key, {'running': 0, 'queued': 0, 'inflight': 0})
+            limit = executor_max_inflight(key, env)
+            if not allow_full and cnt['inflight'] >= limit:
+                skipped.append((cand, f'达到在途上限（{cnt["inflight"]}/{limit}）'))
+                continue
+            eligible.append((cnt['inflight'], cnt['running'], idx, key, cand))
+        eligible.sort()
+        return eligible[0] if eligible else None
+
+    preferred = [k for k in info['preferred'] if k in CAP_TO_CANDIDATE]
+    capable = [k for k in info['capable'] if k in CAP_TO_CANDIDATE and k not in preferred]
+    all_capable = preferred + capable
+
+    chosen = None
+    reason_tag = None
+    if preferred:
+        chosen = evaluate(preferred, allow_full=False)
+        if chosen:
+            reason_tag = '擅长'
+    if not chosen and capable:
+        chosen = evaluate(capable, allow_full=False)
+        if chosen:
+            reason_tag = '负载'
+    if not chosen and all_capable:
+        chosen = evaluate(all_capable, allow_full=True)
+        if chosen:
+            reason_tag = '擅长' if chosen[3] in preferred else '负载'
+
+    if not chosen:
+        return None, None, skipped
+    return chosen[4], reason_tag, skipped
+
+
+def eligible_disabled_candidates(candidate_ok, *, source_channel=None, task_info=None):
+    """返回当前所有合规候选名（用于自动改派准入复核，避免并发负载抖动误拒）。"""
+    info = task_info or classify_task(None)
+    if info.get('hintOnly'):
+        return []
+    out = []
+    seen = set()
+    for key in [*info['preferred'], *info['capable']]:
+        if key in seen or key not in CAP_TO_CANDIDATE:
+            continue
+        seen.add(key)
+        spec = EXECUTOR_CAPS.get(key) or {}
+        if source_channel and source_channel in (spec.get('channels') or []):
+            continue
+        if info.get('excludeMaker') and info.get('makerKey') and key == info['makerKey']:
+            continue
+        cand = CAP_TO_CANDIDATE[key]
+        ok, _ = candidate_ok(cand)
+        if ok:
+            out.append(cand)
+    return out
+
+
 def pick_overflow_candidate(rows, candidate_ok, *, source_key='neon', task_info=None, env=None, exclude_run_id=None, strict_better_than=None):
     """先从擅长这类活的执行者里选在途最少的；都满才给其他能做的；全满排到最少者队里。
     返回 (candidate_name_or_None, reason_tag_or_None, [(candidate_name, reason), ...])。"""
