@@ -6,7 +6,7 @@
 
 按 `~/.agent-fleet/README.md`「派单分工」选执行者（编码、修复、文案、调研传 `--to gemini --model apily-neon --xhigh`；独立复核、复盘、方向判断传 `--to gpt`，复核必带 `--auth review --action 只读`，不可写「只读复核」）。省略 `--to` 自动选 `agy → apily-neon --xhigh`（含 `--stage brief`、`--for`、`--scene snapshot-patrol`，不自动选 Codex）；显式通道 `--to gemini|gpt|openai|claude|grok|jev|gemini-app`。关联前端单用 `--brief-from <前端单名>`，复核调档用 `--risk high|normal`。
 
-档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 走 Claude 用 `--model agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；显式 `--to gpt` 默认最新 Astra `high`，可用 `--terra`（`xhigh`）或 `--sol`（`high`），fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok；纯机械小单用 `--no-ambition`。
+档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 走 Claude 用 `--model agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；显式 `--to gpt` 默认最新 Astra `high`，可用 `--terra`（`xhigh`）或 `--sol`（`high`），fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。
 
 ## 授权与动作
 
@@ -28,20 +28,28 @@
 
 `fleet-go new` 向上找到最近含 `.agent-fleet/` 或 `.rankup/` 的项目根（遇 `$HOME` 停），只把路径写进 `## 开工前先看`（仓库文档、项目 README/handbook、`.rankup` 索引、全局/项目 `context-map.json`、`--skill`）。场景按「源码样板 → 全局 → `.rankup/dispatch-scenes/` → 项目 `.agent-fleet/scenes/`」覆盖，可用 `--scene a,b` 或 `--scene none`。
 
-`--dry-run` 预览 brief（stderr 输出样板占比、将执行命令与提示）；`--no-launch` 只落盘；`fleet-go lint` 补全归类/REPORT 并自动脱敏密钥字面量；`fleet-go batch` 输出路径重叠矩阵。下面示例供测试读取：
+`--dry-run` 预览 brief（stderr 顶部列出前置四步清单，并输出样板占比、将执行命令与提示）；缺前置四步（需求分析、拆解、抽象、许愿目标）时打一行提示并在台账记「前置流程：缺」，不拦截。`--no-launch` 只落盘；`fleet-go lint` 补全归类/REPORT 并自动脱敏密钥字面量；`fleet-go batch` 输出路径重叠矩阵。下面示例供测试读取：
 
 ```sh
 fleet-go new inspect-docs --auth review --goal "核对文档入口" --action 只读 --body - --dry-run <<'BRIEF'
+## 需求分析
+受益人：首次接手仓库的新人；真实回报：只看 README 即可一次跑通首条命令。
+## 拆解
+文档入口查找 → 环境准备 → 首条命令运行。
+## 抽象
+根因：文档入口散落且与脚本脱节。
+## 许愿目标
+1. 新人首次跑通耗时降到 1/100（先实测基线，目标 ≤3 分钟）。
 ## 入口
 仓库: /tmp
 ## 做到什么算完成
-1. 核对 README 的文档入口并给出结论
+1. 核对 README 的文档入口并给出前后用时与结论
 BRIEF
 ```
 
 ## 无拦截原则与脱敏
 
-- **调遣令**：`停用`/`省着用` 只用于自动选人跳过与打一行提示；显式点名谁就派谁。`apily` 通道与 `gemini`/`gemini-sub` 独立。`--override-order`、`--no-lint`、`--force` 仅保留为无操作兼容参数。
+- **调遣令与兼容参数**：`停用`/`省着用` 只用于自动选人跳过与打一行提示；显式点名谁就派谁。`apily` 通道与 `gemini`/`gemini-sub` 独立。`--override-order`、`--no-lint`、`--force`、`--no-ambition` 仅保留为无操作兼容参数（`--no-ambition` 不再豁免许愿块与前置四步）。
 - **无 brief 预检拦截**：缺分支/仓库/可写路径、动作与授权组合、续做节、叫停语等一律不拦；检测到疑似密钥字面量会在派发前自动替换为 `[REDACTED]` 并打一行提示。仅真正跑不起来的 CLI 参数错误（如未知授权块、无效任务名、`--body` 传非文件、同名 brief/报告已占用）会报错退出并给出修正命令。
 
 ## 工作树、重派与续做

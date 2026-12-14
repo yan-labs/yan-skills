@@ -1627,7 +1627,7 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
 # ---------------------------------------------------------------- fleet bridges
 def fleet_dispatch(name, alert, brief, money, drill):
     goal = "分诊并处理告警 next-space/alerts#%d（%s %s %s）" % (alert["number"], alert["product"], alert["env"], alert["check"])
-    cmd = ["fleet-go", "new", name, "--to", "gemini", "--model", "apily-neon", "--xhigh", "--no-wait", "--no-ambition", "--scene", "alerts",
+    cmd = ["fleet-go", "new", name, "--to", "gemini", "--model", "apily-neon", "--xhigh", "--no-wait", "--scene", "alerts",
            "--project", str(NEXTSPACE), "--auth", "local-commit", "--action", "只读/改代码/本地提交/推送", "--type", "ops",
            "--goal", goal, "--body", "-"]
     r = run_cmd(cmd, brief, timeout=180, env=detached_env())

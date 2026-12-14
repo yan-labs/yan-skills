@@ -121,6 +121,80 @@ def has_ambition_module(text, template):
     return False
 
 
+PREFLOW_STEPS = (
+    ('需求分析', '需求分析（受益人与真实回报）', re.compile(r'需求分析')),
+    ('拆解', '拆解', re.compile(r'拆解')),
+    ('抽象', '抽象（根因）', re.compile(r'抽象')),
+    ('许愿目标', '许愿目标（倍数/量法/基线）', re.compile(r'许愿(?:目标|放大)')),
+)
+
+
+def inspect_preflow(text):
+    """检测派单方正文是否具备必走四步（需求分析、拆解、抽象、许愿目标）；忽略代码围栏与空标题。"""
+    lines = str(text or '').splitlines()
+    fenced = False
+    headings = []
+    for idx, raw in enumerate(lines):
+        stripped = raw.strip()
+        if re.match(r'^(?:```|~~~)', stripped):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        m = re.match(r'^(#{1,3})[ \t]+(.+?)[ \t]*#*$', stripped)
+        if m:
+            headings.append((idx, len(m.group(1)), m.group(2).strip()))
+    present_set = set()
+    for pos, (start_idx, level, title) in enumerate(headings):
+        end_idx = len(lines)
+        for next_idx, next_level, _ in headings[pos + 1:]:
+            if next_level <= level:
+                end_idx = next_idx
+                break
+        inner_fenced = False
+        has_content = False
+        for raw in lines[start_idx + 1:end_idx]:
+            s = raw.strip()
+            if re.match(r'^(?:```|~~~)', s):
+                inner_fenced = not inner_fenced
+                continue
+            if not s:
+                continue
+            if not inner_fenced and re.match(r'^#{1,6}[ \t]+', s):
+                continue
+            has_content = True
+            break
+        if not has_content:
+            continue
+        for key, _, pattern in PREFLOW_STEPS:
+            if pattern.search(title):
+                present_set.add(key)
+    present = [key for key, _, _ in PREFLOW_STEPS if key in present_set]
+    missing = [key for key, _, _ in PREFLOW_STEPS if key not in present_set]
+    return {
+        'status': 'ok' if not missing else 'missing',
+        'label': '前置流程：全' if not missing else '前置流程：缺',
+        'present': present,
+        'missing': missing,
+    }
+
+
+def format_preflow_checklist(info):
+    present = set(info.get('present') or ())
+    rows = ['前置四步清单（缺项不拦截，记入台账）：']
+    for idx, (key, desc, _) in enumerate(PREFLOW_STEPS, 1):
+        mark = '✓' if key in present else '✗'
+        rows.append(f'  [{mark}] {idx}. {desc}')
+    return '\n'.join(rows)
+
+
+def format_preflow_hint(info):
+    missing = info.get('missing') or []
+    if not missing:
+        return ''
+    return f'提示：brief 缺前置流程（{"、".join(missing)}），已记台账「前置流程：缺」；不拦截继续派发。'
+
+
 def normalize_auth_list(auth, notify=False):
     ordered = list(dict.fromkeys(a for a in auth if a))
     if 'deploy-prod' in ordered:
@@ -825,7 +899,7 @@ def command(meta):
         if meta.get('gcpx_branch'): args.extend(['--gcpx-branch', meta['gcpx_branch']])
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra', 'terra': '--terra'}[gpt_tier(meta)])
-    options = ['review', 'low', 'high', 'xhigh', 'fast', 'no-fast', 'no-ambition', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
+    options = ['review', 'low', 'high', 'xhigh', 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
             args.append('--' + option)
@@ -1084,6 +1158,8 @@ def refresh_body(path, meta, text):
         text = re.sub(r'^对象: .*$', lambda m: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(body)]))
     meta['body'], meta['body_text'] = str(body_path), body
+    refreshed_preflow = inspect_preflow(body)
+    meta['preflow'], meta['preflow_missing'] = refreshed_preflow['label'], refreshed_preflow['missing']
     path.write_text(text)
     print(f'已按 {body_path} 更新 brief 正文（修订块保留）：{path}', flush=True)
     return text
@@ -2800,6 +2876,11 @@ def stats(args):
     handoff_segments = sum(s['handoff'] for s in exec_stats.values())
     cross_tasks = sum(1 for t in window_work if t['switched'])
     final_complete_rate = (final_outcomes['complete'] / len(window_work)) if window_work else None
+    preflow_tasks = [next((r.get('preflow') for r in reversed(t['runs']) if r.get('preflow')), None) for t in (*window_work, *window_reviews)]
+    preflow_ok = sum(1 for v in preflow_tasks if v == '前置流程：全')
+    preflow_missing = sum(1 for v in preflow_tasks if v == '前置流程：缺')
+    preflow_recorded = preflow_ok + preflow_missing
+    preflow_rate = (preflow_ok / preflow_recorded) if preflow_recorded else None
 
     if args.json:
         payload = {
@@ -2814,6 +2895,12 @@ def stats(args):
                 'crossExecutorTasks': cross_tasks,
                 'crossExecutorComplete': cross_complete,
                 'finalOutcomes': {**final_outcomes, 'completeRate': final_complete_rate},
+                'preflow': {
+                    'recorded': preflow_recorded,
+                    'ok': preflow_ok,
+                    'missing': preflow_missing,
+                    'completeRate': preflow_rate,
+                },
                 'reviewTasks': len(window_reviews),
                 'pairedReviews': paired_reviews,
                 'legacyV1Runs': v1_count,
@@ -2829,6 +2916,8 @@ def stats(args):
         window_label = f"{args.since}（自 {since_date} 起至 {until_date or '最新'}）"
     print(f"账本 {path}：窗口 {window_label}；{len(window_runs)} 次运行 → {len(window_work)} 个做活任务（跨执行者 {cross_tasks} 个）+ {len(window_reviews)} 个复核任务（已关联 maker {paired_reviews}/{len(window_reviews)}）。")
     if not window_work:
+        if preflow_recorded:
+            print(f"前置流程（已记录 {preflow_recorded} 单）：全 {preflow_ok} / 缺 {preflow_missing}（达标率 {preflow_rate * 100:.1f}%）。")
         print('窗口内无做活任务记录。')
         return
 
@@ -2840,6 +2929,8 @@ def stats(args):
         f"等外部/下游 {final_outcomes['external']}，终态 handoff {handoff_tasks}{other_part}；"
         f"跨执行者 {cross_tasks} 单（最终完成 {cross_complete} 单）。"
     )
+    if preflow_recorded:
+        print(f"前置流程（已记录 {preflow_recorded} 单）：全 {preflow_ok} / 缺 {preflow_missing}（达标率 {preflow_rate * 100:.1f}%）。")
 
     t1 = [['执行者', '经手段', '段完成', '完成率', '终态完成/总', '首次完成', '段内返工', '续做次', '复核打回(必修)', '跨手(入/出)', '中位时长', '备注']]
     for ex in exec_names:
@@ -3313,9 +3404,9 @@ def new(args, prepare=False):
                        if not strict_dispatch() and 'local-commit' in auth and '推送' in action else ''))
     parts = [f'归类：{classification}；理由：{args.why or classification + "任务，按既有路由执行"}\nREPORT: {report}', guide_text, auth_section]
     ambition = block('ambition', values)
-    # 正文、目标等用户输入已带完整许愿块时不再拼入；--no-ambition 只管默认拼入，不改写任何用户输入。
+    # 正文、目标等用户输入已带完整许愿块时不再重复拼入；--no-ambition 已取消豁免，仅作兼容参数保留。
     user_text = '\n'.join(filter(None, [args.goal, args.task_action, args.budget, args.forbid, body]))
-    if not args.no_ambition and not has_ambition_module(user_text, ambition):
+    if not has_ambition_module(user_text, ambition):
         parts.append(ambition)
     review_part = review_context(args, stage_info)
     if review_part:
@@ -3414,9 +3505,8 @@ def new(args, prepare=False):
     workspace = choose_workspace(requested_workspace, pool='code' if '改代码' in parse_actions(actions) else 'light', gcp_enabled=True)
     parameter_paths = [*(mini.expand_path(p) for p in (args.read or [])), *report_writes(args.write, report)]
     explicit_agent_project = bool(args.project and args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk)
+    preflow = inspect_preflow(body)
     temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo and not explicit_agent_project
-    if temporary_cwd:
-        print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
     task_id = getattr(args, 'task_id', None) or (retry or {}).get('task_id') or inherited_task_id or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
     candidate_sha = getattr(args, 'candidate_sha', None) or (retry or {}).get('candidate_sha')
     if candidate_sha and not re.fullmatch(r'[a-fA-F0-9]{40}', candidate_sha):
@@ -3433,9 +3523,10 @@ def new(args, prepare=False):
             'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
-            'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'no-ambition': args.no_ambition, 'model': args.model,
+            'max': args.max, 'terra': args.terra, 'simple': args.simple, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
-            # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID；relaunch/amend 沿用 meta，不另存。
+            'preflow': preflow['label'], 'preflow_missing': preflow['missing'],
+            # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID、前置流程状态；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
             'paths': list(dict.fromkeys([*parameter_paths, *([repo] if repo else []), *report_writes(entry_writes, report)])),
             'writes': report_writes(args.write, report),
@@ -3448,8 +3539,6 @@ def new(args, prepare=False):
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull or workspace == 'gcp'):
         meta['first_attempt_id'] = args.attempt_id
     meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or '').strip() or None
-    if not meta['watchLine']:
-        print('提示：未指定 --line / FLEET_LINE，本单 watchLine 为空；巡检需按锚核归属。', file=sys.stderr)
     if rework:
         meta['rework_of'] = rework['name']
     if getattr(args, 'adopt', None):
@@ -3457,6 +3546,17 @@ def new(args, prepare=False):
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
             raise ValueError('--adopt 需要旧棒 runId 或任务名，逗号分隔。')
         meta['adopt_runs'] = adopt_runs
+    if not prepare:
+        if args.dry_run:
+            print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)
+        if preflow['missing']:
+            print(format_preflow_hint(preflow), file=sys.stderr)
+        if args.no_ambition:
+            print('提示：--no-ambition 已取消豁免，仅保留为兼容参数；仍拼入许愿块并检查前置四步。', file=sys.stderr)
+        if temporary_cwd:
+            print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
+        if not meta['watchLine']:
+            print('提示：未指定 --line / FLEET_LINE，本单 watchLine 为空；巡检需按锚核归属。', file=sys.stderr)
     if project:
         meta['project'] = str(project)
     if scenes:
@@ -3620,7 +3720,7 @@ def build_parser():
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new')
     p.add_argument('--line', help='巡检方向线名（默认 FLEET_LINE；缺省仅提醒）')
-    p.add_argument('--no-ambition', action='store_true', help='纯机械或单步发布单关闭许愿块')
+    p.add_argument('--no-ambition', action='store_true', help='保留兼容参数（已取消豁免，仍拼入许愿块并检查前置四步）')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
     p.add_argument('--to', choices=PRODUCTS, help='执行者；省略时按顺位与调遣令自动选（默认 agy 优先，没额度落到 apily-neon --xhigh）')

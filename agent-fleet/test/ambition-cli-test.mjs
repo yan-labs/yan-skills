@@ -77,24 +77,25 @@ try {
     assert.ok(brief.includes(text.trim()), `fleet-go new 改写了正文：${name}`);
   }
 
-  // --no-ambition 不拼入，也不改写或删除用户已带的块。
+  // --no-ambition 保留为无操作兼容参数：不再关闭默认许愿块，也不重复拼入或改写用户正文。
   for (const name of ['无关正文', '末尾追加完整块', '只有标题', '行内引用标题', '反引号围栏内的完整块']) {
-    const { text } = byName(name);
-    assert.equal(fleetCode(text, true).includes(text), true, `关闭后 fleet code 改动正文：${name}`);
-    assert.equal(count(fleetCode(text, true)), count(text), `关闭后 fleet code 仍拼入：${name}`);
+    const { text, expected } = byName(name);
+    const codeOut = fleetCode(text, true);
+    assert.equal(codeOut.includes(text), true, `兼容参数下 fleet code 改动正文：${name}`);
+    assert.equal(count(codeOut) - count(text), injected(expected), `兼容参数下 fleet code 应仍拼入且不重复：${name}`);
     const brief = fleetNew(text, true);
-    assert.equal(count(brief), count(text), `关闭后 fleet-go new 仍拼入或删除：${name}`);
-    assert.ok(brief.includes(text.trim()), `关闭后 fleet-go new 改写正文：${name}`);
+    assert.equal(count(brief) - count(text), injected(expected), `兼容参数下 fleet-go new 应仍拼入且不重复：${name}`);
+    assert.ok(brief.includes(text.trim()), `兼容参数下 fleet-go new 改写正文：${name}`);
   }
 
-  // new → code 透传：生成的 brief 已含块时 fleet code 不再追加；关闭状态两边一致。
+  // new → code 透传：生成的 brief 已含块时 fleet code 不再追加；兼容参数下两边一致。
   for (const name of ['无关正文', '末尾追加完整块', '只有标题', '行内引用标题']) {
     const { text, expected } = byName(name);
     const brief = fleetNew(text);
     const finalPrompt = fleetCode(brief);
     assert.equal(count(finalPrompt), count(text) + injected(expected), `new → code 重复或缺块：${name}`);
-    const off = fleetNew(text, true);
-    assert.equal(count(fleetCode(off, true)), count(text), `new → code 关闭后仍拼入：${name}`);
+    const compat = fleetNew(text, true);
+    assert.equal(count(fleetCode(compat, true)), count(text) + injected(expected), `new → code 兼容参数重复或缺块：${name}`);
   }
-  console.log(`PASS - 许愿块完整块判定（JS 与 Python 共 ${cases.length} 例一致）与 fleet-go new / fleet code / new → code 去重、关闭、透传`);
+  console.log(`PASS - 许愿块完整块判定（JS 与 Python 共 ${cases.length} 例一致）与 fleet-go new / fleet code / new → code 去重、兼容参数、透传`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }

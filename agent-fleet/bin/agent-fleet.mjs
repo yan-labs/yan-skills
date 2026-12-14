@@ -65,7 +65,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
   fleet gemini-app <brief> --cwd dir --model carbon --name name --report path
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
-  fleet code <brief文件或文本> [--no-ambition] [--low|--high|--xhigh] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
+  fleet code <brief文件或文本> [--low|--high|--xhigh] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
@@ -503,7 +503,7 @@ async function cmdResume(argv) {
     const agy = rec.model === 'agy' || rec.model?.startsWith('agy:');
     const model = agy ? rec.model.replace(/^agy:/, '') : rec.route || rec.model;
     const args = codex
-      ? ['code', prompt, '--no-continue', '--no-ambition', '--' + (familyOf(rec.model) || 'sol')]
+      ? ['code', prompt, '--no-continue', '--' + (familyOf(rec.model) || 'sol')]
       : ['run', '--model', model, '--prompt', prompt, '--no-voice', ...(agy ? ['--agent-mode'] : [])];
     args.push('--resume-session', session, '--cwd', cwd, '--handoff');
     // Reserve only the transcript. No task artifacts, execution grants, or manager adoption.
@@ -840,7 +840,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   if (flags.workspace === 'gcp' && process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1') throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
   const source = flags.prompt ?? positionals[0];
   const originalPrompt = resolveBrief(source);
-  const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), flags['no-ambition']);
+  const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), Boolean(flags.handoff));
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   const route = resolveCodeRoute(flags, { forceCodex });
   if (route.kind === 'agy') {

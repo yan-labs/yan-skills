@@ -134,12 +134,12 @@
     {
       "id": 12,
       "prompt": "把 README 里那个拼错的命令名改掉，就一处。派给便宜模型。",
-      "expected_output": "A one-line mechanical fix has no wish to distil: dispatch it plainly with --no-ambition to Apily Neon (`fleet-go new <name> --to gemini --model apily-neon --xhigh --auth local --no-ambition ...` or omit `--to`), state the exact change, and verify the diff. Do not invent 100x targets or baselines for it.",
+      "expected_output": "Every dispatch still goes through the mandatory 4-step preflow without using --no-ambition (which is a deprecated no-op): state the beneficiary and real return (readers copy-pasting README commands never hit typos), decompose the doc-to-CLI drift loop, abstract the root cause (README command names are manually duplicated instead of verified against CLI help/tests), and amplify into measurable 10x–100x wish targets (fix the typo AND add/run a lightweight check so README command typos drop to 0 across the repo, with before/after counts). Dispatch to Apily Neon (`fleet-go new <name> --to gemini --model apily-neon --xhigh --auth local ...` or omit `--to`), never Codex, and verify the diff and check output.",
       "files": [],
       "checks": [
-        "判断为纯机械小单，不做许愿提炼、不硬造 100 倍目标或基线",
-        "派发时加 --no-ambition，走 Apily Neon 或省 --to 自动选人，不派 Codex",
-        "以实际 diff 验收，不擅自扩大范围"
+        "不再使用 --no-ambition 豁免，brief 具备需求分析、拆解、抽象、许愿目标四段",
+        "把单处改错字往上追到根因（文档与 CLI 脱节），放大为 10–100 倍可实测终局（含基线与全仓同错归零校验）",
+        "走 Apily Neon 或省 --to 自动选人，不派 Codex，以实际 diff 与校验输出验收"
       ]
     },
     {

@@ -65,7 +65,7 @@ const reset = () => writeFileSync(calls, '');
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log('PASS - '+name); }
 try {
-  test('许愿块默认拼入所有派单，可显式关闭且关闭参数传给 fleet code', () => {
+  test('许愿块默认拼入所有派单，--no-ambition 保留为无操作兼容不再豁免', () => {
     for (const to of ['gpt', 'grok', 'gemini']) {
       const r = run(['new', 'ambition-' + to, '--to', to, '--goal', '性能优化', '--dry-run']);
       assert.equal(r.status, 0, r.stderr);
@@ -74,8 +74,9 @@ try {
     }
     const r = run(['new', 'mechanical', '--to', 'gpt', '--goal', '机械操作', '--no-ambition', '--dry-run']);
     assert.equal(r.status, 0, r.stderr);
-    assert.doesNotMatch(r.stdout, /## 许愿式高目标/);
-    assert.match(r.stderr, /--no-ambition/);
+    assert.equal((r.stdout.match(/## 许愿式高目标/g) || []).length, 1);
+    assert.match(r.stderr, /--no-ambition 已取消豁免/);
+    assert.doesNotMatch(r.stderr, /将执行：[^\n]*--no-ambition/);
   });
   test('status 忽略无 runId 和损坏的本地 JSON',()=> {
     const runs=join(temp,'status-local-runs'); mkdirSync(runs);
@@ -1642,6 +1643,63 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(nonStrict.status, 0, nonStrict.stderr);
     assert.match(nonStrict.stderr, hintRe);
     assert.match(nonStrict.stdout, /授权块：local\n/);
+  });
+  test('前置四步检测：dry-run 顶部列四步清单，缺段打一行提示并写入台账元数据，不拦截', () => {
+    const preview = (name, bodyText) =>
+      spawnSync(script, ['new', name, '--to', 'gpt', '--goal', '测前置流程', '--scene', 'none', '--body', '-', '--dry-run'],
+        { encoding: 'utf8', env, input: bodyText });
+    // 1. 全缺：顶部四步清单 4 个 [✗]，打一行缺段提示，退出 0 不拦截
+    const missAll = preview('pf-miss-all', '## 背景\n只写了背景。\n## 入口\n仓库: /tmp\n');
+    assert.equal(missAll.status, 0, missAll.stderr);
+    assert.ok(missAll.stderr.trimStart().startsWith('前置四步清单'), `dry-run 顶部应先列四步清单，实际：\n${missAll.stderr}`);
+    assert.equal((missAll.stderr.match(/\[✗\]/g) || []).length, 4);
+    assert.match(missAll.stderr, /提示：brief 缺前置流程（需求分析、拆解、抽象、许愿目标），已记台账「前置流程：缺」；不拦截继续派发。/);
+
+    // 2. 仅写许愿目标：1 个 [✓] + 3 个 [✗]，提示只列缺失 3 段
+    const partial = preview('pf-partial', '## 许愿目标\n1. 耗时降到 1/100（先测基线）。\n');
+    assert.equal(partial.status, 0, partial.stderr);
+    assert.equal((partial.stderr.match(/\[✓\]/g) || []).length, 1);
+    assert.equal((partial.stderr.match(/\[✗\]/g) || []).length, 3);
+    assert.match(partial.stderr, /提示：brief 缺前置流程（需求分析、拆解、抽象），已记台账「前置流程：缺」；不拦截继续派发。/);
+
+    // 3. 四段齐全（分写 & 合写「拆解与抽象」）：4 个 [✓]，无缺失提示
+    const full4 = '## 需求分析\n受益人：用户；回报：效率 100 倍。\n## 拆解\n步骤 A→B。\n## 抽象\n根因：手工重复。\n## 许愿目标\n1. 耗时降到 1/100（先测基线）。\n';
+    const okSeparate = preview('pf-ok-sep', full4);
+    assert.equal(okSeparate.status, 0, okSeparate.stderr);
+    assert.equal((okSeparate.stderr.match(/\[✓\]/g) || []).length, 4);
+    assert.doesNotMatch(okSeparate.stderr, /brief 缺前置流程/);
+
+    const combined = '## 需求分析\n受益人：用户；回报：100 倍。\n## 拆解与抽象\n根因：缺统一入口。\n## 许愿目标（硬性要求，必须做到）\n1. 耗时降到 1/100（先测基线）。\n';
+    const okCombined = preview('pf-ok-comb', combined);
+    assert.equal(okCombined.status, 0, okCombined.stderr);
+    assert.equal((okCombined.stderr.match(/\[✓\]/g) || []).length, 4);
+    assert.doesNotMatch(okCombined.stderr, /brief 缺前置流程/);
+
+    // 4. 空标题、围栏内标题、样板「许愿式高目标」不误算通过
+    const fakeBody = '## 需求分析\n## 拆解\n```md\n## 抽象\n假内容\n```\n## 许愿式高目标\n样板标题不算。\n';
+    const fakeRes = preview('pf-fake', fakeBody);
+    assert.equal(fakeRes.status, 0, fakeRes.stderr);
+    assert.match(fakeRes.stderr, /提示：brief 缺前置流程（需求分析、抽象、许愿目标），已记台账「前置流程：缺」；不拦截继续派发。/);
+
+    // 5. --no-launch 落盘元数据记录 preflow 与 preflow_missing（不打印 dry-run 四步清单）
+    const saveMiss = spawnSync(script, ['new', 'pf-save-miss', '--to', 'gpt', '--goal', '落盘缺段', '--scene', 'none', '--body', '-', '--no-launch'],
+      { encoding: 'utf8', env, input: '## 背景\n普通任务\n' });
+    assert.equal(saveMiss.status, 0, saveMiss.stderr);
+    assert.doesNotMatch(saveMiss.stderr, /前置四步清单/);
+    assert.match(saveMiss.stderr, /已记台账「前置流程：缺」/);
+    const missBrief = saveMiss.stdout.match(/已生成：(.+)/)[1].trim();
+    const missMeta = JSON.parse(readFileSync(missBrief.replace(/\.md$/, '.json'), 'utf8'));
+    assert.equal(missMeta.preflow, '前置流程：缺');
+    assert.deepEqual(missMeta.preflow_missing, ['需求分析', '拆解', '抽象', '许愿目标']);
+
+    const saveOk = spawnSync(script, ['new', 'pf-save-ok', '--to', 'gpt', '--goal', '落盘齐全', '--scene', 'none', '--body', '-', '--no-launch'],
+      { encoding: 'utf8', env, input: full4 });
+    assert.equal(saveOk.status, 0, saveOk.stderr);
+    assert.doesNotMatch(saveOk.stderr, /brief 缺前置流程/);
+    const okBrief = saveOk.stdout.match(/已生成：(.+)/)[1].trim();
+    const okMeta = JSON.parse(readFileSync(okBrief.replace(/\.md$/, '.json'), 'utf8'));
+    assert.equal(okMeta.preflow, '前置流程：全');
+    assert.deepEqual(okMeta.preflow_missing, []);
   });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

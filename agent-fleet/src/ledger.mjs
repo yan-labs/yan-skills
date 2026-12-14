@@ -658,6 +658,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     serviceTier: rec.serviceTier ?? brief.serviceTier ?? (meta.fast ? 'priority' : null),
     level: meta.level ?? null,
     ...(meta.scenes?.length ? { scenes: meta.scenes, project: tilde(meta.project) } : {}),
+    ...(meta.preflow ? { preflow: meta.preflow, preflowMissing: Array.isArray(meta.preflow_missing) ? meta.preflow_missing : [] } : {}),
     orderOverride: meta.order_override ?? null,
     fallbackDeviation: meta.fallback_deviation ?? null,
     localReason: meta.local_reason ?? null,

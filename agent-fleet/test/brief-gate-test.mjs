@@ -23,7 +23,7 @@ try {
   const go = (args, input = '', extra = {}) => spawnSync(join(root, 'bin/fleet-go'),
     [...args, ...(args[0] === 'new' ? ['--workspace', 'local'] : []), '--on', 'local', '--local-reason', 'test'], { env: { ...env, ...extra }, input, encoding: 'utf8', timeout: 60000 });
   const entry = `## 入口\n仓库: ${repo}\n可写路径: ${repo}/src\n`;
-  const goodWish = '## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
+  const goodWish = '## 需求分析\n受益人：文档搜索用户；回报：秒查即得。\n## 拆解\n索引构建 → 查询路由 → 排序返回。\n## 抽象\n根因：全表扫描与同步阻塞。\n## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
 
   test('Apily 文案类型传入执行器，技术单不伪装为文案', () => {
     const copy = go(['new', 'apily-copy', '--to', 'gemini', '--model', 'apily-neon', '--type', 'copy', '--goal', '写文案', '--dry-run']);

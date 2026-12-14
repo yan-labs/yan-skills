@@ -594,6 +594,23 @@ exit 1
   const revBriefPath = mkRev.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const revMeta = JSON.parse(readFileSync(revBriefPath.replace(/\.md$/, '.json'), 'utf8'));
   assert(revMeta.for === 'maker-x' && revMeta.for_task_id === 'task-custom-maker-x' && typeof revMeta.task_id === 'string' && revMeta.task_id !== makerMeta.task_id, 'fleet-go new --for 记录 maker for_task_id 且复核有独立 task_id');
+
+  // 23. 前置四步状态（前置流程：缺 / 前置流程：全）由 fleet-go new → .brief.json → buildRow → ledger.jsonl → fleet-go stats 端到端透传
+  const pfLedger = join(scratch, 'preflow.jsonl');
+  const pfFullBody = '## 需求分析\n受益人：开发者；回报：100 倍。\n## 拆解\n步骤拆解。\n## 抽象\n根因：手工同步。\n## 许愿目标\n1. 耗时降到 1/100（先测基线）。\n';
+  const pfOkGen = spawnSync(join(root, 'bin/fleet-go'), ['new', 'pf-ok-task', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '齐全单', '--body', '-', '--no-launch'], { encoding: 'utf8', env: goEnv, input: pfFullBody });
+  assert(pfOkGen.status === 0, `前置四步齐全单落盘成功 (${pfOkGen.stderr.trim()})`);
+  const pfOkBrief = pfOkGen.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
+  const pfMissRow = L.buildRow(rec({ name: 'maker-x', briefPath: makerBriefPath }), new L.LedgerIndex());
+  const pfOkRow = L.buildRow(rec({ name: 'pf-ok-task', briefPath: pfOkBrief }), new L.LedgerIndex());
+  assert(pfMissRow.preflow === '前置流程：缺' && Array.isArray(pfMissRow.preflowMissing) && pfMissRow.preflowMissing.length === 4, `缺四段账本行记前置流程：缺 (${JSON.stringify(pfMissRow.preflow)})`);
+  assert(pfOkRow.preflow === '前置流程：全' && Array.isArray(pfOkRow.preflowMissing) && pfOkRow.preflowMissing.length === 0, `四段齐全账本行记前置流程：全 (${JSON.stringify(pfOkRow.preflow)})`);
+  L.appendRows([pfMissRow, pfOkRow], pfLedger);
+  const pfStatsTxt = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d'], { encoding: 'utf8', env: { ...goEnv, AGENT_FLEET_LEDGER: pfLedger } });
+  assert(pfStatsTxt.status === 0 && /前置流程（已记录 2 单）：全 1 \/ 缺 1（达标率 50\.0%）/.test(pfStatsTxt.stdout), `stats 文本输出前置流程达标率 (${pfStatsTxt.stdout})`);
+  const pfStatsJson = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d', '--json'], { encoding: 'utf8', env: { ...goEnv, AGENT_FLEET_LEDGER: pfLedger } });
+  const pfParsed = JSON.parse(pfStatsJson.stdout);
+  assert(pfParsed.summary.preflow.recorded === 2 && pfParsed.summary.preflow.ok === 1 && pfParsed.summary.preflow.missing === 1 && pfParsed.summary.preflow.completeRate === 0.5, `stats JSON 输出 preflow 统计 (${JSON.stringify(pfParsed.summary.preflow)})`);
   process.env.AGENT_FLEET_LEDGER = ledger;
 } finally {
   rmSync(scratch, { recursive: true, force: true });
