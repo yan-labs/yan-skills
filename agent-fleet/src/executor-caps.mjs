@@ -19,7 +19,7 @@ export const DEFAULT_AGY_MAX_PARALLEL = EXECUTOR_CAPS.agy.defaultMaxInflight;
 export const GEMINI_APP_MAX_PARALLEL = EXECUTOR_CAPS['gemini-app'].defaultMaxParallel;
 
 const INFLIGHT_STATES = new Set(['queued', 'running']);
-const NEON_MODEL_RE = /^apily-(?:neon|copy|argon)$/i;
+const NEON_MODEL_RE = /^apily-neon$/i;
 const AGY_CLAUDE_RE = /^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$/;
 const AGY_GEMINI_RE = /^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$/;
 const GROK_MODEL_RE = /^grok/i;
@@ -42,9 +42,6 @@ export function orderChannelOfModel(model) {
   if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text)) return 'gemini-sub';
   if (/^apily-/i.test(text)) return 'apily';
   if (/^bailian-/i.test(text)) return 'bailian';
-  if (/^kollab-gateway-research/i.test(text)) return 'grok-api';
-  if (/^kollab-gateway-gpt/i.test(text)) return 'openai-api';
-  if (/^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$/i.test(text)) return 'kollab-gateway';
   if (/^gemini-app(?:$|:)/i.test(text)) return 'gemini-app';
   if (/gemini/i.test(text)) return 'gemini';
   if (/^jev/i.test(text)) return 'jev';
@@ -69,7 +66,7 @@ export function normalizeMakerKey(maker) {
   const text = String(maker ?? '').trim().toLowerCase();
   if (!text) return null;
   if (['codex', 'gpt', 'astra', 'sol', 'terra', 'luna'].includes(text) || text.startsWith('gpt-')) return 'codex';
-  if (['neon', 'apily', 'apily-neon', 'apily-copy', 'apily-argon'].includes(text) || text.startsWith('apily-')) return 'neon';
+  if (['neon', 'apily', 'apily-neon'].includes(text) || text.startsWith('apily-')) return 'neon';
   if (['agy', 'gemini', 'gemini-sub', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus'].includes(text)
     || text.startsWith('agy:') || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text)) return 'agy';
   if (text === 'grok' || text.startsWith('grok')) return 'grok';
@@ -650,16 +647,5 @@ export function rewriteArgsForCandidate(argv, candidate) {
     };
   }
 
-  // neon-kollab
-  const allowed = new Set(['--prompt', '--cwd', '--report', '--review', '--type', '--low', '--high', '--xhigh', '--expect-changes', '--quiet', '--json', '--verbose', '--models-config']);
-  const kept = keep(allowed);
-  kept.push('--model', 'kollab-gateway-neon');
-  const effort = flagMap.has('--low') ? 'low' : flagMap.has('--high') ? 'high' : 'xhigh';
-  return {
-    args: [command === 'bulk' ? 'bulk' : 'copy', ...positionals, ...kept],
-    model: 'kollab-gateway-neon',
-    route: 'kollab-gateway-neon',
-    tier: effort,
-    effort,
-  };
+  throw new Error(`不支持改派到候选执行者：${candidate?.name || candidate?.capKey || 'unknown'}`);
 }

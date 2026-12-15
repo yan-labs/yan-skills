@@ -48,8 +48,6 @@ def executor_of(model, to=None):
             return 'apily'
         if text.startswith('bailian-'):
             return 'bailian'
-        if order.is_kollab_gateway_model(text):
-            return 'kollab-gateway'
         if order.is_agy_claude_model(text):
             return 'agy-claude'
         return 'gemini-sub'

@@ -60,18 +60,17 @@ def _legacy_gateway_402(rec, meta, orders, now):
     if meta.get('review'):
         chain = list(routing.REVIEW_PRIMARY) + list(routing.REVIEW_FALLBACK)
     elif meta.get('type') in ('copy', 'translation'):
-        chain = ['neon', 'gemini', 'neon-kollab'] if source == 'neon' else ['gemini', 'neon', 'neon-kollab']
+        chain = ['neon', 'gemini'] if source == 'neon' else ['gemini', 'neon']
     elif meta.get('stage') == 'patrol':
         chain = list(routing.PATROL)
     elif meta.get('to') in ('gpt', 'gemini') and not meta.get('stage'):
-        chain = ['neon', 'gemini', 'neon-kollab'] if source == 'neon' else ['gemini', 'neon', 'neon-kollab']
+        chain = ['neon', 'gemini'] if source == 'neon' else ['gemini', 'neon']
     else:
         return None
     if source not in chain:
         return None
     source_channel = ('apily' if str(meta.get('model') or '').startswith('apily-') else
                       'bailian' if str(meta.get('model') or '').startswith('bailian-') else
-                      'kollab-gateway' if str(meta.get('model') or '').startswith('kollab-gateway') else
                       order.TO_EXECUTOR.get(meta.get('to')))
     for name in chain[chain.index(source) + 1:]:
         candidate = routing.CANDIDATES[name]

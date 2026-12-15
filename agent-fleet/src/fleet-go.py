@@ -859,9 +859,9 @@ def via_gateway(to, model):
 
 
 def order_key(to, model=None):
-    """调遣令按 Apily、百炼、旧 Kollab 网关和 agy 订阅各自通道管理。"""
+    """调遣令按 Apily、百炼和 agy 订阅各自通道管理。"""
     if via_gateway(to, model):
-        return 'apily' if str(model).startswith('apily-') else 'bailian' if str(model).startswith('bailian-') else 'kollab-gateway'
+        return 'apily' if str(model).startswith('apily-') else 'bailian'
     return to
 
 

@@ -156,9 +156,9 @@ function validateEntry(name, def) {
   // Claude Agent SDK 的 Agent/Task 工具默认让子 agent"继承主循环的 model 字符串"。当主循环
   // model 是网关自己的模型 ID(比如 "gemini-3.8-flash")而不是 Claude 官方模型名时,子 agent
   // 一旦被(前台同步)调用,Claude Code 本地的模型名校验会判定这个字符串"unrecognized",
-  // 2026-09-26 用 kollab-gateway-copy 真实跑出过 `[claude-code:unrecognized_model]
+  // 2026-09-26 真实跑出过 `[claude-code:unrecognized_model]
   // {"model":"gemini-3.8-flash","query_source":"sdk"}` 之后整个进程被 SIGKILL、父任务一起
-  // 失败(日志: ~/.agent-fleet/runs/2026-09-26T01-50-12-213Z-kollab-gateway-copy.log)。
+  // 失败。
   // 这个字段就是"子 agent 应该实际用哪个模型 ID"——同一个网关、同一把 key,只是 model
   // 字段可能换一个(可以和主模型相同,也可以是同网关下更便宜/更可靠的模型)。
   //
