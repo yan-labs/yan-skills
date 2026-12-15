@@ -27,7 +27,7 @@ const rec = (patch = {}) => {
   const runId = `r${++n}-${Math.random().toString(16).slice(2, 6)}`;
   return {
     detach: true, runId, status: 'done', pid: 1, childPid: null, startedAt: iso(-3600_000), heartbeatAt: iso(-1000), finishedAt: iso(-1000),
-    exitCode: 0, verdict: 'ok', cwd: scratch, model: 'gpt-6.1-terra', name: `task-${n}`, briefPath: null, reportPath: join(scratch, `${runId}.md`),
+    exitCode: 0, verdict: 'ok', cwd: scratch, model: 'gpt-6.3-astra', name: `task-${n}`, briefPath: null, reportPath: join(scratch, `${runId}.md`),
     resultPath: join(scratch, `${runId}.result.md`), logPath: join(scratch, `${runId}.log`), ...patch,
   };
 };
@@ -106,8 +106,8 @@ try {
   assert(L.buildRow(rec({ status: 'done', verdict: 'ok', reportConclusion: '受阻：缺输入' }), new L.LedgerIndex()).outcome === 'complete', 'outcome 与 verdict 一致');
   assert(L.conclusionOutcome('部分完成：xxx') === 'partial' && L.conclusionOutcome('**仍为部分完成**') === 'partial', '部分完成口径');
   assert(L.conclusionOutcome('完成本单授权内工作') === 'complete' && L.conclusionOutcome('失败：xx') === 'failed' && L.conclusionOutcome('本地盘点') === null, '完成/失败/读不出');
-  assert([['gpt-6.2-astra'], ['gpt-6.1-sol'], ['openai-gpt-terra'], ['gpt-6-luna'], ['grok-cli:grok-4.7'], ['kollab-gateway-copy', 'gemini-4-argon'], ['claude-opus'], ['kollab-gateway-gpt-sol', 'gpt-6-sol']]
-    .map(a => L.executorOf(...a)).join() === 'astra,sol,terra,luna,grok,gemini,opus,openai-api', '执行者归并');
+  assert([['gpt-6.2-astra'], ['gpt-6.1-sol'], ['openai-gpt-sol'], ['gpt-6-luna'], ['gpt-5.0-legacy'], ['grok-cli:grok-4.7'], ['kollab-gateway-copy', 'gemini-4-argon'], ['claude-opus'], ['kollab-gateway-gpt-sol', 'gpt-6-sol']]
+    .map(a => L.executorOf(...a)).join() === 'astra,sol,sol,luna,legacy,grok,gemini,opus,openai-api', '执行者归并');
   assert(L.executorOf('apily-research', 'grok-4.7') === 'grok-api' && L.executorOf('apily-gpt-sol', 'gpt-6-sol') === 'openai-api', 'Apily 路由保留模型归属');
   assert(L.executorOf('apily-deepseek', 'deepseek-v4.1-flash') === 'deepseek' && L.executorOf('kollab-gateway-deepseek', 'deepseek-v4.1-flash') === 'deepseek' && L.executorOf('apily-neon', 'gemini-4-neon') === 'gemini', 'DeepSeek 与 Gemini 路由分别归类');
   const deepseekRow = L.buildRow(rec({ model: 'apily-deepseek', brief: { resolvedModel: 'deepseek-v4.1-flash' } }), new L.LedgerIndex());
@@ -128,7 +128,7 @@ try {
   assert(['cwd', 'briefPath', 'resultPath', 'logPath', 'stderr', 'output', 'brief', 'reportConclusion'].every(k => !(k in rows()[0])), '账本只放元数据:不含工作目录、日志/结果路径、正文、报告结论原文');
 
   // 5. 同名上一个 run(relaunch)与换手
-  const b = rec({ name: 'alpha', model: 'gpt-6.1-terra', startedAt: iso(-3000_000) });
+  const b = rec({ name: 'alpha', model: 'gpt-6.3-astra', startedAt: iso(-3000_000) });
   writeState(sigFailed('capacity', 'Selected model is at capacity.', { name: 'alpha', model: 'gpt-6.1-sol', startedAt: iso(-5000_000), finishedAt: iso(-4900_000) }));
   writeState(b);
   const second = rows().find(r => r.runId === b.runId);
@@ -198,14 +198,14 @@ try {
 
   // 10. fleet-go score 与 new 的新参数
   const score = spawnSync(join(root, 'bin/fleet-go'), ['score'], { encoding: 'utf8', env: process.env });
-  assert(score.status === 0 && /执行者/.test(score.stdout) && /terra/.test(score.stdout) && /样本不足/.test(score.stdout), `score 输出各执行者且标样本不足(${score.stderr.trim()})`);
+  assert(score.status === 0 && /执行者/.test(score.stdout) && /astra/.test(score.stdout) && /样本不足/.test(score.stdout), `score 输出各执行者且标样本不足(${score.stderr.trim()})`);
   const since = spawnSync(join(root, 'bin/fleet-go'), ['score', '--since', '2999-01-01'], { encoding: 'utf8', env: process.env });
   assert(since.status === 0 && /0 行/.test(since.stdout), 'score --since 过滤');
   const badSince = spawnSync(join(root, 'bin/fleet-go'), ['score', '--since', 'yesterday'], { encoding: 'utf8', env: process.env });
   assert(badSince.status === 1 && /YYYY-MM-DD/.test(badSince.stderr), 'score --since 格式错误给出提示');
   const missing = spawnSync(join(root, 'bin/fleet-go'), ['score'], { encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: join(scratch, 'none.jsonl') } });
   assert(missing.status === 1 && /账本不存在/.test(missing.stderr), '账本缺失给出提示');
-  const plain = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-plain', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gpt', '--simple', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
+  const plain = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-plain', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gpt', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
   assert(plain.status === 0 && !plain.stdout.includes('LEDGER:'), '普通 new --dry-run 不受影响、不带尾注说明');
   // 复审单的原单必须存在：先建原单 alpha。用隔离的 HOME，不写真实报告目录，也不受本机调遣令影响。
   const isolated = { ...process.env, HOME: join(scratch, 'review-home') };
@@ -235,19 +235,19 @@ try {
   const accBrief = join(scratch, 'acc.brief.md');
   const accReport = join(scratch, 'acc.report.md');
   writeFileSync(accBrief, '## 思维准则（每单首要）\n你是这单的负责人\n## 验收\nV1 编译｜owner：本单\nV2 单测｜owner：本单\nV3 流水线｜owner：派单方\n');
-  writeFileSync(accBrief.replace(/\.md$/, '.json'), JSON.stringify({ prompt_template: 'v1/role-single/model-terra', reroute_reason: 'relaunch:gpt->grok' }));
+  writeFileSync(accBrief.replace(/\.md$/, '.json'), JSON.stringify({ prompt_template: 'v1/role-single/model-astra', reroute_reason: 'relaunch:gpt->grok' }));
   writeFileSync(accReport, '## 结论\nV1｜已过｜编译退出码 0\nV2｜未过｜单测失败\nV3｜等外部｜CI 运行中\n');
   const richRec = rec({
-    status: 'failed', verdict: 'partial', model: 'gpt-6.1-terra', route: 'gpt-6.1-terra',
+    status: 'failed', verdict: 'partial', model: 'gpt-6.3-astra', route: 'gpt-6.3-astra',
     briefPath: accBrief, reportPath: accReport, toolCalls: 7,
     externalWait: { waiting: true, reason: 'park:gh-run' },
   });
   const richRow = L.buildRow(richRec, new L.LedgerIndex());
-  assert(richRow.route === 'gpt-6.1-terra', 'route 记录真实路由');
+  assert(richRow.route === 'gpt-6.3-astra', 'route 记录真实路由');
   assert(richRow.toolCalls === 7, 'toolCalls 记录工具调用数');
   assert(richRow.externalWait.waiting === true && richRow.externalWait.reason === 'park:gh-run', 'externalWait 记录布尔+原因');
   assert(richRow.acceptance.passed === 1 && richRow.acceptance.failed === 1 && richRow.acceptance.external === 1 && richRow.acceptance.total === 3, 'acceptance 记录各具名验收状态计数');
-  assert(richRow.promptTemplate === 'v1/role-single/model-terra', 'promptTemplate 记录样板版本/角色');
+  assert(richRow.promptTemplate === 'v1/role-single/model-astra', 'promptTemplate 记录样板版本/角色');
   assert(richRow.reroute === 'relaunch:gpt->grok', 'reroute 记录改派原因');
   assert(richRow.failureReason === 'external-wait', 'failureReason 记录结构化失败枚举');
   const fastSolRec = rec({ model: 'gpt-6.1-sol', route: 'gpt-6.1-sol', serviceTier: 'priority' });
@@ -257,7 +257,7 @@ try {
 
   const secretToken = 'sk-' + 'SecretLeakCheckToken987654321';
   const secretRec = rec({
-    status: 'failed', verdict: 'fail', model: 'gpt-6.1-terra',
+    status: 'failed', verdict: 'fail', model: 'gpt-6.3-astra',
     error: `401 unauthorized token=${secretToken}`,
     externalWait: { waiting: true, reason: `park:cmd token=${secretToken}` },
     reroute: `fallback key=${secretToken}`,
@@ -265,18 +265,18 @@ try {
   const secretRowJson = JSON.stringify(L.buildRow(secretRec, new L.LedgerIndex()));
   assert(!secretRowJson.includes(secretToken), '账本埋点绝不落盘任何密钥明文');
 
-  // 13. 旧记录兼容：缺少全部新字段的旧行可正常读取且 fleet-go score 不报错
+  // 13. 旧记录兼容：缺少全部新字段的旧行（含已退役档位名）可正常读取且 fleet-go score 不报错
   const compatLedger = join(scratch, 'compat.jsonl');
   writeFileSync(compatLedger, JSON.stringify({
     v: 1, runId: 'legacy-1', name: 'legacy-task', date: '2026-11-15',
     startedAt: '2026-11-15T01:00:00.000Z', finishedAt: '2026-11-15T01:01:00.000Z',
-    durationSec: 60, executor: 'terra', model: 'gpt-6.1-terra',
+    durationSec: 60, executor: 'legacy', model: 'gpt-5.0-legacy',
     status: 'done', verdict: 'ok', outcome: 'complete', backfilled: false,
   }) + '\n');
   const compatRows = L.readLedger(compatLedger);
   assert(compatRows.length === 1 && compatRows[0].runId === 'legacy-1', '旧记录缺新字段正常读取');
   const compatScore = spawnSync(join(root, 'bin/fleet-go'), ['score'], { encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: compatLedger } });
-  assert(compatScore.status === 0 && /terra/.test(compatScore.stdout), '含旧记录账本 score 正常运行不报错');
+  assert(compatScore.status === 0 && /legacy/.test(compatScore.stdout), '含旧记录账本 score 正常运行不报错');
 
   // 14. 端到端测试桩：fleet copy (agy 路由) 落盘 ledger 包含全部新增字段
   const e2eLedger = join(scratch, 'e2e-copy.jsonl');
@@ -343,8 +343,8 @@ try {
   assert(planRows[1].outcome === 'handoff' && planRows[1].failureCategory === null && planRows[1].failureEvidence === null, '正常 handoff 不记为失败');
 
   // resumedFrom 续做链归并（无 meta.task_id）
-  const resume1 = rec({ name: 'park-job', model: 'gpt-6.1-terra', status: 'blocked', verdict: 'partial', startedAt: iso(-600_000), finishedAt: iso(-550_000), yield: { type: 'park', until: 'after:5m' } });
-  const resume2 = rec({ name: 'park-job', model: 'gpt-6.1-terra', status: 'done', verdict: 'ok', startedAt: iso(-500_000), finishedAt: iso(-440_000), resumedFrom: resume1.runId });
+  const resume1 = rec({ name: 'park-job', model: 'gpt-6.3-astra', status: 'blocked', verdict: 'partial', startedAt: iso(-600_000), finishedAt: iso(-550_000), yield: { type: 'park', until: 'after:5m' } });
+  const resume2 = rec({ name: 'park-job', model: 'gpt-6.3-astra', status: 'done', verdict: 'ok', startedAt: iso(-500_000), finishedAt: iso(-440_000), resumedFrom: resume1.runId });
   writeState(resume1);
   writeState(resume2);
   const resRows = L.readLedger(v2Ledger).filter(r => r.runId === resume1.runId || r.runId === resume2.runId);
@@ -388,14 +388,14 @@ try {
   // 17. 复核关联：rv-* / rv2-* / *-rv 记录 maker 任务 ID、结论、必修项数
   assert(L.guessMakerName('rv-plan-b') === 'plan-b' && L.guessMakerName('rv2-plan-b') === 'plan-b'
     && L.guessMakerName('foo-bar-rv') === 'foo-bar' && L.guessMakerName('rv-fleet-review-gap-2-r3') === 'fleet-review-gap-2', 'rv-* / rv2-* / *-rv 名字解析');
-  const makerA = rec({ name: 'sync-upstream', model: 'gpt-6.1-terra', startedAt: iso(-300_000), finishedAt: iso(-260_000) });
+  const makerA = rec({ name: 'sync-upstream', model: 'gpt-6.3-astra', startedAt: iso(-300_000), finishedAt: iso(-260_000) });
   writeState(makerA);
   const makerARow = L.readLedger(v2Ledger).find(r => r.runId === makerA.runId);
   const rvA = rec({ name: 'rv-sync-upstream', model: 'gpt-6.1-sol', startedAt: iso(-200_000), finishedAt: iso(-180_000) });
   writeFileSync(rvA.reportPath, '## 结论\n不可放行，共 2 项必修。\n');
   writeState(rvA);
   const rvARow = L.readLedger(v2Ledger).find(r => r.runId === rvA.runId);
-  assert(rvARow.type === 'review' && rvARow.reviewOf === 'sync-upstream' && rvARow.reviewOfTaskId === makerARow.taskId && rvARow.reviewOfRunId === makerA.runId && rvARow.reviewOfExecutor === 'terra', 'rv-* 自动关联 maker 任务 ID、runId 与执行者');
+  assert(rvARow.type === 'review' && rvARow.reviewOf === 'sync-upstream' && rvARow.reviewOfTaskId === makerARow.taskId && rvARow.reviewOfRunId === makerA.runId && rvARow.reviewOfExecutor === 'astra', 'rv-* 自动关联 maker 任务 ID、runId 与执行者');
   assert(rvARow.reviewVerdict === 'fail' && rvARow.blockers === 2, 'rv-* 记录复核结论与必修项数');
   const rvA2 = rec({ name: 'rv-sync-upstream-2', model: 'gpt-6.1-sol', startedAt: iso(-150_000), finishedAt: iso(-130_000) });
   writeFileSync(rvA2.reportPath, '## 结论\n可放行，无必修。\n');
@@ -474,7 +474,7 @@ exit 1
   assert(parsedStats.executors.opus.segments === 1 && parsedStats.executors.opus.complete === 0 && parsedStats.executors.opus.completeRate === 0 && parsedStats.executors.opus.nonComplete === 1 && parsedStats.executors.opus.failures.quota === 1 && parsedStats.executors.opus.handOut === 1 && parsedStats.executors.opus.finalTasks === 0, `stats JSON 交出前失败算在原执行者 opus 头上 (${JSON.stringify(parsedStats.executors.opus)})`);
   assert(parsedStats.executors['gemini-sub'].segments === 3 && parsedStats.executors['gemini-sub'].complete === 1 && parsedStats.executors['gemini-sub'].handIn === 1 && parsedStats.executors['gemini-sub'].handOut === 1 && parsedStats.executors['gemini-sub'].handoff === 1 && parsedStats.executors['gemini-sub'].nonComplete === 1 && parsedStats.executors['gemini-sub'].failures.auth === 1 && parsedStats.executors['gemini-sub'].finalTasks === 2 && parsedStats.executors['gemini-sub'].finalComplete === 1, `stats JSON gemini-sub 正常 handoff 不算失败、真实 auth 失败入表 (${JSON.stringify(parsedStats.executors['gemini-sub'])})`);
   assert(parsedStats.executors.sol.segments === 1 && parsedStats.executors.sol.complete === 1 && parsedStats.executors.sol.completeRate === 1 && parsedStats.executors.sol.firstComplete === 0 && parsedStats.executors.sol.rework === 0 && parsedStats.executors.sol.handIn === 1 && parsedStats.executors.sol.finalTasks === 1 && parsedStats.executors.sol.finalComplete === 1, `stats JSON 接手者 sol 只计自己段内表现，不背前任返工/首次未完成 (${JSON.stringify(parsedStats.executors.sol)})`);
-  assert(parsedStats.executors.terra.reviewFails === 1 && parsedStats.executors.terra.reviewBlockers === 2, 'stats JSON 复核打回与必修项归因到 maker 执行者');
+  assert(parsedStats.executors.astra.reviewFails === 1 && parsedStats.executors.astra.reviewBlockers === 2, 'stats JSON 复核打回与必修项归因到 maker 执行者');
   const statsEmpty = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '2999-01-01'], {
     encoding: 'utf8', env: { ...process.env, AGENT_FLEET_LEDGER: v2Ledger },
   });
@@ -524,7 +524,7 @@ exit 1
 
   // D: codex 进度行（及子进程 stderr）里有被测代码的 TypeError: / JSON.parse → 不判 program-bug，按实际验收/能力记
   const recD = rec({
-    status: 'failed', verdict: 'partial', model: 'gpt-6.1-terra', route: 'gpt-6.1-terra',
+    status: 'failed', verdict: 'partial', model: 'gpt-6.3-astra', route: 'gpt-6.3-astra',
     stderr: '[agent-fleet 12s] tool: TypeError: Cannot read properties of undefined\n[agent-fleet 15s] output: SyntaxError: Unexpected token in JSON.parse\n',
     brief: { verdict: 'partial', failureReport: { stderr: 'TypeError: app test failed in user code\nJSON.parse error in fixture' } },
   });
@@ -542,8 +542,8 @@ exit 1
   const legacyMergeLedger = join(scratch, 'legacy-merge.jsonl');
   const legacyRows = [
     // 同名跨天、不同报告（如 patrol-0120 11-17 vs 11-19）不应合并
-    { v: 1, runId: 'p1', name: 'patrol-0120', date: '2026-11-17', startedAt: '2026-11-17T01:20:00.000Z', finishedAt: '2026-11-17T01:25:00.000Z', durationSec: 300, executor: 'terra', model: 'gpt-6.1-terra', status: 'done', verdict: 'ok', outcome: 'complete', report: '~/.agent-reports/2026-11-17/patrol-0120.md' },
-    { v: 1, runId: 'p2', name: 'patrol-0120', date: '2026-11-19', startedAt: '2026-11-19T01:20:00.000Z', finishedAt: '2026-11-19T01:25:00.000Z', durationSec: 300, executor: 'terra', model: 'gpt-6.1-terra', status: 'failed', verdict: 'partial', outcome: 'partial', report: '~/.agent-reports/2026-11-19/patrol-0120.md' },
+    { v: 1, runId: 'p1', name: 'patrol-0120', date: '2026-11-17', startedAt: '2026-11-17T01:20:00.000Z', finishedAt: '2026-11-17T01:25:00.000Z', durationSec: 300, executor: 'astra', model: 'gpt-6.3-astra', status: 'done', verdict: 'ok', outcome: 'complete', report: '~/.agent-reports/2026-11-17/patrol-0120.md' },
+    { v: 1, runId: 'p2', name: 'patrol-0120', date: '2026-11-19', startedAt: '2026-11-19T01:20:00.000Z', finishedAt: '2026-11-19T01:25:00.000Z', durationSec: 300, executor: 'astra', model: 'gpt-6.3-astra', status: 'failed', verdict: 'partial', outcome: 'partial', report: '~/.agent-reports/2026-11-19/patrol-0120.md' },
     // 同名跨零点、同报告应合并（如跨日续跑）
     { v: 1, runId: 'm1', name: 'midnight-job', date: '2026-11-18', startedAt: '2026-11-18T15:50:00.000Z', finishedAt: '2026-11-18T16:10:00.000Z', durationSec: 1200, executor: 'luna', model: 'gpt-6-luna', status: 'failed', verdict: 'partial', outcome: null, report: '~/.agent-reports/2026-11-18/midnight-job.md' },
     { v: 1, runId: 'm2', name: 'midnight-job', date: '2026-11-19', startedAt: '2026-11-19T00:10:00.000Z', finishedAt: '2026-11-19T00:20:00.000Z', durationSec: 600, executor: 'sol', model: 'gpt-6.1-sol', status: 'done', verdict: 'ok', outcome: 'complete', report: '~/.agent-reports/2026-11-18/midnight-job.md' },
@@ -564,7 +564,7 @@ exit 1
   const goRuns = join(scratch, 'go-runs');
   mkdirSync(goRuns, { recursive: true });
   const goEnv = { ...process.env, HOME: fakeHome, AGENT_FLEET_RUNS_DIR: goRuns, AGENT_FLEET_ORDER_FILE: orderStub, AGENT_FLEET_LEDGER: v2Ledger };
-  const mkMaker = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--simple', '--goal', '做活', '--task-id', 'task-custom-maker-x', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkMaker = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '做活', '--task-id', 'task-custom-maker-x', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkMaker.status === 0, `fleet-go new --task-id --no-launch 成功 (${mkMaker.stderr.trim()})`);
   const makerBriefPath = mkMaker.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const makerMetaPath = makerBriefPath.replace(/\.md$/, '.json');
@@ -572,18 +572,18 @@ exit 1
   assert(makerMeta.task_id === 'task-custom-maker-x', 'fleet-go new 持久化显式 task_id');
   // retry 分支复用 retry['task_id']
   writeFileSync(makerMetaPath, JSON.stringify({ ...makerMeta, execution: 'failed' }) + '\n');
-  const mkRetry = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--simple', '--goal', '重派做活', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkRetry = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '重派做活', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkRetry.status === 0, `fleet-go new retry 成功 (${mkRetry.stderr.trim()})`);
   assert(JSON.parse(readFileSync(makerMetaPath, 'utf8')).task_id === 'task-custom-maker-x', 'fleet-go new retry 复用原 task_id 不拆单');
   // 自动改名（同名已结束）：未完成/handoff 继承原 task_id，已完成起新 task_id
   writeFileSync(join(goRuns, 'run-maker-x-fail.json'), JSON.stringify({ detach: true, runId: 'run-maker-x-fail', name: 'maker-x', status: 'failed', verdict: 'fail', startedAt: iso(-60_000), finishedAt: iso(-30_000), briefPath: makerBriefPath }));
-  const mkAutoInherit = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--simple', '--goal', '改派续做', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkAutoInherit = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '改派续做', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkAutoInherit.status === 0, `未完成同名自动改名成功 (${mkAutoInherit.stderr.trim()})`);
   const autoBrief2 = mkAutoInherit.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const autoMeta2 = JSON.parse(readFileSync(autoBrief2.replace(/\.md$/, '.json'), 'utf8'));
   assert(autoMeta2.name === 'maker-x-2' && autoMeta2.task_id === 'task-custom-maker-x', `未完成同名自动改名 ${autoMeta2.name} 继承原 task_id (${autoMeta2.task_id})`);
   writeFileSync(join(goRuns, 'run-maker-x-ok.json'), JSON.stringify({ detach: true, runId: 'run-maker-x-ok', name: 'maker-x', status: 'done', verdict: 'ok', pending: 'none', startedAt: iso(-10_000), finishedAt: iso(-5_000), briefPath: makerBriefPath }));
-  const mkAutoFresh = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--simple', '--goal', '全新任务', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkAutoFresh = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '全新任务', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkAutoFresh.status === 0, `已完成同名自动改名成功 (${mkAutoFresh.stderr.trim()})`);
   const autoBrief3 = mkAutoFresh.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const autoMeta3 = JSON.parse(readFileSync(autoBrief3.replace(/\.md$/, '.json'), 'utf8'));

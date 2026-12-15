@@ -168,9 +168,9 @@ await test('自动记账:Grok 结构化 quota failureSignal → 停用到估计�
 await test('自动记账:resetAt / retryAfterSec / resetsAt / Retry-After / 用量记录取准确时间;Claude 402 取下月初;OpenAI 无自动重置', () => {
   const at = Math.floor(Date.now() / 1000) + 3 * 86400;
   resetCodexFree();
-  auto({ runId: 'r1', name: 'c1', route: 'gpt-6.1-terra', failureSignal: quotaSig(`You've hit your usage limit. {"rateLimits":{"primary":{"usedPercent":100,"resetsAt":${at}}}}`) });
+  auto({ runId: 'r1', name: 'c1', route: 'gpt-6.2-sol', failureSignal: quotaSig(`You've hit your usage limit. {"rateLimits":{"primary":{"usedPercent":100,"resetsAt":${at}}}}`) });
   assert.equal(Date.parse(row('codex').split(' | ')[2]) / 1000, Math.floor(at / 60) * 60); assert.match(row('codex'), /重置时间取自错误信息里的重置字段/); assert.doesNotMatch(row('codex'), /估计/);
-  auto({ runId: 'r6', name: 'o2', route: 'openai-gpt-terra', failureSignal: quotaSig('rate_limit insufficient_quota Retry-After: 7200') });
+  auto({ runId: 'r6', name: 'o2', route: 'openai-gpt-sol', failureSignal: quotaSig('rate_limit insufficient_quota Retry-After: 7200') });
   const retry = Date.parse(row('openai-api').split(' | ')[2]); assert.ok(retry > Date.now() + 7000_000 && retry < Date.now() + 7400_000); assert.match(row('openai-api'), /重置时间取自错误信息里的重置字段/);
   resetCodexFree();
   auto({ runId: 'r2', name: 'c2', route: 'gpt-6-luna', failureSignal: quotaSig('usage limit reached'), codexQuota: { usedPercent: 100, resetsAt: at + 3600 } });
@@ -180,7 +180,7 @@ await test('自动记账:resetAt / retryAfterSec / resetsAt / Retry-After / 用�
   const now = new Date(), nextMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
   assert.equal(Date.parse(row('claude-api').split(' | ')[2]), nextMonth); assert.match(row('claude-api'), /^\| claude-api \| 停用 \|.*重置时间估计：按每月 1 日/);
   reset();
-  auto({ runId: 'r4', name: 'o1', route: 'openai-gpt-terra', failureSignal: quotaSig('{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}') });
+  auto({ runId: 'r4', name: 'o1', route: 'openai-gpt-sol', failureSignal: quotaSig('{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}') });
   assert.match(row('openai-api'), /^\| openai-api \| 停用 \| 用户另说 \|/); assert.match(row('openai-api'), /没有自动重置/);
   reset();
   auto({ runId: 'r5', name: 'g1', route: 'kollab-gateway-copy', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig('HTTP 402 usage budget exceeded', { httpStatus: 402 }) });
@@ -217,7 +217,7 @@ await test('自动记账:无结构化信号/非 quota/瞬时限流/并发 429 �
   assert.match(auto({ runId: 'n0b', name: 'n0b', route: 'agy', text: '[agent-fleet 6s] agy 额度类失败：error: RESOURCE_EXHAUSTED (code 429)' }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n1', name: 'n1', route: 'kollab-gateway-copy', failureSignal: { category: 'quota', code: 'capacity', raw: 'HTTP 429 workspace concurrent request limit', source: 'run-task' } }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n2', name: 'n2', route: 'grok-cli:grok-4.7', failureSignal: { category: 'unknown', code: 'unknown', raw: '测试失败：expected 402 files, got 3', source: 'grok-runner' } }).stdout, /不是额度类/);
-  assert.match(auto({ runId: 'n3', name: 'n3', route: 'openai-gpt-terra', failureSignal: quotaSig('insufficient_quota retry-after: 30', { retryAfterSec: 30 }) }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n3', name: 'n3', route: 'openai-gpt-sol', failureSignal: quotaSig('insufficient_quota retry-after: 30', { retryAfterSec: 30 }) }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n4', name: 'n4', route: 'mock', failureSignal: quotaSig('usage limit') }).stdout, /不是额度类/);
   assert.equal(text(), before);
   assert.match(auto({ runId: 'n5', name: 'n5', route: 'gpt-6.1-sol', failureSignal: quotaSig('usage limit reached') }).stdout, /未改/); // codex 人工停用

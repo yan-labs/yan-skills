@@ -4,7 +4,7 @@
 
 按 `~/.agent-fleet/README.md`「派单分工」选执行者。
 
-`--to gpt` 走 Codex。默认用缓存中最新的 Astra（`high`），缓存不可用时用 `gpt-6.3-astra`。`--terra` 默认 `xhigh`，`--sol` 默认 `high`。用 `--low`、`--high`、`--xhigh` 或 `FLEET_CODEX_EFFORT` 覆盖思考档，fast 默认关。只读复核参数见[选复审者](executors.md#选复审者)。
+`--to gpt` 走 Codex。默认用缓存中最新的 Astra（`high`），缓存不可用时用 `gpt-6.3-astra`。`--sol` 默认 `high`。用 `--low`、`--high`、`--xhigh` 或 `FLEET_CODEX_EFFORT` 覆盖思考档，fast 默认关。只读复核参数见[选复审者](executors.md#选复审者)。
 
 ## 插话、续跑与阶段接力
 

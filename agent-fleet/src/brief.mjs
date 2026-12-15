@@ -257,7 +257,7 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
     hasControlTokens: control,
     model: result?.model ?? null,
     ...(result?.effort ? { effort: result.effort } : {}),
-    ...(result?.backend?.startsWith('codex-') ? { simple: result.simple, serviceTier: result.serviceTier } : {}),
+    ...(result?.backend?.startsWith('codex-') ? { serviceTier: result.serviceTier } : {}),
     resolvedModel: result?.resolvedModel ?? null,
     family: result?.family ?? null,
     stopReason: result?.stopReason ?? null,

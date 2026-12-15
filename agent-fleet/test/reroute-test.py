@@ -109,11 +109,11 @@ class QueueReroute(unittest.TestCase):
     def test_consecutive_auth_failures_block(self):
         self.set_order(codex='正常', **{'全局': '正常'})
         for i, code in enumerate(['auth', 'quota']):
-            (self.runs / f'old{i}.json').write_text(json.dumps({'runId': f'old{i}', 'model': 'gpt-6.1-terra', 'status': 'failed',
+            (self.runs / f'old{i}.json').write_text(json.dumps({'runId': f'old{i}', 'model': 'gpt-6.2-sol', 'status': 'failed',
                                                                'finishedAt': f'2026-12-10T0{i}:00:00Z', 'failureSignal': {'code': code}}))
         d = reroute.decide('run1')
         self.assertIn('连续报额度/鉴权失败', d['reason'])
-        (self.runs / 'old2.json').write_text(json.dumps({'runId': 'old2', 'model': 'gpt-6.1-terra', 'status': 'done', 'finishedAt': '2026-12-10T05:00:00Z'}))
+        (self.runs / 'old2.json').write_text(json.dumps({'runId': 'old2', 'model': 'gpt-6.2-sol', 'status': 'done', 'finishedAt': '2026-12-10T05:00:00Z'}))
         self.assertIsNone(reroute.decide('run1'))
 
     def credits(self, enabled=True, until='+1d', reason='测试', set_at=None):
@@ -155,7 +155,7 @@ class QueueReroute(unittest.TestCase):
         # 开关打开之前的额度失败不算；打开之后连续两张照旧拦
         now = datetime.datetime.now().astimezone()
         def failed(name, finished, code='quota'):
-            (self.runs / f'{name}.json').write_text(json.dumps({'runId': name, 'model': 'gpt-6.1-terra', 'status': 'failed',
+            (self.runs / f'{name}.json').write_text(json.dumps({'runId': name, 'model': 'gpt-6.2-sol', 'status': 'failed',
                                                                 'finishedAt': finished, 'failureSignal': {'code': code}}))
         self.credits(set_at=now.isoformat(timespec='seconds'))
         failed('before0', (now - datetime.timedelta(hours=1)).isoformat()); failed('before1', (now - datetime.timedelta(minutes=30)).isoformat(), 'auth')

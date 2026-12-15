@@ -55,7 +55,7 @@ try {
   const custom = shortRunOptions('copy', ['--verbose', brief, '--model', 'custom', '--max-turns', '12', '--cwd', scratch, '--system-prompt', '额外']);
   assert(custom.model === 'custom' && custom.maxTurns === 12 && !custom.quiet && custom.cwd === scratch && custom.systemPrompt === '额外', '显式参数覆盖默认值');
   assert(splitShortArgs(['--review', brief]).positionals[0] === brief, '布尔选项在 brief 前也能解析');
-  assert(splitShortArgs(['--terra', '--simple', '--fast', '--no-fast', brief]).positionals[0] === brief, 'terra 与 no-fast 不吞掉正文');
+  assert(splitShortArgs(['--sol', '--astra', '--fast', '--no-fast', brief]).positionals[0] === brief, 'sol/astra 与 no-fast 不吞掉正文');
   assert(DEFAULT_EXECUTOR_SYSTEM_PROMPT.includes('禁止调用 Agent/Task 工具，禁止转派任务'), '默认系统提示禁止转派');
   assert(reviewPrompt().includes('你是独立 reviewer'), 'review 模板来自唯一文档段落');
   const missing = await runCode({ prompt: '不发送', cwd: scratch, codexBin: join(scratch, 'missing-codex') });
@@ -90,15 +90,13 @@ printf 'mock codex log\n'
   const noFast = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, noFast: true });
   assert(familyOf(noFast.model) === 'astra' && noFast.serviceTier === null, '--no-fast 关闭 fast');
   assert(!readFileSync(capturedArgs, 'utf8').includes('service_tier='), '--no-fast 不传 service_tier');
-  const terra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, terra: true });
-  assert(familyOf(terra.model) === 'terra' && terra.serviceTier === null, '--terra 使用 Terra 普通模式');
   const luna = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, luna: true });
   assert(familyOf(luna.model) === 'sol' && luna.serviceTier === null, '--luna 已停派，自动改用 Sol 普通模式');
   const sol = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, sol: true });
   assert(familyOf(sol.model) === 'sol', '--sol 选择 Sol');
   const astra = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, astra: true });
   assert(astra.model === astraDefault.model && astra.family === 'astra' && astra.serviceTier === null, '--astra 选择 Astra 且默认普通模式');
-  for (const flag of ['terra', 'simple', 'luna', 'astra']) {
+  for (const flag of ['luna', 'astra']) {
     let rejected = false;
     try { await runCode({ prompt: 'x', sol: true, [flag]: true }); } catch (error) { rejected = /--sol/.test(error.message); }
     assert(rejected, '--sol 与 ' + flag + ' 互斥');

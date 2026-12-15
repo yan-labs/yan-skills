@@ -6,7 +6,7 @@
 
 按 `~/.agent-fleet/README.md`「派单分工」选执行者。显式通道用 `--to`，命令默认行为见[执行者参数](executors.md#省略执行者参数时)。关联前端单用 `--brief-from <前端单名>`，复核用 `--auth review --action 只读`，调档用 `--risk high|normal`。
 
-档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 显式点名用 `--model agy-carbon|agy-neon|agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；`--to gpt` 默认最新 Astra `high`，可用 `--terra`/`--sol`，fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。
+档位与开关（通道并发与细则见[执行者与选人](executors.md)）：`agy` 显式点名用 `--model agy-carbon|agy-neon|agy-sonnet|agy-opus`（或原生名）；批量 `--bulk`，文案 `--type copy`；GPT/Gemini 用 `--low`/`--high`/`--xhigh` 覆写思考档；`--to gpt` 默认最新 Astra `high`，可用 `--sol`/`--astra`，fast 默认关（`--fast`/`--no-fast`）；Claude API 用 `--tier haiku|sonnet|opus|fable`；总管加 `--type orchestrate` 才可用 `--subagents`；`--make image` 用 GPT/Grok，`--make video` 用 Grok。
 
 ## 授权与动作
 

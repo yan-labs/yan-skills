@@ -34,7 +34,7 @@ def verify_mailbox(root, runs, repo, seat):
     live_id = 'fixture-detach-offline'
     child = 'fixture-detach-child'
     state = {'runId': live_id, 'cwd': str(repo), 'detach': True, 'status': 'running',
-             'heartbeatAt': store['now_iso'](), 'startedAt': iso, 'model': 'codex-terra'}
+             'heartbeatAt': store['now_iso'](), 'startedAt': iso, 'model': 'gpt-6.2-sol'}
     write(runs / (live_id + '.json'), state)
     log = runs / (live_id + '.log')
     log.write_text('[agent-fleet 1s] last real work\n[agent-fleet 2000s] still waiting…\n')
@@ -145,7 +145,7 @@ kill -KILL "$PPID"
     with closing(store['connect']()) as db, db:
         db.execute('INSERT INTO timers VALUES (?,?,?,?,?,?)',
                    ('fixture', seat, 'once', 'Asia/Taipei',
-                    json.dumps(dict(argv=['code', 'fixture brief', '--terra'], cwd=str(repo))), due))
+                    json.dumps(dict(argv=['code', 'fixture brief', '--sol'], cwd=str(repo))), due))
     script = """
 from contextlib import closing
 from pathlib import Path
@@ -191,7 +191,7 @@ def verify_lines(root, runs, repo, seat):
         hook_for(session, 'SessionStart', context)
         assert f'export FLEET_DISPATCH_SESSION={session}' in env_file.read_text()
         context['FLEET_DISPATCH_SESSION'] = session
-        reply = run([fleet, 'code', 'fixture', '--terra', '--no-wait'], cwd=repo, env=context, check=True)
+        reply = run([fleet, 'code', 'fixture', '--sol', '--no-wait'], cwd=repo, env=context, check=True)
         run_id = next(line.split()[1] for line in reply.stdout.splitlines() if line.startswith('runId: '))
         # This checks line binding after completion, not live wait health.
         deadline = time.monotonic() + 30

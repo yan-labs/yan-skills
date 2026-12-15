@@ -211,7 +211,7 @@ exec "$(dirname "$0")/codex-mock" "$@"
 process.env.AGENT_FLEET_RUNS_DIR = scratch;
 
 let scenarioNumber = 0;
-async function scenario(mode, { backend, say, stop, resume, review = false, low = false, high = false, xhigh = false, max = false, simple = false, terra = false, sol = false, luna = false, fast = undefined, noFast = false, grant = '', waitFor = 'turn/start' } = {}) {
+async function scenario(mode, { backend, say, stop, resume, review = false, low = false, high = false, xhigh = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, grant = '', waitFor = 'turn/start' } = {}) {
   const runId = `codex-${++scenarioNumber}-${mode}-${review ? 'review' : 'code'}`;
   process.env.FLEET_DETACHED_RUN_ID = runId;
   process.env.FLEET_STEER_TEST_MODE = mode;
@@ -221,7 +221,7 @@ async function scenario(mode, { backend, say, stop, resume, review = false, low 
   process.env.FLEET_ROLLOVER_REPORT = join(scratch, `${runId}.report`);
   if (mode.startsWith('rollover')) writeFileSync(process.env.FLEET_ROLLOVER_REPORT, '## 结论\nV1｜未过｜未完成\n');
   const rolloverBrief = mode.startsWith('rollover') ? `\n## 验收\nV1 完成任务｜owner：本单\n` : '';
-  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mode === 'pipe-closed' ? pipeMock : mock, resume, review, low, high, xhigh, max, simple, terra, sol, luna, fast, noFast });
+  const pending = runCode({ noContinue: !mode.startsWith('rollover'), reportPath: mode.startsWith('rollover') ? process.env.FLEET_ROLLOVER_REPORT : undefined, prompt: '归类：(a) Codex 编码\nREPORT: /tmp/report\n原任务规则' + rolloverBrief + (grant ? '\n' + grant : ''), cwd: scratch, codexBin: mode === 'pipe-closed' ? pipeMock : mock, resume, review, low, high, xhigh, max, sol, luna, astra, fast, noFast });
   if (say || stop) {
     for (let attempt = 0; attempt < 500; attempt++) {
       if (existsSync(process.env.FLEET_STEER_TEST_TRACE) && readFileSync(process.env.FLEET_STEER_TEST_TRACE, 'utf8').includes(waitFor)) break;
@@ -310,7 +310,6 @@ try {
   const threadStart = normal.trace.find(entry => entry.method === 'thread/start');
   assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedDefault, 'danger-full-access', 'never']);
   assert.equal(threadStart.params.serviceTier, undefined);
-  assert.equal(normal.record.simple, false);
   assert.equal(normal.result.serviceTier, null);
   const defaultExec = await scenario('normal', { backend: 'exec' });
   assert(!defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('service_tier="priority"'));
@@ -329,33 +328,32 @@ try {
   assert(!gui.trace.find(entry => entry.args).args.includes('mcp_servers.node_repl.enabled=false'));
   const denied = await scenario('normal', { grant: '允许范围：只读检查，不允许浏览器操作。' });
   assert(denied.trace.find(entry => entry.args).args.includes('mcp_servers.node_repl.enabled=false'));
-  const simpleApp = await scenario('normal', { simple: true, fast: true, low: true });
-  const simpleStart = simpleApp.trace.find(entry => entry.method === 'thread/start').params;
-  assert.equal(familyOf(simpleStart.model), 'terra');
-  assert.equal(simpleStart.serviceTier, 'priority');
-  assert.equal(simpleApp.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
-  const simpleExec = await scenario('app-fail', { simple: true, fast: true });
-  const simpleResume = await scenario('normal', { simple: true, fast: true, resume: 'thread-one' });
-  for (const run of [simpleApp, simpleExec, simpleResume]) {
+  const solFastApp = await scenario('normal', { sol: true, fast: true, low: true });
+  const solFastStart = solFastApp.trace.find(entry => entry.method === 'thread/start').params;
+  assert.equal(familyOf(solFastStart.model), 'sol');
+  assert.equal(solFastStart.serviceTier, 'priority');
+  assert.equal(solFastApp.trace.find(entry => entry.method === 'turn/start').params.effort, 'low');
+  const solFastExec = await scenario('app-fail', { sol: true, fast: true });
+  const solFastResume = await scenario('normal', { sol: true, fast: true, resume: 'thread-one' });
+  for (const run of [solFastApp, solFastExec, solFastResume]) {
     assert.equal(run.result.ok, true);
-    assert.equal(run.record.simple, false);
-    assert.equal(run.record.terra, true);
-    assert.equal(run.record.sol, false);
-    assert.equal(familyOf(run.record.model), 'terra');
+    assert.equal(run.record.sol, true);
+    assert.equal(run.record.astra, false);
+    assert.equal(familyOf(run.record.model), 'sol');
     assert.equal(run.record.serviceTier, 'priority');
-    assert.match(readFileSync(run.result.resultPath, 'utf8'), /model: gpt-[\d.]+-terra\nservice_tier: priority/);
+    assert.match(readFileSync(run.result.resultPath, 'utf8'), /model: gpt-[\d.]+-sol\nservice_tier: priority/);
     assert.match(formatBriefHuman(buildBrief(run.result)), /service_tier: priority/);
     const args = run.trace.find(entry => entry.args?.[0] === 'exec')?.args;
     if (args) {
-      assert.equal(familyOf(args[args.indexOf('-m') + 1]), 'terra');
+      assert.equal(familyOf(args[args.indexOf('-m') + 1]), 'sol');
       assert(args.includes('service_tier="priority"'));
     }
   }
   for (const mode of ['normal', 'app-fail']) {
-    const run = await scenario(mode, { terra: true });
-    assert.equal(familyOf(run.record.model), 'terra');
-    assert.equal(run.record.terra, true);
-    assert.equal(run.record.sol, false);
+    const run = await scenario(mode, { sol: true });
+    assert.equal(familyOf(run.record.model), 'sol');
+    assert.equal(run.record.sol, true);
+    assert.equal(run.record.astra, false);
     assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
     if (start) assert.equal(start.params.serviceTier, undefined);
@@ -363,8 +361,8 @@ try {
     if (exec) assert(!exec.args.includes('service_tier="priority"'));
   }
   for (const mode of ['normal', 'app-fail']) {
-    const run = await scenario(mode, { simple: true, noFast: true });
-    assert.equal(familyOf(run.record.model), 'terra');
+    const run = await scenario(mode, { sol: true, noFast: true });
+    assert.equal(familyOf(run.record.model), 'sol');
     assert.equal(run.record.serviceTier, null);
     const start = run.trace.find(entry => entry.method === 'thread/start');
     if (start) assert.equal('serviceTier' in start.params, false);
@@ -389,21 +387,18 @@ try {
   const lunaResume = await scenario('normal', { luna: true, resume: 'thread-one' });
   assert.equal(familyOf(lunaResume.record.model), 'sol');
   assert.equal(lunaResume.record.serviceTier, null);
-  await assert.rejects(runCode({ prompt: 'x', luna: true, simple: true }), /--luna.*--simple/);
-  await assert.rejects(runCode({ prompt: 'x', luna: true, terra: true }), /--luna.*--terra/);
+  await assert.rejects(runCode({ prompt: 'x', luna: true, astra: true }), /--astra.*--luna/);
   const lunaHigh = await scenario('normal', { luna: true, high: true });
   assert.equal(lunaHigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'high');
   assert.equal(lunaHigh.record.high, true);
-  const terraXhigh = await scenario('normal', { terra: true });
-  assert.equal(terraXhigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
   const solXhigh = await scenario('normal', { sol: true, xhigh: true });
   assert.equal(solXhigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
   assert.equal(solXhigh.record.xhigh, true);
   for (const options of [{ low: true, high: true }, { luna: true, low: true, xhigh: true }, { luna: true, high: true, xhigh: true }, { luna: true, low: true, max: true }, { luna: true, high: true, max: true }, { luna: true, xhigh: true, max: true }]) await assert.rejects(runCode({ prompt: 'x', ...options }), /不能同用/);
   await assert.rejects(runCode({ prompt: 'x', max: true }), /Luna 已停派/);
   await assert.rejects(runCode({ prompt: 'x', luna: true, max: true }), /Luna 已停派/);
-  await assert.rejects(runCode({ prompt: 'x', simple: true, sol: true }), /--sol.*--simple/);
-  await assert.rejects(runCode({ prompt: 'x', terra: true, sol: true }), /--sol.*--terra/);
+  await assert.rejects(runCode({ prompt: 'x', sol: true, astra: true }), /--astra.*--sol/);
+  await assert.rejects(runCode({ prompt: 'x', sol: true, luna: true }), /--sol.*--luna/);
   await assert.rejects(runCode({ prompt: 'x', fast: true, noFast: true }), /--fast.*--no-fast/);
   const initial = normal.trace.find(entry => entry.method === 'turn/start');
   assert.equal(initial.params.effort, 'low');

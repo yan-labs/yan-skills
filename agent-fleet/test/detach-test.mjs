@@ -131,8 +131,8 @@ async function awaitRelease(id, dir = runs) {
   }
 }
 async function launch(command='code', extra={}, prefix=[]) {
-  const hasCodexTier = prefix.some(a => ['--terra','--simple','--sol','--luna','--astra'].includes(a));
-  const args=command==='code' ? ['code','stub brief',...(hasCodexTier ? [] : ['--terra']),'--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
+  const hasCodexTier = prefix.some(a => ['--sol','--luna','--astra'].includes(a));
+  const args=command==='code' ? ['code','stub brief',...(hasCodexTier ? [] : ['--sol']),'--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
   // Report and resume fixtures only need a completed stub. Cases testing
   // live behaviour (steer, heartbeat, stop) supply their own duration.
   const start=Date.now();const out=await cliRun([...args,...prefix,'--detach','--no-wait'],
@@ -170,7 +170,7 @@ const existingId = await launch('code', {}, ['--review', '--report', fallbackPat
 assert.equal((await waitForResult(existingId)).code, 0);
 assert.match(readFileSync(fallbackPath, 'utf8'), /^existing report[\s\S]*残留清单：/);
 const attachedPath = join(scratch, 'attached-report.md');
-const attachedResult = await cliRun(['code', 'test', '--terra', '--cwd', scratch, '--attach', '--review', '--report', attachedPath]);
+const attachedResult = await cliRun(['code', 'test', '--sol', '--cwd', scratch, '--attach', '--review', '--report', attachedPath]);
 assert.equal(attachedResult.code, 0, attachedResult.stderr);
 assert.match(readFileSync(attachedPath, 'utf8'), /stub completed/);
 assert.match(attachedResult.stdout, /REPORT 由 result 回填/);
@@ -219,37 +219,34 @@ const resumedArgs=readFileSync(resumeArgsPath,'utf8').trim().split('\n');
 assert(resumedArgs.includes('resume') && resumedArgs.includes('detached-thread'));
 assert(resumedArgs.includes('danger-full-access') && resumedArgs.includes('model_reasoning_effort=low'));
 console.log('Codex CLI resume: preserved thread, low/review/name/report and metadata');
-const simpleId = await launch('code', { FLEET_TEST_SESSION:'simple-thread' }, ['--simple','--fast','--low','--name','simple-continued']);
-assert.equal((await waitForResult(simpleId)).code,0);
-assert.match(state(simpleId).model, /^gpt-[\d.]+-terra$/);
-const simpleArgsPath=join(scratch,'simple-resume-args');
-const simpleContinued=await cliRun(['resume',simpleId,'继续','--no-wait'], {FLEET_TEST_SESSION:'simple-thread',FLEET_TEST_ARGS:simpleArgsPath});
-assert.equal(simpleContinued.code,0,simpleContinued.stderr);
-const simpleContinuedId=simpleContinued.stdout.match(/runId: (.+)/)[1];
-assert.equal((await waitForResult(simpleContinuedId)).code,0);
-assert.match(state(simpleContinuedId).model, /^gpt-[\d.]+-terra$/);
-assert.equal(state(simpleContinuedId).simple,false);
-assert.equal(state(simpleContinuedId).terra,true);
-assert.equal(state(simpleContinuedId).serviceTier,'priority');
-const simpleArgs=readFileSync(simpleArgsPath,'utf8').trim().split('\n');
-assert(simpleArgs.some(arg => /^gpt-[\d.]+-terra$/.test(arg)) && simpleArgs.includes('service_tier="priority"') && simpleArgs.includes('model_reasoning_effort=low'));
-assert.equal((await cliRun(['code','x','--simple','--sol'])).code,1);
-assert.equal((await cliRun(['code','x','--terra','--sol'])).code,1);
+const solFastId = await launch('code', { FLEET_TEST_SESSION:'sol-fast-thread' }, ['--sol','--fast','--low','--name','sol-fast-continued']);
+assert.equal((await waitForResult(solFastId)).code,0);
+assert.match(state(solFastId).model, /^gpt-[\d.]+-sol$/);
+const solFastArgsPath=join(scratch,'sol-fast-resume-args');
+const solFastContinued=await cliRun(['resume',solFastId,'继续','--no-wait'], {FLEET_TEST_SESSION:'sol-fast-thread',FLEET_TEST_ARGS:solFastArgsPath});
+assert.equal(solFastContinued.code,0,solFastContinued.stderr);
+const solFastContinuedId=solFastContinued.stdout.match(/runId: (.+)/)[1];
+assert.equal((await waitForResult(solFastContinuedId)).code,0);
+assert.match(state(solFastContinuedId).model, /^gpt-[\d.]+-sol$/);
+assert.equal(state(solFastContinuedId).sol,true);
+assert.equal(state(solFastContinuedId).serviceTier,'priority');
+const solFastArgs=readFileSync(solFastArgsPath,'utf8').trim().split('\n');
+assert(solFastArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && solFastArgs.includes('service_tier="priority"') && solFastArgs.includes('model_reasoning_effort=low'));
+assert.equal((await cliRun(['code','x','--astra','--sol'])).code,1);
 assert.equal((await cliRun(['code','x','--fast','--no-fast'])).code,1);
-assert.match((await cliRun(['copy','x','--simple'])).stderr,/--simple.*fleet code/);
-assert.match((await cliRun(['copy','x','--terra'])).stderr,/--terra.*fleet code/);
+assert.match((await cliRun(['code','x','--legacy-tier'])).stderr,/未知参数: --legacy-tier/);
+assert.match((await cliRun(['copy','x','--legacy-tier'])).stderr,/未知参数: --legacy-tier/);
 assert.match((await cliRun(['copy','x','--no-fast'])).stderr,/--no-fast.*fleet code/);
-// 旧 Terra 续跑保留档位，旧 Luna 自动升为 Sol（并清除已停派的 Luna max 档位）
-const legacyTerraId = 'legacy-terra-run';
-writeFileSync(join(runs, legacyTerraId + '.pid.json'), JSON.stringify({ runId: legacyTerraId, model: 'gpt-6.1-terra', terra: true, simple: true, serviceTier: null, pid: 999999, finished: true, threadId: 'legacy-terra-thread', cwd: scratch }));
-const legacyTerraArgsPath = join(scratch, 'legacy-terra-resume-args');
-const legacyTerraResumed = await cliRun(['resume', legacyTerraId, '继续', '--no-wait'], { FLEET_TEST_SESSION: 'legacy-terra-thread', FLEET_TEST_ARGS: legacyTerraArgsPath });
-assert.equal(legacyTerraResumed.code, 0, legacyTerraResumed.stderr);
-assert.doesNotMatch(legacyTerraResumed.stderr, /已停派.*改用 Sol/);
-const legacyTerraResumedId = legacyTerraResumed.stdout.match(/runId: (.+)/)[1];
-assert.equal((await waitForResult(legacyTerraResumedId)).code, 0);
-assert.match(state(legacyTerraResumedId).model, /^gpt-[\d.]+-terra$/);
-assert.equal(state(legacyTerraResumedId).serviceTier, null);
+// 旧未知 GPT 档位续跑回退为 Sol，旧 Luna 自动升为 Sol（并清除已停派的 Luna max 档位）
+const legacyGptId = 'legacy-gpt-run';
+writeFileSync(join(runs, legacyGptId + '.pid.json'), JSON.stringify({ runId: legacyGptId, model: 'gpt-6.1-legacy', serviceTier: null, pid: 999999, finished: true, threadId: 'legacy-gpt-thread', cwd: scratch }));
+const legacyGptArgsPath = join(scratch, 'legacy-gpt-resume-args');
+const legacyGptResumed = await cliRun(['resume', legacyGptId, '继续', '--no-wait'], { FLEET_TEST_SESSION: 'legacy-gpt-thread', FLEET_TEST_ARGS: legacyGptArgsPath });
+assert.equal(legacyGptResumed.code, 0, legacyGptResumed.stderr);
+const legacyGptResumedId = legacyGptResumed.stdout.match(/runId: (.+)/)[1];
+assert.equal((await waitForResult(legacyGptResumedId)).code, 0);
+assert.match(state(legacyGptResumedId).model, /^gpt-[\d.]+-sol$/);
+assert.equal(state(legacyGptResumedId).serviceTier, null);
 const legacyLunaId = 'legacy-luna-run';
 writeFileSync(join(runs, legacyLunaId + '.pid.json'), JSON.stringify({ runId: legacyLunaId, model: 'gpt-6-luna', luna: true, max: true, tier: 'max', serviceTier: null, pid: 999999, finished: true, threadId: 'legacy-luna-thread', cwd: scratch }));
 const lunaArgsPath = join(scratch, 'luna-resume-args');
@@ -266,7 +263,7 @@ const lunaArgs = readFileSync(lunaArgsPath, 'utf8').trim().split('\n');
 assert(lunaArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && !lunaArgs.includes('service_tier="priority"') && !lunaArgs.includes('model_reasoning_effort=max'));
 assert(lunaArgs.includes('model_reasoning_effort=high'), 'Sol（含退场 Luna 映射）默认使用 high 思考力度');
 assert.equal(state(lunaContinuedId).tier, 'high');
-// 验证默认思考力度（用户定 2026-12-06）：Terra 默认 xhigh，Sol 默认 high，Astra 默认 high；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
+// 验证默认思考力度：Sol 默认 high，Astra 默认 high；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
 const solDefaultArgs = join(scratch, 'sol-default-args');
 const solDefaultId = await launch('code', { FLEET_TEST_ARGS: solDefaultArgs }, ['--sol', '--no-continue']);
 assert.equal((await waitForResult(solDefaultId)).code, 0);
@@ -287,16 +284,6 @@ const solEnvId = await launch('code', { FLEET_TEST_ARGS: solEnvArgs, FLEET_CODEX
 assert.equal((await waitForResult(solEnvId)).code, 0);
 assert.equal(state(solEnvId).tier, 'medium');
 assert(readFileSync(solEnvArgs, 'utf8').includes('model_reasoning_effort=medium'));
-const terraDefaultArgs = join(scratch, 'terra-default-args');
-const terraDefaultId = await launch('code', { FLEET_TEST_ARGS: terraDefaultArgs }, ['--terra', '--no-continue']);
-assert.equal((await waitForResult(terraDefaultId)).code, 0);
-assert.equal(state(terraDefaultId).tier, 'xhigh');
-assert(readFileSync(terraDefaultArgs, 'utf8').includes('model_reasoning_effort=xhigh'));
-const terraHighArgs = join(scratch, 'terra-high-args');
-const terraHighId = await launch('code', { FLEET_TEST_ARGS: terraHighArgs }, ['--terra', '--high', '--no-continue']);
-assert.equal((await waitForResult(terraHighId)).code, 0);
-assert.equal(state(terraHighId).tier, 'high');
-assert(readFileSync(terraHighArgs, 'utf8').includes('model_reasoning_effort=high'));
 const astraDefaultArgs = join(scratch, 'astra-default-args');
 const previewGpt = await cliRun(['gpt', 'stub brief', '--cwd', scratch, '--no-continue', '--no-wait'], { FLEET_TEST_ARGS: astraDefaultArgs });
 assert.equal(previewGpt.code, 0, previewGpt.stderr);
@@ -307,18 +294,18 @@ assert.match(state(astraDefaultId).model, /^gpt-[\d.]+-astra$/);
 assert.equal(state(astraDefaultId).astra, true);
 assert(readFileSync(astraDefaultArgs, 'utf8').includes('model_reasoning_effort=high'));
 assert.equal((await cliRun(['code', 'x', '--luna', '--max'])).code, 1);
-assert.equal((await cliRun(['code', 'x', '--luna', '--simple'])).code, 1);
-const noFastId = await launch('code', { FLEET_TEST_SESSION:'no-fast-thread' }, ['--simple','--no-fast']);
+assert.equal((await cliRun(['code', 'x', '--luna', '--astra'])).code, 1);
+const noFastId = await launch('code', { FLEET_TEST_SESSION:'no-fast-thread' }, ['--sol','--no-fast']);
 assert.equal((await waitForResult(noFastId)).code,0);
 const noFastArgsPath=join(scratch,'no-fast-resume-args');
 const noFastContinued=await cliRun(['resume',noFastId,'继续','--no-wait'], {FLEET_TEST_SESSION:'no-fast-thread',FLEET_TEST_ARGS:noFastArgsPath});
 assert.equal(noFastContinued.code,0,noFastContinued.stderr);
 const noFastContinuedId=noFastContinued.stdout.match(/runId: (.+)/)[1];
 assert.equal((await waitForResult(noFastContinuedId)).code,0);
-assert.match(state(noFastContinuedId).model, /^gpt-[\d.]+-terra$/);
+assert.match(state(noFastContinuedId).model, /^gpt-[\d.]+-sol$/);
 assert.equal(state(noFastContinuedId).serviceTier,null);
 assert(!readFileSync(noFastArgsPath,'utf8').includes('service_tier='));
-console.log('Codex resume preserves Terra and maps retired Luna to Sol');
+console.log('Codex resume preserves Sol and maps retired Luna to Sol');
 const leftoverId='codex-executor-alive';
 writeFileSync(join(runs,leftoverId+'.pid.json'),JSON.stringify({runId:leftoverId,model:'gpt-6.1-sol',pid:0,codexPid:process.pid,threadId:'detached-thread',cwd:scratch}));
 const refused=await cliRun(['resume',leftoverId,'继续','--no-wait']);
@@ -386,7 +373,7 @@ assert.equal(orphanWait.code,1);assert.match(orphanWait.stdout,/心跳异常/);a
 // 仅清理本测试主动杀监督器后留下的测试执行组。
 assert.equal((await cliRun(['stop',abnormal])).code,0);
 assert.equal(state(abnormal).status,'stopped');assert(!alive(abnormalRec.childPid));
-const front=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--json','--attach']);assert.equal(front.code,0);assert.equal(JSON.parse(front.stdout).verdict,'ok');
+const front=await cliRun(['code','stub brief','--sol','--cwd',scratch,'--json','--attach']);assert.equal(front.code,0);assert.equal(JSON.parse(front.stdout).verdict,'ok');
 }
 
 if (includes('blocking')) {
@@ -394,7 +381,7 @@ if (includes('blocking')) {
 const briefFile=join(scratch,'default-brief.md');
 writeFileSync(briefFile,'归类：(a) 默认桩任务\nREPORT: '+join(scratch,'report.md')+'\n完成桩任务');
 const started=Date.now();
-const defaultRun=await cliRun(['code',briefFile,'--terra','--cwd',scratch,'--json','--no-continue'],{FLEET_TEST_SLEEP:'2'});
+const defaultRun=await cliRun(['code',briefFile,'--sol','--cwd',scratch,'--json','--no-continue'],{FLEET_TEST_SLEEP:'2'});
 assert.equal(defaultRun.code,0,defaultRun.stderr);assert(Date.now()-started>=2000);
 assert.equal(JSON.parse(defaultRun.stdout).verdict,'ok');
 const defaultId=JSON.parse(defaultRun.stdout).logPath.split('/').pop().slice(0,-4);
@@ -417,16 +404,16 @@ assert.notEqual(state(batchId).brief[0].resultPath,state(batchId).brief[1].resul
 assert.equal((await cliRun(['wait',batchId])).code,0);
 // 显式 no-wait 无需 detach；默认失败返回 verdict 对应非零。
 instant=Date.now();
-const noWait=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--name','no-wait-only','--no-wait'],{FLEET_TEST_SLEEP:'3'});
+const noWait=await cliRun(['code','stub brief','--sol','--cwd',scratch,'--name','no-wait-only','--no-wait'],{FLEET_TEST_SLEEP:'3'});
 assert.equal(noWait.code,0);assert(Date.now()-instant<launchTimeoutMs);
 assert.equal(state(noWait.stdout.match(/runId: (.+)/)[1]).status,'running');
 await awaitRelease(noWait.stdout.match(/runId: (.+)/)[1]);
 assert.equal((await cliRun(['wait','no-wait-only'])).code,0);
-const defaultFail=await cliRun(['code','stub brief','--terra','--cwd',scratch,'--expect-changes']);
+const defaultFail=await cliRun(['code','stub brief','--sol','--cwd',scratch,'--expect-changes']);
 assert.equal(defaultFail.code,1);assert.match(defaultFail.stdout,/verdict: suspect/);
 // attach 仍在派发者进程组，无监督状态，杀整组会结束桩及子孙。
 const attachPids=join(scratch,'attach-pids');
-const attached=spawn(process.execPath,[cli,'code','stub brief','--terra','--cwd',scratch,'--attach'],{detached:true,stdio:'ignore',env:{...env,FLEET_TEST_SLEEP:'60',FLEET_TEST_PIDS:attachPids}});
+const attached=spawn(process.execPath,[cli,'code','stub brief','--sol','--cwd',scratch,'--attach'],{detached:true,stdio:'ignore',env:{...env,FLEET_TEST_SLEEP:'60',FLEET_TEST_PIDS:attachPids}});
 for(let i=0;i<100&&!existsSync(attachPids);i++)await sleep(50);
 const attachIds=readFileSync(attachPids,'utf8').trim().split(' ').map(Number);
 const attachPgids=execFileSync('ps',['-o','pgid=','-p',[attached.pid,...attachIds].join(',')],{encoding:'utf8'}).trim().split(/\s+/).map(Number);
@@ -465,7 +452,7 @@ for (const [label, marker, warned] of [
   const outPath=join(scratch,`orphan-${label}.out`), errPath=join(scratch,`orphan-${label}.err`);
   const orphanEnv={...env,...marker,FLEET_NODE:process.execPath,FLEET_CLI:cli,FLEET_CWD:scratch,
     FLEET_OUT:outPath,FLEET_ERR:errPath,FLEET_NAME:`orphan-${label}`,FLEET_TEST_RELEASE:join(scratch, label + '.release')};
-  const shell=spawn('/bin/sh',['-c','"$FLEET_NODE" "$FLEET_CLI" code fixture --terra --cwd "$FLEET_CWD" --name "$FLEET_NAME" > "$FLEET_OUT" 2> "$FLEET_ERR" &'],{env:orphanEnv,stdio:'ignore'});
+  const shell=spawn('/bin/sh',['-c','"$FLEET_NODE" "$FLEET_CLI" code fixture --sol --cwd "$FLEET_CWD" --name "$FLEET_NAME" > "$FLEET_OUT" 2> "$FLEET_ERR" &'],{env:orphanEnv,stdio:'ignore'});
   await new Promise((resolve,reject)=>{shell.once('error',reject);shell.once('close',resolve);});
   await sleep(2200);
   let row;
@@ -495,7 +482,7 @@ for (const [label, marker, warned] of [
   for (let i=0; i<100 && !/verdict: ok/.test(readFileSync(outPath,'utf8')); i++) await sleep(50);
   assert.match(readFileSync(outPath,'utf8'),/verdict: ok/,'launcher still prints original summary');
 }
-const normalGuard=await cliRun(['code','fixture','--terra','--cwd',scratch,'--name','normal-guard'],{CLAUDECODE:'1',FLEET_TEST_SLEEP:'3'});
+const normalGuard=await cliRun(['code','fixture','--sol','--cwd',scratch,'--name','normal-guard'],{CLAUDECODE:'1',FLEET_TEST_SLEEP:'3'});
 assert.equal(normalGuard.code,0);assert.equal(normalGuard.stderr,'','normal parent has no added output');
 const normalRow=JSON.parse((await cliRun(['status','--json'])).stdout).find(r=>r.name==='normal-guard');
 assert(!Object.hasOwn(normalRow,'launchDetached'));assert(!readFileSync(normalRow.logPath,'utf8').includes('检测到脱离启动'));
@@ -571,7 +558,7 @@ else {
  writeFileSync(process.env.AGENT_FLEET_RUNS_DIR+'/'+id+'.started','yes');
  while(!existsSync(process.env.AGENT_FLEET_RUNS_DIR+'/'+id+'.release')) await new Promise(r=>setTimeout(r,30));
  if(process.argv[2]==='parent') {
-   const child=spawn(process.execPath,[${JSON.stringify(cli)},'code','child fixture','--terra','--cwd',${JSON.stringify(scratch)},'--no-continue',...(process.argv.includes('attach')?['--attach']:[])],{env:{...process.env,...${JSON.stringify({FLEET_CODEX_BIN:stub,FLEET_CODEX_BACKEND:'exec',FLEET_NO_ARCHIVE_SWEEP:'1',FLEET_TEST_PIDS:join(scratch,'parent-child-pids'),FLEET_TEST_RESULT:join(scratch,'parent-child-result'),FLEET_TEST_SLEEP:'0.1',FLEET_TEST_EXIT:'0'})},AGENT_FLEET_RUNS_DIR:process.env.AGENT_FLEET_RUNS_DIR,FLEET_SLOT_CAPACITY:'1',FLEET_DETACHED_RUN_ID:id,FLEET_SLOT_RUN_ID:id}});
+   const child=spawn(process.execPath,[${JSON.stringify(cli)},'code','child fixture','--sol','--cwd',${JSON.stringify(scratch)},'--no-continue',...(process.argv.includes('attach')?['--attach']:[])],{env:{...process.env,...${JSON.stringify({FLEET_CODEX_BIN:stub,FLEET_CODEX_BACKEND:'exec',FLEET_NO_ARCHIVE_SWEEP:'1',FLEET_TEST_PIDS:join(scratch,'parent-child-pids'),FLEET_TEST_RESULT:join(scratch,'parent-child-result'),FLEET_TEST_SLEEP:'0.1',FLEET_TEST_EXIT:'0'})},AGENT_FLEET_RUNS_DIR:process.env.AGENT_FLEET_RUNS_DIR,FLEET_SLOT_CAPACITY:'1',FLEET_DETACHED_RUN_ID:id,FLEET_SLOT_RUN_ID:id}});
    let output='';child.stdout.on('data',d=>output+=d);child.stderr.on('data',d=>output+=d);
    const code=await new Promise(r=>child.once('close',r));
    writeFileSync(process.env.AGENT_FLEET_RUNS_DIR+'/'+id+'.child-result',JSON.stringify({code,output}));
@@ -619,12 +606,12 @@ else {
     assert.match(readFileSync(join(queueRuns,sixth+'.log'),'utf8'),/fleet\/wake/);
 
     for (const model of ['gpt-6-luna', 'gemini-3.8-flash', 'kollab-gateway-copy', 'kollab-gateway-bulk', 'claude-haiku', 'jev']) assert.equal(slotPool(model), 'light');
-    for (const model of ['gpt-6.1-terra', 'gpt-6.1-sol', 'claude-sonnet', 'claude-opus', 'grok-cli:default', undefined]) assert.equal(slotPool(model), 'code');
+    for (const model of ['gpt-6.2-sol', 'gpt-6.1-sol', 'claude-sonnet', 'claude-opus', 'grok-cli:default', undefined]) assert.equal(slotPool(model), 'code');
     const poolIds = [];
     const addPool = async (id, model) => { await registerQueue({runId:id, name:id, model}); poolIds.push(id); return acquireSlot(id); };
-    for (let i=0; i<4; i++) assert.equal(await addPool(`code-pool-${i}`, 'gpt-6.1-terra'), true);
+    for (let i=0; i<4; i++) assert.equal(await addPool(`code-pool-${i}`, 'gpt-6.2-sol'), true);
     assert.equal(await addPool('code-pool-wait', 'gpt-6.2-astra'), false);
-    // Terra 和 Luna 共用 6 个 Codex 名额，轻量池其余名额可由其他执行者使用。
+    // Sol/Astra 和 Luna 共用 6 个 Codex 名额，轻量池其余名额可由其他执行者使用。
     for (let i=0; i<2; i++) assert.equal(await addPool(`light-pool-${i}`, 'gpt-6-luna'), true);
     assert.equal(await addPool('luna-wait', 'gpt-6-luna'), false);
     for (let i=2; i<10; i++) assert.equal(await addPool(`light-pool-${i}`, 'jev'), true);
@@ -660,7 +647,7 @@ else {
       const id=await start(name,[],null,'mini','mock',name,5,identity);readers.push(id);
       await until(()=>began(id),'readonly starts despite FIFO/full slots');assert.equal(queueRecord(id).readonly,true);
     }
-    const frontRead=await cliRun(['code','read fixture','--terra','--review','--attach','--json','--cwd',scratch],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_SESSION:'priority-thread'});
+    const frontRead=await cliRun(['code','read fixture','--sol','--review','--attach','--json','--cwd',scratch],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_SESSION:'priority-thread'});
     assert.equal(frontRead.code,0,frontRead.stderr);
     const readId=JSON.parse(frontRead.stdout).logPath.split('/').pop().slice(0,-4);
     for(const mode of ['--attach','--no-wait']) {
@@ -747,7 +734,7 @@ with mini.parent_slot_released():
     release(first); release(second); await waitDetached(first); await waitDetached(second);
     const separate=await start('separate',[join(scratch,'repo-wt','separate')]);
     await until(()=>began(separate),'independent worktree starts');release(separate);await waitDetached(separate);
-    const frontCollision=await cliRun(['code',join(queueRuns,'writer.brief.md'),'--terra','--cwd',scratch,'--attach'],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5'});
+    const frontCollision=await cliRun(['code',join(queueRuns,'writer.brief.md'),'--sol','--cwd',scratch,'--attach'],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5'});
     assert.equal(frontCollision.code,1);assert.match(frontCollision.stderr,/任务名或报告与运行中任务冲突/);
     const after=await start('after',[join(scratch,'repo','src')],'writer');
     assert.equal(queueRecord(after).state,'queued');assert(!began(after));
@@ -760,7 +747,7 @@ with mini.parent_slot_released():
     for(let i=0;i<5;i++) occupied.push(await start('attach-slot-'+i));
     for(const id of occupied) await until(()=>began(id),'attach slots occupied');
     const attachPids=join(scratch,'queued-attach-pids');
-    const attachedResult=cliRun(['code',attachBrief,'--terra','--cwd',scratch,'--attach','--no-continue','--json'],{
+    const attachedResult=cliRun(['code',attachBrief,'--sol','--cwd',scratch,'--attach','--no-continue','--json'],{
       AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_PIDS:attachPids,FLEET_TEST_SLEEP:'2'});
     let attachedId;
     await until(()=>{

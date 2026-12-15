@@ -60,7 +60,7 @@ const { familyOf, isCodexModel, latestModel, resolveCodexModel, resolveApiModel 
 assert.equal(latestModel(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.10-sol'], 'sol'), 'gpt-6.10-sol');
 assert.equal(latestModel(['gpt-6.1-sol', 'gpt-6.2-sol'], 'sol'), 'gpt-6.2-sol');
 assert.equal(familyOf('gpt-6.1-sol'), 'sol');
-assert(isCodexModel('gpt-6.1-terra'));
+assert(isCodexModel('gpt-6.3-astra'));
 let fallbackLog = '';
 assert.equal(familyOf(resolveCodexModel('sol', { cachePath: '/nonexistent/model-cache', log: s => fallbackLog = s })), 'sol');
 assert.match(fallbackLog, /fallback/);
@@ -79,13 +79,12 @@ const { join } = await import('node:path');
 const temp = mkdtempSync(join(tmpdir(), 'fleet-model-family-'));
 try {
   const cachePath = join(temp, 'models_cache.json');
-  writeFileSync(cachePath, JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }, { slug: 'gpt-6.1-terra' }, { slug: 'gpt-6-luna' }] }));
+  writeFileSync(cachePath, JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }, { slug: 'gpt-6.2-sol' }, { slug: 'gpt-6-luna' }] }));
   assert.equal(resolveCodexModel('astra', { cachePath, log: () => {} }), 'gpt-6.3-astra');
   assert.equal(resolveCodexModel('sol', { cachePath }), 'gpt-6.2-sol');
-  assert.equal(resolveCodexModel('terra', { cachePath, log: () => {} }), 'gpt-6.1-terra');
   assert.equal(resolveCodexModel('luna', { cachePath, log: () => {} }), 'gpt-6.2-sol');
   writeFileSync(cachePath, JSON.stringify({ models: ['gpt-6.4-astra', 'gpt-6.10-astra', 'gpt-7-sol'] }));
   assert.equal(resolveCodexModel('astra', { cachePath }), 'gpt-6.10-astra');
-  assert.equal(config['openai-gpt-terra'].model, 'sol');
-  assert.equal(config['openai-gpt-terra'].fallbackModel, 'gpt-6.2-sol');
+  assert.equal(config['openai-gpt-sol'].model, 'sol');
+  assert.equal(config['openai-gpt-sol'].fallbackModel, 'gpt-6.2-sol');
 } finally { rmSync(temp, { recursive: true }); }

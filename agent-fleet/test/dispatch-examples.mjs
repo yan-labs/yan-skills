@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const docsRoot = join(root, '..');
 const excludedDirs = new Set(['node_modules', 'test', 'tests', 'fixtures', 'evals']);
-const executor = String.raw`(?:\b(?:codex|gpt|gemini|agy|apily(?:[- ]neon)?|neon|claude|sonnet|opus|haiku|fable|grok|jev|astra|terra|sol)\b)`;
+const executor = String.raw`(?:\b(?:codex|gpt|gemini|agy|apily(?:[- ]neon)?|neon|claude|sonnet|opus|haiku|fable|grok|jev|astra|sol)\b)`;
 const task = String.raw`(?:编码|编程|代码|修复|文案|翻译|调研|复核|复盘|拆解|写\s*brief|巡检|画布|设计|方向判断|\b(?:coding|review|copywriting|research)\b)`;
 // Look for assignment language in prose and tables. Fenced command examples are checked separately.
 const policy = new RegExp([

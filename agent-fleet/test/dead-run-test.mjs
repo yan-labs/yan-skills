@@ -28,7 +28,7 @@ assert(Number.isFinite(deadPid) && deadPid > 0, '拿到一个已退出进程的 
 const detachedRec = (runId, patch = {}) => ({
   detach: true, runId, status: 'running', pid: deadPid, command: OTHER, childPid: null,
   startedAt: iso(-3600_000), heartbeatAt: iso(-1800_000), finishedAt: null, exitCode: null, verdict: null,
-  cwd, model: 'gpt-6.1-terra', name: runId, resultPath: join(scratch, `${runId}.result.md`), logPath: join(scratch, `${runId}.log`), ...patch,
+  cwd, model: 'gpt-6.2-sol', name: runId, resultPath: join(scratch, `${runId}.result.md`), logPath: join(scratch, `${runId}.log`), ...patch,
 });
 const rowOf = (runId) => collectStatus().find(r => r.runId === runId);
 

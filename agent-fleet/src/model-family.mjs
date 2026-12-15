@@ -3,19 +3,19 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export function familyOf(model = '') {
-  return /^(?:gpt-[\d.]+-|claude-)?(sol|terra|luna|astra|opus|sonnet|haiku|fable)(?:-[\d-]+)?$/.exec(model)?.[1] ?? null;
+  return /^(?:gpt-[\d.]+-|claude-)?(sol|luna|astra|opus|sonnet|haiku|fable)(?:-[\d-]+)?$/.exec(model)?.[1] ?? null;
 }
-export const isCodexModel = model => ['sol', 'terra', 'luna', 'astra'].includes(familyOf(model));
+export const isCodexModel = model => ['sol', 'luna', 'astra'].includes(familyOf(model)) || /^gpt-[\d.]+-/i.test(String(model ?? ''));
 export function latestModel(models, family) {
   return models.map(m => typeof m === 'string' ? m : m.slug ?? m.id)
     .filter(m => new RegExp(`^gpt-[0-9]+(?:\\.[0-9]+)*-${family}$`).test(m))
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
 }
-export function codexFamily({ terra, simple, sol, luna }) {
-  return terra || simple ? 'terra' : sol || luna ? 'sol' : 'astra';
+export function codexFamily({ sol, luna }) {
+  return sol || luna ? 'sol' : 'astra';
 }
 export function codexEffort(family, { low, high, xhigh }) {
-  return xhigh ? 'xhigh' : high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || (family === 'terra' ? 'xhigh' : 'high');
+  return xhigh ? 'xhigh' : high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || 'high';
 }
 export function resolveCodexModel(family, { cachePath = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json'), log = console.error } = {}) {
   const effectiveFamily = family === 'luna' ? 'sol' : family;
@@ -31,8 +31,8 @@ export function resolveCodexModel(family, { cachePath = join(process.env.CODEX_H
 const catalogs = new Map();
 export async function resolveApiModel(resolved, { fetchModels = fetch, log = console.error } = {}) {
   const rawFamily = familyOf(resolved.model);
-  if (resolved.protocol !== 'openai-responses' || !isCodexModel(resolved.model)) return resolved;
-  const family = rawFamily === 'terra' || rawFamily === 'luna' ? 'sol' : rawFamily;
+  if (resolved.protocol !== 'openai-responses' || !['sol', 'luna', 'astra'].includes(rawFamily)) return resolved;
+  const family = rawFamily === 'luna' ? 'sol' : rawFamily;
   if (family !== rawFamily) log(`[model] ${rawFamily} retired; using sol`);
   const key = `${resolved.baseURL}:${resolved.apiKey}`;
   let catalog = catalogs.get(key);

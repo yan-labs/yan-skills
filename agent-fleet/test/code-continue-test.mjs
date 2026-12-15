@@ -843,7 +843,7 @@ try {
     process.env.FLEET_DETACHED_RUN_ID = `acceptance-${options.review ? 'review' : 'document'}`;
     process.env.TRACE = join(scratch, `${process.env.FLEET_DETACHED_RUN_ID}.trace`);
     const result = await runCode({ prompt: '归类：只读复核\n## 目标\n复核证书', cwd: scratch, codexBin: mock, ...options });
-    assert.equal(result.continueCount, 0, 'legacy prose does not trigger the retired Terra keyword scan');
+    assert.equal(result.continueCount, 0, 'legacy prose does not trigger retired keyword scan');
   }
   for (const [mode, wanted, verdict] of [['named-stuck', 2, 'needs-review'], ['named-external', 0, 'ok']]) {
     process.env.MODE = mode;
@@ -984,7 +984,7 @@ try {
     assert.equal(readFileSync(process.env.TRACE, 'utf8').split('"method":"turn/start"').length - 1, 1);
     if (mode === 'deviation-complete') {
       assert.match(readFileSync(process.env.REPORT_FILE, 'utf8'), /目标分支偏差/);
-      const cli = spawnSync(process.execPath, [join(process.cwd(), 'bin/agent-fleet.mjs'), 'code', prompt, '--terra', '--cwd', scratch, '--json', '--attach'], { env: { ...process.env, FLEET_CODEX_BIN: mock }, encoding:'utf8', timeout:30000 });
+      const cli = spawnSync(process.execPath, [join(process.cwd(), 'bin/agent-fleet.mjs'), 'code', prompt, '--sol', '--cwd', scratch, '--json', '--attach'], { env: { ...process.env, FLEET_CODEX_BIN: mock }, encoding:'utf8', timeout:30000 });
       assert.equal(cli.status, 0, cli.stderr);
       assert.equal(JSON.parse(cli.stdout).verdict, 'ok');
     }
@@ -1040,9 +1040,9 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   delete process.env.FLEET_CODEX_BACKEND;
   process.env.MODE = 'missing-sections';
   process.env.TRACE = join(scratch, 'document.trace');
-  const documentRunTerra = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock, terra: true });
-  assert.equal(documentRunTerra.family, 'terra');
-  assert.equal(documentRunTerra.continueCount, 0);
+  const documentRunAstra = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock, astra: true });
+  assert.equal(documentRunAstra.family, 'astra');
+  assert.equal(documentRunAstra.continueCount, 0);
   const documentRunSol = await runCode({ prompt: `归类：Codex 文档任务\nREPORT: ${process.env.REPORT_FILE}\n## 目标\n更新文档\n按 REPORT 模板写七节`, cwd: scratch, codexBin: mock });
   assert.equal(documentRunSol.continueCount, 0);
   delete process.env.FLEET_DETACHED_RUN_ID;
@@ -1054,7 +1054,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const cli = new URL('../bin/agent-fleet.mjs', import.meta.url).pathname;
   let detached;
   try {
-    detached = execFileSync(process.execPath, [cli, 'code', '测试部分完成续做', '--terra', '--cwd', scratch, '--report', process.env.REPORT_FILE],
+    detached = execFileSync(process.execPath, [cli, 'code', '测试部分完成续做', '--sol', '--cwd', scratch, '--report', process.env.REPORT_FILE],
       { cwd: scratch, env: process.env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     assert.fail('无进展的 partial 应以非零状态退出');
   } catch (error) {
@@ -1341,7 +1341,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     process.env.TRACE = join(scratch, id + '.trace');
     process.env.YIELD_FILE = join(scratch, id + '.yield');
     process.env.REPORT_FILE = join(scratch, id + '.md');
-    await registerQueue({ runId: id, model: 'gpt-6.1-terra' });
+    await registerQueue({ runId: id, model: 'gpt-6.2-sol' });
     assert(await acquireSlot(id));
     const pending = runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n测试 park 豁免`, cwd: scratch, codexBin: mock });
     for (let i = 0; i < 500 && queueRecord(id)?.state !== 'parked'; i++) await delay(10);

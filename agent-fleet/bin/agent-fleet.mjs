@@ -45,7 +45,7 @@ import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
 import { collectStatus, deliverSay, formatStatusHuman, formatOrphanJobsHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
-import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
+import { BOOLEAN_FLAGS, shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
 import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
@@ -104,7 +104,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
-code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --terra/--sol/--astra/--fast/--no-fast 或 fleet gpt 时走 Codex。
+code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --sol/--astra/--fast/--no-fast 或 fleet gpt 时走 Codex。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -552,10 +552,9 @@ async function cmdResume(argv) {
     const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
     const args = ['code', extra || defaultCodexResumePrompt,
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
-    if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
+    if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
     const rawFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
-      : (rec.terra || rec.simple || familyOf(rec.model) === 'terra') ? 'terra'
       : 'sol';
     if (rawFamily === 'luna') console.error('提示：原任务使用 Luna，已停派，续跑改用 Sol。');
     const resumeFamily = rawFamily === 'luna' ? 'sol' : rawFamily;
@@ -787,7 +786,7 @@ async function enterAttachedSlot(options) {
 
 function hasCodexCodeFlags(flags) {
   return Boolean(
-    flags.terra || flags.simple || flags.sol || flags.luna || flags.astra
+    flags.sol || flags.luna || flags.astra
     || flags.fast || flags['no-fast'] || flags.max
     || flags.workspace === 'gcp' || flags['resume-session'],
   );
@@ -904,7 +903,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
     }
     // Store only the operator's text, without the injected ambition block or a supervisor retry.
     const resumeInstruction = flags.prompt === undefined && originalPrompt !== defaultCodexResumePrompt ? originalPrompt : null;
-    result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), simple: Boolean(flags.simple), terra: Boolean(flags.terra), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+    result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   } finally { if (workspace) await workspace.close(); }
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
@@ -988,6 +987,15 @@ async function main() {
     if (['wait', 'resume', 'code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
       resumeParent = await releaseParentSlot();
     }
+    const RUN_VALUE_FLAGS = new Set([
+      'prompt', 'cwd', 'name', 'report', 'model', 'models-config', 'type', 'workspace',
+      'gcpx-config', 'gcpx-repo', 'gcpx-branch', 'gcpx-sha', 'resume-session', 'resumed-from',
+      'brief-lines', 'max-turns', 'system-prompt', 'reasoning-effort', 'after',
+    ]);
+    if (['code', 'gpt', 'copy', 'bulk', 'grok', 'grok-cli', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run'].includes(command)) {
+      const unknownFlag = Object.keys(splitShortArgs(rest).flags).find(k => k && !BOOLEAN_FLAGS.has(k) && !RUN_VALUE_FLAGS.has(k));
+      if (unknownFlag) throw new Error(`未知参数: --${unknownFlag}`);
+    }
     const geminiEffortCommands = new Set(['copy', 'bulk', 'run', 'resume']);
     if (rest.includes('--fast') && !['code', 'gpt'].includes(command)) throw new Error('--fast 仅用于 fleet code。');
     if (rest.includes('--no-fast') && !['code', 'gpt'].includes(command)) throw new Error('--no-fast 仅用于 fleet code。');
@@ -995,20 +1003,13 @@ async function main() {
     if (rest.includes('--low') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--high') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
     if (['--low', '--high', '--xhigh', '--max'].filter(flag => rest.includes(flag)).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
-    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Terra 默认 xhigh、Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
+    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
     if (rest.includes('--xhigh') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--luna')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');
-      if (rest.includes('--terra') || rest.includes('--simple')) throw new Error('--luna 不能与 --terra 或 --simple 同用。');
     }
-    if (rest.includes('--terra')) {
-      if (!['code', 'gpt'].includes(command)) throw new Error('--terra 仅用于 fleet code（fleet-go --to gpt）。');
-    }
-    if (rest.includes('--simple')) {
-      if (!['code', 'gpt'].includes(command)) throw new Error('--simple 仅用于 fleet code（fleet-go --to gpt）。');
-    }
-    if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--terra', '--simple', '--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --terra、--simple、--sol 或 --luna 同用。');
-    if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--terra') || rest.includes('--simple') || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --terra、--simple 或 --luna 同用。');
+    if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --sol 或 --luna 同用。');
+    if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --luna 同用。');
     if (command === '__supervise') { await supervise(fileURLToPath(import.meta.url)); return; }
     if (['code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
       && !process.env.FLEET_DETACHED_RUN_ID && !rest.includes('--help')) launchArchiveSweep();
@@ -1032,7 +1033,7 @@ async function main() {
         console.error(`提示：${codeRoute.reason || '调遣令停用 gemini-sub'}，fleet code 自动改走 ${codeRoute.model}${codeRoute.effort ? `（${codeRoute.effort}）` : ''}。`);
       }
       let launchArgs = retiredCodexFlag
-        ? [...args.filter(a => !['--terra', '--simple', '--luna'].includes(a)), '--sol']
+        ? [...args.filter(a => a !== '--luna'), '--sol']
         : [...args];
       if (codeRoute && codeRoute.kind !== 'codex') {
         if (!flags.model) launchArgs.push('--model', codeRoute.agyModel || codeRoute.model);

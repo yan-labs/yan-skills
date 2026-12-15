@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 import routing  # noqa: E402
 
-MAKERS = ['terra', 'sol', 'astra', 'gemini', 'neon', 'grok', 'fable', 'sonnet', None]
+MAKERS = ['sol', 'astra', 'gemini', 'neon', 'grok', 'fable', 'sonnet', None]
 ROUTABLE = [name for name, c in routing.CANDIDATES.items() if c.get('to')]
 
 
@@ -23,7 +23,7 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(chain[0], 'gemini')
             self.assertEqual(chain[1], 'neon')
             self.assertEqual(len(chain), len(set(chain)))
-            for forbidden in ('fable', 'astra', 'sol', 'terra', 'grok'):
+            for forbidden in ('fable', 'astra', 'sol', 'grok'):
                 self.assertNotIn(forbidden, chain)
             for size in range(len(ROUTABLE) + 1):
                 for up in itertools.combinations(ROUTABLE, size):
@@ -43,14 +43,14 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(chain[1], 'neon', f'{stage} 次选应为 Apily Neon')
             self.assertFalse([n for n in chain if routing.vendor(n) == 'openai'], f'{stage} 不得出现 GPT/Codex 档')
         self.assertEqual(routing.stage_chain('default')[0], ['gemini', 'neon', 'neon-kollab'])
-        self.assertEqual(routing.review_chain('terra', 'high')[0], ['gemini', 'neon', 'neon-kollab'])
+        self.assertEqual(routing.review_chain('astra', 'high')[0], ['gemini', 'neon', 'neon-kollab'])
         self.assertEqual(routing.review_chain('sol', 'high')[0], ['gemini', 'neon', 'neon-kollab'])
         self.assertEqual(routing.review_chain('neon', 'normal')[0], ['gemini', 'neon', 'neon-kollab'])
         self.assertEqual(routing.stage_chain('brief')[0], ['gemini', 'neon', 'neon-kollab'])
         self.assertEqual(routing.stage_chain('patrol')[0], ['gemini', 'neon', 'sonnet', 'neon-kollab'])
 
     def test_review_falls_back_to_neon_then_kollab_never_gpt(self):
-        chain, _ = routing.review_chain('terra')
+        chain, _ = routing.review_chain('sol')
         selected, _ = routing.pick(chain, lambda n: (True, ''))
         self.assertEqual(selected, 'gemini')
         selected, _ = routing.pick(chain, lambda n: (n != 'gemini', '停用'))
@@ -59,11 +59,11 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(routing.CANDIDATES[selected]['effort'], 'xhigh')
         selected, _ = routing.pick(chain, lambda n: (n == 'neon-kollab', '停用'))
         self.assertEqual(routing.CANDIDATES[selected]['model'], 'kollab-gateway-neon')
-        selected, _ = routing.pick(chain, lambda n: (n in ('sol', 'terra'), '停用'))
+        selected, _ = routing.pick(chain, lambda n: (n in ('sol', 'astra'), '停用'))
         self.assertIsNone(selected)
 
     def test_identity_and_risk(self):
-        self.assertEqual(routing.identity({'to': 'gpt'}), 'terra')
+        self.assertEqual(routing.identity({'to': 'gpt'}), 'sol')
         self.assertEqual(routing.identity({'to': 'gpt', 'tier': 'astra'}), 'astra')
         self.assertEqual(routing.identity({'to': 'claude', 'tier': 'fable'}), 'fable')
         self.assertEqual(routing.identity({'to': 'claude', 'tier': 'sonnet'}), 'sonnet')

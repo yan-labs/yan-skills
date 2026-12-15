@@ -39,7 +39,7 @@ const temp = mkdtempSync(join(tmpdir(), 'fleet-refusal-test-'));
 try {
   const ledger = join(temp, 'ledger.jsonl');
   writeFileSync(ledger, [
-    {date:'2026-12-05', startedAt:'2026-12-05T01:00:00Z', taskId:'t-sample', failureReason:'refusal', name:'sample', executor:'terra', failureEvidence:'content_policy_violation'},
+    {date:'2026-12-05', startedAt:'2026-12-05T01:00:00Z', taskId:'t-sample', failureReason:'refusal', name:'sample', executor:'sol', failureEvidence:'content_policy_violation'},
     {date:'2026-12-05', startedAt:'2026-12-05T02:00:00Z', taskId:'t-idle', failureReason:'zero-tool', name:'idle-prose', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'needs-review', conclusionSummary:'我无法执行该操作'},
     {date:'2026-12-05', startedAt:'2026-12-05T03:00:00Z', taskId:'t-rv', failureReason:null, name:'review-prose', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'ok', conclusionSummary:'受阻：无法签发放行结论'},
     {date:'2026-12-05', startedAt:'2026-12-05T04:00:00Z', taskId:'t-done-wake', failureReason:null, name:'done-then-wake', executor:'sol', route:'gpt-6.2-sol', toolCalls:8, verdict:'ok', conclusionSummary:'完成：改动已验收'},
@@ -50,13 +50,13 @@ try {
     {date:'2026-12-05', startedAt:'2026-12-05T06:00:00Z', taskId:'t-quota', failureReason:'quota', name:'quota-zero', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'fail', conclusionSummary:'quota'},
     {date:'2026-12-05', startedAt:'2026-12-05T07:00:00Z', taskId:'t-copy', failureReason:null, name:'copy-route', executor:'neon', route:'kollab-gateway-copy', toolCalls:0, verdict:'ok', conclusionSummary:'文案完成'},
     {date:'2026-12-05', startedAt:'2026-12-05T08:00:00Z', taskId:'t-multi', failureReason:'zero-tool', name:'multi-tool-stop', executor:'sol', route:'gpt-6.2-sol', toolCalls:6, verdict:'needs-review', conclusionSummary:'用过工具后停手'},
-    {date:'2026-12-04', startedAt:'2026-12-04T09:00:00Z', taskId:'t-yday', failureReason:'refusal', name:'yesterday', executor:'terra', failureEvidence:'content_policy_violation'},
+    {date:'2026-12-04', startedAt:'2026-12-04T09:00:00Z', taskId:'t-yday', failureReason:'refusal', name:'yesterday', executor:'sol', failureEvidence:'content_policy_violation'},
   ].map(JSON.stringify).join('\n'));
   const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
   const output = execFileSync(process.execPath, [cli, 'refusals', '--date', '2026-12-05'], {env:{...process.env, AGENT_FLEET_LEDGER:ledger}, encoding:'utf8'});
   assert.match(output, /明确拒做 1 条，疑似拒做 2 条/);
   assert.match(output, /缺信号不等于没拒做/);
-  assert.match(output, /sample \| terra \| content_policy_violation/);
+  assert.match(output, /sample \| sol \| content_policy_violation/);
   assert.match(output, /疑似拒做（零工具且有文字回复）：/);
   assert.match(output, /idle-prose \| sol \| 我无法执行该操作/);
   assert.match(output, /review-prose \| sol \| 受阻：无法签发放行结论/);

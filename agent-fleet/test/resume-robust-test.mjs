@@ -1003,7 +1003,7 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     delete rvEnv.FLEET_SLOT_RUN_ID;
     const go = (args, input = '') => spawnSync(join(root, 'bin/fleet-go'), args, { env: rvEnv, input, encoding: 'utf8', timeout: 30000 });
 
-    // 先建原单（GPT Terra 普通改动）
+    // 先建原单（GPT Astra 普通改动）
     const mk = go(['new', 'mk-l1-strip', '--to', 'gpt', '--on', 'local', '--local-reason', 'test', '--goal', '整理冗余配置', '--body', '-', '--no-launch'],
       `动作: 改代码\n## 入口\n仓库: ${rvRepo}\n## 正文\n只整理一个本地工具函数。\n## 许愿目标\n希望：工具函数耗时降到现在的 1/2，先测基线。\n验收：实测耗时达标且单测全过。\n`);
     assert.equal(mk.status, 0, mk.stderr);

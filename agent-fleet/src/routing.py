@@ -31,7 +31,6 @@ CANDIDATES = {
     'agy-neon': {'label': 'Gemini Neon（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-4-neon-high', 'channel': 'gemini-sub'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
-    'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
     'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
     'neon-kollab': {'label': 'Gemini Neon（Kollab）', 'vendor': 'google', 'to': 'gemini', 'model': 'kollab-gateway-neon', 'channel': 'kollab-gateway', 'effort': 'xhigh'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
@@ -89,8 +88,8 @@ def identity(meta):
     to = (meta or {}).get('to')
     if to in ('gpt', 'openai'):
         tier = meta.get('tier')
-        if tier not in ('terra', 'sol', 'astra'):
-            tier = 'astra' if meta.get('astra') else 'sol' if meta.get('sol') else 'terra'
+        if tier not in ('sol', 'astra'):
+            tier = 'astra' if meta.get('astra') else 'sol'
         return tier
     if to == 'claude':
         tier = str(meta.get('tier') or 'sonnet')

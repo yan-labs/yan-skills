@@ -75,10 +75,11 @@ export function executorOf(model = '', resolved = '') {
   const m = `${model} ${resolved}`;
   if (/^(?:kollab-gateway|apily)-research/.test(m)) return 'grok-api';
   if (/^(?:kollab-gateway|apily)-gpt/.test(m)) return 'openai-api';
-  if (/terra/.test(m)) return 'terra';
   if (/luna/.test(m)) return 'luna';
   if (/astra/.test(m)) return 'astra';
   if (/sol/.test(m)) return 'sol';
+  const legacyGpt = /\bgpt-[\d.]+-([a-z]+)\b/i.exec(m);
+  if (legacyGpt) return legacyGpt[1].toLowerCase();
   if (/^(?:(?:apily|kollab-gateway)-)?deepseek(?:[-.\s]|$)/i.test(m)) return 'deepseek';
   if (/^gemini-app:/.test(m)) return 'gemini-app';
   if (/^agy(?::|\s|$)/.test(m)) return 'gemini-sub';

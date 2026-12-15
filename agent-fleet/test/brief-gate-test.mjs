@@ -522,7 +522,7 @@ try {
     assert.doesNotMatch(lifted.stderr, /指令冲突/);
   });
 
-  test('已移除旧拒做换档拦截：拒做/零工具后新会话重派、提思考档、Terra→Sol 升档与改派 Neon/Claude 均不再被门禁拦下', () => {
+  test('已移除旧拒做换档拦截：拒做/零工具后新会话重派、提思考档、Astra→Sol 升档与改派 Neon/Claude 均不再被门禁拦下', () => {
     const ledger = join(scratch, 'refusal-ledger.jsonl');
     const fakeBin = join(scratch, 'refusal-fake-bin');
     const captured = join(scratch, 'refusal-fleet-args.json');
@@ -530,26 +530,26 @@ try {
     writeFileSync(join(fakeBin, 'fleet'), `#!/usr/bin/env node\nimport { writeFileSync } from 'node:fs';\nif (process.argv[2] === 'status') { console.log('[]'); process.exit(0); }\nwriteFileSync(${JSON.stringify(captured)}, JSON.stringify(process.argv.slice(2)));\n`);
     chmodSync(join(fakeBin, 'fleet'), 0o755);
     const lextra = { AGENT_FLEET_LEDGER: ledger };
-    const made = go(['new', 'ref-terra', '--to', 'gpt', '--terra', '--auth', 'local-commit', '--goal', '清理过期缓存', '--body', '-', '--no-launch'],
+    const made = go(['new', 'ref-astra', '--to', 'gpt', '--astra', '--auth', 'local-commit', '--goal', '清理过期缓存', '--body', '-', '--no-launch'],
       '动作: 改代码 / 本地提交\n' + entry + '分支: feat/clean\n' + goodWish, lextra);
     assert.equal(made.status, 0, made.stderr);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
-    const terraMeta = JSON.parse(readFileSync(join(dir, 'ref-terra.brief.json'), 'utf8'));
+    const astraMeta = JSON.parse(readFileSync(join(dir, 'ref-astra.brief.json'), 'utf8'));
     writeFileSync(ledger, [
-      { runId: 'run-ref-1', taskId: terraMeta.task_id, name: 'ref-terra', startedAt: '2026-12-06T01:00:00Z', failureReason: 'refusal' },
-      { runId: 'run-ref-2', taskId: terraMeta.task_id, name: 'ref-terra', startedAt: '2026-12-06T01:10:00Z', route: 'gpt-6.1-terra', toolCalls: 0, verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: '我无法执行此请求' },
+      { runId: 'run-ref-1', taskId: astraMeta.task_id, name: 'ref-astra', startedAt: '2026-12-06T01:00:00Z', failureReason: 'refusal' },
+      { runId: 'run-ref-2', taskId: astraMeta.task_id, name: 'ref-astra', startedAt: '2026-12-06T01:10:00Z', route: 'gpt-6.3-astra', toolCalls: 0, verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: '我无法执行此请求' },
     ].map(JSON.stringify).join('\n') + '\n');
     for (const [label, argv] of [
-      ['提思考档 --xhigh 新会话重派', ['new', 'ref-terra-xhigh', '--rework-of', 'ref-terra', '--to', 'gpt', '--terra', '--xhigh', '--goal', '提高思考档位重试', '--dry-run']],
-      ['Terra 升 Sol 新会话重派', ['new', 'ref-terra-sol', '--rework-of', 'ref-terra', '--to', 'gpt', '--sol', '--goal', '升 Sol 新会话重试', '--dry-run']],
-      ['Sol 提思考档 --xhigh 重派', ['new', 'ref-sol-xhigh', '--rework-of', 'ref-terra', '--to', 'gpt', '--sol', '--xhigh', '--goal', 'Sol xhigh 重试', '--dry-run']],
-      ['改派 Neon', ['new', 'ref-terra-neon', '--rework-of', 'ref-terra', '--to', 'gemini', '--model', 'apily-neon', '--goal', '改派 Neon', '--dry-run']],
-      ['改派 Claude Sonnet', ['new', 'ref-terra-claude', '--rework-of', 'ref-terra', '--to', 'claude', '--tier', 'sonnet', '--goal', '改派 Sonnet', '--dry-run']],
+      ['提思考档 --xhigh 新会话重派', ['new', 'ref-astra-xhigh', '--rework-of', 'ref-astra', '--to', 'gpt', '--astra', '--xhigh', '--goal', '提高思考档位重试', '--dry-run']],
+      ['Astra 升 Sol 新会话重派', ['new', 'ref-astra-sol', '--rework-of', 'ref-astra', '--to', 'gpt', '--sol', '--goal', '升 Sol 新会话重试', '--dry-run']],
+      ['Sol 提思考档 --xhigh 重派', ['new', 'ref-sol-xhigh', '--rework-of', 'ref-astra', '--to', 'gpt', '--sol', '--xhigh', '--goal', 'Sol xhigh 重试', '--dry-run']],
+      ['改派 Neon', ['new', 'ref-astra-neon', '--rework-of', 'ref-astra', '--to', 'gemini', '--model', 'apily-neon', '--goal', '改派 Neon', '--dry-run']],
+      ['改派 Claude Sonnet', ['new', 'ref-astra-claude', '--rework-of', 'ref-astra', '--to', 'claude', '--tier', 'sonnet', '--goal', '改派 Sonnet', '--dry-run']],
     ]) {
       const r = go(argv, '', lextra);
       assert.equal(r.status, 0, label + ': ' + r.stderr);
     }
-    const relaunchSol = go(['relaunch', 'ref-terra', '--sol', '--xhigh'], '', { ...lextra, PATH: `${fakeBin}:${env.PATH}` });
+    const relaunchSol = go(['relaunch', 'ref-astra', '--sol', '--xhigh'], '', { ...lextra, PATH: `${fakeBin}:${env.PATH}` });
     assert.equal(relaunchSol.status, 0, relaunchSol.stderr);
     const relaunchArgs = JSON.parse(readFileSync(captured, 'utf8'));
     assert.equal(relaunchArgs[0], 'code');

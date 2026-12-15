@@ -216,7 +216,7 @@ exit 1
   // 6. order.py + order-hook.mjs + mini.py 守护：
   // (a) 所有路由在无结构化 failureSignal 时，喂全量毒化 text → 均拒记、调遣令原封不动
   resetOrder();
-  for (const route of ['agy', 'gpt-6.1-terra', 'openai-gpt-terra', 'claude-sonnet', 'grok-cli:grok-4.7', 'kollab-gateway-copy', 'kollab-gateway-research']) {
+  for (const route of ['agy', 'gpt-6.2-sol', 'openai-gpt-sol', 'claude-sonnet', 'grok-cli:grok-4.7', 'kollab-gateway-copy', 'kollab-gateway-research']) {
     const res = spawnSync('python3', [join(root, 'src/order.py'), 'auto'], {
       encoding: 'utf8',
       input: JSON.stringify({ runId: `g-${route}`, name: 'guard', route, text: POISON }),
@@ -291,7 +291,7 @@ mini.record_quota_order({'id': 'g2', 'name': 'guard'}, {'verdict': 'fail', 'stat
   }
   const budgetPoison = '说明：正文提到 budget、预算、insufficient balance、monthly usage 和 monthly limit';
   const budgetOkRec = {
-    detach: true, runId: 'guard-budget-ok', name: 'guard-budget-ok', model: 'gpt-6.1-terra', route: 'gpt-6.1-terra',
+    detach: true, runId: 'guard-budget-ok', name: 'guard-budget-ok', model: 'gpt-6.2-sol', route: 'gpt-6.2-sol',
     status: 'done', verdict: 'ok', exitCode: 0,
     startedAt: '2026-12-01T10:05:00Z', finishedAt: '2026-12-01T10:06:00Z',
     stderr: budgetPoison, brief: { verdict: 'ok', result: budgetPoison },
