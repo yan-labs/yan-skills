@@ -76,6 +76,7 @@ PRODUCTS = {'gpt': 'Codex', 'claude': 'Claude', 'openai': 'OpenAI',
             'grok': 'Grok', 'gemini': 'Gemini', 'gemini-app': 'Gemini-App', 'jev': 'JEV'}
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
 PROJECT_WRITE_AUTH = frozenset({'local', 'local-commit', 'deploy-test', 'deploy-prod'})
+READONLY_AUTH = frozenset({'review', 'readonly-web'})
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
 # 已弃用兼容列表：--pitfalls 块已精简不再渲染，仅保留 shared-tree 提示与参数兼容校验。
@@ -245,14 +246,29 @@ def normalize_auth_list(auth, notify=False):
     return ordered
 
 
+def is_readonly_action(action):
+    """动作仅包含只读时返回 True（空动作或含写/提交/推送/部署/付费等均返回 False）。"""
+    actions = parse_actions(action or '')
+    return bool(actions) and {a.lower() for a in actions} <= {'只读', 'read', 'readonly'}
+
+
+def effective_authorization(auth, *, review=False, action='', deploy_target=None, notify=False):
+    """单一真源：同时计算有效授权、是否允许项目写入与有效部署目标。
+    所有渲染（授权块、部署目标、可写路径、允许范围）和元数据均由此函数派生。"""
+    readonly_mode = bool(review) or is_readonly_action(action)
+    normalized = normalize_auth_list(auth or [], notify=(notify and not readonly_mode))
+    if readonly_mode:
+        effective = [a for a in normalized if a in READONLY_AUTH] or ['review']
+    else:
+        effective = normalized
+    can_write = any(a in PROJECT_WRITE_AUTH for a in effective)
+    effective_target = deploy_target if deploy_tier(effective) else None
+    return effective, can_write, effective_target
+
+
 def allows_project_writes(auth, *, review=False, action=''):
     """有效授权是否包含项目/仓库写入权；review、readonly-web、单独 paid、--review 或动作仅只读均不含项目写权。"""
-    if review:
-        return False
-    if set(parse_actions(action or '')) == {'只读'}:
-        return False
-    normalized = normalize_auth_list(auth or [])
-    return any(a in PROJECT_WRITE_AUTH for a in normalized)
+    return effective_authorization(auth, review=review, action=action)[1]
 
 
 def strip_entry_writes(text):
@@ -262,22 +278,111 @@ def strip_entry_writes(text):
         body = re.sub(r'\n{3,}', '\n\n', body).strip()
         if not body:
             return ''
-        return '## 入口\n' + body + '\n'
+        tail = '\n\n' if match.group(0).endswith('\n\n') else '\n'
+        return '## 入口\n' + body + tail
     updated = re.sub(r'^## 入口[ \t]*\n([\s\S]*?)(?=^## |\Z)', rewrite, text, count=1, flags=re.M)
     return re.sub(r'\n{3,}', '\n\n', updated)
 
 
-def strip_scope_project_writes(text, *, report, checkpoint, name):
-    """将 ## 允许范围 中的 允许写：收窄为仅保留本单报告、交接文件与本单临时目录。"""
-    allowed = list(dict.fromkeys(p for p in (report, checkpoint, f'/tmp/{name}/') if p))
-    def rewrite(match):
-        section = match.group(0)
-        readonly_match = re.search(r'^只读[ \t]*[:：][\s\S]*', section, re.M)
-        lines = ['## 允许范围', '允许写：', *('- ' + p for p in allowed)]
-        if readonly_match:
-            lines.append(readonly_match.group(0).rstrip())
-        return '\n'.join(lines) + '\n'
-    return re.sub(r'^## 允许范围[ \t]*\n[\s\S]*?(?=^## |\Z)', rewrite, text, count=1, flags=re.M)
+TOOL_SCOPE_RE = re.compile(
+    r'^## 允许范围[ \t]*\n允许写[ \t]*[:：][^\n]*\n[\s\S]*?(?=^## |^另行授权事项[ \t]*[:：]|\Z)',
+    re.M,
+)
+TOOL_SUFFIX_START_RE = re.compile(
+    r'^## (?:开工前先看|产物要求|允许范围|验收与报告)[ \t]*$|^另行授权事项[ \t]*[:：]',
+    re.M,
+)
+LEGACY_AUTH_HEAD_RE = re.compile(r'^## 授权(?:覆盖|与边界)[ \t]*\n', re.M)
+LEGACY_AUTH_BLOCK_RE = re.compile(
+    r'(^## 授权(?:覆盖|与边界)[ \t]*\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)',
+    re.M | re.S,
+)
+
+
+def find_body_span(text, meta):
+    """在 brief 中定位 meta['body_text'] 对应的精确起止位置；缺失或不唯一返回 None。"""
+    old = meta.get('body_text')
+    if not old:
+        return None
+    if text.count(old) == 1:
+        start = text.index(old)
+        return start, start + len(old)
+    candidates = []
+    pos = 0
+    while True:
+        idx = text.find(old, pos)
+        if idx < 0:
+            break
+        before = text[:idx]
+        after = text[idx + len(old):]
+        standalone_before = idx == 0 or before.endswith('\n\n')
+        standalone_after = after == '' or after == '\n' or after.startswith('\n\n')
+        if standalone_before and standalone_after:
+            candidates.append((idx, idx + len(old)))
+        pos = idx + 1
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def replace_body_span(text, body_span, new_body):
+    """用 new_body（已 strip）替换 brief 中的正文区间，保持前后空行整洁。"""
+    start, end = body_span
+    prefix, suffix = text[:start], text[end:]
+    if new_body:
+        return prefix + new_body + suffix
+    if suffix.strip():
+        return prefix.rstrip('\n') + '\n\n' + suffix.lstrip('\n')
+    return prefix.rstrip('\n') + '\n'
+
+
+def insert_entry_when_body_empty(text, entry_text):
+    """当正文曾仅含自动入口并在只读收窄时清空、恢复可写后需插回 ## 入口 时，插在工具后缀之前。"""
+    entry_text = entry_text.strip()
+    if not entry_text:
+        return text
+    m = TOOL_SUFFIX_START_RE.search(text)
+    if m:
+        before = text[:m.start()].rstrip('\n')
+        after = text[m.start():]
+        return before + '\n\n' + entry_text + '\n\n' + after
+    return text.rstrip('\n') + '\n\n' + entry_text + '\n'
+
+
+def rewrite_tool_scope_section(text, *, body_span, report, checkpoint, name, writes=()):
+    """只更新工具生成的 ## 允许范围（位于正文之后且以「允许写：」开头），绝不碰正文自带同名标题。"""
+    allowed = list(dict.fromkeys(p for p in (report, checkpoint, f'/tmp/{name}/', *writes) if p))
+    start_from = body_span[1] if body_span else 0
+    matches = list(TOOL_SCOPE_RE.finditer(text, start_from))
+    if not matches:
+        return text
+    m = matches[-1]
+    section = m.group(0)
+    readonly_match = re.search(r'^只读[ \t]*[:：][\s\S]*', section, re.M)
+    lines = ['## 允许范围', '允许写：', *('- ' + p for p in allowed)]
+    if readonly_match:
+        lines.append(readonly_match.group(0).rstrip())
+    tail = '\n\n' if section.endswith('\n\n') else '\n'
+    return text[:m.start()] + '\n'.join(lines) + tail + text[m.end():]
+
+
+def replace_tool_auth_section(text, *, body_span, compact_block, effective_auth, values, target, project):
+    """只替换工具生成区域的授权块（位于正文之前），绝不误改正文自带的同名「## 授权与边界」。"""
+    limit = body_span[0] if body_span else len(text)
+    prefix, rest = text[:limit], text[limit:]
+    current = MACHINE_CURRENT_SECTION.search(prefix)
+    search_start = current.end() if current else 0
+    legacy_m = LEGACY_AUTH_HEAD_RE.search(prefix, search_start)
+    compact_m = COMPACT_AUTH_RE.search(prefix, search_start)
+    if legacy_m and (not compact_m or legacy_m.start() < compact_m.start()):
+        rendered_auth = '\n'.join(auth_block(a, values) for a in effective_auth)
+        target_note = deploy_target_note(target, project)
+        block_m = LEGACY_AUTH_BLOCK_RE.search(prefix, legacy_m.start())
+        if block_m:
+            label = ('授权块：' + ','.join(effective_auth) + '\n') if not strict_dispatch() else ''
+            replacement = block_m.group(1) + label + rendered_auth + target_note + '\n'
+            prefix = prefix[:block_m.start()] + replacement + prefix[block_m.end():]
+    elif compact_m:
+        prefix = prefix[:compact_m.start()] + compact_block + prefix[compact_m.end():]
+    return prefix + rest
 
 
 def sync_entry_writes(body, auth, writes, project, report, *, review=False, action='', strict=False):
@@ -289,20 +394,65 @@ def sync_entry_writes(body, auth, writes, project, report, *, review=False, acti
     return strip_entry_writes(body)
 
 
-def strip_project_writes_from_brief(text, meta, *, report, checkpoint, name):
-    """授权收窄为非项目可写后，一并清除 brief 正文、允许范围与元数据中的旧项目可写路径。"""
-    old_writes = set(meta.get('writes') or [])
-    text = strip_entry_writes(text)
-    text = strip_scope_project_writes(text, report=report, checkpoint=checkpoint, name=name)
-    if meta.get('body_text'):
-        meta['body_text'] = strip_entry_writes(meta['body_text']).strip()
-    meta['writes'] = []
-    if meta.get('parameterPaths'):
-        meta['parameterPaths'] = [p for p in meta['parameterPaths'] if p not in old_writes]
+def sync_brief_writes_and_scope(text, meta, *, can_write, effective_action, report, checkpoint, name,
+                                configured_writes, configured_entry_writes):
+    """统一同步正文入口可写路径、工具允许范围段、body_text 快照及元数据中的可写路径。"""
+    body_span = find_body_span(text, meta)
+    if not can_write:
+        old_writes = set(meta.get('writes') or [])
+        if body_span:
+            body_slice = text[body_span[0]:body_span[1]]
+            new_body = strip_entry_writes(body_slice).strip()
+            if new_body != body_slice:
+                text = replace_body_span(text, body_span, new_body)
+                meta['body_text'] = new_body
+                body_span = find_body_span(text, meta)
+        else:
+            text = strip_entry_writes(text)
+            if meta.get('body_text'):
+                meta['body_text'] = strip_entry_writes(meta['body_text']).strip()
+        text = rewrite_tool_scope_section(
+            text, body_span=body_span, report=report, checkpoint=checkpoint, name=name, writes=(),
+        )
+        meta['writes'] = []
+        if meta.get('parameterPaths'):
+            meta['parameterPaths'] = [p for p in meta['parameterPaths'] if p not in old_writes]
+        if meta.get('object'):
+            meta['object']['writes'] = []
+            text = re.sub(r'^对象: .*$', lambda _: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
+        entry_source = text[body_span[0]:body_span[1]] if body_span else text
+        meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(entry_source)]))
+        return text
+
+    restored_writes = list(configured_writes)
+    entry_cap = list(configured_entry_writes) or list(configured_writes)
+    if body_span:
+        body_slice = text[body_span[0]:body_span[1]]
+        if entry_cap and not entry_write_paths(body_slice):
+            new_body = fill_entry_writes(body_slice, effective_action, entry_cap, meta.get('project'), report).strip()
+            if new_body != body_slice:
+                text = replace_body_span(text, body_span, new_body)
+                meta['body_text'] = new_body
+                body_span = find_body_span(text, meta)
+    elif entry_cap and meta.get('body_text') == '':
+        new_body = fill_entry_writes('', effective_action, entry_cap, meta.get('project'), report).strip()
+        if new_body:
+            text = insert_entry_when_body_empty(text, new_body)
+            meta['body_text'] = new_body
+            body_span = find_body_span(text, meta)
+    text = rewrite_tool_scope_section(
+        text, body_span=body_span, report=report, checkpoint=checkpoint, name=name, writes=restored_writes,
+    )
+    meta['writes'] = restored_writes
+    if restored_writes:
+        meta['parameterPaths'] = list(dict.fromkeys([*(meta.get('parameterPaths') or []), *restored_writes]))
+    entry_source = text[body_span[0]:body_span[1]] if body_span else text
+    cur_entry_writes = entry_write_paths(entry_source)
     if meta.get('object'):
-        meta['object']['writes'] = []
+        effective_obj_writes = [p for p in report_writes([*restored_writes, *cur_entry_writes], report) if p != report]
+        meta['object']['writes'] = effective_obj_writes
         text = re.sub(r'^对象: .*$', lambda _: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
-    meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(text)]))
+    meta['paths'] = list(dict.fromkeys([*(meta.get('parameterPaths') or []), *entry_paths(entry_source)]))
     return text
 
 
@@ -403,30 +553,32 @@ def brief_rule_line(name='', *, checkpoint='', orchestrator=False, is_review=Fal
 
 
 def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_target=None,
-                        action='', orchestrator=False, is_review=False, worktree_note='',
-                        shared_tree=False, location='local'):
-    auth = normalize_auth_list(auth or [])
-    has_project_write = allows_project_writes(auth, review=is_review, action=action)
+                        action='', orchestrator=False, is_review=False, review_readonly=None,
+                        worktree_note='', shared_tree=False, location='local'):
+    review_flag = is_review if review_readonly is None else review_readonly
+    effective_auth, has_project_write, effective_target = effective_authorization(
+        auth, review=review_flag, action=action, deploy_target=deploy_target,
+    )
     values = {
         'NAME': name,
         'REPORT': report,
         'CHECKPOINT': checkpoint,
-        'MERGE_BRANCH': deploy_merge_branch(deploy_target, project),
+        'MERGE_BRANCH': deploy_merge_branch(effective_target, project),
         'HAS_PROJECT_WRITE': has_project_write,
         'LOCATION': location,
     }
-    auth_rendered = [auth_block(a, values) for a in auth]
+    auth_rendered = [auth_block(a, values) for a in effective_auth]
     auth_joined = '\n'.join(auth_rendered)
-    auth_label_prefix = ('授权块：' + ','.join(auth)) if ('deploy-test' in auth or 'deploy-prod' in auth) else ''
-    push_note = '允许动作行要求的分支推送。' if (not strict_dispatch() and 'local-commit' in auth and '推送' in (action or '')) else ''
-    readonly_review_hint = (not is_review) and ('review' in auth)
+    auth_label_prefix = ('授权块：' + ','.join(effective_auth)) if ('deploy-test' in effective_auth or 'deploy-prod' in effective_auth) else ''
+    push_note = '允许动作行要求的分支推送。' if (not strict_dispatch() and 'local-commit' in effective_auth and '推送' in (action or '')) else ''
+    readonly_review_hint = (not is_review) and ('review' in effective_auth)
     rule_line = brief_rule_line(
         name=name, checkpoint=checkpoint, orchestrator=orchestrator,
         is_review=is_review, readonly_review_hint=readonly_review_hint,
         worktree_note=worktree_note, shared_tree=shared_tree, location=location,
     )
     section = '\n'.join(part for part in (auth_label_prefix, auth_joined, push_note, rule_line) if part)
-    return section + deploy_target_note(deploy_target, project), values, rule_line
+    return section + deploy_target_note(effective_target, project), values, rule_line
 
 
 def stage_brief_text(name, location='local'):
@@ -490,7 +642,7 @@ def desktop_report(meta, text, attempt):
     for src, dst in [(old.with_suffix('.checkpoint.md'), new.with_suffix('.checkpoint.md')), (old, new)]:
         text = text.replace(str(src), str(dst))
         for fields in (meta, meta.get('object') or {}):
-            for key in ('paths', 'writes', 'parameterPaths'):
+            for key in ('paths', 'writes', 'parameterPaths', 'configured_writes', 'configured_entry_writes'):
                 if key in fields:
                     fields[key] = [str(dst) if v == str(src) else v for v in fields[key]]
     meta['report'] = str(new)
@@ -583,7 +735,11 @@ def rewrite_worktree(text, meta, wt, location):
         lines = text.splitlines(keepends=True)
         idx = min(3, len(lines))
         text = ''.join(lines[:idx]) + '\n' + wt_line + '\n' + ''.join(lines[idx:])
-    is_readonly = bool(meta.get('review')) or (meta.get('auth') == ['review'])
+    is_readonly = not allows_project_writes(
+        meta.get('auth') or (),
+        review=bool(meta.get('review')),
+        action=' / '.join(meta.get('actions') or ()),
+    )
     if not is_readonly:
         task_name = meta.get('name') or wt.get('task') or ''
         prune_hint = f'`fleet-go worktree prune {shlex.quote(task_name)}`（或 ' if task_name else ''
@@ -597,8 +753,9 @@ def rewrite_worktree(text, meta, wt, location):
         for alias in aliases:
             if value == alias or value.startswith(alias + '/'): return target + value[len(alias):]
         return value
-    for key in ('paths', 'writes', 'parameterPaths'):
-        meta[key] = [mapped(v) for v in meta.get(key, [])]
+    for key in ('paths', 'writes', 'parameterPaths', 'configured_writes', 'configured_entry_writes'):
+        if key in meta:
+            meta[key] = [mapped(v) for v in meta.get(key, [])]
     if not meta.get('object'):
         meta['object'] = {'repo': target, 'writes': list(meta.get('writes', [])), 'environment': '', 'question': ''}
     if meta.get('object'):
@@ -1371,7 +1528,7 @@ def entry_paths(text):
 
 
 def fill_entry_writes(body, action, writes, project, report):
-    if set(parse_actions(action)) == {'只读'}:
+    if is_readonly_action(action):
         return body
     repo = entry_repo(body)
     paths = ', '.join(writes or [repo or str(project or Path(report).parent)])
@@ -1384,7 +1541,8 @@ def fill_entry_writes(body, action, writes, project, report):
     entry = body[header.start():stop]
     if entry_write_paths(entry):
         return body
-    return body[:stop].rstrip() + f'\n可写路径: {paths}\n' + body[stop:]
+    sep = '\n\n' if body[stop:] else '\n'
+    return body[:stop].rstrip() + f'\n可写路径: {paths}{sep}' + body[stop:]
 
 
 def refresh_body(path, meta, text):
@@ -1393,32 +1551,94 @@ def refresh_body(path, meta, text):
     body_path = Path(meta['body']) if meta.get('body') else (path.with_name(path.name[:-len('.brief.md')] + '.body.md') if legacy else None)
     if not body_path or not body_path.is_file():
         return text
-    body = body_path.read_text().strip()
-    effective_auth = meta.get('auth') or ['local']
-    effective_action = declared_action(body) or declared_action(text)
-    can_write = allows_project_writes(effective_auth, review=bool(meta.get('review')), action=effective_action)
+    raw_body = body_path.read_text().strip()
+    if meta.get('amended_action') and re.search(r'^动作[ \t]*[:：]', raw_body, re.M):
+        raw_body = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + meta['amended_action'], raw_body, count=1, flags=re.M)
+    old = meta.get('body_text')
+    body_span = find_body_span(text, meta)
+    outer_text = (text[:body_span[0]] + text[body_span[1]:]) if body_span else text
+    effective_action = declared_action(outer_text) or declared_action(raw_body)
+    base_auth = list(meta['configured_auth']) if 'configured_auth' in meta else list(meta.get('auth') or ['local'])
+    base_target = meta['configured_deploy_target'] if 'configured_deploy_target' in meta else meta.get('deploy_target')
+    configured_writes = list(meta['configured_writes']) if 'configured_writes' in meta else list(meta.get('writes') or [])
+    configured_entry_writes = (
+        list(meta['configured_entry_writes'])
+        if 'configured_entry_writes' in meta
+        else (entry_write_paths(old or '') or list((meta.get('object') or {}).get('writes') or []))
+    )
+    effective_auth, can_write, effective_target = effective_authorization(
+        base_auth,
+        review=bool(meta.get('review')),
+        action=effective_action,
+        deploy_target=base_target,
+    )
+    write_cap = configured_writes or configured_entry_writes
+    body = raw_body
     if meta.get('report'):
         body = narrow_report_entry(body, meta['report'])
         if not legacy:
             body = sync_entry_writes(
-                body, effective_auth, meta.get('writes'), meta.get('project'), meta['report'],
+                body, effective_auth, write_cap, meta.get('project'), meta['report'],
                 review=bool(meta.get('review')), action=effective_action, strict=strict_dispatch(),
             ).strip()
-    old = meta.get('body_text')
+    body = normalize_actions(body)
     if legacy and body_path.stat().st_mtime <= path.stat().st_mtime:
         return text
-    if body == old:
+    auth_changed = (
+        effective_auth != list(meta.get('auth') or [])
+        or effective_target != meta.get('deploy_target')
+    )
+    if body == old and not auth_changed:
         return text
-    if not old or text.count(old) != 1:
-        raise ValueError(f'{body_path} 比 brief 新，但无法自动换进 {path}（旧任务没记录正文快照，或 brief 已被 worktree 改写）。\n'
-                         f'要用新正文：fleet-go new <新名字> ... --body {shlex.quote(str(body_path))}\n'
-                         f'确认沿用当前 brief：fleet-go relaunch {shlex.quote(str(path))} --keep-brief')
-    text = text.replace(old, body, 1)
+    task_name = meta.get('name') or path.name[:-len('.brief.md')]
+    if auth_changed:
+        require_deploy_target(effective_auth, effective_target, meta.get('project'), relaunch_name=task_name)
+    if body != old:
+        if not old or not body_span:
+            raise ValueError(f'{body_path} 比 brief 新，但无法自动换进 {path}（旧任务没记录正文快照，或 brief 已被 worktree 改写）。\n'
+                             f'要用新正文：fleet-go new <新名字> ... --body {shlex.quote(str(body_path))}\n'
+                             f'确认沿用当前 brief：fleet-go relaunch {shlex.quote(str(path))} --keep-brief')
+        text = replace_body_span(text, body_span, body)
+        meta['body_text'] = body
+        body_span = find_body_span(text, meta)
+    report = meta.get('report') or str(path.with_name(path.name.replace('.brief.md', '.md')))
+    checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
+    if auth_changed:
+        is_review_role = bool(meta.get('review') or meta.get('for') or (meta.get('type') or '').lower() == 'review')
+        location = meta.get('on') or 'local'
+        worktree_note = '合回推送后清本单worktree与分支，未合写明释放条件' if (meta.get('worktree') and can_write and not is_review_role) else ''
+        shared_tree = bool(not meta.get('worktree') and not is_review_role and can_write)
+        compact_block, values, _ = render_auth_section(
+            effective_auth, name=task_name, report=report, checkpoint=checkpoint,
+            project=meta.get('project'), deploy_target=effective_target, action=effective_action,
+            orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
+            review_readonly=bool(meta.get('review')), worktree_note=worktree_note,
+            shared_tree=shared_tree, location=location,
+        )
+        text = replace_tool_auth_section(
+            text, body_span=body_span, compact_block=compact_block,
+            effective_auth=effective_auth, values=values, target=effective_target,
+            project=meta.get('project'),
+        )
+        meta['auth'] = list(effective_auth)
+        meta['deploy_target'] = effective_target
+        meta['configured_auth'] = list(base_auth)
+        meta['configured_deploy_target'] = base_target
+        meta['configured_writes'] = list(configured_writes)
+        meta['configured_entry_writes'] = list(configured_entry_writes)
+        text = sync_brief_writes_and_scope(
+            text, meta, can_write=can_write, effective_action=effective_action,
+            report=report, checkpoint=checkpoint, name=task_name,
+            configured_writes=configured_writes, configured_entry_writes=configured_entry_writes,
+        )
+        body = meta.get('body_text', body)
     repo = re.search(r'^仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', body, re.M)
+    entry_writes = entry_write_paths(body) if can_write else []
+    if can_write and entry_writes:
+        meta['configured_entry_writes'] = report_writes(entry_writes, report)
     if meta.get('object') or repo:
-        entry_writes = entry_write_paths(body) if can_write else []
         previous = meta.get('object') or {}
-        effective_writes = report_writes([*meta.get('writes', []), *entry_writes], meta.get('report') or str(path.with_name(path.name.replace('.brief.md', '.md')))) if can_write else []
+        effective_writes = [p for p in report_writes([*meta.get('writes', []), *entry_writes], report) if p != report] if can_write else []
         meta['object'] = {**previous, 'repo': repo.group(1).strip('`') if repo else '', 'writes': effective_writes,
                           'environment': previous.get('environment', ''), 'question': previous.get('question', '')}
         text = re.sub(r'^对象: .*$', lambda m: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
@@ -2093,8 +2313,9 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
             old = mini.local_path(existing['path']) if meta.get('worktree_location') == 'mini' else existing['path']
             repo = mini.local_path(existing['repo']) if meta.get('worktree_location') == 'mini' else existing['repo']
             text = text.replace(old, repo)
-            for key in ('paths', 'writes', 'parameterPaths'):
-                meta[key] = [repo + v[len(old):] if v == old or v.startswith(old + '/') else v for v in meta.get(key, [])]
+            for key in ('paths', 'writes', 'parameterPaths', 'configured_writes', 'configured_entry_writes'):
+                if key in meta:
+                    meta[key] = [repo + v[len(old):] if v == old or v.startswith(old + '/') else v for v in meta.get(key, [])]
             meta['object']['repo'] = repo
             meta['object']['writes'] = [repo + v[len(old):] if v == old or v.startswith(old + '/') else v for v in meta['object']['writes']]
             meta.pop('worktree')
@@ -2519,24 +2740,51 @@ def amend(args):
     """保留修订正文，按需插话或停止本次 run 后通过 relaunch 重启。"""
     path, meta = locate(args.name)
     args.name = meta.get('name') or path.name[:-len('.brief.md')]
-    previous_auth = meta.get('auth') or ['local']
-    auth = previous_auth
-    target = meta.get('deploy_target')
+    original_raw = path.read_text()
+    prev_configured_auth = list(meta['configured_auth']) if 'configured_auth' in meta else list(meta.get('auth') or ['local'])
+    prev_configured_target = meta['configured_deploy_target'] if 'configured_deploy_target' in meta else meta.get('deploy_target')
+    prev_configured_writes = list(meta['configured_writes']) if 'configured_writes' in meta else list(meta.get('writes') or [])
+    prev_configured_entry_writes = (
+        list(meta['configured_entry_writes'])
+        if 'configured_entry_writes' in meta
+        else (entry_write_paths(meta.get('body_text') or '') or list((meta.get('object') or {}).get('writes') or []))
+    )
+    msg_action = declared_action(args.message)
+    effective_action = (
+        args.task_action if args.task_action is not None
+        else msg_action if msg_action
+        else declared_action(original_raw)
+    )
     if args.auth is not None:
-        auth = args.auth.split(',')
-        bad_auth = [a for a in auth if a not in AUTH]
+        raw_auth = args.auth.split(',')
+        bad_auth = [a for a in raw_auth if a not in AUTH]
         if bad_auth:
-            suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
+            suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in AUTH)) or 'local'
             hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
             raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-        auth = normalize_auth_list(auth, notify=True)
-        if deploy_tier(auth) != deploy_tier(previous_auth):
-            target = None
+        normalized_req = normalize_auth_list(raw_auth)
+        candidate_target = prev_configured_target if deploy_tier(normalized_req) == deploy_tier(prev_configured_auth) else None
+    else:
+        raw_auth = prev_configured_auth
+        candidate_target = prev_configured_target
     if args.deploy_target is not None:
-        target = args.deploy_target
-    if args.auth is not None and not deploy_tier(auth):
-        target = None
-    if args.auth is not None or args.deploy_target is not None or args.restart:
+        candidate_target = args.deploy_target
+    if args.auth is not None and not deploy_tier(normalize_auth_list(raw_auth)):
+        candidate_target = None
+    auth, can_write, target = effective_authorization(
+        raw_auth,
+        review=bool(meta.get('review')),
+        action=effective_action,
+        deploy_target=candidate_target,
+        notify=(args.auth is not None),
+    )
+    auth_or_action_changed = (
+        args.auth is not None
+        or args.deploy_target is not None
+        or args.task_action is not None
+        or bool(msg_action)
+    )
+    if auth_or_action_changed or args.restart:
         require_deploy_target(auth, target, meta.get('project'))
     originals = {p: p.read_bytes() for p in (path, path.with_suffix('.json'))}
     verdict = report_final(meta)
@@ -2608,53 +2856,68 @@ def amend(args):
     if c1 + c2:
         print(f'提示：检测到疑似密钥字面量（{c1 + c2} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     original = normalize_brief(original, meta['to'], meta.get('report'))
-    if args.auth is not None or args.deploy_target is not None or args.task_action is not None:
-        effective_action = args.task_action if args.task_action is not None else declared_action(original)
+    if auth_or_action_changed:
         checkpoint = str(Path(meta['report']).with_suffix('.checkpoint.md'))
         location = args.on or meta.get('on') or 'local'
         is_review_role = bool(meta.get('review') or meta.get('for') or (meta.get('type') or '').lower() == 'review')
-        can_write = allows_project_writes(auth, review=bool(meta.get('review')), action=effective_action)
         worktree_note = '合回推送后清本单worktree与分支，未合写明释放条件' if (meta.get('worktree') and can_write and not is_review_role) else ''
         shared_tree = bool(not meta.get('worktree') and not is_review_role and can_write)
-        if args.auth is not None or args.deploy_target is not None:
-            meta['deploy_target'] = target
-            compact_block, values, _ = render_auth_section(
-                auth, name=args.name, report=meta['report'], checkpoint=checkpoint,
-                project=meta.get('project'), deploy_target=target, action=effective_action,
-                orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
-                worktree_note=worktree_note, shared_tree=shared_tree, location=location,
-            )
-            if re.search(r'^## 授权(?:覆盖|与边界)\n', original, re.M):
-                rendered_auth = '\n'.join(auth_block(a, values) for a in auth)
-                target_note = deploy_target_note(target, meta.get('project'))
-                original = re.sub(
-                    r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)',
-                    lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + rendered_auth + target_note + '\n',
-                    original, count=1, flags=re.S,
+        body_span = find_body_span(original, meta)
+        compact_block, values, _ = render_auth_section(
+            auth, name=args.name, report=meta['report'], checkpoint=checkpoint,
+            project=meta.get('project'), deploy_target=target, action=effective_action,
+            orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
+            review_readonly=bool(meta.get('review')), worktree_note=worktree_note,
+            shared_tree=shared_tree, location=location,
+        )
+        original = replace_tool_auth_section(
+            original, body_span=body_span, compact_block=compact_block,
+            effective_auth=auth, values=values, target=target, project=meta.get('project'),
+        )
+        if args.task_action is not None:
+            body_span = find_body_span(original, meta)
+            limit = body_span[0] if body_span else len(original)
+            prefix, rest = original[:limit], original[limit:]
+            current = MACHINE_CURRENT_SECTION.search(prefix)
+            search_start = current.end() if current else 0
+            action_m = re.search(r'^动作[ \t]*[:：].*$', prefix[search_start:], re.M)
+            if action_m:
+                start = search_start + action_m.start()
+                end = search_start + action_m.end()
+                prefix = prefix[:start] + '动作: ' + args.task_action + prefix[end:]
+                original = prefix + rest
+            elif body_span and re.search(r'^动作[ \t]*[:：]', original[body_span[0]:body_span[1]], re.M):
+                body_slice = original[body_span[0]:body_span[1]]
+                new_body = normalize_actions(
+                    re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, body_slice, count=1, flags=re.M)
                 )
-            elif COMPACT_AUTH_RE.search(original):
-                original = COMPACT_AUTH_RE.sub(lambda _: compact_block, original, count=1)
-            if args.auth is not None:
-                meta['auth'] = auth
-        elif COMPACT_AUTH_RE.search(original):
-            compact_block, _, _ = render_auth_section(
-                auth, name=args.name, report=meta['report'], checkpoint=checkpoint,
-                project=meta.get('project'), deploy_target=target, action=effective_action,
-                orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
-                worktree_note=worktree_note, shared_tree=shared_tree, location=location,
-            )
-            original = COMPACT_AUTH_RE.sub(lambda _: compact_block, original, count=1)
-        if not can_write:
-            original = strip_project_writes_from_brief(
-                original, meta, report=meta['report'], checkpoint=checkpoint, name=args.name,
-            )
-    if args.task_action is not None:
-        if re.search(r'^动作[ \t]*[:：]', original, re.M):
-            original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
-        elif re.search(r'^## 授权(?:覆盖|与边界)', original, re.M):
-            original = re.sub(r'(^## 授权(?:覆盖|与边界))', r'动作: ' + args.task_action + r'\n\n\1', original, count=1, flags=re.M)
+                original = replace_body_span(original, body_span, new_body)
+                meta['body_text'] = new_body
+                meta['amended_action'] = args.task_action
+            else:
+                legacy_m = LEGACY_AUTH_HEAD_RE.search(prefix, search_start)
+                compact_m = COMPACT_AUTH_RE.search(prefix, search_start)
+                if legacy_m and (not compact_m or legacy_m.start() < compact_m.start()):
+                    prefix = prefix[:legacy_m.start()] + '动作: ' + args.task_action + '\n\n' + prefix[legacy_m.start():]
+                else:
+                    prefix = re.sub(r'(^REPORT:[^\n]*\n)', lambda m: m.group(1) + '动作: ' + args.task_action + '\n', prefix, count=1, flags=re.M)
+                original = prefix + rest
+        meta['auth'] = list(auth)
+        meta['deploy_target'] = target
+        if args.auth is not None:
+            meta['configured_auth'] = list(auth)
+            meta['configured_deploy_target'] = target
         else:
-            original = re.sub(r'(^REPORT:[^\n]*\n)', lambda m: m.group(1) + '动作: ' + args.task_action + '\n', original, count=1, flags=re.M)
+            meta['configured_auth'] = list(prev_configured_auth)
+            meta['configured_deploy_target'] = candidate_target if deploy_tier(prev_configured_auth) else None
+        meta['configured_writes'] = list(prev_configured_writes)
+        meta['configured_entry_writes'] = list(prev_configured_entry_writes)
+        original = sync_brief_writes_and_scope(
+            original, meta, can_write=can_write, effective_action=effective_action,
+            report=meta['report'], checkpoint=checkpoint, name=args.name,
+            configured_writes=prev_configured_writes,
+            configured_entry_writes=prev_configured_entry_writes,
+        )
     # 续做口径只保留一节「当前有效口径」：新口径整节覆盖旧口径，旧版本整份归档到 .brief.history.md。
     # 这样执行者只会读到一条最新口径，不会在叠加的补充和裁定之间猜哪条有效。
     # 节以固定的说明行收尾，覆盖时只换这一节，不碰后面的执行共识和授权正文。
@@ -3644,14 +3907,21 @@ def new(args, prepare=False):
         args.auth = scene_default(scenes, 'auth') or 'local'
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
-    auth = args.auth.split(',')
-    bad_auth = [a for a in auth if a not in AUTH]
+    raw_auth = args.auth.split(',')
+    bad_auth = [a for a in raw_auth if a not in AUTH]
     if bad_auth:
-        suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
+        suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in AUTH)) or 'local'
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
         raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-    auth = normalize_auth_list(auth, notify=True)
-    require_deploy_target(auth, args.deploy_target, project)
+    action = args.task_action or declared_action(body)
+    auth, can_write, deploy_target = effective_authorization(
+        raw_auth,
+        review=bool(args.review),
+        action=action,
+        deploy_target=args.deploy_target,
+        notify=True,
+    )
+    require_deploy_target(auth, deploy_target, project)
     scene_tier = None
     if args.to == 'gpt' and not (args.sol or args.astra or args.luna or args.max):
         tier = scene_default(scenes, 'tier')
@@ -3804,8 +4074,6 @@ def new(args, prepare=False):
         )
     report = str(Path(args.report).expanduser().absolute()) if args.report else str(folder / (args.name + '.md'))
     body = narrow_report_entry(body, report)
-    action = args.task_action or declared_action(body)
-    can_write = allows_project_writes(auth, review=bool(args.review), action=action)
     body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action, strict=strict_dispatch())
     warn_local_auth_action(auth, action.strip() or declared_action(body))
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
@@ -3830,8 +4098,9 @@ def new(args, prepare=False):
     header_text = f'归类：{classification}' + (f'；理由：{args.why}' if args.why else '') + f'\nREPORT: {report}'
     auth_section, values, rule_line = render_auth_section(
         auth, name=args.name, report=report, checkpoint=checkpoint, project=project,
-        deploy_target=args.deploy_target, action=action, orchestrator=orchestrator,
-        is_review=is_review, worktree_note=worktree_note, shared_tree=shared_tree, location=location,
+        deploy_target=deploy_target, action=action, orchestrator=orchestrator,
+        is_review=is_review, review_readonly=bool(args.review),
+        worktree_note=worktree_note, shared_tree=shared_tree, location=location,
     )
     parts = [header_text + '\n' + auth_section]
     review_part = review_context(args, stage_info)
@@ -3925,7 +4194,7 @@ def new(args, prepare=False):
         )
         raise ValueError('Mini 不可达；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     args.track_worktree = [str(Path(p).expanduser().resolve()) if not p.startswith('/') else p for p in args.track_worktree]
-    dispatch_gate(args, 'lint', lambda: checked(text, args.to, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=args.deploy_target,
+    dispatch_gate(args, 'lint', lambda: checked(text, args.to, location, True, args.to == 'gpt', args.no_lint, project, auth=auth, review=args.review, branch_check=args.worktree is None and not is_review, free_action=bool(args.task_action) or bool(retry), deploy_target=deploy_target,
                                                   sensitive_text='\n'.join(filter(None, [args.goal, args.task_action, body, *(content for _, _, content in scenes)]))))
     action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', body, re.M)
     actions = args.task_action or (action_match.group(1) if action_match else '')
@@ -3949,8 +4218,10 @@ def new(args, prepare=False):
             for_task_id = maker_meta.get('task_id')
         except (ValueError, OSError):
             for_task_id = None
+    configured_entry_writes = report_writes(entry_writes, report) if can_write else []
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
-            'auth': auth, 'deploy_target': args.deploy_target, 'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
+            'auth': auth, 'deploy_target': deploy_target, 'configured_auth': list(auth), 'configured_deploy_target': deploy_target,
+            'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
@@ -3959,8 +4230,8 @@ def new(args, prepare=False):
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID、前置流程状态；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
             'paths': list(dict.fromkeys([*parameter_paths, *([repo] if repo else []), *report_writes(entry_writes, report)])),
-            'writes': explicit_writes,
-            'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
+            'writes': explicit_writes, 'configured_writes': list(explicit_writes), 'configured_entry_writes': configured_entry_writes,
+            'body': body_file, 'body_text': normalize_actions(body.strip()), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}

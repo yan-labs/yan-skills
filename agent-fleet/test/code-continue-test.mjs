@@ -1177,6 +1177,20 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     assert(Object.hasOwn(payload.questions.deliverable.criteria, 'commit'), auth);
     assert.equal(decision.decision, 'continue', auth);
   }
+  // 外层精简只读授权优先于正文自带同名「## 授权与边界」，不得因正文复用旧模板而要求提交哈希。
+  const dupHeadingReadonlyBrief = [
+    '归类：Codex',
+    'REPORT: /tmp/dup-ro.md',
+    '只读授权（`review`）：项目文件保持原样；仅可写本单报告、交接文件与 `/tmp/dup-ro/`；禁 git 写入、部署、付费或任何远程写入。',
+    '禁转派；细则见 /tmp/operations.md',
+    '',
+    '## 授权与边界',
+    '允许在本地分支提交。',
+    '',
+    '## 验收',
+    '报告列出本地提交哈希。',
+  ].join('\n');
+  assert.deepEqual(continuationRules(completeReport, dupHeadingReadonlyBrief), []);
   const reportBefore = { head: 'same', files: 'same', report: 'old' };
   assert.equal(continuationProgress(reportBefore, { ...reportBefore, report: 'new' }).progress, false);
   assert.equal(continuationProgress({ ...reportBefore, observationCount: 1 }, { ...reportBefore, observationCount: 2 }).evidence, true);

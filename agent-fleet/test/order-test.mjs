@@ -68,19 +68,53 @@ await test('show:列出生效的令、当前优先;过期的令忽略并提示�
   reset();
 });
 
-await test('context 简版调遣令保留原因栏例外与精确到期时间', () => {
-  const custom = `# 调遣令\n\n| 执行者 | 状态 | 有效至 | 原因 |\n|---|---|---|---|\n` +
+await test('context 简版调遣令保留原因栏例外与精确到期时间，过期后隐藏', () => {
+  const taipeiMinute = iso => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(0, 16) + '+08:00';
+  const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const futureUntil = taipeiMinute(day(1));
+  const expiredUntil = taipeiMinute(day(-1));
+  const buildOrder = claudeUntil => `# 调遣令\n\n| 执行者 | 状态 | 有效至 | 原因 |\n|---|---|---|---|\n` +
     `| codex | 省着用 | 用户另说 | 额度不多，留给独立复核等重要单 |\n` +
-    `| claude-api | 停用 | 2027-01-01T08:00+08:00 | 自动：额度用完，每月 1 日重置 |\n` +
+    `| claude-api | 停用 | ${claudeUntil} | 自动：额度用完，每月 1 日重置 |\n` +
+    `| grok | 停用 | ${expiredUntil} | 自动：已到期应隐藏 |\n` +
     `| gemini-sub | 正常 | 用户另说 | agy Neon 默认/Carbon；12-17 17 点前别派 agy-sonnet/opus |\n` +
     `| 全局 | 正常 | 用户另说 | 每家在途默认 ≤6 |\n`;
-  writeFileSync(orderFile, custom);
+  writeFileSync(orderFile, buildOrder(futureUntil));
   const ctx = go(['context']);
   assert.equal(ctx.status, 0, ctx.stderr);
-  assert.match(ctx.stdout, /2027-01-01T08:00\+08:00/);
-  assert.match(ctx.stdout, /12-17 17 点前别派 agy-sonnet\/opus/);
-  assert.match(ctx.stdout, /独立复核等重要单/);
-  assert.match(ctx.stdout, /每家在途默认 ≤6/);
+  assert.match(ctx.stdout, new RegExp(`^- 停用 claude-api 有效至 ${escapeRe(futureUntil)}：自动：额度用完，每月 1 日重置$`, 'm'));
+  assert.match(ctx.stdout, /^- 省着用 codex：额度不多，留给独立复核等重要单$/m);
+  assert.match(ctx.stdout, /^- 正常 gemini-sub：agy Neon 默认\/Carbon；12-17 17 点前别派 agy-sonnet\/opus$/m);
+  assert.match(ctx.stdout, /^- 正常 全局：每家在途默认 ≤6$/m);
+  assert.doesNotMatch(ctx.stdout, /^- 停用 grok\b/m);
+  assert.doesNotMatch(ctx.stdout, /已到期应隐藏/);
+
+  // 停用令到期后在 context 简版中隐藏，不误匹配标题里的当前时间。
+  writeFileSync(orderFile, buildOrder(expiredUntil));
+  const expiredCtx = go(['context']);
+  assert.equal(expiredCtx.status, 0, expiredCtx.stderr);
+  assert.doesNotMatch(expiredCtx.stdout, /^- 停用 claude-api\b/m);
+
+  // 精确边界：到期前 1 秒命中对应执行者行，到期整点（即使标题当前时间相同）与到期后 1 分钟均隐藏。
+  writeFileSync(orderFile, buildOrder(futureUntil));
+  const boundary = sh('python3', ['-I', '-c', `import datetime, json, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(join(root, 'src'))})
+import order
+p = Path(${JSON.stringify(orderFile)})
+until = order.parse_until(${JSON.stringify(futureUntil)})
+out = {
+    'before': order.show_text(p, now=until - datetime.timedelta(seconds=1), compact=True),
+    'exact': order.show_text(p, now=until, compact=True),
+    'after': order.show_text(p, now=until + datetime.timedelta(minutes=1), compact=True),
+}
+print(json.dumps(out, ensure_ascii=False))`]);
+  assert.equal(boundary.status, 0, boundary.stderr);
+  const res = JSON.parse(boundary.stdout);
+  const claudeStopRe = new RegExp(`^- 停用 claude-api 有效至 ${escapeRe(futureUntil)}：`, 'm');
+  assert.match(res.before, claudeStopRe);
+  assert.doesNotMatch(res.exact, /^- 停用 claude-api\b/m);
+  assert.doesNotMatch(res.after, /^- 停用 claude-api\b/m);
   reset();
 });
 

@@ -1772,5 +1772,159 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.ok(roAct.stdout.includes(token), `换班/复核约定缺失：${token}`);
     }
   });
+  test('有效授权单一真源：只读三类预览、改动作、权限往返保单文件上限、文件重派与重名标题隔离', () => {
+    const proj = join(temp, 'slim-r4-proj');
+    mkdirSync(join(proj, '.agent-fleet'), { recursive: true });
+    writeFileSync(join(proj, '.agent-fleet/project.json'), JSON.stringify({
+      deployTargets: { t1: { tier: 'test', label: '测试机' }, p1: { tier: 'prod', label: '生产环境' } },
+    }));
+    writeFileSync(join(proj, 'a.txt'), 'hello\n');
+    const nonStrictEnv = { ...env, FLEET_STRICT: '' };
+    const runNs = (args, input = '') => spawnSync(script, args, { encoding: 'utf8', env: nonStrictEnv, input });
+    const forbiddenWriteTokens = [
+      '本地开发授权', '允许在指定工作区修改文件', '允许在本地分支提交',
+      '测试环境部署授权', '发布全流程授权', '付费验证授权', '部署目标:', '可写路径:',
+    ];
+
+    // 1. 三类预览 + 扩展组合：只读动作/复核配可写档时，正文与元数据统一走有效授权，绝不出现相反许可。
+    for (const [label, args, expectAuth] of [
+      ['仅 --action 只读（默认 local）', ['new', 'r4-p1', '--to', 'gpt', '--action', '只读', '--goal', '检查', '--dry-run'], 'review'],
+      ['--review 配 local-commit', ['new', 'r4-p2', '--to', 'gpt', '--review', '--auth', 'local-commit', '--goal', '复核', '--dry-run'], 'review'],
+      ['--action 只读 配 deploy-test + t1', ['new', 'r4-p3', '--to', 'gpt', '--action', '只读', '--auth', 'deploy-test', '--project', proj, '--deploy-target', 't1', '--goal', '检查', '--dry-run'], 'review'],
+      ['--action 只读 配 deploy-prod,paid + p1', ['new', 'r4-p4', '--to', 'gpt', '--action', '只读', '--auth', 'deploy-prod,paid', '--project', proj, '--deploy-target', 'p1', '--goal', '检查', '--dry-run'], 'review'],
+      ['--action 只读 配 local-commit,readonly-web', ['new', 'r4-p5', '--to', 'gpt', '--action', '只读', '--auth', 'local-commit,readonly-web', '--goal', '检查', '--dry-run'], 'readonly-web'],
+    ]) {
+      const r = runNs(args);
+      assert.equal(r.status, 0, `${label}: ${r.stderr}`);
+      assert.match(r.stdout, new RegExp(`只读授权（\`${expectAuth}\`）`), `${label} 应渲染有效只读授权`);
+      assert.match(r.stdout, /禁 git 写入、部署、付费或任何远程写入/, label);
+      for (const bad of forbiddenWriteTokens) {
+        assert.ok(!r.stdout.includes(bad), `${label} 不应含相反许可 ${bad}`);
+      }
+      assert.doesNotMatch(r.stdout, /^授权块：/m, `${label} 不应残留 deploy 授权块前缀`);
+    }
+    // 落盘元数据同样由有效授权派生，且天生只读单后续仅改动作到改代码不得越权升级回 deploy-test。
+    const bornRo = runNs(['new', 'r4-born-ro', '--to', 'gpt', '--action', '只读', '--auth', 'deploy-test', '--project', proj, '--deploy-target', 't1', '--write', join(proj, 'a.txt'), '--goal', '只读检查', '--no-launch']);
+    assert.equal(bornRo.status, 0, bornRo.stderr);
+    const bornRoBp = bornRo.stdout.match(/已生成：(.+)/)[1].trim();
+    const bornRoMeta = JSON.parse(readFileSync(bornRoBp.replace(/\.md$/, '.json'), 'utf8'));
+    assert.deepEqual(bornRoMeta.auth, ['review']);
+    assert.equal(bornRoMeta.deploy_target, null);
+    assert.deepEqual(bornRoMeta.writes, []);
+    const bornRoTxt = readFileSync(bornRoBp, 'utf8');
+    for (const bad of forbiddenWriteTokens) assert.ok(!bornRoTxt.includes(bad), `落盘天生只读单不应含 ${bad}`);
+    assert.equal(runNs(['amend', 'r4-born-ro', '改为改代码动作', '--action', '改代码']).status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(bornRoBp.replace(/\.md$/, '.json'), 'utf8')).auth, ['review'], '天生只读单仅改动作不得自行升级回写/部署权限');
+
+    // 正文声明「动作: 只读」配 local-commit 同样生效。
+    const bodyRo = runNs(['new', 'r4-body-ro', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'], `动作: 只读\n## 入口\n仓库: ${proj}\n可写路径: ${proj}/a.txt\n`);
+    assert.equal(bodyRo.status, 0, bodyRo.stderr);
+    assert.match(bodyRo.stdout, /只读授权（`review`）/);
+    for (const bad of forbiddenWriteTokens) assert.ok(!bodyRo.stdout.includes(bad), `正文只读不应含 ${bad}`);
+
+    // 2. 原本可提交/可部署的单仅 amend --action 只读：正文、部署目标、路径、元数据全量收窄。
+    const dtTask = runNs(['new', 'r4-dt-narrow', '--to', 'gpt', '--auth', 'deploy-test', '--project', proj, '--deploy-target', 't1', '--action', '部署', '--write', join(proj, 'a.txt'), '--goal', '测试部署', '--no-launch']);
+    assert.equal(dtTask.status, 0, dtTask.stderr);
+    const dtBp = dtTask.stdout.match(/已生成：(.+)/)[1].trim();
+    const dtNarrow = runNs(['amend', 'r4-dt-narrow', '先改只读排查', '--action', '只读']);
+    assert.equal(dtNarrow.status, 0, dtNarrow.stderr);
+    const dtAfter = readFileSync(dtBp, 'utf8');
+    assert.match(dtAfter, /只读授权（`review`）/);
+    for (const bad of [...forbiddenWriteTokens, `- ${join(proj, 'a.txt')}`]) {
+      assert.ok(!dtAfter.includes(bad), `deploy-test 仅改动作只读后不应残留 ${bad}`);
+    }
+    const dtMeta = JSON.parse(readFileSync(dtBp.replace(/\.md$/, '.json'), 'utf8'));
+    assert.deepEqual(dtMeta.auth, ['review']);
+    assert.equal(dtMeta.deploy_target, null);
+    assert.deepEqual(dtMeta.writes, []);
+    const dtMergeRefused = runNs(['merge-test-pr', 'r4-dt-narrow', '1', '--head', 'a'.repeat(40)]);
+    assert.equal(dtMergeRefused.status, 1);
+    assert.match(dtMergeRefused.stderr, /没有 deploy-test 授权/);
+
+    // 3. 权限往返（改代码 → 只读 → 改代码 → 改正文重派）：单文件写路径上限 a.txt 不得扩大为整个仓库。
+    const rtBody = join(temp, 'r4-roundtrip.body.md');
+    writeFileSync(rtBody, `## 入口\n仓库: ${proj}\n\n第一版说明\n`);
+    const rtNew = runNs(['new', 'r4-rt', '--to', 'gpt', '--auth', 'local-commit', '--action', '改代码', '--write', join(proj, 'a.txt'), '--body', rtBody, '--no-launch']);
+    assert.equal(rtNew.status, 0, rtNew.stderr);
+    const rtBp = rtNew.stdout.match(/已生成：(.+)/)[1].trim();
+    assert.equal(runNs(['amend', 'r4-rt', '先只读', '--action', '只读']).status, 0);
+    const rtRoTxt = readFileSync(rtBp, 'utf8');
+    assert.match(rtRoTxt, /只读授权（`review`）/);
+    for (const bad of [...forbiddenWriteTokens, `- ${join(proj, 'a.txt')}`]) {
+      assert.ok(!rtRoTxt.includes(bad), `往返只读态不应含 ${bad}`);
+    }
+    assert.equal(runNs(['amend', 'r4-rt', '改回改代码', '--action', '改代码']).status, 0);
+    const rtBackTxt = readFileSync(rtBp, 'utf8');
+    assert.match(rtBackTxt, /本地开发授权（`local-commit`）/);
+    assert.ok(rtBackTxt.includes(`可写路径: ${join(proj, 'a.txt')}`), '往返改回改代码后入口应恢复单文件上限');
+    assert.ok(!new RegExp(`可写路径: ${proj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\n|$)`).test(rtBackTxt), '入口可写路径不得扩大成整个仓库');
+    assert.ok(rtBackTxt.includes(`- ${join(proj, 'a.txt')}`), '工具允许范围应恢复单文件上限');
+    const rtBackMeta = JSON.parse(readFileSync(rtBp.replace(/\.md$/, '.json'), 'utf8'));
+    assert.deepEqual(rtBackMeta.auth, ['local-commit']);
+    assert.deepEqual(rtBackMeta.writes, [join(proj, 'a.txt')]);
+    writeFileSync(rtBody, `## 入口\n仓库: ${proj}\n\n第二版说明\n`);
+    const rtRel = runNs(['relaunch', 'r4-rt']);
+    assert.equal(rtRel.status, 7, rtRel.stderr);
+    const rtRelTxt = readFileSync(rtBp, 'utf8');
+    assert.match(rtRelTxt, /第二版说明/);
+    assert.ok(rtRelTxt.includes(`可写路径: ${join(proj, 'a.txt')}`), '改正文重派后仍须保持单文件上限');
+    assert.ok(!new RegExp(`可写路径: ${proj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\n|$)`).test(rtRelTxt), '改正文重派后入口不得扩大成整个仓库');
+    assert.ok(rtRelTxt.includes(`- ${join(proj, 'a.txt')}`), '改正文重派后允许范围仍保单文件上限');
+    const rtRelMeta = JSON.parse(readFileSync(rtBp.replace(/\.md$/, '.json'), 'utf8'));
+    assert.deepEqual(rtRelMeta.writes, [join(proj, 'a.txt')]);
+    assert.deepEqual(rtRelMeta.object.writes, [join(proj, 'a.txt')]);
+
+    // 显式 --auth review 收窄后，仅改动作到改代码不越权；显式再授 local-commit 时仍保留单文件上限。
+    assert.equal(runNs(['amend', 'r4-rt', '显式收窄', '--auth', 'review', '--action', '只读']).status, 0);
+    assert.equal(runNs(['amend', 'r4-rt', '仅改动作', '--action', '改代码']).status, 0);
+    assert.deepEqual(JSON.parse(readFileSync(rtBp.replace(/\.md$/, '.json'), 'utf8')).auth, ['review']);
+    assert.equal(runNs(['amend', 'r4-rt', '显式恢复', '--auth', 'local-commit', '--action', '改代码']).status, 0);
+    assert.ok(readFileSync(rtBp, 'utf8').includes(`可写路径: ${join(proj, 'a.txt')}`));
+    assert.deepEqual(JSON.parse(readFileSync(rtBp.replace(/\.md$/, '.json'), 'utf8')).writes, [join(proj, 'a.txt')]);
+
+    // 4. 文件重派：正文里把「动作: 改代码」改成「动作: 只读」后 relaunch，有效授权/部署目标/路径同步收窄。
+    const fileActBody = join(temp, 'r4-file-action.body.md');
+    writeFileSync(fileActBody, `动作: 部署\n## 入口\n仓库: ${proj}\n可写路径: ${join(proj, 'a.txt')}\n\n第一版\n`);
+    const faNew = runNs(['new', 'r4-file-act', '--to', 'gpt', '--auth', 'deploy-test', '--project', proj, '--deploy-target', 't1', '--write', join(proj, 'a.txt'), '--body', fileActBody, '--no-launch']);
+    assert.equal(faNew.status, 0, faNew.stderr);
+    const faBp = faNew.stdout.match(/已生成：(.+)/)[1].trim();
+    writeFileSync(fileActBody, `动作: 只读\n## 入口\n仓库: ${proj}\n可写路径: ${join(proj, 'a.txt')}\n\n第二版改为只读\n`);
+    const faRel = runNs(['relaunch', 'r4-file-act']);
+    assert.equal(faRel.status, 7, faRel.stderr);
+    const faTxt = readFileSync(faBp, 'utf8');
+    assert.match(faTxt, /第二版改为只读/);
+    assert.match(faTxt, /只读授权（`review`）/);
+    for (const bad of [...forbiddenWriteTokens, `- ${join(proj, 'a.txt')}`]) {
+      assert.ok(!faTxt.includes(bad), `文件重派切只读后不应残留 ${bad}`);
+    }
+    const faMeta = JSON.parse(readFileSync(faBp.replace(/\.md$/, '.json'), 'utf8'));
+    assert.deepEqual(faMeta.auth, ['review']);
+    assert.equal(faMeta.deploy_target, null);
+    assert.deepEqual(faMeta.writes, []);
+
+    // 5. 正文自带同名「## 授权与边界」与「## 允许范围」标题：只替换工具生成区域并同步正文快照，刷新成功。
+    const dupBody = join(temp, 'r4-dup-headings.body.md');
+    writeFileSync(dupBody, `## 授权与边界\n正文自带授权说明\n\n## 允许范围\n正文自带允许范围说明\n\n## 入口\n仓库: ${proj}\n`);
+    const dupNew = runNs(['new', 'r4-dup', '--to', 'gpt', '--auth', 'local-commit', '--action', '改代码', '--write', join(proj, 'a.txt'), '--body', dupBody, '--no-launch']);
+    assert.equal(dupNew.status, 0, dupNew.stderr);
+    const dupBp = dupNew.stdout.match(/已生成：(.+)/)[1].trim();
+    const dupAm = runNs(['amend', 'r4-dup', '收窄为只读', '--auth', 'review', '--action', '只读']);
+    assert.equal(dupAm.status, 0, dupAm.stderr);
+    const dupTxt = readFileSync(dupBp, 'utf8');
+    assert.match(dupTxt, /只读授权（`review`）/, '外层工具授权块必须收窄为只读');
+    assert.doesNotMatch(dupTxt, /本地开发授权（`local-commit`）|允许在本地分支提交/, '外层旧提交许可不得残留');
+    assert.ok(dupTxt.includes('## 授权与边界\n正文自带授权说明'), '正文自带「## 授权与边界」不得被误覆盖');
+    assert.ok(dupTxt.includes('## 允许范围\n正文自带允许范围说明'), '正文自带「## 允许范围」不得被误覆盖');
+    assert.ok(!dupTxt.includes(`- ${join(proj, 'a.txt')}`), '底部工具生成的「## 允许范围」必须收窄掉项目写路径');
+    assert.doesNotMatch(dupTxt, /可写路径:/, '入口可写路径必须移除');
+    writeFileSync(dupBody, `## 授权与边界\n正文自带授权说明（第二版）\n\n## 允许范围\n正文自带允许范围说明（第二版）\n\n## 入口\n仓库: ${proj}\n`);
+    const dupRel = runNs(['relaunch', 'r4-dup']);
+    assert.equal(dupRel.status, 7, dupRel.stderr);
+    const dupRelTxt = readFileSync(dupBp, 'utf8');
+    assert.match(dupRelTxt, /正文自带授权说明（第二版）/);
+    assert.match(dupRelTxt, /正文自带允许范围说明（第二版）/);
+    assert.match(dupRelTxt, /只读授权（`review`）/);
+    assert.ok(!dupRelTxt.includes(`- ${join(proj, 'a.txt')}`));
+  });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

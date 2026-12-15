@@ -197,7 +197,8 @@ function hasCarriedCommit(brief, report, cwd, gitRunner) {
 function hasReportedRemoteCommit(brief, report) {
   const hashes = [...new Set(report.match(/\b[0-9a-f]{40}\b/gi) || [])];
   if (!hashes.length) return false;
-  const writes = brief.match(/## 允许范围\n允许写：\n([\s\S]*?)(?=\n只读：|\n## |$)/)?.[1] || '';
+  const scopeMatches = [...brief.matchAll(/^## 允许范围[ \t]*\r?\n允许写：\r?\n([\s\S]*?)(?=\r?\n只读：|\r?\n## |\r?\n另行授权事项[ \t]*[:：]|$)/gm)];
+  const writes = scopeMatches.at(-1)?.[1] || '';
   const paths = [...writes.split('\n').map(line => line.match(/^- (\/[^\n]+)$/)?.[1]).filter(Boolean)];
   const wt = brief.match(/^worktree：(\/[^\s；\n]+)/m)?.[1];
   if (wt && !paths.includes(wt)) paths.push(wt);
@@ -227,20 +228,21 @@ const COMPACT_AUTH_LINE = /^(?:(?:只读|只读联网|本地开发|测试环境�
 
 function extractAuthSection(brief) {
   const s = String(brief ?? '');
-  return s.match(/## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1]
-    || s.match(COMPACT_AUTH_LINE)?.[0]
-    || '';
+  const legacy = s.match(/^## 授权(?:覆盖|与边界)[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |$)/m);
+  const compact = s.match(COMPACT_AUTH_LINE);
+  if (legacy && (!compact || legacy.index < compact.index)) return { text: legacy[1], isLegacy: true };
+  return { text: compact?.[0] || '', isLegacy: false };
 }
 
 function commitRequired(brief) {
-  const authBlock = /## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/;
-  const authText = extractAuthSection(brief);
+  const authBlock = /^## 授权(?:覆盖|与边界)[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |$)/m;
+  const { text: authText, isLegacy } = extractAuthSection(brief);
   const auth = commitInstructions(authText);
   if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-test|deploy-prod)\b|`(?:local-commit|deploy-test|deploy-prod)`/m.test(sentence))) return false;
   const instructions = commitInstructions(brief);
   // 实际全局禁令优先；仅限制目标分支或推送的句子不禁止本地提交。
   if (instructions.some(sentence => /(?:禁止|不得|不允许|本单不(?:做|进行)?)\s*(?:任何\s*)?(?:(?:git|本地|代码)\s*)?(?:在本地分支)?提交(?:\s*(?:代码|改动))?(?=\s*(?:$|[，,、]))/i.test(sentence))) return false;
-  const stripped = authBlock.test(brief) ? brief.replace(authBlock, '') : brief;
+  const stripped = isLegacy ? brief.replace(authBlock, '') : brief;
   const requirements = commitInstructions(stripped)
     .filter(clause => !/收工前对照|完成标志/.test(clause) && /要求|必须|需要|给出|给|列出|提供|包含|附上|记录|补齐|验收[：:]|提交(?:一次|代码|改动|修复|并)/.test(clause));
   return requirements.some(clause => /提交哈希|commit hash|(?:本地)?提交(?:一次|代码|改动|修复|并)|(?:必须|需要|要求)提交/i.test(clause)
