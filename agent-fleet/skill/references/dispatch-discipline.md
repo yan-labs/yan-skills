@@ -31,8 +31,8 @@
 按需选用，不必每单都贴：
 
 - **部署到测试机 / TEST**：用 `--auth deploy-test --deploy-target <登记 id>`，id 须完全匹配 `.agent-fleet/project.json` 的 `deployTargets`（`tier: "test"`），一单一个（生产/预发 `prod` 用 `deploy-prod`）。只能经 PR 合入内置测试分支（`test` / `test-oversea` / `ai-dev` / `ai-dev-oversea`）再走流水线的，在登记项加 `mergeBranch`，仅放行 `fleet-go merge-test-pr <本单名> <PR号> --head <SHA>`；写合入他分支直接拒。跨仓用 `--track-worktree <绝对路径>` 登记。别用 `local-commit` 叠口头部署授权。
-- **推送 / 开 PR / 合环境分支**：带 `deploy-prod` 并在正文写清只到哪个环境；`local-commit` 不含推送。
-- **用户本人第三方账号写入**（加站、提交 sitemap、建项目）：`--auth deploy-prod --action 部署`，注明「用户本人账号内可撤销写入，已授权」。
+- **推送 / 开 PR / 合环境分支**：带 `deploy-prod` 和登记的 `--deploy-target`，在正文写清只到哪个环境。`local-commit` 不含推送。
+- **用户本人第三方账号写入**（加站、提交 sitemap、建项目）：`--auth deploy-prod --deploy-target <登记 id> --action 部署`，注明「用户本人账号内可撤销写入，已授权」。
 - **付费调研或写项目产物**：`--auth local,paid --write <目录>`，写积分上限（不用 `review`）。
 - **可预见的环境缺口**：正文写「缺 X 自己装/先开日志，不算受阻」；只读进生产容器只用 `cat`/`ls`/`/proc` 等不落盘命令，不启 `jshell`/`jcmd`/REPL。
 - **等独立复核**：先 `fleet review-request` 登记仓库与候选 SHA，再 `fleet park --until review --say "..."`，派单方带 `--review-request-id --candidate-sha --for` 启动复核。

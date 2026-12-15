@@ -89,7 +89,7 @@ try {
     assert.match(plainFallback.stderr, /选人：独立复核自动选 Gemini Neon/);
     assert.match(plainFallback.stderr, /将执行：fleet copy [^\n]* --review [^\n]*--xhigh [^\n]*--model apily-neon/);
     setOrder([]);
-    maker('mk-risky', { args: ['--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n' });
+    maker('mk-risky', { args: ['--auth', 'local-commit,deploy-prod', '--deploy-target', 'fixture-prod'], body: '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n' });
     const risky = review('rv-risky', 'mk-risky');
     assert.equal(risky.status, 0, risky.stderr);
     assert.match(risky.stderr, /自动选 Gemini（agy）/);
@@ -276,7 +276,7 @@ try {
     assert.match(go(['new', 'neon-patrol', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n').stderr, /巡检自动选 Gemini（agy）/);
     setOrder([]);
     // 单列身份：Neon 做的单，复审优先 agy，agy 停用落到同模型 Apily Neon 新会话（绝不退回 GPT/Fable/Astra）。
-    const made = go(['new', 'mk-neon', '--to', 'gemini', '--model', 'apily-neon', '--auth', 'local-commit,deploy-prod', '--body', '-', '--no-launch'], '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n');
+    const made = go(['new', 'mk-neon', '--to', 'gemini', '--model', 'apily-neon', '--auth', 'local-commit,deploy-prod', '--deploy-target', 'fixture-prod', '--body', '-', '--no-launch'], '动作: 改代码 / 部署\n' + entry + '把清理线的删除逻辑接到生产开关上。\n');
     assert.equal(made.status, 0, made.stderr);
     const rv = review('rv-of-neon', 'mk-neon');
     assert.equal(rv.status, 0, rv.stderr);
@@ -392,7 +392,7 @@ try {
   test('带 --brief-from 的单仍按 agy 优先复审，不选 GPT/Fable/Astra', () => {
     const fx = go(['new', 'front-x', '--stage', 'brief', '--goal', '提炼', '--no-launch']);
     assert.equal(fx.status, 0, fx.stderr);
-    maker('mk-chain', { args: ['--brief-from', 'front-x', '--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry });
+    maker('mk-chain', { args: ['--brief-from', 'front-x', '--auth', 'local-commit,deploy-prod', '--deploy-target', 'fixture-prod'], body: '动作: 改代码 / 部署\n' + entry });
     const r = review('rv-chain', 'mk-chain');
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /自动选 Gemini（agy）/);
@@ -401,7 +401,7 @@ try {
 
   test('复审防扩范围：影响与频率、罕见记录不修、同块两轮简化或砍掉、高风险窄复审及返修链继承复审记录', () => {
     setOrder([]);
-    maker('mk-scope', { args: ['--auth', 'local-commit,deploy-prod'], body: '动作: 改代码 / 部署\n' + entry + '把生产清理开关接到删除接口。\n' });
+    maker('mk-scope', { args: ['--auth', 'local-commit,deploy-prod', '--deploy-target', 'fixture-prod'], body: '动作: 改代码 / 部署\n' + entry + '把生产清理开关接到删除接口。\n' });
     const r1 = review('rv-scope-1', 'mk-scope');
     assert.equal(r1.status, 0, r1.stderr);
     assert.match(r1.stdout, /每条必修写影响 \+ 发生频率/);

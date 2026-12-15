@@ -199,6 +199,10 @@ try {
         writes: ['<worktree>'], acceptance: ['检查证据'] })}\n---\n${name} 专用入口\n`);
     scene('api', ['api TEST 发布'], 'local-commit,deploy-prod', '部署', 'sol');
     scene('editor', ['编辑器对齐'], 'local-commit', '改代码', 'terra');
+    mkdirSync(join(project, '.agent-fleet'));
+    writeFileSync(join(project, '.agent-fleet/project.json'), JSON.stringify({
+      deployTargets: { 'fixture-prod': { tier: 'prod' } },
+    }));
     const file = join(temp, 'scene-body.md');
     const writeBody = extra => writeFileSync(file, `## 入口\n仓库: ${repo}\n可写路径: ${repo}\n\n${extra}`);
     writeBody('## 验收目标\n编辑器对齐');
@@ -206,7 +210,10 @@ try {
     const listing = run(['scenes', '--project', project]);
     assert.equal(listing.status, 0, listing.stderr);
     assert.match(listing.stdout, /api\s+api 说明/);
-    let r = preview('--scene', 'api');
+    const missingTarget = preview('--scene', 'api');
+    assert.equal(missingTarget.status, 1);
+    assert.match(missingTarget.stderr, /deploy-prod 缺少 --deploy-target.*可选 id：fixture-prod。/);
+    let r = preview('--scene', 'api', '--deploy-target', 'fixture-prod');
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /自我反证[\s\S]*## 派单场景 · api[\s\S]*检查证据/);
     assert.match(r.stdout, /动作: 部署/);
@@ -288,7 +295,7 @@ try {
     mkdirSync(join(home, '.agents/skills/macmini'), { recursive: true });
     writeFileSync(join(home, '.agents/skills/macmini/SKILL.md'), 'macmini skill');
     writeFileSync(join(home, '.agent-fleet/context-map.json'), JSON.stringify({ rules: [{ match: 'mapped-project', skills: ['macmini'], documents: [] }] }));
-    result = run(['new', 'mapped-global', '--to', 'gpt', '--auth', 'local,local-commit,deploy-prod', '--body', body, '--project', project, '--scene', 'none', '--dry-run']);
+    result = run(['new', 'mapped-global', '--to', 'gpt', '--auth', 'local,local-commit,deploy-prod', '--deploy-target', 'fixture-prod', '--body', body, '--project', project, '--scene', 'none', '--dry-run']);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(join(home, '.agents/skills/macmini/SKILL.md')), '全局 context-map 生效');
     assert.match(result.stdout, /发布全流程授权（`deploy-prod`/, 'deploy-prod 授权块存在');
@@ -570,7 +577,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
   });
   test('local-commit+deploy-prod 合派时推送与合入已授权', () => {
-    const r=run(['new','commit-deploy','--to','gpt','--auth','local-commit,deploy-prod','--goal','修复并上线','--dry-run']);
+    const r=run(['new','commit-deploy','--to','gpt','--auth','local-commit,deploy-prod','--deploy-target','fixture-prod','--goal','修复并上线','--dry-run']);
     assert.equal(r.status,0,r.stderr); assert.match(r.stdout,/推送分支\/开 PR/); assert.doesNotMatch(r.stdout,/本地开发授权/);
   });
   test('deliverables 可重复并写入验收段', () => {
@@ -720,7 +727,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     writeFileSync(file,readFileSync(file,'utf8').replace(/^归类：.*$/m,'特殊单'));
     assert.equal(run(['relaunch','dx']).status,7);
     assert.equal(run(['amend','dx','继续','--say']).status,7);
-    r=run(['amend','dx','补授权','--action','改代码 / 推送','--auth','local-commit,deploy-prod']);
+    r=run(['amend','dx','补授权','--action','改代码 / 推送','--auth','local-commit,deploy-prod','--deploy-target','fixture-prod']);
     assert.equal(r.status,0,r.stderr);
     const meta=JSON.parse(readFileSync(metaFile,'utf8'));
     assert.deepEqual(meta.auth,['deploy-prod'],'deploy-prod 已含本地提交'); assert.deepEqual(meta.actions,['改代码','推送']); assert.equal(meta.no_lint,true);
@@ -1609,11 +1616,11 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       ['local + 正文本地修改', ['--auth', 'local', '--body', '-'], '动作: 改代码 / 本地修改\n' + entry],
       ['local-commit + 提交推送发布', ['--auth', 'local-commit', '--action', '改代码 / 本地提交 / 推送 / 发布'], entry],
       ['local,local-commit 归一', ['--auth', 'local,local-commit', '--action', '提交 推送'], entry],
-      ['deploy-test + 提交推送发布', ['--auth', 'deploy-test', '--action', '改代码 / 本地提交 / 推送 / 部署'], entry],
-      ['local,deploy-test 归一', ['--auth', 'local,deploy-test', '--action', '提交 推送'], entry],
-      ['deploy-prod + 提交推送发布', ['--auth', 'deploy-prod', '--action', '改代码 / 本地提交 / 推送 / 发布'], entry],
-      ['local,deploy-prod 归一', ['--auth', 'local,deploy-prod', '--action', '提交 推送'], entry],
-      ['local-commit,deploy-prod', ['--auth', 'local-commit,deploy-prod', '--action', '提交 推送 发布'], entry],
+      ['deploy-test + 提交推送发布', ['--auth', 'deploy-test', '--deploy-target', 'fixture-test', '--action', '改代码 / 本地提交 / 推送 / 部署'], entry],
+      ['local,deploy-test 归一', ['--auth', 'local,deploy-test', '--deploy-target', 'fixture-test', '--action', '提交 推送'], entry],
+      ['deploy-prod + 提交推送发布', ['--auth', 'deploy-prod', '--deploy-target', 'fixture-prod', '--action', '改代码 / 本地提交 / 推送 / 发布'], entry],
+      ['local,deploy-prod 归一', ['--auth', 'local,deploy-prod', '--deploy-target', 'fixture-prod', '--action', '提交 推送'], entry],
+      ['local-commit,deploy-prod', ['--auth', 'local-commit,deploy-prod', '--deploy-target', 'fixture-prod', '--action', '提交 推送 发布'], entry],
       ['review 授权', ['--auth', 'review', '--action', '提交'], entry],
     ]) {
       const r = preview('hint-miss', extraArgs, input);

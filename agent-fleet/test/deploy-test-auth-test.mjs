@@ -1,5 +1,5 @@
 // deploy-test 授权档：部署授权只认 --deploy-target <登记 id>，与项目登记的 id 完全相等、一单一个；
-// 正文里的「目标环境」文字不参与授权，只核一致性。
+// 正文里的「目标环境」文字不参与授权。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,16 +38,17 @@ try {
     }
   });
 
-  test('派单工具不设部署授权拦截：--auth 只决定授权块内容，任何组合均照常放行', () => {
+  test('部署授权必须指定目标，其他 brief 组合仍按原规则处理', () => {
     for (const env of modes) {
       for (const target of ['gcp-test-03', 'fu-test']) {
         const r = preview('dt-ok', { auth: 'deploy-test', target, env, body: '部署候选版本后用测试账号编辑保存。\n' });
         assert.equal(r.status, 0, target + JSON.stringify(env) + r.stderr);
       }
-      // 缺 deploy-prod / 缺 --deploy-target / 未登记目标 / 正文目标不一致 / 非测试分支：派单工具一律不拦。
+      // 已传 --deploy-target 时保留现有派单行为，正文不自行赋权。
       assert.equal(preview('dt-miss-test', { auth: 'local-commit', target: 'gcp-test-03', env }).status, 0);
       assert.equal(preview('dt-miss-none', { auth: 'local-commit', env }).status, 0);
-      assert.equal(preview('dt-none', { auth: 'deploy-test', env }).status, 0);
+      refused(preview('dt-none', { auth: 'deploy-test', env, body: '部署目标: fu-test\n' }),
+        /deploy-test 缺少 --deploy-target.*bin-test-flow、fu-test、fu-test-flow、gcp-test-03.*加 --deploy-target/, '正文中的目标不能代替参数');
       assert.equal(preview('dt-unreg', { auth: 'deploy-test', target: 'unregistered-target', env }).status, 0);
       assert.equal(preview('dt-prod-id', { auth: 'deploy-test', target: 'fu-prod', env }).status, 0);
       assert.equal(preview('dt-stray', { auth: 'deploy-test', target: 'gcp-test-03', env, body: '目标环境: 生产\n部署候选版本。\n' }).status, 0);
@@ -56,7 +57,51 @@ try {
     const prod = preview('dt-prod', { auth: 'deploy-prod', target: 'fu-prod', body: '回滚条件：冒烟失败\n' });
     assert.equal(prod.status, 0, prod.stderr);
     assert.match(prod.stdout, /发布全流程授权（`deploy-prod`[\s\S]*\n部署目标: fu-prod\n/);
-    assert.equal(preview('dt-prod-plain', { auth: 'deploy-prod', body: '回滚条件：冒烟失败\n' }).status, 0);
+    refused(preview('dt-prod-plain', { auth: 'deploy-prod' }),
+      /deploy-prod 缺少 --deploy-target.*可选 id：fu-prod。/, '只有一个生产目标也要显式选择');
+  });
+
+  test('缺部署目标时 new、amend --auth、relaunch 在落盘或启动前拒绝测试与生产任务', () => {
+    const bin = join(scratch, 'fake-launch'), calls = join(scratch, 'fleet-calls');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'fleet'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\nif [ "$1" = status ]; then echo '[]'; else exit 79; fi\n`);
+    chmodSync(join(bin, 'fleet'), 0o755);
+    const env = { PATH: bin + ':' + process.env.PATH };
+    for (const [tier, ids, target] of [
+      ['test', 'bin-test-flow、fu-test、fu-test-flow、gcp-test-03', 'fu-test'],
+      ['prod', 'fu-prod', 'fu-prod'],
+    ]) {
+      const name = 'dt-missing-' + tier;
+      const auth = 'deploy-' + tier;
+      const missing = new RegExp(`--auth ${auth} 缺少 --deploy-target.*可选 id：${ids}。`);
+      refused(preview(name, { auth, mode: '--no-launch', env }), missing, 'new');
+      assert.equal(preview(name, { auth: 'local', mode: '--no-launch', env }).status, 0, '同名可用，未落盘');
+      const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
+      const brief = join(dir, name + '.brief.md'), metadata = join(dir, name + '.brief.json');
+      const oldBrief = readFileSync(brief, 'utf8'), oldMeta = readFileSync(metadata, 'utf8');
+      const amend = (...args) => go(['amend', name, '修改部署目标', ...args], '', env);
+      refused(amend('--auth', auth), missing, 'amend --auth');
+      assert.equal(readFileSync(brief, 'utf8'), oldBrief);
+      assert.equal(readFileSync(metadata, 'utf8'), oldMeta);
+      assert.equal(existsSync(join(dir, name + '.brief.history.md')), false);
+
+      assert.equal(amend('--auth', auth, '--deploy-target', target).status, 0);
+      assert.equal(amend('--auth', auth).status, 0, '同档沿用已经选定的目标');
+      const otherTier = tier === 'test' ? 'prod' : 'test';
+      refused(amend('--auth', 'deploy-' + otherTier), /缺少 --deploy-target/, '换部署档不继承旧目标');
+      const legacy = JSON.parse(readFileSync(metadata, 'utf8'));
+      delete legacy.deploy_target;
+      writeFileSync(metadata, JSON.stringify(legacy));
+      writeFileSync(calls, '');
+      const resume = () => go(['relaunch', name, '--keep-brief', '--on', 'local', '--local-reason', 'test'], '', env);
+      const result = resume();
+      refused(result, missing, 'relaunch 旧任务');
+      assert.match(result.stderr, new RegExp(`fleet-go amend ${name} .* --deploy-target`));
+      assert.equal(readFileSync(calls, 'utf8'), '', '拒绝前不查询任务状态或启动执行者');
+      assert.equal(amend('--deploy-target', target).status, 0, '旧任务可以补目标');
+      const launched = resume();
+      assert.equal(launched.status, 79, '补齐目标的任务可正常重派到模拟执行者：' + launched.stderr);
+    }
   });
 
   test('登记了 mergeBranch 的测试目标：授权块自动写出对应测试分支与 merge-test-pr 说明；没登记的目标不含合入', () => {
@@ -115,7 +160,7 @@ try {
     // 反例：调用方给的 --repo 和登记仓库不一致（别的项目也有 test 分支）；登记仓库读不出 origin：都不调用 gh。
     for (const wrongRepo of ['acme/other', 'evil/app', 'https://github.com/acme/app-fork']) {
       const r = merge('mt-flow', {}, ['12', '--head', sha, '--repo', wrongRepo]);
-      assert.equal(r.status, 1, wrongRepo + r.stderr); assert.match(r.stderr, /和本单登记的仓库 acme\/app（[^）]+ 的 origin）不一致，未合并/, wrongRepo);
+      assert.equal(r.status, 1, wrongRepo + r.stderr); assert.match(r.stderr, /未合并。可合并：acme\/app。/, wrongRepo);
       assert.equal(readFileSync(calls, 'utf8'), '', wrongRepo + '：没有调用 gh');
     }
     git('remote', 'remove', 'origin');
@@ -137,6 +182,51 @@ try {
       assert.equal(r.status, 1, name + r.stderr); assert.match(r.stderr, pattern, name);
       assert.equal(readFileSync(calls, 'utf8'), '', name + '：没有调用 gh');
     }
+
+    test('子模块受管合并支持 GitHub 与相对 URL，保留状态、目标分支、候选提交核验', () => {
+      const modules = join(repo, '.gitmodules');
+      writeFileSync(modules, [
+        '[submodule "qa"]\n\tpath = services/qa\n\turl = ../QA.git',
+        '[submodule "api"]\n\tpath = api\n\turl = https://github.com/Acme/fe-api.git',
+        '[submodule "other-owner"]\n\tpath = external lib\n\turl = ../../other/lib.git',
+        '[submodule "bogus"]\n\tpath = absent\n\turl = git@github.com:evil/absent.git',
+        '[submodule "local"]\n\tpath = vendor/local\n\turl = evil/local',
+        '[submodule "bad-relative"]\n\tpath = vendor/bad\n\turl = ../../git@github.com:evil/bad.git',
+      ].join('\n') + '\n');
+      git('add', '.gitmodules');
+      for (const path of ['services/qa', 'api', 'external lib', 'vendor/local', 'vendor/bad']) {
+        git('update-index', '--add', '--cacheinfo', `160000,${sha},${path}`);
+      }
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Register submodules');
+      // A checkout could have dirty metadata or a local submodule remote override.
+      writeFileSync(modules, readFileSync(modules, 'utf8').replace('../QA.git', 'git@github.com:evil/dirty.git'));
+      git('config', 'submodule.qa.url', 'git@github.com:evil/override.git');
+
+      for (const slug of ['acme/qa', 'acme/fe-api', 'other/lib']) {
+        const result = merge('mt-flow', {}, ['12', '--head', sha, '--repo', slug]);
+        assert.equal(result.status, 0, slug + result.stderr);
+        assert.deepEqual(readFileSync(calls, 'utf8').trim().split('\n'), [
+          `pr view 12 --json baseRefName,headRefOid,state -R ${slug}`,
+          `pr merge 12 --merge --match-head-commit ${sha} -R ${slug}`,
+        ]);
+      }
+      const child = ['12', '--head', sha, '--repo', 'acme/qa'];
+      for (const [fake, error] of [
+        [{ FAKE_BASE: 'test-oversea' }, /本单只放行合入 test/],
+        [{ FAKE_HEAD: other }, /和候选提交 a{40} 不一致/],
+        [{ FAKE_STATE: 'CLOSED' }, /不是打开状态（CLOSED）/],
+        [{ FAKE_VIEW_FAIL: '1' }, /读不到 PR #12/],
+      ]) {
+        assert.match(merge('mt-flow', fake, child).stderr, error);
+        assert.deepEqual(merged(), []);
+      }
+      for (const slug of ['evil/absent', 'evil/local', 'evil/bad', 'evil/dirty', 'evil/override', 'acme/unregistered']) {
+        const result = merge('mt-flow', {}, ['12', '--head', sha, '--repo', slug]);
+        refused(result, /可合并：acme\/app、acme\/fe-api、acme\/qa、other\/lib。/, slug);
+        assert.equal(readFileSync(calls, 'utf8'), '', slug);
+      }
+      assert.equal(merge('mt-flow', {}).status, 0, '有子模块也仍默认根仓');
+    });
   });
 
   test('amend 换部署目标与授权块：照常更新落盘', () => {
@@ -159,7 +249,7 @@ try {
     const prodBody = '先经 PR 合入 test 验证 TEST，再合入 master 发布生产。\n回滚条件：冒烟失败\n';
     for (const env of modes) {
       for (const auth of ['deploy-test,deploy-prod', 'deploy-prod,deploy-test', 'local-commit,deploy-test,deploy-prod', 'deploy-test,deploy-prod,paid']) {
-        const r = preview('dt-both', { auth, env, body: prodBody });
+        const r = preview('dt-both', { auth, target: 'fu-prod', env, body: prodBody });
         assert.equal(r.status, 0, auth + JSON.stringify(env) + r.stderr);
         assert.match(r.stderr, /^提示：deploy-prod 已覆盖 TEST 发布，自动按 deploy-prod 生成授权块。$/m, auth);
         assert.match(r.stdout, /发布全流程授权（`deploy-prod`/);
@@ -179,7 +269,7 @@ try {
       assert.doesNotMatch(withTest.stdout, /测试环境部署授权|deploy-test|merge-test-pr/);
     }
     // --no-launch 元数据 auth 归一化为 ['deploy-prod']；amend --auth deploy-test,deploy-prod 同样一致重写并提示。
-    const saved = preview('dt-both-save', { auth: 'deploy-test,deploy-prod', body: prodBody, mode: '--no-launch' });
+    const saved = preview('dt-both-save', { auth: 'deploy-test,deploy-prod', target: 'fu-prod', body: prodBody, mode: '--no-launch' });
     assert.equal(saved.status, 0, saved.stderr);
     assert.match(saved.stderr, /提示：deploy-prod 已覆盖 TEST 发布，自动按 deploy-prod 生成授权块。/);
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());

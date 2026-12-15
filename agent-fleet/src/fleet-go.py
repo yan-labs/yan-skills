@@ -614,6 +614,32 @@ def deploy_registry(project=None):
     return targets
 
 
+def deploy_tier(auth):
+    if 'deploy-prod' in auth:
+        return 'prod'
+    if 'deploy-test' in auth:
+        return 'test'
+    return None
+
+
+def require_deploy_target(auth, target, project, *, relaunch_name=None):
+    """部署授权须明确选目标，已有目标的同档任务可沿用。"""
+    tier = deploy_tier(auth)
+    if not tier or (target and target.strip()):
+        return
+    targets = deploy_registry(project) if project else {}
+    ids = sorted(key for key, value in targets.items() if value['tier'] == tier)
+    if not ids:
+        hint = f'项目没有登记 {tier} 目标，先在项目 .agent-fleet/project.json 的 deployTargets 登记，再指定 --deploy-target。'
+    elif relaunch_name:
+        hint = '本项目可选 id：' + '、'.join(ids) + (
+            f'。用 fleet-go amend {shlex.quote(relaunch_name)} "补齐部署目标" --deploy-target "<登记 id>" 修订后重派。'
+        )
+    else:
+        hint = '本项目可选 id：' + '、'.join(ids) + '。在当前命令加 --deploy-target "<登记 id>"。'
+    raise ValueError(f'--auth deploy-{tier} 缺少 --deploy-target。' + hint)
+
+
 def deploy_merge_branch(target, project=None):
     """登记目标声明的测试分支：deploy-test 指向它时，发布走「PR 合入这一条分支 + 团队流水线」。没有声明或登记无效返回 ''。"""
     if not target:
@@ -1727,6 +1753,7 @@ def relaunch(name, to=None, tier=None, simple=False, fast=False, no_fast=False, 
     if local_reason and on != 'local':
         print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     path, meta = locate(name)
+    require_deploy_target(meta.get('auth') or (), meta.get('deploy_target'), meta.get('project'), relaunch_name=name)
     # 缺失 task_id 的旧 brief 不在此随机生成，交由账本 buildRow 按 resumedFrom / 同名链继承，避免过渡期拆单。
     old_to = meta['to']
     old_tier = raw_gpt_tier(meta) if old_to == 'gpt' else meta.get('tier')
@@ -2106,8 +2133,67 @@ def task_origin_repo(meta):
     return (repo_slug(result.stdout) if result.returncode == 0 else ''), path
 
 
+def submodule_repo_slug(url, origin):
+    """只解析 GitHub URL 或 Git 相对于根仓 origin 的写法。"""
+    if url.startswith(('./', '../')):
+        # Git 把 origin 当目录。../sibling.git 指向同 owner 的另一个仓库。
+        parts = origin.split('/')
+        while url.startswith(('./', '../')):
+            relative, url = url.split('/', 1)
+            if relative == '..':
+                if not parts:
+                    return ''
+                parts.pop()
+        return repo_slug('https://github.com/' + '/'.join([*parts, url]))
+    if url.startswith(('https://github.com/', 'git@github.com:', 'ssh://git@github.com/')):
+        return repo_slug(url)
+    return ''
+
+
+def task_submodule_repos(path, origin):
+    """只读登记仓库已提交的 .gitmodules 与同一提交的 gitlink，不采用工作区改动或本地配置。"""
+    git = ['git', '-C', str(path)]
+    head = subprocess.run([*git, 'rev-parse', '--verify', 'HEAD^{commit}'], capture_output=True, text=True)
+    if head.returncode:
+        return set()
+    commit = head.stdout.strip()
+    config = subprocess.run(
+        [*git, 'config', '--no-includes', '--null', '--blob', commit + ':.gitmodules',
+         '--get-regexp', r'^submodule\..*\.(path|url)$'],
+        capture_output=True, text=True, errors='surrogateescape',
+    )
+    if config.returncode:
+        return set()
+    modules = {}
+    for record in config.stdout.rstrip('\0').split('\0'):
+        key, _, value = record.partition('\n')
+        module, field = key.rsplit('.', 1)
+        modules.setdefault(module, {}).setdefault(field, []).append(value)
+    candidates = {}
+    for fields in modules.values():
+        paths, urls = fields.get('path', []), fields.get('url', [])
+        if len(paths) == len(urls) == 1 and paths[0]:
+            if slug := submodule_repo_slug(urls[0], origin):
+                candidates.setdefault(paths[0], []).append(slug)
+    if not candidates:
+        return set()
+    tree = subprocess.run(
+        [*git, '--literal-pathspecs', 'ls-tree', '-r', '-z', commit, '--', '.gitmodules', *candidates],
+        capture_output=True, text=True, errors='surrogateescape',
+    )
+    if tree.returncode:
+        return set()
+    entries = {}
+    for record in tree.stdout.split('\0'):
+        mode, _, entry_path = record.partition('\t')
+        entries[entry_path] = mode.split(' ', 1)[0]
+    if entries.get('.gitmodules') not in ('100644', '100755'):
+        return set()
+    return {slugs[0] for path, slugs in candidates.items() if len(slugs) == 1 and entries.get(path) == '160000'}
+
+
 def merge_test_pr(args):
-    """deploy-test 单合并 PR 的唯一入口：仓库固定为本单登记仓库的 origin；合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
+    """deploy-test 单合并 PR 的唯一入口：仓库限本单登记的根仓和子模块；合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
     _, meta = locate(args.name)
     if 'deploy-test' not in (meta.get('auth') or []):
         raise ValueError(f'{args.name} 没有 deploy-test 授权，不能用这条命令合并。')
@@ -2122,8 +2208,11 @@ def merge_test_pr(args):
     slug, where = task_origin_repo(meta)
     if not slug:
         raise ValueError(f'读不出 {args.name} 登记的仓库（{where or "未登记"}）的 GitHub origin，未合并。在本单仓库所在的机器上运行；仓库只从本单登记定，不按当前目录猜。')
-    if args.repo and repo_slug(args.repo) != slug:
-        raise ValueError(f'--repo {args.repo} 和本单登记的仓库 {slug}（{where} 的 origin）不一致，未合并。这条命令只合本单仓库里的 PR。')
+    if args.repo and (requested := repo_slug(args.repo)) != slug:
+        allowed = {slug} | task_submodule_repos(where, slug)
+        if requested not in allowed:
+            raise ValueError('--repo 不在本单允许的仓库内，未合并。可合并：' + '、'.join(sorted(allowed)) + '。')
+        slug = requested
     repo = ['-R', slug]
     # This fresh read is part of the merge, including when polling is suspended.
     guard = Path(__file__).with_name('github-guard.py')
@@ -2240,7 +2329,8 @@ def apply_rework(args):
             args.model = meta.get('model')
     if args.auth is None and meta.get('auth'):
         args.auth = ','.join(meta['auth'])
-    if args.deploy_target is None and {'deploy-test', 'deploy-prod'} & set((args.auth or '').split(',')):
+    tier = deploy_tier((args.auth or '').split(','))
+    if args.deploy_target is None and tier and tier == deploy_tier(meta.get('auth') or ()):
         args.deploy_target = meta.get('deploy_target')
     if args.project is None:
         args.project = meta.get('project')
@@ -2280,6 +2370,25 @@ def amend(args):
     """保留修订正文，按需插话或停止本次 run 后通过 relaunch 重启。"""
     path, meta = locate(args.name)
     args.name = meta.get('name') or path.name[:-len('.brief.md')]
+    previous_auth = meta.get('auth') or ['local']
+    auth = previous_auth
+    target = meta.get('deploy_target')
+    if args.auth is not None:
+        auth = args.auth.split(',')
+        bad_auth = [a for a in auth if a not in AUTH]
+        if bad_auth:
+            suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
+            hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
+            raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
+        auth = normalize_auth_list(auth, notify=True)
+        if deploy_tier(auth) != deploy_tier(previous_auth):
+            target = None
+    if args.deploy_target is not None:
+        target = args.deploy_target
+    if args.auth is not None and not deploy_tier(auth):
+        target = None
+    if args.auth is not None or args.deploy_target is not None or args.restart:
+        require_deploy_target(auth, target, meta.get('project'))
     originals = {p: p.read_bytes() for p in (path, path.with_suffix('.json'))}
     verdict = report_final(meta)
     if verdict and (args.restart or (args.say and not task_active(args.name, path))):
@@ -2350,27 +2459,12 @@ def amend(args):
     if c1 + c2:
         print(f'提示：检测到疑似密钥字面量（{c1 + c2} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     original = normalize_brief(original, meta['to'], meta.get('report'))
-    if args.auth is not None:
-        auth = args.auth.split(',')
-        bad_auth = [a for a in auth if a not in AUTH]
-        if bad_auth:
-            suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
-            hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
-            raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-        auth = normalize_auth_list(auth, notify=True)
-        target = args.deploy_target if args.deploy_target is not None else meta.get('deploy_target')
-        if not {'deploy-test', 'deploy-prod'} & set(auth):
-            target = None
+    if args.auth is not None or args.deploy_target is not None:
         meta['deploy_target'] = target
         values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat(), 'MERGE_BRANCH': deploy_merge_branch(target, meta.get('project'))}
         original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
-        meta['auth'] = auth
-    elif args.deploy_target is not None:
-        target = args.deploy_target
-        meta['deploy_target'] = target
-        auth = meta.get('auth') or ['local']
-        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat(), 'MERGE_BRANCH': deploy_merge_branch(target, meta.get('project'))}
-        original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + '\n\n'.join(auth_block(a, values) for a in auth) + deploy_target_note(target, meta.get('project')) + '\n', original, count=1, flags=re.S)
+        if args.auth is not None:
+            meta['auth'] = auth
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
@@ -3370,6 +3464,14 @@ def new(args, prepare=False):
         args.auth = scene_default(scenes, 'auth') or 'local'
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
+    auth = infer_local_auth('动作: ' + (args.task_action or declared_action(body)), args.auth.split(','))
+    bad_auth = [a for a in auth if a not in AUTH]
+    if bad_auth:
+        suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
+        hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
+        raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
+    auth = normalize_auth_list(auth, notify=True)
+    require_deploy_target(auth, args.deploy_target, project)
     scene_tier = None
     if args.to == 'gpt' and not (args.terra or args.simple or args.sol or args.astra or args.luna or args.max):
         tier = scene_default(scenes, 'tier')
@@ -3525,15 +3627,8 @@ def new(args, prepare=False):
     report = str(Path(args.report).expanduser().absolute()) if args.report else str(folder / (args.name + '.md'))
     body = narrow_report_entry(body, report)
     action = args.task_action or declared_action(body)
-    auth = infer_local_auth('动作: ' + action, args.auth.split(','))
     if not strict_dispatch() and not args.review:
         body = fill_entry_writes(body, action, args.write, project, report)
-    bad_auth = [a for a in auth if a not in AUTH]
-    if bad_auth:
-        suggested = ','.join(dict.fromkeys(a for a in auth if a in AUTH)) or 'local'
-        hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
-        raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
-    auth = normalize_auth_list(auth, notify=True)
     warn_local_auth_action(auth, action.strip() or declared_action(body))
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
@@ -3942,7 +4037,7 @@ def build_parser():
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')
     p.add_argument('--auth')
-    p.add_argument('--deploy-target', help='部署目标：项目 .agent-fleet/project.json 里 deployTargets 登记的 id，须完全相等，一单一个；deploy-test 必填')
+    p.add_argument('--deploy-target', help='部署目标：项目 .agent-fleet/project.json 里 deployTargets 登记的 id，须完全相等，一单一个；deploy-test 和 deploy-prod 必填')
     p.add_argument('--track-worktree', action='append', default=[], help='本单还要在这个工作树（绝对路径）里干活：登记后它的提交和改动才算本单进展，可重复')
     p.add_argument('--scene', help='项目场景，逗号分隔；none 跳过自动匹配')
     p.add_argument('--project', help='场景所属项目根目录')
@@ -3969,7 +4064,7 @@ def build_parser():
     p.add_argument('message')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--auth', help='替换授权块，逗号分隔')
-    p.add_argument('--deploy-target', help='替换部署目标（登记 id），须同时给 --auth')
+    p.add_argument('--deploy-target', help='替换部署目标（登记 id）')
     p.add_argument('--action', dest='task_action', help='替换动作行')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='后续重派使用 Sol')
@@ -3989,7 +4084,7 @@ def build_parser():
     p.add_argument('name', help='本单任务名')
     p.add_argument('pr', help='PR 号')
     p.add_argument('--head', required=True, help='候选提交的完整 SHA')
-    p.add_argument('--repo', help='可不写：仓库固定取本单登记的仓库 origin；写了必须与它一致')
+    p.add_argument('--repo', help='默认用本单登记仓库的 origin；也可指定该仓库登记的子模块')
     p.add_argument('--method', choices=['merge', 'squash', 'rebase'], default='merge')
     p = sub.add_parser('relaunch')
     p.add_argument('--new-session', action='store_true', help='显式新开会话，默认续跑上次会话')

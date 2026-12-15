@@ -15,10 +15,14 @@
 | `local`（默认） | 本地修改、构建、预览及正文授权远端修改（不含 git 提交） |
 | `local-commit` | 本地修改 + 授权分支本地提交 |
 | `deploy-test` | 部署候选版本到 `--deploy-target <登记 id>`（必填，须匹配本项目 `.agent-fleet/project.json` 中 `tier: "test"` 的登记，一单一个）；含本地编辑、提交与推功能分支。登记了 `mergeBranch`（仅内置测试分支 `test`/`test-oversea`/`ai-dev`/`ai-dev-oversea`）的目标只放行经 `fleet-go merge-test-pr <本单名> <PR号> --head <SHA>` 合入该分支再走流水线 |
-| `deploy-prod` | 正文指定的发布全流程（自动含本地编辑、提交、推送与 TEST 发布，无需叠写冲突块） |
+| `deploy-prod` | 正文指定的发布全流程（含本地编辑、提交、推送与 TEST 发布）。`--deploy-target <登记 id>` 必填，生产与预发目标登记为 `tier: "prod"` |
 | `readonly-web` / `paid` / `review` | 只读联网 / 已授权付费验证 / 只读复核（可联网跑测试，仅临时目录与本单报告可写） |
 
 `--auth` 只决定写入授权块的内容，执行者照授权块办事；动作在正文写 `动作: 改代码 / 本地提交` 或传 `--action`；用户给预算才传 `--budget`。
+
+已有任务未登记目标时，`fleet-go amend <本单名> "补齐部署目标" --deploy-target <登记 id>` 补齐后可重派。切换测试与生产授权时重新指定目标。
+
+受管合并默认使用本单登记仓库的 GitHub origin。合并子仓 PR 时加 `--repo <owner/repo>`。子仓须在登记仓库已提交的 `.gitmodules` 中有对应的 Git 子模块条目。目标分支仍由同一个部署目标的 `mergeBranch` 决定。
 
 ## 入口、上下文与预览
 
@@ -50,7 +54,7 @@ BRIEF
 ## 无拦截原则与脱敏
 
 - **调遣令与兼容参数**：点名「停用」通道不拦截，按 `src/executor-caps.json` 直接改派并记台账（`--override-order` 保留原通道）；`省着用` 只打提示。`apily` 与 `gemini-sub` 独立。`--no-lint`/`--force`/`--no-ambition` 为无操作兼容参数。
-- **无 brief 预检拦截**：缺分支/仓库/可写路径、动作与授权组合、续做节、叫停语等一律不拦；检测到疑似密钥字面量会在派发前自动替换为 `[REDACTED]` 并打一行提示。仅真正跑不起来的 CLI 参数错误（如未知授权块、无效任务名、`--body` 传非文件、同名 brief/报告已占用）会报错退出并给出修正命令。
+- **无 brief 预检拦截**：缺分支/仓库/可写路径、动作与授权组合、续做节、叫停语等一律不拦；检测到疑似密钥字面量会在派发前自动替换为 `[REDACTED]` 并打一行提示。CLI 输入错误（如部署授权缺目标、未知授权块、`--body` 传非文件、同名 brief/报告已占用）报错退出并给出修正方式。
 
 ## 工作树、重派与续做
 
