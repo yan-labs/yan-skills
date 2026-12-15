@@ -7,10 +7,8 @@ const config = loadModelsConfig();
 const mock = await startMockAnthropicServer();
 let count = 0;
 try {
-  const allowedModel = config['kollab-gateway-deepseek'].model;
-  assert.equal(allowedModel, 'deepseek-v4.1-flash');
-  for (const [name, def] of Object.entries(config).filter(([name]) => name.startsWith('kollab-gateway-'))) {
-    assert.equal(def.subagentModel, allowedModel, `${name} 子 agent 映射`);
+  for (const [name, def] of Object.entries(config).filter(([name]) => name.startsWith('bailian-'))) {
+    assert.equal(def.subagentModel, def.model, `${name} 子 agent 映射`);
     const localConfig = { [name]: { ...def, baseURL: mock.baseURL, apiKeyEnv: 'FLEET_MAPPING_MOCK_KEY', headerEnvs: undefined } };
     const saved = process.env.FLEET_MAPPING_MOCK_KEY;
     process.env.FLEET_MAPPING_MOCK_KEY = 'local-mock-only';
@@ -19,22 +17,22 @@ try {
       const env = buildIsolatedEnv(resolved);
       const settings = buildPinnedSettings(resolved);
       assert.equal(env.CLAUDE_CODE_SUBAGENT_MODEL, 'sonnet');
-      assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, allowedModel);
-      assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, allowedModel);
+      assert.equal(env.ANTHROPIC_DEFAULT_SONNET_MODEL, def.subagentModel);
+      assert.equal(settings.env.ANTHROPIC_DEFAULT_SONNET_MODEL, def.subagentModel);
       const response = await fetch(`${mock.baseURL}/v1/messages`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: env.ANTHROPIC_DEFAULT_SONNET_MODEL, messages: [{ role: 'user', content: 'mapping stub' }] }),
       });
       assert.equal(response.status, 200);
       await response.text();
-      assert.equal(mock.receivedRequests.at(-1).body.model, allowedModel);
+      assert.equal(mock.receivedRequests.at(-1).body.model, def.subagentModel);
       count++;
     } finally {
       if (saved === undefined) delete process.env.FLEET_MAPPING_MOCK_KEY;
       else process.env.FLEET_MAPPING_MOCK_KEY = saved;
     }
   }
-  assert.ok(count >= 5);
+  assert.ok(count >= 2);
   // Claude 官方通道：用户级 key 没绑定工作区，必须带 anthropic-workspace-id 头，否则 400。
   const savedClaude = { key: process.env.ANTHROPIC_CREDIT_API_KEY, workspace: process.env.ANTHROPIC_WORKSPACE_ID };
   process.env.ANTHROPIC_CREDIT_API_KEY = 'local-mock-only';
@@ -52,7 +50,7 @@ try {
       if (savedClaude[key] === undefined) delete process.env[env]; else process.env[env] = savedClaude[key];
     }
   }
-  console.log(`模型映射桩通过：${count} 个网关配置，env/settings/本地请求均为 ${allowedModel}`);
+  console.log(`模型映射桩通过：${count} 个百炼网关配置，env/settings/本地请求映射一致`);
 } finally { await mock.close(); }
 
 // Concrete old IDs below are compatibility fixtures, never dispatch defaults.

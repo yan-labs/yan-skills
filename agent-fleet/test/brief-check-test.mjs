@@ -11,7 +11,7 @@ assert.equal(splitShortArgs(['--force', 'brief.md']).positionals[0], 'brief.md')
 assert.equal(classifyRefusalRow({ failureReason: 'refusal' }), 'refusal');
 assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'ok', failureReason: null, conclusionSummary: '受阻：我无法执行' }), 'suspected');
 assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: "I can't help." }), 'suspected');
-assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'kollab-gateway-copy', verdict: 'ok', conclusionSummary: '纯文案路由' }), null);
+assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'agy', verdict: 'ok', conclusionSummary: '纯文案路由' }), null);
 assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'fail', failureReason: 'quota', conclusionSummary: '429' }), null);
 assert.equal(classifyRefusalRow({ toolCalls: 0, route: 'gpt-6.2-sol', verdict: 'fail', failureReason: 'zero-tool', conclusionSummary: 'API Error 400' }), null);
 assert.equal(classifyRefusalRow({ toolCalls: 5, route: 'gpt-6.2-sol', verdict: 'needs-review', failureReason: 'zero-tool', conclusionSummary: '已调用工具' }), null);
@@ -48,7 +48,7 @@ try {
     {date:'2026-12-05', startedAt:'2026-12-05T00:05:00Z', taskId:'t-midnight', failureReason:null, name:'cross-midnight', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'ok', conclusionSummary:'完成'},
     {date:'2026-12-05', startedAt:'2026-12-05T05:00:00Z', taskId:'t-empty', failureReason:'zero-tool', name:'idle-empty', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'needs-review'},
     {date:'2026-12-05', startedAt:'2026-12-05T06:00:00Z', taskId:'t-quota', failureReason:'quota', name:'quota-zero', executor:'sol', route:'gpt-6.2-sol', toolCalls:0, verdict:'fail', conclusionSummary:'quota'},
-    {date:'2026-12-05', startedAt:'2026-12-05T07:00:00Z', taskId:'t-copy', failureReason:null, name:'copy-route', executor:'neon', route:'kollab-gateway-copy', toolCalls:0, verdict:'ok', conclusionSummary:'文案完成'},
+    {date:'2026-12-05', startedAt:'2026-12-05T07:00:00Z', taskId:'t-copy', failureReason:null, name:'copy-route', executor:'gemini-sub', route:'agy', toolCalls:0, verdict:'ok', conclusionSummary:'文案完成'},
     {date:'2026-12-05', startedAt:'2026-12-05T08:00:00Z', taskId:'t-multi', failureReason:'zero-tool', name:'multi-tool-stop', executor:'sol', route:'gpt-6.2-sol', toolCalls:6, verdict:'needs-review', conclusionSummary:'用过工具后停手'},
     {date:'2026-12-04', startedAt:'2026-12-04T09:00:00Z', taskId:'t-yday', failureReason:'refusal', name:'yesterday', executor:'terra', failureEvidence:'content_policy_violation'},
   ].map(JSON.stringify).join('\n'));

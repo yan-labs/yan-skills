@@ -26,7 +26,7 @@ try {
   const goodWish = '## 需求分析\n受益人：文档搜索用户；回报：秒查即得。\n## 拆解\n索引构建 → 查询路由 → 排序返回。\n## 抽象\n根因：全表扫描与同步阻塞。\n## 许愿目标\n1. 搜索 p95 延迟降到现在的 1/100，先实测线上基线\n';
 
   test('Apily 文案类型传入执行器，技术单不伪装为文案', () => {
-    const copy = go(['new', 'apily-copy', '--to', 'gemini', '--model', 'apily-neon', '--type', 'copy', '--goal', '写文案', '--dry-run']);
+    const copy = go(['new', 'apily-neon-copy', '--to', 'gemini', '--model', 'apily-neon', '--type', 'copy', '--goal', '写文案', '--dry-run']);
     assert.equal(copy.status, 0, copy.stderr);
     assert.match(copy.stderr, /将执行：fleet copy [^\n]*--type copy/);
     const tech = go(['new', 'apily-tech', '--to', 'gemini', '--model', 'apily-neon', '--type', 'work', '--goal', '检查代码', '--dry-run']);
@@ -129,7 +129,7 @@ try {
     assert.match(review('rv-sha', 'mk-plain', ['--candidate-sha', sha]).stdout, new RegExp('候选提交：' + sha));
   });
 
-  test('独立复核按 agy → Apily Neon（xhigh）→ Kollab 顺位降级，不选 GPT/Fable/Astra', () => {
+  test('独立复核按 agy → Apily Neon（xhigh）顺位选人，不选 GPT/Fable/Astra', () => {
     setOrder([['gemini-sub', '停用']]);
     const neonReview = review('rv-neon', 'mk-risky');
     assert.equal(neonReview.status, 0, neonReview.stderr);
@@ -138,11 +138,6 @@ try {
     assert.match(neonReview.stdout, /只读授权（`review`）/);
     assert.doesNotMatch(neonReview.stdout, /降级：/);
     setOrder([['gemini-sub', '停用'], ['apily', '停用']]);
-    const last = review('rv-last', 'mk-risky');
-    assert.equal(last.status, 0, last.stderr);
-    assert.match(last.stderr, /自动选 Gemini Neon（Kollab）/);
-    assert.match(last.stdout, /- 降级：agy 与 Apily Neon 当前都不可用，改由 Gemini Neon（Kollab） 承担。报告里注明这次是降级。/);
-    setOrder([['gemini-sub', '停用'], ['apily', '停用'], ['kollab-gateway', '停用']]);
     const none = review('rv-none', 'mk-risky');
     assert.equal(none.status, 1);
     assert.match(none.stderr, /自动选人失败，顺位里的候选都不可用/);
@@ -179,7 +174,7 @@ try {
     assert.equal(frontNeon.status, 0, frontNeon.stderr);
     assert.match(frontNeon.stderr, /自动选 Gemini Neon/);
     assert.match(frontNeon.stderr, /--xhigh [^\n]*--model apily-neon/);
-    setOrder([['gemini-sub', '停用'], ['apily', '停用'], ['kollab-gateway', '停用']]);
+    setOrder([['gemini-sub', '停用'], ['apily', '停用']]);
     const nobody = go(['new', 'front-none', '--stage', 'brief', '--goal', '搜索太慢', '--dry-run']);
     assert.equal(nobody.status, 1);
     assert.match(nobody.stderr, /前端候选都不可用/);
@@ -203,9 +198,6 @@ try {
     setOrder([['gemini-sub', '停用'], ['apily', '停用']]);
     assert.match(go(['new', 'patrol-sonnet', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n').stderr, /巡检自动选 Claude Sonnet/);
     setOrder([['gemini-sub', '停用'], ['apily', '停用'], ['claude-api', '停用']]);
-    const patrolLast = go(['new', 'patrol-last', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n');
-    assert.match(patrolLast.stderr, /巡检自动选 Gemini Neon（Kollab）/);
-    setOrder([['gemini-sub', '停用'], ['apily', '停用'], ['claude-api', '停用'], ['kollab-gateway', '停用']]);
     const patrolNone = go(['new', 'patrol-none', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n');
     assert.equal(patrolNone.status, 1, '巡检绝不降级到 GPT');
     assert.doesNotMatch(patrolNone.stderr, /GPT/);
@@ -292,13 +284,6 @@ try {
     assert.equal(self.status, 0, self.stderr);
     assert.match(self.stdout, /只读授权（`review`）/);
     assert.match(self.stderr, /将执行：fleet copy [^\n]* --model apily-neon$/m);
-    // 旧别名（裸的 apily）：统一解析成标准 Neon 路由再派发，不会落到 agy 订阅。
-    for (const alias of ['kollab-gateway', 'kollab-gateway-argon']) {
-      const viaAlias = go(['new', 'neon-alias', '--stage', 'brief', '--to', 'gemini', '--model', alias, '--goal', '搜索太慢', '--dry-run']);
-      assert.equal(viaAlias.status, 0, alias + viaAlias.stderr);
-      assert.match(viaAlias.stderr, /将执行：fleet copy [^\n]* --model kollab-gateway-neon$/m, alias);
-      assert.doesNotMatch(viaAlias.stderr, /--xhigh|--agent-mode|--type/, alias);
-    }
     // --to gemini 的 --model 只收网关路由名。
     const badModel = go(['new', 'neon-bad', '--to', 'gemini', '--model', 'gemini-4-neon', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--dry-run']);
     assert.equal(badModel.status, 1);
@@ -584,10 +569,10 @@ try {
     assert.equal(savedMeta.gemini_agent, undefined);
     assert.match(savedMeta.reroute_reason, /gemini-sub 已停用，改派到 Neon/);
     // 2) gemini-sub 停用时显式 --model 与 --override-order 保持各自语义（不拦截）。
-    const explicitCopy = go(['new', 'gem-explicit-copy', '--to', 'gemini', '--model', 'apily-flash', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
+    const explicitCopy = go(['new', 'gem-explicit-copy', '--to', 'gemini', '--model', 'bailian-qwen4-max', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
     assert.equal(explicitCopy.status, 0, explicitCopy.stderr);
     assert.doesNotMatch(explicitCopy.stderr, /已停用，改派到/);
-    assert.match(explicitCopy.stderr, /--model apily-flash/);
+    assert.match(explicitCopy.stderr, /--model bailian-qwen4-max/);
     const forcedSub = go(['new', 'gem-override', '--to', 'gemini', '--type', 'copy', '--override-order', '测试 agy', '--auth', 'review', '--action', '只读', '--goal', '写文案', '--dry-run']);
     assert.equal(forcedSub.status, 0, forcedSub.stderr);
     assert.doesNotMatch(forcedSub.stderr, /已停用，改派到|apily-neon/);

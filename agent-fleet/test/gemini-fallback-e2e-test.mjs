@@ -17,7 +17,7 @@ const run = (args, env) => new Promise((resolve, reject) => {
 try {
   const config = join(dir, 'models.json');
   const model = { baseURL: server.baseURL, model: 'mock-model', apiKeyEnv: 'MOCK_API_KEY', authHeader: 'x-api-key' };
-  writeFileSync(config, JSON.stringify({ 'kollab-gateway-copy': model, 'kollab-gateway-research': model }));
+  writeFileSync(config, JSON.stringify({ 'apily-neon': model }));
   const order = join(dir, 'order.md');
   const resetOrder = () => writeFileSync(order, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n| --- | --- | --- | --- |\n| gemini-sub | 正常 | 用户另说 | 测试 |\n');
   const agy = join(dir, 'agy');

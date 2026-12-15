@@ -21,13 +21,10 @@ const priorRunsDir = process.env.AGENT_FLEET_RUNS_DIR;
 const priorBackend = process.env.FLEET_CODEX_BACKEND;
 process.env.AGENT_FLEET_RUNS_DIR = scratch;
 try {
-  for (const route of ['apily-neon', 'kollab-gateway-neon']) {
-    assert(prepareCopyPrompt({friendlyModel: route, prompt: '技术任务'}) === '技术任务', `${route} 技术任务不注入文案语气`);
-  }
-  assert(prepareCopyPrompt({friendlyModel: 'apily-flash', prompt: '文案'}).includes('COPY VOICE'), 'Flash 文案路由注入语气');
-  assert(prepareCopyPrompt({friendlyModel: 'apily-flash', prompt: '文案', noVoice: true}) === '文案', 'Flash 可显式跳过语气');
+  assert(prepareCopyPrompt({friendlyModel: 'apily-neon', prompt: '技术任务'}) === '技术任务', 'apily-neon 技术任务不注入文案语气');
+  assert(prepareCopyPrompt({friendlyModel: 'copy', prompt: '文案'}).includes('COPY VOICE'), 'copy 文案路由注入语气');
+  assert(prepareCopyPrompt({friendlyModel: 'copy', prompt: '文案', noVoice: true}) === '文案', 'copy 可显式跳过语气');
   assert(prepareCopyPrompt({friendlyModel: 'apily-neon', prompt: '文案', copyVoice: true}).includes('COPY VOICE'), '明确文案任务注入语气');
-  assert(prepareCopyPrompt({friendlyModel: 'apily-copy', prompt: '文案'}).includes('COPY VOICE'), 'Apily copy 注入文案语气');
   const ambition = '## 许愿式高目标\nmake this 100x faster';
   assert(withAmbition('任务', ambition) === `任务\n\n${ambition}`, '直接派单默认附加许愿块');
   assert(withAmbition('任务', ambition, true) === '任务', '显式关闭许愿块');
@@ -37,11 +34,9 @@ try {
   assert(splitShortArgs(['--no-ambition', '任务']).positionals[0] === '任务', '关闭参数不吞掉正文');
   assert(shortRunOptions('copy', ['复核代码并写临时测试脚本']).prompt.includes('临时测试'), 'Gemini 不按任务关键词限制工具用途');
   const models = JSON.parse(readFileSync(join(root, 'models.config.json'), 'utf8'));
-  assert(models['kollab-gateway-argon'].model === 'gemini-4-neon', '已弃用别名指向 Neon');
-  assert(models['kollab-gateway-neon'].model === 'gemini-4-neon', 'Neon 网关路由');
-  for (const [route, model] of Object.entries({'apily-copy':'gemini-4-neon','apily-bulk':'gemini-3.8-flash','apily-research':'grok-4.7','apily-gpt-sol':'gpt-6-sol','apily-deepseek':'deepseek-v4.1-flash','apily-argon':'gemini-4-neon'})) {
-    assert(models[route].model === model && models[route].baseURL === 'https://app.apily.ai' && models[route].apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY', `${route} 配置正确`);
-  }
+  assert(models['apily-neon'].model === 'gemini-4-neon' && models['apily-neon'].baseURL === 'https://app.apily.ai' && models['apily-neon'].apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY', 'apily-neon 配置正确');
+  assert(Object.keys(models).filter(k => k.startsWith('apily-')).join(',') === 'apily-neon', 'Apily 只保留 apily-neon');
+  assert(Object.keys(models).filter(k => !k.startsWith('$')).every(k => ['gemini', 'jev', 'claude-haiku', 'claude-sonnet', 'claude-opus', 'claude-fable', 'openai-gpt-sol', 'openai-gpt-terra', 'apily-neon', 'bailian-qwen4-max', 'bailian-deepseek-flash'].includes(k)), 'models.config.json 只含留存模型');
   const brief = join(scratch, 'brief.md');
   writeFileSync(brief, '来自文件的任务');
   for (const [alias, model] of Object.entries({

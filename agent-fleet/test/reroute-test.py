@@ -101,7 +101,7 @@ class QueueReroute(unittest.TestCase):
         self.set_order(**{'gemini-sub': '停用', '全局': '正常', 'apily': '正常'})
         d = reroute.decide('run1')
         self.assertEqual((d['source'], d['candidate']['model']), ('gemini-sub', 'apily-neon'))
-        self.set_order(**{'gemini-sub': '停用', '全局': '正常', 'apily': '停用', 'kollab-gateway': '停用'})
+        self.set_order(**{'gemini-sub': '停用', '全局': '正常', 'apily': '停用'})
         d = reroute.decide('run1')
         self.assertIsNone(d['candidate'])
         self.assertTrue(d['skipped'])

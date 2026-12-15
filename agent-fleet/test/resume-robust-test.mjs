@@ -2,7 +2,7 @@
 // 1. --rework-of：原单非终态结论（如受阻）如实作为历史背景展示，新目标/正文前置，旧原单正文里的目标与完成标准不泄漏。
 // 2. Codex resume 已归档会话：自动 thread/unarchive 后再 thread/resume，失败时不触发多余 thread/archive。
 // 3. 瞬时网络错误退避重试：Codex（workspace routing discovery failed）、agy（EOF）、Gateway/SDK（ECONNRESET）按递增退避重试 3 次，仍失败判 network；非网络错不重试。
-// 4. fleet resume（SDK/Gateway 如 kollab-gateway-neon）：走 detach 保留短名/报告/brief 并纳入 fleet-watch 追踪；Anthropic 协议启用 fleetPark，park 在 gh-run 时状态保持 parked，CI 绿后自动唤醒并续接原会话。
+// 4. fleet resume（SDK/Gateway 如 apily-neon）：走 detach 保留短名/报告/brief 并纳入 fleet-watch 追踪；Anthropic 协议启用 fleetPark，park 在 gh-run 时状态保持 parked，CI 绿后自动唤醒并续接原会话。
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -661,7 +661,7 @@ process.stdout.write('agy 正常结果\\n');
   console.log('PASS - SDK initial 402 proof and denial, tool, resume boundaries');
 
   // ── 5. fleet resume（Anthropic/Gateway SDK）+ park gh-run + watch 追踪与唤醒 ──
-  // 5a. 完整 CLI 端到端：kollab-gateway-neon（Anthropic 协议，无 openai-responses bridge）
+  // 5a. 完整 CLI 端到端：apily-neon（Anthropic 协议，无 openai-responses bridge）
   //     fleet resume 必须走 detach、保留短名与报告路径、纳入 fleet-watch 追踪、park 在 gh-run 上显示 parked、
   //     CI 绿后自动唤醒并续接原会话。
   {
@@ -744,7 +744,7 @@ export function query({ prompt, options }) {
 }`);
     const parkCfg = join(parkDir, 'models.json');
     writeFileSync(parkCfg, JSON.stringify({
-      'kollab-gateway-neon': {
+      'apily-neon': {
         model: 'gemini-4-neon',
         baseURL: 'http://127.0.0.1:1',
         apiKeyEnv: 'NEON_TEST_KEY',
@@ -794,7 +794,7 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     };
 
     parkEnv.FLEET_CODEX_BIN = join(parkDir, 'must-not-use-codex');
-    const gateway = await runCli(['code','--model','kollab-gateway-neon','--prompt','GATEWAY_WORKER_EXIT',
+    const gateway = await runCli(['code','--model','apily-neon','--prompt','GATEWAY_WORKER_EXIT',
       '--models-config',parkCfg,'--no-wait']);
     const recoveredId = gateway.stdout.match(/^runId: ([\w-]+)$/m)?.[1];
     await runCli(['wait', recoveredId]);
@@ -803,9 +803,9 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     assert.match(attempts[1].text, /中断/);
     console.log('PASS - fleet code worker restart preserves gateway session');
 
-    // Step 1: Launch original named kollab-gateway-neon detached run and let it finish.
+    // Step 1: Launch original named apily-neon detached run and let it finish.
     const launchOut = await runCli([
-      'run', '--model', 'kollab-gateway-neon', '--prompt', '初始任务',
+      'run', '--model', 'apily-neon', '--prompt', '初始任务',
       '--models-config', parkCfg, '--name', 'fu-gc-neon3', '--report', reportPath, '--no-wait',
     ]);
     const origId = launchOut.stdout.match(/^runId: ([\w-]+)$/m)?.[1];
@@ -878,10 +878,10 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     assert.equal(doneWatch.runs[resumedId]?.state, 'done', '完成后 fleet-watch 应推进到 done');
 
     // 5b. 兼容恢复历史无短名 pid-only 续跑链：自动沿 resumedFrom 找回原短名与 reportPath。
-    const legacyId = '2026-12-06T07-01-58-598Z-kollab-gateway-neon';
+    const legacyId = '2026-12-06T07-01-58-598Z-apily-neon';
     writeFileSync(join(parkRuns, `${legacyId}.pid.json`), JSON.stringify({
       pid: 999999,
-      model: 'kollab-gateway-neon',
+      model: 'apily-neon',
       cwd: parkDir,
       sessionId: 'neon-sess-legacy',
       resumedFrom: origId,
@@ -1019,9 +1019,8 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     assert.equal(autoMeta.review, true, '自动选中 agy 复核单必须记 review=true');
     assert.equal(taskIdentity({ briefPath: autoMeta.brief }).review, true);
 
-    // 6b. 显式指定 --to gemini --model kollab-gateway-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。
+    // 6b. 显式指定 --to gemini --model apily-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。
     for (const [rvName, extraArgs] of [
-      ['rv-explicit-neon', ['--to', 'gemini', '--model', 'kollab-gateway-neon']],
       ['rv-explicit-apily-neon', ['--to', 'gemini', '--model', 'apily-neon']],
       ['rv-explicit-claude', ['--to', 'claude', '--tier', 'sonnet']],
       ['rv-explicit-gpt', ['--to', 'gpt', '--sol']],
@@ -1054,19 +1053,19 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
 
     // 场景 7a：ask 写在原单 runId.asks，当前在跑的是两跳 resume 续跑单（parked/running），用 8 位前缀与完整 ID 均能找到并关闭原单信号。
     const origId = '2026-12-06T04-58-04-688Z-detach-1e2c0c62';
-    const hop1Id = '2026-12-06T06-14-45-473Z-kollab-gateway-neon';
+    const hop1Id = '2026-12-06T06-14-45-473Z-apily-neon';
     const hop2Id = '2026-12-06T08-10-00-000Z-detach-99aa11bb';
     writeFileSync(join(askRuns, `${origId}.json`), JSON.stringify({
       detach: true, runId: origId, name: 'bin-search-neon', status: 'done',
-      cwd: scratch, model: 'kollab-gateway-neon', startedAt: nowIso, heartbeatAt: nowIso, finishedAt: nowIso,
+      cwd: scratch, model: 'apily-neon', startedAt: nowIso, heartbeatAt: nowIso, finishedAt: nowIso,
     }));
     writeFileSync(join(askRuns, `${hop1Id}.pid.json`), JSON.stringify({
-      pid: 999999, model: 'kollab-gateway-neon', cwd: scratch, resumedFrom: origId, finished: true,
+      pid: 999999, model: 'apily-neon', cwd: scratch, resumedFrom: origId, finished: true,
     }));
     writeFileSync(join(askRuns, `${hop2Id}.json`), JSON.stringify({
       detach: true, runId: hop2Id, name: 'bin-search-neon', status: 'running', pid: process.pid,
       childPid: process.pid, command: '', childCommand: '', resumedFrom: hop1Id,
-      cwd: scratch, model: 'kollab-gateway-neon', startedAt: nowIso, heartbeatAt: nowIso,
+      cwd: scratch, model: 'apily-neon', startedAt: nowIso, heartbeatAt: nowIso,
     }));
     writeFileSync(join(askRuns, `${hop2Id}.queue.json`), JSON.stringify({ runId: hop2Id, state: 'parked' }));
 

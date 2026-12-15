@@ -4,7 +4,7 @@ import { executorOf } from '../src/ledger.mjs';
 import { readFileSync } from 'node:fs';
 assert.deepEqual([MODEL_ALIASES.copy, MODEL_ALIASES.bulk, MODEL_ALIASES.grok, MODEL_ALIASES.gpt], ['agy', 'agy', 'grok-cli:default', 'codex']);
 assert.deepEqual(['haiku', 'sonnet', 'opus', 'fable'].map(x => MODEL_ALIASES[x]), ['claude-haiku', 'claude-sonnet', 'claude-opus', 'claude-fable']);
-assert.deepEqual(['agy', 'grok-cli:default', MODEL_ALIASES.sonnet, 'kollab-gateway-gpt-sol'].map(executorOf), ['gemini-sub', 'grok', 'sonnet', 'openai-api']);
+assert.deepEqual(['agy', 'grok-cli:default', MODEL_ALIASES.sonnet, 'apily-neon'].map(executorOf), ['gemini-sub', 'grok', 'sonnet', 'gemini']);
 const config = JSON.parse(readFileSync(new URL('../models.config.json', import.meta.url)));
 for (const name of ['haiku', 'sonnet', 'opus', 'fable']) {
   const model = config[MODEL_ALIASES[name]];

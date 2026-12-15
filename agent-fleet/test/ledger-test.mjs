@@ -106,12 +106,9 @@ try {
   assert(L.buildRow(rec({ status: 'done', verdict: 'ok', reportConclusion: '受阻：缺输入' }), new L.LedgerIndex()).outcome === 'complete', 'outcome 与 verdict 一致');
   assert(L.conclusionOutcome('部分完成：xxx') === 'partial' && L.conclusionOutcome('**仍为部分完成**') === 'partial', '部分完成口径');
   assert(L.conclusionOutcome('完成本单授权内工作') === 'complete' && L.conclusionOutcome('失败：xx') === 'failed' && L.conclusionOutcome('本地盘点') === null, '完成/失败/读不出');
-  assert([['gpt-6.2-astra'], ['gpt-6.1-sol'], ['openai-gpt-terra'], ['gpt-6-luna'], ['grok-cli:grok-4.7'], ['kollab-gateway-copy', 'gemini-4-argon'], ['claude-opus'], ['kollab-gateway-gpt-sol', 'gpt-6-sol']]
-    .map(a => L.executorOf(...a)).join() === 'astra,sol,terra,luna,grok,gemini,opus,openai-api', '执行者归并');
-  assert(L.executorOf('apily-research', 'grok-4.7') === 'grok-api' && L.executorOf('apily-gpt-sol', 'gpt-6-sol') === 'openai-api', 'Apily 路由保留模型归属');
-  assert(L.executorOf('apily-deepseek', 'deepseek-v4.1-flash') === 'deepseek' && L.executorOf('kollab-gateway-deepseek', 'deepseek-v4.1-flash') === 'deepseek' && L.executorOf('apily-neon', 'gemini-4-neon') === 'gemini', 'DeepSeek 与 Gemini 路由分别归类');
-  const deepseekRow = L.buildRow(rec({ model: 'apily-deepseek', brief: { resolvedModel: 'deepseek-v4.1-flash' } }), new L.LedgerIndex());
-  assert(deepseekRow.executor === 'deepseek', 'Apily DeepSeek 账本记录归属 DeepSeek');
+  assert([['gpt-6.2-astra'], ['gpt-6.1-sol'], ['openai-gpt-terra'], ['gpt-6-luna'], ['grok-cli:grok-4.7'], ['apily-neon', 'gemini-4-neon'], ['claude-opus']]
+    .map(a => L.executorOf(...a)).join() === 'astra,sol,terra,luna,grok,gemini,opus', '执行者归并');
+  assert(L.executorOf('apily-neon', 'gemini-4-neon') === 'gemini', 'Apily Neon 归类为 gemini');
   assert(L.guessMakerName('bsm-r2b-review') === 'bsm-r2b' && L.guessMakerName('editor-parity-review-r3') === 'editor-parity'
     && L.guessMakerName('history-test-fixture-review3-1104') === 'history-test-fixture-1104' && L.guessMakerName('plain-task') === null, '复核单名字推测');
 
@@ -140,14 +137,14 @@ try {
   const briefPath = join(briefDir, 'alpha-check.brief.md');
   writeFileSync(briefPath, 'x');
   writeFileSync(briefPath.replace(/\.md$/, '.json'), JSON.stringify({ for: 'alpha', level: 'L3', type: 'review' }));
-  const rv = rec({ name: 'alpha-check', model: 'kollab-gateway-copy', briefPath, startedAt: iso(-1000_000), brief: { resolvedModel: 'gemini-4-argon' } });
+  const rv = rec({ name: 'alpha-check', model: 'apily-neon', briefPath, startedAt: iso(-1000_000), brief: { resolvedModel: 'gemini-4-neon' } });
   writeFileSync(rv.resultPath, '结论…\nLEDGER: blockers=2 verdict=fail\n');
   writeState(rv);
   const rrow = rows().find(r => r.runId === rv.runId);
   assert(rrow.type === 'review' && rrow.reviewOf === 'alpha' && rrow.pairSource === 'explicit' && rrow.level === 'L3', '--for 显式配对且带难度档');
-  assert(rrow.blockers === 2 && rrow.reviewVerdict === 'fail' && rrow.executor === 'gemini' && rrow.model === 'gemini-4-argon', '尾注与执行者/模型');
+  assert(rrow.blockers === 2 && rrow.reviewVerdict === 'fail' && rrow.executor === 'gemini' && rrow.model === 'gemini-4-neon', '尾注与执行者/模型');
   for (const effort of ['low', 'high', 'xhigh']) {
-    const gemRec = rec({ name: `gem-${effort}`, model: 'kollab-gateway-copy', [effort]: true, tier: effort, brief: { resolvedModel: 'gemini-4-argon', effort } });
+    const gemRec = rec({ name: `gem-${effort}`, model: 'apily-neon', [effort]: true, tier: effort, brief: { resolvedModel: 'gemini-4-neon', effort } });
     writeState(gemRec);
     assert(rows().find(r => r.runId === gemRec.runId).effort === effort, `Gemini 账本记录 effort=${effort}`);
   }
