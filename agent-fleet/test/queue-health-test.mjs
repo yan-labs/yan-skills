@@ -74,6 +74,15 @@ put('wait-long.yield', { type: 'park', until: 'after:5h', at: panelNow - 4 * 360
 const validLong = await health({ runId: 'wait-long', name: 'search-prod', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 4 * 3600_000).toISOString() }, { now: panelNow });
 assert.equal(validLong.category, 'valid-wait');
 assert.deepEqual(validLong.panelHints, []);
+// 已到期等待样本：等待到期超宽限且扣除挂起后活跃满 3 小时，应标 stale-wait 并提示活跃时长。
+put('wait-expired.yield', { type: 'park', until: 'after:30m', at: panelNow - 45 * 60_000, timeoutMs: 30 * 60_000, say: '到点再查' });
+const expiredLong = await health({ runId: 'wait-expired', name: 'search-prod', state: 'parked', status: 'running', pid: process.pid, startedAt: new Date(panelNow - 4 * 3600_000).toISOString() }, { now: panelNow });
+assert.equal(expiredLong.category, 'stale-wait');
+assert.deepEqual(expiredLong.panelHints, ['活跃3.3h']);
+// TOCTOU 回归：快照仍为 running、探活时进程刚写完 done 退出，health 不得误判 dead。
+put('clean-done.json', { detach: true, runId: 'clean-done', status: 'done', verdict: 'ok', exitCode: 0, finishedAt: new Date(panelNow).toISOString() });
+const cleanDone = await health({ runId: 'clean-done', status: 'running', pid: 99999999, startedAt: new Date(panelNow - 5000).toISOString() }, { now: panelNow });
+assert.notEqual(cleanDone.category, 'dead');
 writeFileSync(join(dir, 'chal-task.asks'),
   JSON.stringify({ id: 'c1', runId: 'chal-task', kind: 'challenge', text: '方向疑点1', at: new Date(panelNow - 1200_000).toISOString() }) + '\n' +
   JSON.stringify({ id: 'c2', runId: 'chal-task', kind: 'challenge', text: '方向疑点2', at: new Date(panelNow - 600_000).toISOString() }) + '\n');

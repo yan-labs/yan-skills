@@ -176,16 +176,25 @@ def show_text(path=None, now=None, compact=False):
     expired = [o for o in orders.values() if not o.active(now)]
     credits = read_credits(now)
     if compact:
-        items = []
+        lines = [f'调遣令({path}；现 {now.isoformat(timespec="minutes")})：']
         for state in ('停用', '省着用', '优先'):
-            names = [o.executor + (f'({o.until_raw[:10]})' if o.until_raw and o.until_raw != NO_LIMIT else '')
-                     for o in live if o.state == state]
-            if names:
-                items.append(f'{state}:' + ','.join(names))
+            for o in live:
+                if o.state == state:
+                    until = f' 有效至 {o.until_raw}' if o.until_raw and o.until_raw != NO_LIMIT else ''
+                    reason = f'：{o.reason}' if o.reason else ''
+                    lines.append(f'- {state} {o.executor}{until}{reason}')
         if credits:
-            until = credits.get('until') or ''
-            items.append('Codex积分:开' + (f'({until[:10]})' if until and until != NO_LIMIT else ''))
-        return f'调遣令({path})：' + (' | '.join(items) if items else '全部正常')
+            until_val = credits.get('until') or ''
+            until = f' 有效至 {until_val}' if until_val and until_val != NO_LIMIT else ''
+            reason = f'：{credits.get("reason")}' if credits.get('reason') else ''
+            lines.append(f'- Codex积分:开{until}{reason}')
+        for o in live:
+            if o.state == '正常' and o.reason:
+                until = f' 有效至 {o.until_raw}' if o.until_raw and o.until_raw != NO_LIMIT else ''
+                lines.append(f'- 正常 {o.executor}{until}：{o.reason}')
+        if len(lines) == 1:
+            return lines[0] + '全部正常'
+        return '\n'.join(lines)
     out = [f'调遣令（{path}；现在 {now.isoformat(timespec="minutes")}）。下列生效的令优先于所有路由与顺位：']
     for state in ('停用', '省着用', '优先'):
         for o in live:

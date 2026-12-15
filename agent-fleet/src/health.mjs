@@ -74,7 +74,11 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000, readOn
   last = Math.max(last, pid.supervision?.progressAt || rec.genericSupervision?.progressAt || 0);
   let category = 'active', conditionResult = null, parkWarning = null;
   const parked = y?.type === 'park' && !y.resolvedAt && (rec.state === 'parked' || rec.status === 'parked');
-  if (active && rec.pid && !isRecordedProcessAlive(rec.pid, rec.command) && !(rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) category = 'dead';
+  const processDead = active && rec.pid && !isRecordedProcessAlive(rec.pid, rec.command) && !(rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand));
+  // 进程可能在我们读取旧快照与探活之间已正常写终态退出；复读一次磁盘状态避免把正常完工误判成 dead。
+  const freshState = processDead ? readJSON(join(runsDir(), `${rec.runId}.json`)) : null;
+  const cleanlyFinished = Boolean(freshState?.detach && !['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(freshState.status) && !freshState.abnormalExit);
+  if (processDead && !cleanlyFinished) category = 'dead';
   else if (orphan && active) category = 'orphan';
   else if (parked) {
     parkWarning = await parkAlert({...rec, state:'parked'}, y, {now, readOnly});

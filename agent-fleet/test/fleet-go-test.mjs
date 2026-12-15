@@ -98,16 +98,16 @@ try {
     assert.match(r.stderr,/将执行：fleet code .*--name one --report /);
     assert.doesNotMatch(brief,/NODE_USE_ENV_PROXY=1/);
     assert.match(r.stderr,/样板字符数.*样板占比/);
-    assert.match(brief,/## 结论首行:完成\/部分完成\/受阻\/需裁定/);
+    assert.match(brief,/## 结论首行：完成\/部分完成\/受阻\/需裁定/);
     assert.doesNotMatch(brief,/规则回执/);
     assert.equal(history().length,0);
     assert.ok(!existsSync(join(home,'.agent-fleet/reports')));
-    assert.match(brief, /禁转派泄密/);
+    assert.match(brief, /禁转派；/);
     assert.doesNotMatch(brief, /可派清晰子步骤/);
     const orchestrator = run(['new','orchestrator','--to','gpt','--type','orchestrate','--goal','x','--dry-run']);
     assert.equal(orchestrator.status,0,orchestrator.stderr);
     assert.match(orchestrator.stdout,/可派清晰子步骤/);
-    assert.doesNotMatch(orchestrator.stdout,/禁转派泄密/);
+    assert.doesNotMatch(orchestrator.stdout,/禁转派；/);
   });
   test('Codex 停用自动改派与额度耗尽提示：停用直接改派，仅额度满时提示不拦截', () => {
     const orderFile=join(temp,'fallback-order.md'), runs=join(temp,'fallback-runs'); mkdirSync(runs);
@@ -1262,7 +1262,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(history().at(-1).args[0],'code');
     r=run(['relaunch','refresh']); assert.equal(r.status,7); assert.doesNotMatch(r.stdout,/更新 brief 正文/);
     // 换班重派：缺执行规则指针的旧 brief 自动补上，已有的不重复。
-    writeFileSync(bp,readFileSync(bp,'utf8').replace(/禁转派泄密[^\n]*/,'')); assert.doesNotMatch(readFileSync(bp,'utf8'),/references\/operations\.md/);
+    writeFileSync(bp,readFileSync(bp,'utf8').replace(/禁转派[^\n]*/,'')); assert.doesNotMatch(readFileSync(bp,'utf8'),/references\/operations\.md/);
     r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.equal((readFileSync(bp,'utf8').match(/references\/operations\.md/g)||[]).length,1);
     writeFileSync(bp, readFileSync(bp,'utf8').replace('新正文 B', '已手改正文'));
     writeFileSync(bodyFile,'下一版正文');
@@ -1360,7 +1360,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.equal(render.status, 0, render.stderr);
       assert.match(render.stdout, /references\/operations\.md/);
       if (role === 'orchestrator') assert.match(render.stdout, /可派清晰子步骤/);
-      else assert.match(render.stdout, /禁转派泄密/);
+      else assert.match(render.stdout, /禁转派；/);
       if (role === 'review') assert.match(render.stdout, /每条必修写影响 \+ 发生频率/);
     }
   });
@@ -1697,6 +1697,80 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const okMeta = JSON.parse(readFileSync(okBrief.replace(/\.md$/, '.json'), 'utf8'));
     assert.equal(okMeta.preflow, '前置流程：全');
     assert.deepEqual(okMeta.preflow_missing, []);
+  });
+  test('复核六项回归：有效授权统一/组合收窄/安全规则绝对路径/隐式项目/生产判据/换班与复核词', () => {
+    // 1. 只读与单独 paid 新建/重派刷新不产生可写路径；4 种组合授权收窄后旧档/目标/旧路径一并消失。
+    const proj = join(temp, 'slim-r3-proj');
+    mkdirSync(join(proj, '.agent-fleet'), { recursive: true });
+    writeFileSync(join(proj, '.agent-fleet/handbook.md'), '# 项目手册\n测试隐式加载\n');
+    writeFileSync(join(proj, '.agent-fleet/project.json'), JSON.stringify({
+      deployTargets: { 't1': { tier: 'test', label: '测试机' }, 'p1': { tier: 'prod', label: '生产环境' } },
+    }));
+    const roBody = join(temp, 'ro-refresh-body.md');
+    writeFileSync(roBody, '核对配置第一版\n');
+    const roNew = spawnSync(script, ['new', 'ro-r3', '--to', 'gpt', '--auth', 'review', '--body', roBody, '--no-launch', '--no-lint'], { encoding: 'utf8', env, cwd: proj });
+    assert.equal(roNew.status, 0, roNew.stderr);
+    const roBp = roNew.stdout.match(/已生成：(.+)/)[1].trim();
+    const roTxt = readFileSync(roBp, 'utf8');
+    assert.doesNotMatch(roTxt, /可写路径/);
+    assert.match(roTxt, /禁 git 写入、部署、付费或任何远程写入/);
+    assert.ok(roTxt.includes(join(proj, '.agent-fleet/handbook.md')), '当前目录隐式匹配项目手册');
+    writeFileSync(roBody, '核对配置第二版\n');
+    const roRelaunch = spawnSync(script, ['relaunch', 'ro-r3', '--on', 'local', '--local-reason', 'test'], { encoding: 'utf8', env, cwd: proj });
+    assert.equal(roRelaunch.status, 7, roRelaunch.stderr);
+    assert.match(readFileSync(roBp, 'utf8'), /核对配置第二版/);
+    assert.doesNotMatch(readFileSync(roBp, 'utf8'), /可写路径/, '重派刷新不得为只读单注入可写路径');
+
+    const paidOnly = run(['new', 'paid-r3', '--to', 'gpt', '--auth', 'paid', '--goal', '付费校验', '--dry-run']);
+    assert.equal(paidOnly.status, 0, paidOnly.stderr);
+    assert.doesNotMatch(paidOnly.stdout, /可写路径/, '单独 paid 不授项目写权');
+    assert.match(paidOnly.stdout, /优先复用已有结果，失败先查因再换策/);
+
+    for (const [idx, [combo, extra]] of [
+      ['local-commit,paid', ['--write', proj]],
+      ['paid,local-commit', ['--write', proj]],
+      ['deploy-test,paid', ['--project', proj, '--deploy-target', 't1', '--write', proj]],
+      ['deploy-prod,paid', ['--project', proj, '--deploy-target', 'p1', '--write', proj]],
+    ].entries()) {
+      const name = `narrow-r3-${idx}`;
+      const cr = run(['new', name, '--to', 'gpt', '--auth', combo, '--goal', '组合收窄', '--no-launch', ...extra]);
+      assert.equal(cr.status, 0, combo + cr.stderr);
+      const cbp = cr.stdout.match(/已生成：(.+)/)[1].trim();
+      const am = run(['amend', name, '收窄为只读', '--auth', 'review', '--action', '只读']);
+      assert.equal(am.status, 0, combo + am.stderr);
+      const after = readFileSync(cbp, 'utf8');
+      assert.match(after, /只读授权（`review`）/);
+      for (const stale of ['付费验证授权', '本地开发授权', '测试环境部署授权', '发布全流程授权', '部署目标:', '可写路径:', `- ${proj}`]) {
+        assert.ok(!after.includes(stale), `${combo} 收窄后不应残留 ${stale}`);
+      }
+      const cmeta = JSON.parse(readFileSync(cbp.replace(/\.md$/, '.json'), 'utf8'));
+      assert.deepEqual(cmeta.auth, ['review']);
+      assert.deepEqual(cmeta.writes, []);
+    }
+
+    // 2. 必读入口为绝对路径且可从空目录打开；5 项安全动作直达 brief。
+    const emptyDir = join(temp, 'empty-r3'); mkdirSync(emptyDir);
+    const lc = spawnSync(script, ['new', 'safe-r3', '--to', 'gpt', '--auth', 'local-commit', '--goal', '安全检查', '--dry-run'], { encoding: 'utf8', env, cwd: emptyDir });
+    assert.equal(lc.status, 0, lc.stderr);
+    const opsRef = lc.stdout.match(/细则见 (\S+operations\.md)/)?.[1];
+    assert.ok(opsRef && opsRef.startsWith('/') && existsSync(opsRef), `必读入口须为可读绝对路径：${opsRef}`);
+    for (const token of ['safe-grep/redact', '不动他人改动与进程', '共享工作树，改前核对 git status', '禁 pkill/killall', 'pgrep -fl', 'kill <PID>', '/tmp/safe-r3/']) {
+      assert.ok(lc.stdout.includes(token), `安全动作缺失：${token}`);
+    }
+
+    // 3. 生产单带完整回退判据与开关/受控数据授权。
+    const prod = run(['new', 'prod-r3', '--to', 'gpt', '--auth', 'deploy-prod', '--project', proj, '--deploy-target', 'p1', '--goal', '发布', '--dry-run']);
+    assert.equal(prod.status, 0, prod.stderr);
+    for (const token of ['冒烟失败须复测一次', '确认来自新实例', '且高于基线', '滚动期零星报错不计入', '样本不足', '超时无答复', '开关回 0%', '受控数据操作']) {
+      assert.ok(prod.stdout.includes(token), `生产回退判据缺失：${token}`);
+    }
+
+    // 5. --auth review --action 只读 带可放行/不可放行词与完整机读换班格式。
+    const roAct = run(['new', 'ro-act-r3', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '独立复核', '--dry-run']);
+    assert.equal(roAct.status, 0, roAct.stderr);
+    for (const token of ['可放行 / 不可放行', '现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步', '安全点：无进行中的外部写入', '巡检换班，快照在 ', 'ro-act-r3.checkpoint.md', '后结束本轮']) {
+      assert.ok(roAct.stdout.includes(token), `换班/复核约定缺失：${token}`);
+    }
   });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

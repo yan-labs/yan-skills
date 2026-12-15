@@ -200,7 +200,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   // 总管守护（manager-guard.mjs）：有在途子单或未答求助时不收尾；--no-continue 与 FLEET_MANAGER_GUARD=0 关闭。
   const guardEnabled = !noContinue && process.env.FLEET_NO_CONTINUE !== '1' && process.env.FLEET_MANAGER_GUARD !== '0';
   const waitRule = '外部等待用 fleet park --until <条件> --say <醒后首动作>（长命令用 fleet bg），禁止自行 sleep 轮询；遇方案硬伤/需裁定/需资源发 fleet signal --kind challenge|decision|resource "<说明>"。';
-  const basePrompt = review ? reviewPrompt() : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
+  const basePrompt = review ? `${reviewPrompt()}\n\n${SCOPE_LOCK}` : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
   const fullPrompt = handoff ? prompt : [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   mkdirSync(runsDir(), { recursive: true });

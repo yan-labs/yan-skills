@@ -223,7 +223,7 @@ function commitInstructions(text) {
     .filter(sentence => !/(?:^|[：:]\s*)(?:如果|若|当|仅当|仅在|只有).*?(?:提交|哈希)|授权[^，,]*才.*?(?:提交|哈希)/.test(sentence));
 }
 
-const COMPACT_AUTH_LINE = /^(?:(?:只读|只读联网|本地开发|测试环境部署|发布全流程|付费验证)授权（`[^`]+`[^\r\n]*|授权块：[^\r\n]*)(?:\r?\n(?:1\.|2\.|3\.|允许动作行|推送范围：)[^\r\n]*)*/m;
+const COMPACT_AUTH_LINE = /^(?:(?:只读|只读联网|本地开发|测试环境部署|发布全流程|付费验证)授权（`[^`]+`[^\r\n]*|授权块：[^\r\n]*)(?:\r?\n(?!\r?\n|## |动作[ \t]*[:：]|对象[ \t]*[:：]|REPORT[ \t]*[:：]|归类：)[^\r\n]*)*/m;
 
 function extractAuthSection(brief) {
   const s = String(brief ?? '');

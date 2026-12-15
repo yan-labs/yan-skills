@@ -18,5 +18,5 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
 渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model apily-neon --xhigh|bailian-deepseek-flash|bailian-qwen4-max|agy-carbon|agy-sonnet|agy-opus`) · `--to gpt`(Astra/`--sol|--low|--high|--xhigh|--fast`) · `--to grok|openai|claude|gemini-app|jev`。
 
-正文写四步(需求分析/拆解/抽象/许愿目标+基线)+「用户无法动手」；脱敏`[REDACTED]`；看`## 结论`首行(完成/部分完成/受阻/需裁定;复核:可放行/不可放行)。
+正文写四步(需求分析/拆解/抽象/许愿目标+基线)+「用户无法动手」；脱敏`[REDACTED]`；`--auth review`仅控只读权限，正式复核加`--for <原单>`或`--review`；看`## 结论`首行(完成/部分完成/受阻/需裁定;复核:可放行/不可放行)。
 [运维](references/operations.md) [纪律](references/dispatch-discipline.md) [Codex](references/codex-coding.md) [文案](references/copy-voice.md) [告警](references/alerts-triage.md) [GPU](references/colab-gpu.md)

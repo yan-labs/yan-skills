@@ -10,6 +10,7 @@ import { writeResultFile, snapshotGit, inspectGit, attachArtifacts, redactEviden
 import { patchPidRecord, readPidRecord, writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
 import { ensureInbox, watchInbox } from './inbox.mjs';
 import { onProcessSignal } from './signals.mjs';
+import { SCOPE_LOCK } from './scope.mjs';
 import { readYield } from './yield.mjs';
 import { liveChildren, adopt } from './manager-guard.mjs';
 import { parkSdkTurn } from './sdk-park.mjs';
@@ -283,8 +284,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const effectiveReportPath = reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim() ?? null;
   const prepared = handoff ? prompt : agent
     ? (fleetPark
-      ? `在当前隔离工作区执行任务，不提交、不推送。\n${AGY_WAIT_RULE}\n\n${prompt}`
-      : `在当前隔离工作区执行任务，不提交、不推送。\n\n${prompt}`)
+      ? `在当前隔离工作区执行任务，不提交、不推送。\n${SCOPE_LOCK}\n${AGY_WAIT_RULE}\n\n${prompt}`
+      : `在当前隔离工作区执行任务，不提交、不推送。\n${SCOPE_LOCK}\n\n${prompt}`)
     : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
   try { ensureInbox(runId); } catch { /* ignore */ }
   const startedMs = Date.now();

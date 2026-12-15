@@ -70,17 +70,37 @@ def dispatch_gate(args, stage, operation, category=None):
 
 
 BLOCKS = Path(__file__).resolve().parents[1] / 'skill/templates/blocks'
+SKILL_ROOT = Path(__file__).resolve().parents[1] / 'skill'
 LEGACY_RULE = "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案"
 PRODUCTS = {'gpt': 'Codex', 'claude': 'Claude', 'openai': 'OpenAI',
             'grok': 'Grok', 'gemini': 'Gemini', 'gemini-app': 'Gemini-App', 'jev': 'JEV'}
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
+PROJECT_WRITE_AUTH = frozenset({'local', 'local-commit', 'deploy-test', 'deploy-prod'})
 WRITE_DECLARATION = re.compile(
     r'^[ \t]*可写路径[ \t]*[:：][ \t]*([^\n]*(?:\n[ \t]*(?:/|~/|\$HOME/)[^\n]*)*)', re.M)
 # 已弃用兼容列表：--pitfalls 块已精简不再渲染，仅保留 shared-tree 提示与参数兼容校验。
 PITFALLS = ['node-proxy', 'zsh', 'pnpm-entry', 'local-preview', 'playwright-clean', 'shared-tree', 'secrets', 'fleet-bg', 'ssr-check']
 
 EARLY_RULE = "你是这单的负责人，自己掌握全局；可以把边界清晰的子步骤交给更便宜的 agent，并消化、验证它们的结果，最终给出真正的结论作为你的最终答案。"
-GUIDE_REF = 'agent-fleet/references/operations.md'
+GUIDE_REF = 'references/operations.md'
+
+
+def skill_ref_path(rel, location='local'):
+    """返回执行者从任意 cwd 都能直接打开的绝对路径。
+    若当前运行来自已部署 runtime（~/.agents/skills/agent-fleet/<rel> 指向同一文件），
+    返回稳定的 ~/.agents/skills/agent-fleet/<rel> 绝对路径；否则返回当前源码包内真实绝对路径。
+    """
+    source = (SKILL_ROOT / rel).resolve()
+    installed = Path.home() / '.agents/skills/agent-fleet' / rel
+    try:
+        if installed.is_file() and installed.resolve() == source:
+            target = str(installed)
+        else:
+            target = str(source)
+    except OSError:
+        target = str(source)
+    return mini.remote_path(target) if location == 'mini' else target
+
 
 BUILTIN_SCENES = {
     'review-panel': (
@@ -91,9 +111,9 @@ BUILTIN_SCENES = {
     'snapshot-patrol': (
         {'description': '核查全部在途线路，一轮完成', 'keywords': [], 'auth': 'review', 'action': '只读',
          'acceptance': ['每单一行决定与证据']},
-        '以 `fleet status --running`、`fleet-go patrol`、`fleet asks --pending` 逐单查日志/park/信号/实测进度，每单一行决定（不动/插话/快照/建议评审团/停止/交主会话）。\n'
-        '## 巡检自己的许愿目标\n停滞处理 ≤15m、空等趋近 0、对照每条线的许愿目标核基线与前后实测。\n'
-        '## 自己处理和必须升级的\n自己处理停滞催办与清理；必须升级，不自己拍板：未答 `[CHALLENGE]`、目标或授权变更交主会话。状态追加 `.agent-fleet/patrol-status.md`，回复以「需要裁定：」或「无需裁定：」开头。',
+        '以 `fleet status --running`、`fleet-go patrol`、`fleet asks --pending` 逐单查日志/park/信号/实测进度，每单一行决定（不动/插话/要求写快照/建议评审团/停止/交主会话）。执行动作须有正文授权；只读模式下仅允许查状态、写本单报告/交接文件、临时目录及在正文授权时追加一行状态至 `.agent-fleet/patrol-status.md`，不得未经正文授权执行停单/插话/清理。\n'
+        '## 巡检自己的许愿目标\n停滞处理 ≤15m、空等趋近 0、三小时上限按扣除 park 的实际工作时长计算（有效等待不催停，按检查点重派）、对照每条线的许愿目标核基线与前后实测。\n'
+        '## 自己处理和必须升级的\n正文授权内处理停滞催办与清理；必须升级，不自己拍板：未答 `[CHALLENGE]`、目标或授权变更交主会话。状态追加 `.agent-fleet/patrol-status.md`（需正文授权），回复以「需要裁定：」或「无需裁定：」开头。',
     ),
 }
 
@@ -225,18 +245,99 @@ def normalize_auth_list(auth, notify=False):
     return ordered
 
 
+def allows_project_writes(auth, *, review=False, action=''):
+    """有效授权是否包含项目/仓库写入权；review、readonly-web、单独 paid、--review 或动作仅只读均不含项目写权。"""
+    if review:
+        return False
+    if set(parse_actions(action or '')) == {'只读'}:
+        return False
+    normalized = normalize_auth_list(auth or [])
+    return any(a in PROJECT_WRITE_AUTH for a in normalized)
+
+
+def strip_entry_writes(text):
+    """从 ## 入口 节移除 可写路径 声明；若移除后 ## 入口 为空则移除该空节。"""
+    def rewrite(match):
+        body = WRITE_DECLARATION.sub('', match.group(1))
+        body = re.sub(r'\n{3,}', '\n\n', body).strip()
+        if not body:
+            return ''
+        return '## 入口\n' + body + '\n'
+    updated = re.sub(r'^## 入口[ \t]*\n([\s\S]*?)(?=^## |\Z)', rewrite, text, count=1, flags=re.M)
+    return re.sub(r'\n{3,}', '\n\n', updated)
+
+
+def strip_scope_project_writes(text, *, report, checkpoint, name):
+    """将 ## 允许范围 中的 允许写：收窄为仅保留本单报告、交接文件与本单临时目录。"""
+    allowed = list(dict.fromkeys(p for p in (report, checkpoint, f'/tmp/{name}/') if p))
+    def rewrite(match):
+        section = match.group(0)
+        readonly_match = re.search(r'^只读[ \t]*[:：][\s\S]*', section, re.M)
+        lines = ['## 允许范围', '允许写：', *('- ' + p for p in allowed)]
+        if readonly_match:
+            lines.append(readonly_match.group(0).rstrip())
+        return '\n'.join(lines) + '\n'
+    return re.sub(r'^## 允许范围[ \t]*\n[\s\S]*?(?=^## |\Z)', rewrite, text, count=1, flags=re.M)
+
+
+def sync_entry_writes(body, auth, writes, project, report, *, review=False, action='', strict=False):
+    """新建与重派刷新共用的入口可写路径同步：仅在有效授权允许项目写时填充，否则不填充且移除残留可写路径。"""
+    if allows_project_writes(auth, review=review, action=action):
+        if not strict:
+            return fill_entry_writes(body, action, writes, project, report)
+        return body
+    return strip_entry_writes(body)
+
+
+def strip_project_writes_from_brief(text, meta, *, report, checkpoint, name):
+    """授权收窄为非项目可写后，一并清除 brief 正文、允许范围与元数据中的旧项目可写路径。"""
+    old_writes = set(meta.get('writes') or [])
+    text = strip_entry_writes(text)
+    text = strip_scope_project_writes(text, report=report, checkpoint=checkpoint, name=name)
+    if meta.get('body_text'):
+        meta['body_text'] = strip_entry_writes(meta['body_text']).strip()
+    meta['writes'] = []
+    if meta.get('parameterPaths'):
+        meta['parameterPaths'] = [p for p in meta['parameterPaths'] if p not in old_writes]
+    if meta.get('object'):
+        meta['object']['writes'] = []
+        text = re.sub(r'^对象: .*$', lambda _: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
+    meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(text)]))
+    return text
+
+
+COMPACT_AUTH_RE = re.compile(
+    r'^(?:授权块：[^\n]*|(?:只读|只读联网|本地开发|测试环境部署|发布全流程|付费验证)授权（`[^`]+`[^\n]*)'
+    r'(?:\n(?!\n|## |动作[ \t]*[:：]|对象[ \t]*[:：]|REPORT[ \t]*[:：]|归类：)[^\n]*)*'
+    r'(?:\n\n部署目标:[^\n]*(?:\n（本单唯一的部署目标[^\n]*)?)?',
+    re.M,
+)
+
+
 def auth_block(name, values=None):
     vals = dict(values or {})
     task = vals.get('NAME', '')
+    checkpoint = vals.get('CHECKPOINT', '')
     merge_branch = vals.get('MERGE_BRANCH', '')
+    has_project_write = vals.get('HAS_PROJECT_WRITE', False)
+    location = vals.get('LOCATION', 'local')
+    discipline_ref = vals.get('DISCIPLINE_REF') or skill_ref_path('references/dispatch-discipline.md', location)
+    ro_targets = f'本单报告、交接文件 `{checkpoint}` 与 `/tmp/{task}/`' if checkpoint else f'本单报告、交接文件与 `/tmp/{task}/`'
     if name == 'review':
-        return '只读授权（`review`）'
+        return f'只读授权（`review`）：项目文件保持原样；允许联网、运行测试脚本和读取已授权数据，仅可写{ro_targets}；禁 git 写入、部署、付费或任何远程写入。'
     if name == 'readonly-web':
-        return f'只读授权（`readonly-web`）：可联网只读，写报告与/tmp/{task}/，禁改项目/提交/部署/付费。'
+        return f'只读授权（`readonly-web`）：项目文件保持原样；允许联网、运行测试脚本和读取已授权数据，仅可写{ro_targets}；禁 git 写入、部署、付费或任何远程写入。'
     if name == 'local':
-        return f'本地开发授权（`local`）：改文件/构建预览，写报告与/tmp/{task}/；本单不做 git 提交，不含 git 提交/推送、部署与线上写入。'
+        return (
+            '本地开发授权（`local`）：允许在指定工作区修改文件、构建与预览，以及按正文提供方式在目标设备执行命令与修改文件；'
+            '本单不做 git 提交，不含 git 提交/推送、部署与线上写入；付费须另行授权。'
+        )
     if name == 'local-commit':
-        return f'本地开发授权（`local-commit`）：改文件并允许在本地分支提交（授权含提交，列出本地提交哈希）；推送、合入环境分支、部署与线上写入未另授权则不做。'
+        return (
+            '本地开发授权（`local-commit`）：允许在指定工作区修改文件、构建与预览，按正文提供方式在目标设备执行命令与修改文件，'
+            '并允许在本地分支提交（仅授权分支；授权含提交，列出本地提交哈希）；'
+            '推送、合入环境分支、部署与线上写入未另授权则不做；付费须另行授权。'
+        )
     if name == 'deploy-test':
         if merge_branch:
             return (
@@ -244,41 +345,101 @@ def auth_block(name, values=None):
                 f'1. 允许：把正文指定候选版本发布到下方「部署目标」一行给出的那一个登记目标并回读；'
                 f'功能分支开 PR（base 是 `{merge_branch}`），用 `fleet-go merge-test-pr {task} <PR 号> --head <候选提交完整 SHA>` 合并，'
                 f'再触发团队流水线部署 `{merge_branch}` 的分支头（不直接运行 `gh pr merge`；子模块加 `--repo <owner/repo>`）。\n'
-                f'2. 身份与数据：按项目受管配置用 TEST 身份连 TEST 数据，凭据不进对话/日志/报告。\n'
-                f'3. 不含：生产与预发、「部署目标」之外的任何机器和环境、合入 `{merge_branch}` 之外的任何环境分支；直接推送任何环境分支（含 `{merge_branch}`）；本地构建直发和其他不经团队流水线的部署。'
+                f'2. 身份与数据：按项目受管配置用 TEST 身份连 TEST 数据，可用测试账号编辑保存，凭据不进对话/日志/报告。\n'
+                f'3. 不含：生产与预发、「部署目标」之外的任何机器和环境（正文别处环境不构成授权）、合入 `{merge_branch}` 之外的任何环境分支；直接推送任何环境分支（含 `{merge_branch}`）；本地构建直发和其他不经团队流水线的部署。'
             )
         return (
             f'测试环境部署授权（`deploy-test`，已含本地编辑/提交/推功能分支）：\n'
             f'1. 允许：把正文指定候选版本部署到下方「部署目标」一行给出的那一个登记目标并回读。\n'
-            f'2. 身份与数据：按项目受管配置用 TEST 身份连 TEST 数据，凭据不进对话/日志/报告。\n'
-            f'3. 不含：生产与预发；「部署目标」之外的任何机器和环境；合入环境分支；覆盖共享 TEST 上他人正在运行的版本。'
+            f'2. 身份与数据：按项目受管配置用 TEST 身份连 TEST 数据，可用测试账号编辑保存，凭据不进对话/日志/报告。\n'
+            f'3. 不含：生产与预发；「部署目标」之外的任何机器和环境（正文别处环境不构成授权）；合入环境分支；覆盖共享 TEST 上他人正在运行的版本（共享 TEST 仅按「合入测试分支后走流水线」发布）。'
         )
     if name == 'deploy-prod':
         return (
-            '发布全流程授权（`deploy-prod`，已含本地编辑与提交）：允许本地提交、推送分支/开 PR、合入环境分支、走流水线发布正文指定服务与环境并回读；'
-            '回滚按 `references/dispatch-discipline.md`「发布、灰度与开关止损闸门」（紧急先止损，其余先复核再裁定）。不含未提及项目或数据迁移。'
+            '发布全流程授权（`deploy-prod`，已含本地编辑与提交）：允许针对正文指定服务与环境完成本地提交、推送分支/开 PR、按项目规则合入环境分支并推送、走团队流水线发布、调整正文指定的开关与受控数据操作并完成回读；不含未提及项目或数据迁移。\n'
+            f'止损闸门（原文见 `{discipline_ref}`）：阈值仅触发复核不自动回退；先做四步判断（证据/是否本次改动造成/代价与风险/结论）发 `fleet signal --kind challenge` 并 `fleet park --until reply --timeout 10m`（超时无答复：归因本次改动且回退代价小于风险才回退，判断不清不回退继续观察，持续恶化除外）。'
+            '紧急才先止损（开关回 0% 或回退并回读，后补四步）：5m 内 5xx+超时（不含 499）≥2% 且 ≥30 且确认来自新实例、核心接口 P95 超可用线（默认 3s 且高于基线）连续 5m、核心冒烟/真实用户路径/付费失败（冒烟失败须复测一次排脚本/网络/旧实例退出 502）、崩溃循环或确证数据/误删/配额/权限错。滚动期零星报错不计入；基线取发版前稳态 ≥2h，低样本/零分母记「样本不足」。'
         )
     if name == 'paid':
-        return '付费验证授权（`paid`）：允许当前目标必需的付费调用，严守预算上限；不含充值、订阅或改套餐。'
+        base = '付费验证授权（`paid`）：允许当前目标必需的付费调用或验证（优先复用已有结果，失败先查因再换策），严守正文预算上限；不含充值、购买订阅或变更套餐。'
+        if has_project_write:
+            return base
+        return base + f'单独 `paid` 不授项目写权，项目文件保持原样，仅可写{ro_targets}。'
     raise ValueError('未知授权块：' + name)
 
 
-def brief_rule_line(name='', orchestrator=False, is_review=False, worktree_note=''):
-    role = '可派清晰子步骤并负责验收收尾；不泄密' if orchestrator else '禁转派泄密'
-    tail = (
-        '；只读复核写 可放行 / 不可放行；复核核完全部范围再下结论，避免过度优化、过度防御、过多门槛，往前推进，出问题就地修继续走，每条必修写影响 + 发生频率，只拦现实会发生的问题，仅罕见条件才出现的问题另列「记录不修」，没有新的现实会发生的问题就放行'
-        if is_review else ''
+def brief_rule_line(name='', *, checkpoint='', orchestrator=False, is_review=False,
+                    readonly_review_hint=False, worktree_note='', shared_tree=False, location='local'):
+    guide_ref = skill_ref_path(GUIDE_REF, location)
+    role = '可派清晰子步骤并负责验收收尾' if orchestrator else '禁转派'
+    shared = '（当前为共享工作树，改前核对 git status）' if shared_tree else ''
+    tmp_dir = f'/tmp/{name}/' if name else '/tmp/<单名>/'
+    if is_review:
+        verdict = (
+            '## 结论首行：完成/部分完成/受阻/需裁定；只读复核写 可放行 / 不可放行（后者注明必修项数）；'
+            '复核核完全部范围再下结论，避免过度优化、过度防御、过多门槛，往前推进，出问题就地修继续走，'
+            '每条必修写影响 + 发生频率，只拦现实会发生的问题，仅罕见条件才出现的问题另列「记录不修」，没有新的现实会发生的问题就放行'
+        )
+    elif readonly_review_hint:
+        verdict = (
+            '## 结论首行：完成/部分完成/受阻/需裁定（若本单为复核写 可放行 / 不可放行，后者注明必修项数，'
+            '每条必修写影响 + 发生频率，只拦现实会发生的问题，罕见条件另列「记录不修」）'
+        )
+    else:
+        verdict = '## 结论首行：完成/部分完成/受阻/需裁定'
+    cp = checkpoint or '<报告去.md>.checkpoint.md'
+    handoff = (
+        f'换班把五标题交接单（现状与证据、已定决策、坑与勿重做、剩余目标、下一步；确认无进行中外部写入另行写「安全点：无进行中的外部写入」）'
+        f'写入检查点，并在报告结论首行写「巡检换班，快照在 {cp}」后结束本轮'
     )
     wt = f'；{worktree_note}' if worktree_note else ''
-    tmp = f';清/tmp/{name}/' if name else ''
-    return f'{role},用户无法动手;## 结论首行:完成/部分完成/受阻/需裁定{tmp};见{GUIDE_REF}{wt}{tail}'
+    return (
+        f'{role}；用户无法动手（缺登录先自动脚本处理，不推用户操作）；'
+        f'硬边界：密钥不进输出（读配置用 safe-grep/redact），不动他人改动与进程{shared}，'
+        f'禁 pkill/killall 按模式杀进程（先 pgrep -fl 再 kill <PID>），临时文件只放 {tmp_dir} 收尾清目录与本单进程；'
+        f'等待>2m 先做独立事再 fleet park（禁 sleep 轮询），硬伤暂停风险动作发 fleet signal --kind challenge；'
+        f'{verdict}；{handoff}{wt}；细则见 {guide_ref}'
+    )
 
 
-def stage_brief_text(name):
+def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_target=None,
+                        action='', orchestrator=False, is_review=False, worktree_note='',
+                        shared_tree=False, location='local'):
+    auth = normalize_auth_list(auth or [])
+    has_project_write = allows_project_writes(auth, review=is_review, action=action)
+    values = {
+        'NAME': name,
+        'REPORT': report,
+        'CHECKPOINT': checkpoint,
+        'MERGE_BRANCH': deploy_merge_branch(deploy_target, project),
+        'HAS_PROJECT_WRITE': has_project_write,
+        'LOCATION': location,
+    }
+    auth_rendered = [auth_block(a, values) for a in auth]
+    auth_joined = '\n'.join(auth_rendered)
+    auth_label_prefix = ('授权块：' + ','.join(auth)) if ('deploy-test' in auth or 'deploy-prod' in auth) else ''
+    push_note = '允许动作行要求的分支推送。' if (not strict_dispatch() and 'local-commit' in auth and '推送' in (action or '')) else ''
+    readonly_review_hint = (not is_review) and ('review' in auth)
+    rule_line = brief_rule_line(
+        name=name, checkpoint=checkpoint, orchestrator=orchestrator,
+        is_review=is_review, readonly_review_hint=readonly_review_hint,
+        worktree_note=worktree_note, shared_tree=shared_tree, location=location,
+    )
+    section = '\n'.join(part for part in (auth_label_prefix, auth_joined, push_note, rule_line) if part)
+    return section + deploy_target_note(deploy_target, project), values, rule_line
+
+
+def stage_brief_text(name, location='local'):
+    discipline_ref = skill_ref_path('references/dispatch-discipline.md', location)
+    readme_ref = str(Path.home() / '.agent-fleet/README.md')
+    if location == 'mini':
+        readme_ref = mini.remote_path(readme_ref)
     return (
         f'## 前端单：只产出 brief\n'
-        f'只写 brief 不改项目文件：走四步（需求/拆解/抽象/许愿 10–100x）写到 `/tmp/{name}/brief.md`（规则见 `references/dispatch-discipline.md`，选人见 `~/.agent-fleet/README.md`），'
-        f'用 `fleet-go new <名> --body /tmp/{name}/brief.md --brief-from {name} --dry-run` 预览并把命令与选人写进报告。'
+        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 10–100 倍、默认 100 倍，先查实基线数字及出处）按正文六段写到 `/tmp/{name}/brief.md`'
+        f'（规则见 `{discipline_ref}`，选人见 `{readme_ref}`，先查自明性），'
+        f'用 `fleet-go new <名> --body /tmp/{name}/brief.md --brief-from {name} --dry-run` 预览并把命令、执行档位、理由、建议风险档与待裁定事项写进报告；'
+        f'无法写文件或跑命令时把 brief 正文完整放进报告「brief 正文」节并注明待派单方预览。'
     )
 
 
@@ -1233,11 +1394,16 @@ def refresh_body(path, meta, text):
     if not body_path or not body_path.is_file():
         return text
     body = body_path.read_text().strip()
+    effective_auth = meta.get('auth') or ['local']
+    effective_action = declared_action(body) or declared_action(text)
+    can_write = allows_project_writes(effective_auth, review=bool(meta.get('review')), action=effective_action)
     if meta.get('report'):
         body = narrow_report_entry(body, meta['report'])
-        if not strict_dispatch() and not meta.get('review') and not legacy:
-            body = fill_entry_writes(body, declared_action(body) or declared_action(text),
-                                     meta.get('writes'), meta.get('project'), meta['report']).strip()
+        if not legacy:
+            body = sync_entry_writes(
+                body, effective_auth, meta.get('writes'), meta.get('project'), meta['report'],
+                review=bool(meta.get('review')), action=effective_action, strict=strict_dispatch(),
+            ).strip()
     old = meta.get('body_text')
     if legacy and body_path.stat().st_mtime <= path.stat().st_mtime:
         return text
@@ -1250,9 +1416,10 @@ def refresh_body(path, meta, text):
     text = text.replace(old, body, 1)
     repo = re.search(r'^仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', body, re.M)
     if meta.get('object') or repo:
-        entry_writes = entry_write_paths(body)
+        entry_writes = entry_write_paths(body) if can_write else []
         previous = meta.get('object') or {}
-        meta['object'] = {**previous, 'repo': repo.group(1).strip('`') if repo else '', 'writes': report_writes([*meta.get('writes', []), *entry_writes], meta.get('report') or str(path.with_name(path.name.replace('.brief.md', '.md')))),
+        effective_writes = report_writes([*meta.get('writes', []), *entry_writes], meta.get('report') or str(path.with_name(path.name.replace('.brief.md', '.md')))) if can_write else []
+        meta['object'] = {**previous, 'repo': repo.group(1).strip('`') if repo else '', 'writes': effective_writes,
                           'environment': previous.get('environment', ''), 'question': previous.get('question', '')}
         text = re.sub(r'^对象: .*$', lambda m: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(body)]))
@@ -1264,12 +1431,13 @@ def refresh_body(path, meta, text):
     return text
 
 
-def ensure_principles(text):
+def ensure_principles(text, *, name='', report=None, location='local'):
     """relaunch/amend 重派时，缺执行共识的旧 brief 补上；已有则原样返回。"""
     if GUIDE_REF in text or 'references/operations.md' in text or '动手前先按工程共识想清楚' in text or '## 思维准则（每单首要' in text:
         return text
+    checkpoint = str(Path(report).with_suffix('.checkpoint.md')) if report else ''
     lines = text.splitlines(keepends=True)
-    return ''.join(lines[:2]) + brief_rule_line() + '\n' + ''.join(lines[2:])
+    return ''.join(lines[:2]) + brief_rule_line(name=name, checkpoint=checkpoint, location=location) + '\n' + ''.join(lines[2:])
 
 
 def collect_context_pointers(body, project, explicit_skills):
@@ -1896,7 +2064,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         selected, eff_fast, eff_no_fast = None, False, False
         if sum([low, high, xhigh, max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    text = ensure_principles(dispatch_lessons(text))
+    text = ensure_principles(dispatch_lessons(text), name=name, report=meta.get('report'), location=on or meta.get('on') or 'mini')
     if on != 'local' and not mini.available():
         hint = fix_hint(
             lambda argv: replace_option(replace_option(argv, '--on', 'local'), '--local-reason', 'Mini不可达改本机'),
@@ -1961,7 +2129,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
-    if on == 'local' and (local_reason or '').strip() and '本机执行偏差：' + local_reason.strip() not in path.read_text():
+    if on == 'local' and (local_reason or '').strip() and local_reason.strip() != '已在 Mini 本机运行' and '本机执行偏差：' + local_reason.strip() not in path.read_text():
         lines = path.read_text().splitlines(keepends=True)
         path.write_text(''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:]))
     if after is not None: meta['after'] = after
@@ -2440,27 +2608,46 @@ def amend(args):
     if c1 + c2:
         print(f'提示：检测到疑似密钥字面量（{c1 + c2} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     original = normalize_brief(original, meta['to'], meta.get('report'))
-    if args.auth is not None or args.deploy_target is not None:
-        meta['deploy_target'] = target
-        values = {'NAME': args.name, 'REPORT': meta['report'], 'DATE': datetime.date.today().isoformat(), 'MERGE_BRANCH': deploy_merge_branch(target, meta.get('project'))}
-        rendered_auth = '\n'.join(auth_block(a, values) for a in auth)
-        target_note = deploy_target_note(target, meta.get('project'))
-        if re.search(r'^## 授权(?:覆盖|与边界)\n', original, re.M):
-            original = re.sub(r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)', lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + rendered_auth + target_note + '\n', original, count=1, flags=re.S)
-        else:
-            auth_label_prefix = ('授权块：' + ','.join(auth) + '\n') if ('deploy-test' in auth or 'deploy-prod' in auth) else ''
-            rule_line = brief_rule_line(name=args.name, orchestrator=(meta.get('type') == 'orchestrate'), is_review=bool(meta.get('review')))
-            compact_block = (rendered_auth + rule_line if (len(auth) == 1 and not auth_label_prefix and '\n' not in rendered_auth) else auth_label_prefix + rendered_auth + '\n' + rule_line) + target_note
-            compact_auth_re = re.compile(
-                r'^(?:(?:只读|只读联网|本地开发|测试环境部署|发布全流程|付费验证)授权（`[^`]+`[^\n]*|授权块：[^\n]*)'
-                r'(?:\n(?:测试环境部署授权|发布全流程授权|1\.|2\.|3\.|禁转派|可派清晰|允许动作行|推送范围：)[^\n]*)*'
-                r'(?:\n\n部署目标:[^\n]*(?:\n（本单唯一的部署目标[^\n]*)?)?',
-                re.M,
+    if args.auth is not None or args.deploy_target is not None or args.task_action is not None:
+        effective_action = args.task_action if args.task_action is not None else declared_action(original)
+        checkpoint = str(Path(meta['report']).with_suffix('.checkpoint.md'))
+        location = args.on or meta.get('on') or 'local'
+        is_review_role = bool(meta.get('review') or meta.get('for') or (meta.get('type') or '').lower() == 'review')
+        can_write = allows_project_writes(auth, review=bool(meta.get('review')), action=effective_action)
+        worktree_note = '合回推送后清本单worktree与分支，未合写明释放条件' if (meta.get('worktree') and can_write and not is_review_role) else ''
+        shared_tree = bool(not meta.get('worktree') and not is_review_role and can_write)
+        if args.auth is not None or args.deploy_target is not None:
+            meta['deploy_target'] = target
+            compact_block, values, _ = render_auth_section(
+                auth, name=args.name, report=meta['report'], checkpoint=checkpoint,
+                project=meta.get('project'), deploy_target=target, action=effective_action,
+                orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
+                worktree_note=worktree_note, shared_tree=shared_tree, location=location,
             )
-            if compact_auth_re.search(original):
-                original = compact_auth_re.sub(lambda _: compact_block, original, count=1)
-        if args.auth is not None:
-            meta['auth'] = auth
+            if re.search(r'^## 授权(?:覆盖|与边界)\n', original, re.M):
+                rendered_auth = '\n'.join(auth_block(a, values) for a in auth)
+                target_note = deploy_target_note(target, meta.get('project'))
+                original = re.sub(
+                    r'(## 授权(?:覆盖|与边界)\n).*?(?=\n动作[ \t]*[:：]|\n## |\Z)',
+                    lambda m: m.group(1) + (('授权块：' + ','.join(auth) + '\n') if not strict_dispatch() else '') + rendered_auth + target_note + '\n',
+                    original, count=1, flags=re.S,
+                )
+            elif COMPACT_AUTH_RE.search(original):
+                original = COMPACT_AUTH_RE.sub(lambda _: compact_block, original, count=1)
+            if args.auth is not None:
+                meta['auth'] = auth
+        elif COMPACT_AUTH_RE.search(original):
+            compact_block, _, _ = render_auth_section(
+                auth, name=args.name, report=meta['report'], checkpoint=checkpoint,
+                project=meta.get('project'), deploy_target=target, action=effective_action,
+                orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
+                worktree_note=worktree_note, shared_tree=shared_tree, location=location,
+            )
+            original = COMPACT_AUTH_RE.sub(lambda _: compact_block, original, count=1)
+        if not can_write:
+            original = strip_project_writes_from_brief(
+                original, meta, report=meta['report'], checkpoint=checkpoint, name=args.name,
+            )
     if args.task_action is not None:
         if re.search(r'^动作[ \t]*[:：]', original, re.M):
             original = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, original, count=1, flags=re.M)
@@ -3618,8 +3805,8 @@ def new(args, prepare=False):
     report = str(Path(args.report).expanduser().absolute()) if args.report else str(folder / (args.name + '.md'))
     body = narrow_report_entry(body, report)
     action = args.task_action or declared_action(body)
-    if not strict_dispatch() and not args.review and not set(auth).issubset({'review', 'readonly-web'}):
-        body = fill_entry_writes(body, action, args.write, project, report)
+    can_write = allows_project_writes(auth, review=bool(args.review), action=action)
+    body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action, strict=strict_dispatch())
     warn_local_auth_action(auth, action.strip() or declared_action(body))
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
@@ -3631,34 +3818,27 @@ def new(args, prepare=False):
     orchestrator = args.type == 'orchestrate'
     if args.subagents and not orchestrator:
         print('提示：--subagents 通常用于 --type orchestrate 的总管单，已按指定继续派发。', file=sys.stderr)
+    location = args.on or 'mini'
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
-    worktree_note = '合回推送后清本单worktree与分支，未合写明释放条件' if (args.worktree is not None and not is_review and auth != ['review']) else ''
-    values = {
-        'NAME': args.name, 'REPORT': report, 'DATE': day, 'CHECKPOINT': checkpoint,
-        'MERGE_BRANCH': deploy_merge_branch(args.deploy_target, project),
-    }
+    worktree_note = '合回推送后清本单worktree与分支，未合写明释放条件' if (args.worktree is not None and can_write and not is_review) else ''
+    shared_tree = bool('shared-tree' in pitfalls or (args.worktree is None and not is_review and can_write))
     classification = PRODUCTS[args.to] + (' 只读复核' if args.review else '')
     if args.to == 'claude':
         classification += ' ' + (args.tier or 'sonnet')
     responsibility = ('review' if is_review else 'orchestrator' if orchestrator else
                       'astra' if args.astra else 'sol')
     header_text = f'归类：{classification}' + (f'；理由：{args.why}' if args.why else '') + f'\nREPORT: {report}'
-    auth_rendered = [auth_block(a, values) for a in auth]
-    auth_joined = '\n'.join(auth_rendered)
-    auth_label_prefix = ('授权块：' + ','.join(auth) + '\n') if ('deploy-test' in auth or 'deploy-prod' in auth) else ''
-    push_note = '允许动作行要求的分支推送。' if (not strict_dispatch() and 'local-commit' in auth and '推送' in action) else ''
-    rule_line = brief_rule_line(name=args.name, orchestrator=orchestrator, is_review=is_review, worktree_note=worktree_note)
-    if len(auth) == 1 and not auth_label_prefix and '\n' not in auth_joined:
-        auth_section = auth_joined + push_note + rule_line
-    else:
-        auth_section = auth_label_prefix + auth_joined + (('\n' + push_note) if push_note else '') + '\n' + rule_line
-    auth_section += deploy_target_note(args.deploy_target, project)
+    auth_section, values, rule_line = render_auth_section(
+        auth, name=args.name, report=report, checkpoint=checkpoint, project=project,
+        deploy_target=args.deploy_target, action=action, orchestrator=orchestrator,
+        is_review=is_review, worktree_note=worktree_note, shared_tree=shared_tree, location=location,
+    )
     parts = [header_text + '\n' + auth_section]
     review_part = review_context(args, stage_info)
     if review_part:
         parts.append(review_part)
     if stage_info['stage'] == 'brief':
-        parts.append(stage_brief_text(args.name))
+        parts.append(stage_brief_text(args.name, location=location))
     if args.brief_from:
         parts.append(f'本单 brief 由前端单 {args.brief_from} 提炼，许愿目标以正文为准。')
     if args.task_action:
@@ -3674,7 +3854,7 @@ def new(args, prepare=False):
         parts.append(body.strip())
     if rework and not inherited_body:
         parts.append(rework_context(rework))
-    pointers = collect_context_pointers(body, project if (args.project or entry_repo(body)) else None, args.skill)
+    pointers = collect_context_pointers(body, project, args.skill)
     if pointers:
         parts.append('## 开工前先看\n' + '\n'.join('- ' + str(p) for p in pointers))
     if args.make:
@@ -3682,11 +3862,11 @@ def new(args, prepare=False):
         if args.make == 'image':
             make_note = f'真实生成图片并落盘到 `{outdir}`（见 `~/.agents/skills/imagegen/SKILL.md`），不留占位图；受阻如实报缺口。'
         elif args.make == 'video':
-            make_note = f'真实生成视频并落盘到 `{outdir}`，Grok 用内置 image_to_video / reference_to_video（model 留空）；详见 `references/operations.md`。'
+            make_note = f'真实生成视频并落盘到 `{outdir}`，Grok 用内置 image_to_video / reference_to_video（model 留空）；详见 `{skill_ref_path(GUIDE_REF, location)}`。'
         else:
             make_note = f'产物落盘到 `{outdir}` 并完成回读验证。'
         parts.append('## 产物要求\n' + make_note)
-    explicit_writes = report_writes(args.write, report)
+    explicit_writes = report_writes(args.write, report) if can_write else []
     if explicit_writes or args.read:
         writes = [report, checkpoint, '/tmp/' + args.name + '/', *explicit_writes]
         scope_lines = ['## 允许范围', '允许写：', *('- ' + p for p in dict.fromkeys(writes))]
@@ -3705,9 +3885,9 @@ def new(args, prepare=False):
         parts.append('## 验收与报告\n' + '\n\n'.join(acc_parts))
     repo = entry_repo(body)
     entry = re.search(r'^## 入口[ \t]*\n(.*?)(?=^## |\Z)', body, re.M | re.S)
-    entry_writes = entry_write_paths(entry.group(1)) if entry else []
+    entry_writes = entry_write_paths(entry.group(1)) if (entry and can_write) else []
     object_ = {'repo': repo or '',
-               'writes': [p for p in report_writes([*args.write, *entry_writes], report) if p != report],
+               'writes': [p for p in report_writes([*explicit_writes, *entry_writes], report) if p != report],
                'environment': args.environment or '', 'question': args.question or args.goal or ''}
     if any(name == 'snapshot-patrol' for name, _, _ in scenes):
         window = re.search(r'^时间窗[：:] *(\S[^\r\n]*)', body, re.M)
@@ -3753,7 +3933,7 @@ def new(args, prepare=False):
     if requested_workspace == 'gcp':
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
     workspace = 'local'
-    parameter_paths = [*(mini.expand_path(p) for p in (args.read or [])), *report_writes(args.write, report)]
+    parameter_paths = [*(mini.expand_path(p) for p in (args.read or [])), *explicit_writes]
     explicit_agent_project = bool(args.project and args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk)
     preflow = inspect_preflow(body)
     temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo and not explicit_agent_project
@@ -3779,7 +3959,7 @@ def new(args, prepare=False):
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID、前置流程状态；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
             'paths': list(dict.fromkeys([*parameter_paths, *([repo] if repo else []), *report_writes(entry_writes, report)])),
-            'writes': report_writes(args.write, report),
+            'writes': explicit_writes,
             'body': body_file, 'body_text': body.strip(), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),

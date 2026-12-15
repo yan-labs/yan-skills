@@ -68,6 +68,22 @@ await test('show:列出生效的令、当前优先;过期的令忽略并提示�
   reset();
 });
 
+await test('context 简版调遣令保留原因栏例外与精确到期时间', () => {
+  const custom = `# 调遣令\n\n| 执行者 | 状态 | 有效至 | 原因 |\n|---|---|---|---|\n` +
+    `| codex | 省着用 | 用户另说 | 额度不多，留给独立复核等重要单 |\n` +
+    `| claude-api | 停用 | 2027-01-01T08:00+08:00 | 自动：额度用完，每月 1 日重置 |\n` +
+    `| gemini-sub | 正常 | 用户另说 | agy Neon 默认/Carbon；12-17 17 点前别派 agy-sonnet/opus |\n` +
+    `| 全局 | 正常 | 用户另说 | 每家在途默认 ≤6 |\n`;
+  writeFileSync(orderFile, custom);
+  const ctx = go(['context']);
+  assert.equal(ctx.status, 0, ctx.stderr);
+  assert.match(ctx.stdout, /2027-01-01T08:00\+08:00/);
+  assert.match(ctx.stdout, /12-17 17 点前别派 agy-sonnet\/opus/);
+  assert.match(ctx.stdout, /独立复核等重要单/);
+  assert.match(ctx.stdout, /每家在途默认 ≤6/);
+  reset();
+});
+
 await test('set/clear:只改一行、其余原文保留、只提交这一个文件;未知执行者与状态报错', () => {
   const before = git('rev-list', '--count', 'HEAD').stdout.trim();
   let r = go(['order', 'set', 'grok', '省着用', '--until', '+3d', '--reason', '测试理由：“grok 省着用|只做视频”']); assert.equal(r.status, 0, r.stderr);

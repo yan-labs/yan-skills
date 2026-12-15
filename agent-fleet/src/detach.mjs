@@ -818,8 +818,16 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
     wakeSet.watchOne(statePath(id));
     if (!quiet && rec.logPath) wakeSet.watchOne(rec.logPath);
     const state = detachedState(rec, { cmdCache, verifyTtlMs });
+    if (state === 'abnormal') {
+      const latest = readState(id, { includeArchive: true });
+      if (latest && latest.status !== 'running' && !latest.abnormalExit) continue;
+    }
     const assessment = alertOnHealth ? await health({ ...rec, state }, { overdueMs }) : null;
     if (assessment && ['running','queued','parked','waiting','abnormal'].includes(state) && (assessment.overdue || ['stale-wait','dead','no-progress','orphan'].includes(assessment.category))) {
+      if (assessment.category === 'dead') {
+        const latest = readState(id, { includeArchive: true });
+        if (latest && latest.status !== 'running' && !latest.abnormalExit) continue;
+      }
       if (assessment.overdue || assessment.parkWarning || assessment.category !== 'stale-wait' || assessment.conditionResult?.status !== 'done') {
         process.stdout.write(`[agent-fleet] 异常 ${id}: ${assessment.overdue ? 'ask overdue' : assessment.category}\n`);
         return 3;
