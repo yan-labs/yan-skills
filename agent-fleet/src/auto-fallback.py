@@ -70,6 +70,7 @@ def _legacy_gateway_402(rec, meta, orders, now):
     if source not in chain:
         return None
     source_channel = ('apily' if str(meta.get('model') or '').startswith('apily-') else
+                      'bailian' if str(meta.get('model') or '').startswith('bailian-') else
                       'kollab-gateway' if str(meta.get('model') or '').startswith('kollab-gateway') else
                       order.TO_EXECUTOR.get(meta.get('to')))
     for name in chain[chain.index(source) + 1:]:

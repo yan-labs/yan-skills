@@ -189,6 +189,27 @@ await test('自动记账:resetAt / retryAfterSec / resetsAt / Retry-After / 用�
   reset();
 });
 
+await test('百炼渠道（bailian）：独立通道，不受 gemini/gemini-sub 停用影响，不被强加 xhigh；自身停用按点名派发并提示；额度类失败记到 bailian', () => {
+  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| gemini | 停用 | 用户另说 | 不用 agy |\n| gemini-sub | 停用 | 用户另说 | 不用 agy |'));
+  for (const model of ['bailian-qwen4-max', 'bailian-deepseek-flash']) {
+    const r = go(['new', 'bl-dry', '--to', 'gemini', '--model', model, '--goal', 'x', '--dry-run', '--no-lint']);
+    assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令|已停用/);
+    const planned = r.stderr.match(/将执行：.*/)?.[0] ?? '';
+    assert.match(planned, new RegExp(`fleet copy .*--model ${model}`)); assert.doesNotMatch(planned, /--xhigh|--agent-mode/);
+    const high = go(['new', 'bl-dry', '--to', 'gemini', '--model', model, '--high', '--goal', 'x', '--dry-run', '--no-lint']);
+    assert.equal(high.status, 0, high.stderr); assert.match(high.stderr.match(/将执行：.*/)?.[0] ?? '', /--high/);
+  }
+  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| bailian | 停用 | 用户另说 | 百炼维护 |'));
+  let r = go(['new', 'bl-stop', '--to', 'gemini', '--model', 'bailian-qwen4-max', '--override-order', '测试百炼', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 bailian 设为「停用」.*百炼维护/);
+  r = go(['new', 'bl-stop', '--to', 'gemini', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /bailian/);
+  reset();
+  auto({ runId: 'bl1', name: 'bl1', route: 'bailian-deepseek-flash', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig('HTTP 402 usage budget exceeded', { httpStatus: 402 }) });
+  const hour = Date.parse(row('bailian').split(' | ')[2]);
+  assert.ok(hour % 3600000 === 0 && hour > Date.now() && hour <= Date.now() + 3600000); assert.match(row('bailian'), /^\| bailian \| 停用 \|.*按网关下一整点/);
+  reset();
+});
+
 await test('自动记账:无结构化信号/非 quota/瞬时限流/并发 429 不记;人工停用不被覆盖;人工省着用被升级且保留原令', () => {
   const before = text();
   // 纯自由文本（无 failureSignal）即使含 402/usage limit/quota 也绝不记账

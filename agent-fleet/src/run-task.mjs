@@ -78,6 +78,9 @@ export function isGeminiTaskModel(friendlyModel = '', config = null) {
 
 export function resolveTaskEffort({ effort, friendlyModel = '', resolvedModel = '', config = null } = {}) {
   if (effort) return effort;
+  // models.config.json 里该条目声明的 defaultEffort 优先于按模型名猜的默认档(如百炼两个模型默认 max)。
+  const configured = config?.[friendlyModel]?.defaultEffort;
+  if (configured) return configured;
   const model = String(resolvedModel || config?.[friendlyModel]?.model || '');
   if (/^gemini-4-neon$/i.test(model)) return DEFAULT_NEON_EFFORT;
   if (/^gemini-/i.test(String(resolvedModel)) || isGeminiTaskModel(friendlyModel, config)) {

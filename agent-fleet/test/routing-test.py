@@ -115,6 +115,16 @@ class RoutingTest(unittest.TestCase):
         self.assertNotEqual(routing.vendor(front), 'openai')
         self.assertEqual(front, 'gemini')
 
+    def test_bailian_routes_are_named_only_and_never_candidates(self):
+        for route in ('bailian-qwen4-max', 'bailian-deepseek-flash'):
+            self.assertEqual(routing.gateway_route('gemini', route), route)
+            self.assertIsNone(routing.gateway_route('gpt', route))
+            self.assertIsNone(routing.identity({'to': 'gemini', 'model': route}))
+        self.assertIsNone(routing.gateway_route('gemini', 'bailian'))
+        for name, candidate in routing.CANDIDATES.items():
+            self.assertNotEqual(candidate.get('channel'), 'bailian', name)
+            self.assertFalse(str(candidate.get('model') or '').startswith('bailian-'), name)
+
     def test_neon_is_routed_with_own_identity_and_channel(self):
         neon, agy = routing.CANDIDATES['neon'], routing.CANDIDATES['gemini']
         self.assertEqual((neon['to'], neon['model'], neon['channel'], neon['effort']), ('gemini', 'apily-neon', 'apily', 'xhigh'))

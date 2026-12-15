@@ -41,6 +41,7 @@ export function orderChannelOfModel(model) {
   if (GROK_MODEL_RE.test(text)) return 'grok';
   if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text)) return 'gemini-sub';
   if (/^apily-/i.test(text)) return 'apily';
+  if (/^bailian-/i.test(text)) return 'bailian';
   if (/^kollab-gateway-research/i.test(text)) return 'grok-api';
   if (/^kollab-gateway-gpt/i.test(text)) return 'openai-api';
   if (/^kollab-gateway(?:-[A-Za-z0-9_.-]+)?$/i.test(text)) return 'kollab-gateway';

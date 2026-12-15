@@ -1,5 +1,5 @@
 {
-  "$comment": "友好名字 -> 模型接入参数。这个文件本身不含任何密钥,apiKeyEnv 只是「去读哪个环境变量」的指针,真实值只放 .env(已被 .gitignore 排除)。改这个文件就能加/删/改可用模型,不用碰代码。如果你的网关还要求额外的认证请求头,用 headerEnvs: { \"头名\": \"环境变量名\" } 声明——同样只写变量名指针,禁止写字面量头值(头值通常本身就是凭据),详见 README 的「自定义请求头」一节。这个文件和 .env 是「请求发去哪、带什么凭据」的唯一真相源;--cwd 目标目录里的项目配置无权改动这几项,试图改会被直接拒绝运行。可选字段 subagentModel:子 agent(Agent/Task 工具派出去的)实际应该发给同一个 baseURL/apiKey 的模型 ID,不设就是子 agent 原样继承主 model 字符串——2026-09-26 发现主 model 是网关自己的模型 ID 时,子 agent 一旦被前台同步调用会触发 Claude Code 本地的 unrecognized_model 判定并 SIGKILL 掉整个进程,详见 README「子 agent 模型映射」一节和 src/config.mjs 里 subagentModel 的字段注释。",
+  "$comment": "友好名字 -> 模型接入参数。这个文件本身不含任何密钥,apiKeyEnv 只是「去读哪个环境变量」的指针,真实值只放 .env(已被 .gitignore 排除)。改这个文件就能加/删/改可用模型,不用碰代码。如果你的网关还要求额外的认证请求头,用 headerEnvs: { \"头名\": \"环境变量名\" } 声明——同样只写变量名指针,禁止写字面量头值(头值通常本身就是凭据),详见 README 的「自定义请求头」一节。这个文件和 .env 是「请求发去哪、带什么凭据」的唯一真相源;--cwd 目标目录里的项目配置无权改动这几项,试图改会被直接拒绝运行。可选字段 subagentModel:子 agent(Agent/Task 工具派出去的)实际应该发给同一个 baseURL/apiKey 的模型 ID,不设就是子 agent 原样继承主 model 字符串——2026-09-26 发现主 model 是网关自己的模型 ID 时,子 agent 一旦被前台同步调用会触发 Claude Code 本地的 unrecognized_model 判定并 SIGKILL 掉整个进程,详见 README「子 agent 模型映射」一节和 src/config.mjs 里 subagentModel 的字段注释。可选字段 defaultEffort(low/medium/high/xhigh/max):任务没显式传推理强度时用它,显式 --low/--high/--xhigh 仍然覆盖。",
   "deepseek-v4-pro": {
     "description": "DeepSeek 官方 Anthropic 兼容端点,Opus 档位映射目标。适合需要最高质量单次产出的任务(长文案定稿、复杂推理)。",
     "baseURL": "https://api.deepseek.com/anthropic",
@@ -271,5 +271,25 @@
     "apiKeyEnv": "APILY_AGENT_FLEET_API_KEY",
     "authHeader": "x-api-key",
     "maxOutputTokens": 64000
+  },
+  "bailian-qwen4-max": {
+    "description": "阿里云百炼（bailian）Token Plan 的 Anthropic 兼容端点，模型 qwen4-max：重推理与编码。点名派单：fleet-go new --to gemini --model bailian-qwen4-max；推理默认 max（defaultEffort），显式 --low/--high/--xhigh 可覆盖。密钥放 .env 的 BAILIAN_API_KEY。",
+    "baseURL": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+    "model": "qwen4-max",
+    "apiKeyEnv": "BAILIAN_API_KEY",
+    "authHeader": "x-api-key",
+    "subagentModel": "qwen4-max",
+    "maxOutputTokens": 64000,
+    "defaultEffort": "max"
+  },
+  "bailian-deepseek-flash": {
+    "description": "阿里云百炼（bailian）Token Plan 的 Anthropic 兼容端点，模型 deepseek-v4.1-flash-1214：速度快，适合批量调研。点名派单：fleet-go new --to gemini --model bailian-deepseek-flash；推理默认 max（defaultEffort），显式 --low/--high/--xhigh 可覆盖。密钥放 .env 的 BAILIAN_API_KEY。",
+    "baseURL": "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+    "model": "deepseek-v4.1-flash-1214",
+    "apiKeyEnv": "BAILIAN_API_KEY",
+    "authHeader": "x-api-key",
+    "subagentModel": "deepseek-v4.1-flash-1214",
+    "maxOutputTokens": 64000,
+    "defaultEffort": "max"
   }
 }

@@ -715,6 +715,7 @@ async function cmdTeam() {
   console.log(`claude| 官方端点，每月 API 赠送额度 | ANTHROPIC_CREDIT_API_KEY ${key('ANTHROPIC_CREDIT_API_KEY')}`);
   console.log(`grok  | 视频与图片、X 平台、编码、检索调研、成人题材 | 由派用者决定 | grok models ${available(grok)}`);
   console.log(`jev   | 结构化判断 | 无 | TYPESAFE_API_KEY ${key('TYPESAFE_API_KEY')}`);
+  console.log(`bailian| 阿里云百炼渠道，点名使用（不进自动顺位）：bailian-qwen4-max（重推理与编码）、bailian-deepseek-flash（快、批量调研），默认推理 max | --to gemini --model bailian-* | BAILIAN_API_KEY ${key('BAILIAN_API_KEY')}`);
   console.log('GPT 档含本机 code 与网关 kollab-gateway-gpt-sol；失败只上报事实，派用者自行判断并用 relaunch --to 重派；状态只检查登录/凭据存在。');
   console.log('中途插话：fleet say <任务> "新指令" / fleet-go amend <名字> --say；gpt 同轮 steer，grok 同会话续跑；Codex review 同样支持 steer/resume。');
 }
@@ -727,7 +728,7 @@ function flagArgs(flags, omitted = []) {
 
 async function cmdShortRun(command, argv) {
   const options = shortRunOptions(command, argv);
-  if (options.flags.model?.startsWith('kollab-gateway-') || options.flags.model?.startsWith('apily-')) {
+  if (options.flags.model?.startsWith('kollab-gateway-') || options.flags.model?.startsWith('apily-') || options.flags.model?.startsWith('bailian-')) {
     await cmdRun(['--model', options.model, '--prompt', options.prompt, ...flagArgs(options.flags, ['model', 'prompt'])], { copyVoice: !options.flags.review && ['copy', 'translation'].includes(options.flags.type) });
     return;
   }
@@ -803,6 +804,15 @@ function queryDefaultGeminiRoute() {
   return { route: 'agy', model: null, effort: null, reason: null };
 }
 
+// 启动行（队列/台账）要显示 defaultEffort，所以这里读一次模型配置；读不到时只是不显示默认档，真正的配置错误由执行时的 loadModelsConfig 报出。
+function launchModelsConfig(flags) {
+  try {
+    return loadModelsConfig(flags['models-config'] ? resolvePath(flags['models-config']) : undefined);
+  } catch {
+    return null;
+  }
+}
+
 function resolveCodeRoute(flags, { forceCodex = false } = {}) {
   if (forceCodex || hasCodexCodeFlags(flags)) {
     const family = codexFamily(flags);
@@ -817,7 +827,7 @@ function resolveCodeRoute(flags, { forceCodex = false } = {}) {
     if (flags.model === 'agy') return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'xhigh' };
     const agyModel = resolveAgyModel(flags.model, explicitEffort);
     if (agyModel) return { kind: 'agy', model: `agy:${agyModel}`, agyModel, effort: explicitEffort };
-    if (flags.model.startsWith('apily-') || flags.model.startsWith('kollab-gateway-')) {
+    if (flags.model.startsWith('apily-') || flags.model.startsWith('kollab-gateway-') || flags.model.startsWith('bailian-')) {
       return { kind: 'gateway', model: flags.model, effort: explicitEffort };
     }
   }
@@ -1038,7 +1048,7 @@ async function main() {
         briefPath: brief && existsSync(brief) ? resolvePath(brief) : null,
         name: flags.name ?? text.match(/^归类[^\r\n]*/m)?.[0],
         reportPath: flags.report || text.match(/^REPORT:\s*(.+)$/m)?.[1]?.trim(),
-        effort: resolveTaskEffort({ effort: resolveEffortFlag(flags) ?? codeRoute?.effort, friendlyModel: selectedModel }),
+        effort: resolveTaskEffort({ effort: resolveEffortFlag(flags) ?? codeRoute?.effort, friendlyModel: selectedModel, config: launchModelsConfig(flags) }),
         noWait: Boolean(flags['no-wait']),
       };
       if (flags.attach) {

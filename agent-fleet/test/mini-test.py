@@ -20,9 +20,13 @@ os.environ.setdefault('FLEET_STRICT', '1')
 assert mini.probe_kind({'to': 'gemini'}) == 'gemini-sub'
 assert mini.probe_kind({'to': 'gemini', 'model': 'kollab-gateway-neon'}) == 'gemini-api'
 assert mini.probe_kind({'to': 'gpt', 'model': 'kollab-gateway-neon'}) == 'gpt'
+# 百炼渠道只看 BAILIAN_API_KEY，不要求远端装了 agy，也不借用 Kollab 网关凭据。
+for _model in ('bailian-qwen4-max', 'bailian-deepseek-flash'):
+    assert mini.probe_kind({'to': 'gemini', 'model': _model}) == 'bailian', _model
 _mini_source = (root / 'src/mini.py').read_text()
 assert "if kind=='gemini-sub':" in _mini_source and "'gemini-api':'KOLLAB_PROD_API_KEY'" in _mini_source
 assert "kind in ('gemini','gemini-sub')" not in _mini_source
+assert "'bailian':'BAILIAN_API_KEY'" in _mini_source
 
 # Run the exact doctor payload locally with a distinct execution-machine home and ledger.
 with tempfile.TemporaryDirectory() as tmp:
@@ -61,6 +65,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert alias_cmd[:2] == ['fleet', 'copy'] and '--type' not in alias_cmd and '--agent-mode' not in alias_cmd
         assert mini.probe_kind(alias_meta) == 'gemini-api', alias
         assert go.order_key('gemini', alias) == 'kollab-gateway', alias
+    # 百炼渠道：两个模型都从 fleet copy 的网关分支出去（不带 --xhigh/--agent-mode），调遣令通道是 bailian，探测只看 BAILIAN_API_KEY。
+    assert "options.flags.model?.startsWith('bailian-')" in runner_source, 'fleet copy 的百炼判定变了，这条回归要跟着改'
+    for model in ('bailian-qwen4-max', 'bailian-deepseek-flash'):
+        bl_meta = {'to': 'gemini', 'name': 'bl', 'brief': '/tmp/b', 'report': '/tmp/r', 'model': model}
+        bl_cmd = go.command(bl_meta)
+        assert bl_cmd[:2] == ['fleet', 'copy'] and bl_cmd[bl_cmd.index('--model') + 1] == model, bl_cmd
+        assert '--agent-mode' not in bl_cmd and '--xhigh' not in bl_cmd and '--type' not in bl_cmd, bl_cmd
+        assert go.via_gateway('gemini', model) and go.order_key('gemini', model) == 'bailian', model
+        assert mini.probe_kind(bl_meta) == 'bailian', model
     # 反向：不带路由名、或路由名进不了 runner 网关分支的，探测和通道都按 agy 订阅。
     for model in (None, '', 'gemini-4-neon', 'kollab-gatewayx'):
         assert mini.probe_kind({'to': 'gemini', 'model': model}) == 'gemini-sub', model

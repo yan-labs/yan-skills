@@ -81,7 +81,7 @@ def gateway_route(to, model):
     if to != 'gemini':
         return None
     route = 'kollab-gateway-neon' if model in NEON_ROUTES and model != 'apily-neon' else str(model or '')
-    return route if route.startswith(('kollab-gateway-', 'apily-')) else None
+    return route if route.startswith(('kollab-gateway-', 'apily-', 'bailian-')) else None
 
 
 def identity(meta):
@@ -107,6 +107,8 @@ def identity(meta):
             if agy_m.startswith('gemini-4-carbon-'):
                 return 'agy-carbon'
             return 'gemini'
+        if str(meta.get('model') or '').startswith('bailian-'):
+            return None  # 百炼渠道只点名使用，不是自动顺位里的候选，不参与复核排除。
         return 'neon' if meta.get('model') in NEON_ROUTES else 'gemini'
     return to if to in CANDIDATES else None
 

@@ -27,6 +27,9 @@ export function defaultConfigPath() {
 
 const VALID_AUTH_HEADERS = new Set(['x-api-key', 'auth-token', 'bearer-raw']);
 
+/** Claude Agent SDK `effort` 选项接受的推理强度档位。 */
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
 /**
  * 支持的模型协议。
  *   - anthropic-messages(默认,不写这个字段就是它):上游实现 Anthropic Messages 协议,
@@ -182,6 +185,16 @@ function validateEntry(name, def) {
     maxOutputTokens = def.maxOutputTokens;
   }
 
+  // defaultEffort(可选):任务没有显式传推理强度时的默认档位,由 run-task.mjs 的 resolveTaskEffort 读取。
+  // 显式 --low/--high/--xhigh/--max 永远优先;不设就是没有按配置指定的默认档位(行为不变)。
+  let defaultEffort;
+  if ('defaultEffort' in def) {
+    if (!VALID_EFFORTS.has(def.defaultEffort)) {
+      throw new ConfigError(`models.config.json 里的 "${name}" 的 defaultEffort 只能是 ${[...VALID_EFFORTS].join(' / ')} 之一,当前是 ${JSON.stringify(def.defaultEffort)}。`);
+    }
+    defaultEffort = def.defaultEffort;
+  }
+
   const protocol = def.protocol ?? 'anthropic-messages';
   if (!VALID_PROTOCOLS.has(protocol)) {
     throw new ConfigError(
@@ -210,6 +223,7 @@ function validateEntry(name, def) {
     requiresGateway: Boolean(def.requiresGateway),
     ...(subagentModel ? { subagentModel } : {}),
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(defaultEffort ? { defaultEffort } : {}),
   };
 }
 

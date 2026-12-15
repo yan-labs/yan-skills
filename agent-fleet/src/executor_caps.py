@@ -119,6 +119,8 @@ def cap_key_of_meta(meta):
     if to == 'gemini-app':
         return 'gemini-app'
     if to == 'gemini':
+        if str(model or '').startswith('bailian-'):
+            return None  # 百炼渠道不占 agy 的在途名额，也没有自己的上限。
         return cap_key_of_model(model) or 'agy'
     return cap_key_of_model(model)
 

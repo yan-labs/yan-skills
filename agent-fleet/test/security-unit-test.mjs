@@ -553,4 +553,38 @@ assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway', config: { 'kollab-ga
 assert(resolveTaskEffort({ resolvedModel: 'gemini-4-neon', effort: 'xhigh' }) === 'xhigh', 'Neon 可显式指定 xhigh');
 assert(resolveTaskEffort({ friendlyModel: 'claude-sonnet', resolvedModel: 'claude-sonnet-4-6' }) === undefined, '非 Gemini 模型未传 effort 时保持 undefined');
 
+// defaultEffort(models.config.json 可选字段):显式 effort > 条目的 defaultEffort > 按模型名的原有默认;非法值拒绝加载。
+const effortScratch = mkdtempSync(join(tmpdir(), 'agent-fleet-sec-effort-'));
+try {
+  const writeEffortConfig = (entry) => {
+    const p = join(effortScratch, `cfg-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(p, JSON.stringify({ m: { baseURL: 'https://x.invalid', model: 'm', apiKeyEnv: 'MOCK_EFFORT_K', ...entry } }));
+    return p;
+  };
+  for (const defaultEffort of ['MAX', 'ultra', '', 5, null]) {
+    assertThrows(() => loadModelsConfig(writeEffortConfig({ defaultEffort })), '的 defaultEffort 只能是', `非法 defaultEffort ${JSON.stringify(defaultEffort)} 被拒绝加载`);
+  }
+  const withDefault = loadModelsConfig(writeEffortConfig({ defaultEffort: 'max' }));
+  assert(withDefault.m.defaultEffort === 'max', 'defaultEffort 经配置加载保留');
+  assert(resolveTaskEffort({ friendlyModel: 'm', config: withDefault }) === 'max', '没有显式 effort 时取配置的 defaultEffort');
+  for (const tier of ['low', 'high', 'xhigh']) {
+    assert(resolveTaskEffort({ friendlyModel: 'm', config: withDefault, effort: tier }) === tier, `显式 --${tier} 覆盖 defaultEffort`);
+  }
+  const withoutDefault = loadModelsConfig(writeEffortConfig({}));
+  assert(withoutDefault.m.defaultEffort === undefined && resolveTaskEffort({ friendlyModel: 'm', config: withoutDefault }) === undefined, '不配 defaultEffort 时行为不变');
+
+  // 真实配置：百炼两个模型默认 max，端点、上游模型 ID、子 agent 模型映射都对；其他条目的默认档不受影响。
+  const real = loadModelsConfig();
+  const bailian = { 'bailian-qwen4-max': 'qwen4-max', 'bailian-deepseek-flash': 'deepseek-v4.1-flash-1214' };
+  for (const [name, upstream] of Object.entries(bailian)) {
+    assert(real[name]?.model === upstream && real[name].subagentModel === upstream, `${name} 的上游模型与子 agent 模型都是 ${upstream}`);
+    assert(real[name].baseURL === 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' && real[name].apiKeyEnv === 'BAILIAN_API_KEY', `${name} 走百炼 Anthropic 兼容端点并读 BAILIAN_API_KEY`);
+    assert(real[name].defaultEffort === 'max' && resolveTaskEffort({ friendlyModel: name, config: real }) === 'max', `${name} 默认推理 max`);
+    assert(resolveTaskEffort({ friendlyModel: name, config: real, effort: 'high' }) === 'high', `${name} 显式 --high 仍可覆盖`);
+  }
+  assert(resolveTaskEffort({ friendlyModel: 'apily-neon', config: real }) === 'high', '百炼接入不改 apily-neon 的默认档');
+} finally {
+  rmSync(effortScratch, { recursive: true, force: true });
+}
+
 finish();
