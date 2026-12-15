@@ -22,7 +22,7 @@
 
 已有任务未登记目标时，`fleet-go amend <本单名> "补齐部署目标" --deploy-target <登记 id>` 补齐后可重派。切换测试与生产授权时重新指定目标。
 
-受管合并默认使用本单登记仓库的 GitHub origin。合并子仓 PR 时加 `--repo <owner/repo>`。子仓须在登记仓库已提交的 `.gitmodules` 中有对应的 Git 子模块条目。目标分支仍由同一个部署目标的 `mergeBranch` 决定。
+受管合并默认使用本单登记仓库的 GitHub origin。合并子仓 PR 时加 `--repo <owner/repo>`。子仓须在登记仓库 GitHub origin 默认分支的本地追踪提交中同时有 `.gitmodules` 登记和对应的 Git 子模块条目。更新根仓的远端追踪引用后，受管合并才会认出新登记的子仓。目标分支仍由同一个部署目标的 `mergeBranch` 决定。
 
 ## 入口、上下文与预览
 

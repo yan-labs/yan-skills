@@ -2151,9 +2151,12 @@ def submodule_repo_slug(url, origin):
 
 
 def task_submodule_repos(path, origin):
-    """只读登记仓库已提交的 .gitmodules 与同一提交的 gitlink，不采用工作区改动或本地配置。"""
+    """只从 origin 默认分支的本地追踪提交读取子模块清单及对应 gitlink。"""
     git = ['git', '-C', str(path)]
-    head = subprocess.run([*git, 'rev-parse', '--verify', 'HEAD^{commit}'], capture_output=True, text=True)
+    head = subprocess.run(
+        [*git, 'rev-parse', '--verify', 'refs/remotes/origin/HEAD^{commit}'],
+        capture_output=True, text=True,
+    )
     if head.returncode:
         return set()
     commit = head.stdout.strip()

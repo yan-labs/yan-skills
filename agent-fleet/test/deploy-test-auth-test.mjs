@@ -198,6 +198,8 @@ try {
         git('update-index', '--add', '--cacheinfo', `160000,${sha},${path}`);
       }
       git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Register submodules');
+      git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
       // A checkout could have dirty metadata or a local submodule remote override.
       writeFileSync(modules, readFileSync(modules, 'utf8').replace('../QA.git', 'git@github.com:evil/dirty.git'));
       git('config', 'submodule.qa.url', 'git@github.com:evil/override.git');
@@ -226,6 +228,14 @@ try {
         assert.equal(readFileSync(calls, 'utf8'), '', slug);
       }
       assert.equal(merge('mt-flow', {}).status, 0, '有子模块也仍默认根仓');
+
+      writeFileSync(modules, readFileSync(modules, 'utf8').replace('evil/dirty.git', 'evil/unmerged.git'));
+      git('add', '.gitmodules');
+      git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Change submodule on local branch');
+      const result = merge('mt-flow', {}, ['12', '--head', sha, '--repo', 'evil/unmerged']);
+      refused(result, /可合并：acme\/app、acme\/fe-api、acme\/qa、other\/lib。/, '本地提交不能扩大允许的仓库');
+      assert.equal(readFileSync(calls, 'utf8'), '', '无 GitHub 调用');
+      assert.equal(merge('mt-flow', {}, child).status, 0, '沿用 origin 默认分支中的登记');
     });
   });
 
