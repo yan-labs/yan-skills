@@ -38,7 +38,7 @@ printf '%s\n' "## 需求分析" "受益人：新人；回报：看文档一次�
 
 ## 监督、插话与清理
 
-- **巡检与评审团**：有在途单必挂 15 分钟巡检并派 `--scene snapshot-patrol`；难单久拖或反复返工按[评审团](references/review-panel.md)派只读评委做减法。
+- **巡检与评审团**：有在途单必挂 15 分钟巡检并派 `--scene snapshot-patrol`，每有新单或新挂单当场更新巡检清单，逐项查输出不漏；难单久拖或反复返工按[评审团](references/review-panel.md)派只读评委做减法。
 - **插话、归档与清理**：在途用 `fleet say <runId> "..."` 或 `fleet-go amend <名> "<完整口径>" --say`。旧记录自动归档到 `~/.agent-fleet/runs-archive-YYYY-MM-DD/`（见[操作细则](references/operations.md#归档与防再堆积)）。普通清理跑 `fleet-go clean --older-than 7d`（证据与备份见[清理](references/operations.md#清理)）。
 - **GCP 工作区（实验）**：`FLEET_GCP_WORKSPACE_EXPERIMENTAL=1` + `--workspace gcp`（不回退本机，不用于生产发布，见 `agent-fleet/gcpx.example.json`）。
 
