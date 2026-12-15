@@ -234,8 +234,9 @@ const solFastArgs=readFileSync(solFastArgsPath,'utf8').trim().split('\n');
 assert(solFastArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && solFastArgs.includes('service_tier="priority"') && solFastArgs.includes('model_reasoning_effort=low'));
 assert.equal((await cliRun(['code','x','--astra','--sol'])).code,1);
 assert.equal((await cliRun(['code','x','--fast','--no-fast'])).code,1);
-assert.match((await cliRun(['code','x','--legacy-tier'])).stderr,/未知参数: --legacy-tier/);
-assert.match((await cliRun(['copy','x','--legacy-tier'])).stderr,/未知参数: --legacy-tier/);
+for (const removed of ['terra', 'simple']) {
+  for (const command of ['code', 'copy']) assert.match((await cliRun([command, 'x', `--${removed}`])).stderr, new RegExp(`未知参数: --${removed}`));
+}
 assert.match((await cliRun(['copy','x','--no-fast'])).stderr,/--no-fast.*fleet code/);
 // 旧未知 GPT 档位续跑回退为 Sol，旧 Luna 自动升为 Sol（并清除已停派的 Luna max 档位）
 const legacyGptId = 'legacy-gpt-run';

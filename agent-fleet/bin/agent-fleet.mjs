@@ -45,7 +45,7 @@ import { timelineFile } from '../src/timeline.mjs';
 import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, failureReport, redactEvidence, inspectGit, fillReport } from '../src/brief.mjs';
 import { collectStatus, deliverSay, formatStatusHuman, formatOrphanJobsHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
-import { BOOLEAN_FLAGS, shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
+import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
 import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
@@ -987,14 +987,10 @@ async function main() {
     if (['wait', 'resume', 'code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
       resumeParent = await releaseParentSlot();
     }
-    const RUN_VALUE_FLAGS = new Set([
-      'prompt', 'cwd', 'name', 'report', 'model', 'models-config', 'type', 'workspace',
-      'gcpx-config', 'gcpx-repo', 'gcpx-branch', 'gcpx-sha', 'resume-session', 'resumed-from',
-      'brief-lines', 'max-turns', 'system-prompt', 'reasoning-effort', 'after',
-    ]);
+    // Terra 档位已删除：不留别名。已删除的 --terra/--simple 若不单独拦下，会被当成普通旗标静默忽略（甚至吞掉后面的 brief 路径）。
     if (['code', 'gpt', 'copy', 'bulk', 'grok', 'grok-cli', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run'].includes(command)) {
-      const unknownFlag = Object.keys(splitShortArgs(rest).flags).find(k => k && !BOOLEAN_FLAGS.has(k) && !RUN_VALUE_FLAGS.has(k));
-      if (unknownFlag) throw new Error(`未知参数: --${unknownFlag}`);
+      const removedFlag = ['terra', 'simple'].find(key => Object.hasOwn(splitShortArgs(rest).flags, key));
+      if (removedFlag) throw new Error(`未知参数: --${removedFlag}（Terra 档位已删除，Codex 只剩 --sol 和 --astra）`);
     }
     const geminiEffortCommands = new Set(['copy', 'bulk', 'run', 'resume']);
     if (rest.includes('--fast') && !['code', 'gpt'].includes(command)) throw new Error('--fast 仅用于 fleet code。');
