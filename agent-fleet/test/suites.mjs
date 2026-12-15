@@ -19,7 +19,7 @@ export const suites = {
     'model-mapping-test.mjs', 'team-test.mjs', 'openai-bridge-test.mjs', 'openai-park-test.mjs',
     'agy-park-test.mjs', 'ledger-test.mjs', 'structured-failure-guard-test.mjs',
     'timeline-test.mjs', 'live-progress-test.mjs', 'sdk-usage-test.mjs', 'detach-test.mjs',
-    'runs-archive-test.mjs', 'runtime-slim-p1-test.mjs', 'runner-test.mjs',
+    'runs-archive-test.mjs', 'runtime-slim-p1-test.mjs', 'runner-test.mjs', 'elastic-heavy-test.py',
   ],
   smoke: [
     'smoke-test.mjs',
@@ -34,13 +34,6 @@ export const suites = {
     'mini-test.py', 'status-cache-test.py', 'status-list-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
     'clean-test.py', 'watch-busy-test.py', 'watch-bounded-test.py', 'watch-durable-test.py',
     'watch-contention-test.py',
-  ],
-  gcp: [
-    'gcp-environment-test.mjs', 'gcp-git-test.mjs', 'gcp-no-fallback-test.mjs',
-    'gcp-report-test.mjs', 'gcp-runner-integration-test.mjs', 'gcp-transport-client-test.mjs',
-    'gcp-workspace-test.mjs', 'gcp-control-bridge-test.mjs', 'gcp_pool_plan_test.py',
-    'gcpx-heavy-test.py', 'elastic-heavy-test.py', 'gcpx-supervisor-test.py', 'gcpx-test.py',
-    'gcpx-transport-test.py',
   ],
 };
 

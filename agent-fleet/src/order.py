@@ -3,7 +3,7 @@
 文件默认 ~/.agent-fleet/dispatch-order.md（AGENT_FLEET_ORDER_FILE 可改），主体是一张表：
 执行者 | 状态 | 有效至 | 原因。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
 停用、省着用只用于自动选人和打一行提示；显式点名谁就派谁，不再拦截派单。
-排队中的单排在停用执行者上会自动改道（reroute.py，规则见 fallback-chains.md「排队单自动改道」）。
+排队中的单排在停用执行者上会自动改道（reroute.py，规则见 operations.md）。
 Codex 积分开关（order credits on|off|show）也在这里：订阅额度显示满但账户有积分时，让 Codex 单照常开跑。
 """
 import argparse
@@ -172,14 +172,25 @@ def show_text(path=None, now=None, compact=False):
         orders, bad = load(path, now)
     except FileNotFoundError:
         return f'调遣令文件不存在：{path}（当前没有任何令，按 skill 里的常规路由与顺位办）。'
-    out = [f'调遣令（{path}；现在 {now.isoformat(timespec="minutes")}）。下列生效的令优先于所有路由与顺位：']
     live = [o for o in orders.values() if o.active(now)]
     expired = [o for o in orders.values() if not o.active(now)]
+    credits = read_credits(now)
+    if compact:
+        items = []
+        for state in ('停用', '省着用', '优先'):
+            names = [o.executor + (f'({o.until_raw[:10]})' if o.until_raw and o.until_raw != NO_LIMIT else '')
+                     for o in live if o.state == state]
+            if names:
+                items.append(f'{state}:' + ','.join(names))
+        if credits:
+            until = credits.get('until') or ''
+            items.append('Codex积分:开' + (f'({until[:10]})' if until and until != NO_LIMIT else ''))
+        return f'调遣令({path})：' + (' | '.join(items) if items else '全部正常')
+    out = [f'调遣令（{path}；现在 {now.isoformat(timespec="minutes")}）。下列生效的令优先于所有路由与顺位：']
     for state in ('停用', '省着用', '优先'):
         for o in live:
             if o.state == state:
                 out.append(f'- {state} {o.executor}（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}')
-    credits = read_credits(now)
     if credits:
         out.append(f'- Codex 积分开关：开（有效至 {credits.get("until") or NO_LIMIT}）：订阅额度显示满也照常派 Codex；{credits.get("reason") or "无原因"}')
     plain = [o.executor for o in live if o.state == '正常' and not o.reason]
@@ -188,8 +199,6 @@ def show_text(path=None, now=None, compact=False):
     for o in live:
         if o.state == '正常' and o.reason:
             out.append(f'- 正常 {o.executor}：{o.reason}')
-    if compact:
-        return '\n'.join(out)
     first = [o.executor for o in live if o.state == '优先']
     out.append('当前优先：' + ('、'.join(first) if first else '无'))
     for o in expired:

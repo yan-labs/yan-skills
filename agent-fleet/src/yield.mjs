@@ -98,7 +98,7 @@ export function validateCondition(condition) {
     if (!Array.isArray(children) || !children.length) throw new Error('all:/any: 后须为非空条件 JSON 数组。');
     children.forEach(validateCondition); return;
   }
-  if (!['file', 'run', 'compat-run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'deploy', 'land', 'lock'].includes(kind)) throw new Error(`不支持条件 ${kind}`);
+  if (!['file', 'run', 'compat-run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'deploy', 'lock'].includes(kind)) throw new Error(`不支持条件 ${kind}`);
   if (kind === 'deploy') deploymentSpec(value);
   if (kind === 'gh-pr' && !prCondition.test(value)) throw new Error('gh-pr 需要 PR URL，可附 @SHA 和 #检查名。');
   if (kind === 'after') duration(value);
@@ -521,11 +521,6 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
       writeFileSync(logPath, redactEvidence((error.stdout || '') + (error.stderr || '')), { mode: 0o600 });
       return { status: 'failed', text: `cmd 退出 ${error.code}`, logPath };
     }
-  }
-  if (kind === 'land') {
-    // Registration, not park time, owns the result: a batch may finish before park.
-    const registration = readJSON(pathFor(id, 'land.json'))?.[condition];
-    return registration?.result || null;
   }
   return null;
 }
@@ -1133,16 +1128,6 @@ export function listOrphanJobs({ cwd, includeArchive = true } = {}) {
   }
   orphans.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
   return orphans;
-}
-
-export async function reapOrphanJobs({ graceMs = 2000, sleepFn } = {}) {
-  const orphans = listOrphanJobs();
-  if (!orphans.length) return [];
-  return Promise.all(orphans.map(o => stopJob(o.jobId, {
-    reason: `orphan-parent-${o.parentStatus}`,
-    graceMs,
-    ...(sleepFn ? { sleepFn } : {}),
-  })));
 }
 
 export function startBackground(command, cwd = process.cwd(), { readyFd = false, parentRunId } = {}) {

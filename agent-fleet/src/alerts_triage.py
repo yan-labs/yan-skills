@@ -652,14 +652,6 @@ def brief_goal_section(brief):
     return (after[:nxt.start()] if nxt else after)[:400].strip()
 
 
-def run_goal(run):
-    """The run's own statement of purpose: deploy target, name, scope question, and ## 目标 (excluding paths and shared header)."""
-    brief = read_text(run.get("briefPath"), 20000)
-    target = brief_deploy_target(brief)
-    goal = brief_goal_section(brief)
-    return strip_paths(" ".join([target, run.get("name", ""), (run.get("scopeObject") or {}).get("question", "") or "", goal]))
-
-
 def repo_allowed_products(run):
     """Known repos bound which product a deploy run can touch; None means unconstrained (unknown/empty repo)."""
     repo = ((run.get("scopeObject") or {}).get("repo") or run.get("cwd") or "").lower()

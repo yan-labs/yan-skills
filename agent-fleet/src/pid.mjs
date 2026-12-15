@@ -293,11 +293,6 @@ export function latestLiveRunIdFrom(records, { cwd, isAlive = (pid, rec) => isRe
   return live[0].runId;
 }
 
-/** 最近启动且仍存活、cwd 等于给定目录(默认 process.cwd())的任务。不回退到全局。 */
-export function latestLiveRunId(cwd) {
-  return latestLiveRunIdFrom(listAllPidRecords(), { cwd });
-}
-
 export const LATEST_MISS =
   '当前匹配目录没有仍在运行的任务。用 status 查看 run-id。';
 

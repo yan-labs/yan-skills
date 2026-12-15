@@ -1,6 +1,6 @@
 """排队单自动改道：queued 阶段排在不可用执行者上的单，按换手顺位改派。
 
-规则唯一出处：skill/references/fallback-chains.md「排队单自动改道」。这里只做三件事：
+规则唯一出处：skill/references/operations.md。这里只做三件事：
 - decide <runId>：监督器排队时调用；执行者不可用且有可用候选就输出 JSON（退出码 0），否则退出码 1。
 - handoff <runId>：监督器把原单记为 stopped 后后台调用；在 brief 写一行改道记录，用 fleet-go relaunch 改派，
   跟到新单结束后把同一行补进报告（执行者覆盖报告时不丢）。

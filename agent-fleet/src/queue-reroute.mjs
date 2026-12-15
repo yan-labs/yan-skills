@@ -1,4 +1,4 @@
-// 排队单自动改道的 JS 入口；判定与改派都在 reroute.py，规则见 skill/references/fallback-chains.md「排队单自动改道」。
+// 排队单自动改道的 JS 入口；判定与改派都在 reroute.py，规则见 skill/references/operations.md。
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 

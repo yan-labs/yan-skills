@@ -57,7 +57,7 @@ const related = {
   'grok-runner': ['shortcuts'],
   brief: ['brief-gate', 'ambition-cli'],
   'gate-reject': ['brief-gate'],
-  'host-lock': ['gcpx-heavy', 'elastic-heavy'],
+  'host-lock': ['elastic-heavy'],
   'isolated-env': ['security-unit', 'security-e2e'],
   'project-trust': ['security-unit'],
   'redact-evidence': ['redact', 'security-unit'],

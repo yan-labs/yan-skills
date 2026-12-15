@@ -19,7 +19,7 @@ metadata:
 
 - **公开静态文本 / PDF / 扫描件 / 批量爬站**：先用 `pagesift`、`curl`、公开 API 或 FxTwitter API（见第八节），不开浏览器。
 - **业务分流**：话题调研 → `agent-reach`；SEO 与选词决策 → `rankup`；外链选点、提交闸门与 Semrush/Similarweb 报表判读 → `backlink`。
-- **网页版 ChatGPT 问答**：opencli 自带 chatgpt adapter 在新版页面读不到回答，改用 [agent-fleet 操作细则](../agent-fleet/skill/references/operations.md#网页版-chatgpt-通道) 的 `fleet web start/say/close/list`（`chatgpt-web-ask.mjs`，用完显式 close）。
+- **网页版 ChatGPT 问答**：opencli 自带 chatgpt adapter 在新版页面读不到回答，改用 [agent-fleet 执行与运维细则](../agent-fleet/skill/references/operations.md) 的 `fleet web start/say/close/list`（`chatgpt-web-ask.mjs`，用完显式 close）。
 
 ### 2. 先查现成脚本或 adapter（跑通即沉淀）
 

@@ -27,8 +27,6 @@ import { readState } from './detach.mjs';
 import { createSupervision, commandObservation, escalationAction, sleepSeconds } from './supervision.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
 import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
-import { registerGcpEnvironment, validateGcpEnvironment } from './gcp-environment.mjs';
-import { remoteGit } from './gcp-git.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyMachineError, classifyRunnerErrorChannel, isTransientNetworkFailure,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
@@ -178,7 +176,7 @@ export function isCompleteHandoff(text) {
 }
 
 export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
-  codexBin = process.env.FLEET_CODEX_BIN || 'codex', gcpWorkspace = null, gitTransport = remoteGit }) {
+  codexBin = process.env.FLEET_CODEX_BIN || 'codex' }) {
   if ([low, high, xhigh, max].filter(Boolean).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
   if (fast && noFast) throw new Error('--fast 和 --no-fast 不能同用。');
   if (astra && (sol || luna)) throw new Error('--astra 不能与 --sol 或 --luna 同用。');
@@ -192,22 +190,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const effectiveFast = noFast ? false : Boolean(fast);
   const serviceTier = effectiveFast ? 'priority' : null;
   const workdir = resolve(cwd);
-  const remoteEnvironment = gcpWorkspace ? validateGcpEnvironment(gcpWorkspace.environment) : null;
-  const gitRunner = remoteEnvironment ? args => gitTransport({ ...gcpWorkspace.git, cwd: remoteEnvironment.cwd }, args) : null;
-  const executionCwd = remoteEnvironment?.cwd || workdir;
+  const gitRunner = null;
   const sandbox = handoff ? 'read-only' : 'danger-full-access';
-  const executionConfig = remoteEnvironment && gcpWorkspace.executionEnv
-    ? { config: { shell_environment_policy: { set: gcpWorkspace.executionEnv } } } : {};
   reportPath ||= prompt.match(/^REPORT:\s*(.+)$/m)?.[1]?.trim();
-  const remotePrompt = text => {
-    if (!remoteEnvironment) return text;
-    let mapped = gcpWorkspace.remoteReportPath && reportPath ? text.replaceAll(reportPath, gcpWorkspace.remoteReportPath) : text;
-    if (gcpWorkspace.localRepoPath) {
-      const prefix = gcpWorkspace.localRepoPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      mapped = mapped.replace(new RegExp(`${prefix}(?=$|/|\\s|["'、，,：:）)}>])`, 'g'), executionCwd);
-    }
-    return mapped;
-  };
   const taskHeader = prompt.match(/^归类：[^\n]*/m)?.[0] || '';
   const taskGoal = prompt.match(/^## 目标\s*\n([^\n]+)/m)?.[1] || '';
   const documentTask = /文档|文案|写作|翻译|校对|review|复核|审查/i.test(taskHeader) || /^(?:写|撰写|编写|更新|修改|整理|翻译|校对|复核|审查)(?:文档|报告|文章|文案|资料|说明|代码)/.test(taskGoal);
@@ -375,7 +360,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     const safeItem = redactEvidence(item);
     const message = `〔${safeItem}〕监督命中 ${stateView.hits.join('、')}，距最近有效证据 ${Math.round((at - stateView.progressAt) / 60000)} 分钟，最近事件为${stateView.recent.at(-1)?.kind || '启动'}。换一条可验证路径；只剩外部条件时登记终态并 park。下次只报新证据或具体缺口。`;
     if (stateView.correction) {
-      intervention = rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId, input: textInput(remotePrompt(message)) })
+      intervention = rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId, input: textInput(message) })
         .then(() => {
           for (const hit of stateView.hits) supervision.delivered(hit, at);
           metadata.supervision = { ...stateView, delivered: Object.fromEntries(
@@ -516,7 +501,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       const text = offsetQueue.shift();
       try {
         captureChildren();
-        await rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId, input: textInput(remotePrompt(text)) });
+        await rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId, input: textInput(text) });
         pendingAsks.delete(text);
         metadata.steerCount++; log(fleetEvent(FLEET_EVENTS.STEER)); record();
         continue;
@@ -1029,7 +1014,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     // 显式接管不完整的新棒不能启动模型并自行宣告完成；走统一失败与清理路径。
     if (adoptionError) throw adoptionError;
     do {
-    if (!stopping && (remoteEnvironment || process.env.FLEET_CODEX_BACKEND !== 'exec')) {
+    if (!stopping && process.env.FLEET_CODEX_BACKEND !== 'exec') {
       metadata.backend = 'codex-app-server';
       let finishTurn, turnSubmitted = false;
       const connect = async threadId => {
@@ -1141,8 +1126,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         await new Promise((resolve, reject) => {
           child.stdin.write('{"method":"initialized"}\n', error => error ? reject(error) : resolve());
         });
-        if (remoteEnvironment) await registerGcpEnvironment(rpc, remoteEnvironment);
-        const threadParams = { ...(threadId ? { threadId } : {}), cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' };
+        const threadParams = { ...(threadId ? { threadId } : {}), cwd: workdir, model, ...(serviceTier ? { serviceTier } : {}), sandbox, approvalPolicy: 'never' };
         let response;
         if (threadId) {
           try {
@@ -1208,7 +1192,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (recovered?.handoff) {
           if (!activeChild) await reconnect();
           await rpc('thread/archive', { threadId: metadata.threadId });
-          const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
+          const fresh = await rpc('thread/start', { cwd: workdir, model, ...(serviceTier ? { serviceTier } : {}), sandbox, approvalPolicy: 'never' });
           metadata.threadId = metadata.sessionId = fresh.thread.id;
           archived = false; record();
         }
@@ -1231,7 +1215,6 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         while (true) {
           await reconnect();
           if (stopping) break;
-          if (remoteEnvironment && gcpWorkspace.flush) await gcpWorkspace.flush();
           // 每轮都先安装完成监听，避免很快结束的回合漏掉通知。
           completed = null;
           turnId = null;
@@ -1244,7 +1227,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           turnSubmitted = true;
           let turn;
           try {
-            turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(remotePrompt(nextPrompt)), effort, ...(remoteEnvironment ? { environments: [{ environmentId: remoteEnvironment.id, cwd: executionCwd, runtimeWorkspaceRoots: [executionCwd] }] } : {}) });
+            turn = await rpc('turn/start', { threadId: metadata.threadId, input: textInput(nextPrompt), effort });
             confirmHandoffDelivery(nextPrompt);
           } catch (error) {
             if (!completed && !error.rpcError && (error.signal || error.exitCode != null) && await resumeClosedTurn()) {
@@ -1266,8 +1249,6 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           wakePrompt = undefined;
           turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule();
           await turnDone;
-          if (remoteEnvironment && gcpWorkspace.flush) await gcpWorkspace.flush();
-          if (remoteEnvironment && gcpWorkspace.pullReport) gcpWorkspace.pullReport();
           inbox.pump(); await drain;
           if (steerError) throw steerError;
           if (stopping) break;
@@ -1324,7 +1305,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
               await reconnect();
             }
             await rpc('thread/archive', { threadId: metadata.threadId });
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
+            const fresh = await rpc('thread/start', { cwd: workdir, model, ...(serviceTier ? { serviceTier } : {}), sandbox, approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null; record();
           }
@@ -1356,7 +1337,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             syncStageProgress(stages, { ...readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra()), checkpoint });
             persistStages();
             await rpc('thread/archive', { threadId: metadata.threadId });
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
+            const fresh = await rpc('thread/start', { cwd: workdir, model, ...(serviceTier ? { serviceTier } : {}), sandbox, approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false; activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; checkpointPending = false; metadata.usage = null;
             const checkpointHint = stageResumeNote();
@@ -1396,7 +1377,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           const startFreshZeroToolRetry = async () => {
             await archive();
             metadata.threadId = metadata.sessionId = null;
-            const fresh = await rpc('thread/start', { cwd: executionCwd, model, ...(serviceTier ? { serviceTier } : {}), ...executionConfig, sandbox, approvalPolicy: 'never' });
+            const fresh = await rpc('thread/start', { cwd: workdir, model, ...(serviceTier ? { serviceTier } : {}), sandbox, approvalPolicy: 'never' });
             metadata.threadId = metadata.sessionId = fresh.thread.id;
             archived = false;
             activeSince = Date.now(); activeElapsed = 0; thresholdSent = false; lastHandoffReminder = 0; handoffReminders = 0; handoffDeferUntil = 0; handoffDeferrals = 0; metadata.usage = null;
@@ -1472,7 +1453,6 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (!outcome && (completed?.status === 'completed' || metadata.yield?.external)) outcome = { code: 0 };
         else if (!outcome) outcome = { error: new Error(completed?.error?.message || `Codex turn ${completed?.status || 'disconnected'}`) };
       } catch (error) {
-        if (remoteEnvironment) throw new Error(`GCP workspace execution unavailable: ${error.message}`, { cause: error });
         const rpcError = error.rpcError;
         const failureCode = classifyMachineError({ errorObject: rpcError,
           httpStatus: rpcError?.httpStatusCode, errCode: rpcError?.code });
@@ -1485,7 +1465,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         activeChild = null;
       }
     }
-    if (!remoteEnvironment && !stopping && !metadata.yield && !metadata.resumeBlocked && (!outcome ||
+    if (!stopping && !metadata.yield && !metadata.resumeBlocked && (!outcome ||
         (offsetQueue.length && completed?.status !== 'failed' && outcome.code === 0))) {
       metadata.backend = 'codex-exec';
       let session = lateHandoffPrompt ? null : metadata.threadId;

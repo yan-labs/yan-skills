@@ -1105,7 +1105,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const localJudge = await judgeContinuation({ brief: readonlyBrief, report: completeReport.report, finalReply: '', judge: async payload => { localJudgePayload = payload; return { ok: true, answers: { deliverable: { choice: 'commit', confidence: 0.9 } } }; } });
   assert.equal(localJudge.decision, 'done');
   assert(!Object.hasOwn(localJudgePayload.questions.deliverable.criteria, 'commit'));
-  const localAuth = readFileSync(new URL('../skill/templates/blocks/auth-local.md', import.meta.url), 'utf8');
+  const localAuth = '本地开发授权（`local`）：改文件/构建预览，写报告与/tmp/t/；本单不做 git 提交，不含 git 提交/推送、部署与线上写入。';
   for (const brief of [
     `## 授权覆盖\n${localAuth}\n## 验收\n报告列出本地提交哈希。`,
     '## 授权覆盖\n不允许在本地分支提交。\n## 验收\n报告列出本地提交哈希。',
@@ -1168,8 +1168,8 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     assert.equal(decision.decision, required ? 'continue' : 'done', name);
   }
   for (const auth of ['允许在本地分支提交。', '授权块：local-commit', '授权块：deploy-prod',
-    readFileSync(new URL('../skill/templates/blocks/auth-local.md', import.meta.url), 'utf8').replace('{AUTH_LABEL}', 'local-commit').replace('{GIT_NOTE}', '允许在本地授权分支提交。'),
-    readFileSync(new URL('../skill/templates/blocks/auth-deploy.md', import.meta.url), 'utf8')]) {
+    '本地开发授权（`local-commit`）：改文件并在授权分支本地提交（授权含提交，列出本地提交哈希）；推送/合入/部署未另授权不做。',
+    '发布全流程授权（`deploy-prod`，已含本地编辑与提交）：允许本地提交、推送/PR、合入环境分支、走流水线发布正文指定服务与环境并回读。']) {
     const brief = `## 授权与边界\n${auth}\n## 验收\n报告列出本地提交哈希。`;
     assert(continuationRules(completeReport, brief).some(item => item.includes('提交哈希')), auth);
     let payload;
@@ -1187,7 +1187,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   assert.notEqual(ciObs('queued',1),ciObs('in_progress',1),'CI status change is observable');
 
 
-  const style = readFileSync(new URL('../skill/templates/blocks/executor-guide.md', import.meta.url), 'utf8');
+  const style = readFileSync(new URL('../skill/references/operations.md', import.meta.url), 'utf8');
   assert.deepEqual(continuationRules(completeReport, style + '\n验收：本地测试通过。不提交、不部署。'), []);
   assert.deepEqual(continuationRules({ conclusion: '完成', report: '## 结论与判断\n完成。\n## 改动与证据\n测试通过。', head: 'same', files: 'same' }, style + '\n验收：本地测试通过。'), []);
   assert.deepEqual(continuationRules(completeReport, style + '\n要求不提交哈希，无需读回结果。'), []);

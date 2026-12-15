@@ -140,7 +140,7 @@ const parkReasons = new Map(Object.entries({
   reply: '答复', review: '复核', at: '定时', after: '定时', job: '后台作业',
   run: '其他任务', 'compat-run': '其他任务', file: '文件', 'gh-run': 'GitHub 运行',
   'gh-pr': '合并请求检查', deploy: '部署', cmd: '命令', all: '全部条件', any: '任一条件',
-  lock: '锁', land: '合入',
+  lock: '锁',
 }));
 export function parkSummary(y) {
   if (y?.type !== 'park' || y.resolvedAt || !Number.isFinite(y.at)) return null;

@@ -23,7 +23,7 @@ fleet-go new fix --auth local --write /path/to/project --goal "修复问题" --b
 fleet team  # 查看通道及登录或配置状态
 ```
 
-按 `~/.agent-fleet/README.md`「派单分工」选执行者。查[执行者参数](skill/references/executors.md)和 [Skill 派单流程](skill/SKILL.md)。派单工具只提示，问题在执行中处理。
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。查 [Skill 派单流程](skill/SKILL.md) 与 [执行与运维细则](skill/references/operations.md)。派单工具只提示，问题在执行中处理。
 
 GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 与自动兜底的 `apily-neon` 均默认 `xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
 
@@ -31,7 +31,7 @@ GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 与�
 
 ## 失败上报
 
-失败上报给派单方：verdict 为 `fail`，结果文件与简报记录执行者、档位、脱敏错误摘要、源头结构化 `failureSignal`（口径见 [账本与失败分类](skill/references/ledger.md#核心字段v2兼容-v1)）、已完成步骤、产物与 dirty 状态；不扫模型正文猜测失败原因，也不擅自更换执行者。
+失败上报给派单方：verdict 为 `fail`，结果文件与简报记录执行者、档位、脱敏错误摘要、源头结构化 `failureSignal`、已完成步骤、产物与 dirty 状态；不扫模型正文猜测失败原因，也不擅自更换执行者。
 
 Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`，额度状态以调遣令（`fleet-go order show`）为准。
 
@@ -43,7 +43,7 @@ fleet grok-cli brief.md --review --cwd /path/to/project
 fleet-go new demo-grok --to grok --auth local --goal "调研 X 社区评价" --body brief.md --dry-run
 ```
 
-`grok-cli` 与 `fleet grok` 共用本机 xAI CLI：先 `grok login --oauth`，默认取 `grok models`（`--model` 覆盖）。runner 解析 streaming-json 并保存 sessionId、stopReason 与 usage；非 `end_turn`（尤其 `cancelled`）判 fail，无明确结论判 suspect。写任务和 review 均自动批准，review 只读靠 brief 约定。支持 `fleet say` / `fleet-go amend --say` / `fleet resume` 续跑；代理变量 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`（含小写）原样透传。默认禁止子代理，详见 [Grok CLI](skill/references/grok-cli.md)。
+`grok-cli` 与 `fleet grok` 共用本机 xAI CLI：先 `grok login --oauth`，默认取 `grok models`（`--model` 覆盖）。runner 解析 streaming-json 并保存 sessionId、stopReason 与 usage；非 `end_turn`（尤其 `cancelled`）判 fail，无明确结论判 suspect。写任务和 review 均自动批准，review 只读靠 brief 约定。支持 `fleet say` / `fleet-go amend --say` / `fleet resume` 续跑；代理变量 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`（含小写）原样透传。默认禁止子代理。
 
 ## 默认独立运行：跨会话接续
 
@@ -59,13 +59,13 @@ fleet tail demo --follow
 fleet stop latest
 ```
 
-任务默认由独立监督进程承载，launcher 阻塞到终态并按 verdict 退出（`--detach` 为默认兼容别名，`--no-wait` 立即返回）。关闭终端、退出会话或杀 launcher 不影响任务；命令不加 `&` / `nohup` / `disown`（Claude Code 派单写法见 [Skill「派单与验收」](skill/SKILL.md#派单与验收)）。检测到父进程变化时会在 status 标 `⚠ detached-launch`（`launchDetached: true`），任务继续执行，不杀掉重派。
+任务默认由独立监督进程承载，launcher 阻塞到终态并按 verdict 退出（`--detach` 为默认兼容别名，`--no-wait` 立即返回）。关闭终端、退出会话或杀 launcher 不影响任务；命令不加 `&` / `nohup` / `disown`（Claude Code 派单写法见 [Skill](skill/SKILL.md)）。检测到父进程变化时会在 status 标 `⚠ detached-launch`（`launchDetached: true`），任务继续执行，不杀掉重派。
 
 新会话先 `fleet status --running`，用 `fleet wait --any <id>...` 等终态或未答信号，不重派；`fleet asks --pending` 列未答信号。`status` 默认列全部非终态及近 24 小时终态（`--name` / `--brief-path` 按目标过滤，扫描复用终态索引，上限受 `FLEET_STATUS_TIMEOUT_SECONDS` 默认 60 秒控制）。`--name` / `--report` 未传时从 brief 抬头与 `REPORT:` 提取。
 
 Claude 官方通道（`haiku`/`sonnet`/`opus`）使用用户级 `sk-ant-usr-…` 时，需在 `.env` 配置 `ANTHROPIC_WORKSPACE_ID`（`wrkspc_` 开头，经 `headerEnvs` 转为 `ANTHROPIC_CUSTOM_HEADERS` 的 `anthropic-workspace-id` 头），缺变量直接报错。
 
-状态保存在 `~/.agent-fleet/runs/<runId>.json`（旧 run/job 与已回执延迟信件自动归档至 `~/.agent-fleet/runs-archive-YYYY-MM-DD/`，见 [归档与防再堆积](skill/references/operations.md#归档与防再堆积)），原子更新监督/执行 PID、每 30 秒心跳、产物路径与简报。PID 死亡（或命令行已变）或心跳超 90 秒判 `abnormal`；监督与执行进程均已退出时，`status`/`wait`/`stop` 自动补写终态（`failed` + `abnormalExit: true`，stop 记 `stopped`）。监督进程忽略未带停止请求的 `SIGTERM`/`SIGINT`，停单须用 `fleet stop`。`wait` 采用单文件 `fs.watch` + 2s/5s 降频兜底（见 [运行态轮询与连接复用](skill/references/operations.md#运行态轮询与连接复用)）。`wait`/`tail` 的 `latest` 取当前目录最近任务（含终态）；`stop`/`say`/`resume` 的 `latest` 取当前目录最近存活任务。
+状态保存在 `~/.agent-fleet/runs/<runId>.json`（旧 run/job 与已回执延迟信件自动归档至 `~/.agent-fleet/runs-archive-YYYY-MM-DD/`，见 [执行与运维细则](skill/references/operations.md)），原子更新监督/执行 PID、每 30 秒心跳、产物路径与简报。PID 死亡（或命令行已变）或心跳超 90 秒判 `abnormal`；监督与执行进程均已退出时，`status`/`wait`/`stop` 自动补写终态（`failed` + `abnormalExit: true`，stop 记 `stopped`）。监督进程忽略未带停止请求的 `SIGTERM`/`SIGINT`，停单须用 `fleet stop`。`wait` 采用单文件 `fs.watch` + 2s/5s 降频兜底。`wait`/`tail` 的 `latest` 取当前目录最近任务（含终态）；`stop`/`say`/`resume` 的 `latest` 取当前目录最近存活任务。
 
 Codex 后端优先独立 stdio `codex app-server`（支持同轮 `turn/steer`），失败退回 `codex exec` / `exec resume`；两者均以 `danger-full-access` 运行，review 只读靠 brief 约定；任务结束后自动归档 app-server 线程（后台补扫 `node bin/fleet-archive-sweep.mjs`，`FLEET_NO_ARCHIVE_SWEEP=1` 可关）。报告必需节或明确产物缺失时自动续做（连续两轮无实质提交/产物变化停手标 `needs-review`，review 与文档单不自动续做，`--no-continue` / `FLEET_NO_CONTINUE=1` 可关）。详见 [Codex 执行器与 review](skill/references/codex-coding.md)。macOS 沿用 `caffeinate` 防空闲睡眠；重启或合盖强制休眠不提供重启恢复。
 
@@ -80,7 +80,7 @@ fleet media run generate_image --model <fleet media list 中的 id> --prompt "�
 fleet media run edit_image --model <id> --prompt "修改背景" --input-json '{"image_refs":[{"artifact_id":"<id>"}]}'
 ```
 
-能力清单以 `fleet media list` 实时输出为准，用法见 [多模态用法](skill/references/media.md)。`fleet media run` 默认输出到 `./fleet-media/`，无媒体文件时写 `result.json`。
+能力清单以 `fleet media list` 实时输出为准。`fleet media run` 默认输出到 `./fleet-media/`，无媒体文件时写 `result.json`。
 
 ### 工作原理与支持模型
 
@@ -101,7 +101,7 @@ SDK 路由（Apily Neon、阿里云百炼、Claude、OpenAI 等）通过 [Claude
 node bin/agent-fleet.mjs judge --model jev --state-file state.txt --questions-file questions.json --json
 ```
 
-适用预定义分类、路由、打分、二元判断与「下一步选哪个候选」决策节点；不适用于开放式写作、编码、多轮工具调用、图片理解或长会话摘要。注意：JEV 按字面判断，`noul` 的 `0.5` 表示不确定而非中等，细节见 [结构化判断（JEV）](skill/references/judge.md)。
+适用预定义分类、路由、打分、二元判断与「下一步选哪个候选」决策节点；不适用于开放式写作、编码、多轮工具调用、图片理解或长会话摘要。注意：JEV 按字面判断，`noul` 的 `0.5` 表示不确定而非中等。
 
 DeepSeek 和 Qwen 可能把工具调用控制符当正文输出。出现这种输出时将该次工具调用判为失败。
 
@@ -114,7 +114,7 @@ cp .env.example .env  # 填入自有 key（.env 已在 .gitignore 中）
 node bin/agent-fleet.mjs list-models  # 只显示 present/missing，绝不打印密钥
 ```
 
-依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm test:quick`、`pnpm test`），运行时版本基线与测试分级见 [操作细则](skill/references/operations.md#修改-agent-fleet-后怎么测试)。本地假上游冒烟（`pnpm run smoke-test`）与安全回归（`pnpm run security-test`）均无需真实密钥。Apily 路由密钥放在 0600 权限的 `~/.config/agent-fleet/apily.env`。
+依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm test:quick`、`pnpm test`），详见 [执行与运维细则](skill/references/operations.md)。本地假上游冒烟（`pnpm run smoke-test`）与安全回归（`pnpm run security-test`）均无需真实密钥。Apily 路由密钥放在 0600 权限的 `~/.config/agent-fleet/apily.env`。
 
 ## 底层 CLI 用法
 
@@ -161,8 +161,8 @@ SDK 运行时将 `CLAUDE_CONFIG_DIR` 指向 `~/.agent-fleet/claude-config/`，�
 
 ## fleet-go、OpenAI API 与状态保护
 
-- **快速派单**：`fleet-go new fix-card --auth local --goal "修复窄屏卡片溢出" --write /path/to/project --body task.md` 自动拼装标准块（`skill/templates/blocks/`）、脱敏、写 brief 并启动；`--dry-run` 只预览，`--no-launch` 只落盘。修订用 `fleet-go amend <名> "<完整最新口径>" --say`，清理用 `fleet-go clean --older-than 7d [--dry-run]`；详规见 [fleet-go 派单参考](skill/references/fleet-go.md#无拦截原则与脱敏)。
-- **OpenAI API 通道**：`fleet openai brief.md` 或 `fleet-go new <名> --to openai ...` 经本机协议适配复用 SDK 工具与上游 Responses API（默认 `sol`，凭据 `OPENAI_CREDIT_API_KEY` 放 `.env` 0600），不占 Codex 额度，详见 [OpenAI API 入口与适配层](skill/references/openai-bridge.md)。
+- **快速派单**：`fleet-go new fix-card --auth local --goal "修复窄屏卡片溢出" --write /path/to/project --body task.md` 自动拼装精简授权与规则、脱敏、写 brief 并启动；`--dry-run` 只预览，`--no-launch` 只落盘。修订用 `fleet-go amend <名> "<完整最新口径>" --say`，清理用 `fleet-go clean --older-than 7d [--dry-run]`；详规见 [Skill](skill/SKILL.md) 与 [派单纪律](skill/references/dispatch-discipline.md)。
+- **OpenAI API 通道**：`fleet openai brief.md` 或 `fleet-go new <名> --to openai ...` 经本机协议适配复用 SDK 工具与上游 Responses API（默认 `sol`，凭据 `OPENAI_CREDIT_API_KEY` 放 `.env` 0600），不占 Codex 额度。
 - **状态查询保护**：`fleet status` 与 Node CLI 共用 runs 目录扫描锁，普通查询复用 15 秒缓存（锁竞争最多等 2 秒，忙时返回同条件缓存并标 `statusCachedAt`）；`--fresh` 或无缓存必须完成新扫描。查询超时由 `FLEET_STATUS_TIMEOUT_SECONDS`（默认 60 秒）与 `FLEET_WATCH_TIMEOUT_SECONDS`（默认 95 秒）约束，超时回收专属进程组。
 - **文件等待**：`fleet park --until file:<路径> --say "醒来核对报告"` 等待文件出现（相对路径按任务工作目录解析），醒后仍须核对内容与终态。
 

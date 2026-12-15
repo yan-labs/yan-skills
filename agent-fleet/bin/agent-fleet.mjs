@@ -6,7 +6,6 @@ import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { pendingRows, pendingFor, createPendingReader, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
-import { land } from '../src/land.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, stopJobsForRun, listOrphanJobs, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
 // agent-fleet CLI 入口。
@@ -47,7 +46,6 @@ import { collectStatus, deliverSay, formatStatusHuman, formatOrphanJobsHuman, re
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
 import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
-import { prepareGcpxWorkspace } from '../src/gcp-workspace.mjs';
 import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
@@ -70,7 +68,6 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
   fleet run-many --config batch.json | status | tail [--follow]
-  fleet land --repo <主克隆> --env test [--commit SHA --run ID | --flush --config <私有JSON> | --status]
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回
@@ -850,10 +847,11 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
   if (flags.workspace && !['local', 'gcp'].includes(flags.workspace)) throw new Error('无效工作区。');
-  if (flags.workspace === 'gcp' && process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1') throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
+  if (flags.workspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
   const source = flags.prompt ?? positionals[0];
   const originalPrompt = resolveBrief(source);
-  const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), Boolean(flags.handoff));
+  const skipAmbition = Boolean(flags.handoff) || originalPrompt.includes('references/operations.md');
+  const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), skipAmbition);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   const route = resolveCodeRoute(flags, { forceCodex });
   if (route.kind === 'agy') {
@@ -886,28 +884,9 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
     await cmdRun(['--model', route.model, '--prompt', prompt, ...passFlags], { copyVoice: false });
     return;
   }
-  let workspace;
-  let result;
-  try {
-    if (flags.workspace === 'gcp') {
-      const config = resolvePath(flags['gcpx-config'] || join(sourceCwd, '.gcpx.json'));
-      const settings = JSON.parse(readFileSync(config, 'utf8'));
-      const repo = flags['gcpx-repo'] || settings.default_repo;
-      const runId = process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID;
-      const report = flags.report || prompt.match(/^REPORT:\s*(.+)$/m)?.[1]?.trim();
-      if (!runId || !report || !repo) throw new Error('GCP 工作区需要任务 ID、报告路径和项目仓库映射。');
-      const workspaceName = 'run-' + createHash('sha256').update(flags['resumed-from'] || runId).digest('hex').slice(0, 32);
-      workspace = await prepareGcpxWorkspace({ gcpxBin: join(PKG_ROOT, 'bin/gcpx'), config, repo, workspace: workspaceName,
-        branch: flags['gcpx-branch'], sha: flags['gcpx-sha'],
-        mirror: join(homedir(), '.agent-fleet/gcpx/mirrors', workspaceName),
-        controlContext: { runId, parentRunId: process.env.FLEET_PARENT_RUN_ID, reportPath: resolvePath(report),
-          tempRoot: join(homedir(), '.agent-fleet/gcpx/bridge'), fleetBin: join(PKG_ROOT, 'bin/fleet') } });
-      workspace.localRepoPath = sourceCwd;
-    }
-    // Store only the operator's text, without the injected ambition block or a supervisor retry.
-    const resumeInstruction = flags.prompt === undefined && originalPrompt !== defaultCodexResumePrompt ? originalPrompt : null;
-    result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: workspace?.mirror || sourceCwd, gcpWorkspace: workspace, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
-  } finally { if (workspace) await workspace.close(); }
+  // Store only the operator's text, without the injected ambition block or a supervisor retry.
+  const resumeInstruction = flags.prompt === undefined && originalPrompt !== defaultCodexResumePrompt ? originalPrompt : null;
+  const result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: sourceCwd, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
 }
@@ -967,7 +946,7 @@ async function main() {
       delete process.env.FLEET_DETACHED_BATCH;
     }
   }
-  if (!['park', 'blocked', 'ask', 'bg', 'land', 'adopt'].includes(command)) {
+  if (!['park', 'blocked', 'ask', 'bg', 'adopt'].includes(command)) {
     loadRuntimeEnv(PKG_ROOT, homedir());
   }
 
@@ -986,7 +965,7 @@ async function main() {
   try {
     const requestedWorkspace = splitShortArgs(rest).flags.workspace;
     if (requestedWorkspace && !['local', 'gcp'].includes(requestedWorkspace)) throw new Error('无效工作区。');
-    if (requestedWorkspace === 'gcp' && (process.env.FLEET_GCP_WORKSPACE_EXPERIMENTAL !== '1' || !['code', 'gpt'].includes(command))) throw new Error('GCP 工作区接入尚未完成；禁止降级到本机执行。');
+    if (requestedWorkspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
     if (['wait', 'resume', 'code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
       resumeParent = await releaseParentSlot();
     }
@@ -1277,12 +1256,6 @@ async function main() {
       case 'run-many':
         await cmdRunMany(rest);
         break;
-      case 'land': {
-        const result = await land(parseFlags(rest));
-        console.log(JSON.stringify(result));
-        if (result.status === 'failed') process.exitCode = 1;
-        break;
-      }
       case 'timeline': {
         const { flags, positionals } = splitShortArgs(rest);
         if (!positionals[0]) throw new Error('用法: fleet timeline <runId|名字>');

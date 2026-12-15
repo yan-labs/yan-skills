@@ -176,11 +176,6 @@ def executor_cap(key, env=None):
     }
 
 
-def neon_limits(env=None):
-    cap = executor_cap('neon', env)
-    return cap['maxParallel'], cap['maxInflight']
-
-
 def _to_list(val):
     if not val:
         return []

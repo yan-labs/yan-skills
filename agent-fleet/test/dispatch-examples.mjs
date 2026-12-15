@@ -53,7 +53,7 @@ try {
   if (git.status) throw new Error(git.stderr);
   const env = { ...process.env, HOME: home, AGENT_FLEET_ORDER_FILE: join(home, 'order.md'),
     AGENT_FLEET_RUNS_DIR: join(home, 'runs'), FLEET_DEFAULT_ON: 'local', PATH: join(root, 'bin') + ':' + process.env.PATH };
-  for (const file of ['skill/SKILL.md', 'skill/references/fleet-go.md']) {
+  for (const file of ['skill/SKILL.md']) {
     const doc = readFileSync(join(root, file), 'utf8');
     for (const [, block] of doc.matchAll(/^\x60{3}[^\n]*\n([\s\S]*?)^\x60{3}/gm)) {
       const lines = block.replace(/\\\r?\n/g, ' ').split(/\r?\n/);

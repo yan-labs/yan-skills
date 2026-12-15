@@ -71,31 +71,32 @@ try {
     const finalPrompt = fleetCode(text);
     assert.equal(count(finalPrompt) - count(text), injected(expected), `fleet code：${name}`);
     assert.ok(finalPrompt.includes(text), `fleet code 改写了正文：${name}`);
-    // fleet-go new：同一判定。
+    // fleet-go new：精简样板不重复注入整段许愿块，原样保留用户正文并指向 operations.md。
     const brief = fleetNew(text);
-    assert.equal(count(brief) - count(text), injected(expected), `fleet-go new：${name}`);
+    assert.equal(count(brief), count(text), `fleet-go new 不重复拼入许愿块：${name}`);
     assert.ok(brief.includes(text.trim()), `fleet-go new 改写了正文：${name}`);
+    assert.ok(brief.includes('references/operations.md'), `fleet-go new 含执行规则指针：${name}`);
   }
 
-  // --no-ambition 保留为无操作兼容参数：不再关闭默认许愿块，也不重复拼入或改写用户正文。
+  // --no-ambition 保留为无操作兼容参数：direct fleet code 仍拼入且不重复；fleet-go new 原样保留正文。
   for (const name of ['无关正文', '末尾追加完整块', '只有标题', '行内引用标题', '反引号围栏内的完整块']) {
     const { text, expected } = byName(name);
     const codeOut = fleetCode(text, true);
     assert.equal(codeOut.includes(text), true, `兼容参数下 fleet code 改动正文：${name}`);
     assert.equal(count(codeOut) - count(text), injected(expected), `兼容参数下 fleet code 应仍拼入且不重复：${name}`);
     const brief = fleetNew(text, true);
-    assert.equal(count(brief) - count(text), injected(expected), `兼容参数下 fleet-go new 应仍拼入且不重复：${name}`);
+    assert.equal(count(brief), count(text), `兼容参数下 fleet-go new 不重复拼入：${name}`);
     assert.ok(brief.includes(text.trim()), `兼容参数下 fleet-go new 改写正文：${name}`);
   }
 
-  // new → code 透传：生成的 brief 已含块时 fleet code 不再追加；兼容参数下两边一致。
+  // new → code 透传：fleet-go new 生成的精简 brief 已指向 operations.md，fleet code 不再二次拼接许愿块。
   for (const name of ['无关正文', '末尾追加完整块', '只有标题', '行内引用标题']) {
-    const { text, expected } = byName(name);
+    const { text } = byName(name);
     const brief = fleetNew(text);
     const finalPrompt = fleetCode(brief);
-    assert.equal(count(finalPrompt), count(text) + injected(expected), `new → code 重复或缺块：${name}`);
+    assert.equal(count(finalPrompt), count(text), `new → code 不应重复拼入许愿块：${name}`);
     const compat = fleetNew(text, true);
-    assert.equal(count(fleetCode(compat, true)), count(text) + injected(expected), `new → code 兼容参数重复或缺块：${name}`);
+    assert.equal(count(fleetCode(compat, true)), count(text), `new → code 兼容参数不应重复拼入：${name}`);
   }
-  console.log(`PASS - 许愿块完整块判定（JS 与 Python 共 ${cases.length} 例一致）与 fleet-go new / fleet code / new → code 去重、兼容参数、透传`);
+  console.log(`PASS - 许愿块完整块判定（JS 与 Python 共 ${cases.length} 例一致）与 fleet code 去重、fleet-go new 精简透传`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }

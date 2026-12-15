@@ -17,7 +17,7 @@ export function parkWaitReason(until) {
   if (!raw) return 'park';
   if (raw === 'reply') return 'park:reply';
   const kind = raw.split(':', 1)[0].toLowerCase();
-  if (['file', 'run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'deploy', 'land', 'lock', 'all', 'any'].includes(kind)) {
+  if (['file', 'run', 'job', 'after', 'at', 'cmd', 'gh-run', 'gh-pr', 'deploy', 'lock', 'all', 'any'].includes(kind)) {
     return `park:${kind}`;
   }
   return 'park:other';
@@ -198,9 +198,10 @@ function hasReportedRemoteCommit(brief, report) {
   const hashes = [...new Set(report.match(/\b[0-9a-f]{40}\b/gi) || [])];
   if (!hashes.length) return false;
   const writes = brief.match(/## 允许范围\n允许写：\n([\s\S]*?)(?=\n只读：|\n## |$)/)?.[1] || '';
-  for (const line of writes.split('\n')) {
-    const path = line.match(/^- (\/[^\n]+)$/)?.[1];
-    if (!path) continue;
+  const paths = [...writes.split('\n').map(line => line.match(/^- (\/[^\n]+)$/)?.[1]).filter(Boolean)];
+  const wt = brief.match(/^worktree：(\/[^\s；\n]+)/m)?.[1];
+  if (wt && !paths.includes(wt)) paths.push(wt);
+  for (const path of paths) {
     try {
       execFileSync('git', ['fetch', '--all', '--quiet'], { cwd: path, stdio: 'ignore' });
       for (const hash of hashes) {
@@ -222,14 +223,25 @@ function commitInstructions(text) {
     .filter(sentence => !/(?:^|[：:]\s*)(?:如果|若|当|仅当|仅在|只有).*?(?:提交|哈希)|授权[^，,]*才.*?(?:提交|哈希)/.test(sentence));
 }
 
+const COMPACT_AUTH_LINE = /^(?:(?:只读|只读联网|本地开发|测试环境部署|发布全流程|付费验证)授权（`[^`]+`[^\r\n]*|授权块：[^\r\n]*)(?:\r?\n(?:1\.|2\.|3\.|允许动作行|推送范围：)[^\r\n]*)*/m;
+
+function extractAuthSection(brief) {
+  const s = String(brief ?? '');
+  return s.match(/## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1]
+    || s.match(COMPACT_AUTH_LINE)?.[0]
+    || '';
+}
+
 function commitRequired(brief) {
   const authBlock = /## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/;
-  const auth = commitInstructions(brief.match(authBlock)?.[1] || '');
+  const authText = extractAuthSection(brief);
+  const auth = commitInstructions(authText);
   if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-test|deploy-prod)\b|`(?:local-commit|deploy-test|deploy-prod)`/m.test(sentence))) return false;
   const instructions = commitInstructions(brief);
   // 实际全局禁令优先；仅限制目标分支或推送的句子不禁止本地提交。
   if (instructions.some(sentence => /(?:禁止|不得|不允许|本单不(?:做|进行)?)\s*(?:任何\s*)?(?:(?:git|本地|代码)\s*)?(?:在本地分支)?提交(?:\s*(?:代码|改动))?(?=\s*(?:$|[，,、]))/i.test(sentence))) return false;
-  const requirements = commitInstructions(brief.replace(authBlock, ''))
+  const stripped = authBlock.test(brief) ? brief.replace(authBlock, '') : brief;
+  const requirements = commitInstructions(stripped)
     .filter(clause => !/收工前对照|完成标志/.test(clause) && /要求|必须|需要|给出|给|列出|提供|包含|附上|记录|补齐|验收[：:]|提交(?:一次|代码|改动|修复|并)/.test(clause));
   return requirements.some(clause => /提交哈希|commit hash|(?:本地)?提交(?:一次|代码|改动|修复|并)|(?:必须|需要|要求)提交/i.test(clause)
     && !/不(?:要|用|需|必)?提交|无需提交|无须提交|禁止提交|不.*commit/i.test(clause));
@@ -701,7 +713,7 @@ function isAuthorizedCriterion(item, brief) {
     .replace(/(?:整理成|保留|干净的?|本地|提交哈希|新头\s*SHA|commit\s*hash|提交(?:一次|代码|改动|修复|并)?|给出|列出|写明|报告|git|并|和|与|的|成)/gi, '')
     .replace(/[\s\p{P}\p{S}]+/gu, '');
   if (mentionsCommit && withoutCommit.length < 2) return false;
-  const authSection = String(brief ?? '').match(/## 授权(?:覆盖|与边界)\r?\n([\s\S]*?)(?=\r?\n## |$)/)?.[1] || '';
+  const authSection = extractAuthSection(brief);
   if (authSection) {
     const canDeployProd = /deploy-prod|发布全流程|生产部署|正式环境部署/.test(authSection);
     const canDeployTest = canDeployProd || /deploy-test|测试环境部署/.test(authSection);

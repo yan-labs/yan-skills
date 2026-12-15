@@ -2,4 +2,4 @@
  * 行动边界：每个被派出的执行者共享的极简共识，鼓励质疑错方案、守住硬红线。
  */
 export const SCOPE_LOCK =
-  '【行动共识】围绕 brief 目标推进交付；动手前先审方案，发现方向硬伤或高风险隐患立即停下风险动作并发 fleet signal --kind challenge 附证据和替代建议，局部可逆优化直接做并记一句。遵守 brief 授权边界、不泄密、不动他人改动；重活优先 fleet heavy（GCP 工作区用 gcpx run）。';
+  '【行动共识】围绕 brief 目标推进交付；动手前先审方案，发现方向硬伤或高风险隐患立即停下风险动作并发 fleet signal --kind challenge 附证据和替代建议，局部可逆优化直接做并记一句。遵守 brief 授权边界、不泄密、不动他人改动；重活优先 fleet heavy。';

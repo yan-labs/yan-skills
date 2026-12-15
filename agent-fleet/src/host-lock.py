@@ -31,24 +31,6 @@ def exec_with_lease(fd, command):
     os.set_inheritable(fd, True)
     os.execvp(command[0], command)
 
-def overflow_to_gcpx(command):
-    """Route only when the caller supplies an established workspace mapping."""
-    workspace = os.environ.get('FLEET_GCPX_WORKSPACE')
-    config = os.environ.get('FLEET_GCPX_CONFIG')
-    mirror = os.environ.get('FLEET_GCPX_MIRROR')
-    if not all((workspace, config, mirror)):
-        return False
-    if not Path(config).is_absolute() or not Path(mirror).is_absolute():
-        raise ValueError('GCP workspace config and mirror must be absolute paths')
-    try:
-        relative = Path.cwd().resolve().relative_to(Path(mirror).resolve(strict=True))
-    except (ValueError, OSError):
-        raise ValueError('current directory is outside the mapped GCP workspace')
-    gcpx = Path(__file__).resolve().parents[1] / 'bin/gcpx'
-    print('[fleet heavy] Mini capacity full; executing in mapped GCP workspace', file=sys.stderr, flush=True)
-    os.execv(str(gcpx), [str(gcpx), '--config', config, 'run', workspace, '--',
-                         'sh', '-c', 'cd -- "$1" || exit; shift; exec "$@"', 'sh', str(relative), *command])
-
 
 # Keep headroom for the next job; yellow pressure tightens both limits.
 CPU_LIMIT = {1: 85.0, 2: 70.0}
@@ -245,14 +227,6 @@ def queue_head(ticket):
     return False
 
 
-def remotely_capable(command):
-    # Only classify direct tool invocations with a clear build/test operation.
-    tool = Path(command[0]).name
-    if tool == 'pnpm':
-        return any(x in ('install', 'test', 'build', 'vitest', 'jest', 'tsc', 'typecheck') for x in command[1:])
-    return tool in ('tsc', 'vitest', 'jest', 'mvn', 'gradle', 'gradlew')
-
-
 def heavy(args):
     gcp = args[:1] == ['--gcp']
     if gcp:
@@ -292,11 +266,8 @@ def heavy(args):
                         os.environ['FLEET_HEAVY_LEASE_PID'] = str(owner['pid'])
                         # Drop allocation guard before exec; lease remains held.
                         break
-            if not allowed and (gcp or os.environ.get('FLEET_GCP_WORKSPACE_EXPERIMENTAL') == '1' or
-                                (remotely_capable(command) and os.environ.get('FLEET_GCPX_WORKSPACE'))):
-                if overflow_to_gcpx(command):
-                    return 0
-                print('Mini 承载不足，缺少安全 GCP 工作区映射；未在本机执行。', file=sys.stderr)
+            if not allowed and gcp:
+                print('Mini 承载不足，实验 gcpx 工作区已退役；请改用项目 _tools/gcp-run.sh。', file=sys.stderr)
                 return 75
             now = time.monotonic()
             if now >= next_notice:

@@ -235,7 +235,7 @@ try {
     assert.match(prompt, /不扩大授权块，不解除安全边界、生产闸门和已经作出的拒绝；与这些冲突时以授权块和安全边界为准/);
     assert.doesNotMatch(prompt, /冲突时以本节为准/);
     assert.ok(prompt.includes(authBlock), '授权块原样保留');
-    assert.match(prompt, /明确的安全拒绝或权限缺口/, '执行共识里的拒绝保留条款还在');
+    assert.match(prompt, /references\/operations\.md/, '执行细则指针仍在');
     // 修订不再按动作/授权拦截；含密钥时自动脱敏落盘。
     const widened = amend('第三版口径：顺手处理 sk-amendsecret1234567890abcd', '--action', '部署');
     assert.equal(widened.status, 0, widened.stderr);

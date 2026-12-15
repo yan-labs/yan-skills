@@ -7,8 +7,7 @@
   "bin": {
     "agent-fleet": "bin/agent-fleet.mjs",
     "fleet": "bin/fleet",
-    "fleet-go": "bin/fleet-go",
-    "gcpx": "bin/gcpx"
+    "fleet-go": "bin/fleet-go"
   },
   "engines": {
     "node": ">=18.0.0"
@@ -19,7 +18,6 @@
     "unit-test": "node test/run.mjs unit",
     "test": "node test/run.mjs all",
     "check-sdk": "node -e \"const {execSync}=require('child_process');const pkg=require('./package.json');const cur=pkg.dependencies['@anthropic-ai/claude-agent-sdk'];const latest=execSync('npm view @anthropic-ai/claude-agent-sdk version').toString().trim();console.log('package.json 当前: '+cur+'  |  npm 最新: '+latest);\"",
-    "gcp-test": "node test/run.mjs gcp",
     "test:quick": "node test/run.mjs quick",
     "test:contention": "FLEET_CONTENTION_SECONDS=300 node test/assert-helper.mjs --isolated python3 test/watch-contention-test.py"
   },

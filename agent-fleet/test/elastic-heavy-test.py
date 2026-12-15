@@ -34,15 +34,15 @@ class ElasticHeavyTests(unittest.TestCase):
                 os.close(run.call_args.args[0])
         finally:
             for fd in leases: os.close(fd)
-    def test_overload_routes_gcp_without_local_execution(self):
-        with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=False), patch.object(mod, 'overflow_to_gcpx', side_effect=RuntimeError('remote')) as remote, patch.object(mod, 'run_heavy_with_lease') as local:
-            with self.assertRaisesRegex(RuntimeError, 'remote'): mod.heavy(['--gcp', '--', 'true'])
-            remote.assert_called_once_with(['true'])
+    def test_overload_rejects_gcp_without_local_execution(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=False), patch.object(mod, 'run_heavy_with_lease') as local, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(mod.heavy(['--gcp', '--', 'true']), 75)
+            self.assertIn('gcpx 工作区已退役', err.getvalue())
             local.assert_not_called()
     def test_missing_metrics_only_one(self):
         fd = mod.try_lease('heavy-1')
         try:
-            with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=None), patch.object(mod, 'overflow_to_gcpx', return_value=False), contextlib.redirect_stderr(io.StringIO()):
+            with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=None), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(mod.heavy(['--gcp','--','true']), 75)
         finally: os.close(fd)
         with patch.dict(os.environ, {}, clear=True), patch.object(mod, 'capacity_state', return_value=None), patch.object(mod, 'run_heavy_with_lease', side_effect=RuntimeError('one')) as run, contextlib.redirect_stderr(io.StringIO()):

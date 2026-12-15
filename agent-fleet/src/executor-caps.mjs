@@ -12,9 +12,6 @@ export const DEFAULT_MAX_INFLIGHT = CAPS_CONFIG.defaultMaxInflight ?? 6;
 export const EXECUTOR_CAPS = Object.freeze(CAPS_CONFIG.executors);
 export const EXECUTOR_SPECIALTIES = Object.freeze(CAPS_CONFIG.specialties);
 
-// 兼容旧导出名（均统一指向 executor-caps.json）
-export const DEFAULT_NEON_MAX_PARALLEL = EXECUTOR_CAPS.neon.defaultMaxInflight;
-export const DEFAULT_NEON_MAX_QUEUED = EXECUTOR_CAPS.neon.defaultMaxInflight;
 export const DEFAULT_AGY_MAX_PARALLEL = EXECUTOR_CAPS.agy.defaultMaxInflight;
 export const GEMINI_APP_MAX_PARALLEL = EXECUTOR_CAPS['gemini-app'].defaultMaxParallel;
 
@@ -72,10 +69,6 @@ export function normalizeMakerKey(maker) {
   if (text === 'grok' || text.startsWith('grok')) return 'grok';
   if (text === 'gemini-app' || text.startsWith('gemini-app:')) return 'gemini-app';
   return null;
-}
-
-export function isNeonModel(model) {
-  return capKeyOfModel(model) === 'neon';
 }
 
 export function executorMaxInflight(key, env = process.env) {
@@ -530,7 +523,7 @@ export function pickOverflowCandidate(rows, {
 
 const VALUE_FLAGS = new Set([
   '--model', '--cwd', '--report', '--type', '--prompt', '--max-turns', '--system-prompt',
-  '--models-config', '--resume-session', '--resumed-from', '--workspace', '--gcpx-branch',
+  '--models-config', '--resume-session', '--resumed-from', '--workspace',
   '--desktop-source', '--desktop-revision', '--reasoning-effort', '--name', '--budget', '--line',
 ]);
 

@@ -65,16 +65,15 @@ const reset = () => writeFileSync(calls, '');
 let checks = 0;
 function test(name, fn) { fn(); checks++; console.log('PASS - '+name); }
 try {
-  test('许愿块默认拼入所有派单，--no-ambition 保留为无操作兼容不再豁免', () => {
+  test('精简样板指向单一规则文件，--no-ambition 保留为无操作兼容参数', () => {
     for (const to of ['gpt', 'grok', 'gemini']) {
       const r = run(['new', 'ambition-' + to, '--to', to, '--goal', '性能优化', '--dry-run']);
       assert.equal(r.status, 0, r.stderr);
-      assert.equal((r.stdout.match(/## 许愿式高目标/g) || []).length, 1);
-      assert.match(r.stdout, /先实测当前基线/);
+      assert.match(r.stdout, /references\/operations\.md/);
+      assert.match(r.stderr, /前置四步清单/);
     }
     const r = run(['new', 'mechanical', '--to', 'gpt', '--goal', '机械操作', '--no-ambition', '--dry-run']);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal((r.stdout.match(/## 许愿式高目标/g) || []).length, 1);
     assert.match(r.stderr, /--no-ambition 已取消豁免/);
     assert.doesNotMatch(r.stderr, /将执行：[^\n]*--no-ambition/);
   });
@@ -88,27 +87,27 @@ try {
     reset();
   });
   let brief;
-  test('dry-run 必需元素及顺序、精简 7 块样板、无文件或派发', () => {
+  test('dry-run 必需元素及顺序、精简样板、无文件或派发', () => {
     const r=run(['new','--to','gpt','one','--goal','独有目标','--dry-run','--write','/tmp/project','--read','/tmp/source']);
     assert.equal(r.status,0,r.stderr); brief=r.stdout;
     let previous=-1;
-    for(const text of ['归类：','REPORT:','动手前先按工程共识想清楚',rule,'fleet signal --kind challenge','## 授权与边界','## 目标','## 允许范围','硬边界：','## 验收与报告']) {
+    for(const text of ['归类：','REPORT:','本地开发授权（`local`）','references/operations.md','## 目标','## 允许范围']) {
       const i=brief.indexOf(text); assert.ok(i>previous,text); previous=i;
     }
     assert.doesNotMatch(brief,/^对象: /m);
     assert.match(r.stderr,/将执行：fleet code .*--name one --report /);
     assert.doesNotMatch(brief,/NODE_USE_ENV_PROXY=1/);
     assert.match(r.stderr,/样板字符数.*样板占比/);
-    assert.match(brief,/「## 结论」下第一行用一个词开头：完成 \/ 部分完成 \/ 受阻 \/ 需裁定/);
+    assert.match(brief,/## 结论首行:完成\/部分完成\/受阻\/需裁定/);
     assert.doesNotMatch(brief,/规则回执/);
     assert.equal(history().length,0);
     assert.ok(!existsSync(join(home,'.agent-fleet/reports')));
-    assert.match(brief, /不启动子代理或子线程/);
-    assert.doesNotMatch(brief, /可将边界清晰的子步骤派给/);
+    assert.match(brief, /禁转派泄密/);
+    assert.doesNotMatch(brief, /可派清晰子步骤/);
     const orchestrator = run(['new','orchestrator','--to','gpt','--type','orchestrate','--goal','x','--dry-run']);
     assert.equal(orchestrator.status,0,orchestrator.stderr);
-    assert.match(orchestrator.stdout,/可将边界清晰的子步骤派给/);
-    assert.doesNotMatch(orchestrator.stdout,/不启动子代理或子线程/);
+    assert.match(orchestrator.stdout,/可派清晰子步骤/);
+    assert.doesNotMatch(orchestrator.stdout,/禁转派泄密/);
   });
   test('Codex 停用自动改派与额度耗尽提示：停用直接改派，仅额度满时提示不拦截', () => {
     const orderFile=join(temp,'fallback-order.md'), runs=join(temp,'fallback-runs'); mkdirSync(runs);
@@ -215,7 +214,7 @@ try {
     assert.match(missingTarget.stderr, /deploy-prod 缺少 --deploy-target.*可选 id：fixture-prod。/);
     let r = preview('--scene', 'api', '--deploy-target', 'fixture-prod');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /自我反证[\s\S]*## 派单场景 · api[\s\S]*检查证据/);
+    assert.match(r.stdout, /references\/operations\.md[\s\S]*## 派单场景 · api[\s\S]*检查证据/);
     assert.match(r.stdout, /动作: 部署/);
     assert.match(r.stdout, /发布全流程/);
     assert.match(r.stderr, /模型：sol/);
@@ -744,11 +743,14 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     let result=create('gcp-off',[],{FLEET_GCP_WORKSPACE_EXPERIMENTAL:'0'});
     assert.equal(result.status,0,result.stderr); assert.equal(workspace('gcp-off'),'local');
     result=create('gcp-on',[],{FLEET_GCP_WORKSPACE_EXPERIMENTAL:'1'});
-    assert.equal(result.status,0,result.stderr); assert.equal(workspace('gcp-on'),'gcp');
-    result=create('gcp-explicit',['--workspace','gcp'],{FLEET_GCP_WORKSPACE_EXPERIMENTAL:'0'});
-    assert.equal(result.status,0,result.stderr); assert.equal(workspace('gcp-explicit'),'gcp');
-    const launch=run(['relaunch','gcp-explicit']);
-    assert.equal(launch.status,1); assert.match(launch.stderr,/禁止降级/);
+    assert.equal(result.status,0,result.stderr); assert.equal(workspace('gcp-on'),'local');
+    for (const flag of ['0', '1']) {
+      result=create('gcp-explicit',['--workspace','gcp'],{FLEET_GCP_WORKSPACE_EXPERIMENTAL:flag});
+      assert.equal(result.status,1); assert.match(result.stderr,/--workspace gcp 已退役/);
+      const cliRej = rawSpawnSync(process.execPath, [join(root, 'bin/agent-fleet.mjs'), 'code', 'test', '--workspace', 'gcp', '--attach'],
+        { encoding: 'utf8', env: { ...env, FLEET_GCP_WORKSPACE_EXPERIMENTAL: flag } });
+      assert.equal(cliRej.status, 1); assert.match(cliRej.stderr, /--workspace gcp 已退役/);
+    }
   });
   test('密钥自动脱敏为 [REDACTED] 且不拦截，摘要、长文件名和路径不误伤', () => {
     const normal=[
@@ -805,7 +807,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     for(const [to,cmd] of Object.entries({gpt:'code',openai:'openai',claude:'sonnet',grok:'grok-cli',gemini:'copy',jev:'judge'})) {
       const r=run(['new',to,'--to',to,'--goal','是否满足判断条件','--dry-run']);
       assert.equal(r.status,0,r.stderr); assert.ok(r.stderr.includes('fleet '+cmd+' '));
-      assert.match(r.stdout,/归类：/); assert.match(r.stdout,/REPORT: /); assert.ok(r.stdout.includes(rule));
+      assert.match(r.stdout,/归类：/); assert.match(r.stdout,/REPORT: /); assert.match(r.stdout,/references\/operations\.md/);
     }
     const blocked = run(['new','owner','--to','claude','--tier','fable','--goal','x','--dry-run']);
     assert.equal(blocked.status,0); assert.ok(blocked.stderr.includes('fleet fable '));
@@ -945,7 +947,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
   });
   test('astra 新建、重派、修订与互斥', () => {
     const preview = run(['new','astra-preview','--to','gpt','--astra','--goal','x','--dry-run']);
-    assert.equal(preview.status,0,preview.stderr); assert.match(preview.stderr,/gpt-[\d.]+-astra \/ effort high/); assert.ok(preview.stdout.includes(rule));
+    assert.equal(preview.status,0,preview.stderr); assert.match(preview.stderr,/gpt-[\d.]+-astra \/ effort high/); assert.match(preview.stdout,/references\/operations\.md/);
     for (const option of ['--sol','--luna']) assert.equal(run(['new','astra-bad','--to','gpt','--astra',option,'--goal','x','--dry-run']).status,1);
     for (const action of ['relaunch','amend']) {
       const cmd = action === 'relaunch' ? [action,'default-tier'] : [action,'default-tier','切换'];
@@ -1067,7 +1069,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       const r=run(['new','image','--to',to,'--make','image','--goal','生成猫','--dry-run']); assert.equal(r.status,0,r.stderr);
       for(const item of ['/tmp/image/','~/.agents/skills/imagegen/SKILL.md','不留占位图']) assert.ok(r.stdout.includes(item),item);
     }
-    const r=run(['new','video','--to','grok','--make','video','--goal','视频','--dry-run']); assert.equal(r.status,0,r.stderr); assert.match(r.stdout,/references\/media\.md/); assert.match(r.stdout,/reference_to_video/);
+    const r=run(['new','video','--to','grok','--make','video','--goal','视频','--dry-run']); assert.equal(r.status,0,r.stderr); assert.match(r.stdout,/references\/operations\.md/); assert.match(r.stdout,/reference_to_video/);
     assert.equal(run(['new','bad-video','--to','gpt','--make','video','--goal','视频','--dry-run']).status,1);
     const j=run(['new','decision','--to','jev','--goal','判断是否符合条件','--no-launch']); assert.equal(j.status,0,j.stderr);
     const jp=j.stdout.match(/已生成：(.+)/)[1]; const meta=JSON.parse(readFileSync(jp.replace(/\.md$/,'.json'),'utf8'));
@@ -1259,9 +1261,9 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const text=readFileSync(bp,'utf8'); assert.match(text,/新正文 B/); assert.doesNotMatch(text,/旧正文 A/); assert.match(text,/当前有效口径（[^\n]+）\n修订甲/); assert.equal(JSON.parse(readFileSync(bp.replace(/\.md$/,'.json'),'utf8')).object.repo, '/tmp');
     assert.equal(history().at(-1).args[0],'code');
     r=run(['relaunch','refresh']); assert.equal(r.status,7); assert.doesNotMatch(r.stdout,/更新 brief 正文/);
-    // 换班重派：缺执行共识的旧 brief 自动补上，已有的不重复。
-    writeFileSync(bp,readFileSync(bp,'utf8').replace(/动手前先按工程共识想清楚[\s\S]*?(?=## 授权与边界)/,'')); assert.doesNotMatch(readFileSync(bp,'utf8'),/动手前先按工程共识想清楚/);
-    r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.equal((readFileSync(bp,'utf8').match(/动手前先按工程共识想清楚/g)||[]).length,1);
+    // 换班重派：缺执行规则指针的旧 brief 自动补上，已有的不重复。
+    writeFileSync(bp,readFileSync(bp,'utf8').replace(/禁转派泄密[^\n]*/,'')); assert.doesNotMatch(readFileSync(bp,'utf8'),/references\/operations\.md/);
+    r=run(['relaunch','refresh']); assert.equal(r.status,7,r.stderr); assert.equal((readFileSync(bp,'utf8').match(/references\/operations\.md/g)||[]).length,1);
     writeFileSync(bp, readFileSync(bp,'utf8').replace('新正文 B', '已手改正文'));
     writeFileSync(bodyFile,'下一版正文');
     const bodyFuture = new Date(Date.now() + 1000);
@@ -1356,10 +1358,10 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     })) {
       const render = invoke(['new', 'preview-' + role, '--to', 'gpt', '--dry-run', '--goal', 'x', ...flags], base);
       assert.equal(render.status, 0, render.stderr);
-      assert.match(render.stdout, /动手前先按工程共识想清楚/);
-      if (role === 'orchestrator') assert.match(render.stdout, /本单为明确授权的总管/);
-      else assert.match(render.stdout, /全程在当前执行线程完成/);
-      if (role === 'review') assert.match(render.stdout, /复核核完全部范围再下结论/);
+      assert.match(render.stdout, /references\/operations\.md/);
+      if (role === 'orchestrator') assert.match(render.stdout, /可派清晰子步骤/);
+      else assert.match(render.stdout, /禁转派泄密/);
+      if (role === 'review') assert.match(render.stdout, /每条必修写影响 \+ 发生频率/);
     }
   });
   test('参数错误输出可复制修正命令且 Mini 本机自动识别', () => {
@@ -1419,7 +1421,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const autoMeta = JSON.parse(readFileSync(autoBrief.replace(/\.md$/, '.json'), 'utf8'));
     assert.equal(autoMeta.on, 'local');
     assert.equal(autoMeta.local_reason, '已在 Mini 本机运行');
-    assert.match(readFileSync(autoBrief, 'utf8'), /本机执行偏差：已在 Mini 本机运行/);
+    assert.doesNotMatch(readFileSync(autoBrief, 'utf8'), /本机执行偏差：已在 Mini 本机运行/);
     const autoMiniDeploy = rawSpawnSync(script, ['new', 'mini-auto-auth-check', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], { encoding: 'utf8', env: { ...env, FLEET_MACHINE: 'mini' }, input: '## 入口\n仓库: /tmp\n可写路径: /tmp/example\n' });
     assert.equal(autoMiniDeploy.status, 0, autoMiniDeploy.stderr);
   });
@@ -1637,7 +1639,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       { encoding: 'utf8', env: { ...env, FLEET_STRICT: '' }, input: entry });
     assert.equal(nonStrict.status, 0, nonStrict.stderr);
     assert.match(nonStrict.stderr, hintRe);
-    assert.match(nonStrict.stdout, /授权块：local\n/);
+    assert.match(nonStrict.stdout, /本地开发授权（`local`）/);
   });
   test('前置四步检测：dry-run 顶部列四步清单，缺段打一行提示并写入台账元数据，不拦截', () => {
     const preview = (name, bodyText) =>

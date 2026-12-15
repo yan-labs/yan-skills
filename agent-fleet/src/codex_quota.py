@@ -14,7 +14,7 @@ MAX_AGE_MS = 3600_000
 
 
 # 积分开关：Codex 订阅额度快照显示满、但账户里还有积分可用时，用它让 Codex 单照常开跑。
-# 判定实现：这里（Python）与 queue.mjs 的 readCodexCredits（Node）必须保持一致；规则出处见 skill/references/fallback-chains.md。
+# 判定实现：这里（Python）与 queue.mjs 的 readCodexCredits（Node）必须保持一致；规则出处见 skill/references/operations.md。
 def credits_path():
     override = os.environ.get('AGENT_FLEET_CODEX_CREDITS_FILE')
     if override:

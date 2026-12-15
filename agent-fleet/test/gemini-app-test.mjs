@@ -199,7 +199,7 @@ else:
   assert.equal(meta.report, retryFlags.report);
   assert.notEqual(meta.report, oldReport);
   assert(!readFileSync(original[1], 'utf8').includes(oldReport));
-  assert(readFileSync(original[1], 'utf8').includes(meta.report.replace(/\.md$/, '.checkpoint.md')));
+  assert(readFileSync(original[1], 'utf8').includes(meta.report));
   assert.equal(retryFlags.cwd, planned);
   const remove = prepareDesktopSnapshot(retryFlags, parent);
   assert.equal(git(planned, 'rev-parse', 'HEAD'), sha);
