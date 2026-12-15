@@ -12,7 +12,7 @@ import re
 # to 为 None 表示这条路由还没上线：照常排在顺位里，选人时跳过并说明原因。
 # Neon 默认走 Apily；'gemini' 是 agy 订阅通道。两者同属 --to gemini，靠 model 区分。
 # channel 是调遣令里的独立通道名；Apily 不受 gemini / gemini-sub 停用令影响。
-NEON_ROUTES = ('apily-neon', 'kollab-gateway-neon', 'kollab-gateway', 'kollab-gateway-argon')
+NEON_ROUTES = ('apily-neon',)
 # 只映射显式 agy-* 简写；claude-sonnet / claude-opus 保留给 Anthropic 官方端点（--to claude）。
 AGY_MODEL_ALIASES = {
     'agy-sonnet': ('claude-sonnet-5-5', 'high', ('low', 'medium', 'high')),
@@ -32,20 +32,19 @@ CANDIDATES = {
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
-    'neon-kollab': {'label': 'Gemini Neon（Kollab）', 'vendor': 'google', 'to': 'gemini', 'model': 'kollab-gateway-neon', 'channel': 'kollab-gateway', 'effort': 'xhigh'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
 # 默认执行（不点名）：agy 优先，没额度落到 Apily Neon（xhigh），不再自动选 Codex/GPT。
-DEFAULT = ('gemini', 'neon', 'neon-kollab')
+DEFAULT = ('gemini', 'neon')
 # 独立复核主力：一律新会话，agy 优先，没额度落到 Apily Neon，不用 GPT/Fable/Astra/Opus。
 REVIEW_PRIMARY = ('gemini', 'neon')
-REVIEW_FALLBACK = ('neon-kollab',)
+REVIEW_FALLBACK = ()
 # 理解意图与外援写 brief：agy 优先，没额度落到 Apily Neon；都不可用由主会话自己做，不派 GPT。
-FRONT = ('gemini', 'neon', 'neon-kollab')
+FRONT = ('gemini', 'neon')
 FRONT_VENDORS_EXCLUDED = ('openai',)
 # 巡检：agy 优先，没额度落到 Apily Neon，再 Claude Sonnet，不派 GPT。
-PATROL = ('gemini', 'neon', 'sonnet', 'neon-kollab')
+PATROL = ('gemini', 'neon', 'sonnet')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
 ESCALATE_AFTER = 2
@@ -73,14 +72,13 @@ def resolve_agy_model(model, effort=None):
 
 
 def gateway_route(to, model):
-    """--to gemini 的单最终走哪条 Kollab 网关路由：返回标准路由名；走 agy 订阅返回 None。
+    """--to gemini 的单最终走哪条网关路由：返回标准路由名；走 agy 订阅返回 None。
     这是唯一的判定处，远端就绪探测、调遣令通道和最终派发命令都用它，避免探测与执行各判各的。
-    指向 Neon 的旧别名（裸的 kollab-gateway、kollab-gateway-argon）统一解析成 kollab-gateway-neon；
-    其余按 fleet copy 的规则：路由名以 kollab-gateway- 开头才走网关。"""
+    路由名以 apily- 或 bailian- 开头才走网关。"""
     if to != 'gemini':
         return None
-    route = 'kollab-gateway-neon' if model in NEON_ROUTES and model != 'apily-neon' else str(model or '')
-    return route if route.startswith(('kollab-gateway-', 'apily-', 'bailian-')) else None
+    route = str(model or '')
+    return route if route.startswith(('apily-', 'bailian-')) else None
 
 
 def identity(meta):
@@ -186,7 +184,7 @@ def explain(stage, name, skipped, *, maker=None, risk=None, risk_reason='', esca
         lines.append(f'原单执行者：{CANDIDATES.get(maker, {}).get("label", maker or "未知")}；风险档：{"高" if risk == "high" else "普通"}（{risk_reason}）。')
         if escalated:
             lines.append(f'已有 {ESCALATE_AFTER} 轮以上复审未过：本轮直接给出完整修复方案。')
-        if name == maker or (name == 'neon-kollab' and maker == 'neon'):
+        if name == maker:
             lines.append('与原单同模型、全新独立会话复核。')
         elif vendor(name) and vendor(name) == vendor(maker):
             lines.append('与原单同一厂商、不同档位：优先顺位候选当前不可用。')

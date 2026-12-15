@@ -57,6 +57,6 @@ run() { # 名称 命令...
 run gpt-6-sol fleet gpt brief.md --cwd "$OUT" &
 run gemini fleet copy brief.md --cwd "$OUT" &
 run grok fleet grok brief.md --cwd "$OUT" &
-run deepseek fleet run --model kollab-gateway-deepseek --prompt brief.md --cwd "$OUT" &
+run deepseek fleet run --model bailian-deepseek-flash --prompt brief.md --cwd "$OUT" &
 wait
 for f in gpt-6-sol gemini grok deepseek; do [ -f "$OUT/$f.md" ] && echo "$f: $(grep -c '^\[' "$OUT/$f.md") 条"; done

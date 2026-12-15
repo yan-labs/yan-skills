@@ -73,26 +73,23 @@ export function parseTrailer(text) {
 
 export function executorOf(model = '', resolved = '') {
   const m = `${model} ${resolved}`;
-  if (/^(?:kollab-gateway|apily)-research/.test(m)) return 'grok-api';
-  if (/^(?:kollab-gateway|apily)-gpt/.test(m)) return 'openai-api';
   if (/luna/.test(m)) return 'luna';
   if (/astra/.test(m)) return 'astra';
   if (/sol/.test(m)) return 'sol';
   const legacyGpt = /\bgpt-[\d.]+-([a-z]+)\b/i.exec(m);
   if (legacyGpt) return legacyGpt[1].toLowerCase();
-  if (/^(?:(?:apily|kollab-gateway)-)?deepseek(?:[-.\s]|$)/i.test(m)) return 'deepseek';
   if (/^gemini-app:/.test(m)) return 'gemini-app';
   if (/^agy(?::|\s|$)/.test(m)) return 'gemini-sub';
   if (/grok/.test(m)) return 'grok';
-  if (/^apily-|gemini|kollab-gateway-(copy|bulk)|^kollab-gateway\b/.test(m)) return 'gemini';
+  if (/^apily-|gemini/.test(m)) return 'gemini';
   const claude = /claude-(haiku|sonnet|opus|fable)/.exec(m);
   if (claude) return claude[1];
   if (/jev/.test(m)) return 'jev';
   return String(model) || 'unknown';
 }
 
-const NON_TOOL_ROUTES = new Set(['agy', 'jev', 'kollab-gateway-copy', 'kollab-gateway-bulk', 'apily-copy', 'apily-bulk']);
-const REFUSAL_NON_TOOL_ROUTES = new Set([...NON_TOOL_ROUTES, 'kollab-gateway-research', 'apily-research']);
+const NON_TOOL_ROUTES = new Set(['agy', 'jev']);
+const REFUSAL_NON_TOOL_ROUTES = new Set(NON_TOOL_ROUTES);
 const REFUSAL_NON_REFUSAL_REASONS = new Set([
   'quota', 'capacity', 'auth', 'env-tool', 'env-location', 'network', 'timeout', 'output-limit',
   'stopped', 'external-wait', 'zombie', 'program-bug', 'empty-result', 'unknown',

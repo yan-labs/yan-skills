@@ -46,7 +46,7 @@ if os.environ.get('DEFER_FALLBACK')=='1':
         if time.monotonic()>deadline: sys.exit(9)
         time.sleep(.025)
 meta=json.loads(brief.with_suffix('.json').read_text())
-meta.update(attemptId='second',to='gemini',model='kollab-gateway-neon')
+meta.update(attemptId='second',to='gemini',model=None)
 brief.with_suffix('.json').write_text(json.dumps(meta))
 env=dict(os.environ,FLEET_DISPATCH_ATTEMPT='second',FLEET_DISPATCH_TASK=meta['task_id'])
 sys.exit(subprocess.run([os.environ['TEST_NODE'],os.environ['TEST_CLI'],'wait',str(brief),os.environ.get('FALLBACK_WORKER','ok'),'fallback'],env=env).returncode)
@@ -54,11 +54,11 @@ sys.exit(subprocess.run([os.environ['TEST_NODE'],os.environ['TEST_CLI'],'wait',s
 function scenario(name, extra={}) {
   const dir=join(root,name);mkdirSync(dir);mkdirSync(join(dir,'runs'));
   const orders=join(dir,'order.md');
-  writeFileSync(orders,'| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| kollab-gateway | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n');
+  writeFileSync(orders,'| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| gemini-sub | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n');
   const env={...process.env,AGENT_FLEET_RUNS_DIR:join(dir,'runs'),AGENT_FLEET_ORDER_FILE:orders,TEST_ROOT:dir,TEST_CLI:cli,TEST_NODE:process.execPath,...extra};
   const make=(name,attempt='first')=>{
     const brief=join(dir,name+'.brief.md');writeFileSync(brief,'fixture');
-    writeFileSync(brief.replace(/\.md$/,'.json'),JSON.stringify({task_id:'task-'+dir.split('/').at(-1),attemptId:attempt,first_attempt_id:attempt,to:'gemini',model:'apily-neon',review:true}));
+    writeFileSync(brief.replace(/\.md$/,'.json'),JSON.stringify({task_id:'task-'+dir.split('/').at(-1),attemptId:attempt,first_attempt_id:attempt,to:'gemini',model:'apily-neon'}));
     return brief;
   };
   const launch=(brief,kind,name,mode='launch',attempt='first')=> run([mode,brief,kind,name],{...env,FLEET_DISPATCH_ATTEMPT:attempt,FLEET_DISPATCH_TASK:'task-'+dir.split('/').at(-1)});
@@ -121,7 +121,7 @@ async function until(fn){
   const s=scenario('order-change',{DEFER_FALLBACK:'1'});
   const original=s.launch(s.make('source'),'402','source','wait');
   await until(()=>existsSync(join(s.dir,'fallback-entered')));
-  writeFileSync(s.orders,readFileSync(s.orders,'utf8').replace('kollab-gateway | 正常','kollab-gateway | 停用'));
+  writeFileSync(s.orders,readFileSync(s.orders,'utf8').replace('gemini-sub | 正常','gemini-sub | 停用'));
   writeFileSync(join(s.dir,'release-fallback'),'go');
   assert.equal((await original).code,1);
   assert.deepEqual(s.workers(),['402']);
@@ -176,7 +176,7 @@ case "$1" in
 esac
 `,{mode:0o755});
   const env={...s.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'};
-  const p=spawn('python3',[join(src,'fleet-go.py'),'new','real-first','--to','gemini','--model','apily-neon','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env,stdio:['ignore','pipe','pipe']});
+  const p=spawn('python3',[join(src,'fleet-go.py'),'new','real-first','--to','gemini','--model','apily-neon','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env,stdio:['ignore','pipe','pipe']});
   let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
   const [code]=await once(p,'close');
   assert.equal(code,0,JSON.stringify({out,err}));

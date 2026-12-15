@@ -39,7 +39,7 @@ import { compressReadImage, isImageOverflow, recoverImageSession } from './image
  *
  * 【为什么需要这个 —— 真实发生过的问题】
  * 用户全局的 ~/.claude/CLAUDE.md 要求"主线程必须把具体工作派给 subagent",而这个工具驱动的
- * 恰恰是第三方模型(Gemini/DeepSeek/...)在扮演 Claude Code 的主循环。第三方模型读到宿主环境里那份
+ * 恰恰是第三方模型(Gemini/Qwen/...)在扮演 Claude Code 的主循环。第三方模型读到宿主环境里那份
  * 全局规则后,会把 agent-fleet 交给它的任务原样再转派一层——包括荒谬地用 Bash 工具反过来调用
  * agent-fleet 自己(2026-09-26 实测发生过),或者只回一句"已经在跑了/等结果"就结束当轮。
  * 这段默认提示就是直接把"你现在是执行者"这条边界钉在系统提示里,不依赖每次调用方都记得写。
@@ -73,7 +73,7 @@ export const DEFAULT_NEON_EFFORT = 'high';
 
 export function isGeminiTaskModel(friendlyModel = '', config = null) {
   const configured = config?.[friendlyModel]?.model ?? '';
-  return /^gemini-/i.test(configured) || /^(?:copy|bulk|gemini(?:-|$)|kollab-gateway(?:-(?:copy|bulk))?$)/i.test(String(friendlyModel));
+  return /^gemini-/i.test(configured) || /^(?:copy|bulk|gemini(?:-|$))/i.test(String(friendlyModel));
 }
 
 export function resolveTaskEffort({ effort, friendlyModel = '', resolvedModel = '', config = null } = {}) {
@@ -135,7 +135,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
  * 执行一个子任务。
  *
  * @param {object} params
- * @param {string} params.friendlyModel  models.config.json 里的友好名字,如 "deepseek-v4.1-flash"
+ * @param {string} params.friendlyModel  models.config.json 里的友好名字,如 "apily-neon"
  * @param {string} params.prompt         任务描述
  * @param {string} params.cwd            Agent 的工作目录(读写文件、跑 bash 的作用域)
  * @param {object} params.config         已加载的 models.config.json(见 config.mjs)
@@ -1000,9 +1000,9 @@ function fmtCost(cost) {
  * 返回形状(成功时):
  * {
  *   ok: true,
- *   model: "deepseek-v4.1-flash",     友好名字
- *   resolvedModel: "deepseek-flash",  实际发给上游的 model 字段
- *   baseURL: "https://api.deepseek.com/anthropic",
+ *   model: "apily-neon",              友好名字
+ *   resolvedModel: "gemini-4-neon",   实际发给上游的 model 字段
+ *   baseURL: "https://app.apily.ai",
  *   prompt, cwd,
  *   result: "……最终文本……",
  *   isError: false,

@@ -10,7 +10,7 @@ DEFAULT_MAX_INFLIGHT = _CAPS_CONFIG.get('defaultMaxInflight', 6)
 EXECUTOR_CAPS = _CAPS_CONFIG['executors']
 EXECUTOR_SPECIALTIES = _CAPS_CONFIG['specialties']
 
-NEON_MODEL_RE = re.compile(r'^apily-(?:neon|copy|argon)$', re.I)
+NEON_MODEL_RE = re.compile(r'^apily-neon$', re.I)
 CODEX_MODEL_RE = re.compile(r'^(?:gpt-[\d.]+-[a-z]+(?:-[\d-]+)?|codex)$', re.I)
 AGY_CLAUDE_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$')
 AGY_GEMINI_RE = re.compile(r'^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$')
@@ -131,7 +131,7 @@ def normalize_maker_key(maker):
         return None
     if text in ('codex', 'gpt', 'astra', 'sol', 'luna') or text.startswith('gpt-'):
         return 'codex'
-    if text in ('neon', 'apily', 'apily-neon', 'apily-copy', 'apily-argon') or text.startswith('apily-'):
+    if text in ('neon', 'apily', 'apily-neon') or text.startswith('apily-'):
         return 'neon'
     if (text in ('agy', 'gemini', 'gemini-sub', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus')
             or text.startswith('agy:') or AGY_CLAUDE_RE.fullmatch(text) or AGY_GEMINI_RE.fullmatch(text)):

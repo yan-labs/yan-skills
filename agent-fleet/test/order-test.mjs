@@ -98,23 +98,21 @@ await test('调遣令停用自动改派与不拦截：停用直接按能做名�
   r = go(['new', 'g1', '--to', 'grok', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令|已停用/);
 });
 
-await test('调遣令提示：省着用/全局停用只提示不拦截、过期恢复静默；kollab-gateway-* 独立通道，停用自动改派', () => {
+await test('调遣令提示：省着用/全局停用只提示不拦截、过期恢复静默；apily-* 独立通道，停用自动改派', () => {
   writeFileSync(orderFile, seed.replace('| grok | 正常 | 用户另说 | |', '| grok | 省着用 | 用户另说 | 只给视频和 X |'));
   let r = go(['new', 'g2', '--to', 'grok', '--goal', 'x', '--dry-run', '--no-lint']);
   assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 grok 设为「省着用」.*只给视频和 X/);
   r = go(['new', 'g2', '--to', 'gemini', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0); assert.doesNotMatch(r.stderr, /调遣令|已停用/);
-  // gemini 与 gemini-sub 同时停用时，显式指定 kollab-gateway-neon 走独立通道 kollab-gateway，既不拦也不误报 gemini 停用提示。
-  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| gemini | 停用 | 用户另说 | 用 Kollab 额度，不用 agy |\n| gemini-sub | 停用 | 用户另说 | 不用 agy |'));
-  r = go(['new', 'g2-neon', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', 'x', '--dry-run', '--no-lint']);
+  // gemini 与 gemini-sub 同时停用时，显式指定 apily-neon 走独立通道 apily，既不拦也不误报 gemini 停用提示。
+  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| gemini | 停用 | 用户另说 | 用 Apily 额度，不用 agy |\n| gemini-sub | 停用 | 用户另说 | 不用 agy |'));
+  r = go(['new', 'g2-neon', '--to', 'gemini', '--model', 'apily-neon', '--goal', 'x', '--dry-run', '--no-lint']);
   assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令|已停用/);
-  r = go(['new', 'g2-copy', '--to', 'gemini', '--model', 'kollab-gateway-copy', '--goal', 'x', '--dry-run', '--no-lint']);
-  assert.equal(r.status, 0, r.stderr); assert.doesNotMatch(r.stderr, /调遣令|已停用/);
-  // kollab-gateway 自身停用时自动改派到可用能做执行者，传 --override-order 时保留原通道并提示。
-  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| kollab-gateway | 停用 | 用户另说 | 网关维护 |'));
-  r = go(['new', 'g2-gw-stop', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--goal', 'x', '--dry-run', '--no-lint']);
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：kollab-gateway 已停用，改派到 (?:Neon|agy)/);
-  r = go(['new', 'g2-gw-stop', '--to', 'gemini', '--model', 'kollab-gateway-neon', '--override-order', '测试网关', '--goal', 'x', '--dry-run', '--no-lint']);
-  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 kollab-gateway 设为「停用」.*网关维护/);
+  // apily 自身停用时自动改派到可用能做执行者，传 --override-order 时保留原通道并提示。
+  writeFileSync(orderFile, seed.replace('| gemini | 正常 | 用户另说 | 仍只做文案 |', '| apily | 停用 | 用户另说 | 网关维护 |'));
+  r = go(['new', 'g2-gw-stop', '--to', 'gemini', '--model', 'apily-neon', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：apily 已停用，改派到 agy/);
+  r = go(['new', 'g2-gw-stop', '--to', 'gemini', '--model', 'apily-neon', '--override-order', '测试网关', '--goal', 'x', '--dry-run', '--no-lint']);
+  assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 apily 设为「停用」.*网关维护/);
   writeFileSync(orderFile, seed.replace('| 全局 | 正常 | 用户另说 | |', '| 全局 | 停用 | 用户另说 | 冻结所有派单 |'));
   r = go(['new', 'g2', '--to', 'gemini', '--goal', 'x', '--dry-run', '--no-lint']); assert.equal(r.status, 0, r.stderr); assert.match(r.stderr, /提示：调遣令把 全局 设为「停用」.*冻结所有派单/);
   writeFileSync(orderFile, seed.replace('| codex | 停用 | 用户另说 |', '| codex | 停用 | 2020-01-01T00:00+08:00 |'));
@@ -183,9 +181,9 @@ await test('自动记账:resetAt / retryAfterSec / resetsAt / Retry-After / 用�
   auto({ runId: 'r4', name: 'o1', route: 'openai-gpt-sol', failureSignal: quotaSig('{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}') });
   assert.match(row('openai-api'), /^\| openai-api \| 停用 \| 用户另说 \|/); assert.match(row('openai-api'), /没有自动重置/);
   reset();
-  auto({ runId: 'r5', name: 'g1', route: 'kollab-gateway-copy', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig('HTTP 402 usage budget exceeded', { httpStatus: 402 }) });
-  const hour = Date.parse(row('kollab-gateway').split(' | ')[2]);
-  assert.ok(hour % 3600000 === 0 && hour > Date.now() && hour <= Date.now() + 3600000); assert.match(row('kollab-gateway'), /^\| kollab-gateway \| 停用 \|.*按网关下一整点/);
+  auto({ runId: 'r5', name: 'g1', route: 'apily-neon', finishedAt: '2026-11-13T06:05:00Z', failureSignal: quotaSig('HTTP 402 usage budget exceeded', { httpStatus: 402 }) });
+  const hour = Date.parse(row('apily').split(' | ')[2]);
+  assert.ok(hour % 3600000 === 0 && hour > Date.now() && hour <= Date.now() + 3600000); assert.match(row('apily'), /^\| apily \| 停用 \|.*按网关下一整点/);
   reset();
 });
 
@@ -215,7 +213,7 @@ await test('自动记账:无结构化信号/非 quota/瞬时限流/并发 429 �
   // 纯自由文本（无 failureSignal）即使含 402/usage limit/quota 也绝不记账
   assert.match(auto({ runId: 'n0', name: 'n0', route: 'grok-cli:grok-4.7', text: grokText }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n0b', name: 'n0b', route: 'agy', text: '[agent-fleet 6s] agy 额度类失败：error: RESOURCE_EXHAUSTED (code 429)' }).stdout, /不是额度类/);
-  assert.match(auto({ runId: 'n1', name: 'n1', route: 'kollab-gateway-copy', failureSignal: { category: 'quota', code: 'capacity', raw: 'HTTP 429 workspace concurrent request limit', source: 'run-task' } }).stdout, /不是额度类/);
+  assert.match(auto({ runId: 'n1', name: 'n1', route: 'apily-neon', failureSignal: { category: 'quota', code: 'capacity', raw: 'HTTP 429 workspace concurrent request limit', source: 'run-task' } }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n2', name: 'n2', route: 'grok-cli:grok-4.7', failureSignal: { category: 'unknown', code: 'unknown', raw: '测试失败：expected 402 files, got 3', source: 'grok-runner' } }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n3', name: 'n3', route: 'openai-gpt-sol', failureSignal: quotaSig('insufficient_quota retry-after: 30', { retryAfterSec: 30 }) }).stdout, /不是额度类/);
   assert.match(auto({ runId: 'n4', name: 'n4', route: 'mock', failureSignal: quotaSig('usage limit') }).stdout, /不是额度类/);

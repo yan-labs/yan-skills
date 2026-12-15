@@ -16,15 +16,15 @@ import mini
 
 os.environ.setdefault('FLEET_STRICT', '1')
 
-# 远端就绪检查按通道探测：agy 订阅单探 agy，网关 Neon 单只查网关凭据，不因远端缺 agy 被误拒。
+# 远端就绪检查按通道探测：agy 订阅单探 agy，网关 Neon 单只查 Apily 凭据，不因远端缺 agy 被误拒。
 assert mini.probe_kind({'to': 'gemini'}) == 'gemini-sub'
-assert mini.probe_kind({'to': 'gemini', 'model': 'kollab-gateway-neon'}) == 'gemini-api'
-assert mini.probe_kind({'to': 'gpt', 'model': 'kollab-gateway-neon'}) == 'gpt'
-# 百炼渠道只看 BAILIAN_API_KEY，不要求远端装了 agy，也不借用 Kollab 网关凭据。
+assert mini.probe_kind({'to': 'gemini', 'model': 'apily-neon'}) == 'apily'
+assert mini.probe_kind({'to': 'gpt', 'model': 'apily-neon'}) == 'gpt'
+# 百炼渠道只看 BAILIAN_API_KEY，不要求远端装了 agy。
 for _model in ('bailian-qwen4-max', 'bailian-deepseek-flash'):
     assert mini.probe_kind({'to': 'gemini', 'model': _model}) == 'bailian', _model
 _mini_source = (root / 'src/mini.py').read_text()
-assert "if kind=='gemini-sub':" in _mini_source and "'gemini-api':'KOLLAB_PROD_API_KEY'" in _mini_source
+assert "if kind=='gemini-sub':" in _mini_source and "'apily':'APILY_AGENT_FLEET_API_KEY'" in _mini_source
 assert "kind in ('gemini','gemini-sub')" not in _mini_source
 assert "'bailian':'BAILIAN_API_KEY'" in _mini_source
 
@@ -52,19 +52,17 @@ with tempfile.TemporaryDirectory() as tmp:
     go = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(go)
     cmd = go.command({'to': 'gemini', 'name': 'research', 'brief': '/tmp/b', 'report': '/tmp/r', 'type': 'research'})
-    # 回归（rv-94b）：指向 Neon 的旧别名，探测结果和最终派发命令必须是同一个判定。
-    # 最终 runner（bin/agent-fleet.mjs 的 fleet copy）只把以 kollab-gateway- 开头的 --model 送进网关，其余落到 agy。
+    # 回归：网关路由探测结果和最终派发命令必须是同一个判定。
+    # 最终 runner（bin/agent-fleet.mjs 的 fleet copy）把以 apily- / bailian- 开头的 --model 送进网关，其余落到 agy。
     runner_source = (root / 'bin/agent-fleet.mjs').read_text()
-    assert "options.flags.model?.startsWith('kollab-gateway-')" in runner_source, 'fleet copy 的网关判定变了，这条回归要跟着改'
-    for alias in ('kollab-gateway', 'kollab-gateway-argon', 'kollab-gateway-neon'):
-        alias_meta = {'to': 'gemini', 'name': 'alias', 'brief': '/tmp/b', 'report': '/tmp/r', 'model': alias}
-        alias_cmd = go.command(alias_meta)
-        sent = alias_cmd[alias_cmd.index('--model') + 1]
-        assert sent == 'kollab-gateway-neon', (alias, sent)
-        assert sent.startswith('kollab-gateway-'), '派发命令里的路由名必须能进 runner 的网关分支'
-        assert alias_cmd[:2] == ['fleet', 'copy'] and '--type' not in alias_cmd and '--agent-mode' not in alias_cmd
-        assert mini.probe_kind(alias_meta) == 'gemini-api', alias
-        assert go.order_key('gemini', alias) == 'kollab-gateway', alias
+    assert "options.flags.model?.startsWith('apily-')" in runner_source, 'fleet copy 的网关判定变了，这条回归要跟着改'
+    apily_meta = {'to': 'gemini', 'name': 'apily-check', 'brief': '/tmp/b', 'report': '/tmp/r', 'model': 'apily-neon'}
+    apily_cmd = go.command(apily_meta)
+    sent = apily_cmd[apily_cmd.index('--model') + 1]
+    assert sent == 'apily-neon', sent
+    assert apily_cmd[:2] == ['fleet', 'copy'] and '--type' not in apily_cmd and '--agent-mode' not in apily_cmd
+    assert mini.probe_kind(apily_meta) == 'apily'
+    assert go.order_key('gemini', 'apily-neon') == 'apily'
     # 百炼渠道：两个模型都从 fleet copy 的网关分支出去（不带 --xhigh/--agent-mode），调遣令通道是 bailian，探测只看 BAILIAN_API_KEY。
     assert "options.flags.model?.startsWith('bailian-')" in runner_source, 'fleet copy 的百炼判定变了，这条回归要跟着改'
     for model in ('bailian-qwen4-max', 'bailian-deepseek-flash'):
@@ -75,11 +73,10 @@ with tempfile.TemporaryDirectory() as tmp:
         assert go.via_gateway('gemini', model) and go.order_key('gemini', model) == 'bailian', model
         assert mini.probe_kind(bl_meta) == 'bailian', model
     # 反向：不带路由名、或路由名进不了 runner 网关分支的，探测和通道都按 agy 订阅。
-    for model in (None, '', 'gemini-4-neon', 'kollab-gatewayx'):
+    for model in (None, '', 'gemini-4-neon', 'unknown-gateway'):
         assert mini.probe_kind({'to': 'gemini', 'model': model}) == 'gemini-sub', model
         assert go.order_key('gemini', model) == 'gemini', model
         assert not go.via_gateway('gemini', model), model
-    assert go.via_gateway('gemini', 'kollab-gateway-copy') and mini.probe_kind({'to': 'gemini', 'model': 'kollab-gateway-copy'}) == 'gemini-api'
     assert cmd[cmd.index('--type') + 1] == 'research'
     out = io.StringIO()
     with patch.dict(os.environ, {'HOME': str(local), 'AGENT_FLEET_LEDGER': str(local / 'missing-ledger')}), \

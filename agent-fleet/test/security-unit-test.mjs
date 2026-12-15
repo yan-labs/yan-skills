@@ -424,9 +424,9 @@ try {
   );
 
   process.env.MOCK_SUB_K = FAKE_TASK_KEY;
-  const withSubagent = loadModelsConfig(writeSubagentConfig({ subagentModel: 'deepseek-v4.1-flash' }));
+  const withSubagent = loadModelsConfig(writeSubagentConfig({ subagentModel: 'fixture-model' }));
   const resolvedWithSubagent = resolveModel('m', withSubagent);
-  assert(resolvedWithSubagent.subagentModel === 'deepseek-v4.1-flash', 'resolveModel 把合法的 subagentModel 原样透传出来');
+  assert(resolvedWithSubagent.subagentModel === 'fixture-model', 'resolveModel 把合法的 subagentModel 原样透传出来');
 
   for (const maxOutputTokens of [0, -1, 1.5, '16000', null]) {
     assertThrows(
@@ -462,11 +462,11 @@ const envWithSubagent = buildIsolatedEnv({
   baseURL: 'https://gw.invalid',
   apiKey: FAKE_TASK_KEY,
   authHeader: 'x-api-key',
-  subagentModel: 'deepseek-v4.1-flash',
+  subagentModel: 'fixture-model',
 });
 assert(envWithSubagent.CLAUDE_CODE_SUBAGENT_MODEL === 'sonnet', '配了 subagentModel 时,子进程环境里 CLAUDE_CODE_SUBAGENT_MODEL 被设成一个 Claude Code 本地认识的档位别名');
 assert(
-  envWithSubagent.ANTHROPIC_DEFAULT_SONNET_MODEL === 'deepseek-v4.1-flash',
+  envWithSubagent.ANTHROPIC_DEFAULT_SONNET_MODEL === 'fixture-model',
   'ANTHROPIC_DEFAULT_SONNET_MODEL 把那个别名解析到 subagentModel 配置的真实网关模型 ID',
 );
 
@@ -475,9 +475,9 @@ assert(envWithoutSubagent.CLAUDE_CODE_SUBAGENT_MODEL === undefined, '没配 suba
 assert(envWithoutSubagent.ANTHROPIC_DEFAULT_SONNET_MODEL === undefined, '没配 subagentModel 时不设置 ANTHROPIC_DEFAULT_SONNET_MODEL');
 
 // 7c. isolated-env.mjs:flag 层 settings 同样钉住这两个变量(结构性兜底,不依赖 project-trust 的黑名单)。
-const pinnedWithSubagent = buildPinnedSettings({ baseURL: 'https://gw.invalid', subagentModel: 'deepseek-v4.1-flash' });
+const pinnedWithSubagent = buildPinnedSettings({ baseURL: 'https://gw.invalid', subagentModel: 'fixture-model' });
 assert(pinnedWithSubagent.env.CLAUDE_CODE_SUBAGENT_MODEL === 'sonnet', 'flag 层 settings 同样钉住 CLAUDE_CODE_SUBAGENT_MODEL');
-assert(pinnedWithSubagent.env.ANTHROPIC_DEFAULT_SONNET_MODEL === 'deepseek-v4.1-flash', 'flag 层 settings 同样钉住 ANTHROPIC_DEFAULT_SONNET_MODEL 的目标值');
+assert(pinnedWithSubagent.env.ANTHROPIC_DEFAULT_SONNET_MODEL === 'fixture-model', 'flag 层 settings 同样钉住 ANTHROPIC_DEFAULT_SONNET_MODEL 的目标值');
 
 // 7d. project-trust.mjs:目标目录一旦想在自己的 settings.json 里设这两个变量,已有的
 // "env 块一个都不许设" 黑名单必须照样能拦下来(不是这次新加字段才需要专门开的口子)。
@@ -529,9 +529,9 @@ assert(assistantCandidate.text === '', '新一轮只有工具调用时清空上�
 assert(resolveSuccessfulResult('SDK 结果', 'assistant 结果') === 'SDK 结果', '非空 SDK result 保持原值');
 assert(resolveSuccessfulResult(' ', 'assistant 结果') === 'assistant 结果', '空白 SDK result 取最后一条 assistant 文本');
 
-// 7g. Gemini thinking effort 映射:low/high/xhigh 通过 SDK options.effort 透传给 Kollab 网关，
+// 7g. Gemini thinking effort 映射:low/high/xhigh 通过 SDK options.effort 透传给网关，
 // 不在客户端注入 thinking.budgetTokens 或 CLAUDE_CODE_MODEL_CAPABILITIES=-adaptive_thinking。
-const resolvedGemini = { baseURL: 'https://kollab.im/api/llm', model: 'gemini-4-argon', apiKey: 'k', authHeader: 'x-api-key', maxOutputTokens: 16000, headers: {} };
+const resolvedGemini = { baseURL: 'https://gw.invalid', model: 'gemini-4-carbon', apiKey: 'k', authHeader: 'x-api-key', maxOutputTokens: 16000, headers: {} };
 for (const tier of ['low', 'high', 'xhigh']) {
   const gemOpts = buildQueryOptions({ resolved: resolvedGemini, cwd: '/tmp', effort: tier });
   assert(gemOpts.effort === tier, `Gemini effort=${tier} 透传给 SDK options.effort`);
@@ -542,14 +542,13 @@ const gemDefaultOpts = buildQueryOptions({ resolved: resolvedGemini, cwd: '/tmp'
 assert(DEFAULT_GEMINI_EFFORT === 'xhigh', 'Gemini 默认思考档位常量为 xhigh');
 assert(gemDefaultOpts.effort === 'xhigh', 'Gemini 未显式传 effort 时默认解析为 xhigh');
 assert(gemDefaultOpts.thinking === undefined, 'Gemini 默认档位不注入客户端 thinking.budgetTokens');
-assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-copy' }) === 'xhigh', 'copy/Gemini 友好模型默认 effort 为 xhigh');
-assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-bulk', effort: 'low' }) === 'low', 'Gemini 友好模型支持 --low 覆盖默认 xhigh');
-assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-copy', effort: 'high' }) === 'high', 'Gemini 友好模型支持 --high 覆盖默认 xhigh');
-assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-copy', effort: 'xhigh' }) === 'xhigh', 'Gemini 友好模型支持 --xhigh 显式指定');
+assert(resolveTaskEffort({ friendlyModel: 'copy' }) === 'xhigh', 'copy/Gemini 友好模型默认 effort 为 xhigh');
+assert(resolveTaskEffort({ friendlyModel: 'bulk', effort: 'low' }) === 'low', 'Gemini 友好模型支持 --low 覆盖默认 xhigh');
+assert(resolveTaskEffort({ friendlyModel: 'copy', effort: 'high' }) === 'high', 'Gemini 友好模型支持 --high 覆盖默认 xhigh');
+assert(resolveTaskEffort({ friendlyModel: 'copy', effort: 'xhigh' }) === 'xhigh', 'Gemini 友好模型支持 --xhigh 显式指定');
 assert(DEFAULT_NEON_EFFORT === 'high', 'Neon 默认思考档位为 high');
 assert(resolveTaskEffort({ resolvedModel: 'gemini-4-neon' }) === 'high', 'Neon 模型默认 high');
-assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway-neon', config: { 'kollab-gateway-neon': { model: 'gemini-4-neon' } } }) === 'high', 'Neon 路由默认 high');
-assert(resolveTaskEffort({ friendlyModel: 'kollab-gateway', config: { 'kollab-gateway': { model: 'gemini-4-neon' } } }) === 'high', '默认网关指向 Neon 时也是 high');
+assert(resolveTaskEffort({ friendlyModel: 'apily-neon', config: { 'apily-neon': { model: 'gemini-4-neon' } } }) === 'high', 'Neon 路由默认 high');
 assert(resolveTaskEffort({ resolvedModel: 'gemini-4-neon', effort: 'xhigh' }) === 'xhigh', 'Neon 可显式指定 xhigh');
 assert(resolveTaskEffort({ friendlyModel: 'claude-sonnet', resolvedModel: 'claude-sonnet-4-6' }) === undefined, '非 Gemini 模型未传 effort 时保持 undefined');
 

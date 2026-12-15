@@ -3,7 +3,7 @@
   "version": "0.7.0",
   "private": true,
   "type": "module",
-  "description": "通用多模型子任务执行工具:用 Claude Agent SDK 驱动自主 Agent,给它一个任务和一个模型(Gemini/DeepSeek/Kimi 或任意 Anthropic 兼容端点),bypassPermissions 权限跑到底,支持多任务并发跑不同模型。纯本地工具,不经过任何 Kollab 基础设施。",
+  "description": "通用多模型子任务执行工具:用 Claude Agent SDK 驱动自主 Agent,给它一个任务和一个模型(Apily Neon / 阿里云百炼 / Claude / OpenAI 或任意 Anthropic 兼容端点),bypassPermissions 权限跑到底,支持多任务并发跑不同模型。纯本地工具。",
   "bin": {
     "agent-fleet": "bin/agent-fleet.mjs",
     "fleet": "bin/fleet",

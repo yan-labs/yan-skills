@@ -216,7 +216,7 @@ exit 1
   // 6. order.py + order-hook.mjs + mini.py 守护：
   // (a) 所有路由在无结构化 failureSignal 时，喂全量毒化 text → 均拒记、调遣令原封不动
   resetOrder();
-  for (const route of ['agy', 'gpt-6.2-sol', 'openai-gpt-sol', 'claude-sonnet', 'grok-cli:grok-4.7', 'kollab-gateway-copy', 'kollab-gateway-research']) {
+  for (const route of ['agy', 'gpt-6.2-sol', 'openai-gpt-sol', 'claude-sonnet', 'grok-cli:grok-4.7', 'apily-neon', 'bailian-qwen4-max']) {
     const res = spawnSync('python3', [join(root, 'src/order.py'), 'auto'], {
       encoding: 'utf8',
       input: JSON.stringify({ runId: `g-${route}`, name: 'guard', route, text: POISON }),

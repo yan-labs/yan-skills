@@ -92,7 +92,6 @@ async function runStressBatch(label, specs, { orderRows, prefill = [] } = {}) {
     ['gemini-sub', '正常'],
     ['grok', '正常'],
     ['claude-api', '停用'],
-    ['kollab-gateway', '停用'],
   ]);
 
   process.env.AGENT_FLEET_RUNS_DIR = runsDir;

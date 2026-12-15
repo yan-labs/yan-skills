@@ -142,8 +142,8 @@ export function buildIsolatedEnv(resolved) {
   env.NODE_USE_ENV_PROXY = '1';
 
   // 两种鉴权头对应 Claude Code CLI 认的两个不同环境变量:
-  //   ANTHROPIC_API_KEY    -> 发 `x-api-key` 头(DeepSeek 的 Anthropic 兼容端点只认这个)
-  //   ANTHROPIC_AUTH_TOKEN -> 发 `Authorization: Bearer` 头(Moonshot/Kimi 认这个)
+  //   ANTHROPIC_API_KEY    -> 发 `x-api-key` 头(Apily / 百炼 / Anthropic 官方端点认这个)
+  //   ANTHROPIC_AUTH_TOKEN -> 发 `Authorization: Bearer` 头(部分第三方 Anthropic 兼容端点认这个)
   // 上面的剥离已经保证两个变量此刻都不存在,这里只设置目标模型真正需要的那一个。
   if (resolved.authHeader === 'auth-token') {
     env.ANTHROPIC_AUTH_TOKEN = resolved.apiKey;
