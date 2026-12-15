@@ -13,6 +13,7 @@
 | 执行者 | 通道与派法 | 上限与额度池 | 注意事项 |
 |---|---|---|---|
 | Apily Neon | `--to gemini --model apily-neon --xhigh` | `FLEET_NEON_MAX_INFLIGHT`；`apily` | 超限按擅长→负载改派，台账记「X 超限改派到 Y（原因：擅长/负载）」 |
+| 阿里云百炼（bailian） | `--to gemini --model bailian-qwen4-max` 或 `--model bailian-deepseek-flash` | 无独立上限；调遣令通道 `bailian`；密钥 `BAILIAN_API_KEY` | 只点名，不进自动顺位与改派候选；两个模型默认推理 `max`（显式 `--low`/`--high`/`--xhigh` 可覆盖，`--max` 仅 GPT 可用）；`bailian-qwen4-max` 重推理与编码，`bailian-deepseek-flash` 速度快，适合批量调研；调遣令可 `order set bailian 停用|省着用` 作标记，`fleet-go order show` 与 `fleet team` 可见 |
 | Gemini（`agy`） | `--to gemini`（点名 `agy-carbon`/`agy-neon`） | `FLEET_AGY_MAX_INFLIGHT`；`gemini-sub` | 默认 `xhigh`（`agy-carbon` 默认 `medium`），空闲超时 `FLEET_AGY_IDLE_TIMEOUT_S` |
 | Claude via `agy` | `--to gemini --model agy-sonnet`/`agy-opus` | 共用 `agy` 上限；`agy-claude` 池 | 默认 `high`（`--low`→`low`）；第三方池满不影响 `agy` Gemini 路由 |
 | Claude | MacBook 子代理或 `--to claude --tier <档>` | 订阅 / API | 子代理命令在 Mini 执行；UI 仅提示不改派 |
