@@ -24,7 +24,9 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 ```
 批量派单用 `fleet-go new --batch manifest.json`。清单为 JSON 数组，每项是单张 `new` 命令的参数数组，整批共用一个监听。
 
-巡检从 `fleet ls` 开始，处理自己名下的待回复和待验收，发现他人单搁置就唤醒归属会话。派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
+每轮 15 分钟巡检必做两步。先用 `fleet ls` 清点全会话派单，处理自己的待回复和待验收，唤醒或按规则接手他人的停滞单。再逐条复盘自上一轮以来的用户消息和未履行的承诺，补处理遗漏并记录数量。少一步即未完成。
+
+派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
 渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model apily-neon --xhigh|bailian-deepseek-flash|bailian-qwen4-max|agy-carbon|agy-sonnet|agy-opus`) · `--to gpt`(Astra/`--sol|--low|--high|--xhigh|--fast`) · `--to grok|openai|claude|gemini-app|jev`。
