@@ -31,6 +31,7 @@ npx skills add $SKILLS_SOURCE -g --all
 | [`opencli`](opencli/) | 浏览器与**取数的底层** | 怎么把用户那个已登录的 Chrome 开对，怎么不让两个任务抢同一个标签页 |
 | [`imagegen`](imagegen/) | 网站的**视觉素材** | logo、吉祥物、og 图、内页配图、用户场景图、手绘插画——真实生成，页面上不许留占位图 |
 | [`agent-fleet`](agent-fleet/skill/) | 后台派单与验收 | `fleet-go context` 读取调遣令及两层派单上下文。按项目场景组装 brief，逐项验收，并按需监督、等待和交接。GPT 默认普通模式，显式 `--fast` 才开启 fast。 |
+| [`brainmaxxing`](brainmaxxing/) | Agent 的**学习循环** | 复盘、挖历史对话和派单报告、跨层查规则重复与矛盾；经验写进 rankup 和 agent-fleet 的记忆层，不另存一份。改编自 poteto/brainmaxxing（MIT） |
 | [`cf-cli`](cf-cli/) | Cloudflare **新版 CLI** | 查账号资源、zone、DNS、域名与 API 命令；现有 Worker 项目仍遵守自己的 Wrangler 构建和部署流程 |
 
 小游戏每日自动化由 [`game-opportunity`](game-opportunity/) 的 `collect-checklist` 和
@@ -56,6 +57,7 @@ npx skills add $SKILLS_SOURCE -g --all
 | 「上次发的到底生效没有」 | [`backlink`](backlink/) |
 | **「Semrush / Similarweb 能查什么」「这个报表在哪」「这个站没有 API，把数据给我」** | [`backlink`](backlink/) → 它会带你去 [`platforms/`](platforms/) 的 64 页平台手册 |
 | 「今天有什么新游戏词」「小游戏机会日报」 | [`game-opportunity`](game-opportunity/) |
+| 「复盘一下记下来」「翻翻以前的对话有什么反复踩的坑」「规则有没有重复打架」 | [`brainmaxxing`](brainmaxxing/) |
 | 「有没有现成的 skill 能做 X」「我想写个 skill，别人写过没」 | [`skillsmp`](skillsmp/) |
 | 「用我的浏览器打开」「登录后台查一下」「标签页被抢了」「doctor 报错」 | [`opencli`](opencli/) |
 | 「用 cf CLI」「创建 Cloudflare zone」「管理 DNS / 绑定域名」 | [`cf-cli`](cf-cli/)；网站上线流程仍由 [`rankup`](rankup/) 总控 |
