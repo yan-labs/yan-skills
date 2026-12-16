@@ -29,7 +29,12 @@ export function codexEffort(family, flags = {}) {
   }
   if (selected.length) return selected[0];
   const configured = process.env.FLEET_CODEX_EFFORT?.trim();
-  if (!configured) return 'medium';
+  if (!configured) {
+    if (flags.review) return 'xhigh';
+    const taskDefault = flags['codex-default-effort'];
+    if (['medium', 'high', 'xhigh'].includes(taskDefault)) return taskDefault;
+    return 'medium';
+  }
   if (!CODEX_EFFORTS.slice(0, -1).includes(configured)) {
     throw new Error('FLEET_CODEX_EFFORT 仅支持 low、medium、high、xhigh；persistent 须显式传参。');
   }

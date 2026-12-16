@@ -1756,6 +1756,21 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.match(run([...args, '--dry-run'], { FLEET_CODEX_EFFORT: '' }).stderr, /effort medium/);
     assert.match(run([...args, '--dry-run'], { FLEET_CODEX_EFFORT: 'high' }).stderr, /effort high/);
     assert.match(run([...args, '--medium', '--dry-run'], { FLEET_CODEX_EFFORT: 'high' }).stderr, /effort medium/);
+    for (const [flags, effort] of [
+      [['--level', 'L3'], 'high'],
+      [['--type', 'debug'], 'high'],
+      [['--auth', 'review', '--action', '只读'], 'medium'],
+      [['--review', '--level', 'L4'], 'xhigh'],
+      [['--for', 'missing-maker'], 'xhigh'],
+      [['--type', 'review'], 'xhigh'],
+    ]) {
+      const result = run([...args, ...flags, '--dry-run'], { FLEET_CODEX_EFFORT: '' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stderr, new RegExp(`effort ${effort}`));
+      if (effort !== 'medium') assert.ok(result.stderr.includes(`--codex-default-effort ${effort}`));
+    }
+    const configuredReview = run([...args, '--review', '--dry-run'], { FLEET_CODEX_EFFORT: 'high' });
+    assert.match(configuredReview.stderr, /effort high/);
     for (const flags of [['--sol', '--persistent'], ['--persistent', '--medium']]) {
       const r = run([...args, ...flags, '--dry-run']);
       assert.equal(r.status, 1, r.stderr);

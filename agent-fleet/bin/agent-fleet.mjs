@@ -869,7 +869,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   if (flags.workspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
   const source = flags.prompt ?? positionals[0];
   const originalPrompt = resolveBrief(source);
-  const skipAmbition = Boolean(flags.handoff) || originalPrompt.includes('references/operations.md');
+  const skipAmbition = Boolean(flags.handoff || flags['resume-session']) || originalPrompt.includes('references/operations.md');
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), skipAmbition);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
   const route = resolveCodeRoute(flags, { forceCodex });
@@ -905,7 +905,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   }
   // Store only the operator's text, without the injected ambition block or a supervisor retry.
   const resumeInstruction = flags.prompt === undefined && originalPrompt !== defaultCodexResumePrompt ? originalPrompt : null;
-  const result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: sourceCwd, low: Boolean(flags.low), medium: Boolean(flags.medium), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), persistent: Boolean(flags.persistent), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+  const result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: sourceCwd, defaultEffort: flags['codex-default-effort'], low: Boolean(flags.low), medium: Boolean(flags.medium), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), persistent: Boolean(flags.persistent), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
 }

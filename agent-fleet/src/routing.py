@@ -136,6 +136,17 @@ def risk_of(meta, text='', explicit=None):
     return 'normal', '原单未涉及删除、生产、权限、计费、迁移或发布脚本'
 
 
+def codex_default_effort(meta):
+    """只按工单元数据建议档位，避免把正文里的「审查」误当成独立复核。"""
+    kind = str(meta.get('type') or '').lower()
+    if meta.get('review') or meta.get('for') or meta.get('stage') == 'review' or kind == 'review':
+        return 'xhigh'
+    if (meta.get('level') in ('L3', 'L4') or kind in ('debug', 'incident', 'troubleshoot')
+            or {'db-gray', 'delete-archive', 'editor-parity', 'sync-reconnect'}.intersection(meta.get('scenes') or ())):
+        return 'high'
+    return 'medium'
+
+
 def review_chain(maker, risk='normal', failed_rounds=0, front=None):
     """复核顺位：一律新会话；agy 优先，没额度落到 Apily Neon（xhigh），不用 GPT/Fable/Astra/Opus。
     复核者与 maker 只需不同会话，同模型另开会话也允许。"""

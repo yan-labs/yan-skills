@@ -176,14 +176,14 @@ export function isCompleteHandoff(text) {
   });
 }
 
-export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, medium = false, high = false, xhigh = false, persistent = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
+export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), defaultEffort, low = false, medium = false, high = false, xhigh = false, persistent = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
   codexBin = process.env.FLEET_CODEX_BIN || 'codex' }) {
   if (fast && noFast) throw new Error('--fast 和 --no-fast 不能同用。');
   if (astra && (sol || luna)) throw new Error('--astra 不能与 --sol 或 --luna 同用。');
   if (sol && luna) throw new Error('--sol 不能与 --luna 同用。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
   const family = codexFamily({ sol, luna });
-  const effort = codexEffort(family, { low, medium, high, xhigh, persistent, max });
+  const effort = codexEffort(family, { low, medium, high, xhigh, persistent, max, review, 'codex-default-effort': defaultEffort });
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
   const effectiveFast = noFast ? false : Boolean(fast);
@@ -1506,7 +1506,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       let execNetworkRetries = 0;
       let execUnarchived = false;
       const execStageHint = stageResumeNote();
-      const originalExecPrompt = [fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
+      const originalExecPrompt = [resume ? prompt : fullPrompt, recoveredHandoffNote(), execStageHint, waitResumeNote(), stages.latest ? HANDOFF_RESUME_SCOPE : ''].filter(Boolean).join('\n\n');
       const recovered = recoveredOnce ? null : await recoverYield(originalExecPrompt);
       recoveredOnce = true;
       let nextPrompt = recovered?.prompt || lateHandoffPrompt || wakePrompt || (session && offsetQueue.length ? '' : originalExecPrompt);

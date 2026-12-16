@@ -2,16 +2,17 @@
 
 | 任务 | 参数 |
 |---|---|
-| 常规编码、跨模块修复、独立复核 | `--to gpt`，默认 Astra、`medium` |
+| 常规执行 | `--to gpt` 默认用 Astra、`medium` |
 | 单文件小改、短脚本、文档 | `--sol`，可用 `--low` |
-| 并发、生产数据库变更、计费、权限、架构规划 | `--high` 或 `--xhigh` |
+| 复杂执行 | L3/L4、`--type debug/incident/troubleshoot` 或数据库灰度、删档、编辑器对齐、断线重连场景默认用 `high` |
+| 正式 Codex 复核 | `--review`、`--for` 或 `--type review` 默认用 `xhigh` |
 | 有自动验收终点和时间预算的长单 | Astra `--persistent`，Fleet 最多追加一次收口检查 |
 
 调遣令见 `~/.agent-fleet/dispatch-order.md`。显式档位优先，`FLEET_CODEX_EFFORT=high` 可把默认档切回高档。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
 
 Fleet 启动的 Codex 默认关闭个人记忆注入和回写。明确需要沿用个人记忆的单可设 `FLEET_CODEX_MEMORIES=1`，由 Codex 本机配置决定是否启用。
 
-编码交付的同线程自审见 [正文四块](dispatch-discipline.md#正文四块)。有视觉产物时，用项目验收工具查看桌面端和移动端关键状态的截图，检查布局、空态和交互，修后复看。
+交付验收回执见 [正文四块](dispatch-discipline.md#正文四块)。有视觉产物时，用项目验收工具查看桌面端和移动端关键状态的截图，检查布局、空态和交互，修后复看。
 
 ## 可直接使用的 review 提示词
 

@@ -680,8 +680,8 @@ def auth_block(name, values=None):
         return base + '禁合入环境分支或覆盖共享 TEST 他人版本。共享 TEST 仅按合测试分支并走流水线发布。'
     if name == 'deploy-prod':
         return (
-            '发布全流程授权（`deploy-prod`）：限正文服务和环境。可编辑、提交、推分支开 PR、按规则合并、'
-            '走团队流水线，改指定开关及受控数据并回读。禁迁移。止损见同目录 dispatch-discipline.md。'
+            '发布全流程授权（`deploy-prod`）：限正文服务和环境。可编辑、提交、推分支开 PR，按规合并走团队流水线。'
+            '指定开关、受控数据改后回读。禁迁移。止损见同目录 dispatch-discipline.md。'
         )
     if name == 'paid':
         base = '付费验证授权（`paid`）：允许当前目标必需的付费调用或验证（优先复用已有结果，失败先查因再换策），严守正文预算上限；不含充值、购买订阅或变更套餐。'
@@ -705,7 +705,7 @@ def brief_rule_line(name='', *, orchestrator=False, is_review=False,
     if worktree_note:
         parts.append(worktree_note + '。')
     tmp_dir = f'/tmp/{name}/' if name else '/tmp/<单名>/'
-    parts.append(f'临时文件仅放 {tmp_dir}。')
+    parts.append(f'临时仅用 {tmp_dir}。')
     installed = Path.home() / '.agents/skills/agent-fleet' / GUIDE_REF
     guide = f'~/.agents/skills/agent-fleet/{GUIDE_REF}' if installed.is_file() else skill_ref_path(GUIDE_REF, location)
     parts.append(f'先读 {guide}。')
@@ -1568,6 +1568,9 @@ def command(meta):
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra'}[gpt_tier(meta)])
+        default_effort = routing.codex_default_effort(meta)
+        if default_effort != 'medium':
+            args.extend(['--codex-default-effort', default_effort])
     options = ['review', *GPT_EFFORTS, 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
@@ -4617,6 +4620,7 @@ def new(args, prepare=False):
                       "const [family, flags] = process.argv.slice(1);"
                       "console.log(resolveCodexModel(family), '/ effort', codexEffort(family, JSON.parse(flags)));")
             flags = {key: meta.get(key, False) for key in GPT_EFFORTS}
+            flags['codex-default-effort'] = routing.codex_default_effort(meta)
             actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier'], json.dumps(flags)], text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
         if meta.get('desktop_snapshot'):

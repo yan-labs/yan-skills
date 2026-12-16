@@ -414,6 +414,7 @@ try {
   await assert.rejects(runCode({ prompt: 'x', fast: true, noFast: true }), /--fast.*--no-fast/);
   const initial = normal.trace.find(entry => entry.method === 'turn/start');
   assert.equal(initial.params.effort, 'low');
+  assert.match(initial.params.input[0].text, /^【行动共识】/);
   assert.match(initial.params.input[0].text, /归类：\(a\) Codex 编码\nREPORT: \/tmp\/report\n原任务规则$/);
   assert.equal(normal.record.threadId, 'thread-one');
   assert.equal(normal.record.backend, 'codex-app-server');
@@ -552,6 +553,10 @@ try {
   assert.equal(continued.trace.find(entry => entry.method === 'thread/resume').params.threadId, 'thread-one');
   assert.equal(continued.trace.filter(entry => entry.method).at(-1).method, 'thread/archive');
 
+  const continuedExec = await scenario('normal', { backend: 'exec', resume: 'thread-one' });
+  assert.equal(continuedExec.result.ok, true);
+  assert.doesNotMatch(continuedExec.trace.find(entry => entry.prompt).prompt, /【行动共识】/);
+
   const invalid = await scenario('normal', { resume: 'invalid-thread' });
   assert.equal(invalid.result.ok, false);
   assert.match(invalid.result.error, /session not found/);
@@ -574,6 +579,8 @@ try {
   const reviewSol = await scenario('normal', { review: true, sol: true });
   assert.equal(familyOf(reviewSol.result.model), 'sol');
   const reviewExec = await scenario('normal', { review: true, backend: 'exec' });
+  assert.equal(review.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
+  assert(reviewExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('model_reasoning_effort=xhigh'));
   const reviewFallback = await scenario('app-fail', { review: true });
   const reviewResume = await scenario('normal', { review: true, resume: 'thread-one' });
   for (const run of [review, reviewExec, reviewFallback, reviewResume]) {
