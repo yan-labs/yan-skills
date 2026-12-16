@@ -11,15 +11,16 @@ done
 dir=$(CDPATH= cd -P "$(dirname "$script")" && pwd -P)
 export PATH="$dir/../shims/github:$PATH"
 case "${1:-}" in
-  asks)
-    if [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --pending ]; }; then
-      exec node "$dir/../src/asks-cli.mjs"
-    fi
+  asks|ls|close|claim|wake|heartbeat|listening)
+    exec python3 "$dir/../src/mini.py" dispatch-board "$@"
     ;;
   github-reads)
     exec python3 "$dir/../src/github-guard.py" --fleet-stats
     ;;
   archive-runs)
+    for arg in "$@"; do
+      case "$arg" in --run|--run=*) exec python3 "$dir/../src/mini.py" dispatch-board "$@" ;; esac
+    done
     shift
     exec node "$dir/fleet-runs-archive.mjs" "$@"
     ;;
@@ -39,10 +40,19 @@ case "${1:-}" in
     shift
     if [ "${1:-}" = --dispatch ]; then exec python3 "$dir/fleet-watch.py" "$@"; fi
     if [ "${1:-}" = hook ]; then exec python3 "$dir/../hooks/fleet-seat.py"; fi
+    if [ "${1:-}" = dispatch-hook ]; then exec python3 "$dir/../hooks/check-fleet-listener.py"; fi
     if [ "${1:-}" = patrol ]; then shift; exec python3 "$dir/fleet-watch.py" --patrol "$@"; fi
     exec python3 "$dir/../src/watch-store.py" "$@"
     ;;
   wait|say|stop|tail)
+    if [ "$1" = wait ]; then
+      for arg in "$@"; do
+        case "$arg" in --line|--line=*|--owner|--owner=*)
+          exec python3 "$dir/../src/mini.py" dispatch-board "$@"
+          ;;
+        esac
+      done
+    fi
     if [ -n "${2:-}" ]; then
       if python3 "$dir/../src/mini.py" has "$2"; then
         exec python3 "$dir/../src/mini.py" "$@"

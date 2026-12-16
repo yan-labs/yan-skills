@@ -8,7 +8,7 @@ import { isRunStateFile } from './pid.mjs';
 import { indexedRecords } from './status-index.mjs';
 
 function json(path) { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } }
-function lines(path) { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }); } catch { return []; } }
+export function requestLines(path) { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }); } catch { return []; } }
 // Cache parsed records and directory listing by dir mtime, while still stat-ing
 // every candidate so in-place updates and deletions remain visible.
 const recordCache = new Map();
@@ -58,7 +58,7 @@ export function reviewRecords(names) {
   }, 'detached', { active: true });
 }
 export function reviewAsk(id, requestId) {
-  const reviews = lines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review');
+  const reviews = requestLines(join(runsDir(), id + '.asks')).filter(a => a.kind === 'review');
   return requestId === undefined ? reviews.at(-1) : reviews.find(a => a.id === requestId);
 }
 function reviewKey(taskId, askId, sha) { return JSON.stringify([taskId, askId, sha]); }
@@ -98,13 +98,12 @@ function acknowledgedByRun() {
   }
   return index;
 }
-export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json, getAcknowledged = acknowledgedByRun, redact = redactEvidence) {
-  const root = runsDir();
-  const asks = lines(join(root, `${id}.asks`));
+export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json, getAcknowledged = acknowledgedByRun, redact = redactEvidence, root = runsDir()) {
+  const asks = requestLines(join(root, `${id}.asks`));
   if (!asks.length) return [];
-  const expired = new Set(lines(join(root, `${id}.asks-expired`)).map(x => x.id));
+  const expired = new Set(requestLines(join(root, `${id}.asks-expired`)).map(x => x.id));
   let maker;
-  const replies = new Set(lines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
+  const replies = new Set(requestLines(join(root, `${id}.inbox`)).filter(r => r.type === 'say').map(r => r.askId));
   if (asks.some(a => a.id && !expired.has(a.id) && !replies.has(a.id))) {
     for (const askId of getAcknowledged().get(id) || []) replies.add(askId);
   }
@@ -129,7 +128,7 @@ export function createPendingReader(getReviewRecords = reviewRecords) {
     if (!meta.has(path)) meta.set(path, json(path));
     return meta.get(path);
   };
-  return id => pendingFor(id, () => candidates ??= reviewIndex(getReviewRecords()), readMeta, () => acknowledgments ??= acknowledgedByRun(), redact);
+  return (id, root) => pendingFor(id, () => candidates ??= reviewIndex(getReviewRecords()), readMeta, () => acknowledgments ??= acknowledgedByRun(), redact, root);
 }
 export function allPending() {
   if (!existsSync(runsDir())) return [];

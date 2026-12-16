@@ -1,0 +1,16 @@
+{
+  "name": "fleet-dispatch",
+  "version": "0.7.0",
+  "author": {"name": "yan-labs"},
+  "description": "接收本会话派出的 Fleet 任务提问和完成通知，并检查派单监听。",
+  "hooks": "./hooks/dispatch-settings.json",
+  "experimental": {
+    "monitors": [
+      {
+        "name": "dispatch-mail",
+        "command": "fleet watch dispatch-mail",
+        "description": "接收本会话的 Fleet 提问与待验收通知"
+      }
+    ]
+  }
+}

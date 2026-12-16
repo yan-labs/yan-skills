@@ -26,6 +26,7 @@ const HELP = `fleet-runs-archive — 归档已结束的旧 run、job 与已回�
   fleet-runs-archive [--dry-run] [--json] [--quiet] [--no-lock]
                      [--job-hours N] [--run-hours N] [--mail-hours N]
                      [--max-runs N] [--max-deferred N] [--archive-dir DIR]
+  fleet-runs-archive --run <runId> [--dry-run] [--json]
   fleet-runs-archive --restore <manifest.jsonl> [--dry-run] [--json]
 `;
 
@@ -38,12 +39,16 @@ export async function runCli(args = process.argv.slice(2)) {
   const json = args.includes('--json');
   const quiet = args.includes('--quiet');
   const restore = stringFlag(args, '--restore');
+  const targets = args.filter(arg => arg === '--run' || arg.startsWith('--run='));
+  if (targets.length > 1 || (targets.length && restore)) throw new Error('--run 只接受一个完整运行编号。');
+  const runId = targets[0]?.startsWith('--run=') ? targets[0].slice(6) : stringFlag(args, '--run');
+  if (targets.length && !runId) throw new Error('--run 缺少完整运行编号。');
 
   let result;
   if (restore) {
     result = restoreArchiveManifest(restore, { dryRun });
   } else {
-    const opts = { dryRun };
+    const opts = { dryRun, runId };
     const jobHours = numberFlag(args, '--job-hours');
     const runHours = numberFlag(args, '--run-hours');
     const mailHours = numberFlag(args, '--mail-hours');
@@ -62,6 +67,8 @@ export async function runCli(args = process.argv.slice(2)) {
   if (quiet) return result;
   if (json) {
     console.log(JSON.stringify(result, null, 2));
+  } else if (result.alreadyArchived) {
+    console.log(`run ${runId} 已归档。`);
   } else if (restore) {
     console.log(
       `runs-archive restore${dryRun ? ' (dry-run)' : ''}: restored=${result.restored} skipped=${result.skipped} conflicts=${result.conflicts.length}`,

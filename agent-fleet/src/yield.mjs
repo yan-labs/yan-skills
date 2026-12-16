@@ -1,3 +1,6 @@
+import { publishDispatchEvent } from './dispatch-notice.mjs';
+import { duration } from './duration.mjs';
+export { duration } from './duration.mjs';
 // Durable local yield protocol. Remote watchers publish <runId>.wake.json.
 import { readdirSync, appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, writeFileSync, openSync, closeSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -78,11 +81,7 @@ export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
 }
 
 export function readYield(id) { return readJSON(pathFor(validId(id), 'yield')); }
-export function duration(value = '2h') {
-  const match = String(value).match(/^(\d+(?:\.\d+)?)(ms|s|m|h)?$/);
-  if (!match || Number(match[1]) <= 0) throw new Error('时长应为正数，支持 ms/s/m/h。');
-  return Number(match[1]) * ({ ms: 1, s: 1000, m: 60000, h: 3600000 }[match[2] || 's']);
-}
+
 const exactActions = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/(\d+)@([a-f0-9]{40})$/i;
 export function actionsTerminal(run, sha) {
   if (run.headSha?.toLowerCase() !== sha.toLowerCase() || run.status !== 'completed') return null;
@@ -356,6 +355,7 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
   }
   mkdirSync(runsDir(), { recursive: true });
   appendFileSync(pathFor(id, 'asks'), JSON.stringify(rec) + '\n', { mode: 0o600 });
+  publishDispatchEvent({ ...state, runId: id }, 'ask', rec);
   // 父单已结束并被新棒接管时，求助投给新棒。
   const parent = binding.parent && resolveSuccessor(validId(binding.parent));
   if (parent) appendInbox(validId(parent), rec);

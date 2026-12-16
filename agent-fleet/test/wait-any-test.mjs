@@ -17,8 +17,8 @@ writeFileSync(join(dir,'one.json'), JSON.stringify({detach:true,runId:'one',name
 const next = spawnSync(process.execPath,[cli,'wait','--any','one','two','--timeout','5'],{env,encoding:'utf8'});
 assert.equal(next.status,0,next.stderr); assert.equal(JSON.parse(next.stdout).runId,'one'); assert.equal(JSON.parse(next.stdout).event,'terminal');
 writeFileSync(join(dir,'one.asks'),JSON.stringify({id:'new',runId:'one',kind:'decision',text:'新问题',at:new Date().toISOString()})+'\n');
-const third = spawnSync(process.execPath,[cli,'wait','--any','one','two','--timeout','5'],{env,encoding:'utf8'});
-assert.equal(third.status,0,third.stderr); assert.equal(JSON.parse(third.stdout).signals[0].id,'new');
+const third = spawnSync(process.execPath,[cli,'wait','--any','one','two','--timeout','1'],{env,encoding:'utf8'});
+assert.equal(third.status,1,third.stderr); assert.equal(third.stdout,'');
 rmSync(dir,{recursive:true,force:true});
 
 // 已答复（deferred-mail 已投递）不再让 wait --any 立刻返回；另一条未答仍马上返回。

@@ -1,0 +1,305 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const root = mkdtempSync(join(tmpdir(), 'fleet-board-'));
+const runs = join(root, 'runs');
+const watch = join(root, 'watch');
+const home = join(root, 'home');
+for (const directory of [runs, home]) mkdirSync(directory);
+const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: runs, FLEET_WATCH_DIR: watch,
+  FLEET_MACHINE: 'mini', FLEET_OWNER: 'operator', FLEET_SLOT_RUN_ID: '', FLEET_DETACHED_RUN_ID: '', FLEET_PARENT_RUN_ID: '' };
+const fleet = fileURLToPath(new URL('../bin/fleet', import.meta.url));
+const store = fileURLToPath(new URL('../src/watch-store.py', import.meta.url));
+const iso = (minutes = 0) => new Date(Date.now() - minutes * 60000).toISOString();
+
+function put(id, data = {}) {
+  writeFileSync(join(runs, id + '.json'), JSON.stringify({ runId: id, detach: true, status: 'running',
+    name: id + ' fixture', startedAt: iso(60), model: 'fixture', reportPath: '/reports/fixture.md', ...data }));
+}
+
+function question(runId, id, minutes = 0) {
+  const ask = { runId, id, at: iso(minutes), kind: 'resource', text: 'fixture question' };
+  writeFileSync(join(runs, runId + '.asks'), JSON.stringify(ask) + '\n', { flag: 'a' });
+  return ask;
+}
+
+function command(args, actor = 'operator', options = {}) {
+  return spawnSync(fleet, args, { cwd: home, env: { ...env, FLEET_OWNER: actor }, encoding: 'utf8', timeout: 12000, ...options });
+}
+
+function json(args, actor) {
+  const output = command(args, actor);
+  assert.equal(output.status, 0, output.stderr || output.stdout);
+  return JSON.parse(output.stdout);
+}
+
+function asyncCommand(args, actor = 'operator', onReady = () => {}) {
+  const child = spawn(fleet, args, { cwd: home, env: { ...env, FLEET_OWNER: actor } });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', part => { stdout += part; });
+  child.stderr.on('data', part => { stderr += part; if (stderr.includes('正在监听')) onReady(); });
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', status => resolve({status, stdout, stderr}));
+  });
+}
+
+function attach(args, actor = 'operator') {
+  let ready;
+  const listening = new Promise(resolve => { ready = resolve; });
+  const output = asyncCommand(['wait', ...args, '--timeout=5'], actor, ready);
+  return { ready: Promise.race([listening, output.then(value => {
+    throw new Error('listener exited before ready: ' + value.stderr);
+  })]), output };
+}
+
+function db(sql) {
+  const result = spawnSync('python3', ['-c', 'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.executescript(sys.argv[2]); db.commit()',
+    join(watch, 'mailbox.sqlite3'), sql], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+}
+
+try {
+  put('legacy', { watchLine: 'nextspace-main', dispatchSession: 'operator' });
+  put('unknown');
+  put('terminal', { status: 'done', line: 'nextspace-main', dispatchOwner: 'elsewhere', finishedAt: iso(42) });
+  put('untouched', { status: 'failed', dispatchOwner: 'elsewhere', finishedAt: iso(35) });
+  question('legacy', 'question-1', 20);
+  question('terminal', 'question-2', 45);
+  question('terminal', 'question-delivered', 44);
+  mkdirSync(join(runs, 'deferred-mail'));
+  const mailId = 'a'.repeat(64);
+  writeFileSync(join(runs, 'deferred-mail', mailId + '.json'), JSON.stringify({
+    id: mailId, runId: 'terminal', askId: 'question-delivered', at: iso(10), text: 'answered', auth: [], actions: [],
+  }));
+  json(['asks', '--backfill-lines']);
+  assert.equal(JSON.parse(readFileSync(join(runs, 'legacy.line.json'))).line, 'nextspace-main');
+  const all = json(['ls', '--json']);
+  assert.equal(all.length, 4);
+  assert.equal(all[0].id, 'terminal');
+  assert.equal(all[0].endedAt, null);
+  assert.equal(all[0].disposition, 'awaiting-acceptance');
+  assert.ok(all[0].durationMs > 59 * 60000);
+  assert.equal(all[0].lastAsk.replied, true);
+  assert.equal(json(['ls', '--owner', 'operator', '--disposition', 'awaiting-reply', '--json'])[0].id, 'legacy');
+  assert.deepEqual(json(['asks', '--pending', '--line=nextspace-main', '--older-than=15m', '--json']).map(ask => ask.id), ['question-1']);
+  assert.deepEqual(json(['asks', '--pending', '--json']).map(ask => ask.id), ['question-1']);
+  assert.notEqual(command(['close', 'terminal', '--accepted']).status, 0);
+  assert.notEqual(command(['asks', 'close', 'terminal', 'question-2', '--reason', 'wrong actor']).status, 0);
+  assert.equal(json(['asks', 'close', 'terminal', 'question-2', '--reason', 'resolved externally'], 'elsewhere').reason, 'resolved externally');
+  assert.match(readFileSync(join(runs, 'terminal.asks'), 'utf8'), /question-2/);
+  json(['close', 'terminal', '--accepted'], 'elsewhere');
+  const ended = json(['ls', '--disposition', 'accepted', '--json'])[0];
+  assert.ok(ended.endedAt);
+  assert.equal(json(['ls', '--disposition', 'accepted', '--json'])[0].durationMs, ended.durationMs);
+  assert.notEqual(command(['archive-runs', '--run', 'term', '--dry-run']).status, 0);
+  json(['archive-runs', '--run', 'terminal', '--json']);
+  assert.ok(!existsSync(join(runs, 'terminal.json')) && existsSync(join(runs, 'untouched.json')));
+  assert.equal(json(['ls', '--disposition', 'accepted', '--json'])[0].id, 'terminal');
+  assert.deepEqual(json(['claim', '--unknown']).updated, ['unknown']);
+
+  const wake = json(['wake', '--owner', 'elsewhere']);
+  assert.equal(wake.queued, true);
+  assert.notEqual(command(['claim', 'untouched', '--takeover', 'handoff']).status, 0);
+  db("UPDATE dispatch_notices SET at=at-660000; UPDATE dispatch_presence SET at=at-2400000 WHERE owner='elsewhere';");
+  json(['heartbeat'], 'elsewhere');
+  assert.notEqual(command(['claim', 'untouched', '--takeover', 'handoff']).status, 0);
+  db("UPDATE dispatch_presence SET at=at-2400000 WHERE owner='elsewhere';");
+  const race = await Promise.all(['worker-a', 'worker-b'].map(actor => asyncCommand(['claim', 'untouched', '--takeover', 'handoff'], actor)));
+  assert.deepEqual(race.map(result => result.status).sort(), [0, 1]);
+  const acquired = json(['ls', '--json']).find(row => row.id === 'untouched');
+  assert.match(acquired.owner, /^worker-[ab]$/);
+  assert.equal(acquired.ownership.original, 'elsewhere');
+  assert.equal(acquired.ownership.reason, 'handoff');
+
+  const first = attach(['--owner=observer', '--follow'], 'observer');
+  await first.ready;
+  put('first', { dispatchOwner: 'observer', status: 'done', finishedAt: iso() });
+  const firstResult = await first.output;
+  assert.equal(firstResult.status, 0, firstResult.stderr);
+  const firstEvent = JSON.parse(firstResult.stdout);
+  assert.deepEqual(firstEvent.events.map(event => event.runId), ['first']);
+  assert.match(firstEvent.rehang, /--owner observer --follow/);
+  const second = attach(['--owner', 'observer', '--follow'], 'observer');
+  await second.ready;
+  put('second', { dispatchOwner: 'observer', status: 'done', finishedAt: iso() });
+  put('third', { dispatchOwner: 'observer', status: 'failed', finishedAt: iso() });
+  const secondResult = await second.output;
+  assert.equal(secondResult.status, 0, secondResult.stderr);
+  assert.deepEqual(JSON.parse(secondResult.stdout).events.map(event => event.runId).sort(), ['second', 'third']);
+
+  const lane = attach(['--line', 'later-line']);
+  await lane.ready;
+  put('new-lane', { line: 'later-line', dispatchOwner: 'elsewhere' });
+  question('new-lane', 'new-ask');
+  const laneResult = await lane.output;
+  assert.equal(laneResult.status, 0, laneResult.stderr);
+  assert.equal(JSON.parse(laneResult.stdout).events[0].signals[0].id, 'new-ask');
+
+  process.env.FLEET_WATCH_DIR = watch;
+  process.env.AGENT_FLEET_RUNS_DIR = runs;
+  const { publishDispatchEvent } = await import('../src/dispatch-notice.mjs');
+  const eventRun = { runId: 'notice-only', status: 'done', dispatchOwner: 'hook-owner', finishedAt: iso() };
+  publishDispatchEvent(eventRun, 'ask', { id: 'mail-ask', kind: 'resource', text: 'fixture question' });
+  publishDispatchEvent(eventRun, 'terminal');
+  publishDispatchEvent(eventRun, 'terminal'); // same event is durable once
+  const mailbox = command(['watch', 'dispatch-mail', '--owner', 'hook-owner', '--once']);
+  assert.equal(mailbox.status, 0, mailbox.stdout + mailbox.stderr);
+  const notices = mailbox.stdout.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(notices.length, 2);
+  assert.ok(notices.some(row => row.summary.includes('mail-ask')));
+  assert.ok(notices.some(row => row.summary.includes('做完待验收')));
+  const ack = spawnSync('python3', [store, '--serve'], { env, encoding: 'utf8',
+    input: JSON.stringify(['ack', { event_id: notices[0].id, session: 'hook-owner', seat: null }]) });
+  assert.equal(ack.status, 0, ack.stdout + ack.stderr);
+  assert.equal(command(['watch', 'dispatch-mail', '--owner', 'hook-owner', '--once']).stdout.trim().split('\n').length, 1);
+
+  const claudeEnv = join(root, 'claude-env');
+  const startup = command(['watch', 'dispatch-hook'], 'hook-owner', {
+    env: { ...env, CLAUDE_ENV_FILE: claudeEnv },
+    input: JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'hook-owner' }),
+  });
+  assert.equal(startup.status, 0, startup.stderr);
+  assert.match(readFileSync(claudeEnv, 'utf8'), /export FLEET_DISPATCH_SESSION=hook-owner/);
+  const appMail = command(['watch', 'dispatch-mail', '--once'], 'hook-owner', {
+    env: { ...env, FLEET_OWNER: '', FLEET_DISPATCH_SESSION: '', CLAUDE_CODE_SESSION_ID: 'hook-owner' },
+  });
+  assert.equal(appMail.status, 0, appMail.stderr || appMail.stdout);
+  assert.match(appMail.stdout, /dispatch-event/);
+
+  put('hook-live', { dispatchOwner: 'hook-owner' });
+  const hook = command(['watch', 'dispatch-hook'], 'hook-owner', { input: JSON.stringify({
+    hook_event_name: 'PostToolUse', session_id: 'hook-owner', tool_name: 'Bash', tool_input: { command: 'fleet-go new example --no-wait' },
+  }) });
+  assert.equal(hook.status, 0, hook.stderr);
+  assert.match(JSON.parse(hook.stdout).hookSpecificOutput.additionalContext, /fleet wait --owner hook-owner --follow/);
+  const hooked = attach(['--owner', 'hook-owner', '--follow'], 'hook-owner');
+  await hooked.ready;
+  const skip = command(['watch', 'dispatch-hook'], 'hook-owner', { input: JSON.stringify({
+    hook_event_name: 'PostToolUse', session_id: 'hook-owner', tool_name: 'Bash', tool_input: { command: 'fleet say hook-live hi' },
+  }) });
+  assert.equal(skip.stdout, '');
+  question('hook-live', 'release-hook');
+  assert.equal((await hooked.output).status, 0);
+  const mockBin = join(root, 'bin');
+  mkdirSync(mockBin);
+  const mockFleet = join(mockBin, 'fleet');
+  writeFileSync(mockFleet, `#!${process.execPath}
+const { writeFileSync, existsSync } = require('node:fs');
+const { join } = require('node:path');
+const args = process.argv.slice(2);
+if (args[0] === 'status') { console.log('[]'); process.exit(0); }
+if (args[0] !== 'code') process.exit(0);
+const name = args[args.indexOf('--name') + 1];
+const runId = name + '-fixture';
+const folder = process.env.AGENT_FLEET_RUNS_DIR;
+const start = new Date().toISOString();
+const record = {runId, detach:true, name, dispatchOwner:process.env.FLEET_OWNER, line:process.env.FLEET_LINE, startedAt:start, status:'running'};
+const done = () => writeFileSync(join(folder, runId + '.json'), JSON.stringify({...record, status:'done', finishedAt:new Date().toISOString()}));
+if (name === 'batch-second') {
+  const prior = require(join(folder, 'batch-first-fixture.json'));
+  if (prior.status !== 'done') process.exit(23);
+  done();
+} else {
+  writeFileSync(join(folder, runId + '.json'), JSON.stringify(record));
+  writeFileSync(join(folder, runId + '.asks'), JSON.stringify({runId, id:'batch-ask', kind:'resource', text:'fixture', at:start}) + '\\n');
+  let attempts = 0;
+  const timer = setInterval(() => {
+    if (existsSync(join(folder, 'release-batch')) || ++attempts >= 160) { clearInterval(timer); done(); }
+  }, 50);
+}
+`);
+  chmodSync(mockFleet, 0o755);
+  const body = join(root, 'body.md');
+  const manifest = join(root, 'batch.json');
+  writeFileSync(body, '只读测试夹具。\n');
+  const options = ['--on', 'local', '--local-reason', 'fixture', '--auth', 'review',
+    '--action', '只读', '--to', 'gpt', '--goal', 'test fixture', '--body', body, '--line', 'dispatch-batch', '--no-lint'];
+  writeFileSync(manifest, JSON.stringify([['batch-first', ...options], ['batch-second', ...options, '--after', 'batch-first']]));
+  const go = fileURLToPath(new URL('../bin/fleet-go', import.meta.url));
+  const batch = spawn(go, ['new', '--batch', manifest], { cwd: home,
+    env: { ...env, FLEET_OWNER: 'batch-owner', FLEET_GO_NO_EXEC: '1', PATH: mockBin + ':' + env.PATH } });
+  let output = '';
+  let errors = '';
+  batch.stdout.on('data', part => { output += part; });
+  batch.stderr.on('data', part => { errors += part; });
+  const exit = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { batch.kill(); reject(new Error('batch runtime timed out: ' + errors)); }, 18000);
+    batch.on('error', reject);
+    batch.on('close', code => { clearTimeout(timer); resolve(code); });
+  });
+  assert.equal(exit, 0, output + errors);
+  assert.match(output, /"event":"pending"/);
+  assert.ok(!existsSync(join(runs, 'batch-second-fixture.json')), 'an ask must not release batch dependencies');
+  writeFileSync(join(runs, 'release-batch'), '');
+  const batchDone = await asyncCommand(['wait', '--owner', 'batch-owner', '--follow', '--timeout', '8s'], 'batch-owner');
+  assert.equal(batchDone.status, 0, batchDone.stderr);
+  assert.equal(JSON.parse(batchDone.stdout).event, 'terminal');
+  for (let i = 0; i < 80 && !existsSync(join(runs, 'batch-second-fixture.json')); i++) await delay(50);
+  assert.ok(existsSync(join(runs, 'batch-second-fixture.json')), 'the next batch task starts after execution finishes');
+  await delay(50);
+  const machineHomes = [join(root, 'laptop'), join(root, 'mini')];
+  for (const machineHome of machineHomes) mkdirSync(join(machineHome, '.agent-fleet', 'runs'), { recursive: true });
+  const fakeMM = join(root, 'with-mini');
+  writeFileSync(fakeMM, '#!/bin/sh\nexport HOME="$FIXTURE_MINI_HOME"\nexec /bin/sh -c "$1"\n', { mode: 0o700 });
+  const crossEnv = { ...env, HOME: machineHomes[0], FLEET_MACHINE: 'laptop', FLEET_OWNER: 'two-machines',
+    AGENT_FLEET_RUNS_DIR: '', FLEET_WATCH_DIR: '', FLEET_MINI_BIN: fleet, FLEET_MINI_MM: fakeMM,
+    FLEET_MINI_SSH_MUX: '0', FIXTURE_MINI_HOME: machineHomes[1] };
+  const cross = (args, options = {}) => command(args, 'two-machines', { env: crossEnv, ...options });
+  const pairState = (machine, status) => {
+    const id = machine ? 'remote-fixture' : 'local-fixture';
+    writeFileSync(join(machineHomes[machine], '.agent-fleet', 'runs', id + '.json'), JSON.stringify({
+      runId: id, name: id, detach: true, line: 'cross-fleet', dispatchOwner: 'two-machines',
+      status, startedAt: iso(), ...(status === 'done' ? { finishedAt: iso() } : {}),
+    }));
+  };
+  pairState(0, 'running');
+  pairState(1, 'running');
+  const pairList = cross(['ls', '--line', 'cross-fleet', '--json']);
+  assert.equal(pairList.status, 0, pairList.stderr);
+  assert.deepEqual(JSON.parse(pairList.stdout).map(row => row.id).sort(), ['local-fixture', 'remote-fixture']);
+  const pairWait = spawn(fleet, ['wait', '--owner', 'two-machines', '--follow', '--timeout=6s'], {
+    cwd: home, env: crossEnv, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let pairOut = '';
+  let pairErr = '';
+  pairWait.stdout.on('data', part => { pairOut += part; });
+  pairWait.stderr.on('data', part => {
+    if (!pairErr.includes('正在监听') && (pairErr + part).includes('正在监听')) {
+      pairState(0, 'done');
+      pairState(1, 'done');
+    }
+    pairErr += part;
+  });
+  const pairExit = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pairWait.kill(); reject(new Error('cross-device listener timed out')); }, 12000);
+    pairWait.once('error', reject);
+    pairWait.once('close', code => { clearTimeout(timer); resolve(code); });
+  });
+  assert.equal(pairExit, 0, pairErr);
+  assert.deepEqual(JSON.parse(pairOut).events.map(event => event.runId).sort(), ['local-fixture', 'remote-fixture']);
+  const dry = cross(['archive-runs', '--run=local-fixture', '--dry-run', '--json']);
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.equal(JSON.parse(dry.stdout).moved.runs, 1);
+  for (const id of ['local-fixture', 'remote-fixture']) {
+    const closed = cross(['close', id, '--accepted']);
+    assert.equal(closed.status, 0, closed.stderr);
+  }
+  assert.equal(JSON.parse(cross(['ls', '--disposition', 'accepted', '--json']).stdout).length, 2);
+  const expired = cross(['wait', '--line', 'empty-line', '--timeout=200ms']);
+  assert.equal(expired.status, 1, expired.stderr);
+  assert.equal(JSON.parse(expired.stdout).event, 'timeout');
+  const offline = cross(['ls', '--json'], { env: { ...crossEnv, FLEET_MINI_MM: '/usr/bin/false' } });
+  assert.equal(offline.status, 1);
+  assert.match(offline.stderr, /派单总表不可用/);
+  console.log('Dispatch board, exact disposition, alerts, atomic takeover, listener and cross-device routing passed.');
+
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

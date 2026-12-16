@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {"hooks":[{"type":"command","command":"fleet watch dispatch-hook","timeout":10}]}
+    ],
+    "PostToolUse": [
+      {"matcher":"Bash","hooks":[{"type":"command","command":"fleet watch dispatch-hook","timeout":20}]}
+    ],
+    "PostToolUseFailure": [
+      {"matcher":"Bash","hooks":[{"type":"command","command":"fleet watch dispatch-hook","timeout":20}]}
+    ],
+    "Stop": [
+      {"hooks":[{"type":"command","command":"fleet watch dispatch-hook","timeout":20}]}
+    ],
+    "SessionEnd": [
+      {"hooks":[{"type":"command","command":"fleet watch dispatch-hook","timeout":10}]}
+    ]
+  }
+}

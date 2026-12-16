@@ -13,7 +13,7 @@ export const MODEL_ALIASES = Object.freeze({
   fable: 'claude-fable',
 });
 
-const BOOLEAN_FLAGS = new Set(['force', 'any', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-ambition', 'no-subagents', 'subagents', 'agent-mode', 'handoff', 'detach', 'attach', 'no-wait', 'wake-on-ask', 'wait', 'help']);
+const BOOLEAN_FLAGS = new Set(['force', 'any', 'local', 'follow', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-ambition', 'no-subagents', 'subagents', 'agent-mode', 'handoff', 'detach', 'attach', 'no-wait', 'wake-on-ask', 'wait', 'help']);
 
 export function splitShortArgs(argv) {
   const positionals = [];
@@ -22,6 +22,11 @@ export function splitShortArgs(argv) {
     const arg = argv[i];
     if (!arg.startsWith('--')) {
       positionals.push(arg);
+      continue;
+    }
+    const equals = arg.indexOf('=');
+    if (equals !== -1 && ['line', 'owner', 'timeout'].includes(arg.slice(2, equals))) {
+      flags[arg.slice(2, equals)] = arg.slice(equals + 1);
       continue;
     }
     const key = arg.slice(2);

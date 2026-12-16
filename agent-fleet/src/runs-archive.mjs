@@ -66,7 +66,7 @@ export function snapshotLiveProcesses() {
       const jm = cmd.match(/--job\s+([\w.-]+)/);
       if (jm) liveJobIds.add(jm[1]);
     }
-    if (cmd.includes('agent-fleet')) {
+    if (cmd.includes('agent-fleet') && !cmd.includes('/fleet-runs-archive.mjs')) {
       for (const rm of cmd.matchAll(/\b(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-detach-[a-f0-9]+|timer-[a-f0-9]{64}|attach-[\w-]+)\b/g)) {
         liveRunRefs.add(rm[1]);
       }
@@ -226,6 +226,7 @@ export function archiveDeferredMailItem(id, { root = runsDir(), archiveDir = nul
 export function archiveRuns({
   root = runsDir(),
   archiveDir = null,
+  runId = null,
   now = Date.now(),
   dryRun = false,
   procSnapshot = null,
@@ -239,6 +240,8 @@ export function archiveRuns({
   renameImpl = renameSync,
 } = {}) {
   const runsRoot = resolve(root);
+  if (runId !== null && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(runId)) throw new Error('需要完整 runId');
+  if (runId && !existsSync(runsRoot)) throw new Error('找不到该 runId');
   if (!existsSync(runsRoot)) {
     return {
       runsDir: runsRoot, archiveDir: null, manifestPath: null, dryRun,
@@ -371,7 +374,7 @@ export function archiveRuns({
     }
 
     // Protect any run whose files were touched within recentGraceMs.
-    if (!protectedRunIds.has(rid)) {
+    if (!protectedRunIds.has(rid) && rid !== runId) {
       for (const f of files) {
         const fsStat = lstatSafe(join(runsRoot, f));
         if (fsStat && now - fsStat.mtimeMs < recentGraceMs) {
@@ -439,6 +442,7 @@ export function archiveRuns({
   // Also protect jobs whose wrapper process is alive or status is still active & recent.
   const jobCandidates = []; // { jid, files, newestMtime, terminal }
   for (const [jid, files] of jobFiles) {
+    if (runId) break;
     if (protectedJobIds.has(jid)) continue;
     let newestMtime = 0;
     for (const f of files) {
@@ -480,13 +484,15 @@ export function archiveRuns({
   // 3. Classify terminal runs eligible for archiving.
   const runCandidates = []; // { rid, files, finishedMs, newestMtime, hasStateJson }
   for (const [rid, files] of runFiles) {
-    if (protectedRunIds.has(rid)) continue;
+    if ((runId && rid !== runId) || protectedRunIds.has(rid)) continue;
     const st = stateByRun.get(rid);
     const q = queueByRun.get(rid);
     const p = pidByRun.get(rid);
     const stObj = st && st !== CORRUPT ? st : null;
     const qObj = q && q !== CORRUPT ? q : null;
     const pObj = p && p !== CORRUPT ? p : null;
+    if (runId && (stObj?.runId !== runId || !['done', 'failed', 'stopped', 'blocked'].includes(stObj.status) ||
+        (stObj.autoFallbackPending && stObj.autoFallback?.state !== 'finished' && stObj.autoFallback?.active))) continue;
     let newestMtime = 0;
     for (const f of files) {
       const fsStat = lstatSafe(join(runsRoot, f));
@@ -494,6 +500,13 @@ export function archiveRuns({
     }
     const finishedMs = parseTimestamp(stObj?.finishedAt) ?? parseTimestamp(qObj?.finishedAt) ?? parseTimestamp(pObj?.finishedAt) ?? newestMtime;
     runCandidates.push({ rid, files, finishedMs, newestMtime, hasStateJson: Boolean(stObj) });
+  }
+
+  if (runId && !runCandidates.length) {
+    if (findArchivedFile(runId + '.json', runsRoot) && !runFiles.has(runId)) {
+      return { runId, alreadyArchived: true, dryRun };
+    }
+    throw new Error('找不到该 runId，或运行仍活跃、被引用或尚未确认终态。');
   }
 
   // Sort oldest first so watermark pressure always archives oldest settled items first.
@@ -513,12 +526,12 @@ export function archiveRuns({
     }
   }
   for (const run of runCandidates) {
-    if (now - run.finishedMs >= runMaxAgeMs) {
+    if (runId || now - run.finishedMs >= runMaxAgeMs) {
       selectedRuns.add(run);
       projectedRunsCount -= run.files.length;
     }
   }
-  for (const name of otherFiles) {
+  for (const name of (runId ? [] : otherFiles)) {
     const fsStat = lstatSafe(join(runsRoot, name));
     if (!fsStat || fsStat.isDirectory()) continue;
     if (now - fsStat.mtimeMs >= runMaxAgeMs) {
@@ -562,7 +575,7 @@ export function archiveRuns({
 
   // 4. Plan deferred-mail archiving.
   const mailById = new Map();
-  for (const name of deferredNames) {
+  for (const name of (runId ? [] : deferredNames)) {
     if (name.startsWith('.')) continue;
     const m = name.match(/^([a-f0-9]{64})\.(json|claim|ack|wait)$/);
     if (!m) continue;
@@ -709,7 +722,7 @@ export function archiveRuns({
         const dst = tryMoveEntry(src, join(targetArchiveDir, name));
         if (!dst) continue;
         recordMove({
-          type: 'move', kind: 'run', runId: run.rid, reason: now - run.finishedMs >= runMaxAgeMs ? 'run-age' : 'runs-watermark',
+          type: 'move', kind: 'run', runId: run.rid, reason: runId ? 'explicit-run' : now - run.finishedMs >= runMaxAgeMs ? 'run-age' : 'runs-watermark',
           src: name, dst: dst.slice(targetArchiveDir.length + 1), at: new Date(now).toISOString(),
         });
         moved.runFiles++;

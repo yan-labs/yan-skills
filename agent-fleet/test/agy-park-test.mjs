@@ -93,7 +93,10 @@ ${scriptBody}
   const terminal = (id, expected) => until(() => {
     const state = read(id, 'json');
     const slot = read(id, 'queue.json')?.state;
-    if (slot === expected && state?.status === expected) return state;
+    if (slot === expected && state?.status === expected && state.admissionReleased) {
+      const log = join(runs, `${id}.log`);
+      if (existsSync(log) && readFileSync(log, 'utf8').includes('[agent-fleet] done ')) return state;
+    }
     if (state?.status === 'failed' && expected !== 'failed') {
       const log = existsSync(join(runs, `${id}.log`)) ? readFileSync(join(runs, `${id}.log`), 'utf8') : '';
       assert.fail(`expected ${expected}, got failed; trace=${trace().length}; log tail:\n${log.slice(-1000)}`);

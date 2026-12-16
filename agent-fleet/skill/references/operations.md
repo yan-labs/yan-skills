@@ -11,12 +11,21 @@
 
 ## 等待、信号与三档自主权
 - 自主权：① 局部可逆优化直接做并在报告记一句；② 方向硬伤或高风险隐患立即暂停风险动作，发 `fleet signal --kind challenge "隐患+证据+替代方案"` 并 `fleet park --until reply`；③ 授权或资源缺口发 `fleet signal --kind decision|resource "<说明>"`，只冻缺口步、其余照做。
-- 派单默认有人等：`fleet-go new` / `relaunch` 和普通 `fleet resume` 不带 `--no-wait` 时，后台一直等到终态，或出现还没答复的 ask 就返回（退出码 0，任务继续跑），并打印 `fleet say ... --ask` 和重挂命令。`fleet resume --handoff` 仍等到终态。自动换线和排队改道设 `FLEET_NO_WAKE_ON_ASK=1`，继续阻塞到新单结束，不把未答信号当成终态。单张派单用 Bash `run_in_background:true` 且不带 `--no-wait`。批量可以 `--no-wait`，但同一回复必须挂一条 `fleet wait --any <全部 runId>`（也要 `run_in_background:true`），每次返回后处理完，再重挂还没结束的。派到 Mini 的单，远端仍马上返回，本机约每 5 秒轮询，未答 ask 时返回；重挂命令以进程打印的那条为准（本机单是 `fleet wait --any <id>`，Mini 单同样认这条，也认 `fleet wait <id> --wake-on-ask`）。
-- 已用 `fleet say --ask` 投递过的信号不再让 `fleet wait --any` 或这次默认等待立刻返回。这种信号在 `fleet asks --pending` 里标 `awaiting-resume`（已答复、等任务恢复）。不带 `--any` 的 `fleet wait <id>` 仍等到终态，ask 只打印、不提前返回。直接 `fleet code` 不加 `--wake-on-ask` 也仍等到终态。同一条未答信号被 `fleet wait --any` 报告过之后，不答复就重挂不会马上再返回。
-- 15 分钟巡检不靠记性：本会话第一次允许执行的 `fleet-go new`（不含 `--dry-run`、`relaunch`，续行上的 `--dry-run` 也算）若会话记录里还没有名为 CronCreate、且参数含「【15 分钟巡检】」或 `7,22,37,52` 的那一行，PreToolUse hook `hooks/check-fleet-launch.py` 注入一次提醒。已提醒过或已有这条 CronCreate 则不再注入。hook 只提醒，不拦截前台、`nohup`、`setsid`、`disown` 或 `&`。Codex 周额度达到 95% 时，派 Terra/Sol/Luna 仍按原闸门以退出码 2 拦截。
+- 单张 `fleet-go new`、`relaunch` 和普通 `fleet resume` 默认监听到未答提问或执行终态。`fleet-go new --batch <manifest.json>` 接受 JSON 参数数组，按 `--after` 推进依赖，整批共用一个监听。Bash 用 `run_in_background:true`。显式 `--no-wait` 派单后，同一轮挂 `fleet wait --owner <会话> --follow` 或 `fleet wait --line <业务线>`。任一事件使监听返回，同次扫描的事件一起列出。逐条处置，再按输出重挂，后续新单自动纳入。
+- `fleet say <运行编号> "答复" --ask <提问编号>` 投递答复。终态单的提问随报告验收，原提问留档。已有答复但仍需消除待办时，用 `fleet asks close <运行编号> <提问编号> --reason "原因"` 留处置记录。`fleet archive-runs --run <完整运行编号>` 只移动指定终态运行的文件，回执含可恢复清单。
+- 新派单用 `--line` 或 `FLEET_LINE` 登记业务线，归属优先取 Fleet 父单或当前应用会话，普通终端可用 `FLEET_OWNER` 登记自己的会话。旧单从派单元数据、明确标注的 brief、派单命令和有业务线目录的报告路径回查。可用 `fleet asks --backfill-lines` 持久化有证据的旧业务线。无归属的旧单经核实后用 `fleet claim <编号...>` 认领，或用 `fleet claim --unknown --line <业务线>` 批量认领。
+- Claude Code 本地插件 `fleet-dispatch` 从 agent-fleet 包目录加载。交互会话自动开 Monitor，逐条接收提问和终态通知。Bash 派单、答复及会话准备结束时，钩子检查监听并给出可执行的后台命令。用 `fleet watch ack <事件编号> --session <会话>` 确认。Fleet 托管会话还可收到紧急消息，离线通知保留在邮箱。参见 [Claude Code 钩子](https://code.claude.com/docs/en/hooks) 和 [插件 Monitor](https://code.claude.com/docs/en/plugins/manifest-reference#monitors)。
+- `fleet wait <编号>` 默认等执行终态，旧的 `--any` 仍可用。`fleet resume --handoff` 及自动改道设置 `FLEET_NO_WAKE_ON_ASK=1` 时等执行终态，让批量依赖在前置执行真正结束之后放行。
 - 外部等待（>2 分钟）：先完成独立事项，登记可查询对象、成功及失败终态、观察窗和醒后动作，再用 `fleet park --until <条件> --say "<醒后首动作>"`（长命令用 `fleet bg` / `fleet bg --ready-fd`，推已授权 PR 分支用 `fleet push-head owner/repo branch`），严禁自建 `sleep` 轮询。
   - 条件：`job:<id>` · `gh-run:<URL>@<40位SHA>` · `gh-pr:<URL>@<40位SHA>[#<检查名>]` · `deploy:{"repo":"...","sha":"...","jenkins":"..."|context/namespace/deployment/container/image}` · `reply` · `review`。
   - 等待 `reply` 时注明哪个活动任务会产生回复；无生产者时改查权威来源或报 `resource` 缺口。默认超时 2h，超时或固定运行取消都不是成功或失败证据，观察窗届满须先读一次真实终态，能换已授权入口就换，持续无新证据上报具体依赖。
+
+## 15 分钟巡检
+
+- 第一步运行 `fleet ls`。MacBook 有 Mini 连接时汇总两台机器，Mini 直接查主运行库。再用 `--owner`、`--line`、`--disposition` 定位全部会话的派单。用 `fleet asks --pending --line <业务线> --older-than 15m` 核对本线未答提问。`fleet-go status` 顶部显示本线未答数和最久挂起时间。总表把超过 15 分钟的待回复、待验收放前面，`--sort duration` 按总时长排序，超过 3 小时的任务标记。
+- 处理自己归属的待回复与待验收。执行者终态显示「做完待验收」，总时长继续增加。核完用 `fleet close <编号> --accepted`，或用 `--archived "原因"`、`--superseded-by <新编号>` 留证结束计时。接收本会话派发的 `--rework-of` 替代单也会登记替代关系。
+- 发现他人待回复或待验收超过 30 分钟，用 `fleet wake --owner <原会话>` 唤醒。唤醒满 10 分钟后，原会话已结束，或 30 分钟无心跳且没有回执时，用 `fleet claim <编号> --takeover "原因"` 接手。接手记录原归属、时间和原因，并发尝试只能有一个成功。用完整派单编号，MacBook 的本机旧单也可显式加 `--local`。按原 brief 的目标和授权处理到结单。
+- 每次派单会话保留一条 15 分钟巡检。现有派单钩子在第一次 `fleet-go new` 时提醒登记。派单后用 `fleet wait --line <业务线>` 或归属监听及时接住新事件。
 
 ## 换班、报告与复核
 - 交接单机读强校验格式（`src/code-runner.mjs` / `src/verdict.mjs`）：五个完整标题 **`现状与证据`**、**`已定决策`**、**`坑与勿重做`**、**`剩余目标`**、**`下一步`**（每段写实质内容，不可缩写）；仅在确认无进行中外部写入时另起独立一行写 `安全点：无进行中的外部写入`。

@@ -1,5 +1,6 @@
 """Mini fleet mailbox. All writes and generation checks run in SQLite transactions."""
 import argparse
+import hashlib
 from contextlib import closing
 from datetime import datetime, timezone
 import json
@@ -36,6 +37,31 @@ CREATE TABLE IF NOT EXISTS events (
   summary TEXT NOT NULL, at TEXT NOT NULL, acked_by TEXT
 );
 CREATE INDEX IF NOT EXISTS events_unread ON events(seat) WHERE acked_by IS NULL;
+CREATE TABLE IF NOT EXISTS dispatch_owner_changes (
+  seq INTEGER PRIMARY KEY, task TEXT NOT NULL, original TEXT NOT NULL, owner TEXT NOT NULL,
+  at INTEGER NOT NULL, reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dispatch_owner_task ON dispatch_owner_changes(task, seq);
+CREATE TABLE IF NOT EXISTS dispatch_closed (
+  task TEXT PRIMARY KEY, owner TEXT NOT NULL, at INTEGER NOT NULL, disposition TEXT NOT NULL,
+  reason TEXT, successor TEXT
+);
+CREATE TABLE IF NOT EXISTS dispatch_presence (
+  owner TEXT PRIMARY KEY, at INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS dispatch_notices (
+  task TEXT NOT NULL, owner TEXT NOT NULL, phase TEXT NOT NULL, at INTEGER NOT NULL,
+  event TEXT NOT NULL, PRIMARY KEY(task, owner, phase)
+);
+CREATE TABLE IF NOT EXISTS dispatch_listeners (
+  owner TEXT NOT NULL, pid INTEGER NOT NULL, expiry INTEGER NOT NULL, PRIMARY KEY(owner, pid)
+);
+CREATE TABLE IF NOT EXISTS dispatch_wait_scopes (
+  scope TEXT PRIMARY KEY, since INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dispatch_wait_seen (
+  scope TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(scope, event)
+);
 CREATE TABLE IF NOT EXISTS wait_terminals (run TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS timers (
   id TEXT PRIMARY KEY, seat TEXT NOT NULL, rule TEXT NOT NULL, timezone TEXT NOT NULL,
@@ -99,7 +125,7 @@ def seat_for(cwd):
 
 
 def dispatch_session():
-    return os.environ.get('FLEET_DISPATCH_SESSION') or os.environ.get('CODEX_THREAD_ID')
+    return os.environ.get('FLEET_DISPATCH_SESSION') or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')
 
 
 def line_seat(repo, line):
@@ -265,23 +291,178 @@ def take_wait_events(db, run, terminal=False):
     return [row['summary'] for row in rows]
 
 
+def owner_key(owner):
+    return f'dispatch-owner:{owner}'
+
+
+def valid_owner(owner):
+    return isinstance(owner, str) and owner != 'unknown' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner)
+
+
+def millis():
+    return int(time.time() * 1000)
+
+
+def touch_dispatcher(db, owner, ended=False):
+    if valid_owner(owner):
+        db.execute("""INSERT INTO dispatch_presence VALUES (?, ?, ?) ON CONFLICT(owner)
+                      DO UPDATE SET at=excluded.at, ended=excluded.ended""", (owner, millis(), int(ended)))
+
+
+def dispatcher_owner(db, task, original):
+    row = db.execute('SELECT owner FROM dispatch_owner_changes WHERE task=? ORDER BY seq DESC LIMIT 1', (task,)).fetchone()
+    return row['owner'] if row else original
+
+
+def board_snapshot(db, actor=None):
+    touch_dispatcher(db, actor)
+    owners = {}
+    for row in db.execute('SELECT * FROM dispatch_owner_changes ORDER BY seq'):
+        owners[row['task']] = dict(row)
+    return {'ownership': owners, 'closed': {r['task']: dict(r) for r in db.execute('SELECT * FROM dispatch_closed')},
+            'presence': {r['owner']: dict(r) for r in db.execute('SELECT * FROM dispatch_presence')}}
+
+
+def board_update(db, actor, tasks, mode, reason=None, successor=None):
+    if not valid_owner(actor):
+        raise ValueError('缺少派单会话标识。')
+    touch_dispatcher(db, actor)
+    at = millis()
+    updated = []
+    for task in tasks:
+        key = task['id']
+        owner = dispatcher_owner(db, key, task['initialOwner'])
+        if owner != task['owner'] or db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (key,)).fetchone():
+            raise ValueError(f'{key} 的归属或处置已有变化，刷新总表后处理。')
+        if mode in ('claim', 'takeover'):
+            if mode == 'claim' and owner != 'unknown':
+                raise ValueError(f'{key} 已有归属 {owner}。')
+            if mode == 'takeover':
+                if owner in ('unknown', actor) or not task['stale'] or not reason:
+                    raise ValueError('接手须有不同的原归属、超时的待办和明确原因。')
+                notice = db.execute("""SELECT dispatch_notices.at, dispatch_notices.event, events.acked_by FROM dispatch_notices
+                    JOIN events ON events.id=dispatch_notices.event WHERE task=? AND owner=? AND phase=?""",
+                    (key, owner, task['phase'])).fetchone()
+                if not notice or at - notice['at'] < 10 * 60000:
+                    raise ValueError('接手前须先唤醒原会话并等待 10 分钟。')
+                presence = db.execute('SELECT * FROM dispatch_presence WHERE owner=?', (owner,)).fetchone()
+                last_seen = max(presence['at'] if presence else 0, task.get('lastDispatchAt') or 0)
+                ended = bool(presence and presence['ended']) or task.get('ownerEnded')
+                if not ended and (notice['acked_by'] or last_seen >= notice['at'] or at - last_seen < 30 * 60000):
+                    raise ValueError('原会话近期仍活跃或已确认提醒，暂不接手。')
+            db.execute('INSERT INTO dispatch_owner_changes(task,original,owner,at,reason) VALUES (?,?,?,?,?)',
+                       (key, owner, actor, at, reason or '批量认领无归属任务'))
+            if mode == 'takeover':
+                db.execute("UPDATE events SET acked_by=? WHERE id=? AND acked_by IS NULL", (actor, notice['event']))
+        else:
+            if owner != actor:
+                raise ValueError(f'{key} 归 {owner} 处置，当前会话为 {actor}。')
+            if mode == 'accepted' and not task['executionFinished']:
+                raise ValueError('执行者仍在工作，尚不能验收结单。')
+            db.execute('INSERT INTO dispatch_closed VALUES (?,?,?,?,?,?)', (key, actor, at, mode, reason, successor))
+        updated.append(key)
+    return {'updated': updated, 'at': at}
+
+
+def board_listening(db, owner, pid=None, stop=False):
+    at = millis()
+    db.execute('DELETE FROM dispatch_listeners WHERE expiry <= ?', (at,))
+    if stop:
+        db.execute('DELETE FROM dispatch_listeners WHERE owner=? AND pid=?', (owner, pid))
+    elif valid_owner(owner) and isinstance(pid, int) and pid > 0:
+        db.execute('INSERT OR REPLACE INTO dispatch_listeners VALUES (?,?,?)', (owner, pid, at + 15000))
+    return bool(db.execute('SELECT 1 FROM dispatch_listeners WHERE owner=? LIMIT 1', (owner,)).fetchone())
+
+
+def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
+    if not valid_owner(actor) or dispatcher_owner(db, task, initial_owner) != actor:
+        raise ValueError('只有当前派单归属会话可以关闭提问。')
+    if not all(isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', value)
+               for value in (run, ask)) or not reason or not reason.strip():
+        raise ValueError('关闭提问需要完整运行编号、提问编号和原因。')
+    folder = Path(root).resolve()
+    runs = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs').resolve()
+    if folder != runs and not (folder.parent == runs.parent and folder.name.startswith('runs-archive-')):
+        raise ValueError('无效的运行归档目录。')
+    def entries(path):
+        try:
+            with path.open() as inp:
+                for line in inp:
+                    try:
+                        row = json.loads(line)
+                        if isinstance(row, dict):
+                            yield row
+                    except ValueError:
+                        continue
+        except FileNotFoundError:
+            return
+    if not any(row.get('id') == ask for row in entries(folder / (run + '.asks'))):
+        raise ValueError('这条提问不属于指定运行编号。')
+    audit = folder / (run + '.asks-expired')
+    existing = next((row for row in entries(audit) if row.get('id') == ask and row.get('status') == 'closed'), None)
+    if existing:
+        return existing
+    result = dict(id=ask, runId=run, status='closed', reason=reason, actor=actor, at=now_iso())
+    with audit.open('a', encoding='utf8') as out:
+        out.write(json.dumps(result, ensure_ascii=False) + '\n')
+    touch_dispatcher(db, actor)
+    return result
+
+
+def dispatch_wait_cursor(db, scope, since, events=None):
+    db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
+    if events is None:
+        return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+    return [event for event in events if db.execute(
+        'INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', (scope, event)).rowcount]
+
+
+def dispatch_notice(db, task, run, initial_owner, phase, summary, *, overdue=False):
+    owner = dispatcher_owner(db, task, initial_owner)
+    if not valid_owner(owner) or db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (task,)).fetchone():
+        return {'queued': False, 'owner': owner}
+    at = millis()
+    key_parts = [task, owner, phase]
+    if overdue:
+        old = db.execute('''SELECT dispatch_notices.at, events.acked_by FROM dispatch_notices
+                            JOIN events ON events.id=dispatch_notices.event WHERE task=? AND owner=? AND phase=?''', key_parts).fetchone()
+        last_seen = db.execute('SELECT at FROM dispatch_presence WHERE owner=?', (owner,)).fetchone()
+        if old and (at - old['at'] < 30 * 60000 or (not old['acked_by'] and (not last_seen or last_seen['at'] < old['at']))):
+            return {'queued': False, 'owner': owner}
+        key_parts.append(at)
+    key = hashlib.sha256(json.dumps(key_parts).encode()).hexdigest()
+    inserted = db.execute('INSERT OR IGNORE INTO events(id,seat,run,kind,summary,at) VALUES (?,?,?,?,?,?)',
+                          (key, owner_key(owner), run, 'dispatch-reminder' if overdue else 'dispatch-event', summary, now_iso())).rowcount
+    if overdue and inserted:
+        db.execute('INSERT OR REPLACE INTO dispatch_notices VALUES (?,?,?,?,?)', (task, owner, phase, at, key))
+    return {'queued': bool(inserted), 'owner': owner, 'event': key}
+
+
 def snapshot(db, seat, session=None, started=None):
     if session and started is not None and db.execute('INSERT OR IGNORE INTO sessions VALUES (?,?)', (seat, session)).rowcount:
         db.execute('''INSERT INTO seats VALUES (?,?,?) ON CONFLICT(id) DO UPDATE
                       SET session=excluded.session, started=excluded.started
                       WHERE excluded.started >= seats.started''', (seat, session, started))
+    if session and started is not None:
+        touch_dispatcher(db, session)
     owner = db.execute('SELECT session FROM seats WHERE id=?', (seat,)).fetchone()
     slots = ','.join('?' * len(ACTIVE))
     active = [dict(row) for row in db.execute(
         f'SELECT id,state FROM runs WHERE seat=? AND state IN ({slots}) ORDER BY id', (seat, *ACTIVE))]
-    unread = db.execute('SELECT COUNT(*) FROM events WHERE seat=? AND acked_by IS NULL', (seat,)).fetchone()[0]
+    target = owner_key(session) if valid_owner(session) else seat
+    unread = db.execute('SELECT COUNT(*) FROM events WHERE seat IN (?,?) AND acked_by IS NULL', (seat, target)).fetchone()[0]
     rows = db.execute('''SELECT id,run,kind,summary,at FROM events
-                         WHERE seat=? AND acked_by IS NULL ORDER BY at,id LIMIT 20''', (seat,))
+                         WHERE seat IN (?,?) AND acked_by IS NULL
+                         ORDER BY CASE WHEN seat=? THEN 0 ELSE 1 END, at,id LIMIT 20''', (seat, target, target))
     return dict(seat=seat, running=len(active), runs=active, unread=unread, events=[dict(row) for row in rows],
                 current=bool(owner and owner['session'] == session), at=now_iso())
 
 
 def acknowledge(db, event_id, session, seat):
+    if valid_owner(session) and db.execute('SELECT 1 FROM events WHERE id=? AND seat=?', (event_id, owner_key(session))).fetchone():
+        touch_dispatcher(db, session)
+        db.execute('UPDATE events SET acked_by=? WHERE id=? AND acked_by IS NULL', (session, event_id))
+        return {'acked': event_id}
     row = db.execute('''SELECT a.session FROM events e JOIN seats a ON e.seat=a.id WHERE e.id=? AND e.seat=?''',
                      (event_id, seat)).fetchone()
     if not row or row['session'] != session:
@@ -316,6 +497,28 @@ def request_once(action, data, remote=False):
     with closing(connect()) as db, db:
         # Serialize read/modify/write across hooks, watcher and fleet workers.
         db.execute('BEGIN IMMEDIATE')
+        if action == 'board-read':
+            return board_snapshot(db, **data)
+        if action == 'board-update':
+            return board_update(db, **data)
+        if action == 'board-close-ask':
+            return close_dispatch_ask(db, **data)
+        if action == 'board-wait-cursor':
+            return dispatch_wait_cursor(db, **data)
+        if action == 'board-notice':
+            return dispatch_notice(db, **data)
+        if action == 'board-listening':
+            return board_listening(db, **data)
+        if action == 'board-mail':
+            if not valid_owner(data['owner']):
+                raise ValueError('无效派单会话标识。')
+            touch_dispatcher(db, data['owner'])
+            return [dict(row) for row in db.execute(
+                'SELECT id,run,kind,summary,at FROM events WHERE seat=? AND acked_by IS NULL ORDER BY at,id',
+                (owner_key(data['owner']),))]
+        if action == 'board-heartbeat':
+            touch_dispatcher(db, **data)
+            return {'recorded': True}
         if action == 'snapshot':
             return snapshot(db, **data)
         if action == 'ack':
@@ -366,6 +569,9 @@ def main():
     listen.add_argument('--seat')
     listen.add_argument('--session', help='席位已交接时退出。')
     listen.add_argument('--once', action='store_true')
+    stream = sub.add_parser('dispatch-mail', help='逐条输出归属会话通知，供 Claude Monitor 接收。')
+    stream.add_argument('--owner', default=mini.dispatch_owner())
+    stream.add_argument('--once', action='store_true')
     status = sub.add_parser('status')
     status.add_argument('--seat', default=os.environ.get('FLEET_SEAT'))
     ack = sub.add_parser('ack')
@@ -390,6 +596,9 @@ def main():
                     if args.session and not snap['current']:
                         return 0
                     visible = {entry['id'] for entry in snap['events']}
+                    for event in snap['events']:
+                        if event['id'] not in announced and event['kind'].startswith('dispatch-'):
+                            print(json.dumps({'seat': seat, 'owner': args.session, **event}, ensure_ascii=False), flush=True)
                     if visible - announced or snap['unread'] > previous_unread:
                         print(json.dumps({'seat': seat, 'unread': snap['unread']}, ensure_ascii=False), flush=True)
                     announced = visible
@@ -400,14 +609,41 @@ def main():
                 if args.once:
                     return 0
                 time.sleep(15)
+        elif args.command == 'dispatch-mail':
+            if not valid_owner(args.owner):
+                raise ValueError('无效派单会话标识。')
+            announced = set()
+            while True:
+                try:
+                    payload = {'owner': args.owner}
+                    events = request('board-mail', payload)
+                    if remote_machine():
+                        events.extend(request('board-mail', payload, remote=True))
+                    events = sorted({row['id']: row for row in events}.values(), key=lambda row: (row['at'], row['id']))
+                    for event in events:
+                        if event['id'] not in announced:
+                            print(json.dumps(event, ensure_ascii=False), flush=True)
+                    announced = {event['id'] for event in events}
+                except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+                    if args.once:
+                        raise
+                    print(f'Fleet 通知邮箱暂不可用：{error}', file=sys.stderr, flush=True)
+                if args.once:
+                    return 0
+                time.sleep(15)
         elif args.command == 'status':
             seat = args.seat or current_seat(os.getcwd())
             if not seat:
                 raise ValueError('当前目录无法解析席位，请指定 --seat')
             result = request('snapshot', {'seat': seat}, remote=remote_machine())
         elif args.command == 'ack':
-            result = request('ack', dict(event_id=args.event_id, session=args.session,
-                                         seat=args.seat or current_seat(os.getcwd(), args.session)), remote=remote_machine())
+            payload = dict(event_id=args.event_id, session=args.session,
+                           seat=args.seat or current_seat(os.getcwd(), args.session))
+            if remote_machine():
+                local = request('board-mail', {'owner': args.session}) if valid_owner(args.session) else []
+                result = request('ack', payload, remote=not any(row['id'] == args.event_id for row in local))
+            else:
+                result = request('ack', payload)
         else:
             parser.error('需要 status 或 ack')
         print(json.dumps(result, ensure_ascii=False))
@@ -420,7 +656,7 @@ def main():
 if __name__ == '__main__':
     # listen is intentionally persistent; all one-shot mailbox operations
     # have an outer wall-clock limit beyond SQLite/SSH's individual limits.
-    if sys.argv[1:2] == ['listen'] and '--once' not in sys.argv[1:]:
+    if sys.argv[1:2] in (['listen'], ['dispatch-mail']) and '--once' not in sys.argv[1:]:
         sys.exit(main())
     try:
         limit = timeout_seconds('FLEET_WATCH_TIMEOUT_SECONDS', '95')

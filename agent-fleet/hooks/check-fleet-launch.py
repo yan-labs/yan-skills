@@ -17,7 +17,7 @@ FORM = '用 Bash 的 run_in_background 启动 fleet，移除 nohup、setsid、di
 REMINDER = (
     '【15 分钟巡检】本会话还没有 15 分钟巡检。请挂一条 CronCreate：'
     'cron 为 7,22,37,52 * * * *，提示词以「【15 分钟巡检】」开头，'
-    '查看在途单是否已终态、有没有未答 ask、有没有卡住。'
+    '先跑 fleet ls，处置自己名下的待回复与待验收，发现他人搁置就唤醒归属会话；再查本线超时提问。'
     '这只在本会话第一次允许执行的 fleet-go new 时提醒一次。'
 )
 QUOTA_RE = re.compile(

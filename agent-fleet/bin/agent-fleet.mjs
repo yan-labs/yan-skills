@@ -1,10 +1,15 @@
 #!/usr/bin/env node
+import { ownerName } from '../src/dispatch-board.mjs';
+import { boardCli } from '../src/board-cli.mjs';
+import { asksCli } from '../src/asks-cli.mjs';
+import { duration } from '../src/duration.mjs';
+import { lineName } from '../src/run-line.mjs';
 import { HANDOFF_PROMPT } from '../src/failure-signal.mjs';
 import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
-import { pendingRows, pendingFor, createPendingReader, repliedAskIds, reviewRecords as requestRecords } from '../src/requests.mjs';
+import { pendingFor, createPendingReader, repliedAskIds, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, stopJobsForRun, listOrphanJobs, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
@@ -50,7 +55,7 @@ import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
-import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState } from '../src/detach.mjs';
+import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState, waitDispatches, formatDispatchWake } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
@@ -68,8 +73,13 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
   fleet run-many --config batch.json | status | tail [--follow]
+  fleet ls [--owner 会话] [--line 业务线] [--disposition 状态] [--sort duration]
+  fleet close <编号> --accepted|--archived 原因|--superseded-by 新单
+  fleet claim <编号...>|--unknown [--takeover 原因]  | fleet wake [--owner 会话]
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
+  fleet wait --owner <会话> --follow            监听归属会话名下所有单
+  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
@@ -1077,9 +1087,11 @@ async function main() {
         } else console.log(JSON.stringify(deferredMessages(), null, 2));
         break;
       }
+      case 'ls': case 'close': case 'claim': case 'wake': case 'heartbeat': case 'listening':
+        await boardCli(command, rest);
+        break;
       case 'asks': {
-        const rows = pendingRows();
-        console.log(JSON.stringify(rows, null, 2));
+        asksCli(rest);
         break;
       }
       case 'review-request':
@@ -1110,6 +1122,29 @@ async function main() {
       }
       case 'wait': {
         const { flags, positionals } = splitShortArgs(rest);
+        if (rest.some(arg => /^--(?:line|owner)(?:=|$)/.test(arg))) {
+          const line = lineName(flags.line);
+          const owner = ownerName(flags.owner);
+          if ((!line && !owner) || (line && owner) || (owner && !flags.follow) || positionals.length || flags.any ||
+              (rest.includes('--timeout') && !flags.timeout)) {
+            throw new Error('用法: fleet wait --line <业务线> 或 fleet wait --owner <会话> --follow [--timeout 秒] [--local]');
+          }
+          const event = await waitDispatches({ line, owner, timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
+            local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
+          console.log(JSON.stringify(event));
+          for (const item of event.events) {
+            const label = `${item.name}，编号 ${item.id}，报告 ${item.reportPath || '未登记'}`;
+            if (item.event === 'pending') {
+              process.stderr.write(`[agent-fleet] ${label}，待回复。\n`);
+              process.stderr.write(formatDispatchWake(item.runId, item.signals, event.rehang));
+            } else if (item.event === 'terminal-ask') {
+              process.stderr.write(`[agent-fleet] ${label}，终态前提问 ${item.signals[0].id}，随报告验收。\n`);
+            } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
+          }
+          process.stderr.write(`重挂监听：${event.rehang}\n`);
+          process.exitCode = event.event === 'timeout' ? 1 : 0;
+          break;
+        }
         if (!positionals[0]) throw new Error('用法: fleet wait <runId|latest> [--timeout 秒]');
         if (flags.any) {
           const miniPy = fileURLToPath(new URL('../src/mini.py', import.meta.url));
@@ -1170,6 +1205,8 @@ async function main() {
               watchPath(join(runsDir(), `${id}.asks`));
               const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
               const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
+              const state = detachedState(rec, { cmdCache, verifyTtlMs });
+              if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); return; } continue; }
               const pendingAll = pendingFor(id);
               const pending = pendingAll.filter(a => !seen.has(a.id) && !replied.get(id)?.has(a.id));
               if (pending.length) { for (const a of pending) seen.add(a.id); saveCursor(); console.log(JSON.stringify({ runId: id, event: 'pending', signals: pending.map(a => ({...a, ageMs: Date.now() - Date.parse(a.at)})) })); return; }
@@ -1177,8 +1214,7 @@ async function main() {
                 notedResume.add(id);
                 process.stderr.write(`[agent-fleet] ${id} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。\n`);
               }
-              const state = detachedState(rec, { cmdCache, verifyTtlMs });
-              if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); return; } }
+
             }
             if (flags.timeout && Date.now() - start >= Number(flags.timeout) * 1000) { process.exitCode = 1; return; }
             let waitMs = 2000;

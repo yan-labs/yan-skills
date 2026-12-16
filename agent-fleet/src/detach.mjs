@@ -6,6 +6,9 @@ import { liveChildren } from './manager-guard.mjs';
 import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { pendingFor, repliedAskIds } from './requests.mjs';
+import { publishDispatchEvent } from './dispatch-notice.mjs';
+import { boardStore, dispatchBoard, ownerName, taskOwner } from './dispatch-board.mjs';
+import { briefMetadata, lineName, runLine } from './run-line.mjs';
 import { health } from './health.mjs';
 import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
@@ -30,7 +33,7 @@ import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasR
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
 export const statePath = (id) => join(runsDir(), `${id}.json`);
-export function writeState(rec) {
+export function writeState(rec, { notice = true } = {}) {
   if (!rec.dispatchRejected && !['running', 'queued', 'parked', 'waiting'].includes(rec.status) && fillReport(rec.reportPath, rec.resultPath)) {
     if (rec.brief && !Array.isArray(rec.brief)) rec.brief.reportBackfilled = true;
     if (rec.output !== undefined) {
@@ -42,6 +45,7 @@ export function writeState(rec) {
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`);
   renameSync(tmp, path);
+  if (notice) publishDispatchEvent(rec, 'terminal');
   recordRun(rec); // 到终态才会写账本一行;内部吞掉所有错误,不影响任务
 }
 export function readState(id, { includeArchive = false } = {}) {
@@ -170,7 +174,13 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
     resultPath: `${base}.result.md`, logPath: `${base}.log` };
   rec.dispatchSession = dispatchSession();
   rec.waiterTrackingStartedAt = Date.now();
-  rec.watchLine = process.env.FLEET_LINE || null;
+  const meta = briefMetadata(rec);
+  rec.line = lineName(process.env.FLEET_LINE) || runLine(rec, meta);
+  rec.watchLine = rec.line === 'unknown' ? null : rec.line;
+  const previous = resumedFrom && readState(resumedFrom, { includeArchive: true });
+  rec.dispatchOwner = ownerName(previous?.dispatchOwner) || ownerName(previous?.dispatchSession)
+    || (meta?.dispatch_owner !== 'unknown' ? ownerName(meta?.dispatch_owner) : undefined) || (taskOwner() !== 'unknown' ? taskOwner() : ownerName(rec.dispatchSession)) || 'unknown';
+
   rec.watchSeat = watchRequest('bind', { run: runId, ...watchBinding(rec) });
   // 任务参数只经 IPC 传递，避免把 prompt 或认证参数留在进程命令行/状态文件。
   const fd = openSync(rec.logPath, 'a');
@@ -248,7 +258,25 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
     }, 1500);
     guard.unref();
   }
-  if (noWait) console.log(`runId: ${runId}\nstatus: ${statePath(runId)}\nresult: ${rec.resultPath}\nlog: ${rec.logPath}`);
+  if (rec.dispatchOwner !== 'unknown') {
+    try {
+      const actor = taskOwner();
+      if (actor === rec.dispatchOwner) boardStore('board-heartbeat', { owner: actor });
+      if (actor !== 'unknown' && (meta?.rework_task_id || meta?.rework_brief)) {
+        const old = dispatchBoard().find(row => row.id !== rec.taskId &&
+          (meta.rework_task_id ? row.id === meta.rework_task_id : row.briefPath === meta.rework_brief));
+        if (old && !old.endedAt && old.owner === actor) {
+          boardStore('board-update', { actor, tasks: [old], mode: 'superseded', successor: rec.taskId || runId });
+        }
+      }
+    } catch (error) {
+      console.error(`[agent-fleet] 派单 ${runId} 已接收，处置记录更新失败：${redactEvidence(error.message)}`);
+    }
+  }
+  if (noWait) {
+    console.log(`runId: ${runId}\nstatus: ${statePath(runId)}\nresult: ${rec.resultPath}\nlog: ${rec.logPath}`);
+    console.error(`重挂监听：${dispatchRehang(rec, runId)}`);
+  }
   return runId;
 }
 
@@ -315,7 +343,7 @@ export async function supervise(cli) {
   }
   rec = { ...payload.rec, pid: process.pid, command: processCommand(process.pid) };
   process.env.FLEET_SLOT_RUN_ID = rec.runId;
-  const beat = () => { rec.heartbeatAt = new Date().toISOString(); writeState(rec); };
+  const beat = () => { rec.heartbeatAt = new Date().toISOString(); writeState(rec, { notice: false }); };
   try {
     await admitTask(rec, () => beat(), { autoSource: process.env.FLEET_AUTO_FALLBACK_SOURCE });
   } catch (err) {
@@ -710,6 +738,7 @@ export async function supervise(cli) {
         handoff.unref();
       } finally { closeSync(fallbackLog); }
     }
+    publishDispatchEvent(rec, 'terminal');
     appendFileSync(rec.logPath, `[agent-fleet] done ${rec.status === 'done' ? 'ok' : 'error'}\n`);
     if (process.connected) process.disconnect();
   }
@@ -791,7 +820,81 @@ function createFileWakeSet() {
   };
 }
 
-export function formatDispatchWake(runId, signals) {
+// The directory watch catches asks and runs created after attachment. Scan
+// again on a timer for filesystems that coalesce events or drop the watch.
+export async function waitDispatches({ line, owner, timeout, local = false, quiet = false }) {
+  const root = runsDir();
+  mkdirSync(root, { recursive: true });
+  const wakeSet = createFileWakeSet();
+  const started = Date.now();
+  const deadline = timeout === undefined ? Infinity : started + timeout;
+  const scope = line ? `--line ${line}` : `--owner ${owner} --follow`;
+  const cursorScope = JSON.stringify([taskOwner(), scope]);
+  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}`;
+  const waiter = taskOwner();
+  const ownsListener = owner && owner === waiter;
+  const nextHeartbeat = new Map();
+  const requestedStart = Number(process.env.FLEET_WAIT_SINCE);
+  const since = boardStore('board-wait-cursor', { scope: cursorScope, since: requestedStart > 0 ? requestedStart : started - 60000 });
+  const resume = await releaseParentSlot();
+  let first = true;
+  let renewAt = 0;
+  let readyToReturn = false;
+  try {
+    wakeSet.watchOne(root);
+    while (true) {
+      if (ownsListener && Date.now() >= renewAt) {
+        boardStore('board-listening', { owner, pid: process.pid });
+        renewAt = Date.now() + 5000;
+      }
+      const rows = dispatchBoard({ line, owner, archives: false });
+      const candidates = new Map();
+      for (const row of rows) {
+        if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
+          heartbeatWaiter(row.runId, dispatchSession());
+          nextHeartbeat.set(row.runId, Date.now() + 60000);
+        }
+        const common = { id: row.id, runId: row.runId, line: row.line, owner: row.owner, name: row.name, reportPath: row.reportPath };
+        for (const ask of row.unanswered) {
+          candidates.set(`ask:${row.runId}:${ask.id}`, { ...common, event: 'pending', signals: [ask] });
+        }
+        if (row.disposition === 'awaiting-acceptance' && Date.parse(row.phaseAt) >= since) {
+          for (const ask of row.asks) {
+            if (ask.runId === row.runId && !ask.replied && Date.parse(ask.at) >= since)
+              candidates.set(`ask:${row.runId}:${ask.id}`, { ...common, event: 'terminal-ask', signals: [ask] });
+          }
+          candidates.set(`terminal:${row.runId}`, { ...common, event: 'terminal', status: row.executionStatus,
+            disposition: row.disposition, lastAsk: row.lastAsk });
+        }
+      }
+      if (candidates.size && !readyToReturn) {
+        // One short collection window gathers near-simultaneous writes before
+        // committing the cursor for this batch of notifications.
+        await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
+        readyToReturn = true;
+        continue;
+      }
+      if (candidates.size) {
+        const seen = boardStore('board-wait-cursor', { scope: cursorScope, since, events: [...candidates.keys()] });
+        const events = seen.map(key => candidates.get(key));
+        if (events.length) return { ...events[0], events, rehang };
+      }
+      if (first && !quiet) process.stderr.write(`[agent-fleet] 正在监听 ${scope}，包含之后新派的单。\n`);
+      first = false;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang };
+      await wakeSet.wait(Math.min(2000, remaining));
+    }
+  } finally {
+    wakeSet.close();
+    try {
+      if (ownsListener) boardStore('board-listening', { owner, pid: process.pid, stop: true });
+    } finally { await resume(); }
+  }
+}
+
+
+export function formatDispatchWake(runId, signals, rehang = `fleet wait --any ${runId}`) {
   const lines = [];
   for (const ask of signals) {
     const kind = ask.kind || 'ask';
@@ -799,13 +902,21 @@ export function formatDispatchWake(runId, signals) {
     lines.push(`[agent-fleet] 未答 ${kind} runId=${runId} askId=${ask.id}${text ? ' ' + text : ''}`);
     lines.push(`回复：fleet say ${runId} "<答复>" --ask ${ask.id}`);
   }
-  lines.push('本单仍在运行。答复后重挂（run_in_background:true）：');
-  lines.push(`fleet wait --any ${runId}`);
+  lines.push('答复后重挂监听（run_in_background:true）：');
+  lines.push(rehang);
   return `${lines.join('\n')}\n`;
 }
 
+function dispatchRehang(rec, runId) {
+  const owner = ownerName(rec?.dispatchOwner);
+  if (owner && owner !== 'unknown') return `fleet wait --owner ${owner} --follow`;
+  const line = runLine(rec);
+  return line === 'unknown' ? `fleet wait --any ${runId}` : `fleet wait --line ${line}`;
+}
+
 export function formatDispatchDone(runId) {
-  return `本单已结束，无需再挂监听。runId=${runId}\n`;
+  const state = readState(runId, { includeArchive: true });
+  return `执行已结束，待验收。runId=${runId}，报告 ${state?.reportPath || state?.resultPath || '未登记'}\n重挂监听：${dispatchRehang(state, runId)}\n`;
 }
 
 /** 自动换线和排队改道设 FLEET_NO_WAKE_ON_ASK=1，避免未答信号被写成新单终态。 */
@@ -819,7 +930,7 @@ export async function finishLaunchWait(runId, { quiet = false, wakeOnAsk = false
   if (!wakeOnAsk) return waitDetached(runId, { originalOutput: true, quiet });
   const hit = await waitUntilUnansweredOrTerminal(runId);
   if (hit.event === 'pending') {
-    process.stdout.write(formatDispatchWake(runId, hit.signals));
+    process.stdout.write(formatDispatchWake(runId, hit.signals, dispatchRehang(readState(runId, { includeArchive: true }), runId)));
     return 0;
   }
   const code = await waitDetached(runId, { originalOutput: true, quiet });
@@ -844,6 +955,8 @@ export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {})
       if (existsSync(asksPath)) wakeSet.watchOne(asksPath);
       const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
       const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
+      const state = detachedState(rec, { cmdCache, verifyTtlMs });
+      if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) return { event: 'terminal', runId: id, status: state };
       const replied = repliedAskIds().get(id);
       const pending = pendingFor(id);
       const unanswered = pending.filter(a => !replied?.has(a.id));
@@ -852,8 +965,6 @@ export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {})
         notedResume = true;
         process.stderr.write(`[agent-fleet] ${id} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。\n`);
       }
-      const state = detachedState(rec, { cmdCache, verifyTtlMs });
-      if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) return { event: 'terminal', runId: id, status: state };
       if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) return { event: 'timeout', runId: id };
       let waitMs = 500;
       if (timeout !== undefined) {

@@ -112,7 +112,7 @@ BUILTIN_SCENES = {
     'snapshot-patrol': (
         {'description': '核查全部在途线路，一轮完成', 'keywords': [], 'auth': 'review', 'action': '只读',
          'acceptance': ['每单一行决定与证据']},
-        '以 `fleet status --running`、`fleet-go patrol`、`fleet asks --pending` 逐单查日志/park/信号/实测进度，每单一行决定（不动/插话/要求写快照/建议评审团/停止/交主会话）。执行动作须有正文授权；只读模式下仅允许查状态、写本单报告/交接文件、临时目录及在正文授权时追加一行状态至 `.agent-fleet/patrol-status.md`，不得未经正文授权执行停单/插话/清理。\n'
+        '先用 `fleet ls` 查看全部会话的派单与归属，再用 `fleet asks --pending --line <业务线> --older-than 15m` 核本线提问。按运维细则唤醒或接手超时单，逐单查日志、挂起原因与实际进度，每单一行决定（不动/插话/要求写快照/建议评审团/停止/交主会话）。执行动作须有正文授权；只读模式下仅允许查状态、写本单报告/交接文件、临时目录及在正文授权时追加一行状态至 `.agent-fleet/patrol-status.md`，不得未经正文授权执行停单/插话/清理。\n'
         '## 巡检自己的许愿目标\n停滞处理 ≤15m、空等趋近 0、三小时上限按扣除 park 的实际工作时长计算（有效等待不催停，按检查点重派）、对照每条线的许愿目标核基线与前后实测。\n'
         '## 自己处理和必须升级的\n正文授权内处理停滞催办与清理；必须升级，不自己拍板：未答 `[CHALLENGE]`、目标或授权变更交主会话。状态追加 `.agent-fleet/patrol-status.md`（需正文授权），回复以「需要裁定：」或「无需裁定：」开头。',
     ),
@@ -872,7 +872,6 @@ def recorded_worktree(meta):
     if len(candidates) != 1:
         return None, None
     target = candidates.pop()
-    meta['dispatch_session'] = watch_store['dispatch_session']()
     location = meta.get('on') or 'mini'
     convert = mini.remote_path if location == 'mini' else str
     return {'repo': convert(obj['repo']), 'path': convert(str(target)), 'base': None,
@@ -1634,6 +1633,9 @@ def launch(meta, resume_id=None):
         cmd = command(meta)
     # Relaunch follows its recorded line; pre-line legacy briefs can inherit the current seat's line.
     meta['watchLine'] = meta.get('watchLine') or os.environ.get('FLEET_LINE', '').strip() or None
+    meta['line'] = meta['watchLine'] or 'unknown'
+    meta['dispatch_session'] = meta.get('dispatch_session') or watch_store['dispatch_session']()
+    meta['dispatch_owner'] = meta.get('dispatch_owner') or mini.dispatch_owner() or 'unknown'
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
@@ -4540,9 +4542,14 @@ def new(args, prepare=False):
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull):
         meta['first_attempt_id'] = args.attempt_id
-    meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or '').strip() or None
+    meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or ((rework or {}).get('meta') or {}).get('watchLine') or '').strip() or None
+    if meta['watchLine'] and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', meta['watchLine']):
+        raise ValueError('--line 只接受字母、数字、点、下划线和连字符。')
+    meta['line'] = meta['watchLine'] or 'unknown'
     if rework:
         meta['rework_of'] = rework['name']
+        meta['rework_task_id'] = rework['meta'].get('task_id')
+        meta['rework_brief'] = str(rework['path'])
     if getattr(args, 'adopt', None):
         adopt_runs = [item.strip() for item in args.adopt.split(',') if item.strip()]
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
@@ -4558,7 +4565,7 @@ def new(args, prepare=False):
         if temporary_cwd:
             print('提示：只读任务未指定仓库，将在空的临时工作目录运行。', file=sys.stderr)
         if not meta['watchLine']:
-            print('提示：未指定 --line / FLEET_LINE，本单 watchLine 为空；巡检需按锚核归属。', file=sys.stderr)
+            print('提示：未指定 --line / FLEET_LINE，本单业务线为 unknown；巡检需按锚核归属。', file=sys.stderr)
     if project:
         meta['project'] = str(project)
     if scenes:
@@ -4654,6 +4661,21 @@ def new(args, prepare=False):
         dispatch_gate(args, 'lint', lambda: launch(meta), category='preflight')
 
 
+def report_ask_status(line):
+    try:
+        result = subprocess.run([str(Path(__file__).resolve().parents[1] / 'bin/fleet'), 'asks',
+                                 '--pending', '--line', line, '--json'],
+                                capture_output=True, text=True, timeout=12, check=True)
+        rows = json.loads(result.stdout)
+        age = max((row['ageMs'] for row in rows), default=0)
+        minutes = int(age // 60000)
+        elapsed = f'{minutes // 60}h{minutes % 60:02d}m' if minutes >= 60 else f'{minutes}m'
+        mark = '⚠ 超过 30 分钟｜' if minutes >= 30 else ''
+        print(f'{mark}业务线 {line}｜未答提问 {len(rows)} 条｜最久挂起 {elapsed}', flush=True)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        print(f'业务线 {line}｜未答提问统计暂不可用', flush=True)
+
+
 def batch(args, parser):
     entries = json.loads(Path(args.manifest).read_text())
     if not isinstance(entries, list) or not entries:
@@ -4667,6 +4689,9 @@ def batch(args, parser):
             raise ValueError('batch 任务名无效。')
         if item.dry_run or item.no_launch or not item.body or item.body == '-':
             raise ValueError('batch 每项须提供 --body 文件，不使用 stdin、--dry-run 或 --no-launch。')
+        resolve_on_mini_location(item, notify=False)
+        if args.follow and item.no_wait:
+            raise ValueError('监听批次由外层统一控制 --no-wait。')
         text, meta = new(item, prepare=True)
         jobs.append((item, text, meta))
     names = [item.name for item, _, _ in jobs]
@@ -4707,19 +4732,69 @@ def batch(args, parser):
             if overlaps[i, j] and not (follows(left, right['name']) or follows(right, left['name'])):
                 raise ValueError('batch 可写路径重叠；请用 --after 明确串行。')
     if args.dry_run: return
-    for item, _, _ in jobs:
+    owner = mini.dispatch_owner()
+    if args.follow and not owner:
+        raise ValueError('批量监听需要会话标识，可在当前会话设置 FLEET_OWNER 后派单。')
+    for item, _, meta in jobs:
         item.no_launch = True
+        item.task_id = meta['task_id']
         new(item)
-    pending = list(jobs)
+    specs = [meta for _, _, meta in jobs]
+    if not (args.follow or args.no_wait):
+        run_batch(specs)
+        return
+
+    since = int(time.time() * 1000)
+    fleet = str(Path(__file__).resolve().parents[1] / 'bin/fleet')
+    result = subprocess.run([fleet, 'bg', '--', sys.executable, __file__, '__batch-dispatch',
+                             json.dumps([[m['name'], m.get('after'), m['on'], m.get('local_reason')] for m in specs])],
+                            capture_output=True, text=True, check=True)
+    job = json.loads(result.stdout)
+    wait_cmd = [fleet, 'wait', '--owner', owner, '--follow']
+    print(f"批次调度 {job['jobId']}，调度日志 {job['logPath']}", flush=True)
+    if not args.follow:
+        print(f'重挂监听：fleet wait --owner {owner} --follow' if owner else '重挂监听：fleet wait --line <业务线>')
+        return
+    env = {**os.environ, 'FLEET_WAIT_SINCE': str(since)}
+    status = Path(job['logPath']).with_suffix('.json')
+    with subprocess.Popen(wait_cmd, env=env) as listener:
+        try:
+            while True:
+                try:
+                    code = listener.wait(timeout=2)
+                    if code:
+                        raise ValueError('监听已退出，请按输出重挂。')
+                    return
+                except subprocess.TimeoutExpired:
+                    try:
+                        state = json.loads(status.read_text())
+                    except (OSError, ValueError):
+                        continue
+                    if state.get('status') in ('done', 'failed', 'stopped'):
+                        try:
+                            if listener.wait(timeout=8) == 0:
+                                return
+                        except subprocess.TimeoutExpired:
+                            pass
+                        raise ValueError(f"批次已退出但监听没有事件，请核对调度日志 {job['logPath']}")
+        finally:
+            if listener.poll() is None:
+                listener.terminate()
+
+
+def run_batch(specs):
+    pending = list(specs)
+    env = {**os.environ, 'FLEET_NO_WAKE_ON_ASK': '1', 'FLEET_DEFAULT_NO_WAIT': '0'}
     active = {}
     failures = []
     while pending or active:
-        for job in pending[:]:
-            meta = job[2]
+        for meta in pending[:]:
             after = meta.get('after')
-            if after in active or any(j[2]['name'] == after for j in pending): continue
-            active[meta['name']] = subprocess.Popen([sys.executable, __file__, 'relaunch', meta['name'], *(['--on', 'local', '--local-reason', meta['local_reason']] if meta.get('on') == 'local' else [])])
-            pending.remove(job)
+            if after in active or any(item['name'] == after for item in pending):
+                continue
+            location = ['--on', 'local', '--local-reason', meta['local_reason']] if meta['on'] == 'local' else []
+            active[meta['name']] = subprocess.Popen([sys.executable, __file__, 'relaunch', meta['name'], *location], env=env)
+            pending.remove(meta)
         for name, proc in list(active.items()):
             code = proc.poll()
             if code is not None:
@@ -4741,7 +4816,7 @@ def build_parser():
     """解析公开命令入口；状态默认仅保留非终态及最近一小时。"""
     parser = DispatchParser(description='fleet-go：短参数组装标准 brief；前台执行 fleet。')
     sub = parser.add_subparsers(dest='action', required=True)
-    p = sub.add_parser('new')
+    p = sub.add_parser('new', epilog='批量派单：fleet-go new --batch <manifest.json> [--dry-run]')
     p.add_argument('--line', help='巡检方向线名（默认 FLEET_LINE；缺省仅提醒）')
     p.add_argument('--no-ambition', action='store_true', help='保留兼容参数（已取消豁免，仍拼入许愿块并检查前置四步）')
     p.add_argument('--quiet', action='store_true')
@@ -4793,6 +4868,7 @@ def build_parser():
     p = sub.add_parser('batch', help='JSON 数组，每项为 new 的参数数组；先打印重叠矩阵')
     p.add_argument('manifest')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--no-wait', action='store_true')
     p = sub.add_parser('amend')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('--local-reason')
@@ -4890,6 +4966,7 @@ def build_parser():
     p.add_argument('--older-than')
     p = sub.add_parser('status')
     p.add_argument('--all', action='store_true')
+    p.add_argument('--line', default=os.environ.get('FLEET_LINE') or 'unknown')
     p = sub.add_parser('score')
     p.add_argument('--fault-window', action='store_true', help='输出判定和派单的七项指标')
     p.add_argument('--until', help='只统计该日期（YYYY-MM-DD）及以前的账本行')
@@ -5131,7 +5208,11 @@ def main():
     parser = build_parser()
     if any(a == '--kind' or a.startswith('--kind=') for a in sys.argv[1:]):
         raise ValueError('请使用 --to gpt|openai|claude|grok|gemini|gemini-app|jev。')
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    monitored_batch = argv[:2] == ['new', '--batch']
+    args = parser.parse_args(['batch', *argv[2:]] if monitored_batch else argv)
+    if args.action == 'batch':
+        args.follow = monitored_batch and not args.no_wait
     try:
         if getattr(args, 'quiet', False): os.environ['FLEET_WAIT_QUIET'] = '1'
         if args.action in ('new', 'amend', 'relaunch') and getattr(args, 'on', None) == 'mini' and mini.on_mini():
@@ -5227,6 +5308,7 @@ def main():
     elif args.action == 'stats':
         stats(args)
     else:
+        report_ask_status(args.line)
         rows = running(False, status_timeout=float(os.environ.get('FLEET_MINI_STATUS_TIMEOUT', '10')), recent_seconds=None if args.all else 3600)
         # fleet status 只返回最近 24 小时；补入本地已结束的历史记录。
         folder = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', Path.home() / '.agent-fleet/runs'))
@@ -5311,7 +5393,11 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        if sys.argv[1:2] == ['__batch-dispatch']:
+            keys = ('name', 'after', 'on', 'local_reason')
+            run_batch([dict(zip(keys, spec)) for spec in json.loads(sys.argv[2])])
+        else:
+            main()
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         if sys.argv[1:2] == ['new'] and '--dry-run' in sys.argv and not preview_recorded:
             record_rejection(str(uuid.uuid4()), 'lint', 'input', '', error, True)
