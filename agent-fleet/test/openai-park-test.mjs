@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isRecordedProcessAlive } from '../src/pid.mjs';
 
 const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
 const call = promisify(execFile);
@@ -90,6 +91,11 @@ syncBuiltinESMExports();
   t.after(async () => {
     for (const id of ids) if (read(id, 'json')?.status === 'running') await cliRun(['stop', id]).catch(() => {});
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    // The supervisor records terminal notifications after releasing its queue slot.
+    await until(() => ids.every(id => {
+      const state = read(id, 'json');
+      return !isRecordedProcessAlive(state?.pid, state?.command);
+    }), 'supervisor exit');
     rmSync(cwd, { recursive: true, force: true });
     assert.deepEqual(failures, []);
   });
