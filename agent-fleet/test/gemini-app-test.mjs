@@ -42,7 +42,8 @@ try {
   assert.equal(desktopBusy({ model, readonly: true }, [{ model, state: 'running' }]), true);
   assert.equal(desktopBusy({ model }, [{ model: 'agy', state: 'running' }]), false);
   assert.equal(desktopBusy({ model: 'agy' }, [{ model, state: 'running' }]), false);
-  assert.throws(() => verifyMount(tmpdir(), mount, root));
+  assert.throws(() => verifyMount(tmpdir(), mount, root), /任务目录不在/);
+  assert.throws(() => verifyMount(home, { ...mount, connected_folders: [root, join(home, root.split('/').at(-1))] }, root), /同名/);
   assert.throws(() => verifyMount(root, { ...mount, connected_folders: [tmpdir()] }, root));
   assert.equal(verifyMount(home, { ...mount, mount_dir: home, connected_folders: [root, home] }, root), realpathSync(root));
   for (const failAt of ['select', 'read']) {
@@ -179,6 +180,15 @@ else:
   assert(previewRead.stderr.includes('--cwd ' + planned), previewRead.stderr);
   assert(previewRead.stderr.includes(git(outside, 'rev-parse', 'HEAD')));
   assert(!existsSync(planned));
+  // Research can inherit its project from cwd and have no repository entry.
+  mkdirSync(join(outside, '.agent-fleet'));
+  const research = spawnSync(join(import.meta.dirname, '../bin/fleet-go'), [
+    'new', 'web-research', '--to', 'gemini-app', '--auth', 'readonly-web',
+    '--action', '调研', '--goal', '核对公开资料', '--body', '-', '--dry-run',
+  ], { cwd: outside, env, encoding: 'utf8', input: '## 验收\n核对公开资料\n' });
+  assert.equal(research.status, 0, research.stderr);
+  assert(research.stderr.includes('--cwd ' + join(parent, '.gemini-worktrees/outside/web-research')), research.stderr);
+  assert(research.stderr.includes('--desktop-revision ' + git(outside, 'rev-parse', 'HEAD')), research.stderr);
   const first = invoke(outside, [...readArgs, '--candidate-sha', sha]);
   assert.equal(first.status, 0, first.stderr);
   const original = JSON.parse(readFileSync(capture));

@@ -785,7 +785,7 @@ def desktop_workspace(meta, location, base):
     previous = meta.pop('desktop_snapshot', None)
     if not repo or (base and base.startswith(('/', '~'))):
         return base
-    if set(meta.get('actions') or []) != {'只读'}:
+    if meta_grants(meta)['project_write']:
         return '' if base is None and (meta.get('object') or {}).get('repo') else base
     if meta.get('worktree'):
         return base

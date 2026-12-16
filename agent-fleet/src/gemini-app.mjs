@@ -81,9 +81,11 @@ export function verifyMount(cwd, info, parent = desktop.parent) {
   if (!info.ok || !info.mount_dir || !info.connected_folders?.includes(parent)) throw new Error('工作区未关联 Gemini 的 macmini 目录。');
   const mount = realpathSync(parent);
   const path = relative(mount, realpathSync(cwd));
-  if (path === '..' || path.startsWith('..' + sep) ||
-      info.connected_folders.filter(p => basename(p) === basename(mount)).length !== 1) {
-    throw new Error('无法唯一确认 Gemini 工作区。');
+  if (path === '..' || path.startsWith('..' + sep)) {
+    throw new Error('任务目录不在 Gemini 已关联的 macmini 下。请通过 fleet-go 为任务准备工作树。');
+  }
+  if (info.connected_folders.filter(p => basename(p) === basename(mount)).length !== 1) {
+    throw new Error('Gemini 已关联多个同名 macmini 目录，无法核对选中的目录。');
   }
   return mount;
 }
