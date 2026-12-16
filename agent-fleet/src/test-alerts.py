@@ -53,6 +53,13 @@ class FleetAlertsTest(unittest.TestCase):
             status.assert_called_once_with(12,"pending")
             self.assertIn("Reopened: status=503",gh.call_args.args[-1])
 
+    def test_release_claims_drops_handling_claimed_and_pr_open(self):
+        issue = {"labels": [{"name": "product:apily"}, {"name": "handling:alert393-x"}, {"name": "triage:claimed"}, {"name": "triage:pr-open"}, {"name": "env:prod"}]}
+        with patch.object(alerts, "api", side_effect=[issue, None]) as api_mock:
+            alerts.release_claims(393)
+            self.assertEqual(api_mock.call_count, 2)
+            self.assertEqual(api_mock.call_args_list[1].args, (alerts.API + "/issues/393", "PATCH", {"labels": ["product:apily", "env:prod"]}))
+
     def test_onboard_uses_and_documents_client_ua(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory:

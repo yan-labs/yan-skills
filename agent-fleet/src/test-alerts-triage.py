@@ -989,6 +989,235 @@ class TriageTest(unittest.TestCase):
         finally:
             T.run_cmd, T.time.sleep = real_run, real_sleep
 
+    # auto-merge / deploy authorization upgrade ------------------
+    def test_dispatch_plan_upgrades_auth_and_deploy_target_by_env_and_product(self):
+        cases = [
+            ("flowus", "prod", "deploy-prod", "fu-prod", "/Users/yan/PROJECT/fu/nextspace"),
+            ("flowus", "staging", "deploy-prod", "fu-prod", "/Users/yan/PROJECT/fu/nextspace"),
+            ("flowus", "test", "deploy-test", "fu-test", "/Users/yan/PROJECT/fu/nextspace"),
+            ("buildin", "prod", "deploy-prod", "bin-prod", "/Users/yan/PROJECT/fu/nextspace"),
+            ("buildin", "staging", "deploy-prod", "bin-prod", "/Users/yan/PROJECT/fu/nextspace"),
+            ("buildin", "test", "deploy-test", "bin-test", "/Users/yan/PROJECT/fu/nextspace"),
+            ("apily", "prod", "deploy-prod", "apily-prod", "/Users/yan/PROJECT/kcsx/macmini/api-platform"),
+            ("apily", "test", "deploy-test", "apily-test", "/Users/yan/PROJECT/kcsx/macmini/api-platform"),
+            ("kollab", "prod", "deploy-prod", "kollab-prod", "/Users/yan/PROJECT/fu/kollab"),
+            ("kollab", "test", "deploy-test", "kollab-test", "/Users/yan/PROJECT/fu/kollab"),
+            ("custom-app", "prod", "deploy-prod", "custom-app-prod", str(T.NEXTSPACE)),
+            ("custom-app", "test", "deploy-test", "custom-app-test", str(T.NEXTSPACE)),
+        ]
+        for idx, (product, env, want_auth, want_target, want_project) in enumerate(cases, start=500):
+            self.hub.add_issue(idx, product=product, env=env, check="CHK-%d" % idx)
+            alert = T.parse_alert(self.hub.issue(idx))
+            plan = T.dispatch_plan("alert%d-chk-1200" % idx, alert)
+            self.assertEqual(plan["auth"], want_auth, (product, env))
+            self.assertEqual(plan["deploy_target"], want_target, (product, env))
+            self.assertEqual(plan["project"], want_project, (product, env))
+            cmd = plan["cmd"]
+            self.assertEqual(cmd[cmd.index("--auth") + 1], want_auth)
+            self.assertEqual(cmd[cmd.index("--deploy-target") + 1], want_target)
+            self.assertEqual(cmd[cmd.index("--project") + 1], want_project)
+            self.assertEqual(cmd[cmd.index("--scene") + 1], "none")
+            self.assertIn("部署", cmd[cmd.index("--action") + 1])
+            self.assertNotIn("local-commit", cmd)
+
+        # Verify fleet_dispatch passes the upgraded command verbatim to run_cmd
+        seen = {}
+        def fake_run(args, input_text=None, timeout=60, env=None):
+            seen["args"] = args
+            seen["input"] = input_text
+            return type("R", (), {"returncode": 0, "stdout": "2026-12-16T03-30-52-249Z-detach-aabbccdd", "stderr": ""})()
+        real_run = T.run_cmd
+        try:
+            T.run_cmd = fake_run
+            alert = T.parse_alert(self.hub.issue(506))  # apily/prod
+            rid = T.fleet_dispatch("alert506-chk-1200", alert, "brief-body", True, False)
+        finally:
+            T.run_cmd = real_run
+        self.assertEqual(rid, "2026-12-16T03-30-52-249Z-detach-aabbccdd")
+        self.assertEqual(seen["args"][seen["args"].index("--auth") + 1], "deploy-prod")
+        self.assertEqual(seen["args"][seen["args"].index("--deploy-target") + 1], "apily-prod")
+        self.assertEqual(seen["args"][seen["args"].index("--project") + 1], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
+
+    def test_triage_runs_with_deploy_auth_do_not_self_block_or_hijack_other_alerts(self):
+        # 1. Active triage run for apily/prod #393 holding deploy-prod (no deploy job yet) must NOT:
+        #    - self-forward when #393 is re-evaluated with force=True
+        #    - hijack another apily/prod alert #394 as "deploy-related"
+        self.write_run(
+            "alert393-billing-reconc-1130", status="running", auth=("deploy-prod",),
+            started="2026-12-13T16:50:00.000Z", repo="/Users/yan/PROJECT/kcsx/macmini/api-platform",
+            question="分诊并处理告警 next-space/alerts#393",
+            brief="部署目标: apily-prod\n## 目标\n分诊 #393\n",
+        )
+        self.hub.add_issue(393, product="apily", env="prod", check="billing/reconcile/daily-probe-error/maas-sol-console")
+        self.hub.add_issue(394, product="apily", env="prod", check="ops/503-spike")
+        out_self = self.go(393, force=True, dry_run=True)
+        self.assertEqual(out_self["kind"], "dispatch")
+        self.assertNotIn("alert393-billing-reconc-1130", out_self["brief"])
+        out_other = self.go(394)
+        self.assertEqual(out_other["kind"], "dispatch")
+        self.assertEqual(self.said, [])
+        self.assertNotIn("triage:deploy-related", self.hub.labels(394))
+
+        # 2. A triage run without a deploy job must NOT create ambiguity against a real deploy run on the same product
+        rid_real = self.write_run(
+            "fu-real-deploy", status="running", auth=("deploy-prod",),
+            started="2026-12-13T16:40:00.000Z", repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="部署目标: fu-prod\n## 目标\nFlowUs 生产发布\n",
+        )
+        self.write_run(
+            "alert310-fu-2102-1645", status="running", auth=("deploy-prod",),
+            started="2026-12-13T16:45:00.000Z", repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="部署目标: fu-prod\n## 目标\n分诊 #310\n",
+        )
+        self.hub.add_issue(311, product="flowus", env="prod", check="custom/generic-alert")
+        out_real = self.go(311, rollouts_fn=lambda p, a: [])
+        self.assertEqual(out_real["kind"], "deploy-forward")
+        self.assertEqual(out_real["runId"], rid_real)
+
+        # 3. A triage run that DID run a real prod deploy job DOES link to another alert on that service,
+        #    while still never self-linking to its own alert number.
+        digest = "sha256:" + "d" * 64
+        rid_triage_dep = self.write_run(
+            "alert320-fu-1006-1610", status="running", auth=("deploy-prod",),
+            started="2026-12-13T16:10:00.000Z", repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="部署目标: fu-prod\n## 目标\n分诊并发布 fe-api 修复\n",
+        )
+        self.write_job(
+            "job-triage-dep", rid_triage_dep,
+            started="2026-12-13T16:40:00.000Z", finished="2026-12-13T16:42:00.000Z",
+            command="bash /tmp/alert320/deploy-prod.sh",
+            log_text='{"image": "reg/online/fe-api@' + digest + '", "workloads": ["fe-api"]}\nkubectl rollout status deployment/fe-api -n online\n',
+        )
+        roll = [{"deployment": "fe-api", "namespace": "online", "at": NOW - dt.timedelta(minutes=18), "digests": [digest]}]
+        self.hub.add_issue(321, product="flowus", env="prod", check="queue-guard/search_poll_lag")
+        owner_321, _, _ = T.deploy_link(T.parse_alert(self.hub.issue(321)), T.read_runs(), roll, NOW)
+        self.assertIsNotNone(owner_321)
+        self.assertEqual(owner_321["run"]["runId"], rid_triage_dep)
+
+        self.hub.add_issue(320, product="flowus", env="prod", check="queue-guard/search_poll_lag")
+        owner_320, cands_320, _ = T.deploy_link(T.parse_alert(self.hub.issue(320)), T.read_runs(), roll, NOW)
+        self.assertFalse(any(c["run"]["runId"] == rid_triage_dep for c in cands_320))
+        if owner_320 is not None:
+            self.assertNotEqual(owner_320["run"]["runId"], rid_triage_dep)
+
+        # 4. Staging alert ignores runs holding only deploy-test
+        self.write_run(
+            "bin-test-only", status="running", auth=("deploy-test",),
+            started="2026-12-13T16:40:00.000Z", repo="/Users/yan/PROJECT/fu/nextspace",
+            brief="部署目标: bin-test\n## 目标\nBuildin test 发布\n",
+        )
+        self.assertEqual(T.fleet_deploy_runs("buildin", "staging", NOW, T.read_runs()), [])
+
+    def test_narrow_list_still_stops_and_money_probe_allows_auto_deploy(self):
+        self.hub.add_issue(
+            395, product="apily", env="prod",
+            check="billing/reconcile/daily-probe-error/maas-sol-console",
+            labels=["product:apily", "env:prod", "severity:warning"],
+            diag="streak=1",
+        )
+        out = self.go(395)
+        self.assertEqual(out["kind"], "dispatch")
+        self.assertEqual(out["auth"], "deploy-prod")
+        self.assertEqual(out["deploy_target"], "apily-prod")
+        brief = self.dispatched[-1]["brief"]
+        self.assertTrue(self.dispatched[-1]["money"])
+        # Money probe/reconcile fixes may auto-merge and deploy, with zero-loss close gate
+        self.assertIn("只要修复不改计费、扣费、余额、退款的业务逻辑与业务数据", brief)
+        self.assertIn("零资金损失", brief)
+        # Narrow list items still strictly stop and tag needs-owner
+        for token in ("窄名单", "改用户被扣多少钱的逻辑", "删数据或生产库写行", "数据库结构迁移", "权限变更", "花钱操作", "needs-owner"):
+            self.assertIn(token, brief)
+        # Takeover comment reflects the new auto-merge + deploy flow rather than stopping at PR
+        taken_comments = [w[2] for w in self.hub.writes if w[0] == "comment" and "<!-- alert-triage:taken:" in w[2]]
+        self.assertEqual(len(taken_comments), 1)
+        self.assertIn("deploy-prod", taken_comments[0])
+        self.assertIn("apily-prod", taken_comments[0])
+        self.assertIn("squash 合入", taken_comments[0])
+        self.assertNotIn("开 PR 后停下等人发布", taken_comments[0])
+
+    def test_pr_open_new_semantics_merged_not_pending_and_reconcile_respects_needs_owner(self):
+        # 1. Merged (+ deployed) PR on an issue carrying stale triage:pr-open is NOT pending:
+        #    label is removed and brief guides verify/close or re-investigate rather than skipping.
+        pr_merged = "https://github.com/next-space/api-platform/pull/90"
+        self.hub.add_issue(
+            396, product="apily", env="prod",
+            check="billing/reconcile/daily-probe-error/maas-sol-console",
+            labels=["severity:warning", "triage:pr-open"],
+            timeline=[self.xref_pr(pr_merged, state="closed", merged_at="2026-12-16T06:00:00Z")],
+        )
+        out = self.go(396, event="reopened")
+        self.assertEqual(out["kind"], "dispatch")
+        self.assertNotIn("triage:pr-open", self.hub.labels(396))
+        brief = self.dispatched[-1]["brief"]
+        self.assertIn("不再算待处理", brief)
+        self.assertIn(pr_merged + "（已合并）", brief)
+        self.assertIn("直接带证据关单", brief)
+
+        # 2. If a triage task tagged needs-owner (e.g. review blocked / deploy failed) and exited failed,
+        #    reconcile releases claim labels without posting a misleading retry comment.
+        self.hub.add_issue(397, product="apily", env="prod", check="ops/deploy-fail")
+        self.go(397)
+        disp = self.state.data["dispatches"][-1]
+        self.hub.add_labels(397, [T.L_OWNER])
+        (self.runs / (disp["runId"] + ".json")).write_text(json.dumps({
+            "runId": disp["runId"], "name": disp["name"], "status": "failed", "startedAt": "2026-12-13T16:00:00Z"
+        }))
+        writes_before = len(self.hub.writes)
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=10))
+        new_comments = [w for w in self.hub.writes[writes_before:] if w[0] == "comment"]
+        self.assertEqual(new_comments, [])
+        self.assertIn(T.L_OWNER, self.hub.labels(397))
+        self.assertNotIn("triage:claimed", self.hub.labels(397))
+        # Subsequent triage stays skipped because needs-owner is set
+        self.assertEqual(self.go(397)["kind"], "skip")
+
+    def test_issue_393_replay_dry_run_brief(self):
+        # Exact replay of next-space/alerts#393 when it first fired at 2026-12-16 11:30 CST
+        self.hub.add_issue(
+            393,
+            product="apily",
+            env="prod",
+            check="billing/reconcile/daily-probe-error/maas-sol-console",
+            gen="1544",
+            occurrences="1",
+            first="2026-12-16T03:30:28Z",
+            last="2026-12-16T03:30:28Z",
+            diag="streak=1",
+            labels=["product:apily", "env:prod", "severity:warning"],
+            comments=[{
+                "user": {"login": "alert-hub-next-space[bot]"},
+                "created_at": "2026-12-16T03:30:36Z",
+                "body": "<!-- alert-hub-triage:1544 -->\n🤖 AI 分诊（未做现场复检）：**真实告警**（`real`）｜严重度：`warning`",
+            }],
+        )
+        out = self.go(393, dry_run=True)
+        self.assertEqual(out["kind"], "dispatch")
+        self.assertTrue(out["dry_run"])
+        self.assertEqual(out["auth"], "deploy-prod")
+        self.assertEqual(out["deploy_target"], "apily-prod")
+        self.assertEqual(out["project"], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
+        brief = out["brief"]
+        for must_have in (
+            "next-space/alerts#393",
+            "deploy-prod",
+            "apily-prod",
+            "另起只读复核",
+            "CI 绿",
+            "squash 合入",
+            "AGENTS.md",
+            ".rankup",
+            "回读确认告警恢复",
+            "零资金损失",
+            "fleet alerts close 393",
+            "项目文档里没写发布方式，停在 PR",
+            "复核不放行或发布失败",
+            "回滚条件",
+        ):
+            self.assertIn(must_have, brief, f"missing expected clause: {must_have}")
+        self.assertNotIn("测试、预发、生产发布不在本单授权内", brief)
+        self.assertNotIn("请独立复核，然后停在 PR", brief)
+        self.assertEqual(self.hub.writes, [])
+
 
 if __name__ == "__main__":
     unittest.main()

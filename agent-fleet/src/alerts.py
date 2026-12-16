@@ -84,10 +84,10 @@ def onboard_product(a):
     print("Example: curl --fail-with-body -X POST "+config["url"]+"/v1/ingest/generic -H 'User-Agent: "+CLIENT_UA+"' -H \"Authorization: Bearer $ALERT_HUB_TOKEN\" -H 'Content-Type: application/json' --data-binary @event.json")
 
 def release_claims(number):
-    """Drop handling:* and triage:claimed labels once the alert is closed (best effort)."""
+    """Drop handling:*, triage:claimed and stale triage:pr-open labels once the alert is closed (best effort)."""
     try:
         labels=[x["name"] for x in api(API+"/issues/"+str(number))["labels"]]
-        stale=[x for x in labels if x.startswith("handling:") or x=="triage:claimed"]
+        stale=[x for x in labels if x.startswith("handling:") or x in ("triage:claimed","triage:pr-open")]
         if stale: api(API+"/issues/"+str(number),"PATCH",{"labels":[x for x in labels if x not in stale]})
     except (subprocess.CalledProcessError,KeyError,TypeError,ValueError,OSError):
         pass
