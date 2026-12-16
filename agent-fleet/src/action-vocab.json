@@ -1,0 +1,14 @@
+{
+  "comment": "动作行的唯一词表：fleet-go.py positive_actions 与 code-continue.mjs positiveActions 共读。只认按「/」分段后、整段或整项完全等于下列别名的正向动作；段里出现否定或条件词时，该段只保留收紧类动作（只读），放行类动作一律不计。判例表见 test/fixtures/action-cases.json，两种语言跑同一份。",
+  "aliases": {
+    "只读": ["只读", "read", "readonly", "read-only"],
+    "改代码": ["改代码", "修改代码", "code", "edit"],
+    "本地提交": ["本地提交", "commit", "local-commit"],
+    "推送": ["推送", "push", "git push"],
+    "部署": ["部署", "发布", "上线", "deploy"],
+    "付费": ["付费", "paid"]
+  },
+  "restrictive": ["只读"],
+  "item_separators": "[、,，;；和\\s]+",
+  "negation": "不|无|非|未|免|禁|勿|别|没|除|暂|缓|需|须|待|另行|如果|如|若|假如|仅当|仅在|才|视情况|批准|同意|确认后|之后|以后|前提|条件|(?<![A-Za-z])(?:no|not|non|never|don'?t|without|unless|if|until|pending|after|once|requires?|needs?|approval|except|skip)(?![A-Za-z])"
+}

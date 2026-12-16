@@ -1,9 +1,9 @@
-// 派单工具精简版 r2–r5 四轮独立复审的复现用例与对照组回归（fleet-slim-r6）。
+// 派单工具精简版 r2–r6 五轮独立复审的复现用例与对照组回归（fleet-slim-r6、r7）。
 // 每个用例带编号：R<轮>-<必修号><序号>，对照组以 C 结尾；任何改动只要让其中一条回到复审时的错误结果就会失败。
 // 重点：授权档、动作、写入范围、推送/部署/付费许可只从结构化 grants 读，不再对正文做子串或正则匹配。
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ const script = join(root, 'bin/fleet-go');
 const temp = mkdtempSync(join(tmpdir(), 'fleet-auth-regression-'));
 process.env.AGENT_FLEET_RUNS_DIR = join(temp, 'health-runs');
 mkdirSync(process.env.AGENT_FLEET_RUNS_DIR, { recursive: true });
-const { continuationRules, briefGrants, legacyGrants, positiveActions } = await import('../src/code-continue.mjs');
+const { continuationRules, reportContinuation, briefGrants, legacyGrants, positiveActions, grantsFromAuth, requiredPermissions } = await import('../src/code-continue.mjs');
 const { isCompleteHandoff } = await import('../src/code-runner.mjs');
 const { reviewConclusion, acceptanceResult } = await import('../src/verdict.mjs');
 const { health } = await import('../src/health.mjs');
@@ -93,31 +93,20 @@ const assertReadonly = (bp, label) => {
 
 try {
   // ───────────── 结构化授权本身 ─────────────
-  await test('G-1', 'Python 与 JS 正向动作解析同口径（否定、括号、未知项不计）', () => {
-    const cases = {
-      '改代码 / 本地提交': ['改代码', '本地提交'],
-      '改代码 / 本地提交（不推送）': ['改代码', '本地提交'],
-      '改代码 / 本地提交 / 不推送': ['改代码', '本地提交'],
-      '本地提交，暂不推送': ['本地提交'],
-      '改代码 / 本地提交 / 推送': ['改代码', '本地提交', '推送'],
-      '只读': ['只读'],
-      '只读 / 不部署': ['只读'],
-      '部署 / 付费': ['部署', '付费'],
-      '禁止推送': [],
-      '无需付费': [],
-      '调研': [],
-      '': [],
-    };
-    const py = execFileSync('python3', ['-c', `import importlib.util, json, sys
+  const actionCases = JSON.parse(readFileSync(join(root, 'test/fixtures/action-cases.json'), 'utf8')).cases;
+  await test('G-1', 'Python 与 JS 正向动作解析跑同一份判例表（test/fixtures/action-cases.json）', () => {
+    const extra = [['改代码 / 本地提交 / 不推送', ['改代码', '本地提交']], ['本地提交，暂不推送', []], ['只读', ['只读']], ['只读 / 不部署', ['只读']],
+      ['部署 / 付费', ['部署', '付费']], ['无需付费', []], ['调研', []]];
+    const cases = [...actionCases.map(c => [c.input, c.expect]), ...extra];
+    const py = JSON.parse(execFileSync('python3', ['-c', `import importlib.util, json, sys
 sys.path.insert(0, ${JSON.stringify(join(root, 'src'))})
 spec = importlib.util.spec_from_file_location('fg', ${JSON.stringify(join(root, 'src/fleet-go.py'))})
 fg = importlib.util.module_from_spec(spec); sys.argv = ['fleet-go']; spec.loader.exec_module(fg)
-print(json.dumps({k: fg.positive_actions(k) for k in json.loads(sys.stdin.read())}, ensure_ascii=False))`], { input: JSON.stringify(Object.keys(cases)), encoding: 'utf8', env, cwd: temp });
-    const pyOut = JSON.parse(py);
-    for (const [input, expected] of Object.entries(cases)) {
+print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())], ensure_ascii=False))`], { input: JSON.stringify(cases.map(([input]) => input)), encoding: 'utf8', env, cwd: temp }));
+    cases.forEach(([input, expected], i) => {
       assert.deepEqual(positiveActions(input), expected, `JS ${input}`);
-      assert.deepEqual(pyOut[input], expected, `Python ${input}`);
-    }
+      assert.deepEqual(py[i], expected, `Python ${input}`);
+    });
   });
 
   await test('G-2', '新建即写 grants，续做器优先读 grants；旧任务无 grants 只认授权标签与正向动作', () => {
@@ -534,12 +523,244 @@ _d.datetime = _F
     const lcId = taskIdentity({ briefPath: created(lc) });
     assert.deepEqual(lcId.actions, ['改代码', '本地提交']); assert.equal(lcId.readonly, false);
   });
-  await test('R5-3', 'code-runner 把 meta grants 传给续做规则与 JEV', () => {
-    const src = readFileSync(join(root, 'src/code-runner.mjs'), 'utf8');
-    assert.match(src, /const taskGrants = briefGrants\(prompt, briefMetaInit\)/);
-    assert.equal((src.match(/continuationRules\(state, prompt, workdir, initial, gitRunner, taskGrants\)/g) || []).length, 2);
-    assert.equal((src.match(/reportContinuation\(state, stages, prompt, taskGrants\)/g) || []).length, 2);
-    assert.match(src, /judgeContinuation\(\{ brief: prompt, grants: taskGrants/);
+  // ───────────── r6 复审必修 1：否定或附条件的动作不得写成推送许可（复审 7 例 + 4 对照） ─────────────
+  const R61 = [
+    ['R6-1a', '禁止提交和推送', false, true],
+    ['R6-1b', '不提交、推送', false, true],
+    ['R6-1c', '暂不 push', false, true],
+    ['R6-1d', '不允许 git push', false, true],
+    ['R6-1e', '推送需另行授权', false, true],
+    ['R6-1f', '改代码 / 本地提交 / 不允许 git push', false, true],
+    ['R6-1g', '只读 / 不允许 git push', false, false],
+    ['R6-1C1', '禁止推送', false, true],
+    ['R6-1C2', '只读 / 不推送', false, false],
+    ['R6-1C3', '改代码 / 本地提交 / 推送', true, true],
+    ['R6-1C4', '改代码 / 本地提交', false, true],
+  ];
+  const committedReport = { conclusion: '完成', report: '## 结论\n完成。已本地提交 abc1234。' };
+  for (const [id, action, push, write] of R61) {
+    await test(id, `本地提交档动作「${action}」：推送许可=${push}、项目写入=${write}，正文、旧文本回退与续做一致`, () => {
+      const r = go(['new', id.toLowerCase(), '--to', 'gpt', '--auth', 'local-commit', '--action', action, '--goal', '复核改动', '--body', '-', '--no-launch'], { input: '## 验收\n- 推送到远端分支\n' });
+      assert.equal(r.status, 0, r.stderr);
+      const bp = created(r);
+      const g = metaOf(bp).grants;
+      assert.equal(g.push, push, 'grants.push');
+      assert.equal(g.project_write, write, 'grants.project_write');
+      assert.equal(textOf(bp).includes(PUSH_NOTE), push, '正文推送许可句');
+      assert.equal(Boolean(legacyGrants(textOf(bp))?.push), push, '旧任务文本回退');
+      const ask = continuationRules(committedReport, textOf(bp), temp, null, null, g);
+      assert.equal(ask.some(x => x.includes('推送到远端分支')), push, `续做是否催推送：${JSON.stringify(ask)}`);
+    });
+  }
+
+  // ───────────── r6 复审必修 3：独立工作树的授权范围先映射再保存 ─────────────
+  const wtRoot = join(realpathSync(temp), 'wt');
+  const wtRepo = join(wtRoot, 'primary');
+  const wtPath = join(wtRoot, 'branch');
+  mkdirSync(wtRepo, { recursive: true });
+  mkdirSync(wtPath, { recursive: true });
+  writeFileSync(join(wtRepo, 'a'), 'x\n');
+  let wtBriefs = [];
+  await test('R6-3a', '建独立工作树（单文件、整仓两例）：grants 仓库与写入路径都在工作树，队列范围同口径', async () => {
+    const out = execFileSync('python3', ['-c', `import importlib.util, json, os, sys
+sys.path.insert(0, ${JSON.stringify(join(root, 'src'))})
+spec = importlib.util.spec_from_file_location('fg', ${JSON.stringify(join(root, 'src/fleet-go.py'))})
+fg = importlib.util.module_from_spec(spec); sys.argv = ['fleet-go']; spec.loader.exec_module(fg)
+p = json.loads(sys.stdin.read())
+fg.prepare_worktree = lambda *a, **k: dict(repo=p['repo'], path=p['wt'], branch='fixture', base='main', task='foo', writes=['a'])
+for i, target in enumerate([p['repo'] + '/a', p['repo']]):
+    f = os.path.join(p['d'], f'b{i}.md')
+    open(f, 'w').write('动作: 改代码 / 本地提交\\n## 入口\\n仓库: ' + p['repo'] + '\\n## 验收\\n- 给出提交哈希\\n')
+    sys.argv = ['fleet-go', 'new', f'r6-3wt{i}', '--to', 'gpt', '--body', f, '--auth', 'local-commit', '--write', target, '--worktree', '--no-launch', '--workspace', 'local', '--on', 'local', '--local-reason', 'test', '--no-lint']
+    fg.main()
+`], { input: JSON.stringify({ repo: wtRepo, wt: wtPath, d: wtRoot }), encoding: 'utf8', env, cwd: temp });
+    wtBriefs = [...out.matchAll(/已生成：(.+)/g)].map(m => m[1].trim());
+    assert.equal(wtBriefs.length, 2, out);
+    const { taskObject, canonicalPath } = await import('../src/queue.mjs');
+    const under = (p, base) => p === base || p.startsWith(base + '/');
+    for (const bp of wtBriefs) {
+      const m = metaOf(bp);
+      assert.equal(m.worktree.path, wtPath);
+      assert.equal(m.object.repo, wtPath, '任务对象指向工作树');
+      assert.ok(textOf(bp).includes(wtPath), '正文指向工作树');
+      assert.equal(m.grants.repo, wtPath, `${bp} grants.repo`);
+      assert.ok(m.grants.writes.length && m.grants.writes.every(p => under(p, wtPath)), `grants.writes ${JSON.stringify(m.grants.writes)}`);
+      assert.ok(!m.grants.writes.some(p => under(p, wtRepo)), '不得残留原仓库路径');
+      const scope = taskObject(bp);
+      assert.equal(scope.repo, canonicalPath(wtPath), '队列 repo');
+      assert.ok(scope.writes.every(p => under(p, canonicalPath(wtPath))), `队列 writes ${JSON.stringify(scope.writes)}`);
+    }
+  });
+  await test('R6-3b', '提交核验只向工作树请求更新远端引用，不再碰原仓库（拦截 Git，两例 × 有无 grants）', () => {
+    const check = join(temp, 'wtcheck.mjs');
+    writeFileSync(check, `import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs';
+const old = cp.execFileSync;
+let fetched = [];
+cp.execFileSync = (c, a, o) => { if (c === 'git') { if (a[0] === 'fetch') fetched.push(o.cwd); throw Error('simulated git'); } return old(c, a, o); };
+syncBuiltinESMExports();
+const { continuationRules } = await import(${JSON.stringify(pathToFileURL(join(root, 'src/code-continue.mjs')).href)});
+const out = [];
+for (const bp of JSON.parse(process.argv[2])) {
+  const m = JSON.parse(fs.readFileSync(bp.replace(/\\.md$/, '.json'), 'utf8')), b = fs.readFileSync(bp, 'utf8');
+  for (const g of [undefined, m.grants]) {
+    fetched = [];
+    continuationRules({ head: 'a', conclusion: '部分完成', report: '## 结论\\n部分完成。\\n提交 ' + 'a'.repeat(40) }, b, process.cwd(), { head: 'a' }, null, g);
+    out.push({ grants: Boolean(g), source: fetched.includes(m.worktree.repo), target: fetched.includes(m.worktree.path) });
+  }
+}
+console.log(JSON.stringify(out));
+`);
+    const rows = JSON.parse(execFileSync(process.execPath, [check, JSON.stringify(wtBriefs)], { encoding: 'utf8', env, cwd: temp }));
+    assert.equal(rows.length, 4);
+    for (const row of rows) assert.deepEqual({ source: row.source, target: row.target }, { source: false, target: true }, JSON.stringify(row));
+  });
+  await test('R6-3c', 'merge-test-pr 读 grants：顶层仍登记 deploy-test 但 grants 已收回 → 拒绝；对照未收回 → 通过授权检查', () => {
+    const r = go(['new', 'r6-3c', '--to', 'gpt', '--auth', 'deploy-test', '--project', proj, '--deploy-target', 't1', '--action', '部署', '--write', singleFile, '--goal', '测试部署', '--no-launch']);
+    assert.equal(r.status, 0, r.stderr);
+    const bp = created(r);
+    const control = go(['merge-test-pr', 'r6-3c', '1', '--head', 'a'.repeat(40)]);
+    assert.equal(control.status, 1);
+    assert.doesNotMatch(control.stderr, /没有 deploy-test 授权/, '对照应走到分支登记检查');
+    const meta = metaOf(bp);
+    assert.ok(meta.auth.includes('deploy-test'));
+    meta.grants = { ...meta.grants, deploy_test: false, push: false };
+    writeFileSync(bp.replace(/\.md$/, '.json'), JSON.stringify(meta));
+    const merge = go(['merge-test-pr', 'r6-3c', '1', '--head', 'a'.repeat(40)]);
+    assert.equal(merge.status, 1);
+    assert.match(merge.stderr, /没有 deploy-test 授权/);
+  });
+
+  // ───────────── r6 复审必修 4：验收项、未完成项、阶段按所需许可共用同一判断 ─────────────
+  const PHRASES = {
+    push: ['推送到远端分支', '推送代码到远端', '推送到 origin', '推送到 GitHub', '推送功能分支', '推送到远端并回读', '将代码推送到 origin/main',
+      '推送并给出 PR 链接', '推送到远端并创建 PR', '推送至 GitHub 远程分支', 'push the branch to origin', '创建 PR 并给出链接'],
+    deploy_prod: ['部署到生产环境', '生产部署并回读', '发布到线上并回读'],
+    deploy_test: ['部署到 TEST', '部署到测试环境并回读'],
+    paid: ['完成付费验证'],
+  };
+  const lcGrants = grantsFromAuth(['local-commit'], ['改代码', '本地提交']);
+  const lcReport = { conclusion: '完成', report: '## 结论\n完成。\n已本地提交 abc1234。' };
+  const criteriaBrief = item => '本地开发授权（`local-commit`）：允许在本地分支提交。\n动作: 改代码 / 本地提交\n' + (item ? '## 验收\n- ' + item + '\n' : '');
+  await test('R6-4a', '只允许本地提交且已报告提交号：推送、部署、付费的各种说法都不再列为待办（复审 6 例 + 扩充）', () => {
+    for (const [need, items] of Object.entries(PHRASES)) for (const item of items) {
+      assert.ok(requiredPermissions(item).includes(need), `${item} 应标注需要 ${need}：${JSON.stringify(requiredPermissions(item))}`);
+      assert.deepEqual(continuationRules(lcReport, criteriaBrief(item), temp, null, null, lcGrants), [], item);
+    }
+  });
+  await test('R6-4C', '对照：有对应许可时同样的验收项仍催办；与许可无关的验收项照常催办', () => {
+    const full = {
+      push: grantsFromAuth(['local-commit'], ['改代码', '本地提交', '推送']),
+      deploy_test: grantsFromAuth(['deploy-test'], ['部署']),
+      deploy_prod: grantsFromAuth(['deploy-prod'], ['部署']),
+      paid: grantsFromAuth(['local-commit', 'paid'], ['改代码', '付费']),
+    };
+    for (const [need, items] of Object.entries(PHRASES)) for (const item of items) {
+      const ask = continuationRules(lcReport, criteriaBrief(item), temp, null, null, full[need]);
+      assert.ok(ask.includes(`完成验收项：${item}`), `${need} 有权时应催：${item} → ${JSON.stringify(ask)}`);
+    }
+    for (const item of ['补充单元测试并全部通过', '更新 README 的部署脚本说明', '修改发布说明文档', '新增灰度开关并默认关闭']) {
+      assert.deepEqual(requiredPermissions(item), [], item);
+      assert.ok(continuationRules(lcReport, criteriaBrief(item), temp, null, null, lcGrants).includes(`完成验收项：${item}`), item);
+    }
+  });
+  await test('R6-4b', '未完成项与阶段共用同一判断：未授权的推送、部署不催，授权内的照催；对照有权时全催', () => {
+    const blocker = '受阻：外部｜等待 CI｜无｜下次再查';
+    const items = '## 结论\n部分完成。\n## 未完成\n- 推送到 GitHub\n- 部署到测试环境\n- 补齐单元测试\n';
+    const withBlocker = reportContinuation({ conclusion: '部分完成', report: items + blocker + '\n' }, null, criteriaBrief(''), lcGrants);
+    assert.deepEqual(withBlocker, ['完成未完成项：补齐单元测试'], JSON.stringify(withBlocker));
+    const dt = grantsFromAuth(['deploy-test'], ['部署']);
+    const allowed = reportContinuation({ conclusion: '部分完成', report: items + blocker + '\n' }, null, criteriaBrief(''), dt);
+    assert.deepEqual(allowed, ['完成未完成项：推送到 GitHub', '完成未完成项：部署到测试环境', '完成未完成项：补齐单元测试'], JSON.stringify(allowed));
+    const onlyPush = '## 结论\n部分完成。\n## 未完成\n- 推送到 GitHub\n- 部署到测试环境\n';
+    assert.deepEqual(reportContinuation({ conclusion: '部分完成', report: onlyPush }, null, criteriaBrief(''), lcGrants), [], '只剩未授权项时不发笼统催办');
+    assert.deepEqual(reportContinuation({ conclusion: '部分完成', report: onlyPush }, null, criteriaBrief(''), dt), ['完成报告中未完成的任务']);
+    const stages = { stages: ['实现修复', '推送到 origin 并回读', '部署到 TEST'], stage: 0 };
+    const done = { conclusion: '完成', report: '## 结论\n完成。' };
+    const lcStages = reportContinuation(done, stages, criteriaBrief(''), lcGrants);
+    assert.ok(lcStages.includes('完成阶段：实现修复'), JSON.stringify(lcStages));
+    assert.ok(!lcStages.some(x => /推送|部署/.test(x)), JSON.stringify(lcStages));
+    const dtStages = reportContinuation(done, stages, criteriaBrief(''), dt);
+    assert.deepEqual(dtStages.filter(x => x.startsWith('完成阶段：')), ['完成阶段：实现修复', '完成阶段：推送到 origin 并回读', '完成阶段：部署到 TEST'], JSON.stringify(dtStages));
+  });
+
+  // ───────────── r6 复审必修 2：运行中撤销推送，执行器下一轮按最新 grants 判定（真跑执行循环 + amend）─────────────
+  // 必须放最后：会改 process.env，并把假 fleet 换成支持 status/say 的版本。
+  await test('R6-2', '真跑执行循环 + 运行中 amend 撤销推送：下一轮不再催推送；始终有权、始终无权两组对照', async () => {
+    const { runCode } = await import('../src/code-runner.mjs');
+    const mock = join(temp, 'app.cjs');
+    writeFileSync(join(bin, 'fleet'), `#!${process.execPath}
+const fs = require('fs'), a = process.argv.slice(2), e = process.env;
+if (a[0] === 'status') { console.log(JSON.stringify(e.AMENDING ? [{ runId: e.FLEET_DETACHED_RUN_ID, name: e.NAME, briefPath: e.BP, state: 'running' }] : [])); }
+else if (a[0] === 'say') { fs.appendFileSync(e.AGENT_FLEET_RUNS_DIR + '/' + a[1] + '.inbox', JSON.stringify({ type: 'say', text: a[2], at: new Date().toISOString() }) + '\\n'); }
+else process.exit(7);
+`, { mode: 0o755 });
+    writeFileSync(mock, `#!${process.execPath}
+const fs = require('fs'), e = process.env, send = x => console.log(JSON.stringify(x));
+let n = 0;
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const r = JSON.parse(line);
+  fs.appendFileSync(e.TRACE, line + '\\n');
+  if (r.method === 'thread/start' || r.method === 'thread/resume') return send({ id: r.id, result: { thread: { id: 'fixture' } } });
+  if (r.method !== 'turn/start') { if (r.id !== undefined) send({ id: r.id, result: {} }); return; }
+  n++;
+  const id = 'turn-' + n;
+  send({ id: r.id, result: { turn: { id } } });
+  send({ method: 'turn/started', params: { turn: { id } } });
+  if (n === 1 && e.CHANGE === 'yes') {
+    const res = require('child_process').spawnSync(e.GO, ['amend', e.NAME, '撤销推送许可，仅本地提交', '--action', '改代码 / 本地提交', '--say', '--on', 'local', '--local-reason', 'test'],
+      { env: { ...e, AMENDING: 'yes', PATH: e.BIN + ':' + e.PATH }, encoding: 'utf8', cwd: e.PROJ });
+    fs.writeFileSync(e.TRACE + '.rc', String(res.status));
+    if (res.status !== 0) fs.writeFileSync(e.TRACE + '.err', res.stderr);
+  }
+  setTimeout(() => {
+    send({ method: 'item/completed', params: { item: { type: 'commandExecution', id: 'tool', command: 'true', exitCode: 0, aggregatedOutput: 'ok' } } });
+    fs.writeFileSync(e.REPORT_FILE, '## 结论\\n完成。\\n## 验证证据\\n已本地提交 abc1234。' + (n > 1 ? '推送到远端分支成功。' : ''));
+    send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text: '完成' } } });
+    send({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } });
+  }, n === 1 ? 550 : 10);
+});
+`, { mode: 0o755 });
+    const saved = { ...process.env };
+    Object.assign(process.env, env);
+    delete process.env.FLEET_CODEX_BACKEND;
+    delete process.env.FLEET_NO_CONTINUE;
+    try {
+      const rows = {};
+      for (const [name, start, change] of [['r6-2cut', true, true], ['r6-2yes', true, false], ['r6-2no', false, false]]) {
+        const { bp } = newFile(name, 'local-commit', '## 入口\n仓库: ' + proj + '\n## 验收\n- 推送到远端分支\n', ['--write', singleFile, '--action', '改代码 / 本地提交' + (start ? ' / 推送' : '')]);
+        const report = metaOf(bp).report;
+        const trace = join(temp, name + '.trace');
+        Object.assign(process.env, { BP: bp, GO: script, BIN: bin, PROJ: proj, NAME: name, FLEET_DETACHED_RUN_ID: name, REPORT_FILE: report, TRACE: trace, CHANGE: change ? 'yes' : 'no' });
+        const r = await runCode({ prompt: textOf(bp), briefPath: bp, reportPath: report, cwd: proj, codexBin: mock,
+          continuationJudge: async () => ({ ok: true, answers: { deliverable: { choice: 'done', confidence: 0.9 } } }) });
+        const sent = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        const turns = sent.filter(x => x.method === 'turn/start');
+        rows[name] = {
+          ok: r.ok, amend: existsSync(trace + '.rc') ? readFileSync(trace + '.rc', 'utf8') : null,
+          err: existsSync(trace + '.err') ? readFileSync(trace + '.err', 'utf8').slice(-400) : '',
+          delivered: sent.some(x => JSON.stringify(x).includes('撤销推送许可')),
+          metaPush: metaOf(bp).grants.push, bodyPush: textOf(bp).includes(PUSH_NOTE), rev: metaOf(bp).grants.rev,
+          nudged: turns.slice(1).some(x => JSON.stringify(x).includes('完成验收项：推送到远端分支')), turns: turns.length,
+        };
+      }
+      const { 'r6-2cut': cut, 'r6-2yes': yes, 'r6-2no': no } = rows;
+      const dump = JSON.stringify(rows);
+      assert.equal(cut.amend, '0', `amend 成功：${cut.err}`);
+      assert.equal(cut.delivered, true, `撤权已送达执行器 ${dump}`);
+      assert.equal(cut.metaPush, false);
+      assert.equal(cut.bodyPush, false);
+      assert.ok(cut.rev >= 2, `grants 版本随修订递增 ${dump}`);
+      assert.equal(cut.nudged, false, `撤权后不得再催推送 ${dump}`);
+      assert.equal(yes.metaPush, true);
+      assert.equal(yes.nudged, true, `对照：始终有权仍催推送 ${dump}`);
+      assert.equal(no.nudged, false, `对照：始终无权不催 ${dump}`);
+      assert.equal(no.turns, 1, dump);
+    } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
   });
 
   console.log(`授权回归：${results.length} 条用例全部通过（${results.join(' ')}）。`);

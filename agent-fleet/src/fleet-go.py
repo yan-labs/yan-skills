@@ -295,11 +295,23 @@ def store_grants(meta, action=None, *, review=None):
     review_flag = bool(meta.get('review')) if review is None else bool(review)
     facts = authorization_facts(meta.get('auth') or [], review=review_flag,
                                 action=action_text, deploy_target=meta.get('deploy_target'))
-    obj = meta.get('object') or {}
-    facts['writes'] = list(dict.fromkeys([*(meta.get('writes') or []), *(obj.get('writes') or [])])) if facts['project_write'] else []
-    facts['repo'] = (obj.get('repo') or '') if facts['project_write'] else ''
+    facts.update(grant_scope(meta, facts['project_write']))
+    # 版本号随事实变化递增：执行器每轮按最新版本判定，修订时正文与 grants 一起换代。
+    prev = meta.get('grants') if isinstance(meta.get('grants'), dict) else {}
+    prev_rev = prev.get('rev') if isinstance(prev.get('rev'), int) else 0
+    same = prev and {k: v for k, v in prev.items() if k != 'rev'} == facts
+    facts['rev'] = prev_rev if same and prev_rev else prev_rev + 1
     meta['grants'] = facts
     return facts
+
+
+def grant_scope(meta, project_write):
+    """grants 的仓库与写入范围；建工作树时 rewrite_worktree 先把 meta 的路径映射到工作树，再用本函数重算，保证授权范围与正文一致。"""
+    obj = meta.get('object') or {}
+    if not project_write:
+        return {'writes': [], 'repo': ''}
+    return {'writes': list(dict.fromkeys([*(meta.get('writes') or []), *(obj.get('writes') or [])])),
+            'repo': obj.get('repo') or ''}
 
 
 def meta_grants(meta):
@@ -916,6 +928,12 @@ def rewrite_worktree(text, meta, wt, location):
     text = re.sub(r'^对象: .*$', lambda m: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
     meta['worktree'] = wt
     meta['worktree_location'] = location
+    # 先映射路径、再落授权范围：已有 grants 的仓库与写入路径跟着换到工作树，避免续做核验与队列仍指原仓库。
+    if isinstance(meta.get('grants'), dict):
+        scope = grant_scope(meta, bool(meta['grants'].get('project_write')))
+        if any(meta['grants'].get(k) != v for k, v in scope.items()):
+            meta['grants'].update(scope)
+            meta['grants']['rev'] = int(meta['grants'].get('rev') or 0) + 1
     return text
 
 
@@ -988,31 +1006,36 @@ def parse_actions(value):
     return out
 
 
-ACTION_NEGATION = re.compile(r'不|无|非|未|免|禁|勿|别|没|除|暂缓|no\b|non\b|without|don\'?t|not\b', re.I)
-POSITIVE_ACTION_PATTERNS = (
-    ('只读', re.compile(r'^(?:只读|read|readonly)$', re.I)),
-    ('改代码', re.compile(r'改代码')),
-    ('本地提交', re.compile(r'本地提交')),
-    ('推送', re.compile(r'推送|\bpush\b', re.I)),
-    ('部署', re.compile(r'部署|发布|上线|\bdeploy\b', re.I)),
-    ('付费', re.compile(r'付费|\bpaid\b', re.I)),
-)
+ACTION_VOCAB = json.loads(Path(__file__).with_name('action-vocab.json').read_text())
+ACTION_ALIASES = {alias.lower(): name for name, aliases in ACTION_VOCAB['aliases'].items() for alias in aliases}
+ACTION_RESTRICTIVE = set(ACTION_VOCAB['restrictive'])
+ACTION_ITEM_SPLIT = re.compile(ACTION_VOCAB['item_separators'])
+ACTION_NEGATION = re.compile(ACTION_VOCAB['negation'], re.I)
+
+
+def action_mentions(text):
+    """文本里提到的动作名（按词表别名子串找；拉丁别名要求前后不是字母）。"""
+    lowered = str(text or '').lower()
+    return {name for alias, name in ACTION_ALIASES.items()
+            if (re.search(r'(?<![a-z])' + re.escape(alias) + r'(?![a-z])', lowered) if re.match(r'[a-z]', alias) else alias in lowered)}
 
 
 def positive_actions(value):
-    """动作文本 → 有序的正向动作列表（VALID_ACTIONS 子集）。
-    括号说明不计；整项或关键词之前带否定词（不/无/禁止/暂不…）的项不计；未知项不计。"""
-    text = re.sub(r'[（(].*?[）)]', '', str(value or ''))
+    """动作文本 → 有序的正向动作列表（VALID_ACTIONS 子集），与 code-continue.mjs positiveActions 共用 action-vocab.json 与同一份判例表。
+    按「/」分段；整段或分出的每一项必须完全等于词表别名才算数，「推送功能分支」这类改写不认。
+    段的正文出现否定或条件词，或括号说明里有否定/条件词且没点名别的动作（「推送（需另行授权）」），该段只保留收紧类动作（只读）；
+    括号里否定的是别的动作（「本地提交（不推送）」）时不影响本段。"""
     out = []
-    for part in (p for p in re.split(r'[/、,，;；\s和]+', text.strip()) if p):
-        for name, pattern in POSITIVE_ACTION_PATTERNS:
-            if name == '只读':
-                if pattern.match(part):
-                    out.append(name)
-                continue
-            m = pattern.search(part)
-            if m and not ACTION_NEGATION.search(part[:m.start()]):
-                out.append(name)
+    for segment in str(value or '').split('/'):
+        notes = re.findall(r'[（(](.*?)[）)]', segment)
+        plain = re.sub(r'\s+', ' ', re.sub(r'[（(].*?[）)]', ' ', segment)).strip().lower()
+        if not plain:
+            continue
+        whole = ACTION_ALIASES.get(plain)
+        names = [whole] if whole else [ACTION_ALIASES[item] for item in ACTION_ITEM_SPLIT.split(plain) if item in ACTION_ALIASES]
+        negated = bool(ACTION_NEGATION.search(plain)) or any(
+            ACTION_NEGATION.search(note) and not (action_mentions(note) - set(names)) for note in notes)
+        out.extend(name for name in names if not negated or name in ACTION_RESTRICTIVE)
     return list(dict.fromkeys(out))
 
 
@@ -2804,9 +2827,11 @@ def task_submodule_repos(path, origin):
 def merge_test_pr(args):
     """deploy-test 单合并 PR 的唯一入口：仓库限本单登记的根仓和子模块；合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
     _, meta = locate(args.name)
-    if 'deploy-test' not in (meta.get('auth') or []):
+    # 读结构化授权：修订收回部署（如改成只读）后即不可合并；同时仍要求顶层登记过 deploy-test，不比原口径更宽。
+    facts = meta_grants(meta)
+    if not facts.get('deploy_test') or 'deploy-test' not in (meta.get('auth') or []):
         raise ValueError(f'{args.name} 没有 deploy-test 授权，不能用这条命令合并。')
-    target = meta.get('deploy_target')
+    target = facts.get('deploy_target') or meta.get('deploy_target')
     branch = deploy_merge_branch(target, meta.get('project'))
     if not branch:
         raise ValueError(f'{args.name} 的部署目标 {target} 没有登记可合入的测试分支（只能是 ' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一），不能合并。')
@@ -3162,19 +3187,20 @@ def amend(args):
     if not already_same:
         with history_path.open('a') as hf:
             hf.write(history_entry)
-    path.write_text(original)
-    if not already_same:
-        print(f'已修订：{path}', flush=True)
     action_text = (
         explicit_action
         or normalize_action_value(meta.get('amended_action'))
-        or normalize_action_value(declared_action(path.read_text()))
+        or normalize_action_value(declared_action(original))
         or effective_meta_action(meta)
     )
     if action_text:
         sync_meta_action(meta, original, action_text)
     store_grants(meta, action_text or '')
+    # 先写 grants 再写正文：执行器每轮先读正文再读 grants，看到新正文时授权必已换代。
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+    path.write_text(original)
+    if not already_same:
+        print(f'已修订：{path}', flush=True)
     remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
         if args.say and mini.query(remote).get('status') not in ('running', 'parked', 'waiting', 'abnormal'):
@@ -3186,8 +3212,15 @@ def amend(args):
             relaunch_amended(args.name, on=args.on, local_reason=args.local_reason)
             return
         remote_brief = mini.remote_path(str(path))
-        script = "import base64,json,pathlib,sys\np=json.loads(base64.b64decode(sys.argv[1]))\n" + mini.CANONICAL_SCRIPT + "\npathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))\n"
-        res = mini.call(script, {'path': remote_brief, 'text': mini.rewrite_brief(path.read_text()), 'home': mini.REMOTE_HOME})
+        # 元数据（含 grants）与正文一起同步，且先写元数据；只同步正文会让 Mini 上的执行器继续按旧授权判定。
+        script = ("import base64,json,pathlib,sys\np=json.loads(base64.b64decode(sys.argv[1]))\n" + mini.CANONICAL_SCRIPT
+                  + "\nif p.get('meta_path'): pathlib.Path(canonical(p['meta_path'])).write_text(canonical(p['meta_text']))"
+                  + "\npathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))\n")
+        meta_file = path.with_suffix('.json')
+        res = mini.call(script, {'path': remote_brief, 'text': mini.rewrite_brief(path.read_text()),
+                                 'meta_path': mini.remote_path(str(meta_file)) if meta_file.exists() else '',
+                                 'meta_text': mini.rewrite_brief(meta_file.read_text()) if meta_file.exists() else '',
+                                 'home': mini.REMOTE_HOME})
         if res.returncode: raise ValueError('Mini 修订同步失败。')
         if args.say:
             sys.exit(mini.forward(['say', remote['id'], args.message]))

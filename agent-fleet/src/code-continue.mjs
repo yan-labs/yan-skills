@@ -243,26 +243,40 @@ function extractAuthSection(brief) {
 const AUTH_NAMES = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review'];
 const READONLY_AUTH = new Set(['review', 'readonly-web']);
 const PROJECT_WRITE_AUTH = new Set(['local', 'local-commit', 'deploy-test', 'deploy-prod']);
-const ACTION_NEGATION = /不|无|非|未|免|禁|勿|别|没|除|暂缓|\bno\b|\bnon\b|without|don'?t|\bnot\b/i;
-const POSITIVE_ACTION_PATTERNS = [
-  ['只读', /^(?:只读|read|readonly)$/i],
-  ['改代码', /改代码/],
-  ['本地提交', /本地提交/],
-  ['推送', /推送|\bpush\b/i],
-  ['部署', /部署|发布|上线|\bdeploy\b/i],
-  ['付费', /付费|\bpaid\b/i],
-];
+// 动作词表与否定/条件词只在 action-vocab.json 写一处，fleet-go.py 读同一份；判例表 test/fixtures/action-cases.json 两边共跑。
+const ACTION_VOCAB = JSON.parse(readFileSync(new URL('./action-vocab.json', import.meta.url), 'utf8'));
+const ACTION_ALIASES = new Map(Object.entries(ACTION_VOCAB.aliases).flatMap(([name, aliases]) => aliases.map(alias => [alias.toLowerCase(), name])));
+const ACTION_RESTRICTIVE = new Set(ACTION_VOCAB.restrictive);
+const ACTION_ITEM_SPLIT = new RegExp(ACTION_VOCAB.item_separators);
+const ACTION_NEGATION = new RegExp(ACTION_VOCAB.negation, 'i');
 
-/** 与 fleet-go.py positive_actions 同口径：只返回正向动作；括号说明、带否定词的项与未知项不计。 */
+/** 文本里提到的动作名（按词表别名子串找；拉丁别名要求前后不是字母），与 fleet-go.py action_mentions 同口径。 */
+function actionMentions(text) {
+  const lowered = String(text ?? '').toLowerCase();
+  const out = new Set();
+  for (const [alias, name] of ACTION_ALIASES) {
+    const hit = /^[a-z]/.test(alias)
+      ? new RegExp(`(?<![a-z])${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z])`).test(lowered)
+      : lowered.includes(alias);
+    if (hit) out.add(name);
+  }
+  return out;
+}
+
+/** 与 fleet-go.py positive_actions 同一算法：按「/」分段，整段或每一项必须完全等于词表别名；
+ * 段的正文有否定或条件词，或括号说明里有否定/条件词且没点名别的动作时，该段只保留收紧类动作（只读）；
+ * 括号里否定的是别的动作（「本地提交（不推送）」）时不影响本段。 */
 export function positiveActions(value) {
-  const text = String(value ?? '').replace(/[（(].*?[）)]/g, '');
   const out = [];
-  for (const part of text.trim().split(/[/、,，;；\s和]+/).filter(Boolean)) {
-    for (const [name, pattern] of POSITIVE_ACTION_PATTERNS) {
-      if (name === '只读') { if (pattern.test(part)) out.push(name); continue; }
-      const m = part.match(pattern);
-      if (m && !ACTION_NEGATION.test(part.slice(0, m.index))) out.push(name);
-    }
+  for (const segment of String(value ?? '').split('/')) {
+    const notes = [...segment.matchAll(/[（(](.*?)[）)]/g)].map(m => m[1]);
+    const plain = segment.replace(/[（(].*?[）)]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!plain) continue;
+    const whole = ACTION_ALIASES.get(plain);
+    const names = whole ? [whole] : plain.split(ACTION_ITEM_SPLIT).filter(item => ACTION_ALIASES.has(item)).map(item => ACTION_ALIASES.get(item));
+    const negated = ACTION_NEGATION.test(plain) || notes.some(note => ACTION_NEGATION.test(note)
+      && ![...actionMentions(note)].some(name => !names.includes(name)));
+    out.push(...names.filter(name => !negated || ACTION_RESTRICTIVE.has(name)));
   }
   return [...new Set(out)];
 }
@@ -801,12 +815,33 @@ function isAuthorizedCriterion(item, brief, grants) {
   if (mentionsCommit && withoutCommit.length < 2) return false;
   const facts = resolveGrants(brief, grants);
   if (facts) {
-    if (!facts.deploy_prod && /(?:部署|发布|上线)(?:到|至)?(?:生产|线上|正式)/.test(affirmative)) return false;
-    if (!facts.deploy_test && /(?:(?:部署|发布|上线)(?:到|至)?(?:测试|预览)|已上线并回读)/.test(affirmative)) return false;
-    if (!facts.push && /(?:(?:推送|push)(?:到|至)?(?:远端|远程|分支|origin)|git\s+push)/i.test(affirmative)) return false;
+    if (!itemPermitted(affirmative, facts)) return false;
     if (!commitRequired(brief, facts) && mentionsCommit) return false;
   }
   return true;
+}
+
+// ---- 验收项、未完成项、阶段共用的「所需许可」标注：先标出一句话要用到哪些许可，再和 grants 比对。----
+const NEED_PUSH = /推送|推到|推上|推至|(?<![A-Za-z])push(?:ed|es|ing)?(?![A-Za-z])|上传(?:到|至)?\s*(?:GitHub|远端|远程|origin)|(?:创建|新建|开|提|发起|打开|给出|附上?|贴出?)\s*(?:一个\s*)?(?:PR|pull\s*request|合并请求)|(?<![A-Za-z])PR\s*(?:链接|地址|号|#?\d)|pull\s*request|合并请求|远端分支|远程分支|合(?:并|入)(?:到|进|入|至)?\s*(?:test|测试分支|环境分支|master|main|buildin|生产分支)(?![A-Za-z])/i;
+const NEED_DEPLOY = /(?:部署|发布|上线|发版|(?<![A-Za-z])(?:deploy(?:ed|ing|ment)?|release[ds]?|rollout)(?![A-Za-z]))(?!\s*(?:脚本|配置|文档|说明|方案|模板|工具|逻辑|代码|步骤|清单|文件|规范|记录|日志|notes?|scripts?|config|docs?)(?![A-Za-z]))/i;
+const NEED_PROD = /生产|线上|正式(?:环境|站|服)?|主站|(?<![A-Za-z])(?:prod(?:uction)?|live)(?![A-Za-z])/i;
+const NEED_PAID = /付费(?:验证|测试|调用|操作|购买|开通)|(?:完成|进行|执行|发起|实际|真实)\s*(?:付费|付款|支付|购买|充值|订阅|扣费)|真实扣费|(?<![A-Za-z])(?:paid\s+(?:run|call|test|verification)|purchase|payment|charge)(?![A-Za-z])/i;
+
+/** 一句要求（验收项、未完成项、阶段）需要的许可：push、deploy_test、deploy_prod、paid（字段名与 grants 一致）。
+ * 否定分句先剥掉；部署没写环境时至少要测试部署许可，写了生产/线上则要生产部署许可。 */
+export function requiredPermissions(text) {
+  const affirmative = stripNegatedClauses(String(text ?? ''));
+  const needs = [];
+  if (NEED_PUSH.test(affirmative)) needs.push('push');
+  if (NEED_DEPLOY.test(affirmative)) needs.push(NEED_PROD.test(affirmative) ? 'deploy_prod' : 'deploy_test');
+  if (NEED_PAID.test(affirmative)) needs.push('paid');
+  return needs;
+}
+
+/** grants 是否覆盖这句要求所需的全部许可；facts 为空（无授权段的手写提示词）时不过滤。 */
+export function itemPermitted(text, facts) {
+  if (!facts) return true;
+  return requiredPermissions(text).every(need => Boolean(facts[need]));
 }
 
 function positiveReportEvidence(report) {
@@ -885,10 +920,13 @@ export function reportContinuation(state, stages = null, brief = '', grants = un
     const section = String(state.report || '').match(/^## 未完成[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] || '';
     const items = section.split(/\r?\n/).map(line => line.replace(/^\s*(?:[-*]|\d+[.、])\s*/, '').trim())
       .filter(line => line && !/^受阻[：:]|^(?:无|暂无|无。)$/.test(line));
+    // 未完成项与验收项、阶段共用 itemPermitted：需要未授权推送、部署或付费的项不催办。
+    const facts = brief ? resolveGrants(brief, grants) : null;
+    const permittedItems = items.filter(item => itemPermitted(item, facts));
     if (!blockers.length) {
-      if (!unmetCriteria.length) missing.push('完成报告中未完成的任务');
+      if (!unmetCriteria.length && (!items.length || permittedItems.length)) missing.push('完成报告中未完成的任务');
     } else {
-      missing.push(...unblockedItems(items, state.report).map(item => `完成未完成项：${item}`));
+      missing.push(...unblockedItems(permittedItems, state.report).map(item => `完成未完成项：${item}`));
     }
   }
   if (unmetCriteria.length) {
@@ -904,8 +942,9 @@ export function reportContinuation(state, stages = null, brief = '', grants = un
         baseStage: normalized.stage,
       });
       const remaining = [];
+      const stageFacts = brief ? resolveGrants(brief, grants) : null;
       for (let i = normalized.stage; i < normalized.stages.length; i++) {
-        if (!completed.has(i)) remaining.push(normalized.stages[i]);
+        if (!completed.has(i) && itemPermitted(normalized.stages[i], stageFacts)) remaining.push(normalized.stages[i]);
       }
       if (remaining.length) {
         missing.push(...unblockedItems(remaining, state.report).map(stage => `完成阶段：${stage}`));
