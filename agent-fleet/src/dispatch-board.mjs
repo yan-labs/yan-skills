@@ -1,5 +1,6 @@
 import { readdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runsDir } from './progress.mjs';
@@ -9,12 +10,14 @@ import { listArchiveDirs } from './runs-archive.mjs';
 import { briefMetadata, json, runLine } from './run-line.mjs';
 import { createEvidenceRedactor } from './redact-evidence.mjs';
 
+const automaticFailures = new Set(['abnormal', 'blocked', 'failed', 'stopped', 'unreachable']);
 const openStates = new Set(['starting', 'running', 'queued', 'parked', 'waiting', 'abnormal', 'unreachable']);
 export const STALE_MS = 30 * 60000;
 export const ATTENTION_MS = 15 * 60000;
+const WAKE_GRACE_MS = 10 * 60000;
 export const LONG_MS = 3 * 3600000;
 export const dispositionLabels = {
-  'in-progress': '进行中', 'awaiting-reply': '待回复', 'awaiting-acceptance': '做完待验收',
+  'in-progress': '进行中', 'awaiting-reply': '待回复', 'awaiting-acceptance': '做完待验收', 'pending-claim': '待认领',
   accepted: '已验收结单', archived: '已手动归档', superseded: '已被取代',
 };
 
@@ -24,7 +27,7 @@ export function ownerName(value) {
 
 export function taskOwner() {
   return [process.env.FLEET_SLOT_RUN_ID, process.env.FLEET_DETACHED_RUN_ID, process.env.FLEET_OWNER,
-    process.env.FLEET_DISPATCH_SESSION, process.env.CLAUDE_CODE_SESSION_ID, process.env.CODEX_THREAD_ID].map(ownerName).find(owner => owner && owner !== 'unknown') || 'unknown';
+    process.env.FLEET_DISPATCH_SESSION, process.env.CLAUDE_CODE_SESSION_ID, process.env.CODEX_THREAD_ID].map(ownerName).find(owner => owner && !['unknown', 'auto'].includes(owner)) || 'unknown';
 }
 
 export function boardStore(action, data = {}) {
@@ -39,17 +42,18 @@ export function boardStore(action, data = {}) {
   return reply;
 }
 
-function allRuns(archives) {
+function allRuns(archives, closedTasks) {
   const root = runsDir();
-  const rows = new Map(records().map(run => [run.runId, { run, root }]));
-  if (archives) {
+  const rows = new Map(records().map(run => [run.runId, { run, root, archived: false }]));
+  if (archives || closedTasks.size) {
     for (const dir of listArchiveDirs(root)) {
       let files;
       try { files = readdirSync(dir); } catch { continue; }
       for (const name of files) {
         if (!isRunStateFile(name) || rows.has(name.slice(0, -5))) continue;
         const run = json(join(dir, name));
-        if (run?.detach && run.runId === name.slice(0, -5)) rows.set(run.runId, { run, root: dir });
+        if (run?.detach && run.runId === name.slice(0, -5) &&
+            (archives || closedTasks.has(run.taskId || run.runId))) rows.set(run.runId, { run, root: dir, archived: true });
       }
     }
   }
@@ -102,13 +106,26 @@ function askSnapshot(attempts, pending, replied) {
   return rows;
 }
 
-export function dispatchBoard({ owner, line, disposition, archives = true, now = Date.now(), trackOwner } = {}) {
+export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner } = {}) {
   const book = boardStore('board-read', { actor: trackOwner });
+  const triage = json(join(process.env.ALERT_TRIAGE_STATE_DIR || join(homedir(), '.agent-fleet', 'alerts'), 'triage-state.json'));
+  const automatedRuns = new Set((Array.isArray(triage?.dispatches) ? triage.dispatches : [])
+    .filter(item => item?.kind === 'task').map(item => item.runId));
   const grouped = new Map();
-  for (const entry of allRuns(archives)) {
+  const lastDispatch = new Map();
+  const finishedRuns = new Set();
+  const closedTasks = new Set(Object.entries(book.closed)
+    .filter(([, close]) => close.disposition === disposition).map(([id]) => id));
+  for (const entry of allRuns(archives, closedTasks)) {
     const id = entry.run.taskId || entry.run.runId;
     if (!grouped.has(id)) grouped.set(id, []);
     grouped.get(id).push(entry);
+    entry.owner = recordedOwner(entry.run) || (automatedRuns.has(entry.run.runId) ? 'auto' : undefined);
+    if (!entry.archived) {
+      const created = stamp(entry.run.startedAt);
+      if (created !== null) lastDispatch.set(entry.owner, Math.max(lastDispatch.get(entry.owner) ?? 0, created));
+      if (entry.run.status && !openStates.has(entry.run.status) && !entry.run.autoFallbackPending) finishedRuns.add(entry.run.runId);
+    }
   }
   const pending = createPendingReader();
   const replied = repliedAskIds();
@@ -123,10 +140,12 @@ export function dispatchBoard({ owner, line, disposition, archives = true, now =
     const taskLine = originalLine === 'unknown' && first !== run ? runLine(run) : originalLine;
     if (line !== undefined && taskLine !== line) continue;
     const ownership = Object.hasOwn(book.ownership, id) ? book.ownership[id] : null;
-    const initialOwner = recordedOwner(first) || recordedOwner(run) || 'unknown';
+    const initialOwner = attempts[0].owner || attempts.at(-1).owner || 'unknown';
     const assigned = ownership?.owner || initialOwner;
     if (owner !== undefined && assigned !== owner) continue;
     const close = Object.hasOwn(book.closed, id) ? book.closed[id] : null;
+    const historical = !close && attempts.every(entry => entry.archived);
+    if (disposition !== undefined && (close || historical) && (close?.disposition || 'archived') !== disposition) continue;
     const queue = openStates.has(run.status) ? json(join(root, run.runId + '.queue.json')) : null;
     let executionStatus = run.status === 'running' && openStates.has(queue?.state) ? queue.state : run.status;
     if (executionStatus === 'running' && stamp(run.heartbeatAt) !== null && now - stamp(run.heartbeatAt) >= 90000) executionStatus = 'abnormal';
@@ -134,30 +153,58 @@ export function dispatchBoard({ owner, line, disposition, archives = true, now =
     const executionFinished = Boolean(executionStatus && !openStates.has(executionStatus));
     const asks = askSnapshot(attempts, pending, replied);
     const last = asks[0];
-    const remaining = asks.filter(ask => ask.runId === run.runId && ask.open && !ask.replied);
+    const open = asks.filter(ask => ask.runId === run.runId && ask.open);
+    const remaining = open.filter(ask => !ask.replied);
+    const formatAsk = item => ({ ...item.open, ageMs: elapsed(now, stamp(item.ask.at)) });
     const created = stamp(first.startedAt);
-    const ended = close ? stamp(close.at) : null;
     const activity = latestActivity(run, root, queue, asks.map(item => item.ask));
-    const state = close?.disposition || (executionFinished ? 'awaiting-acceptance' :
+    const ended = close ? stamp(close.at) : historical ? (stamp(run.finishedAt) ?? activity ?? created) : null;
+    const phaseState = close?.disposition || (historical ? 'archived' : executionFinished ? 'awaiting-acceptance' :
       remaining.length ? 'awaiting-reply' : 'in-progress');
-    if (disposition !== undefined && state !== disposition) continue;
-    const phase = close ? ended : executionFinished ? stamp(run.finishedAt) ?? activity :
+    const phase = close || historical ? ended : executionFinished ? stamp(run.finishedAt) ?? activity :
       remaining.length ? stamp(remaining.at(-1).ask.at) : stamp(run.startedAt);
     const phaseMs = elapsed(ended ?? now, phase);
     const durationMs = elapsed(ended ?? now, created);
-    const needsAction = state === 'awaiting-reply' || state === 'awaiting-acceptance';
+    const presence = Object.hasOwn(book.presence, assigned) ? book.presence[assigned] : null;
+    const ownerRunFinished = finishedRuns.has(assigned);
+    const ownerEnded = Boolean(presence?.ended) || ownerRunFinished;
+    const lastSeen = Math.max(presence?.at ?? 0, lastDispatch.get(assigned) ?? 0);
+    const needsAction = !close && !historical && (phaseState !== 'in-progress' || ownerEnded);
+    const stale = needsAction && (phaseMs >= STALE_MS || ownerEnded);
+    // A reminder is tied to the particular ask or execution result, so a
+    // receipt from an earlier phase cannot make a different phase claimable.
+    const attention = [phaseState, run.runId, iso(phase)].join(':');
+    const notices = Object.hasOwn(book.notices, id) ? book.notices[id] : [];
+    const notice = notices.find(item => item.owner === assigned && item.phase === attention);
+    let claimableSince = null;
+    let claimReason = null;
+    if (!close && !historical && assigned === 'auto') {
+      if (automaticFailures.has(executionStatus)) {
+        claimableSince = stamp(run.finishedAt) ?? activity ?? created;
+        claimReason = '自动派单执行受阻或失败';
+      } else if (stale) {
+        claimableSince = phase + STALE_MS;
+        claimReason = '自动派单需要会话处理';
+      }
+    } else if (stale && notice && now - notice.at >= WAKE_GRACE_MS &&
+        (ownerEnded || (!notice.acked_by && lastSeen < notice.at && now - lastSeen >= STALE_MS))) {
+      claimableSince = Math.max(notice.at + WAKE_GRACE_MS, ownerEnded ? 0 : lastSeen + STALE_MS);
+      claimReason = '原归属会话失联';
+    }
+    const state = claimReason ? 'pending-claim' : phaseState;
+    if (disposition !== undefined && state !== disposition) continue;
+    const phaseAt = claimReason ? claimableSince ?? phase : phase;
     rows.push({
       id, runId: run.runId, briefPath: run.briefPath || null, name: clean(run.name || basename(run.briefPath || id, '.brief.md')),
-      executor: clean(run.resolvedModel || run.model || 'unknown'), line: taskLine, owner: assigned, initialOwner, ownership, close,
-      executionStatus: executionStatus || 'unknown', executionFinished, disposition: state,
-      createdAt: iso(created), endedAt: iso(ended), durationMs, phaseAt: iso(phase), phaseMs,
+      executor: clean(run.resolvedModel || run.model || 'unknown'), line: taskLine, owner: assigned, initialOwner, ownership, close, claimReason, attention,
+      executionStatus: executionStatus || 'unknown', executionFinished, disposition: state, historical,
+      createdAt: iso(created), finishedAt: executionFinished ? iso(stamp(run.finishedAt) ?? activity) : null, endedAt: iso(ended), durationMs, phaseAt: iso(phaseAt), phaseMs: elapsed(ended ?? now, phaseAt),
       lastActivityAt: iso(activity), lastAsk: last ? { id: last.ask.id, runId: last.runId, at: last.ask.at, replied: last.replied, closed: last.closed } : null,
-      unanswered: state === 'awaiting-reply' ? remaining.map(item => ({ ...item.open, ageMs: elapsed(now, stamp(item.ask.at)) })) : [],
+      unanswered: phaseState === 'awaiting-reply' ? remaining.map(formatAsk) : [],
       asks: asks.filter(item => !item.expired).map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
-      recentAsk: last ? { ...last.ask, runId: last.runId, text: clean(last.ask.text || '') } : null,
-      reportPath: run.reportPath || run.resultPath || null, ownerLastSeenAt: iso(stamp(book.presence[assigned]?.at)),
-      ownerEnded: Boolean(book.presence[assigned]?.ended),
-      overdue: needsAction && phaseMs >= ATTENTION_MS, stale: needsAction && phaseMs >= STALE_MS,
+      awaitingResume: !close && !historical && !executionFinished ? open.filter(item => item.replied).map(formatAsk) : [],
+      reportPath: run.reportPath || run.resultPath || null, ownerLastSeenAt: lastSeen ? iso(lastSeen) : null, ownerEnded, ownerRunFinished, lastDispatchAt: lastDispatch.get(assigned) || 0,
+      overdue: Boolean(claimReason) || (needsAction && phaseMs >= ATTENTION_MS), stale,
       long: durationMs !== null && durationMs >= LONG_MS, watchSeat: run.watchSeat || first.watchSeat || null,
     });
   }

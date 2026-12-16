@@ -3,7 +3,7 @@ import { records } from './requests.mjs';
 import { redactEvidence } from './redact-evidence.mjs';
 
 export async function deliverDispatchNotice(owner, summary) {
-  if (!owner || owner === 'unknown') return false;
+  if (!owner || ['auto', 'unknown'].includes(owner)) return false;
   const targets = records().filter(run => ['running', 'queued', 'parked', 'waiting'].includes(run.status) &&
     [run.runId, run.sessionId, run.threadId].includes(owner));
   if (targets.length !== 1) return false;

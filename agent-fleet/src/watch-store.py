@@ -296,7 +296,7 @@ def owner_key(owner):
 
 
 def valid_owner(owner):
-    return isinstance(owner, str) and owner != 'unknown' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner)
+    return isinstance(owner, str) and owner not in ('unknown', 'auto') and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner)
 
 
 def millis():
@@ -319,7 +319,11 @@ def board_snapshot(db, actor=None):
     owners = {}
     for row in db.execute('SELECT * FROM dispatch_owner_changes ORDER BY seq'):
         owners[row['task']] = dict(row)
-    return {'ownership': owners, 'closed': {r['task']: dict(r) for r in db.execute('SELECT * FROM dispatch_closed')},
+    notices = {}
+    for row in db.execute('''SELECT n.task,n.owner,n.phase,n.at,e.acked_by FROM dispatch_notices n
+                             JOIN events e ON e.id=n.event'''):
+        notices.setdefault(row['task'], []).append(dict(row))
+    return {'ownership': owners, 'notices': notices, 'closed': {r['task']: dict(r) for r in db.execute('SELECT * FROM dispatch_closed')},
             'presence': {r['owner']: dict(r) for r in db.execute('SELECT * FROM dispatch_presence')}}
 
 
@@ -335,10 +339,10 @@ def board_update(db, actor, tasks, mode, reason=None, successor=None):
         if owner != task['owner'] or db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (key,)).fetchone():
             raise ValueError(f'{key} 的归属或处置已有变化，刷新总表后处理。')
         if mode in ('claim', 'takeover'):
-            if mode == 'claim' and owner != 'unknown':
-                raise ValueError(f'{key} 已有归属 {owner}。')
+            if mode == 'claim' and not (owner == 'unknown' or (owner == 'auto' and task.get('claimReason'))):
+                raise ValueError(f'{key} 当前为 {owner}，未进入待认领。')
             if mode == 'takeover':
-                if owner in ('unknown', actor) or not task['stale'] or not reason:
+                if owner in ('unknown', 'auto', actor) or not task['stale'] or not (reason or task.get('claimReason')):
                     raise ValueError('接手须有不同的原归属、超时的待办和明确原因。')
                 notice = db.execute("""SELECT dispatch_notices.at, dispatch_notices.event, events.acked_by FROM dispatch_notices
                     JOIN events ON events.id=dispatch_notices.event WHERE task=? AND owner=? AND phase=?""",
@@ -347,11 +351,11 @@ def board_update(db, actor, tasks, mode, reason=None, successor=None):
                     raise ValueError('接手前须先唤醒原会话并等待 10 分钟。')
                 presence = db.execute('SELECT * FROM dispatch_presence WHERE owner=?', (owner,)).fetchone()
                 last_seen = max(presence['at'] if presence else 0, task.get('lastDispatchAt') or 0)
-                ended = bool(presence and presence['ended']) or task.get('ownerEnded')
+                ended = bool(presence and presence['ended']) or task.get('ownerRunFinished')
                 if not ended and (notice['acked_by'] or last_seen >= notice['at'] or at - last_seen < 30 * 60000):
                     raise ValueError('原会话近期仍活跃或已确认提醒，暂不接手。')
             db.execute('INSERT INTO dispatch_owner_changes(task,original,owner,at,reason) VALUES (?,?,?,?,?)',
-                       (key, owner, actor, at, reason or '批量认领无归属任务'))
+                       (key, owner, actor, at, reason or task.get('claimReason') or '认领无归属任务'))
             if mode == 'takeover':
                 db.execute("UPDATE events SET acked_by=? WHERE id=? AND acked_by IS NULL", (actor, notice['event']))
         else:
@@ -370,7 +374,7 @@ def board_listening(db, owner, pid=None, stop=False):
     if stop:
         db.execute('DELETE FROM dispatch_listeners WHERE owner=? AND pid=?', (owner, pid))
     elif valid_owner(owner) and isinstance(pid, int) and pid > 0:
-        db.execute('INSERT OR REPLACE INTO dispatch_listeners VALUES (?,?,?)', (owner, pid, at + 15000))
+        db.execute('INSERT OR REPLACE INTO dispatch_listeners VALUES (?,?,?)', (owner, pid, at + 35000))
     return bool(db.execute('SELECT 1 FROM dispatch_listeners WHERE owner=? LIMIT 1', (owner,)).fetchone())
 
 
@@ -409,10 +413,13 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+    if preview:
+        return [event for event in events if not db.execute(
+            'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', (scope, event)).fetchone()]
     return [event for event in events if db.execute(
         'INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', (scope, event)).rowcount]
 
@@ -512,7 +519,6 @@ def request_once(action, data, remote=False):
         if action == 'board-mail':
             if not valid_owner(data['owner']):
                 raise ValueError('无效派单会话标识。')
-            touch_dispatcher(db, data['owner'])
             return [dict(row) for row in db.execute(
                 'SELECT id,run,kind,summary,at FROM events WHERE seat=? AND acked_by IS NULL ORDER BY at,id',
                 (owner_key(data['owner']),))]

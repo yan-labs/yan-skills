@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadRuntimeEnv } from './env.mjs';
 import { duration } from './duration.mjs';
-import { records, repliedAskIds } from './requests.mjs';
+import { records } from './requests.mjs';
 import { boardStore, dispatchBoard, recordedOwner, taskOwner } from './dispatch-board.mjs';
 import { findArchivedFile } from './runs-archive.mjs';
 import { redactEvidence } from './redact-evidence.mjs';
@@ -68,13 +68,9 @@ export function asksCli(args) {
     return;
   }
   const scoped = line !== undefined || olderThan !== undefined;
-  const delivered = scoped ? null : repliedAskIds();
   const visible = dispatchBoard({ line, archives: false }).flatMap(task => {
     const rows = task.unanswered.filter(ask => ask.ageMs >= (olderThan ?? 0));
-    if (delivered && !task.lastAsk?.closed && !task.endedAt && !task.executionFinished && task.recentAsk &&
-        delivered.get(task.recentAsk.runId)?.has(task.recentAsk.id)) {
-      rows.push({ ...task.recentAsk, ageMs: Date.now() - Date.parse(task.recentAsk.at), status: 'awaiting-resume' });
-    }
+    if (!scoped) rows.push(...task.awaitingResume.map(ask => ({ ...ask, status: 'awaiting-resume' })));
     return rows.map(ask => ({ ...ask, line: task.line, name: task.name, owner: task.owner,
       summary: ask.text.replace(/\s+/g, ' ').trim().slice(0, 180),
       status: ask.status || (ask.ageMs >= 900000 ? 'overdue' : 'pending') }));

@@ -696,6 +696,16 @@ with patch.object(mini, 'wait_poll', side_effect=poll_ask), patch.object(mini, '
 wake_text = wake_out.getvalue()
 assert 'fleet wait --any wake-run' in wake_text and 'askId=ask-1' in wake_text and '终态摘要' not in wake_text, wake_text
 
+lease_rec = {**wake_rec, 'owner': 'blocking-owner'}
+with patch.dict(os.environ, {'FLEET_OWNER': 'blocking-owner', 'FLEET_SLOT_RUN_ID': '', 'FLEET_DETACHED_RUN_ID': ''}), \
+        patch.object(mini, 'wait_poll', side_effect=poll_ask), patch.object(mini, 'board_store') as lease_store, \
+        redirect_stdout(io.StringIO()):
+    assert mini._wait(lease_rec, quiet=True, wake_on_ask=True) == 0
+    lease = {'owner': 'blocking-owner', 'pid': os.getpid()}
+    assert [call.args[1] for call in lease_store.call_args_list] == [
+        {0: ['board-listening', lease]}, {0: ['board-listening', {**lease, 'stop': True}]},
+    ]
+
 wake_sleeps = []
 wake_calls = {'n': 0}
 

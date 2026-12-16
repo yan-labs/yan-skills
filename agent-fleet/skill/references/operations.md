@@ -12,8 +12,8 @@
 ## 等待、信号与三档自主权
 - 自主权：① 局部可逆优化直接做并在报告记一句；② 方向硬伤或高风险隐患立即暂停风险动作，发 `fleet signal --kind challenge "隐患+证据+替代方案"` 并 `fleet park --until reply`；③ 授权或资源缺口发 `fleet signal --kind decision|resource "<说明>"`，只冻缺口步、其余照做。
 - 单张 `fleet-go new`、`relaunch` 和普通 `fleet resume` 默认监听到未答提问或执行终态。`fleet-go new --batch <manifest.json>` 接受 JSON 参数数组，按 `--after` 推进依赖，整批共用一个监听。Bash 用 `run_in_background:true`。显式 `--no-wait` 派单后，同一轮挂 `fleet wait --owner <会话> --follow` 或 `fleet wait --line <业务线>`。任一事件使监听返回，同次扫描的事件一起列出。逐条处置，再按输出重挂，后续新单自动纳入。
-- `fleet say <运行编号> "答复" --ask <提问编号>` 投递答复。终态单的提问随报告验收，原提问留档。已有答复但仍需消除待办时，用 `fleet asks close <运行编号> <提问编号> --reason "原因"` 留处置记录。`fleet archive-runs --run <完整运行编号>` 只移动指定终态运行的文件，回执含可恢复清单。
-- 新派单用 `--line` 或 `FLEET_LINE` 登记业务线，归属优先取 Fleet 父单或当前应用会话，普通终端可用 `FLEET_OWNER` 登记自己的会话。旧单从派单元数据、明确标注的 brief、派单命令和有业务线目录的报告路径回查。可用 `fleet asks --backfill-lines` 持久化有证据的旧业务线。无归属的旧单经核实后用 `fleet claim <编号...>` 认领，或用 `fleet claim --unknown --line <业务线>` 批量认领。
+- `fleet say <运行编号> "答复" --ask <提问编号>` 投递答复。终态单的提问随报告验收，原提问留档。已有答复但仍需消除待办时，用 `fleet asks close <运行编号> <提问编号> --reason "原因"` 留处置记录。`fleet archive-runs --run <完整运行编号>` 只移动指定终态运行的文件，回执含可恢复清单。纳入派单处置的运行先用 `fleet close` 结单，定期归档也保留所有尚待处置的这类运行。
+- 新派单用 `--line` 或 `FLEET_LINE` 登记业务线，归属优先取 Fleet 父单或当前应用会话，普通终端可用 `FLEET_OWNER` 登记自己的会话。没有归属会话的新单记为 `auto`，历史自动告警分诊从 Mini 的派单台账回查。旧单从派单元数据、明确标注的 brief、派单命令和有业务线目录的报告路径回查。可用 `fleet asks --backfill-lines` 持久化有证据的旧业务线。无归属的旧单经核实后用 `fleet claim <编号...>` 认领，或用 `fleet claim --unknown --line <业务线>` 批量认领。
 - Claude Code 本地插件 `fleet-dispatch` 从 agent-fleet 包目录加载。交互会话自动开 Monitor，逐条接收提问和终态通知。Bash 派单、答复及会话准备结束时，钩子检查监听并给出可执行的后台命令。用 `fleet watch ack <事件编号> --session <会话>` 确认。Fleet 托管会话还可收到紧急消息，离线通知保留在邮箱。参见 [Claude Code 钩子](https://code.claude.com/docs/en/hooks) 和 [插件 Monitor](https://code.claude.com/docs/en/plugins/manifest-reference#monitors)。
 - `fleet wait <编号>` 默认等执行终态，旧的 `--any` 仍可用。`fleet resume --handoff` 及自动改道设置 `FLEET_NO_WAKE_ON_ASK=1` 时等执行终态，让批量依赖在前置执行真正结束之后放行。
 - 外部等待（>2 分钟）：先完成独立事项，登记可查询对象、成功及失败终态、观察窗和醒后动作，再用 `fleet park --until <条件> --say "<醒后首动作>"`（长命令用 `fleet bg` / `fleet bg --ready-fd`，推已授权 PR 分支用 `fleet push-head owner/repo branch`），严禁自建 `sleep` 轮询。
@@ -24,12 +24,13 @@
 
 每次派单会话保留一条 15 分钟巡检。派单钩子在首次 `fleet-go new` 时提醒登记。每轮固定两步，缺一步即未完成。
 
-1. **清点派单。** 先跑 `fleet ls`，查看全部会话、全部执行者的归属、执行与处置状态、未答提问、待验收和陈旧任务。MacBook 可连 Mini 时汇总两台机器。`fleet ls --owner <会话>` 聚焦归属，追加 `--disposition awaiting-reply` 或 `--disposition awaiting-acceptance` 可单看一类待办。用 `fleet asks --pending --line <业务线> --older-than 15m` 核本线超时提问。总表把超过 15 分钟的待回复、待验收排前，超过 3 小时标记。`fleet-go status` 显示本线未答数和最久挂起时间。
-   - 自己名下的待回复、待验收在本轮处置。执行结束进入待验收并继续计时。验收后用 `fleet close <编号> --accepted`，或以 `--archived "原因"`、`--superseded-by <新编号>` 记下处置，结束计时。本会话派发的 `--rework-of` 替代单也会登记替代关系。
-   - 他人待回复或待验收超过 30 分钟，用 `fleet wake --owner <归属会话>` 唤醒。满 10 分钟后，原会话已结束，或 30 分钟无心跳且没有回执时，用 `fleet claim <编号> --takeover "原因"` 接手。使用完整编号，MacBook 的本机旧单可加 `--local`。接手留存原归属、时间和原因，并发只允许一人成功。沿用原 brief 的目标和授权，推进到结单。
+1. **清点派单。** 先跑 `fleet ls`，查看全部会话、全部执行者的归属、执行与处置状态、未答提问、待验收、待认领和陈旧任务。MacBook 可连 Mini 时汇总两台机器。需要查已移入归档目录的历史时加 `--all`。历史归档没有巡检待办。`fleet ls --owner <会话>` 聚焦归属，追加 `--disposition awaiting-reply` 或 `--disposition awaiting-acceptance` 可单看一类待办。用 `fleet asks --pending --line <业务线> --older-than 15m` 核本线超时提问。总表优先列待认领，其次是超过 15 分钟的待回复和待验收，超过 3 小时标记。`fleet-go status` 显示未答数和最久挂起时间，指定业务线时只统计该线。
+   - 自己名下的待回复、待验收在本轮处置。已有归属的派单执行结束后进入待验收并继续计时。验收后用 `fleet close <编号> --accepted`，或以 `--archived "原因"`、`--superseded-by <新编号>` 记下处置，结束计时。本会话派发的 `--rework-of` 替代单也会登记替代关系。
+   - 他人待回复或待验收超过 30 分钟，或未结单的归属会话已结束时，用 `fleet wake --owner <归属会话>` 唤醒。满 10 分钟后，归属会话已结束，或 30 分钟无实际活动且没有回执，派单转待认领。后台 Monitor 轮询邮箱不计为会话活动。
+   - 自动派单执行受阻、失败或不再有心跳时进入待认领。未答提问或待验收满 30 分钟也进入待认领。每轮逐张处理待认领单。能接就用 `fleet claim <编号> --reason "原因"`，系统原子更新归属并保留原归属、接手人、时间和原因。接手后依原目标与授权推进到结单。暂时接不了就用 `fleet say <运行编号> "<会话> 暂不能接手，原因……"` 在单上留言。
 2. **复盘对话。** 从上次完成巡检记下的消息位置起，按顺序逐条回看本会话的用户消息，连发消息逐条核对。给每条消息找答复、派单回执或交班文件中的具体条目。补处理遗漏，再核查更早承诺和待办是否仍有人推进。委派巡检时，由主会话复盘，或在授权范围内提供有起止位置的消息和承诺清单给巡检者。拿不到完整记录就注明缺口，标巡检未完成。
 
-巡检输出两行。`派单清点｜待回复 <N> / 待验收 <N> / 已处置或唤醒 <N>`。`对话复盘｜用户消息 <N> 条，已处理 <A> / 补处理 <B> / 未完成 <C>｜旧承诺与待办补处理 <D> 项｜核到 <消息位置>`。同一消息只计入一类，`A + B + C = N`。需要继续的事项记录责任归属和下一动作。无消息也记 0，补完本轮才更新巡检位置。
+巡检输出两行。`派单清点｜待回复 <N> / 待验收 <N> / 待认领 <N> / 已处置或唤醒 <N>`。`对话复盘｜用户消息 <N> 条，已处理 <A> / 补处理 <B> / 未完成 <C>｜旧承诺与待办补处理 <D> 项｜核到 <消息位置>`。同一消息只计入一类，`A + B + C = N`。需要继续的事项记录责任归属和下一动作。无消息也记 0，补完本轮才更新巡检位置。
 
 ## 换班、报告与复核
 - 交接单机读强校验格式（`src/code-runner.mjs` / `src/verdict.mjs`）：五个完整标题 **`现状与证据`**、**`已定决策`**、**`坑与勿重做`**、**`剩余目标`**、**`下一步`**（每段写实质内容，不可缩写）；仅在确认无进行中外部写入时另起独立一行写 `安全点：无进行中的外部写入`。

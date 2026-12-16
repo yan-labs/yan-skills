@@ -1,5 +1,6 @@
 """Mac Mini transport for detached fleet runs."""
-from contextlib import contextmanager, ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import base64
 from clean import report_roots
 import routing
@@ -1055,6 +1056,22 @@ _ORIG_WAIT_EVENTS = wait_events
 
 
 def _wait(rec, pull=False, quiet=False, wake_on_ask=False):
+    owner = dispatch_owner()
+    lease = dict(owner=owner, pid=os.getpid()) if wake_on_ask and owner and rec.get('owner') == owner else None
+    root = Path(__file__).resolve().parents[1]
+
+    def renew():
+        if lease:
+            board_store(root, {0: ['board-listening', lease]})
+
+    try:
+        return _wait_progress(rec, pull, quiet, wake_on_ask, renew)
+    finally:
+        if lease:
+            board_store(root, {0: ['board-listening', {**lease, 'stop': True}]})
+
+
+def _wait_progress(rec, pull, quiet, wake_on_ask, renew):
     warned_mailbox = False
     noted_resume = set()
     offset = 0
@@ -1066,6 +1083,7 @@ def _wait(rec, pull=False, quiet=False, wake_on_ask=False):
     def emit(line):
         print(line, flush=True)
     while True:
+        renew()
         try:
             if use_combined:
                 polled = wait_poll(rec, offset, quiet=quiet)
@@ -1161,7 +1179,7 @@ def _wait(rec, pull=False, quiet=False, wake_on_ask=False):
                 total = sum(values) if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values) else 0
                 print('缓存命中率 ' + (f'{100 * values[1] / total:.2f}%' if total > 0 else '未知'))
             print('终态摘要：' + str(row.get('verdict')))
-            if rec.get('owner') and rec['owner'] != 'unknown':
+            if rec.get('owner') and rec['owner'] not in ('auto', 'unknown'):
                 print(f"重挂监听：fleet wait --owner {rec['owner']} --follow")
             elif rec.get('line') and rec['line'] != 'unknown':
                 print(f"重挂监听：fleet wait --line {rec['line']}")
@@ -1265,7 +1283,7 @@ def dispatch_owner():
     for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_OWNER',
                 'FLEET_DISPATCH_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID'):
         value = os.environ.get(key, '')
-        if value != 'unknown' and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', value):
+        if value not in ('unknown', 'auto') and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', value):
             return value
     return ''
 
@@ -1278,39 +1296,57 @@ def dispatch_local_command(root, command, options):
     return [*argv, *options]
 
 
-def dispatch_remote_command(args):
+def dispatch_remote_command(args, probe=None, store_request=None):
     script = PATH_FIX + REMOTE_FLEET + """
-import base64,json,os,sys
-binary,args,owner,line,since=json.loads(base64.b64decode(sys.argv[1]))
+import base64,json,os,subprocess,sys
+binary,args,owner,line,since,probe,request=json.loads(base64.b64decode(sys.argv[1]))
 os.environ.update(FLEET_MACHINE='mini', FLEET_OWNER=owner, FLEET_LINE=line, FLEET_WAIT_SINCE=since)
+os.environ.update(probe)
 path=str(remote_fleet(binary))
+if request is not None:
+    sys.exit(subprocess.run([path,'watch','--serve'], input=json.dumps(request), text=True).returncode)
 os.execv(path,[path,*args])
 """
     payload = [REMOTE_BIN, args, dispatch_owner(), os.environ.get('FLEET_LINE', ''),
-               os.environ.get('FLEET_WAIT_SINCE', '')]
+               os.environ.get('FLEET_WAIT_SINCE', ''), probe or {}, store_request]
     data = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()
     remote = 'python3 -c ' + shlex.quote(script) + ' ' + shlex.quote(data)
     return _ssh_mux_cmd(remote) or [MM, remote]
 
 
-def board_pair(root, command, options, timeout):
-    with ExitStack() as stack:
-        processes = []
-        for argv in (dispatch_local_command(root, command, [*options, '--local']),
-                     dispatch_remote_command([command, *options])):
-            proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            processes.append(stack.enter_context(proc))
-            stack.callback(proc.kill)
-        results = []
-        for proc in processes:
+def board_process(argv, timeout, env=None, input_text=None):
+    try:
+        with subprocess.Popen(argv, stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as proc:
             try:
-                out, err = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired as error:
+                out, err = proc.communicate(input_text, timeout=timeout)
+            except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.communicate()
-                raise ValueError('读取跨设备派单状态超时。') from error
-            results.append((proc.returncode, out, err))
-        return results
+                return (124, '', '读取跨设备派单状态超时。')
+            return (proc.returncode, out, err)
+    except OSError as error:
+        return (1, '', str(error))
+
+
+def board_pair(root, command, options, timeout, probe=None):
+    local = dispatch_local_command(root, command, [*options, '--local'])
+    remote = dispatch_remote_command([command, *options], probe=probe)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left = pool.submit(board_process, local, timeout, {**os.environ, **(probe or {})})
+        right = pool.submit(board_process, remote, timeout)
+        return [left.result(), right.result()]
+
+
+def board_store(root, requests):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = []
+        if 0 in requests:
+            local = ['python3', str(root / 'src/watch-store.py'), '--serve']
+            calls.append(pool.submit(board_process, local, 3, input_text=json.dumps(requests[0])))
+        if 1 in requests:
+            remote = dispatch_remote_command([], store_request=requests[1])
+            calls.append(pool.submit(board_process, remote, 3))
+        return [call.result() for call in calls]
 
 
 def option_value(options, name, default=None):
@@ -1342,29 +1378,66 @@ def wait_board_pair(root, options):
     owner = option_value(options, '--owner')
     line = option_value(options, '--line')
     rehang = shlex.join(['fleet', 'wait', '--owner', owner, '--follow'] if owner else ['fleet', 'wait', '--line', line or 'unknown'])
+    lease = dict(owner=owner, pid=int.from_bytes(os.urandom(6), 'big')) if owner and owner == dispatch_owner() else None
+    probe = {'FLEET_WAIT_PROBE': '1', 'FLEET_WAIT_LEASE': str(lease['pid']) if lease else ''}
+    if lease:
+        board_store(root, {0: ['board-listening', lease]})
+    connected = {0}
+    failures = 0
     print(f'[agent-fleet] 正在监听本机和 Mini，包含之后新派的单。重挂：{rehang}', file=sys.stderr, flush=True)
-    while True:
-        span = max(1, int(min(3, deadline - time.monotonic()) * 1000))
-        events = {}
-        errors = []
-        for code, out, err in board_pair(root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12):
-            try:
-                payload = json.loads(out)
-                for event in payload['events']:
-                    signal_ids = tuple(signal['id'] for signal in event.get('signals', []))
-                    events[(event['runId'], event['event'], signal_ids)] = event
-            except (ValueError, KeyError, TypeError):
-                errors.append(err.strip() or '跨设备监听没有返回事件。')
-            if code == 0:
-                sys.stderr.writelines(row + '\n' for row in err.splitlines() if '重挂' not in row)
-        if errors:
-            print('跨设备监听有设备异常：' + '\n'.join(errors), file=sys.stderr)
-        if events or errors or time.monotonic() >= deadline:
-            ordered = list(events.values())
-            body = ordered[0] if ordered else {'event': 'timeout', 'line': line, 'owner': owner}
-            print(json.dumps({**body, 'events': ordered, 'rehang': rehang}, ensure_ascii=False))
-            print(f'重挂监听：{rehang}', file=sys.stderr)
-            return 0 if events else 1
+    try:
+        while True:
+            span = max(1, int(min(3, deadline - time.monotonic()) * 1000))
+            events = {}
+            errors = []
+            receipts = {}
+            for side, (code, out, err) in enumerate(board_pair(
+                    root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe)):
+                try:
+                    payload = json.loads(out)
+                    if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal'):
+                        raise ValueError('invalid listener output')
+                    connected.add(side)
+                    for event in payload['events']:
+                        signal_ids = tuple(signal['id'] for signal in event.get('signals', []))
+                        events[(event['runId'], event['event'], signal_ids)] = event
+                    if payload.get('receipt'):
+                        receipts[side] = ['board-wait-cursor', payload['receipt']]
+                except (ValueError, KeyError, TypeError):
+                    label = '本机' if side == 0 else 'Mini'
+                    errors.append(f'{label}：{err.strip() or "监听没有返回事件。"}')
+            failures = failures + 1 if errors else 0
+            if errors:
+                print('跨设备监听有设备异常：' + '\n'.join(errors), file=sys.stderr, flush=True)
+            if events or failures >= 5 or time.monotonic() >= deadline:
+                ordered = list(events.values())
+                body = ordered[0] if ordered else {'event': 'error' if errors else 'timeout', 'line': line, 'owner': owner}
+                if errors:
+                    body = {**body, 'errors': errors}
+                print(json.dumps({**body, 'events': ordered, 'rehang': rehang}, ensure_ascii=False), flush=True)
+                for event in ordered:
+                    print_dispatch_event(event)
+                print(f'重挂监听：{rehang}', file=sys.stderr, flush=True)
+                # Record delivery only after the coordinator has copied the batch to its output.
+                if receipts and any(code for code, _, _ in board_store(root, receipts)):
+                    print('部分事件未登记送达，下次监听可能重复显示。', file=sys.stderr, flush=True)
+                return 0 if events else 1
+            if errors:
+                time.sleep(min(1, max(0, deadline - time.monotonic())))
+    finally:
+        if lease:
+            board_store(root, {side: ['board-listening', {**lease, 'stop': True}] for side in connected})
+
+
+def print_dispatch_event(event):
+    label = f"{event['name']}，编号 {event['id']}，报告 {event.get('reportPath') or '未登记'}"
+    if event['event'] == 'pending':
+        print(f'派单 {label}，待回复。', file=sys.stderr, flush=True)
+        print_dispatch_wake(event['runId'], event['signals'], owner=event.get('owner'), line=event.get('line'), file=sys.stderr)
+    elif event['event'] == 'terminal-ask':
+        print(f"派单 {label}，终态前提问 {event['signals'][0]['id']}，随报告验收。", file=sys.stderr, flush=True)
+    else:
+        print(f"派单 {label}，执行已结束（{event['status']}），待验收。", file=sys.stderr, flush=True)
 
 
 def dispatch_board_command(args):
@@ -1401,7 +1474,10 @@ def dispatch_board_command(args):
         results = board_pair(root, command, options, 13)
         failures = [error.strip() or '设备未返回回执。' for code, _, error in results if code]
         if command == 'listening':
-            print(json.dumps({'listening': any(json.loads(out)['listening'] for code, out, _ in results if code == 0)}))
+            listening = any(json.loads(out)['listening'] for code, out, _ in results if code == 0)
+            print(json.dumps({'listening': listening}))
+            if listening:
+                return
         elif command == 'heartbeat':
             print(json.dumps({'recorded': not failures}))
         else:
@@ -1419,11 +1495,15 @@ def dispatch_board_command(args):
     else:
         target = ''
     if target:
-        # Use the total table to locate a full task or run ID, including
-        # locally archived runs. An ambiguous identifier needs --local or a full ID.
-        result = subprocess.run(dispatch_local_command(root, 'ls', ['--json', '--local']),
-                                capture_output=True, text=True, check=True, timeout=13)
-        if any(target in (row['id'], row['runId']) for row in json.loads(result.stdout)):
+        if command in ('asks', 'archive-runs') and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', target):
+            runs = Path.home() / '.agent-fleet/runs'
+            filename = target + '.json'
+            local = (runs / filename).is_file() or any(runs.parent.glob('runs-archive-*/' + filename))
+        else:
+            result = subprocess.run(dispatch_local_command(root, 'ls', ['--json', '--local']),
+                                    capture_output=True, text=True, check=True, timeout=13)
+            local = any(target in (row['id'], row['runId']) for row in json.loads(result.stdout))
+        if local:
             argv = dispatch_local_command(root, command, [*options, '--local'])
             os.execvp(argv[0], argv)
     argv = dispatch_remote_command(args)

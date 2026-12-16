@@ -851,7 +851,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(patrolPreview.status, 0, patrolPreview.stderr);
     assert(patrolPreview.stderr.includes('--astra') && !patrolPreview.stderr.includes('--fast') && !patrolPreview.stderr.includes('--sol'));
     assert.match(patrolPreview.stderr, /模型：astra \/ .* \/ effort high/);
-    assert.match(patrolPreview.stdout, /清点派单[\s\S]*先跑 `fleet ls`[\s\S]*复盘对话[\s\S]*每条用户消息[\s\S]*缺一步或缺完整记录即未完成/);
+    assert.match(patrolPreview.stdout, /清点派单[\s\S]*先跑 `fleet ls`[\s\S]*待认领[\s\S]*留言[\s\S]*复盘对话[\s\S]*每条用户消息[\s\S]*缺一步或缺完整记录即未完成/);
     const noFastPreview = run(['new','no-fast-preview','--to','gpt','--no-fast','--goal','x','--dry-run']);
     assert.equal(noFastPreview.status, 0, noFastPreview.stderr);
     assert(noFastPreview.stderr.includes('--astra') && noFastPreview.stderr.includes('--no-fast') && !noFastPreview.stderr.includes('--fast '));

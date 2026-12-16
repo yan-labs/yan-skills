@@ -7,7 +7,7 @@ import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { pendingFor, repliedAskIds } from './requests.mjs';
 import { publishDispatchEvent } from './dispatch-notice.mjs';
-import { boardStore, dispatchBoard, ownerName, taskOwner } from './dispatch-board.mjs';
+import { boardStore, dispatchBoard, ownerName, recordedOwner, taskOwner } from './dispatch-board.mjs';
 import { briefMetadata, lineName, runLine } from './run-line.mjs';
 import { health } from './health.mjs';
 import { indexedRecords } from './status-index.mjs';
@@ -178,8 +178,10 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   rec.line = lineName(process.env.FLEET_LINE) || runLine(rec, meta);
   rec.watchLine = rec.line === 'unknown' ? null : rec.line;
   const previous = resumedFrom && readState(resumedFrom, { includeArchive: true });
-  rec.dispatchOwner = ownerName(previous?.dispatchOwner) || ownerName(previous?.dispatchSession)
-    || (meta?.dispatch_owner !== 'unknown' ? ownerName(meta?.dispatch_owner) : undefined) || (taskOwner() !== 'unknown' ? taskOwner() : ownerName(rec.dispatchSession)) || 'unknown';
+  rec.dispatchOwner = (previous && recordedOwner(previous)) ||
+    (meta?.dispatch_owner !== 'unknown' ? ownerName(meta?.dispatch_owner) : undefined) ||
+    (process.env.FLEET_OWNER === 'auto' ? 'auto' : taskOwner() !== 'unknown' ? taskOwner() : 'auto');
+  rec.dispatchBoardTracked = true;
 
   rec.watchSeat = watchRequest('bind', { run: runId, ...watchBinding(rec) });
   // 任务参数只经 IPC 传递，避免把 prompt 或认证参数留在进程命令行/状态文件。
@@ -832,7 +834,8 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
   const cursorScope = JSON.stringify([taskOwner(), scope]);
   const rehang = `fleet wait ${scope}${local ? ' --local' : ''}`;
   const waiter = taskOwner();
-  const ownsListener = owner && owner === waiter;
+  const delegated = process.env.FLEET_WAIT_PROBE === '1';
+  const listener = owner && owner === waiter ? Number(process.env.FLEET_WAIT_LEASE) || process.pid : null;
   const nextHeartbeat = new Map();
   const requestedStart = Number(process.env.FLEET_WAIT_SINCE);
   const since = boardStore('board-wait-cursor', { scope: cursorScope, since: requestedStart > 0 ? requestedStart : started - 60000 });
@@ -843,8 +846,8 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
   try {
     wakeSet.watchOne(root);
     while (true) {
-      if (ownsListener && Date.now() >= renewAt) {
-        boardStore('board-listening', { owner, pid: process.pid });
+      if (listener && Date.now() >= renewAt) {
+        boardStore('board-listening', { owner, pid: listener });
         renewAt = Date.now() + 5000;
       }
       const rows = dispatchBoard({ line, owner, archives: false });
@@ -858,7 +861,7 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
         for (const ask of row.unanswered) {
           candidates.set(`ask:${row.runId}:${ask.id}`, { ...common, event: 'pending', signals: [ask] });
         }
-        if (row.disposition === 'awaiting-acceptance' && Date.parse(row.phaseAt) >= since) {
+        if (!row.endedAt && !row.historical && row.executionFinished && Date.parse(row.finishedAt) >= since) {
           for (const ask of row.asks) {
             if (ask.runId === row.runId && !ask.replied && Date.parse(ask.at) >= since)
               candidates.set(`ask:${row.runId}:${ask.id}`, { ...common, event: 'terminal-ask', signals: [ask] });
@@ -867,18 +870,21 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
             disposition: row.disposition, lastAsk: row.lastAsk });
         }
       }
-      if (candidates.size && !readyToReturn) {
-        // One short collection window gathers near-simultaneous writes before
-        // committing the cursor for this batch of notifications.
-        await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
-        readyToReturn = true;
-        continue;
-      }
       if (candidates.size) {
-        const seen = boardStore('board-wait-cursor', { scope: cursorScope, since, events: [...candidates.keys()] });
-        const events = seen.map(key => candidates.get(key));
-        if (events.length) return { ...events[0], events, rehang };
+        const keys = boardStore('board-wait-cursor', { scope: cursorScope, since, events: [...candidates.keys()], preview: delegated || !readyToReturn });
+        if (keys.length && !readyToReturn) {
+          // A short collection window gathers near-simultaneous writes.
+          await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
+          readyToReturn = true;
+          continue;
+        }
+        if (keys.length) {
+          const events = keys.map(key => candidates.get(key));
+          const receipt = delegated ? { scope: cursorScope, since, events: keys } : undefined;
+          return { ...events[0], events, rehang, receipt };
+        }
       }
+      readyToReturn = false;
       if (first && !quiet) process.stderr.write(`[agent-fleet] 正在监听 ${scope}，包含之后新派的单。\n`);
       first = false;
       const remaining = deadline - Date.now();
@@ -888,7 +894,7 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
   } finally {
     wakeSet.close();
     try {
-      if (ownsListener) boardStore('board-listening', { owner, pid: process.pid, stop: true });
+      if (listener && !delegated) boardStore('board-listening', { owner, pid: listener, stop: true });
     } finally { await resume(); }
   }
 }
@@ -909,7 +915,7 @@ export function formatDispatchWake(runId, signals, rehang = `fleet wait --any ${
 
 function dispatchRehang(rec, runId) {
   const owner = ownerName(rec?.dispatchOwner);
-  if (owner && owner !== 'unknown') return `fleet wait --owner ${owner} --follow`;
+  if (owner && !['unknown', 'auto'].includes(owner)) return `fleet wait --owner ${owner} --follow`;
   const line = runLine(rec);
   return line === 'unknown' ? `fleet wait --any ${runId}` : `fleet wait --line ${line}`;
 }
@@ -941,6 +947,9 @@ export async function finishLaunchWait(runId, { quiet = false, wakeOnAsk = false
 /** 派单默认监听：终态或未答 ask 即返回。已答复、等任务恢复的信号不返回。 */
 export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {}) {
   const wakeSet = createFileWakeSet();
+  const actor = taskOwner();
+  let listener = false;
+  let renewAt = 0;
   try {
     const id = resolveDetached(spec, cwd, { includeArchive: true });
     const started = Date.now();
@@ -957,6 +966,19 @@ export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {})
       const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
       const state = detachedState(rec, { cmdCache, verifyTtlMs });
       if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) return { event: 'terminal', runId: id, status: state };
+      if (actor !== 'unknown' && Date.now() >= renewAt) {
+        const task = rec.taskId || id;
+        const board = boardStore('board-read');
+        const owner = (Object.hasOwn(board.ownership, task) && board.ownership[task]?.owner) || recordedOwner(rec);
+        if (owner === actor) {
+          boardStore('board-listening', { owner: actor, pid: process.pid });
+          listener = true;
+        } else if (listener) {
+          boardStore('board-listening', { owner: actor, pid: process.pid, stop: true });
+          listener = false;
+        }
+        renewAt = Date.now() + 5000;
+      }
       const replied = repliedAskIds().get(id);
       const pending = pendingFor(id);
       const unanswered = pending.filter(a => !replied?.has(a.id));
@@ -976,6 +998,7 @@ export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {})
     }
   } finally {
     wakeSet.close();
+    if (listener) boardStore('board-listening', { owner: actor, pid: process.pid, stop: true });
   }
 }
 

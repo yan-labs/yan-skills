@@ -112,7 +112,7 @@ BUILTIN_SCENES = {
     'snapshot-patrol': (
         {'description': '清点全部派单和逐条复盘用户对话', 'keywords': [], 'auth': 'review', 'action': '只读',
          'acceptance': ['派单清点与对话复盘都有可查证的记录', '每张需行动的派单有处置结果或下一步']},
-        '1. **清点派单。** 先跑 `fleet ls`，查全部会话、全部执行者的归属、执行与处置状态、未答提问、待验收和陈旧任务。用 `fleet asks --pending --line <业务线> --older-than 15m` 核本线。按运维细则当场处置自己的单，唤醒或接手他人的停滞单。核日志、挂起原因和进度，为需行动的单留决定与证据。\n'
+        '1. **清点派单。** 先跑 `fleet ls`，查全部会话、全部执行者的归属、执行与处置状态、未答提问、待验收、待认领和陈旧任务。用 `fleet asks --pending --line <业务线> --older-than 15m` 核本线。按运维细则当场处置自己的单，唤醒他人的停滞单，逐张认领待认领单或在单上留言说明不能接手的原因。派单清点写待回复、待验收、待认领、已处置或唤醒数。核日志、挂起原因和进度，为需行动的单留决定与证据。\n'
         '2. **复盘对话。** 按上次巡检位置逐条核对本会话连发的每条用户消息，找答复、派单回执或交班条目，补处理遗漏，复查更早的承诺和待办。另派执行者时使用派单方授权提供的消息范围和承诺清单，或由派单方完成复盘并提供记录。写「派单清点」和「对话复盘」两行，列用户消息总数、已处理、补处理、未完成、补过的旧承诺及消息位置。缺一步或缺完整记录即未完成。\n'
         '执行动作须有正文授权。只读执行者核对与报告，需写入、停单、插话或清理的动作交获授权的派单方。正文授权时可追加一行状态至 `.agent-fleet/patrol-status.md`。\n'
         '## 巡检自己的许愿目标\n停滞处理 ≤15m、空等趋近 0、三小时上限按扣除 park 的实际工作时长计算（有效等待不催停，按检查点重派）、对照每条线的许愿目标核基线与前后实测。\n'
@@ -1637,7 +1637,8 @@ def launch(meta, resume_id=None):
     meta['watchLine'] = meta.get('watchLine') or os.environ.get('FLEET_LINE', '').strip() or None
     meta['line'] = meta['watchLine'] or 'unknown'
     meta['dispatch_session'] = meta.get('dispatch_session') or watch_store['dispatch_session']()
-    meta['dispatch_owner'] = meta.get('dispatch_owner') or mini.dispatch_owner() or 'unknown'
+    if meta.get('dispatch_owner') in (None, '', 'unknown'):
+        meta['dispatch_owner'] = 'auto' if os.environ.get('FLEET_OWNER') == 'auto' else mini.dispatch_owner() or 'auto'
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
@@ -4664,18 +4665,20 @@ def new(args, prepare=False):
 
 
 def report_ask_status(line):
+    label = f'业务线 {line}' if line else '全部业务线'
+    command = [str(Path(__file__).resolve().parents[1] / 'bin/fleet'), 'asks', '--pending', '--json']
+    if line:
+        command.extend(['--line', line])
     try:
-        result = subprocess.run([str(Path(__file__).resolve().parents[1] / 'bin/fleet'), 'asks',
-                                 '--pending', '--line', line, '--json'],
-                                capture_output=True, text=True, timeout=12, check=True)
-        rows = json.loads(result.stdout)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=True)
+        rows = [row for row in json.loads(result.stdout) if row['status'] != 'awaiting-resume']
         age = max((row['ageMs'] for row in rows), default=0)
         minutes = int(age // 60000)
         elapsed = f'{minutes // 60}h{minutes % 60:02d}m' if minutes >= 60 else f'{minutes}m'
         mark = '⚠ 超过 30 分钟｜' if minutes >= 30 else ''
-        print(f'{mark}业务线 {line}｜未答提问 {len(rows)} 条｜最久挂起 {elapsed}', flush=True)
+        print(f'{mark}{label}｜未答提问 {len(rows)} 条｜最久挂起 {elapsed}', flush=True)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        print(f'业务线 {line}｜未答提问统计暂不可用', flush=True)
+        print(f'{label}｜未答提问统计暂不可用', flush=True)
 
 
 def batch(args, parser):
@@ -4968,7 +4971,7 @@ def build_parser():
     p.add_argument('--older-than')
     p = sub.add_parser('status')
     p.add_argument('--all', action='store_true')
-    p.add_argument('--line', default=os.environ.get('FLEET_LINE') or 'unknown')
+    p.add_argument('--line', default=os.environ.get('FLEET_LINE') or None)
     p = sub.add_parser('score')
     p.add_argument('--fault-window', action='store_true', help='输出判定和派单的七项指标')
     p.add_argument('--until', help='只统计该日期（YYYY-MM-DD）及以前的账本行')

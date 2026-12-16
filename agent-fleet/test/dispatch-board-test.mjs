@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,7 @@ for (const directory of [runs, home]) mkdirSync(directory);
 const env = { ...process.env, HOME: home, AGENT_FLEET_RUNS_DIR: runs, FLEET_WATCH_DIR: watch,
   FLEET_MACHINE: 'mini', FLEET_OWNER: 'operator', FLEET_SLOT_RUN_ID: '', FLEET_DETACHED_RUN_ID: '', FLEET_PARENT_RUN_ID: '' };
 const fleet = fileURLToPath(new URL('../bin/fleet', import.meta.url));
+const go = fileURLToPath(new URL('../bin/fleet-go', import.meta.url));
 const store = fileURLToPath(new URL('../src/watch-store.py', import.meta.url));
 const iso = (minutes = 0) => new Date(Date.now() - minutes * 60000).toISOString();
 
@@ -38,8 +39,8 @@ function json(args, actor) {
   return JSON.parse(output.stdout);
 }
 
-function asyncCommand(args, actor = 'operator', onReady = () => {}) {
-  const child = spawn(fleet, args, { cwd: home, env: { ...env, FLEET_OWNER: actor } });
+function asyncCommand(args, actor = 'operator', onReady = () => {}, options = {}) {
+  const child = spawn(fleet, args, { cwd: home, env: { ...env, FLEET_OWNER: actor }, ...options });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', part => { stdout += part; });
@@ -80,7 +81,19 @@ try {
   }));
   json(['asks', '--backfill-lines']);
   assert.equal(JSON.parse(readFileSync(join(runs, 'legacy.line.json'))).line, 'nextspace-main');
+  const archive = join(root, 'runs-archive-2026-12-10');
+  mkdirSync(archive);
+  for (const [id, owner] of [['archive-unowned', undefined], ['archive-owned', 'elsewhere']]) {
+    writeFileSync(join(archive, id + '.json'), JSON.stringify({ runId: id, detach: true, status: 'done',
+      dispatchOwner: owner, name: id, startedAt: iso(120), finishedAt: iso(100) }));
+  }
   const all = json(['ls', '--json']);
+  const archived = json(['ls', '--all', '--json']).filter(row => row.historical);
+  assert.deepEqual(archived.map(row => row.id).sort(), ['archive-owned', 'archive-unowned']);
+  assert.ok(archived.every(row => row.disposition === 'archived' && row.endedAt && !row.overdue && !row.stale));
+  assert.ok(!command(['wake', '--dry-run']).stdout.includes('archive-owned'));
+  assert.notEqual(command(['claim', 'archive-unowned']).status, 0);
+
   assert.equal(all.length, 4);
   assert.equal(all[0].id, 'terminal');
   assert.equal(all[0].endedAt, null);
@@ -111,12 +124,85 @@ try {
   json(['heartbeat'], 'elsewhere');
   assert.notEqual(command(['claim', 'untouched', '--takeover', 'handoff']).status, 0);
   db("UPDATE dispatch_presence SET at=at-2400000 WHERE owner='elsewhere';");
-  const race = await Promise.all(['worker-a', 'worker-b'].map(actor => asyncCommand(['claim', 'untouched', '--takeover', 'handoff'], actor)));
+  const passiveMonitor = command(['watch', 'dispatch-mail', '--owner', 'elsewhere', '--once'], 'elsewhere');
+  assert.equal(passiveMonitor.status, 0, passiveMonitor.stderr);
+  assert.match(passiveMonitor.stdout, /dispatch-reminder/);
+  assert.deepEqual(json(['ls', '--disposition', 'pending-claim', '--json']).map(row => row.id), ['untouched']);
+  const race = await Promise.all(['worker-a', 'worker-b'].map(actor => asyncCommand(['claim', 'untouched', '--reason', 'handoff'], actor)));
   assert.deepEqual(race.map(result => result.status).sort(), [0, 1]);
   const acquired = json(['ls', '--json']).find(row => row.id === 'untouched');
   assert.match(acquired.owner, /^worker-[ab]$/);
   assert.equal(acquired.ownership.original, 'elsewhere');
   assert.equal(acquired.ownership.reason, 'handoff');
+
+  const realId = '2026-12-16T13-34-17-554Z-detach-abcdef12';
+  put(realId, { status: 'done', finishedAt: iso(120), dispatchOwner: 'operator', dispatchBoardTracked: true });
+  json(['archive-runs', '--job-hours', '999', '--run-hours', '1', '--json']);
+  assert.ok(existsSync(join(runs, realId + '.json')), 'periodic archival must keep an unaccepted tracked run');
+  assert.notEqual(command(['archive-runs', '--run', realId, '--dry-run']).status, 0);
+  json(['close', realId, '--accepted']);
+  const precise = spawnSync('/bin/sh', ['-c', `"${fleet}" archive-runs --run=${realId} --json; exit $?`], {
+    cwd: home, env, encoding: 'utf8', timeout: 12000,
+  });
+  assert.equal(precise.status, 0, precise.stderr);
+  assert.equal(JSON.parse(precise.stdout).moved.runs, 1);
+  assert.ok(!existsSync(join(runs, realId + '.json')));
+  assert.ok(json(['ls', '--disposition', 'accepted', '--json']).some(row => row.id === realId));
+
+  put('resuming', { line: 'nextspace-main', dispatchOwner: 'operator' });
+  question('resuming', 'pending-receipt', 45);
+  question('resuming', 'expired-receipt', 50);
+  question('legacy', 'older-unanswered', 44);
+  const mailBase = join(runs, 'deferred-mail', 'b'.repeat(64));
+  for (const [base, askId] of [[mailBase, 'pending-receipt'], [join(runs, 'deferred-mail', 'c'.repeat(64)), 'expired-receipt']]) {
+    writeFileSync(base + '.json', JSON.stringify({ id: base.slice(-64), runId: 'resuming', askId, at: iso(10), text: 'reply', auth: [], actions: [] }));
+  }
+  writeFileSync(join(runs, 'resuming.asks-expired'), JSON.stringify({ id: 'expired-receipt', status: 'expired' }) + '\n');
+  assert.deepEqual(json(['asks', '--pending', '--json']).filter(row => row.runId === 'resuming').map(row => [row.id, row.status]),
+    [['pending-receipt', 'awaiting-resume']]);
+  for (const args of [[], ['--line', 'nextspace-main'], ['--line', 'unknown'], ['--line', 'other-line']]) {
+    // status reconciles orphaned fixture processes after printing the alert.
+    put('legacy', { watchLine: 'nextspace-main', dispatchSession: 'operator' });
+    put('resuming', { line: 'nextspace-main', dispatchOwner: 'operator' });
+    const out = spawnSync(go, ['status', ...args], { cwd: home, encoding: 'utf8', timeout: 12000, env: { ...env, FLEET_LINE: '' } });
+    assert.equal(out.status, 0, out.stderr);
+    const top = out.stdout.split('\n')[0];
+    assert.match(top, !args.length || args[1] === 'nextspace-main'
+      ? /⚠ 超过 30 分钟｜(?:全部业务线|业务线 nextspace-main)｜未答提问 2 条/
+      : /业务线 (?:unknown|other-line)｜未答提问 0 条/);
+  }
+  put('resuming', { line: 'nextspace-main', dispatchOwner: 'operator' });
+  symlinkSync('resuming', mailBase + '.claim');
+  symlinkSync('resuming', mailBase + '.ack');
+  assert.ok(!json(['asks', '--pending', '--json']).some(row => row.runId === 'resuming'), 'an acknowledgment clears the pending reply even before an inbox scan');
+  writeFileSync(join(runs, 'resuming.inbox'), JSON.stringify({ type: 'say', askId: 'pending-receipt' }) + '\n');
+  assert.ok(!json(['asks', '--pending', '--json']).some(row => row.runId === 'resuming'));
+
+  const alertSource = join(home, '.agent-fleet', 'alerts');
+  mkdirSync(alertSource, { recursive: true });
+  writeFileSync(join(alertSource, 'triage-state.json'), JSON.stringify({ dispatches: [
+    { kind: 'task', runId: 'legacy-triage' }, { kind: 'forward', runId: 'untouched' },
+  ] }));
+  put('legacy-triage', { status: 'failed', finishedAt: iso(1), line: 'alerts' });
+  put('auto-blocked', { status: 'blocked', dispatchOwner: 'auto', finishedAt: iso(1) });
+  put('auto-ask', { dispatchOwner: 'auto', line: 'nextspace-main' });
+  put('auto-recent', { dispatchOwner: 'auto' });
+  question('auto-ask', 'auto-overdue', 31);
+  question('auto-recent', 'auto-fresh', 5);
+  const free = json(['ls', '--disposition', 'pending-claim', '--json']);
+  assert.deepEqual(free.map(row => row.id).sort(), ['auto-ask', 'auto-blocked', 'legacy-triage']);
+  assert.ok(free.every(row => row.owner === 'auto' && !row.endedAt && row.overdue));
+  assert.ok(json(['ls', '--json']).slice(0, 3).every(row => row.disposition === 'pending-claim'));
+  assert.notEqual(command(['claim', 'auto-recent']).status, 0);
+  assert.ok(json(['asks', '--pending', '--line', 'nextspace-main', '--json']).some(row => row.id === 'auto-overdue'));
+  const autoRace = await Promise.all(['worker-a', 'worker-b'].map(actor => asyncCommand(['claim', 'legacy-triage'], actor)));
+  assert.deepEqual(autoRace.map(result => result.status).sort(), [0, 1]);
+  const triaged = json(['ls', '--json']).find(row => row.id === 'legacy-triage');
+  assert.equal(triaged.ownership.original, 'auto');
+  assert.ok(triaged.ownership.at && triaged.ownership.reason && !triaged.endedAt);
+  assert.equal(triaged.disposition, 'awaiting-acceptance');
+  json(['close', triaged.id, '--accepted'], triaged.owner);
+  assert.ok(json(['ls', '--disposition', 'accepted', '--json']).some(row => row.id === triaged.id && row.endedAt));
 
   const first = attach(['--owner=observer', '--follow'], 'observer');
   await first.ready;
@@ -179,6 +265,34 @@ try {
   }) });
   assert.equal(hook.status, 0, hook.stderr);
   assert.match(JSON.parse(hook.stdout).hookSpecificOutput.additionalContext, /fleet wait --owner hook-owner --follow/);
+  const stop = (actor, extra = {}) => command(['watch', 'dispatch-hook'], actor, { input: JSON.stringify({
+    hook_event_name: 'Stop', session_id: actor, ...extra,
+  }) });
+  assert.equal(JSON.parse(stop('hook-owner').stdout).decision, 'block');
+  assert.equal(stop('hook-owner', { background_tasks: [{ command: 'fleet-go new example' }] }).stdout, '');
+  assert.equal(JSON.parse(stop('hook-owner', { background_tasks: [{ command: 'fleet-go new example --no-wait' }] }).stdout).decision, 'block');
+  put('blocking-new', { dispatchOwner: 'blocking-owner' });
+  const detach = new URL('../src/detach.mjs', import.meta.url).href;
+  const blocking = spawn(process.execPath, ['--input-type=module', '-e',
+    `import { finishLaunchWait } from ${JSON.stringify(detach)}; process.exitCode = await finishLaunchWait('blocking-new', { wakeOnAsk: true });`],
+  { cwd: home, env: { ...env, FLEET_OWNER: 'blocking-owner' }, stdio: 'ignore' });
+  const released = new Promise(resolve => blocking.once('close', resolve));
+  try {
+    let listening = false;
+    for (let i = 0; i < 20 && !listening; i++) {
+      listening = json(['listening', '--owner', 'blocking-owner']).listening;
+      if (!listening) await delay(50);
+    }
+    assert.equal(listening, true);
+    assert.equal(stop('blocking-owner').stdout, '');
+    question('blocking-new', 'release-default-launch');
+    assert.equal(await released, 0);
+    assert.equal(json(['listening', '--owner', 'blocking-owner']).listening, false);
+    put('blocking-new', { dispatchOwner: 'blocking-owner', status: 'done', finishedAt: iso() });
+    assert.equal(stop('blocking-owner').stdout, '', 'the hook must allow sessions to finish an acceptance-only turn');
+  } finally {
+    if (blocking.exitCode === null) blocking.kill();
+  }
   const hooked = attach(['--owner', 'hook-owner', '--follow'], 'hook-owner');
   await hooked.ready;
   const skip = command(['watch', 'dispatch-hook'], 'hook-owner', { input: JSON.stringify({
@@ -222,7 +336,6 @@ if (name === 'batch-second') {
   const options = ['--on', 'local', '--local-reason', 'fixture', '--auth', 'review',
     '--action', '只读', '--to', 'gpt', '--goal', 'test fixture', '--body', body, '--line', 'dispatch-batch', '--no-lint'];
   writeFileSync(manifest, JSON.stringify([['batch-first', ...options], ['batch-second', ...options, '--after', 'batch-first']]));
-  const go = fileURLToPath(new URL('../bin/fleet-go', import.meta.url));
   const batch = spawn(go, ['new', '--batch', manifest], { cwd: home,
     env: { ...env, FLEET_OWNER: 'batch-owner', FLEET_GO_NO_EXEC: '1', PATH: mockBin + ':' + env.PATH } });
   let output = '';
@@ -295,6 +408,55 @@ if (name === 'batch-second') {
   const expired = cross(['wait', '--line', 'empty-line', '--timeout=200ms']);
   assert.equal(expired.status, 1, expired.stderr);
   assert.equal(JSON.parse(expired.stdout).event, 'timeout');
+  const transport = join(root, 'transport');
+  writeFileSync(transport, '#!/bin/sh\nexec /bin/sleep 14\n', { mode: 0o700 });
+  const transportEnv = { ...crossEnv, FLEET_MINI_MM: transport };
+  const crossWait = (args, fixtureEnv = transportEnv, onReady) => asyncCommand(
+    ['wait', ...args], 'two-machines', onReady, { env: fixtureEnv });
+  const pairRun = (machine, id, line, status) => writeFileSync(join(machineHomes[machine], '.agent-fleet', 'runs', id + '.json'), JSON.stringify({
+    runId: id, name: id, detach: true, dispatchOwner: 'two-machines', line, status, startedAt: iso(),
+    ...(status === 'done' ? { finishedAt: iso() } : {}),
+  }));
+  pairRun(0, 'local-timeout', 'timeout-line', 'done');
+  const partial = await crossWait(['--line', 'timeout-line', '--timeout=20s']);
+  assert.equal(partial.status, 0, partial.stderr);
+  assert.deepEqual(JSON.parse(partial.stdout).events.map(row => row.runId), ['local-timeout']);
+  assert.match(JSON.parse(partial.stdout).errors[0], /Mini.*超时/);
+  const repeat = await crossWait(['--line', 'timeout-line', '--timeout=200ms'], crossEnv);
+  assert.equal(JSON.parse(repeat.stdout).event, 'timeout');
+
+  const marker = join(root, 'dropped-once');
+  writeFileSync(transport, `#!/bin/sh
+export HOME="$FIXTURE_MINI_HOME"
+if [ ! -e "$FIXTURE_MARKER" ]; then
+  touch "$FIXTURE_MARKER"
+  /bin/sh -c "$1" > /dev/null 2>&1
+  exit 255
+fi
+exec /bin/sh -c "$1"
+`);
+  pairRun(1, 'remote-retry', 'retry-line', 'done');
+  const recovered = await crossWait(['--line', 'retry-line', '--timeout=10s'], { ...transportEnv, FIXTURE_MARKER: marker });
+  assert.equal(recovered.status, 0, recovered.stderr);
+  assert.deepEqual(JSON.parse(recovered.stdout).events.map(row => row.runId), ['remote-retry']);
+  assert.match(recovered.stderr, /跨设备监听有设备异常/);
+  const disconnect = await crossWait(['--line', 'retry-line', '--timeout=500ms'], { ...crossEnv, FLEET_MINI_MM: '/usr/bin/false' });
+  assert.equal(disconnect.status, 1);
+  assert.equal(JSON.parse(disconnect.stdout).event, 'error');
+
+  writeFileSync(transport, '#!/bin/sh\nsleep 0.4\nexport HOME="$FIXTURE_MINI_HOME"\nexec /bin/sh -c "$1"\n');
+  let ready;
+  const readyPair = new Promise(resolve => { ready = resolve; });
+  const during = crossWait(['--owner', 'gap-owner', '--follow', '--timeout=8s'], { ...transportEnv, FLEET_OWNER: 'gap-owner' }, ready);
+  await readyPair;
+  for (let i = 0; i < 16; i++) {
+    const state = cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv });
+    assert.equal(JSON.parse(state.stdout).listening, true, `missing lease during round ${i + 1}`);
+    await delay(250);
+  }
+  const endPair = await during;
+  assert.equal(JSON.parse(endPair.stdout).event, 'timeout');
+  assert.equal(JSON.parse(cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv }).stdout).listening, false);
   const offline = cross(['ls', '--json'], { env: { ...crossEnv, FLEET_MINI_MM: '/usr/bin/false' } });
   assert.equal(offline.status, 1);
   assert.match(offline.stderr, /派单总表不可用/);

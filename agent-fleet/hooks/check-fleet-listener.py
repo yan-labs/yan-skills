@@ -12,16 +12,22 @@ import sys
 FLEET = Path(__file__).resolve().parents[1]
 visible_text = runpy.run_path(str(FLEET / 'hooks/check-fleet-launch.py'))['visible_text']
 COMMAND = r'(?:^|[;&|]\s*)(?:(?:env|[A-Za-z_][\w]*=\S+)\s+)*(?:[^\s;&|]*/)?'
-DISPATCH = re.compile(COMMAND + r'fleet-go\s+new\b|'+ COMMAND + r'fleet\s+say\b', re.M)
+LAUNCH = re.compile(COMMAND + r'fleet-go\s+(?:new|relaunch)\b', re.M)
+SAY = re.compile(COMMAND + r'fleet\s+say\b', re.M)
+NO_WAIT = re.compile(r'\s--(?:no-wait|dry-run|no-launch|help)(?:\s|$)')
 WAIT = re.compile(COMMAND + r'fleet\s+wait\b', re.M)
 
 
 def invoke(owner, *args):
     result = subprocess.run([str(FLEET / 'bin/fleet'), *args], capture_output=True, text=True,
-                            env={**os.environ, 'FLEET_OWNER': owner}, timeout=5)
+                            env={**os.environ, 'FLEET_OWNER': owner}, timeout=10)
     if result.returncode:
         raise ValueError('Fleet 会话状态暂不可读。')
     return json.loads(result.stdout)
+
+
+def starts_listener(command):
+    return bool(WAIT.search(command) or (LAUNCH.search(command) and not NO_WAIT.search(command)))
 
 
 def handle(event):
@@ -45,25 +51,24 @@ def handle(event):
             return
         tool = event.get('tool_input') or {}
         command = visible_text(tool.get('command') or '')
-        if not (DISPATCH.search(command) or WAIT.search(command)):
+        if not (LAUNCH.search(command) or SAY.search(command) or WAIT.search(command)):
             return
         if re.search(r'\s--(?:dry-run|no-launch|help)(?:\s|$)', command):
             return
         response = event.get('tool_response')
-        if isinstance(response, dict) and response.get('backgroundTaskId') and (
-                WAIT.search(command) or not re.search(r'\s--no-wait(?:\s|$)', command)):
+        if isinstance(response, dict) and response.get('backgroundTaskId') and starts_listener(command):
             return
     elif kind == 'Stop':
         if event.get('stop_hook_active'):
             return
-        if any(WAIT.search(visible_text(task.get('command') or '')) for task in event.get('background_tasks', [])):
+        if any(starts_listener(visible_text(task.get('command') or '')) for task in event.get('background_tasks', [])):
             return
     else:
         return
     if invoke(owner, 'listening', '--owner', owner)['listening']:
         return
     rows = invoke(owner, 'ls', '--owner', owner, '--json')
-    if not any(not row['endedAt'] for row in rows):
+    if not any(row['disposition'] in ('in-progress', 'awaiting-reply') for row in rows):
         return
     command = shlex.join(['fleet', 'wait', '--owner', owner, '--follow'])
     args = json.dumps({'command': command, 'run_in_background': True, 'description': '监听本会话的全部 Fleet 派单'}, ensure_ascii=False)

@@ -4,6 +4,7 @@ import { fstatSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { redactEvidence } from '../src/brief.mjs';
 import { archiveRuns, restoreArchiveManifest } from '../src/runs-archive.mjs';
+import { boardStore } from '../src/dispatch-board.mjs';
 
 function numberFlag(args, flag) {
   const i = args.indexOf(flag);
@@ -48,7 +49,7 @@ export async function runCli(args = process.argv.slice(2)) {
   if (restore) {
     result = restoreArchiveManifest(restore, { dryRun });
   } else {
-    const opts = { dryRun, runId };
+    const opts = { dryRun, runId, readDispatchBook: () => boardStore('board-read') };
     const jobHours = numberFlag(args, '--job-hours');
     const runHours = numberFlag(args, '--run-hours');
     const mailHours = numberFlag(args, '--mail-hours');

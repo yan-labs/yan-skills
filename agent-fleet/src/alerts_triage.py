@@ -1695,7 +1695,7 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
 # ---------------------------------------------------------------- fleet bridges
 def fleet_dispatch(name, alert, brief, money, drill):
     plan = dispatch_plan(name, alert)
-    r = run_cmd(plan["cmd"], brief, timeout=180, env=detached_env())
+    r = run_cmd(plan["cmd"], brief, timeout=180, env={**detached_env(), 'FLEET_OWNER': 'auto'})
     out = (r.stdout or "") + (r.stderr or "")
     log("fleet-go new rc=%d" % r.returncode)
     m = re.search(r"\d{4}-\d\d-\d\dT[\d-]+Z-detach-[0-9a-f]+", out)

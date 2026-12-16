@@ -13,18 +13,19 @@ fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --
 # 批量或用了 --no-wait：同一回复挂 fleet wait --any <全部 runId>（run_in_background:true）；返回后处理完，重挂还没结束的。
 fleet wait --owner <会话> --follow  # 也可用 fleet wait --line <业务线>，后续派单自动纳入
 # --body -读stdin;--auth review|readonly-web|local|local-commit|deploy-test|deploy-prod|paid;--report|--worktree|--for|--scene|--deploy-target
-fleet ls [--owner <会话>] [--line <业务线>] [--disposition <处置状态>] [--sort duration]
+fleet ls [--all] [--owner <会话>] [--line <业务线>] [--disposition <处置状态>] [--sort duration]
 fleet asks --pending --line <业务线> --older-than 15m
-fleet-go status [--line <业务线>] [--all] [--json]
+fleet-go status [--line <业务线>] [--all]
 fleet close <编号> --accepted  # 或 --archived "<原因>"、--superseded-by <替代单编号>
-fleet wake --owner <会话>  # 超时先唤醒，再按运维规则用 fleet claim 接手
+fleet wake --owner <会话>  # 超时先唤醒归属会话
+fleet claim <编号> [--reason "<原因>"]  # 原子认领待认领单
 fleet say <id> "<话>" [--ask <id>] # fleet-go amend <名> "<口径>" --say
 fleet-go relaunch <名> [--to ...] # fleet resume <id> "<补>" | new <新名> --rework-of <原单>
 fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | stop <id>
 ```
 批量派单用 `fleet-go new --batch manifest.json`。清单为 JSON 数组，每项是单张 `new` 命令的参数数组，整批共用一个监听。
 
-每轮 15 分钟巡检必做两步。先用 `fleet ls` 清点全会话派单，处理自己的待回复和待验收，唤醒或按规则接手他人的停滞单。再逐条复盘自上一轮以来的用户消息和未履行的承诺，补处理遗漏并记录数量。少一步即未完成。
+每轮 15 分钟巡检必做两步。先用 `fleet ls` 清点全会话派单，处理自己的待回复和待验收，唤醒他人的停滞单。逐张处理置顶的待认领单，能接就认领，接不了就在单上留原因。再逐条复盘自上一轮以来的用户消息和未履行的承诺，补处理遗漏并记录数量。少一步即未完成。
 
 派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 

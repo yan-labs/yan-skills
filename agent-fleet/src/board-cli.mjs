@@ -21,10 +21,6 @@ function timestamp(value) {
   return value?.replace('T', ' ').replace(/\.\d{3}Z$/, 'Z') || '—';
 }
 
-function phaseKey(row) {
-  return [row.disposition, row.runId, row.phaseAt].join(':');
-}
-
 function findTask(rows, id) {
   const exact = rows.find(row => row.id === id || row.runId === id);
   if (exact) return exact;
@@ -35,7 +31,7 @@ function findTask(rows, id) {
 
 function sortRows(rows, sort = 'priority') {
   return rows.sort((a, b) => (sort === 'duration' ? (b.durationMs ?? -1) - (a.durationMs ?? -1)
-    : Number(b.overdue) - Number(a.overdue) || (a.overdue ? b.phaseMs - a.phaseMs : 0))
+    : Number(b.disposition === 'pending-claim') - Number(a.disposition === 'pending-claim') || Number(b.overdue) - Number(a.overdue) || (a.overdue ? b.phaseMs - a.phaseMs : 0))
     || Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
@@ -43,8 +39,8 @@ export function renderBoard(rows, sort) {
   sortRows(rows, sort);
   console.log('编号\t单名\t执行者\t业务线\t归属\t执行状态\t处置状态\t最后提问\t最后活动\t创建\t结单\t总时长\t本阶段');
   for (const row of rows) {
-    const disposition = dispositionLabels[row.disposition];
-    const detail = row.close?.successor || row.close?.reason;
+    const disposition = row.historical ? '历史归档' : dispositionLabels[row.disposition];
+    const detail = row.close?.successor || row.close?.reason || row.claimReason;
     const last = row.lastAsk;
     console.log([
       row.id, row.name, row.executor, row.line, row.owner, row.executionStatus,
@@ -58,23 +54,23 @@ export function renderBoard(rows, sort) {
 
 function printBoard(rows, sort, json) {
   if (!json) return renderBoard(rows, sort);
-  const safe = sortRows(rows, sort).map(({ unanswered, asks, recentAsk, watchSeat, ...row }) => row);
+  const safe = sortRows(rows, sort).map(({ unanswered, asks, awaitingResume, watchSeat, attention, ownerRunFinished, lastDispatchAt, ...row }) => row);
   console.log(JSON.stringify(safe, null, 2));
 }
 
 export async function boardCli(command, args) {
   const common = { line: { type: 'string' }, owner: { type: 'string' }, local: { type: 'boolean' }, help: { type: 'boolean' } };
   const extra = {
-    ls: { disposition: { type: 'string' }, sort: { type: 'string' }, json: { type: 'boolean' } },
+    ls: { all: { type: 'boolean' }, disposition: { type: 'string' }, sort: { type: 'string' }, json: { type: 'boolean' } },
     close: { accepted: { type: 'boolean' }, archived: { type: 'string' }, 'superseded-by': { type: 'string' } },
-    claim: { unknown: { type: 'boolean' }, takeover: { type: 'string' } },
+    claim: { unknown: { type: 'boolean' }, takeover: { type: 'string' }, reason: { type: 'string' } },
     wake: { 'dry-run': { type: 'boolean' } },
     heartbeat: { ended: { type: 'boolean' } },
     listening: {},
   };
   const { values: opts, positionals: ids } = parseArgs({ args, options: { ...common, ...extra[command] }, allowPositionals: true });
   if (opts.help) {
-    console.log(`fleet ${command} [--line <业务线>] [--owner <会话>]\nfleet ls [--disposition <处置状态>] [--sort duration] [--json]\nfleet close <编号> --accepted|--archived <原因>|--superseded-by <编号>\nfleet claim <编号...>|--unknown [--line <业务线>] [--takeover <原因>]\nfleet wake [--owner <会话>] [--line <业务线>] [--dry-run]\nfleet heartbeat [--ended]`);
+    console.log(`fleet ${command} [--line <业务线>] [--owner <会话>]\nfleet ls [--all] [--disposition <处置状态>] [--sort duration] [--json]\nfleet close <编号> --accepted|--archived <原因>|--superseded-by <编号>\nfleet claim <编号...>|--unknown [--line <业务线>] [--reason <原因>|--takeover <原因>]\nfleet wake [--owner <会话>] [--line <业务线>] [--dry-run]\nfleet heartbeat [--ended]`);
     return;
   }
   const actor = taskOwner();
@@ -94,20 +90,20 @@ export async function boardCli(command, args) {
     const state = Object.keys(dispositionLabels).find(key => key === opts.disposition || dispositionLabels[key] === opts.disposition);
     if (!state && opts.disposition) throw new Error('无效处置状态。');
     if (opts.sort && !['priority', 'duration'].includes(opts.sort)) throw new Error('排序支持 priority 或 duration。');
-    const rows = dispatchBoard({ owner: opts.owner, line, disposition: state, trackOwner: actor });
+    const rows = dispatchBoard({ owner: opts.owner, line, disposition: state, archives: opts.all || state === 'archived', trackOwner: actor });
     printBoard(rows, opts.sort, opts.json);
     return;
   }
   const rows = dispatchBoard();
   if (command === 'wake') {
     if (!opts['dry-run'] && actor !== 'unknown') boardStore('board-heartbeat', { owner: actor });
-    const candidates = rows.filter(row => row.stale && row.owner !== 'unknown' &&
+    const candidates = rows.filter(row => row.stale && row.disposition !== 'pending-claim' && !['unknown', 'auto'].includes(row.owner) &&
       (!opts.owner || row.owner === opts.owner) && (!line || row.line === line));
     for (const row of candidates) {
       const summary = `派单 ${row.name} ${dispositionLabels[row.disposition]}已 ${shortDuration(row.phaseMs)}。运行编号 ${row.runId}。请查看 fleet ls。报告 ${row.reportPath || '待生成'}`;
       if (opts['dry-run']) { console.log(JSON.stringify({ id: row.id, owner: row.owner, summary })); continue; }
       const notice = boardStore('board-notice', { task: row.id, run: row.runId, initial_owner: row.initialOwner,
-        phase: phaseKey(row), summary, overdue: true });
+        phase: row.attention, summary, overdue: true });
       const liveDelivery = notice.queued && await deliverDispatchNotice(notice.owner, summary);
       console.log(JSON.stringify({ id: row.id, ...notice, liveDelivery }));
     }
@@ -138,18 +134,23 @@ export async function boardCli(command, args) {
     if ((!ids.length && !opts.unknown) || (opts.unknown && opts.takeover !== undefined) || (opts.unknown && ids.length)) {
       throw new Error('指定派单编号，或用 --unknown 批量认领无归属单。接手须指定编号与原因。');
     }
-    if (opts.takeover !== undefined && !opts.takeover.trim()) throw new Error('接手须填写原因。');
+    if ((opts.takeover !== undefined && opts.reason !== undefined) || !(opts.takeover ?? opts.reason ?? '默认').trim()) {
+      throw new Error('请提供一条有效的认领原因。');
+    }
     selected = opts.unknown ? rows.filter(row => !row.endedAt && row.owner === 'unknown' && (!line || line === row.line))
       : [...new Set(ids.map(id => findTask(rows, id)))];
+    const text = opts.takeover ?? opts.reason;
+    reason = text === undefined ? undefined : redactEvidence(text).trim();
     mode = opts.takeover === undefined ? 'claim' : 'takeover';
-    reason = opts.takeover === undefined ? undefined : redactEvidence(opts.takeover).trim();
+    if (mode === 'claim' && selected.some(row => row.claimReason && !['auto', 'unknown'].includes(row.owner))) {
+      if (selected.length !== 1) throw new Error('失联派单请按编号逐张认领。');
+      mode = 'takeover';
+    }
   }
   const tasks = selected.map(row => ({
     id: row.id, owner: row.owner, initialOwner: row.initialOwner, executionFinished: row.executionFinished,
-    stale: row.stale, phase: phaseKey(row),
-    ownerEnded: row.ownerEnded || rows.some(candidate => candidate.runId === row.owner && candidate.executionFinished),
-    lastDispatchAt: rows.reduce((latest, candidate) => candidate.initialOwner === row.owner
-      ? Math.max(latest, Date.parse(candidate.createdAt) || 0) : latest, 0),
+    stale: row.stale, phase: row.attention, claimReason: row.claimReason,
+    ownerRunFinished: row.ownerRunFinished, lastDispatchAt: row.lastDispatchAt,
   }));
   console.log(JSON.stringify(boardStore('board-update', { actor, tasks, mode, reason, successor })));
 }

@@ -68,6 +68,10 @@ export function snapshotLiveProcesses() {
     }
     if (cmd.includes('agent-fleet') && !cmd.includes('/fleet-runs-archive.mjs')) {
       for (const rm of cmd.matchAll(/\b(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-detach-[a-f0-9]+|timer-[a-f0-9]{64}|attach-[\w-]+)\b/g)) {
+        // A parent shell can include the entire archive command in its argv.
+        // Treat its target as an archive argument, while preserving other live references.
+        const before = cmd.slice(0, rm.index);
+        if (/\barchive-runs\b[^;&|]*\s--run(?:=|\s+)["']?$/.test(before)) continue;
         liveRunRefs.add(rm[1]);
       }
     }
@@ -230,6 +234,7 @@ export function archiveRuns({
   now = Date.now(),
   dryRun = false,
   procSnapshot = null,
+  readDispatchBook = null,
   jobMaxAgeMs = DEFAULT_ARCHIVE_OPTIONS.jobMaxAgeMs,
   runMaxAgeMs = DEFAULT_ARCHIVE_OPTIONS.runMaxAgeMs,
   staleMailMaxAgeMs = DEFAULT_ARCHIVE_OPTIONS.staleMailMaxAgeMs,
@@ -483,6 +488,7 @@ export function archiveRuns({
 
   // 3. Classify terminal runs eligible for archiving.
   const runCandidates = []; // { rid, files, finishedMs, newestMtime, hasStateJson }
+  let dispatchBook;
   for (const [rid, files] of runFiles) {
     if ((runId && rid !== runId) || protectedRunIds.has(rid)) continue;
     const st = stateByRun.get(rid);
@@ -493,6 +499,15 @@ export function archiveRuns({
     const pObj = p && p !== CORRUPT ? p : null;
     if (runId && (stObj?.runId !== runId || !['done', 'failed', 'stopped', 'blocked'].includes(stObj.status) ||
         (stObj.autoFallbackPending && stObj.autoFallback?.state !== 'finished' && stObj.autoFallback?.active))) continue;
+    if (stObj?.detach) {
+      dispatchBook ??= readDispatchBook?.() ?? { closed: {}, ownership: {} };
+      const task = stObj.taskId || rid;
+      if (!Object.hasOwn(dispatchBook.closed, task) &&
+          (stObj.dispatchBoardTracked || Object.hasOwn(dispatchBook.ownership, task))) {
+        if (runId) throw new Error('派单仍待处置。请先用 fleet close 登记结单，再归档运行文件。');
+        continue;
+      }
+    }
     let newestMtime = 0;
     for (const f of files) {
       const fsStat = lstatSafe(join(runsRoot, f));
