@@ -71,13 +71,15 @@ export function taskObject(briefPath) {
 export function taskIdentity(rec) {
   const meta = rec.briefPath ? read(rec.briefPath.replace(/\.md$/, '.json')) : null;
   const brief = rec.briefPath && existsSync(rec.briefPath) ? readFileSync(rec.briefPath, 'utf8') : '';
-  const actions = meta?.actions || rec.actions || brief.match(/^动作[ \t]*[:：][ \t]*(.*)$/m)?.[1];
+  // 派单器写下的结构化授权（grants）优先：正向动作与有效授权已一次算好，不再解析动作文本。
+  const facts = meta?.grants?.version === 1 ? meta.grants : null;
+  const actions = facts ? facts.actions : (meta?.actions || rec.actions || brief.match(/^动作[ \t]*[:：][ \t]*(.*)$/m)?.[1]);
   const list = Array.isArray(actions) ? actions : String(actions || '').split('/').map(s => s.trim()).filter(Boolean);
   const writing = list.some(a => a !== '只读' && a !== 'read' && a !== 'readonly');
-  const auth = meta?.auth ?? rec.auth ?? [];
+  const auth = facts ? facts.auth : (meta?.auth ?? rec.auth ?? []);
   const grants = Array.isArray(auth) ? auth : String(auth).split(',');
   const isReview = Boolean(rec.review || meta?.review || (meta?.for && grants.includes('review')));
-  const readonly = !writing && (list.length > 0 || isReview ||
+  const readonly = facts ? (!writing && grants.length > 0 && grants.every(a => a === 'review' || a === 'readonly-web')) : !writing && (list.length > 0 || isReview ||
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-test', 'deploy-prod', 'paid'].includes(a))));
   return { ...(meta?.first_attempt_id && meta.first_attempt_id === meta.attemptId && meta.attemptId === process.env.FLEET_DISPATCH_ATTEMPT && meta.task_id === process.env.FLEET_DISPATCH_TASK ? { firstAttemptId: meta.first_attempt_id, firstRoute: Object.fromEntries(['task_id','attemptId','first_attempt_id','to','model','tier','review','type','stage','workspace','rework_of','adopt_runs','for','maker','scenes','skills','bulk'].map(k => [k, meta[k]])) } : {}), reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id || rec.taskId ? { taskId: rec.taskId || meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
 }

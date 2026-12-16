@@ -194,7 +194,7 @@ function hasCarriedCommit(brief, report, cwd, gitRunner) {
   return false;
 }
 
-function hasReportedRemoteCommit(brief, report) {
+function hasReportedRemoteCommit(brief, report, grants = null) {
   const hashes = [...new Set(report.match(/\b[0-9a-f]{40}\b/gi) || [])];
   if (!hashes.length) return false;
   const scopeMatches = [...brief.matchAll(/^## 允许范围[ \t]*\r?\n允许写[ \t]*[:：][ \t]*\r?\n([\s\S]*?)(?=\r?\n只读[ \t]*[:：]|\r?\n## |\r?\n另行授权事项[ \t]*[:：]|(?![\s\S]))/gm)];
@@ -202,6 +202,10 @@ function hasReportedRemoteCommit(brief, report) {
   const paths = [...writes.split(/\r?\n/).map(line => line.match(/^- (\/[^\r\n]+)$/)?.[1]).filter(Boolean)];
   const wt = brief.match(/^worktree：(\/[^\s；\n]+)/m)?.[1];
   if (wt && !paths.includes(wt)) paths.push(wt);
+  // 结构化写入范围只用来多找几个可核对提交的仓库，不放宽任何授权。
+  for (const path of [grants?.repo, ...(Array.isArray(grants?.writes) ? grants.writes : [])]) {
+    if (typeof path === 'string' && path.startsWith('/') && !paths.includes(path)) paths.push(path);
+  }
   for (const path of paths) {
     try {
       execFileSync('git', ['fetch', '--all', '--quiet'], { cwd: path, stdio: 'ignore' });
@@ -235,10 +239,90 @@ function extractAuthSection(brief) {
   return { text: compact?.[0] || '', isLegacy: false };
 }
 
-function commitRequired(brief) {
-  const { text: authText, isLegacy } = extractAuthSection(brief);
-  const auth = commitInstructions(authText);
-  if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-test|deploy-prod)\b|`(?:local-commit|deploy-test|deploy-prod)`/m.test(sentence))) return false;
+// ---- 结构化授权（grants）：派单器写进 <名>.brief.json 的唯一授权事实；续做器只读它，不解析授权正文。----
+const AUTH_NAMES = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review'];
+const READONLY_AUTH = new Set(['review', 'readonly-web']);
+const PROJECT_WRITE_AUTH = new Set(['local', 'local-commit', 'deploy-test', 'deploy-prod']);
+const ACTION_NEGATION = /不|无|非|未|免|禁|勿|别|没|除|暂缓|\bno\b|\bnon\b|without|don'?t|\bnot\b/i;
+const POSITIVE_ACTION_PATTERNS = [
+  ['只读', /^(?:只读|read|readonly)$/i],
+  ['改代码', /改代码/],
+  ['本地提交', /本地提交/],
+  ['推送', /推送|\bpush\b/i],
+  ['部署', /部署|发布|上线|\bdeploy\b/i],
+  ['付费', /付费|\bpaid\b/i],
+];
+
+/** 与 fleet-go.py positive_actions 同口径：只返回正向动作；括号说明、带否定词的项与未知项不计。 */
+export function positiveActions(value) {
+  const text = String(value ?? '').replace(/[（(].*?[）)]/g, '');
+  const out = [];
+  for (const part of text.trim().split(/[/、,，;；\s和]+/).filter(Boolean)) {
+    for (const [name, pattern] of POSITIVE_ACTION_PATTERNS) {
+      if (name === '只读') { if (pattern.test(part)) out.push(name); continue; }
+      const m = part.match(pattern);
+      if (m && !ACTION_NEGATION.test(part.slice(0, m.index))) out.push(name);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** 由授权档与正向动作推导事实；与 fleet-go.py authorization_facts 同口径。 */
+export function grantsFromAuth(auth = [], actions = [], { review = false } = {}) {
+  const acts = [...new Set(actions)];
+  let list = [...new Set(auth.filter(name => AUTH_NAMES.includes(name)))];
+  if (list.includes('deploy-prod')) list = list.filter(a => !['local', 'local-commit', 'deploy-test'].includes(a));
+  else if (list.includes('deploy-test')) list = list.filter(a => !['local', 'local-commit'].includes(a));
+  else if (list.includes('local-commit')) list = list.filter(a => a !== 'local');
+  if (review || (acts.length === 1 && acts[0] === '只读')) {
+    list = list.filter(a => READONLY_AUTH.has(a));
+    if (!list.length) list = ['review'];
+  }
+  const deployProd = list.includes('deploy-prod');
+  const deployTest = deployProd || list.includes('deploy-test');
+  return {
+    version: 1, auth: list, actions: acts,
+    project_write: list.some(a => PROJECT_WRITE_AUTH.has(a)),
+    commit: deployTest || list.includes('local-commit'),
+    push: deployTest || (list.includes('local-commit') && acts.includes('推送')),
+    deploy_test: deployTest, deploy_prod: deployProd, paid: list.includes('paid'),
+  };
+}
+
+/** 旧任务没有 grants 时的回退：只认授权块的机读标签（`（\`名\``、「授权块：」行）和动作行里的正向动作，
+ * 不从「允许…推送」「不含…推送」这类自然语言里推断许可。brief 根本没有授权段时返回 null（手写提示词，不做授权过滤）。 */
+export function legacyGrants(brief = '') {
+  const { text } = extractAuthSection(brief);
+  if (!text) return null;
+  const names = new Set();
+  for (const m of text.matchAll(/授权（`([a-z-]+)`/g)) names.add(m[1]);
+  for (const m of text.matchAll(/^授权块：[ \t]*([a-z,\- ]+)/gm)) for (const name of m[1].split(/[,\s]+/)) names.add(name);
+  // 无标签的旧模板：只认分句开头的明确许可句（「允许在本地分支提交」「发布全流程授权」）。
+  const clauses = commitInstructions(text);
+  if (!names.has('local-commit') && clauses.some(c => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交/.test(c))) names.add('local-commit');
+  if (!names.has('deploy-prod') && clauses.some(c => /^发布全流程(?:授权)?(?:$|[（(，,：:])/.test(c))) names.add('deploy-prod');
+  // 有授权段却认不出任何许可：按「无任何许可」处理，不能当成未知而放行推送、部署或提交。
+  const auth = [...names].filter(name => AUTH_NAMES.includes(name));
+  const actionLine = String(brief ?? '').match(/^动作[ \t]*[:：][ \t]*(.*)$/m)?.[1];
+  const actions = positiveActions(actionLine ?? '');
+  // 工具生成的推送许可句只在没有动作行可核对时采信；有动作行就以动作行的正向动作为准（旧版曾对「不推送」误加该句）。
+  if (actionLine === undefined && /^(?:允许动作行要求的分支推送|推送范围[：:])/m.test(text)) actions.push('推送');
+  return { ...grantsFromAuth(auth, actions), legacy: true };
+}
+
+/** 续做器的唯一授权入口：元数据有 grants 就用它，否则按 legacyGrants 回退。 */
+export function briefGrants(brief = '', meta = null) {
+  const grants = meta?.grants;
+  if (grants && typeof grants === 'object' && grants.version === 1) return grants;
+  return legacyGrants(brief);
+}
+
+const resolveGrants = (brief, grants) => (grants === undefined ? legacyGrants(brief) : grants);
+
+function commitRequired(brief, grants) {
+  const facts = resolveGrants(brief, grants);
+  if (!facts?.commit) return false;
+  const isLegacy = extractAuthSection(brief).isLegacy;
   const instructions = commitInstructions(brief);
   // 实际全局禁令优先；仅限制目标分支或推送的句子不禁止本地提交。
   if (instructions.some(sentence => /(?:禁止|不得|不允许|本单不(?:做|进行)?)\s*(?:任何\s*)?(?:(?:git|本地|代码)\s*)?(?:在本地分支)?提交(?:\s*(?:代码|改动))?(?=\s*(?:$|[，,、]))/i.test(sentence))) return false;
@@ -706,7 +790,7 @@ function extractBriefCriteria(brief) {
   return [...new Set(criteria)];
 }
 
-function isAuthorizedCriterion(item, brief) {
+function isAuthorizedCriterion(item, brief, grants) {
   const affirmative = stripNegatedClauses(item);
   if (!affirmative) return false;
   // 纯提交/哈希要求由 commitRequired + 既有提交哈希检查统一承接，避免未授权误拦或重复提示。
@@ -715,15 +799,12 @@ function isAuthorizedCriterion(item, brief) {
     .replace(/(?:整理成|保留|干净的?|本地|提交哈希|新头\s*SHA|commit\s*hash|提交(?:一次|代码|改动|修复|并)?|给出|列出|写明|报告|git|并|和|与|的|成)/gi, '')
     .replace(/[\s\p{P}\p{S}]+/gu, '');
   if (mentionsCommit && withoutCommit.length < 2) return false;
-  const authSection = extractAuthSection(brief).text;
-  if (authSection) {
-    const canDeployProd = /deploy-prod|发布全流程|生产部署|正式环境部署/.test(authSection);
-    const canDeployTest = canDeployProd || /deploy-test|测试环境部署/.test(authSection);
-    const canPush = canDeployTest || /允许[^\n]*推送|推送范围[：:]/.test(authSection);
-    if (!canDeployProd && /(?:部署|发布|上线)(?:到|至)?(?:生产|线上|正式)/.test(affirmative)) return false;
-    if (!canDeployTest && /(?:(?:部署|发布|上线)(?:到|至)?(?:测试|预览)|已上线并回读)/.test(affirmative)) return false;
-    if (!canPush && /(?:(?:推送|push)(?:到|至)?(?:远端|远程|分支|origin)|git\s+push)/i.test(affirmative)) return false;
-    if (!commitRequired(brief) && mentionsCommit) return false;
+  const facts = resolveGrants(brief, grants);
+  if (facts) {
+    if (!facts.deploy_prod && /(?:部署|发布|上线)(?:到|至)?(?:生产|线上|正式)/.test(affirmative)) return false;
+    if (!facts.deploy_test && /(?:(?:部署|发布|上线)(?:到|至)?(?:测试|预览)|已上线并回读)/.test(affirmative)) return false;
+    if (!facts.push && /(?:(?:推送|push)(?:到|至)?(?:远端|远程|分支|origin)|git\s+push)/i.test(affirmative)) return false;
+    if (!commitRequired(brief, facts) && mentionsCommit) return false;
   }
   return true;
 }
@@ -786,18 +867,19 @@ function criterionCovered(item, evidenceText) {
 }
 
 /** 逐条核对 brief 完成标准与报告中的正向凭据，返回仍缺凭据且已授权、未受阻的项。 */
-export function unmetBriefCriteria(brief, report = '') {
-  const criteria = extractBriefCriteria(brief).filter(item => isAuthorizedCriterion(item, brief));
+export function unmetBriefCriteria(brief, report = '', grants = undefined) {
+  const facts = resolveGrants(brief, grants);
+  const criteria = extractBriefCriteria(brief).filter(item => isAuthorizedCriterion(item, brief, facts));
   if (!criteria.length) return [];
   const evidence = positiveReportEvidence(report);
   const unmet = criteria.filter(item => !criterionCovered(item, evidence));
   return unblockedItems(unmet, report);
 }
 
-export function reportContinuation(state, stages = null, brief = '') {
+export function reportContinuation(state, stages = null, brief = '', grants = undefined) {
   if (state.yield || state.acceptance?.pending === 'handoff') return [];
   const missing = [];
-  const unmetCriteria = brief ? unmetBriefCriteria(brief, state.report) : [];
+  const unmetCriteria = brief ? unmetBriefCriteria(brief, state.report, grants) : [];
   if (/^(?:未完成|部分完成)/.test(state.conclusion || '')) {
     const blockers = reportBlockers(state.report);
     const section = String(state.report || '').match(/^## 未完成[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] || '';
@@ -834,10 +916,11 @@ export function reportContinuation(state, stages = null, brief = '') {
 }
 
 /** 第一层只检查报告结构及 brief 明确要求的交付凭据，不以“完成”二字代替证据。 */
-export function continuationRules(state, brief, cwd = process.cwd(), initial = null, gitRunner = null) {
+export function continuationRules(state, brief, cwd = process.cwd(), initial = null, gitRunner = null, grants = undefined) {
   if (state.conclusion.startsWith('失败') || state.yield) return [];
+  const facts = resolveGrants(brief, grants);
   const missing = [];
-  missing.push(...reportContinuation(state, null, brief));
+  missing.push(...reportContinuation(state, null, brief, facts));
   for (const line of brief.match(/^产物清单：\n(?:- .*\n)*/m)?.[0].split('\n').slice(1) ?? []) {
     const path = line.match(/^- .*?[：:]\s*([^\s（(]+)/)?.[1];
     if (path && !existsSync(resolve(cwd, path))) missing.push(`缺少文件：${path}`);
@@ -854,29 +937,32 @@ export function continuationRules(state, brief, cwd = process.cwd(), initial = n
   const requirements = brief.split('\n').filter(line => !/收工前对照|完成标志|^## 改动与产物|^REPORT 按/.test(line))
     .flatMap(line => line.split(/[。；;]|[，,](?=(?:不|无需|无须|禁止))/))
     .filter(clause => /要求|必须|需要|给出|给|列出|提供|包含|附上|记录|补齐|验收[：:]/.test(clause));
-  const needsCommit = commitRequired(brief);
+  const needsCommit = commitRequired(brief, facts);
   const action = brief.match(/^动作[ \t]*[:：][ \t]*(.*)$/m)?.[1];
-  const needsImplementation = action === undefined || action.split('/').some(item => item.replace(/[（(].*?[）)]/g, '').trim() === '改代码');
+  const needsImplementation = facts && !facts.legacy && Array.isArray(facts.actions)
+    ? (!facts.actions.length || facts.actions.includes('改代码'))
+    : action === undefined || action.split('/').some(item => item.replace(/[（(].*?[）)]/g, '').trim() === '改代码');
   const needsReadback = requirements.some(clause => /读回结果|回读结果/.test(clause) && !/不(?:要|用|需|必)?(?:读回|回读)|无需(?:读回|回读)|无须(?:读回|回读)|禁止(?:读回|回读)/.test(clause));
-  if (needsCommit && needsImplementation && initial && /^(?:部分完成|未完成)/.test(state.conclusion) && state.head === initial.head && !hasCarriedCommit(brief, state.report, cwd, gitRunner) && !(gitRunner ? false : hasReportedRemoteCommit(brief, state.report))) missing.push('缺少实现改动和提交');
+  if (needsCommit && needsImplementation && initial && /^(?:部分完成|未完成)/.test(state.conclusion) && state.head === initial.head && !hasCarriedCommit(brief, state.report, cwd, gitRunner) && !(gitRunner ? false : hasReportedRemoteCommit(brief, state.report, facts))) missing.push('缺少实现改动和提交');
   if (needsCommit && !/\b[0-9a-f]{7,40}\b/i.test(state.report)) missing.push('补齐 brief 要求的提交哈希');
   if (needsReadback && !/(?:读回|回读)[^\n]*(?:通过|成功|一致|正常|published|HTTP\s*200|结果[：:]\s*\S)/i.test(state.report)) missing.push('补齐 brief 要求的实际读回结果');
   return [...new Set(missing)];
 }
 
 /** JEV 只判断明确缺失的硬性产物；不因证据可补充或置信度低续做。 */
-export async function judgeContinuation({ brief, report, finalReply, judge, yield: yielded }) {
+export async function judgeContinuation({ brief, report, finalReply, judge, yield: yielded, grants = undefined }) {
   if (yielded) return { decision: 'done', reason: '显式 yield，不自动续做' };
+  const commitAsked = commitRequired(brief, resolveGrants(brief, grants));
   const questions = { deliverable: {
     type: 'choice',
     instructions: '提交哈希仅在授权含 local-commit、deploy-test 或 deploy-prod 且正文明确要求提交时适用。仅当明确缺少 brief 要求的文件、报告必需节、提交哈希或读回结果时选对应项；覆盖未穷尽、可补证、未确认或只是部分完成都选 done。无法确定也选 done。',
-    criteria: { done: '没有明确缺失的硬性产物', file: '缺少 brief 要求的文件', section: '缺少报告必需节', ...(commitRequired(brief) ? { commit: '缺少已授权且明确要求的提交哈希' } : {}), readback: '缺少要求的读回结果' },
+    criteria: { done: '没有明确缺失的硬性产物', file: '缺少 brief 要求的文件', section: '缺少报告必需节', ...(commitAsked ? { commit: '缺少已授权且明确要求的提交哈希' } : {}), readback: '缺少要求的读回结果' },
   } };
   try {
     const payload = JSON.parse(redactEvidence({ state: { brief, report, finalReply }, questions }));
     const result = await judge(payload);
     const answer = result.answers?.deliverable;
-    if (result.ok && answer?.choice === 'commit' && !commitRequired(brief)) return { decision: 'done', confidence: answer.confidence };
+    if (result.ok && answer?.choice === 'commit' && !commitAsked) return { decision: 'done', confidence: answer.confidence };
     if (!result.ok || !Object.hasOwn(questions.deliverable.criteria, answer?.choice) || !Number.isFinite(answer?.confidence))
       return { decision: 'skip', confidence: null, reason: 'JEV 不可用或返回不完整' };
     if (answer.confidence < 0.55 || answer.choice === 'done') return { decision: 'done', confidence: answer.confidence };

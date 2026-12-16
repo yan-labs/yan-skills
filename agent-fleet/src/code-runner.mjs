@@ -8,7 +8,7 @@ import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, local
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, briefGrants } from './code-continue.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -230,6 +230,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
   briefPath ??= slot?.briefPath;
   const briefMetaInit = briefPath && readJSON(briefPath.replace(/\.md$/, '.json'));
+  // 续做器只读派单器写下的结构化授权；旧任务没有 grants 时由 briefGrants 按授权标签回退。
+  const taskGrants = briefGrants(prompt, briefMetaInit);
   const appendRevision = text => {
     stages.revisions = [...(stages.revisions || []), text];
     stages.anchor += '\n\n修订 ' + stages.revisions.length + '：\n' + text;
@@ -1412,9 +1414,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           if (state.acceptance && !noContinue && process.env.FLEET_NO_CONTINUE !== '1') {
             missing = namedMissing(state);
           } else if (continueEnabled && reportPath && !state.conclusion.startsWith('失败')) {
-            missing = reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
+            missing = reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner, taskGrants), ...reportContinuation(state, stages, prompt, taskGrants)])] : [];
             if (!missing.length && state.conclusion.startsWith('完成')) {
-              judgment = await judgeContinuation({ brief: prompt, report: state.report,
+              judgment = await judgeContinuation({ brief: prompt, grants: taskGrants, report: state.report,
                 finalReply: readFileSync(resultPath, 'utf8'), judge: continuationJudge });
               if (judgment.decision === 'continue') missing = judgment.missing;
             }
@@ -1696,7 +1698,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           continue;
         }
         const missing = state.acceptance ? (!noContinue && process.env.FLEET_NO_CONTINUE !== '1' ? namedMissing(state) : [])
-          : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner), ...reportContinuation(state, stages, prompt)])] : [];
+          : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, prompt, workdir, initial, gitRunner, taskGrants), ...reportContinuation(state, stages, prompt, taskGrants)])] : [];
         metadata.continueRequired = missing.length > 0;
         if (metadata.continueRequired && stalled) {
           const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;

@@ -247,23 +247,68 @@ def normalize_auth_list(auth, notify=False):
 
 
 def is_readonly_action(action):
-    """动作仅包含只读时返回 True（空动作或含写/提交/推送/部署/付费等均返回 False）。"""
-    actions = parse_actions(action or '')
-    return bool(actions) and {a.lower() for a in actions} <= {'只读', 'read', 'readonly'}
+    """正向动作仅有只读时返回 True（空动作或含写/提交/推送/部署/付费等均返回 False；「不推送」这类否定项不算写动作）。"""
+    return positive_actions(action) == ['只读']
 
 
-def effective_authorization(auth, *, review=False, action='', deploy_target=None, notify=False):
-    """单一真源：同时计算有效授权、是否允许项目写入与有效部署目标。
-    所有渲染（授权块、部署目标、可写路径、允许范围）和元数据均由此函数派生。"""
-    readonly_mode = bool(review) or is_readonly_action(action)
+GRANTS_VERSION = 1
+PUSH_NOTE = '允许动作行要求的分支推送。'
+
+
+def authorization_facts(auth, *, review=False, action='', deploy_target=None, notify=False):
+    """授权的唯一解析入口：把授权档、动作和部署目标一次算成结构化事实（存进元数据 grants）。
+    正文渲染、重派刷新、amend 与续做器都只读这份事实，不再对自然语言正文做子串或正则匹配。"""
+    acts = positive_actions(action)
+    readonly_mode = bool(review) or acts == ['只读']
     normalized = normalize_auth_list(auth or [], notify=(notify and not readonly_mode))
     if readonly_mode:
         effective = [a for a in normalized if a in READONLY_AUTH] or ['review']
     else:
         effective = normalized
     can_write = any(a in PROJECT_WRITE_AUTH for a in effective)
-    effective_target = deploy_target if deploy_tier(effective) else None
-    return effective, can_write, effective_target
+    deploy_prod = 'deploy-prod' in effective
+    deploy_test = deploy_prod or 'deploy-test' in effective
+    return {
+        'version': GRANTS_VERSION,
+        'auth': list(effective),
+        'actions': acts,
+        'project_write': can_write,
+        'commit': deploy_test or 'local-commit' in effective,
+        # 推送只认两种明确许可：部署档自带推功能分支；local-commit 且正向动作含「推送」。
+        'push': deploy_test or ('local-commit' in effective and '推送' in acts),
+        'deploy_test': deploy_test,
+        'deploy_prod': deploy_prod,
+        'paid': 'paid' in effective,
+        'deploy_target': deploy_target if deploy_tier(effective) else None,
+    }
+
+
+def effective_authorization(auth, *, review=False, action='', deploy_target=None, notify=False):
+    """单一真源：同时计算有效授权、是否允许项目写入与有效部署目标（authorization_facts 的三元组视图）。"""
+    facts = authorization_facts(auth, review=review, action=action, deploy_target=deploy_target, notify=notify)
+    return facts['auth'], facts['project_write'], facts['deploy_target']
+
+
+def store_grants(meta, action=None, *, review=None):
+    """按元数据里已生效的授权、动作、部署目标与写入范围重算 grants 并写回 meta（新建、重派、修订三处共用）。"""
+    action_text = effective_meta_action(meta) if action is None else action
+    review_flag = bool(meta.get('review')) if review is None else bool(review)
+    facts = authorization_facts(meta.get('auth') or [], review=review_flag,
+                                action=action_text, deploy_target=meta.get('deploy_target'))
+    obj = meta.get('object') or {}
+    facts['writes'] = list(dict.fromkeys([*(meta.get('writes') or []), *(obj.get('writes') or [])])) if facts['project_write'] else []
+    facts['repo'] = (obj.get('repo') or '') if facts['project_write'] else ''
+    meta['grants'] = facts
+    return facts
+
+
+def meta_grants(meta):
+    """读元数据里的结构化授权；旧任务没有 grants 时按元数据字段（不读正文）现算一份。"""
+    grants = meta.get('grants')
+    if isinstance(grants, dict) and grants.get('version') == GRANTS_VERSION:
+        return grants
+    return authorization_facts(meta.get('auth') or [], review=bool(meta.get('review')),
+                               action=effective_meta_action(meta), deploy_target=meta.get('deploy_target'))
 
 
 def allows_project_writes(auth, *, review=False, action=''):
@@ -378,7 +423,8 @@ def replace_tool_auth_section(text, *, body_span, compact_block, effective_auth,
         block_m = LEGACY_AUTH_BLOCK_RE.search(prefix, legacy_m.start())
         if block_m:
             label = ('授权块：' + ','.join(effective_auth) + '\n') if not strict_dispatch() else ''
-            replacement = block_m.group(1) + label + rendered_auth + target_note + '\n'
+            push_line = ('\n' + values['PUSH_NOTE']) if values.get('PUSH_NOTE') else ''
+            replacement = block_m.group(1) + label + rendered_auth + push_line + target_note + '\n'
             prefix = prefix[:block_m.start()] + replacement + prefix[block_m.end():]
     elif compact_m:
         prefix = prefix[:compact_m.start()] + compact_block + prefix[compact_m.end():]
@@ -660,9 +706,8 @@ def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_
                         action='', orchestrator=False, is_review=False, review_readonly=None,
                         worktree_note='', shared_tree=False, location='local'):
     review_flag = is_review if review_readonly is None else review_readonly
-    effective_auth, has_project_write, effective_target = effective_authorization(
-        auth, review=review_flag, action=action, deploy_target=deploy_target,
-    )
+    facts = authorization_facts(auth, review=review_flag, action=action, deploy_target=deploy_target)
+    effective_auth, has_project_write, effective_target = facts['auth'], facts['project_write'], facts['deploy_target']
     values = {
         'NAME': name,
         'REPORT': report,
@@ -674,7 +719,9 @@ def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_
     auth_rendered = [auth_block(a, values) for a in effective_auth]
     auth_joined = '\n'.join(auth_rendered)
     auth_label_prefix = ('授权块：' + ','.join(effective_auth)) if ('deploy-test' in effective_auth or 'deploy-prod' in effective_auth) else ''
-    push_note = '允许动作行要求的分支推送。' if (not strict_dispatch() and 'local-commit' in effective_auth and '推送' in (action or '')) else ''
+    # 只在 local-commit 且正向动作含推送时加推送许可；部署档的授权块自带推功能分支，不重复。
+    push_note = PUSH_NOTE if (not strict_dispatch() and facts['push'] and not facts['deploy_test']) else ''
+    values['PUSH_NOTE'] = push_note
     readonly_review_hint = (not is_review) and ('review' in effective_auth)
     rule_line = brief_rule_line(
         name=name, checkpoint=checkpoint, orchestrator=orchestrator,
@@ -939,6 +986,34 @@ def parse_actions(value):
                                              ('付费', r'付费|paid')) if re.search(pattern, part, re.I)]
         out.extend(mapped or [part])
     return out
+
+
+ACTION_NEGATION = re.compile(r'不|无|非|未|免|禁|勿|别|没|除|暂缓|no\b|non\b|without|don\'?t|not\b', re.I)
+POSITIVE_ACTION_PATTERNS = (
+    ('只读', re.compile(r'^(?:只读|read|readonly)$', re.I)),
+    ('改代码', re.compile(r'改代码')),
+    ('本地提交', re.compile(r'本地提交')),
+    ('推送', re.compile(r'推送|\bpush\b', re.I)),
+    ('部署', re.compile(r'部署|发布|上线|\bdeploy\b', re.I)),
+    ('付费', re.compile(r'付费|\bpaid\b', re.I)),
+)
+
+
+def positive_actions(value):
+    """动作文本 → 有序的正向动作列表（VALID_ACTIONS 子集）。
+    括号说明不计；整项或关键词之前带否定词（不/无/禁止/暂不…）的项不计；未知项不计。"""
+    text = re.sub(r'[（(].*?[）)]', '', str(value or ''))
+    out = []
+    for part in (p for p in re.split(r'[/、,，;；\s和]+', text.strip()) if p):
+        for name, pattern in POSITIVE_ACTION_PATTERNS:
+            if name == '只读':
+                if pattern.match(part):
+                    out.append(name)
+                continue
+            m = pattern.search(part)
+            if m and not ACTION_NEGATION.search(part[:m.start()]):
+                out.append(name)
+    return list(dict.fromkeys(out))
 
 
 def normalize_actions(text):
@@ -1678,12 +1753,13 @@ def refresh_body(path, meta, text):
         if 'configured_entry_writes' in meta
         else (entry_write_paths(old or '') or list((meta.get('object') or {}).get('writes') or []))
     )
-    effective_auth, can_write, effective_target = effective_authorization(
+    next_facts = authorization_facts(
         base_auth,
         review=bool(meta.get('review')),
         action=effective_action,
         deploy_target=base_target,
     )
+    effective_auth, can_write, effective_target = next_facts['auth'], next_facts['project_write'], next_facts['deploy_target']
     write_cap = configured_writes or configured_entry_writes
     body = raw_body
     if meta.get('report'):
@@ -1696,12 +1772,16 @@ def refresh_body(path, meta, text):
     body = normalize_actions(body)
     if legacy and body_path.stat().st_mtime <= path.stat().st_mtime:
         return text
-    prev_push = 'local-commit' in list(meta.get('auth') or []) and '推送' in prev_action
-    next_push = 'local-commit' in effective_auth and '推送' in effective_action
+    prev_push = bool(meta_grants(meta).get('push'))
+    next_push = bool(next_facts['push'])
+    # 旧版本可能已把推送许可错写进外层授权段（例如动作写「不推送」）；与结构化事实不一致就重渲染。
+    rendered_push_note = PUSH_NOTE in outer_text or bool(re.search(r'^推送范围[：:]', outer_text, re.M))
+    expected_push_note = (not strict_dispatch()) and next_push and not next_facts['deploy_test']
     auth_changed = (
         effective_auth != list(meta.get('auth') or [])
         or effective_target != meta.get('deploy_target')
         or prev_push != next_push
+        or rendered_push_note != expected_push_note
     )
     body_has_action = bool(declared_action(body))
     need_set_outer_explicit = bool(explicit_outer_action) and current_outer_action != explicit_outer_action
@@ -1783,6 +1863,7 @@ def refresh_body(path, meta, text):
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(body)]))
     meta['body'], meta['body_text'] = str(body_path), body
     sync_meta_action(meta, text, effective_action)
+    store_grants(meta, effective_action)
     refreshed_preflow = inspect_preflow(body)
     meta['preflow'], meta['preflow_missing'] = refreshed_preflow['label'], refreshed_preflow['missing']
     path.write_text(text)
@@ -2544,6 +2625,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         meta['reroute_reason'] = f'relaunch:{old_to}->{target}'
     elif target == 'gpt' and selected != old_tier:
         meta['reroute_reason'] = f'relaunch:tier:{old_tier}->{selected}'
+    if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
+        store_grants(meta)
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
     dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id) if resume_id else launch(meta), category='preflight')
 
@@ -3090,6 +3173,7 @@ def amend(args):
     )
     if action_text:
         sync_meta_action(meta, original, action_text)
+    store_grants(meta, action_text or '')
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
     remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
@@ -4357,6 +4441,7 @@ def new(args, prepare=False):
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    store_grants(meta, normalize_action_value(actions), review=bool(args.review))
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull):

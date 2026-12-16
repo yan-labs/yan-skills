@@ -28,7 +28,7 @@ export const suites = {
     'security-unit-test.mjs', 'security-e2e-test.mjs',
   ],
   integration: [
-    'fleet-go-test.mjs', 'ambition-cli-test.mjs', 'brief-gate-test.mjs', 'progress-roots-test.mjs',
+    'fleet-go-test.mjs', 'auth-regression-test.mjs', 'ambition-cli-test.mjs', 'brief-gate-test.mjs', 'progress-roots-test.mjs',
     'routing-test.py', 'review-record-test.py', 'worktree-adopt-test.py',
     'deploy-test-auth-test.mjs', 'order-test.mjs', 'dispatch-examples.mjs', 'redact-test.py',
     'mini-test.py', 'status-cache-test.py', 'status-list-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
