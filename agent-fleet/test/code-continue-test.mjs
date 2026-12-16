@@ -11,7 +11,7 @@ import { appendInbox } from '../src/inbox.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceResult } from '../src/verdict.mjs';
 import { runCode } from '../src/code-runner.mjs';
-import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, completedStageIndices, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, observationId } from '../src/code-continue.mjs';
+import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, unmetBriefCriteria, completedStageIndices, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, observationId } from '../src/code-continue.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence } from '../src/brief.mjs';
 import { splitShortArgs } from '../src/shortcuts.mjs';
 
@@ -1191,6 +1191,26 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
     '报告列出本地提交哈希。',
   ].join('\n');
   assert.deepEqual(continuationRules(completeReport, dupHeadingReadonlyBrief), []);
+  // 旧模板把提交许可放在授权段第二行（多行模式下不得被行尾 $ 截断到首行）。
+  for (const legacySecondLine of [
+    '## 授权与边界\n本单授权说明：\n允许在本地分支提交。\n## 验收\n报告列出本地提交哈希。',
+    '## 授权覆盖\n仅限工作区变更：\n本地开发授权（`local-commit`）：允许在本地分支提交。\n## 验收\n报告列出本地提交哈希。',
+  ]) {
+    assert(continuationRules(completeReport, legacySecondLine).some(item => item.includes('提交哈希')), legacySecondLine);
+  }
+  // isAuthorizedCriterion 读取 extractAuthSection().text：已授权生产部署/测试部署/推送的验收项须正确识别。
+  assert.deepEqual(
+    unmetBriefCriteria('发布全流程授权（`deploy-prod`）：允许部署到生产。\n## 验收\n- 部署到生产并验证健康检查通过\n', '## 结论\n完成。\n本地单元测试通过。\n'),
+    ['部署到生产并验证健康检查通过'],
+  );
+  assert.deepEqual(
+    unmetBriefCriteria('测试环境部署授权（`deploy-test`）：允许部署到测试环境。\n## 验收\n- 部署到测试环境并回读\n', '## 结论\n完成。\n本地单元测试通过。\n'),
+    ['部署到测试环境并回读'],
+  );
+  assert.deepEqual(
+    unmetBriefCriteria('本地开发授权（`local-commit`）：允许本地提交。\n允许动作行要求的分支推送。\n## 验收\n- 推送到远端分支\n', '## 结论\n完成。\n本地已提交。\n'),
+    ['推送到远端分支'],
+  );
   const reportBefore = { head: 'same', files: 'same', report: 'old' };
   assert.equal(continuationProgress(reportBefore, { ...reportBefore, report: 'new' }).progress, false);
   assert.equal(continuationProgress({ ...reportBefore, observationCount: 1 }, { ...reportBefore, observationCount: 2 }).evidence, true);
@@ -1308,6 +1328,44 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const remoteState = { ...carriedState, report: completeReport.report + `\n提交 ${remoteCommit}` };
   assert(!continuationRules(remoteState, remoteBrief, scratch, { head: previousCommit }).some(x => x.includes('实现改动')));
   assert(continuationRules({ ...remoteState, report: completeReport.report + `\n提交 ${remoteCommit.slice(0, 7)}` }, remoteBrief, scratch, { head: previousCommit }).some(x => x.includes('实现改动')));
+  // 用 fleet-go 真实生成的多行「## 允许范围」（报告/交接/临时目录 + 仓库单列、仓库在文件前、仓库在文件后，以及正文同名干扰）核对另一 worktree 已推送提交识别。
+  const previewHome = join(scratch, 'preview-home');
+  mkdirSync(join(previewHome, '.agent-fleet'), { recursive: true });
+  writeFileSync(join(previewHome, '.agent-fleet/order.md'), '# 调遣令\n');
+  const previewEnv = {
+    ...process.env,
+    HOME: previewHome,
+    AGENT_FLEET_REPORTS_DIR: join(scratch, 'preview-reports'),
+    AGENT_FLEET_RUNS_DIR: join(scratch, 'preview-runs'),
+    FLEET_STRICT: '',
+  };
+  const repoFile = join(repo, 'file');
+  const blockedRemoteState = {
+    conclusion: '部分完成',
+    head: previousCommit,
+    files: 'same',
+    report: `## 结论\n部分完成。\n提交 ${remoteCommit}\n## 未完成\n受阻：权限｜发布权限不足｜已查｜主会话\n`,
+  };
+  for (const [label, writes, bodyInput] of [
+    ['真实多行-仓库单列', [repo], ''],
+    ['真实多行-仓库在文件前', [repo, repoFile], ''],
+    ['真实多行-仓库在文件后', [repoFile, repo], ''],
+    ['真实多行-正文同名干扰取末段工具范围', [repoFile, repo], '## 允许范围\n允许写：\n- /nonexistent/body-only-path\n'],
+  ]) {
+    git(['update-ref', '-d', 'refs/remotes/origin/test']);
+    const args = [
+      new URL('../src/fleet-go.py', import.meta.url).pathname,
+      'new', `multi-scope-${label.length}-${writes.length}`, '--to', 'gpt', '--on', 'local', '--local-reason', 'test fixture',
+      '--auth', 'local-commit', '--action', '改代码 / 本地提交',
+      ...writes.flatMap(w => ['--write', w]),
+      '--goal', '实现代码并提交，给出提交哈希。', '--dry-run', '--no-lint',
+    ];
+    if (bodyInput) args.push('--body', '-');
+    const generatedMultiBrief = execFileSync('python3', args, { encoding: 'utf8', env: previewEnv, input: bodyInput });
+    assert.match(generatedMultiBrief, /## 允许范围\n允许写：\n- .+\n- .+\n- .+\n- /);
+    const missing = continuationRules(blockedRemoteState, generatedMultiBrief, scratch, { head: previousCommit });
+    assert.deepEqual(missing, [], `${label} 应识别另一 worktree 已推送提交，不得误报缺失`);
+  }
   git(['branch', 'local-only']);
   writeFileSync(join(repo, 'local-file'), 'local'); git(['add', 'local-file']); git(['commit', '-m', 'local only']);
   const localCommit = git(['rev-parse', 'HEAD']).toString().trim();

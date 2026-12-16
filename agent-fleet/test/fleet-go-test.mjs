@@ -1926,5 +1926,160 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.match(dupRelTxt, /只读授权（`review`）/);
     assert.ok(!dupRelTxt.includes(`- ${join(proj, 'a.txt')}`));
   });
+  test('显式动作修订独立于正文持久生效：保留/删除/改回动作三类重派与 9 组对照及纯正文沿用', () => {
+    const proj = join(temp, 'slim-r5-proj');
+    mkdirSync(join(proj, '.agent-fleet'), { recursive: true });
+    writeFileSync(join(proj, '.agent-fleet/project.json'), JSON.stringify({
+      deployTargets: { t1: { tier: 'test', label: '测试机' }, p1: { tier: 'prod', label: '生产环境' } },
+    }));
+    const singleFile = join(proj, 'a.txt');
+    writeFileSync(singleFile, 'hello\n');
+    const nonStrictEnv = { ...env, FLEET_STRICT: '' };
+    const runNs = (args, input = '') => spawnSync(script, args, { encoding: 'utf8', env: nonStrictEnv, input });
+    const combos = [
+      {
+        key: 'lc', auth: 'local-commit', expectAuth: ['local-commit'], expectTarget: null,
+        action: '改代码', expectActions: ['改代码'], extra: [],
+        bad: ['本地开发授权', '允许在本地分支提交', '可写路径:', `- ${singleFile}`],
+        good: ['本地开发授权（`local-commit`）', `可写路径: ${singleFile}`, `- ${singleFile}`],
+      },
+      {
+        key: 'dt', auth: 'deploy-test', expectAuth: ['deploy-test'], expectTarget: 't1',
+        action: '部署', expectActions: ['部署'], extra: ['--project', proj, '--deploy-target', 't1'],
+        bad: ['测试环境部署授权', '部署目标:', '可写路径:', `- ${singleFile}`],
+        good: ['测试环境部署授权（`deploy-test`', '部署目标: t1', `可写路径: ${singleFile}`, `- ${singleFile}`],
+      },
+      {
+        key: 'dp', auth: 'deploy-prod,paid', expectAuth: ['deploy-prod', 'paid'], expectTarget: 'p1',
+        action: '部署 / 付费', expectActions: ['部署', '付费'], extra: ['--project', proj, '--deploy-target', 'p1'],
+        bad: ['发布全流程授权', '付费验证授权', '部署目标:', '可写路径:', `- ${singleFile}`],
+        good: ['发布全流程授权（`deploy-prod`', '付费验证授权（`paid`）', '部署目标: p1', `可写路径: ${singleFile}`, `- ${singleFile}`],
+      },
+    ];
+    const assertReadonlyClean = (bp, combo, label) => {
+      const txt = readFileSync(bp, 'utf8');
+      const meta = JSON.parse(readFileSync(bp.replace(/\.md$/, '.json'), 'utf8'));
+      assert.match(txt, /只读授权（`review`）/, `${label} 须保持只读授权`);
+      assert.deepEqual(txt.match(/^动作[ \t]*[:：].*$/gm), ['动作: 只读'], `${label} 须有且仅有唯一只读动作行`);
+      for (const bad of combo.bad) {
+        assert.ok(!txt.includes(bad), `${label} 不得恢复或残留 ${bad}`);
+      }
+      assert.deepEqual(meta.auth, ['review'], `${label} meta.auth`);
+      assert.equal(meta.deploy_target, null, `${label} meta.deploy_target`);
+      assert.deepEqual(meta.writes, [], `${label} meta.writes`);
+      assert.deepEqual(meta.object.writes, [], `${label} meta.object.writes`);
+      assert.deepEqual(meta.actions, ['只读'], `${label} meta.actions`);
+    };
+
+    // 1. 复审 3/3 必现用例 + 明确改回动作重派：local-commit / deploy-test / deploy-prod,paid
+    for (const c of combos) {
+      const id = `r5-del-${c.key}`;
+      const bodyFile = join(temp, `${id}.body.md`);
+      writeFileSync(bodyFile, `动作: ${c.action}\n## 入口\n仓库: ${proj}\n\n第一版说明\n`);
+      const created = runNs(['new', id, '--to', 'gpt', '--auth', c.auth, ...c.extra, '--write', singleFile, '--body', bodyFile, '--no-launch']);
+      assert.equal(created.status, 0, created.stderr);
+      const bp = created.stdout.match(/已生成：(.+)/)[1].trim();
+      assert.equal(runNs(['amend', id, '先收窄只读排查', '--action', '只读']).status, 0);
+      assertReadonlyClean(bp, c, `${id} amend 后`);
+
+      // 重派 A：改写正文并删除动作行，必须维持只读授权、清零部署目标与路径并同步元数据。
+      writeFileSync(bodyFile, `## 入口\n仓库: ${proj}\n\n第二版（删除动作行）\n`);
+      const relDel = runNs(['relaunch', id]);
+      assert.equal(relDel.status, 7, relDel.stderr);
+      assert.match(readFileSync(bp, 'utf8'), /第二版（删除动作行）/);
+      assertReadonlyClean(bp, c, `${id} 删除动作行重派`);
+      if (c.key === 'dt') {
+        const refused = runNs(['merge-test-pr', id, '1', '--head', 'b'.repeat(40)]);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /没有 deploy-test 授权/);
+      }
+
+      // 连续一次普通 amend（不含 --action）覆盖「当前有效口径」后再删动作行重派，只读修订不得丢失。
+      assert.equal(runNs(['amend', id, '补充一条只读排查项']).status, 0);
+      writeFileSync(bodyFile, `## 入口\n仓库: ${proj}\n\n第三版（普通 amend 后删除动作行）\n`);
+      const relAfterPlainAmend = runNs(['relaunch', id]);
+      assert.equal(relAfterPlainAmend.status, 7, relAfterPlainAmend.stderr);
+      assertReadonlyClean(bp, c, `${id} 普通 amend 后删动作行重派`);
+
+      // 重派 B：明确改回原动作后，再分别省略动作行和保留动作行重派，授权/目标/单文件上限/元数据完整恢复。
+      const restored = runNs(['amend', id, '明确改回原动作', '--action', c.action]);
+      assert.equal(restored.status, 0, restored.stderr);
+      for (const [tag, bodyContent] of [
+        ['改回后省略动作行', `## 入口\n仓库: ${proj}\n\n第四版（改回后省略动作行）\n`],
+        ['改回后保留动作行', `动作: ${c.action}\n## 入口\n仓库: ${proj}\n\n第五版（改回后保留动作行）\n`],
+      ]) {
+        writeFileSync(bodyFile, bodyContent);
+        const relBack = runNs(['relaunch', id]);
+        assert.equal(relBack.status, 7, `${id} ${tag}: ${relBack.stderr}`);
+        const txtBack = readFileSync(bp, 'utf8');
+        const metaBack = JSON.parse(readFileSync(bp.replace(/\.md$/, '.json'), 'utf8'));
+        assert.ok(!txtBack.includes('只读授权（`review`）'), `${id} ${tag} 不应残留只读授权`);
+        for (const good of c.good) {
+          assert.ok(txtBack.includes(good), `${id} ${tag} 应恢复 ${good}`);
+        }
+        assert.ok(!new RegExp(`可写路径: ${proj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\n|$)`).test(txtBack), `${id} ${tag} 写路径不得扩成整仓`);
+        assert.deepEqual(metaBack.auth, c.expectAuth, `${id} ${tag} meta.auth`);
+        assert.equal(metaBack.deploy_target, c.expectTarget, `${id} ${tag} meta.deploy_target`);
+        assert.deepEqual(metaBack.writes, [singleFile], `${id} ${tag} meta.writes`);
+        assert.deepEqual(metaBack.object.writes, [singleFile], `${id} ${tag} meta.object.writes`);
+        assert.deepEqual(metaBack.actions, c.expectActions, `${id} ${tag} meta.actions`);
+      }
+    }
+
+    // 2. 9 个对照组：保留动作行 / 动作原在命令行 / 收窄时同时 --auth review × 3 种组合
+    for (const mode of ['keep-action', 'cli-action', 'auth-review']) {
+      for (const c of combos) {
+        const id = `r5-ctrl-${mode}-${c.key}`;
+        const bodyFile = join(temp, `${id}.body.md`);
+        const newArgs = ['new', id, '--to', 'gpt', '--auth', c.auth, ...c.extra, '--write', singleFile, '--body', bodyFile, '--no-launch'];
+        if (mode === 'cli-action') {
+          writeFileSync(bodyFile, `## 入口\n仓库: ${proj}\n\n第一版\n`);
+          newArgs.push('--action', c.action);
+        } else {
+          writeFileSync(bodyFile, `动作: ${c.action}\n## 入口\n仓库: ${proj}\n\n第一版\n`);
+        }
+        const created = runNs(newArgs);
+        assert.equal(created.status, 0, created.stderr);
+        const bp = created.stdout.match(/已生成：(.+)/)[1].trim();
+        const amArgs = ['amend', id, '收窄只读', '--action', '只读'];
+        if (mode === 'auth-review') amArgs.push('--auth', 'review');
+        assert.equal(runNs(amArgs).status, 0);
+        writeFileSync(
+          bodyFile,
+          mode === 'keep-action'
+            ? `动作: ${c.action}\n## 入口\n仓库: ${proj}\n\n第二版（保留动作行）\n`
+            : `## 入口\n仓库: ${proj}\n\n第二版（省略动作行）\n`,
+        );
+        const rel = runNs(['relaunch', id]);
+        assert.equal(rel.status, 7, rel.stderr);
+        assertReadonlyClean(bp, c, `对照组 ${id}`);
+      }
+    }
+
+    // 3. 纯正文驱动（未走 amend --action）：正文改只读重派 → 删动作行重派沿用只读不回落 → 正文写回部署恢复。
+    const bodyOnlyFile = join(temp, 'r5-body-only.body.md');
+    writeFileSync(bodyOnlyFile, `动作: 部署\n## 入口\n仓库: ${proj}\n\n第一版\n`);
+    const boNew = runNs(['new', 'r5-body-only', '--to', 'gpt', '--auth', 'deploy-test', '--project', proj, '--deploy-target', 't1', '--write', singleFile, '--body', bodyOnlyFile, '--no-launch']);
+    assert.equal(boNew.status, 0, boNew.stderr);
+    const boBp = boNew.stdout.match(/已生成：(.+)/)[1].trim();
+    writeFileSync(bodyOnlyFile, `动作: 只读\n## 入口\n仓库: ${proj}\n\n第二版切只读\n`);
+    assert.equal(runNs(['relaunch', 'r5-body-only']).status, 7);
+    assertReadonlyClean(boBp, combos[1], '纯正文切只读');
+    writeFileSync(bodyOnlyFile, `## 入口\n仓库: ${proj}\n\n第三版省略动作行\n`);
+    assert.equal(runNs(['relaunch', 'r5-body-only']).status, 7);
+    assertReadonlyClean(boBp, combos[1], '纯正文省略动作行沿用最近只读');
+    writeFileSync(bodyOnlyFile, `动作: 部署\n## 入口\n仓库: ${proj}\n\n第四版正文写回部署\n`);
+    assert.equal(runNs(['relaunch', 'r5-body-only']).status, 7);
+    const boBackTxt = readFileSync(boBp, 'utf8');
+    const boBackMeta = JSON.parse(readFileSync(boBp.replace(/\.md$/, '.json'), 'utf8'));
+    assert.match(boBackTxt, /测试环境部署授权（`deploy-test`/);
+    assert.ok(boBackTxt.includes('部署目标: t1'));
+    assert.ok(boBackTxt.includes(`可写路径: ${singleFile}`));
+    assert.deepEqual(boBackTxt.match(/^动作[ \t]*[:：].*$/gm), ['动作: 部署']);
+    assert.deepEqual(boBackMeta.auth, ['deploy-test']);
+    assert.equal(boBackMeta.deploy_target, 't1');
+    assert.deepEqual(boBackMeta.writes, [singleFile]);
+    assert.deepEqual(boBackMeta.actions, ['部署']);
+  });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

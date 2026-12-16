@@ -197,9 +197,9 @@ function hasCarriedCommit(brief, report, cwd, gitRunner) {
 function hasReportedRemoteCommit(brief, report) {
   const hashes = [...new Set(report.match(/\b[0-9a-f]{40}\b/gi) || [])];
   if (!hashes.length) return false;
-  const scopeMatches = [...brief.matchAll(/^## 允许范围[ \t]*\r?\n允许写：\r?\n([\s\S]*?)(?=\r?\n只读：|\r?\n## |\r?\n另行授权事项[ \t]*[:：]|$)/gm)];
+  const scopeMatches = [...brief.matchAll(/^## 允许范围[ \t]*\r?\n允许写[ \t]*[:：][ \t]*\r?\n([\s\S]*?)(?=\r?\n只读[ \t]*[:：]|\r?\n## |\r?\n另行授权事项[ \t]*[:：]|(?![\s\S]))/gm)];
   const writes = scopeMatches.at(-1)?.[1] || '';
-  const paths = [...writes.split('\n').map(line => line.match(/^- (\/[^\n]+)$/)?.[1]).filter(Boolean)];
+  const paths = [...writes.split(/\r?\n/).map(line => line.match(/^- (\/[^\r\n]+)$/)?.[1]).filter(Boolean)];
   const wt = brief.match(/^worktree：(\/[^\s；\n]+)/m)?.[1];
   if (wt && !paths.includes(wt)) paths.push(wt);
   for (const path of paths) {
@@ -225,24 +225,24 @@ function commitInstructions(text) {
 }
 
 const COMPACT_AUTH_LINE = /^(?:(?:只读|只读联网|本地开发|测试环境部署|发布全流程|付费验证)授权（`[^`]+`[^\r\n]*|授权块：[^\r\n]*)(?:\r?\n(?!\r?\n|## |动作[ \t]*[:：]|对象[ \t]*[:：]|REPORT[ \t]*[:：]|归类：)[^\r\n]*)*/m;
+const LEGACY_AUTH_BLOCK_RE = /^## 授权(?:覆盖|与边界)[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |(?![\s\S]))/m;
 
 function extractAuthSection(brief) {
   const s = String(brief ?? '');
-  const legacy = s.match(/^## 授权(?:覆盖|与边界)[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |$)/m);
+  const legacy = s.match(LEGACY_AUTH_BLOCK_RE);
   const compact = s.match(COMPACT_AUTH_LINE);
   if (legacy && (!compact || legacy.index < compact.index)) return { text: legacy[1], isLegacy: true };
   return { text: compact?.[0] || '', isLegacy: false };
 }
 
 function commitRequired(brief) {
-  const authBlock = /^## 授权(?:覆盖|与边界)[ \t]*\r?\n([\s\S]*?)(?=\r?\n## |$)/m;
   const { text: authText, isLegacy } = extractAuthSection(brief);
   const auth = commitInstructions(authText);
   if (!auth.some(sentence => /(?:^|[，,：:（(])\s*允许在本地(?:授权)?分支提交|发布全流程(?:授权)?|^授权块：[ \t]*(?:local-commit|deploy-test|deploy-prod)\b|`(?:local-commit|deploy-test|deploy-prod)`/m.test(sentence))) return false;
   const instructions = commitInstructions(brief);
   // 实际全局禁令优先；仅限制目标分支或推送的句子不禁止本地提交。
   if (instructions.some(sentence => /(?:禁止|不得|不允许|本单不(?:做|进行)?)\s*(?:任何\s*)?(?:(?:git|本地|代码)\s*)?(?:在本地分支)?提交(?:\s*(?:代码|改动))?(?=\s*(?:$|[，,、]))/i.test(sentence))) return false;
-  const stripped = isLegacy ? brief.replace(authBlock, '') : brief;
+  const stripped = isLegacy ? brief.replace(LEGACY_AUTH_BLOCK_RE, '') : brief;
   const requirements = commitInstructions(stripped)
     .filter(clause => !/收工前对照|完成标志/.test(clause) && /要求|必须|需要|给出|给|列出|提供|包含|附上|记录|补齐|验收[：:]|提交(?:一次|代码|改动|修复|并)/.test(clause));
   return requirements.some(clause => /提交哈希|commit hash|(?:本地)?提交(?:一次|代码|改动|修复|并)|(?:必须|需要|要求)提交/i.test(clause)
@@ -715,7 +715,7 @@ function isAuthorizedCriterion(item, brief) {
     .replace(/(?:整理成|保留|干净的?|本地|提交哈希|新头\s*SHA|commit\s*hash|提交(?:一次|代码|改动|修复|并)?|给出|列出|写明|报告|git|并|和|与|的|成)/gi, '')
     .replace(/[\s\p{P}\p{S}]+/gu, '');
   if (mentionsCommit && withoutCommit.length < 2) return false;
-  const authSection = extractAuthSection(brief);
+  const authSection = extractAuthSection(brief).text;
   if (authSection) {
     const canDeployProd = /deploy-prod|发布全流程|生产部署|正式环境部署/.test(authSection);
     const canDeployTest = canDeployProd || /deploy-test|测试环境部署/.test(authSection);

@@ -385,6 +385,110 @@ def replace_tool_auth_section(text, *, body_span, compact_block, effective_auth,
     return prefix + rest
 
 
+def normalize_action_value(value):
+    """规范化动作值，返回不含「动作: 」前缀的字符串。"""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    line = normalize_actions('动作: ' + text)
+    return line[len('动作: '):].strip() if line.startswith('动作: ') else text
+
+
+def effective_meta_action(meta):
+    """从元数据读取最近有效动作（显式修订优先，其次 last_action，再兼容旧 actions 列表）。"""
+    amended = normalize_action_value(meta.get('amended_action'))
+    if amended:
+        return amended
+    last = normalize_action_value(meta.get('last_action'))
+    if last:
+        return last
+    actions = meta.get('actions') or []
+    return normalize_action_value(' / '.join(str(a).strip() for a in actions if str(a).strip()))
+
+
+def strip_body_action_line(body):
+    """移除正文里首条独立的「动作: ...」行（由工具外层承载权威动作时避免冲突或重复）。"""
+    updated = re.sub(r'^动作[ \t]*[:：][^\n]*(?:\n|$)', '', body, count=1, flags=re.M)
+    return re.sub(r'\n{3,}', '\n\n', updated).strip()
+
+
+def set_tool_action_line(text, meta, action_text, *, strip_body=True):
+    """在工具外层区（正文之前、当前有效口径之后）写入或更新「动作: ...」行；
+    若正文里残留独立动作行则一并剥离并同步 meta['body_text']，避免双动作行冲突。"""
+    action_text = normalize_action_value(action_text)
+    if not action_text:
+        return text
+    body_span = find_body_span(text, meta)
+    if strip_body and body_span:
+        body_slice = text[body_span[0]:body_span[1]]
+        if re.search(r'^动作[ \t]*[:：]', body_slice, re.M):
+            stripped = strip_body_action_line(body_slice)
+            if stripped:
+                text = replace_body_span(text, body_span, stripped)
+                meta['body_text'] = stripped
+            else:
+                replaced = '动作: ' + action_text
+                text = replace_body_span(text, body_span, replaced)
+                meta['body_text'] = replaced
+            body_span = find_body_span(text, meta)
+    limit = body_span[0] if body_span else len(text)
+    prefix, rest = text[:limit], text[limit:]
+    current = MACHINE_CURRENT_SECTION.search(prefix)
+    search_start = current.end() if current else 0
+    action_m = re.search(r'^动作[ \t]*[:：].*$', prefix[search_start:], re.M)
+    if action_m:
+        start = search_start + action_m.start()
+        end = search_start + action_m.end()
+        prefix = prefix[:start] + '动作: ' + action_text + prefix[end:]
+    else:
+        legacy_m = LEGACY_AUTH_HEAD_RE.search(prefix, search_start)
+        compact_m = COMPACT_AUTH_RE.search(prefix, search_start)
+        if legacy_m and (not compact_m or legacy_m.start() < compact_m.start()):
+            prefix = prefix[:legacy_m.start()] + '动作: ' + action_text + '\n\n' + prefix[legacy_m.start():]
+        elif compact_m:
+            after = prefix[compact_m.end():]
+            if after.startswith('\n\n'):
+                prefix = prefix[:compact_m.end()] + '\n\n动作: ' + action_text + after
+            elif after.startswith('\n'):
+                prefix = prefix[:compact_m.end()] + '\n\n动作: ' + action_text + '\n' + after
+            else:
+                prefix = prefix[:compact_m.end()] + '\n\n动作: ' + action_text + '\n\n' + after
+        elif re.search(r'^REPORT:[^\n]*\n', prefix, re.M):
+            prefix = re.sub(r'(^REPORT:[^\n]*\n)', lambda m: m.group(1) + '动作: ' + action_text + '\n', prefix, count=1, flags=re.M)
+        else:
+            prefix = '动作: ' + action_text + '\n\n' + prefix
+    return prefix + rest
+
+
+def remove_tool_action_line(text, meta):
+    """移除工具外层区（正文之前、当前有效口径之后）因正文省略动作行而临时补写的「动作: ...」行。"""
+    body_span = find_body_span(text, meta)
+    limit = body_span[0] if body_span else len(text)
+    prefix, rest = text[:limit], text[limit:]
+    current = MACHINE_CURRENT_SECTION.search(prefix)
+    search_start = current.end() if current else 0
+    action_m = re.search(r'(?:\n\n|\n)?^动作[ \t]*[:：][^\n]*\n?', prefix[search_start:], re.M)
+    if not action_m:
+        return text
+    start = search_start + action_m.start()
+    end = search_start + action_m.end()
+    before = prefix[:start].rstrip('\n')
+    after = prefix[end:].lstrip('\n')
+    sep = '\n\n' if (before and (after or rest.lstrip('\n'))) else ('\n' if before else '')
+    prefix = (before + sep + after) if after else (before + sep)
+    return prefix + rest
+
+
+def sync_meta_action(meta, text, action_text):
+    """同步元数据中的最近有效动作、actions 列表与 temporary_cwd。"""
+    normalized = normalize_action_value(action_text)
+    if not normalized:
+        return
+    meta['last_action'] = normalized
+    meta['actions'] = parse_actions(normalized)
+    meta['temporary_cwd'] = repository_free(text, set(meta['actions'])) and not entry_repo(text) and not meta.get('explicit_project')
+
+
 def sync_entry_writes(body, auth, writes, project, report, *, review=False, action='', strict=False):
     """新建与重派刷新共用的入口可写路径同步：仅在有效授权允许项目写时填充，否则不填充且移除残留可写路径。"""
     if allows_project_writes(auth, review=review, action=action):
@@ -1552,12 +1656,20 @@ def refresh_body(path, meta, text):
     if not body_path or not body_path.is_file():
         return text
     raw_body = body_path.read_text().strip()
-    if meta.get('amended_action') and re.search(r'^动作[ \t]*[:：]', raw_body, re.M):
-        raw_body = re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + meta['amended_action'], raw_body, count=1, flags=re.M)
     old = meta.get('body_text')
     body_span = find_body_span(text, meta)
     outer_text = (text[:body_span[0]] + text[body_span[1]:]) if body_span else text
-    effective_action = declared_action(outer_text) or declared_action(raw_body)
+    amended_action = normalize_action_value(meta.get('amended_action'))
+    inherited_outer = bool(meta.get('inherited_outer_action'))
+    current_outer_action = normalize_action_value(declared_action(outer_text))
+    outer_action = '' if inherited_outer else current_outer_action
+    body_action = normalize_action_value(declared_action(raw_body))
+    prev_action = effective_meta_action(meta)
+    explicit_outer_action = amended_action or outer_action
+    effective_action = explicit_outer_action or body_action or prev_action
+    if explicit_outer_action and re.search(r'^动作[ \t]*[:：]', raw_body, re.M):
+        stripped_body = strip_body_action_line(raw_body)
+        raw_body = stripped_body if stripped_body else ('动作: ' + explicit_outer_action)
     base_auth = list(meta['configured_auth']) if 'configured_auth' in meta else list(meta.get('auth') or ['local'])
     base_target = meta['configured_deploy_target'] if 'configured_deploy_target' in meta else meta.get('deploy_target')
     configured_writes = list(meta['configured_writes']) if 'configured_writes' in meta else list(meta.get('writes') or [])
@@ -1584,11 +1696,23 @@ def refresh_body(path, meta, text):
     body = normalize_actions(body)
     if legacy and body_path.stat().st_mtime <= path.stat().st_mtime:
         return text
+    prev_push = 'local-commit' in list(meta.get('auth') or []) and '推送' in prev_action
+    next_push = 'local-commit' in effective_auth and '推送' in effective_action
     auth_changed = (
         effective_auth != list(meta.get('auth') or [])
         or effective_target != meta.get('deploy_target')
+        or prev_push != next_push
     )
-    if body == old and not auth_changed:
+    body_has_action = bool(declared_action(body))
+    need_set_outer_explicit = bool(explicit_outer_action) and current_outer_action != explicit_outer_action
+    need_set_outer_inherited = (not explicit_outer_action) and (not body_action) and bool(effective_action) and current_outer_action != effective_action
+    need_remove_outer_inherited = (not explicit_outer_action) and bool(body_action) and inherited_outer and bool(current_outer_action)
+    outer_action_changed = need_set_outer_explicit or need_set_outer_inherited or need_remove_outer_inherited
+    action_meta_changed = bool(effective_action) and (
+        parse_actions(effective_action) != list(meta.get('actions') or [])
+        or effective_action != prev_action
+    )
+    if body == old and not auth_changed and not outer_action_changed and not action_meta_changed:
         return text
     task_name = meta.get('name') or path.name[:-len('.brief.md')]
     if auth_changed:
@@ -1601,6 +1725,20 @@ def refresh_body(path, meta, text):
         text = replace_body_span(text, body_span, body)
         meta['body_text'] = body
         body_span = find_body_span(text, meta)
+    if need_set_outer_explicit:
+        text = set_tool_action_line(text, meta, explicit_outer_action, strip_body=False)
+        meta.pop('inherited_outer_action', None)
+        body_span = find_body_span(text, meta)
+    elif need_set_outer_inherited:
+        text = set_tool_action_line(text, meta, effective_action, strip_body=False)
+        meta['inherited_outer_action'] = True
+        body_span = find_body_span(text, meta)
+    elif need_remove_outer_inherited:
+        text = remove_tool_action_line(text, meta)
+        meta.pop('inherited_outer_action', None)
+        body_span = find_body_span(text, meta)
+    elif body_has_action and not explicit_outer_action:
+        meta.pop('inherited_outer_action', None)
     report = meta.get('report') or str(path.with_name(path.name.replace('.brief.md', '.md')))
     checkpoint = str(Path(report).with_suffix('.checkpoint.md'))
     if auth_changed:
@@ -1644,6 +1782,7 @@ def refresh_body(path, meta, text):
         text = re.sub(r'^对象: .*$', lambda m: '对象: ' + json.dumps(meta['object'], ensure_ascii=False), text, count=1, flags=re.M)
     meta['paths'] = list(dict.fromkeys([*meta.get('parameterPaths', []), *entry_paths(body)]))
     meta['body'], meta['body_text'] = str(body_path), body
+    sync_meta_action(meta, text, effective_action)
     refreshed_preflow = inspect_preflow(body)
     meta['preflow'], meta['preflow_missing'] = refreshed_preflow['label'], refreshed_preflow['missing']
     path.write_text(text)
@@ -2339,10 +2478,13 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         if target == 'gpt':
             meta.pop('xhigh', None)
             meta.pop('max', None)
-    action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', text, re.M)
-    if action_match:
-        meta['actions'] = parse_actions(action_match.group(1))
-        meta['temporary_cwd'] = repository_free(text, set(meta['actions'])) and not entry_repo(text) and not meta.get('explicit_project')
+    action_text = (
+        normalize_action_value(meta.get('amended_action'))
+        or normalize_action_value(declared_action(text))
+        or effective_meta_action(meta)
+    )
+    if action_text:
+        sync_meta_action(meta, text, action_text)
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
     if eff_model:
         meta['model'] = eff_model
@@ -2750,10 +2892,10 @@ def amend(args):
         else (entry_write_paths(meta.get('body_text') or '') or list((meta.get('object') or {}).get('writes') or []))
     )
     msg_action = declared_action(args.message)
+    explicit_action = normalize_action_value(args.task_action) if args.task_action is not None else normalize_action_value(msg_action)
     effective_action = (
-        args.task_action if args.task_action is not None
-        else msg_action if msg_action
-        else declared_action(original_raw)
+        explicit_action if explicit_action
+        else normalize_action_value(meta.get('amended_action')) or normalize_action_value(declared_action(original_raw)) or effective_meta_action(meta)
     )
     if args.auth is not None:
         raw_auth = args.auth.split(',')
@@ -2874,34 +3016,10 @@ def amend(args):
             original, body_span=body_span, compact_block=compact_block,
             effective_auth=auth, values=values, target=target, project=meta.get('project'),
         )
-        if args.task_action is not None:
-            body_span = find_body_span(original, meta)
-            limit = body_span[0] if body_span else len(original)
-            prefix, rest = original[:limit], original[limit:]
-            current = MACHINE_CURRENT_SECTION.search(prefix)
-            search_start = current.end() if current else 0
-            action_m = re.search(r'^动作[ \t]*[:：].*$', prefix[search_start:], re.M)
-            if action_m:
-                start = search_start + action_m.start()
-                end = search_start + action_m.end()
-                prefix = prefix[:start] + '动作: ' + args.task_action + prefix[end:]
-                original = prefix + rest
-            elif body_span and re.search(r'^动作[ \t]*[:：]', original[body_span[0]:body_span[1]], re.M):
-                body_slice = original[body_span[0]:body_span[1]]
-                new_body = normalize_actions(
-                    re.sub(r'^动作[ \t]*[:：].*$', lambda _: '动作: ' + args.task_action, body_slice, count=1, flags=re.M)
-                )
-                original = replace_body_span(original, body_span, new_body)
-                meta['body_text'] = new_body
-                meta['amended_action'] = args.task_action
-            else:
-                legacy_m = LEGACY_AUTH_HEAD_RE.search(prefix, search_start)
-                compact_m = COMPACT_AUTH_RE.search(prefix, search_start)
-                if legacy_m and (not compact_m or legacy_m.start() < compact_m.start()):
-                    prefix = prefix[:legacy_m.start()] + '动作: ' + args.task_action + '\n\n' + prefix[legacy_m.start():]
-                else:
-                    prefix = re.sub(r'(^REPORT:[^\n]*\n)', lambda m: m.group(1) + '动作: ' + args.task_action + '\n', prefix, count=1, flags=re.M)
-                original = prefix + rest
+        if explicit_action:
+            original = set_tool_action_line(original, meta, explicit_action)
+            meta['amended_action'] = explicit_action
+            meta.pop('inherited_outer_action', None)
         meta['auth'] = list(auth)
         meta['deploy_target'] = target
         if args.auth is not None:
@@ -2964,10 +3082,14 @@ def amend(args):
     path.write_text(original)
     if not already_same:
         print(f'已修订：{path}', flush=True)
-    action_match = re.search(r'^动作[ \t]*[:：][ \t]*(.*)$', path.read_text(), re.M)
-    if action_match:
-        meta['actions'] = parse_actions(action_match.group(1))
-        meta['temporary_cwd'] = repository_free(original, set(meta['actions'])) and not entry_repo(original) and not meta.get('explicit_project')
+    action_text = (
+        explicit_action
+        or normalize_action_value(meta.get('amended_action'))
+        or normalize_action_value(declared_action(path.read_text()))
+        or effective_meta_action(meta)
+    )
+    if action_text:
+        sync_meta_action(meta, original, action_text)
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
     remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
@@ -4221,7 +4343,7 @@ def new(args, prepare=False):
     configured_entry_writes = report_writes(entry_writes, report) if can_write else []
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': deploy_target, 'configured_auth': list(auth), 'configured_deploy_target': deploy_target,
-            'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions),
+            'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions), 'last_action': normalize_action_value(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
