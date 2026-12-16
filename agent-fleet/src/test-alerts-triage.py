@@ -96,7 +96,7 @@ class TriageTest(unittest.TestCase):
         patches.enter_context(patch.object(T, "RUNS_DIR", self.runs))
         patches.enter_context(patch.dict(os.environ, {"ALERT_TRIAGE_REPORTS_DIR": str(self.reports)}))
         patches.enter_context(patch.object(T, "live_claim_runs", side_effect=lambda: [
-            run for run in T.read_runs() if run["status"] in {"running", "parked", "queued"}
+            run for run in T.read_runs() if run["status"] in {"running", "parked", "queued", "waiting"}
         ]))
         self.hub = FakeHub()
         self.state = T.State(self.statedir)
@@ -219,6 +219,19 @@ class TriageTest(unittest.TestCase):
             {"user": {"login": "alert-hub-next-space[bot]"}, "body": "自动分诊未做现场复检", "created_at": "2026-12-13T16:59:00Z"},
         ])
         self.assertEqual(self.go(248)["kind"], "dispatch")
+
+    def test_live_waiting_and_queued_alert_targets_prevent_duplicate_dispatch(self):
+        for number, status in [(31, "parked"), (32, "queued"), (33, "waiting")]:
+            with self.subTest(status=status):
+                self.hub.add_issue(number)
+                self.write_run(f"search-fix-{number}", status=status, question=f"排查 next-space/alerts#{number}")
+                result = self.go(number)
+                self.assertEqual(result["kind"], "yield")
+                self.assertIn(f"Fleet {status}", result["reasons"][0])
+        self.hub.add_issue(34)
+        self.write_run("alert34-sync-0120", status="parked")
+        self.assertEqual(self.go(34)["kind"], "yield")
+        self.assertEqual(self.dispatched, [])
 
     def test_claim_snapshot_is_refreshed_after_label_write(self):
         self.hub.add_issue(30, labels=["handling:connected-during-write"])

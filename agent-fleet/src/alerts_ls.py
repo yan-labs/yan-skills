@@ -12,15 +12,18 @@ TAIPEI = dt.timezone(dt.timedelta(hours=8))
 HUB_BOT = "alert-hub-next-space[bot]"
 HUB_TRIGGER = re.compile(r"^- 最近一次告警：(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC", re.M)
 AUTOMATED_NOTE = re.compile(r"^(?:<!--\s*alert-(?:hub|triage)|🤖|(?:自动|AI\s*)分诊|负责单\s*[:：])", re.I)
+FIELD_CHECK = r"现场(?:只读)?(?:复检|确认|实测|核实|核查|回读)"
 UNVERIFIED_TEXT = re.compile(
-    r"让开|(?:尚未|未|没有)(?:做|现场)?复检|(?:请|待|将|计划|需要|须|建议)(?:先|再|去)?现场(?:复检|确认|实测|核实)"
+    rf"让开|(?:尚未|未|没有)(?:做|完成)?(?:复检|{FIELD_CHECK})|"
+    rf"(?:请|待|将|计划|需要|须|建议)(?:先|再|去)?{FIELD_CHECK}|(?:核实|确认|检查)是否已修复"
 )
 ACTIONS = (
-    ("部署排因", r"部署排因|排除本次部署|\bruled out deployment\b"),
+    ("部署排因", r"部署排因|排除本次部署|非(?:本单|本次|近期)(?:变更|部署|发布)引起|\bruled out deployment\b"),
     ("回滚", r"已回滚|回滚完成|\brolled back\b"),
     ("上线验证", r"已.{0,10}上线|发布.{0,10}回读|上线.{0,10}(?:验证|复检)|\bdeployed\b"),
+    ("修复完成", r"已修复"),
     ("提交修复", r"(?:修复|关联)\s*PR|\bMerged PR:\s*https://github\.com/|\bopened (?:a )?PR\b"),
-    ("现场复检", r"现场(?:复检|确认|实测|核实)|复检结论|\blive recheck\b"),
+    ("现场复检", rf"{FIELD_CHECK}|已实测(?:恢复|核实|确认)|复检结论|\blive recheck\b"),
     ("定因", r"根因(?:定位|确认|查明|结论)|\broot cause (?:found|confirmed)\b"),
 )
 ACTIONS = [(label, re.compile(pattern, re.I)) for label, pattern in ACTIONS]

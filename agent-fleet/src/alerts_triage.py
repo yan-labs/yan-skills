@@ -604,7 +604,7 @@ def alert_claims(alert, live_runs, exclude=()):
     rx = mention_re(alert["number"])
     for run in live_runs:
         run_id = run["runId"]
-        if run_id in exclude or run_id in claims or run["status"] != "running":
+        if run_id in exclude or run_id in claims:
             continue
         scope = run.get("scopeObject") or {}
         goal = brief_goal_section(read_text(run.get("briefPath")))

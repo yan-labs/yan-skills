@@ -10,7 +10,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from alerts_ls import list_rows
+from alerts_ls import issue_row, list_rows, substantive_action, table_cells
 from alerts_triage import live_claim_runs
 
 spec=importlib.util.spec_from_file_location("alerts",Path(__file__).with_name("alerts.py"))
@@ -90,6 +90,40 @@ class FleetAlertsTest(unittest.TestCase):
                 (base / (name + ".json")).write_text(json.dumps({**record, **changes, "runId": name}))
             with patch.object(alerts_triage, "RUNS_DIR", base):
                 self.assertEqual([run["runId"] for run in live_claim_runs()], ["live"])
+
+    def test_ls_shows_online_owners_waiting_or_queued_without_labels(self):
+        now = dt.datetime(2026, 12, 17, 3, 0, tzinfo=dt.timezone.utc)
+        issue = {"number": 248, "state": "open", "title": "search sync delay", "created_at": now.isoformat()}
+        for status, display in [("parked", "在线等待"), ("waiting", "在线等待"), ("queued", "在线排队")]:
+            with self.subTest(status=status):
+                run = {"runId": "live-248", "name": "sync-fix", "status": status,
+                       "scopeObject": {"question": "修复 next-space/alerts#248"}}
+                row = issue_row(issue, [], [run], now, None)
+                self.assertEqual(row["status"], "处理中")
+                self.assertIn(f"sync-fix（{display}）", table_cells(row))
+
+    def test_substantive_action_recognizes_completed_alert_handling(self):
+        cases = {
+            "现场只读核实确认非真实故障。": "现场复检",
+            "已现场回读确认排除规则生效。": "现场复检",
+            "已实测恢复，连续三个采样正常。": "现场复检",
+            "已修复并核实（证书已续）。": "修复完成",
+            "已由值班人员核查，确认非本单变更引起。": "部署排因",
+            "未做现场复检。": None,
+            "尚未现场只读核实。": None,
+            "请先现场核实。": None,
+            "建议再现场回读。": None,
+            "自动分诊让开。": None,
+            "负责单: sync-fix": None,
+            "报告提到 #248。": None,
+            "待修复。": None,
+            "检查是否已修复。": None,
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                activity = substantive_action({"event": "commented", "body": body,
+                                               "user": {"login": "oncall"}, "created_at": "2026-12-17T02:45:00Z"})
+                self.assertEqual(activity and activity["action"], expected)
 
     def test_claim(self):
         with patch.object(alerts,"gh",return_value=json.dumps({"state":"OPEN"})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
