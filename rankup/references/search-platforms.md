@@ -88,7 +88,7 @@ async function captureDownloadedBlob(clickIt, waitMs = 800) {
 
 - **只读取数优先走 Search Console API**（`scripts/gsc-api.mjs`，零依赖，默认读 `~/.config/gsc-api/oauth.json` 或 `~/.config/gsc-api/sa.json`，支持 `sites` / `query` / `ai` / `sitemaps` / `inspect`）：普通搜索效果按 `query,page,date,country,device` 自动翻页不截断；生成式 AI 效果（`scope: generativeAi`，数据自 2026-05-18 起）返回点击、展示与 CTR（无 `query` 与 `position` 维度），无行记「无数据」不写 0。
 - **浏览器兜底**：仅在无 API 凭据或需核对界面专属视图时回退 `scripts/gsc-export.mjs` / `scripts/gsc-daily-readback.mjs` / `webmaster-sitemap.mjs gsc status`。
-- **写操作仍走浏览器**：提交 sitemap 用 `scripts/webmaster-sitemap.mjs gsc submit`、请求编入索引（可选）一律先入全机队列 `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 自动走队列，见下节）、移除网址用 `scripts/gsc-remove-urls.mjs`、添加只读用户用 `scripts/gsc-add-user.mjs`。
+- **写操作仍走浏览器**：提交 sitemap 用 `scripts/webmaster-sitemap.mjs gsc submit`、删除重复的已提交 sitemap 用 `scripts/gsc-sitemap-remove.mjs --property <资源ID> <sitemap网址...>`（只删提交记录，不动已收录页面）、请求编入索引（可选）一律先入全机队列 `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 自动走队列，见下节）、移除网址用 `scripts/gsc-remove-urls.mjs`、添加只读用户用 `scripts/gsc-add-user.mjs`。
 
 ### GSC 索引与 Bing 主动提交
 
