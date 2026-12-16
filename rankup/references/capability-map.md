@@ -200,6 +200,8 @@
 | GSC 界面数据导出（浏览器兜底） | 无 API 凭据时的浏览器只读兜底：导出效果、国家、对比、切片、索引、sitemap、网址检查各表；按页面总行数核对，不把截断写成完整 | `scripts/gsc-export.mjs` | 「没有 API 凭据，开浏览器导一下 GSC」 |
 | GSC 按日趋势（浏览器兜底） | 无 API 凭据时的浏览器按日表与汇总卡兜底，可带上一周期对比 | `scripts/gsc-daily-readback.mjs` | 「没有 API 凭据，看界面按日趋势」 |
 | Bing 站长建议 | 只读读取 Bing Webmaster Recommendations；数字是错误数不是问题类型数，`-` 与加载中记未知 | `scripts/bing-recommendations.mjs <host>` | 「Bing 那边报了什么问题」 |
+| Bing 全量 URL 清单 | 只读列出 Site Explorer 里 Bing 已知的全部 URL（HTTP 码、收录状态、最近抓取日），用来定位 Bing 警告/排除到底是 404、重定向还是有意 noindex；整个账号共用限流，单站串行跑，被限流（token len 0）就停手等 30 分钟 | `scripts/bing-site-explorer.sh <host> [out.json]` | 「Bing 警告 / 排除具体是哪些 URL」 |
+| Bing Site Scan 发起 | 为一个站在 Bing 免费发起 Site Scan 技术体检；先读全账号合计 1000 页的配额，不够就不发起（退出 3），发起后回读列表确认（否则退出 4） | `scripts/bing-site-scan-start.sh <host> [pages=100]` | 「给这个站跑一次 Bing 技术体检」 |
 | 批量移除 URL | GSC「暂时移除网址」批量提交（GSC 没有公开移除 API） | `scripts/gsc-remove-urls.mjs` | 「把废弃页面从谷歌撤下来」 |
 | 批量请求编入索引（可选加速） | 默认流程之外的可选工具：额度是 Google 账号级滚动 24 小时硬配额，**全机只有一个队列**，任何任务线只往队列里放（站点、地址、优先级、来源），由一处按优先级和窗口消费，先 API inspect、已收录出队不占额度、撞限停到下个窗口。**不要让 agent 手工逐页点击或绕开队列，一条命令入队**；用法见 [`search-platforms.md`](search-platforms.md)「GSC 请求编入索引：全机统一队列」 | `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 参数照旧、自动走队列） | 「批量请求收录」「把 sitemap 里的页面都提交一下索引」「催一下收录」 |
 | 韩国市场 | Naver Search Advisor 注册、取验证 meta、提交 sitemap（CAPTCHA 需用户点一下） | `scripts/naver-setup.mjs` | 「做韩国市场」 |
