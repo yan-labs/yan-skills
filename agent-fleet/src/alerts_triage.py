@@ -5,7 +5,7 @@ One idempotent entry point (`fleet alerts triage N`) is fed by two triggers:
   * the GitHub Actions workflow `alert-triage.yml` (self-hosted runner on this Mac mini), which fires on
     issue opened/reopened and on the manual `triage:run` label;
   * `fleet alerts triage watch --once --fallback`, a conditional-GET (ETag) watcher kept as a low-frequency fallback:
-    it does nothing while the runner is online and only covers the time the runner is offline.
+    it handles due retries while the runner is online and also watches for new events while it is offline.
 Both end in `triage_issue`, which applies the gates in order (claim, per-code dedupe, capacity, deploy link)
 and then dispatches at most one Apily Neon task with `fleet-go new`.
 """
@@ -27,7 +27,6 @@ RUNNER_LABEL = "alert-triage-mini"
 FALLBACK_INTERVAL = 300  # seconds between fallback cycles (the launchd loop sleeps this long)
 HOME = Path.home()
 RUNS_DIR = Path(os.environ.get("AGENT_FLEET_RUNS_DIR") or HOME / ".agent-fleet/runs")
-REPORTS_DIR = Path(os.environ.get("ALERT_TRIAGE_REPORTS_DIR") or HOME / ".agent-fleet/reports")
 STATE_DIR = Path(os.environ.get("ALERT_TRIAGE_STATE_DIR") or HOME / ".agent-fleet/alerts")
 NEXTSPACE = Path(os.environ.get("ALERT_TRIAGE_PROJECT") or HOME / "PROJECT/fu/nextspace")
 KUBE = {"buildin": ("bin.yaml", "buildin"), "flowus": ("fu.yaml", "online")}
@@ -57,7 +56,7 @@ TRIAGE_RUN_RE = re.compile(r"^alert(\d+)-")
 
 MAX_ACTIVE = 3          # tasks started by triage that may run at once
 DEDUPE_MIN = 30         # one task per alert code in this window
-QUIET_MIN = 30          # a recent comment from anyone else means someone is on it
+LAUNCH_GRACE_S = 300    # a newly dispatched task may still be starting
 DEPLOY_WINDOW_MIN = 60  # "just deployed" window before the alert
 MAX_FAILS = 2           # failed runs per issue before we stop and hand over
 RETRY_YIELD_S = 300     # watcher re-evaluates yielded/pending issues this often
@@ -570,79 +569,56 @@ def read_text(path, limit=60000):
 
 def mention_re(number):
     n = str(number)
-    return re.compile(r"(?<![\w/])(?:next-space/)?alerts\s?#%s(?!\d)|alerts/issues/%s(?!\d)" % (n, n), re.I)
+    return re.compile(r"(?<![\w/-])(?:next-space/)?alerts\s?#%s(?!\d)|"
+                      r"https://github\.com/next-space/alerts/issues/%s(?!\d)" % (n, n), re.I)
 
 
-def runs_mentioning(number, runs, ours=()):
-    rx = mention_re(number)
-    hits = []
-    for r in runs:
-        if not run_active(r) or r.get("name") in ours or re.match(r"^alert\d+-", r.get("name", "")):
+def live_claim_runs():
+    script = Path(__file__).with_name("alerts-live-runs.mjs")
+    result = run_cmd(["node", str(script)], timeout=20,
+                     env={**os.environ, "AGENT_FLEET_RUNS_DIR": str(RUNS_DIR)})
+    if result.returncode:
+        raise RuntimeError("Fleet 认领方的在线状态读取失败")
+    return json.loads(result.stdout)
+
+
+def handling_label(name):
+    return ("handling:" + name)[:50]
+
+
+def alert_claims(alert, live_runs, exclude=()):
+    """Resolve claims using verified live Fleet processes and issue-specific intent."""
+    labels = {label for label in alert["labels"] if label.startswith("handling:")}
+    matches = {}
+    for run in live_runs:
+        for key in {run.get("name"), run["runId"]} - {None, ""}:
+            matches.setdefault(handling_label(key), []).append(run)
+
+    claims = {}
+    for label in sorted(labels):
+        owners = matches.get(label, [])
+        if len(owners) == 1:
+            owner = owners[0]
+            if owner["runId"] not in exclude:
+                claims[owner["runId"]] = {**owner, "claim": label}
+    rx = mention_re(alert["number"])
+    for run in live_runs:
+        run_id = run["runId"]
+        if run_id in exclude or run_id in claims or run["status"] != "running":
             continue
-        blob = " ".join([r.get("name", ""), json.dumps(r.get("scopeObject") or {}, ensure_ascii=False)]) + read_text(r.get("briefPath"))
-        if rx.search(blob):
-            hits.append(r)
-    return hits
+        scope = run.get("scopeObject") or {}
+        goal = brief_goal_section(read_text(run.get("briefPath")))
+        if rx.search(scope.get("question") or "") or rx.search(goal) or triage_run_issue(run) == alert["number"]:
+            claims[run_id] = {**run, "claim": "明确目标"}
+    return list(claims.values())
 
 
-def reports_mentioning(number, now, minutes=QUIET_MIN):
-    """Reports and briefs touched recently that name this issue (covers Claude sub-agents that have no fleet run)."""
-    rx = mention_re(number)
-    hits = []
-    local = now.astimezone()
-    for d in {local.strftime("%Y-%m-%d"), (local - dt.timedelta(days=1)).strftime("%Y-%m-%d")}:
-        folder = REPORTS_DIR / d
-        try:
-            names = os.listdir(folder)
-        except OSError:
-            continue
-        for n in names:
-            if not n.endswith(".md"):
-                continue
-            p = folder / n
-            try:
-                if time.time() - p.stat().st_mtime > minutes * 60:
-                    continue
-            except OSError:
-                continue
-            if re.match(r"^alert\d+-", n) or n.startswith("alert-auto-triage"):
-                continue
-            if rx.search(read_text(p)):
-                hits.append(str(p))
-    return hits
+def claim_reasons(alert, live_runs, exclude=()):
+    return ["%s（%s，Fleet %s）" % (run.get("name") or run["runId"], run["claim"], run["status"])
+            for run in alert_claims(alert, live_runs, exclude)]
 
 
-# ---------------------------------------------------------------- gates
-def claim_reasons(alert, comments, runs, now, ours_names=(), explicit_request=False):
-    """Everything that says somebody else already owns this alert (empty list = free to take).
-    With explicit_request (someone added triage:run) only labels and assignees count: recent comments, reports and
-    run mentions usually come from whoever just asked, and the shared gh login makes them indistinguishable."""
-    reasons = []
-    for label in alert["labels"]:
-        if label.startswith("handling:") and label[len("handling:"):] not in ours_names:
-            reasons.append("标签 %s" % label)
-    if L_CLAIMED in alert["labels"] and not ours_names:
-        reasons.append("标签 %s（不是本机自动分诊单打的）" % L_CLAIMED)
-    if alert["assignees"]:
-        reasons.append("已指派给 %s（fleet alerts claim）" % ",".join(alert["assignees"]))
-    if explicit_request:
-        return reasons
-    for r in runs_mentioning(alert["number"], runs, ours_names):
-        reasons.append("在途 fleet 单 %s（brief 里写了这张告警）" % r.get("name"))
-    for p in reports_mentioning(alert["number"], now):
-        reasons.append("%d 分钟内更新过提到这张告警的报告 %s" % (QUIET_MIN, Path(p).name))
-    for c in comments:
-        user = (c.get("user") or {}).get("login", "")
-        body = c.get("body") or ""
-        if user.endswith("[bot]") or "<!-- alert-triage" in body or "<!-- alert-hub" in body:
-            continue
-        t = parse_ts(c.get("updated_at") or c.get("created_at"))
-        if t and (now - t).total_seconds() < QUIET_MIN * 60:
-            reasons.append("%s 在 %s（北京时间）留过言，距今不到 %d 分钟" % (user, bj(t), QUIET_MIN))
-            break
-    return reasons
-
-
+# ---------------------------------------------------------------- deployment matching
 def strip_paths(text):
     """Remove local filesystem paths so shared repo roots like /Users/yan/PROJECT/fu/nextspace do not trip product regexes."""
     return PATH_RE.sub(" ", text or "")
@@ -1188,13 +1164,14 @@ class State:
         self.data = {"dispatches": [], "tracked": {}, "etag": None, "baselined": False}
 
     @contextlib.contextmanager
-    def locked(self):
+    def locked(self, save=True):
         with open(self.lock_path, "a+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
                 self.load()
                 yield self
-                self.save()
+                if save:
+                    self.save()
             finally:
                 fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -1254,6 +1231,11 @@ class Hub:
 
     def comments(self, n):
         return gh_api("repos/%s/issues/%d/comments?per_page=100" % (REPO, n), paginate=True) or []
+
+    def list_closed_since(self, cutoff):
+        since = urllib.parse.quote(iso(cutoff), safe="")
+        path = "repos/%s/issues?state=closed&since=%s&per_page=100" % (REPO, since)
+        return [issue for issue in gh_api(path, paginate=True) or [] if "pull_request" not in issue]
 
     def timeline(self, n):
         return gh_api("repos/%s/issues/%d/timeline?per_page=100" % (REPO, n), paginate=True) or []
@@ -1420,7 +1402,7 @@ class Outcome(dict):
     pass
 
 
-def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, state=None, runs=None, now=None, rollouts_fn=None, dispatch_fn=None, say_fn=None):
+def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, state=None, runs=None, now=None, rollouts_fn=None, dispatch_fn=None, say_fn=None, guarded_retry=False):
     """Decide and act for one alert issue. Returns Outcome(kind=..., ...). Safe to call repeatedly."""
     hub = hub or Hub()
     state = state or State()
@@ -1429,34 +1411,52 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
     rollouts_fn = rollouts_fn or k8s_rollouts
     dispatch_fn = dispatch_fn or fleet_dispatch
     say_fn = say_fn or fleet_say
-    with state.locked():
-        reconcile(state, hub, now, dry_run=dry_run)
+    with state.locked(save=not dry_run):
+        live_runs = live_claim_runs()
+        reconcile(state, hub, now, live_runs, dry_run=dry_run)
         issue = hub.issue(number)
         if "pull_request" in issue:
+            state.data["tracked"].pop(str(number), None)
             return Outcome(kind="skip", reason="pull request")
         alert = parse_alert(issue)
         if alert is None:
+            state.data["tracked"].pop(str(number), None)
             return Outcome(kind="skip", reason="not an alert-hub issue")
         gen = alert["generation"]
+        if guarded_retry and alert["state"] == "open":
+            tracked = state.data["tracked"].get(str(number), {})
+            due = parse_ts(tracked.get("next_check"))
+            if tracked.get("gen") != gen:
+                tracked.pop("next_check", None)
+                return Outcome(kind="skip", reason="Actions handles the new alert generation")
+            if not due or due > now:
+                return Outcome(kind="skip", reason="retry is no longer due")
         if event == "labeled" and not dry_run:
             # the deploy run (or a person) asked for normal triage: release the forward and consume the trigger label
             for d in state.open_dispatches(issue=number, kind="forward"):
                 d["settled"], d["outcome"] = True, "released"
-                if hub.remove_label(number, "handling:" + d["name"]):
-                    alert["labels"] = [l for l in alert["labels"] if l != "handling:" + d["name"]]
+                if hub.remove_label(number, handling_label(d["name"])):
+                    alert["labels"] = [l for l in alert["labels"] if l != handling_label(d["name"])]
             if L_RUN in alert["labels"]:
                 hub.remove_label(number, L_RUN)
                 alert["labels"] = [l for l in alert["labels"] if l != L_RUN]
         if alert["state"] != "open":
+            tracked = state.data["tracked"].get(str(number))
+            if tracked:
+                tracked["open"] = False
+                tracked.pop("next_check", None)
             return Outcome(kind="skip", reason="closed")
         if is_synthetic(alert):
+            track(state, number, gen, "synthetic", now)
             return Outcome(kind="skip", reason="synthetic drill owned by alert-hub")
         if L_OWNER in alert["labels"] and not force:
+            track(state, number, gen, "needs-owner", now)
             return Outcome(kind="skip", reason="needs-owner already set")
         comments = hub.comments(number)
         attempt = state.attempt_for(number, gen)
         fails = state.fails_for(number)
         if fails >= MAX_FAILS and not force:
+            track(state, number, gen, "needs-owner", now)
             return stop_for_owner(hub, alert, comments, gen, "自动处理已失败 %d 次" % fails, dry_run)
         taken = marker("taken", gen, attempt)
         if has_marker(comments, taken) and not force:
@@ -1465,13 +1465,13 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         if "status:recovering" in alert["labels"] and not force and event != "reopened":
             return observe_only(hub, alert, comments, gen, dry_run, state, now)
 
-        ours = {d["name"] for d in state.open_dispatches(issue=number)}
-        explicit_claims = claim_reasons(alert, comments, runs, now, ours, explicit_request=True)
-        if ours and not explicit_claims and not force:
+        ours = {d["runId"] for d in state.open_dispatches(issue=number)}
+        reasons = claim_reasons(alert, live_runs, ours)
+        if reasons and not force:
+            return yield_to_others(hub, alert, comments, gen, reasons, dry_run, state, now)
+        if ours and not force:
             track(state, number, gen, "taken", now)
-            return Outcome(kind="skip", reason="our own task is already on it")
-        if explicit_claims and not force:
-            return yield_to_others(hub, alert, comments, gen, explicit_claims, dry_run, state, now)
+            return Outcome(kind="skip", reason="our own task is already live or starting")
 
         pr_context = None
         if L_PR_OPEN in alert["labels"] and not force:
@@ -1490,10 +1490,6 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             else:
                 pr_context = {"reason": "missing", "prs": closed_prs}
 
-        reasons = [] if event == "labeled" else claim_reasons(alert, comments, runs, now, ours, explicit_request=False)
-        if reasons and not force:
-            return yield_to_others(hub, alert, comments, gen, reasons, dry_run, state, now)
-
         key = "%s/%s/%s" % (alert["product"], alert["env"], alert_code(alert["check"]))
         recent = [d for d in state.recent_for_key(key, now) if d["issue"] != number or d.get("kind") == "task"]
         if recent and not force:
@@ -1507,7 +1503,8 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         owner, cands, roll = deploy_link(alert, runs, roll, at)
         deploy = {"owner": owner, "candidates": cands, "rollouts": roll}
         money, drill = is_money(alert), is_drill(alert)
-        if owner and L_RULED_OUT not in alert["labels"]:
+        live_ids = {run["runId"] for run in live_runs}
+        if owner and owner["run"]["runId"] in live_ids and L_RULED_OUT not in alert["labels"]:
             res = forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run, state, now, say_fn, key)
             if res is not None:
                 return res
@@ -1517,7 +1514,7 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
 def track(state, number, gen, status, now, retry=None):
     t = state.data["tracked"].setdefault(str(number), {})
     t.update({"gen": str(gen), "status": status, "open": True, "checked": iso(now)})
-    if retry:
+    if retry is not None:
         t["next_check"] = iso(now + dt.timedelta(seconds=retry))
     else:
         t.pop("next_check", None)
@@ -1561,7 +1558,7 @@ def skip_pr_open(hub, alert, comments, gen, open_prs, dry_run, state, now):
 
 
 def yield_to_others(hub, alert, comments, gen, reasons, dry_run, state, now):
-    text = ("🤖 自动分诊让开：这张单已经有人在处理，我不另起单。依据：\n%s\n\n对方的标签、指派和评论消失后（并且单子仍然开着），自动分诊会重新评估。"
+    text = ("🤖 自动分诊让开：这张单已经有人在处理，我不另起单。依据：\n%s\n\n认领方失联或心跳过期后，仍开着的告警会重新评估。"
             % "\n".join("- " + r for r in reasons))
     post_once(hub, alert["number"], comments, marker("skip", gen, extra="claimed"), text, dry_run)
     track(state, alert["number"], gen, "yielded", now, retry=RETRY_YIELD_S)
@@ -1622,7 +1619,7 @@ def forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run
     if not delivered:
         log("deploy run %s cannot take the message (finished); falling back to a triage task with the deploy clues" % name)
         return None
-    label_run = ("handling:" + name)[:50]
+    label_run = handling_label(name)
     hub.add_labels(alert["number"], [L_DEPLOY, label_run])
     text = ("🤖 自动分诊：疑似刚部署引起，没有另起修复单。\n- 部署单：`%s`（状态 %s）已收到转交的消息，由它确认是否是自己的部署引起，并负责验证后关单。\n- 滚动发布线索：%s%s\n"
             "- 若部署单认为不是它引起，会换上 `%s` 标签、去掉自己的 `handling:` 并加 `%s`，自动分诊随即改走正常处理。"
@@ -1665,15 +1662,27 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
             auth=plan["auth"], deploy_target=plan["deploy_target"], project=plan["project"],
             brief=brief,
         )
-    label_run = "handling:" + name
+    label_run = handling_label(name)
+    # Re-check before and after the write so a stale label cannot block dispatch, and a new live owner can.
+    before = parse_alert(hub.issue(alert["number"]))
+    if not before or before["state"] != "open" or before["generation"] != gen:
+        return Outcome(kind="skip", reason="alert changed before dispatch")
     hub.add_labels(alert["number"], [L_CLAIMED, label_run])
-    # claim, then re-read: if someone else's handling label landed at the same moment, back off.
-    after = hub.issue(alert["number"])
-    others = [x["name"] for x in after.get("labels", []) if x["name"].startswith("handling:") and x["name"] != label_run]
-    if others:
+    after = parse_alert(hub.issue(alert["number"]))
+    if after:
+        after["labels"] = [label for label in after["labels"] if label != label_run]
+    try:
+        others = claim_reasons(after, live_claim_runs()) if after else []
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         hub.remove_label(alert["number"], label_run)
         hub.remove_label(alert["number"], L_CLAIMED)
-        return yield_to_others(hub, alert, comments, gen, ["标签 " + o for o in others], False, state, now)
+        raise
+    if others or not after or after["state"] != "open" or after["generation"] != gen:
+        hub.remove_label(alert["number"], label_run)
+        hub.remove_label(alert["number"], L_CLAIMED)
+        if others and after["state"] == "open" and after["generation"] == gen:
+            return yield_to_others(hub, alert, comments, gen, others, False, state, now)
+        return Outcome(kind="skip", reason="alert changed during dispatch")
     run_id = dispatch_fn(name, alert, brief, money, drill)
     if not run_id:
         hub.remove_label(alert["number"], label_run)
@@ -1684,8 +1693,8 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
     hub.remove_label(alert["number"], L_QUEUED)
     text = ("🤖 自动分诊已接手：派出分诊单 `%s`（Apily Neon，第 %d 次，授权 `%s` / 目标 `%s`）。已打 `%s` 和 `%s`，别的任务和主会话看到会让开。\n"
             "- 它会先现场核实；误报或已恢复的带证据关单；要改代码的会开 PR → 另起只读复核 → 测绿 squash 合入 → 按项目文档发布到 `%s` 并回读恢复后关单（缺项目发布说明则停在 PR 打 `triage:pr-open`；复核不放行或发布失败打 `needs-owner`）；仅窄名单高危操作（改计费/扣费/余额/退款逻辑、删数据或生产库写行、库结构迁移、权限变更、花钱）只读定因并打 `needs-owner`。\n"
-            "- 如果你已经在处理这张单，直接把 `%s` 换成 `handling:<你的单名>`，或加 `needs-owner`，它会让开。\n"
-            "- 部署线索：%s" % (name, attempt, plan["auth"], plan["deploy_target"], label_run, L_CLAIMED, alert["env"], label_run,
+            "- 已在处理这张单时，用 `fleet alerts claim` 绑定在线 Fleet 单。需要负责人裁定时加 `needs-owner`。\n"
+            "- 部署线索：%s" % (name, attempt, plan["auth"], plan["deploy_target"], label_run, L_CLAIMED, alert["env"],
                               rollout_text(deploy.get("rollouts")) if deploy.get("rollouts") is not None else "该产品或环境没有可查的集群记录"))
     post_once(hub, alert["number"], comments, marker("taken", gen, attempt), text, False)
     track(state, alert["number"], gen, "taken", now)
@@ -1711,39 +1720,49 @@ def fleet_say(run_id, message):
 
 
 # ---------------------------------------------------------------- reconcile
-def reconcile(state, hub, now, dry_run=False):
+def reconcile(state, hub, now, live_runs, dry_run=False):
     """Close the loop on dispatched runs: release labels of ended runs, count failures, hand over at the limit,
     and send an alert back to normal triage when the deploy run it was forwarded to has ended."""
+    live_ids = {run["runId"] for run in live_runs}
     for d in state.open_dispatches():
-        r = read_run(d["runId"])
-        if r is None or run_active(r):
-            continue
+        r = read_run(d["runId"]) or {}
+        status = r.get("status")
+        if status not in TERMINAL:
+            started = parse_ts(d.get("ts"))
+            if d["runId"] in live_ids or (started and (now - started).total_seconds() < LAUNCH_GRACE_S):
+                continue
+            status = "failed"
         d["settled"] = True
-        d["outcome"] = r.get("status")
+        d["outcome"] = status
         number = d["issue"]
-        log("run %s ended: %s (issue #%d, %s)" % (d["name"], r.get("status"), number, d.get("kind")))
+        log("run %s ended or disconnected: %s (issue #%d, %s)" % (d["name"], status, number, d.get("kind")))
         if dry_run:
             continue
         try:
             issue = hub.issue(number)
+            alert = parse_alert(issue)
             labels = [x["name"] for x in issue.get("labels", [])]
-            for l in ("handling:" + d["name"], L_CLAIMED, L_DEPLOY if d.get("kind") == "forward" else None):
+            released = handling_label(d["name"])
+            remaining = any(l.startswith("handling:") and l != released for l in labels)
+            for l in (released, None if remaining else L_CLAIMED, L_DEPLOY if d.get("kind") == "forward" else None):
                 if l and l in labels:
                     hub.remove_label(number, l)
             if issue.get("state") != "open":
                 continue
-            t = state.data["tracked"].setdefault(str(number), {})
+            if alert and str(d.get("gen")) != alert["generation"]:
+                continue
             if d.get("kind") == "forward":
                 hub.comment(number, "🤖 自动分诊：部署单 `%s` 已结束（状态 %s），告警仍开着，改走正常分诊。" % (d["name"], d["outcome"]))
-                t.update({"status": "pending", "open": True, "next_check": iso(now)})
+                track(state, number, d.get("gen"), "pending", now, retry=0)
             elif d["outcome"] in FAILED and L_OWNER not in labels:
                 fails = state.fails_for(number)
                 if fails >= MAX_FAILS:
-                    stop_for_owner(hub, parse_alert(issue) or {"number": number, "labels": labels}, hub.comments(number), d.get("gen"),
+                    track(state, number, d.get("gen"), "needs-owner", now)
+                    stop_for_owner(hub, alert or {"number": number, "labels": labels}, hub.comments(number), d.get("gen"),
                                    "分诊单 %s 结束时状态为 %s，已连续失败 %d 次" % (d["name"], d["outcome"], fails), False)
                 else:
                     hub.comment(number, "🤖 自动分诊：分诊单 `%s` 失败结束（状态 %s），已释放认领标签；这是第 %d 次失败，达到 %d 次会停手交给人，在此之前会重新派一次。" % (d["name"], d["outcome"], fails, MAX_FAILS))
-                    t.update({"status": "pending", "open": True, "next_check": iso(now + dt.timedelta(minutes=DEDUPE_MIN))})
+                    track(state, number, d.get("gen"), "pending", now, retry=DEDUPE_MIN * 60)
         except RuntimeError as e:
             log("reconcile error:", e)
             d.pop("settled", None)
@@ -1755,18 +1774,21 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
     hub = hub or Hub()
     state = state or State()
     now = now or now_utc()
-    if only_if_runner_offline and hub.runner_online():
-        # The Actions runner is up and handles opened/reopened/labeled events itself; stay out of its way.
+    runner_online = only_if_runner_offline and hub.runner_online()
+    triage = triage or (lambda n, ev: triage_issue(n, event=ev, hub=hub, state=state, now=now,
+                                                  guarded_retry=runner_online))
+    if runner_online:
+        issues, new_etag, changed = [], None, False
+    else:
         with state.locked():
-            state.data["fallback_skipped_at"] = iso(now)
-        return []
-    triage = triage or (lambda n, ev: triage_issue(n, event=ev, hub=hub, state=state))
-    with state.locked():
-        etag = state.data.get("etag")
-        baselined = state.data.get("baselined")
-    issues, new_etag, changed = hub.list_open(etag)
+            etag = state.data.get("etag")
+        issues, new_etag, changed = hub.list_open(etag)
     todo = []
     with state.locked():
+        if runner_online:
+            state.data["fallback_skipped_at"] = iso(now)
+        if state.open_dispatches():
+            reconcile(state, hub, now, live_claim_runs())
         tracked = state.data["tracked"]
         if changed:
             open_now = set()
@@ -1781,8 +1803,8 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
                     todo.append((a["number"], "labeled"))
                     tracked.setdefault(n, {"gen": str(a["generation"]), "status": "new", "open": True})
                     continue
-                if not baselined:
-                    tracked[n] = {"gen": str(a["generation"]), "status": "baseline", "open": True}
+                if not state.data.get("baselined"):
+                    tracked.setdefault(n, {"gen": str(a["generation"]), "status": "baseline", "open": True})
                     continue
                 if t is None:
                     tracked[n] = {"gen": str(a["generation"]), "status": "new", "open": True}
@@ -1806,14 +1828,11 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
         except Exception as e:  # keep the loop alive; the next cycle retries
             log("triage #%d failed: %s" % (n, e))
             results.append((n, ev, Outcome(kind="error", reason=str(e)[:120])))
-    if not todo:
-        with state.locked():
-            reconcile(state, hub, now)
     return results
 
 
 def watch_loop(interval, only_if_runner_offline=False):
-    log("watching %s every %ds%s" % (REPO, interval, " (only while the runner is offline)" if only_if_runner_offline else ""))
+    log("watching %s every %ds%s" % (REPO, interval, " (only due retries while the runner is online)" if only_if_runner_offline else ""))
     while True:
         try:
             for n, ev, out in watch_once(only_if_runner_offline=only_if_runner_offline):
@@ -1841,7 +1860,7 @@ def main(argv=None):
     w = sub.add_parser("watch", help="conditional-GET watcher; --once for a single cycle")
     w.add_argument("--interval", type=int, default=FALLBACK_INTERVAL)
     w.add_argument("--once", action="store_true")
-    w.add_argument("--fallback", action="store_true", help="only act while the Actions runner is offline (skip a cycle when it is online)")
+    w.add_argument("--fallback", action="store_true", help="only process due retries while the Actions runner is online")
     sub.add_parser("labels", help="create the triage labels")
     s = sub.add_parser("state", help="print dispatch state")
     a = p.parse_args(argv)

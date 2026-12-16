@@ -39,6 +39,10 @@
 - 报告自明性：先讲结论与影响再给证据，单名与 PR 号前用一句话说清任务或改动；`## 结论` 首行用判定词开头（`完成` / `部分完成` / `受阻` / `需裁定`；复核写 `可放行` / `不可放行`，后者注明必修项数、每条必修写影响 + 发生频率，罕见条件另列「记录不修」）；每阶段以具名验收凭据收尾，分别记录阶段完成、任务线完成、已登记等待与真实阻断，缺数据写未知并列已查入口、可独立完成项与恢复条件；收尾清 `/tmp/<单名>/`、本单进程与已合 worktree（未合写明释放条件）。
 - 只读权限 vs 复核角色：`--auth review` / `readonly-web` 限制只读写入边界；`--review` / `--for <原单>` 声明复核角色，合并门禁要求 `--auth review --action 只读`。
 
+## 告警巡检
+
+- 查告警时先在 Mac Mini 跑 `fleet alerts ls`。逐条查置顶的 `critical`、`outage` 和「被遗忘」，从最近实质处理、在线认领及恢复状态决定接手或跟进。需要核实短时恢复时加 `--recent-closed`。读取失败记为未核实。认领与重评规则见 [告警自动分诊](alerts-triage.md)。
+
 ## 换手顺位与运维工具
 - 换手顺位：以 `~/.agent-fleet/README.md`「派单分工」与调遣令为准；默认 `agy` → `apily-neon --xhigh` → `claude`（或按调遣令指定）；402/额度尽/拒做不在原执行者重试，立即 `fleet-go relaunch <名> --to <下一顺位> --new-session` 并在报告记原因。
 - 工具：`fleet archive-runs --restore` · `bin/fleet-{line,handoff}-check.mjs` · `fleet web start|say|close|list`（视频生成 Grok 用内置 `image_to_video` / `reference_to_video` 留空 model）。

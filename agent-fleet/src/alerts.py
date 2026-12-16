@@ -12,6 +12,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from alerts_ls import list_rows, print_rows
+
 REPO = "next-space/alerts"
 API = "repos/" + REPO
 BASE = Path.home()/".config/alert-hub"
@@ -113,6 +115,10 @@ def main(argv=None):
     p=argparse.ArgumentParser(prog="fleet alerts")
     sub=p.add_subparsers(dest="action",required=True)
     sub.add_parser("triage",help="automatic triage: run N | watch | labels | state (fleet alerts triage --help)")
+    overview = sub.add_parser("ls", help="只读列出未关告警、实质处理和认领状态")
+    overview.add_argument("--recent-closed", action="store_true", help="也列出过去 24 小时内开单并关闭的告警")
+    overview.add_argument("--forgotten-minutes", type=int, metavar="MIN", help="被遗忘阈值，默认 critical/outage 30 分钟，其他 120 分钟")
+    overview.add_argument("--json", action="store_true")
     ls=sub.add_parser("list")
     ls.add_argument("--status",choices=["open","closed","all"],default="open")
     ls.add_argument("--product")
@@ -125,7 +131,11 @@ def main(argv=None):
     reopen=sub.add_parser("reopen");reopen.add_argument("id",type=int);reopen.add_argument("--evidence",required=True)
     a=p.parse_args(argv)
     try:
-        if a.action=="list":
+        if a.action == "ls":
+            if a.forgotten_minutes is not None and a.forgotten_minutes < 1:
+                overview.error("--forgotten-minutes 须为正整数")
+            print_rows(list_rows(recent_closed=a.recent_closed, forgotten_minutes=a.forgotten_minutes), a.json)
+        elif a.action=="list":
             args=["issue","list","--repo",REPO,"--state",a.status,"--limit","1000"]
             if a.product: args += ["--label","product:"+a.product]
             if a.json: args += ["--json","number,title,state,labels,assignees,comments,body,url,updatedAt"]
@@ -181,7 +191,7 @@ def main(argv=None):
             if note: args += ["--comment",note]
             gh(*args)
 
-    except (OSError,ValueError,KeyError,StopIteration,subprocess.CalledProcessError) as e:
+    except (OSError,ValueError,KeyError,StopIteration,RuntimeError,subprocess.SubprocessError) as e:
         print("alerts command failed:",type(e).__name__,file=sys.stderr)
         return 1
     return 0

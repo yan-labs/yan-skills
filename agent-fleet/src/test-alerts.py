@@ -3,9 +3,15 @@ import json
 import io
 import tempfile
 import contextlib
+import datetime as dt
+import os
+import subprocess
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+from alerts_ls import list_rows
+from alerts_triage import live_claim_runs
 
 spec=importlib.util.spec_from_file_location("alerts",Path(__file__).with_name("alerts.py"))
 alerts=importlib.util.module_from_spec(spec)
@@ -19,6 +25,71 @@ class FleetAlertsTest(unittest.TestCase):
             self.assertIn("open",args)
             self.assertIn("assignees",args[-1])
             self.assertIn("comments",args[-1])
+
+    def test_ls_reports_age_activity_claims_priority_and_recent_closed(self):
+        now = dt.datetime(2026, 12, 17, 3, 0, tzinfo=dt.timezone.utc)
+        def issue(number, *labels, state="open", created="2026-12-17T00:00:00Z", closed=None):
+            return {"number": number, "title": "search sync delay", "state": state, "created_at": created,
+                    "closed_at": closed, "labels": [{"name": label} for label in labels],
+                    "body": "- Product: flowus\n- Environment: prod\n- Check: search-sync\n"
+                            "- Occurrences: 9\n- Last seen: 2026-12-17T02:25:00Z"}
+
+        def event(body, at, login="oncall"):
+            return {"event": "commented", "body": body, "created_at": "2026-12-17T" + at + "Z",
+                    "user": {"login": login}}
+
+        open_issues = [issue(12, "severity:warning", "status:recovering", created="2026-12-17T02:25:00Z"),
+                       issue(248, "severity:critical", "handling:offline"),
+                       issue(13, "severity:warning", "handling:online", created="2026-12-17T02:25:00Z")]
+        hub = Mock()
+        hub.list_open.return_value = open_issues, None, True
+        hub.list_closed_since.return_value = [
+            issue(14, state="closed", closed="2026-12-17T02:50:00Z"),
+            issue(15, state="closed", created="2026-12-15T00:00:00Z", closed="2026-12-17T02:50:00Z"),
+        ]
+        hub.timeline.side_effect = lambda number: [
+            {"event": "reopened", "created_at": "2026-12-17T02:25:00Z"},
+            event("现场确认：同步积压仍在增加\n此前自动分诊让开", "02:26:00"),
+            event("<!-- alert-triage:skip:gen-10:claimed -->\n自动分诊让开", "02:49:00"),
+            event("自动分诊未做现场复检", "02:50:00"),
+            event("负责单: offline", "02:51:00"),
+            event("现场确认：复检完成", "02:52:00", login="monitor[bot]"),
+            event("请先现场核实同步是否恢复。", "02:53:00"),
+            event("报告提到 #248", "02:59:00"),
+        ] if number == 248 else []
+        runs = [{"runId": "live-13", "name": "online", "status": "running"}]
+        rows = list_rows(recent_closed=True, now=now, hub=hub, live_runs=runs)
+        self.assertEqual([row["number"] for row in rows], [248, 12, 13, 14])
+        root = rows[0]
+        self.assertEqual((root["reopens"], root["repeated_triggers"], root["age_seconds"]), (1, 8, 2100))
+        self.assertEqual((root["status"], root["health"], root["offline_claims"]), ("被遗忘", "正在坏", ["offline"]))
+        self.assertEqual(root["last_action"], {"actor": "oncall", "at": root["opened_this_time_at"] + dt.timedelta(minutes=1),
+                                                 "action": "现场复检"})
+        self.assertEqual((rows[1]["health"], rows[1]["status"]), ("已恢复待关", "无人处理"))
+        self.assertEqual(rows[2]["status"], "处理中")
+        self.assertEqual(rows[3]["status"], "已关闭")
+        with patch.object(alerts, "list_rows", return_value=rows) as read, contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(alerts.main(["ls", "--recent-closed", "--forgotten-minutes", "5", "--json"]), 0)
+        read.assert_called_once_with(recent_closed=True, forgotten_minutes=5)
+        self.assertEqual(json.loads(output.getvalue())[0]["number"], 248)
+
+    def test_live_claims_verify_pid_identity_and_heartbeat(self):
+        import alerts_triage
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            pid = os.getpid()
+            command = subprocess.check_output(["ps", "-ww", "-o", "command=", "-p", str(pid)], text=True).strip()
+            now = dt.datetime.now(dt.timezone.utc)
+            record = {"detach": True, "name": "fixture", "status": "running", "startedAt": now.isoformat(),
+                      "heartbeatAt": now.isoformat(), "pid": pid, "command": command}
+            for name, changes in {
+                "live": {}, "reused-pid": {"command": "unrelated command"},
+                "expired": {"heartbeatAt": (now - dt.timedelta(minutes=2)).isoformat()},
+                "finished": {"status": "done"},
+            }.items():
+                (base / (name + ".json")).write_text(json.dumps({**record, **changes, "runId": name}))
+            with patch.object(alerts_triage, "RUNS_DIR", base):
+                self.assertEqual([run["runId"] for run in live_claim_runs()], ["live"])
 
     def test_claim(self):
         with patch.object(alerts,"gh",return_value=json.dumps({"state":"OPEN"})) as gh, patch.object(alerts,"status") as status, patch.object(alerts,"BASE",Path("/tmp/alert-hub/missing")):
@@ -62,7 +133,7 @@ class FleetAlertsTest(unittest.TestCase):
 
     def test_onboard_uses_and_documents_client_ua(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir="/tmp/alert-hub") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             base=Path(directory)
             (base/"sync.json").write_text(json.dumps({"url":"https://hub.example"}))
             path=base/"apily.json"

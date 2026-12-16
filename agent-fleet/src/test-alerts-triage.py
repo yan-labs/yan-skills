@@ -1,9 +1,11 @@
+from contextlib import ExitStack
 import datetime as dt
 import importlib.util
 import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("alerts_triage", Path(__file__).with_name("alerts_triage.py"))
@@ -89,7 +91,13 @@ class TriageTest(unittest.TestCase):
         self.runs, self.reports, self.statedir = base / "runs", base / "reports", base / "state"
         self.runs.mkdir()
         self.reports.mkdir()
-        T.RUNS_DIR, T.REPORTS_DIR = self.runs, self.reports
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch.object(T, "RUNS_DIR", self.runs))
+        patches.enter_context(patch.dict(os.environ, {"ALERT_TRIAGE_REPORTS_DIR": str(self.reports)}))
+        patches.enter_context(patch.object(T, "live_claim_runs", side_effect=lambda: [
+            run for run in T.read_runs() if run["status"] in {"running", "parked", "queued"}
+        ]))
         self.hub = FakeHub()
         self.state = T.State(self.statedir)
         self.dispatched = []
@@ -180,46 +188,45 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("handling:" + run["name"], self.hub.labels(11))
 
     # claim gates -----------------------------------------------
-    def test_manual_handling_label_yields_with_one_comment(self):
+    def test_live_handling_label_yields_with_one_comment(self):
         self.hub.add_issue(20, labels=["handling:manual-test"])
-        out = self.go(20)
-        self.assertEqual(out["kind"], "yield")
+        self.write_run("manual-test")
+        self.assertEqual(self.go(20)["kind"], "yield")
         self.assertEqual(self.dispatched, [])
-        comments = [w for w in self.hub.writes if w[0] == "comment"]
-        self.assertEqual(len(comments), 1)
-        self.assertIn("handling:manual-test", comments[0][2])
         self.go(20)
-        self.assertEqual(len([w for w in self.hub.writes if w[0] == "comment"]), 1)
+        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
+        self.assertEqual(len(comments), 1)
+        self.assertIn("handling:manual-test", comments[0])
 
-    def test_other_claim_signals(self):
-        self.hub.add_issue(21, assignees=["yan-labs"])
-        self.assertEqual(self.go(21)["kind"], "yield")
-        self.hub.add_issue(22, labels=["triage:claimed"])
-        self.assertEqual(self.go(22)["kind"], "yield")
-        # in-flight run whose brief names the alert
-        self.hub.add_issue(23)
-        self.write_run("fix-bin-ai", brief="先看 next-space/alerts#23 的现场")
-        out = self.go(23)
-        self.assertEqual(out["kind"], "yield")
-        self.assertTrue(any("fix-bin-ai" in r for r in out["reasons"]))
-        # a bare number elsewhere does not count
-        self.hub.add_issue(24)
+    def test_only_explicit_live_target_or_verified_label_yields(self):
+        self.hub.add_issue(21, assignees=["yan-labs"], labels=["triage:claimed", "handling:dead-owner"])
+        self.write_run("dead-owner", status="stopped")
+        self.assertEqual(self.go(21)["kind"], "dispatch")
+        self.hub.add_issue(23, check="BIN-1007")
+        self.write_run("fix-bin-ai", brief="## 目标\n修复 next-space/alerts#23\n## 需求分析\n提到 next-space/alerts#24")
+        self.assertEqual(self.go(23)["kind"], "yield")
+        self.hub.add_issue(24, check="BIN-1008")
         self.write_run("other", brief="PR #24 和 issues/24 无关")
+        self.write_run("old-brief", brief="## 目标\n修复 next-space/alerts#24", status="stopped")
         self.assertEqual(self.go(24)["kind"], "dispatch")
 
-    def test_recent_report_and_recent_human_comment(self):
-        self.hub.add_issue(30)
+    def test_recent_report_and_unverified_comment_do_not_block_248(self):
         day = NOW.astimezone().strftime("%Y-%m-%d")
         (self.reports / day).mkdir()
-        (self.reports / day / "bin-ai-1006.md").write_text("调查 alerts#30")
-        out = self.go(30)
-        self.assertEqual(out["kind"], "yield")
-        self.hub.add_issue(31, comments=[{"user": {"login": "someone"}, "body": "我在看", "created_at": "2026-12-13T16:45:00Z"}])
-        self.assertEqual(self.go(31)["kind"], "yield")
-        self.hub.add_issue(32, comments=[{"user": {"login": "alert-hub-next-space[bot]"}, "body": "<!-- alert-hub-status -->", "created_at": "2026-12-13T16:59:00Z"},
-                                         {"user": {"login": "someone"}, "body": "旧评论", "created_at": "2026-12-13T15:00:00Z"}])
-        self.assertEqual(self.go(32)["kind"], "dispatch")
+        (self.reports / day / "main-runs-closure.md").write_text("提到 next-space/alerts#248")
+        self.hub.add_issue(248, labels=["severity:critical"], product="flowus", check="queue-guard/search_poll_lag", comments=[
+            {"user": {"login": "someone"}, "body": "我在看", "created_at": "2026-12-13T16:45:00Z"},
+            {"user": {"login": "alert-hub-next-space[bot]"}, "body": "自动分诊未做现场复检", "created_at": "2026-12-13T16:59:00Z"},
+        ])
+        self.assertEqual(self.go(248)["kind"], "dispatch")
 
+    def test_claim_snapshot_is_refreshed_after_label_write(self):
+        self.hub.add_issue(30, labels=["handling:connected-during-write"])
+        run = {"runId": "new-owner", "name": "connected-during-write", "status": "running"}
+        with patch.object(T, "live_claim_runs", side_effect=[[], [run]]):
+            self.assertEqual(self.go(30)["kind"], "yield")
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.hub.labels(30), {"handling:connected-during-write"})
 
     def test_brief_carries_severity_and_the_two_layer_rule(self):
         self.hub.add_issue(80, check="BIN-1006", labels=["severity:info", "env:test"], env="test")
@@ -234,13 +241,11 @@ class TriageTest(unittest.TestCase):
         self.assertIn("严重度：critical", brief)
         self.assertNotIn("低级别告警（info", brief)
 
-    def test_explicit_run_label_ignores_recent_chatter_but_not_claims(self):
-        self.hub.add_issue(33, comments=[{"user": {"login": "yan-labs"}, "body": "刚评论", "created_at": "2026-12-13T16:59:00Z"}], labels=["triage:run"])
-        self.assertEqual(self.go(33, event="reopened")["kind"], "yield")
-        self.hub.add_issue(34, comments=[{"user": {"login": "yan-labs"}, "body": "刚评论", "created_at": "2026-12-13T16:59:00Z"}], labels=["triage:run"])
-        self.assertEqual(self.go(34, event="labeled")["kind"], "dispatch")
-        self.hub.add_issue(35, labels=["triage:run", "handling:someone"])
+    def test_manual_retry_still_respects_live_claims(self):
+        self.hub.add_issue(35, labels=["handling:someone", "triage:run"])
+        self.write_run("someone")
         self.assertEqual(self.go(35, event="labeled")["kind"], "yield")
+        self.assertNotIn("triage:run", self.hub.labels(35))
 
     # dedupe, capacity -------------------------------------------
     def test_same_code_only_one_task_per_30_minutes(self):
@@ -680,6 +685,48 @@ class TriageTest(unittest.TestCase):
         T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
         self.assertEqual(calls[-1], (102, "opened"))
 
+    def test_runner_online_retries_expired_claim_without_scanning_new_issues(self):
+        self.hub.add_issue(248, labels=["handling:seems-online"], product="flowus")
+        self.write_run("seems-online")
+        self.assertEqual(self.go(248)["kind"], "yield")
+        later = NOW + dt.timedelta(minutes=5)
+        # The run still says running on disk. The process identity is no longer live.
+        with patch.object(self.hub, "runner_online", return_value=True, create=True), \
+             patch.object(self.hub, "list_open", create=True) as list_open, \
+             patch.object(T, "live_claim_runs", return_value=[]):
+            results = T.watch_once(hub=self.hub, state=self.state, now=later,
+                                   triage=lambda n, ev: T.triage_issue(n, event=ev, hub=self.hub, state=self.state,
+                                                                    now=later, rollouts_fn=lambda *_: None,
+                                                                    dispatch_fn=self.dispatch_fn),
+                                   only_if_runner_offline=True)
+        list_open.assert_not_called()
+        self.assertEqual([(n, ev, outcome["kind"]) for n, ev, outcome in results], [(248, "retry", "dispatch")])
+
+    def test_disconnected_forward_is_requeued_with_runner_online(self):
+        self.hub.add_issue(248, labels=["handling:deploy", T.L_DEPLOY])
+        self.state.data["dispatches"].append({"issue": 248, "gen": "100", "kind": "forward", "name": "deploy",
+                                             "runId": "missing-run", "ts": T.iso(NOW), "key": "buildin/prod/BIN-1006"})
+        self.state.save()
+        later = NOW + dt.timedelta(minutes=6)
+        with patch.object(self.hub, "runner_online", return_value=True, create=True):
+            results = T.watch_once(hub=self.hub, state=self.state, now=later,
+                                   triage=lambda *_: T.Outcome(kind="dispatch"), only_if_runner_offline=True)
+        self.assertEqual([(n, ev) for n, ev, _ in results], [(248, "retry")])
+        self.assertEqual(self.state.data["dispatches"][0]["outcome"], "failed")
+        self.assertNotIn("handling:deploy", self.hub.labels(248))
+
+    def test_runner_online_leaves_a_reopened_alert_to_actions(self):
+        self.hub.add_issue(248, gen="200")
+        T.track(self.state, 248, "100", "yielded", NOW, retry=0)
+        self.state.save()
+        with patch.object(self.hub, "runner_online", return_value=True, create=True), \
+             patch.object(T, "fleet_dispatch") as dispatch:
+            results = T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True)
+            self.assertEqual(T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True), [])
+        self.assertEqual(results[0][2]["reason"], "Actions handles the new alert generation")
+        self.assertEqual(self.hub.writes, [])
+        dispatch.assert_not_called()
+
     def test_runner_online_reads_status_and_label_and_fails_open(self):
         real = T.gh_api
         try:
@@ -716,6 +763,7 @@ class TriageTest(unittest.TestCase):
             os.environ.update(real_env)
         self.assertEqual(run_id, "2026-12-13T17-39-31-708Z-detach-fb092987")
         self.assertNotIn("RUNNER_TRACKING_ID", seen["env"])
+        self.assertEqual(seen["env"]["FLEET_OWNER"], "auto")
         self.assertIn("PATH", seen["env"])
 
     def issue_for_dispatch(self):
@@ -951,6 +999,7 @@ class TriageTest(unittest.TestCase):
             382, check="BIN-1008", labels=["severity:warning", "triage:pr-open", "handling:manual-owner"],
             timeline=[self.xref_pr(pr_url, state="open")],
         )
+        self.write_run("manual-owner")
         out_claim = self.go(382, event="reopened")
         self.assertEqual(out_claim["kind"], "yield")
 
@@ -1163,7 +1212,7 @@ class TriageTest(unittest.TestCase):
             "runId": disp["runId"], "name": disp["name"], "status": "failed", "startedAt": "2026-12-13T16:00:00Z"
         }))
         writes_before = len(self.hub.writes)
-        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=10))
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=10), T.live_claim_runs())
         new_comments = [w for w in self.hub.writes[writes_before:] if w[0] == "comment"]
         self.assertEqual(new_comments, [])
         self.assertIn(T.L_OWNER, self.hub.labels(397))
