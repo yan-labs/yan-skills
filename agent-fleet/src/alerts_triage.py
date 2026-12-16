@@ -45,6 +45,15 @@ PRODUCT_REPO = {
     "kollab": "/Users/yan/PROJECT/fu/kollab",
     "apily": "/Users/yan/PROJECT/kcsx/macmini/api-platform",
 }
+DEPLOY_TARGET_PREFIX = {
+    "flowus": "fu",
+    "buildin": "bin",
+    "apily": "apily",
+    "kollab": "kollab",
+    "alert-hub": "alert-hub",
+}
+PROD_DEPLOY_ENVS = frozenset({"prod", "production", "online", "staging", "pre"})
+TRIAGE_RUN_RE = re.compile(r"^alert(\d+)-")
 
 MAX_ACTIVE = 3          # tasks started by triage that may run at once
 DEDUPE_MIN = 30         # one task per alert code in this window
@@ -69,7 +78,7 @@ LABELS = {
     L_QUEUED: ("ededed", "自动分诊排队中（并发已满）"),
     L_RUN: ("0e8a16", "给单子打上它，立刻触发一次自动分诊"),
     L_OWNER: ("b60205", "需要人决定，自动处理已停手"),
-    L_PR_OPEN: ("5319e7", "已开修复 PR，等审核和发布"),
+    L_PR_OPEN: ("5319e7", "已开修复 PR 待合入/发布（如缺发布说明或暂未合入）"),
 }
 CRITICAL_SEVERITIES = frozenset({"critical", "outage"})
 PR_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)")
@@ -870,8 +879,35 @@ def read_deploy_jobs(at, window_min=DEPLOY_WINDOW_MIN):
     return by_parent
 
 
-def fleet_deploy_runs(product, env, at, runs, window_min=DEPLOY_WINDOW_MIN, jobs=None):
-    """Fleet runs holding deploy authorisation that were active or ran a deploy job in the window before `at`."""
+def triage_run_issue(run):
+    """Return the issue number if `run` is an automatic triage task (alert<N>-...), else None."""
+    m = TRIAGE_RUN_RE.match((run or {}).get("name") or "")
+    return int(m.group(1)) if m else None
+
+
+def deploy_auth_for_alert(alert):
+    """Map alert environment to deploy authorization tier (`deploy-prod` or `deploy-test`)."""
+    env = (alert.get("env") or "").lower()
+    return "deploy-prod" if env in PROD_DEPLOY_ENVS else "deploy-test"
+
+
+def deploy_target_for_alert(alert):
+    """Map alert product + environment to the `--deploy-target` id."""
+    product = (alert.get("product") or "").lower()
+    tier = "prod" if deploy_auth_for_alert(alert) == "deploy-prod" else "test"
+    prefix = DEPLOY_TARGET_PREFIX.get(product) or slug(product, 24)
+    return "%s-%s" % (prefix, tier)
+
+
+def project_for_alert(alert):
+    """Product workspace path passed to `fleet-go new --project`."""
+    return PRODUCT_REPO.get((alert.get("product") or "").lower(), str(NEXTSPACE))
+
+
+def fleet_deploy_runs(product, env, at, runs, window_min=DEPLOY_WINDOW_MIN, jobs=None, exclude_issue=None):
+    """Fleet runs holding deploy authorisation that were active or ran a deploy job in the window before `at`.
+    Triage tasks themselves hold deploy auth, so exclude the same alert's own triage run and only admit other
+    triage runs when they have concrete deploy-job evidence in the window (prevents self-blocking and false forwards)."""
     jobs = read_deploy_jobs(at, window_min) if jobs is None else jobs
     out = []
     lo = at - dt.timedelta(minutes=window_min)
@@ -879,13 +915,18 @@ def fleet_deploy_runs(product, env, at, runs, window_min=DEPLOY_WINDOW_MIN, jobs
         auth = r.get("auth") or []
         if not any(a.startswith("deploy-") for a in auth):
             continue
-        if env == "prod" and "deploy-prod" not in auth:
+        if env in ("prod", "staging") and "deploy-prod" not in auth:
+            continue
+        triage_issue_num = triage_run_issue(r)
+        if triage_issue_num is not None and exclude_issue is not None and triage_issue_num == exclude_issue:
             continue
         started, finished = parse_ts(r.get("startedAt")), parse_ts(r.get("finishedAt"))
         if not started or started > at:
             continue
         run_jobs = [j for j in jobs.get(r.get("runId"), ()) if not j["envs"] or env in j["envs"]]
         recent_job = bool(run_jobs)
+        if triage_issue_num is not None and not recent_job:
+            continue
         recent = started >= lo or (finished is not None and finished >= lo) or recent_job
         long_running = run_active(r) and started >= at - dt.timedelta(hours=6)
         if not (recent or long_running):
@@ -1070,7 +1111,7 @@ def deploy_link(alert, runs, rollouts, at, jobs=None):
     Matches alert services against K8s rollouts and fleet deploy runs (including parked runs and local deploy jobs).
     owner is set only when a single deploy run unambiguously owns the deployment in the window."""
     svc_set, svc_mode = alert_services(alert)
-    cands = fleet_deploy_runs(alert["product"], alert["env"], at, runs, jobs=jobs)
+    cands = fleet_deploy_runs(alert["product"], alert["env"], at, runs, jobs=jobs, exclude_issue=alert["number"])
     if rollouts is not None:
         if svc_mode == "services":
             matched_rollouts = [r for r in rollouts if r["deployment"] in svc_set]
@@ -1309,7 +1350,10 @@ def _format_pr_refs(prs, include_state=False):
 
 
 def build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context=None):
-    repo = PRODUCT_REPO.get(alert["product"], str(NEXTSPACE))
+    repo = project_for_alert(alert)
+    auth = deploy_auth_for_alert(alert)
+    deploy_target = deploy_target_for_alert(alert)
+    env_label = {"prod": "生产", "staging": "预发", "test": "测试"}.get(alert["env"], alert["env"])
     lines = ["## 这张告警", "",
              "- 告警单：%s（next-space/alerts#%d）" % (alert["url"], alert["number"]),
              "- 产品与环境：%s / %s；检查名：%s；首次出现 %s UTC，最近 %s UTC，累计 %s 次" % (
@@ -1317,7 +1361,8 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context
                  iso(alert["first_seen"]) if alert["first_seen"] else "?", iso(alert["last_seen"]) if alert["last_seen"] else "?", alert["occurrences"] or "?"),
              "- 严重度：%s（%s）" % (alert["severity"], SEVERITY_TEXT.get(alert["severity"], "按标签理解")),
              "- 来源给的诊断数字：%s" % (alert["diagnosis"] or "无"),
-             "- 产品代码仓：%s（允许读写，但改代码只在它的独立 worktree 里做，先读该仓 AGENTS.md，流程按 nextspace 的 `.rankup/infra/dev-workflow.md`）" % repo,
+             "- 产品代码仓：%s（允许读写，但改代码只在它的独立 worktree 里做；先读该仓 `AGENTS.md` 和 `.rankup/` 文档确认开发、测试与发布方式）" % repo,
+             "- 派单授权与目标：`%s` / `--deploy-target %s`（告警环境 `%s`）" % (auth, deploy_target, alert["env"]),
              "- 这是第 %d 次自动处理（同一张告警失败 2 次就停手，交给人）。" % attempt, ""]
     lines += ["- 分层说明：飞书卡片只推严重的（critical，以及影响用户的告警），给人看；告警单是完整数据层，info 和 warning 也都在这里。你读的是这一层，不要去找飞书卡片。", ""]
     if alert["severity"] == "info" or (alert["severity"] == "warning" and alert["env"] != "prod"):
@@ -1326,13 +1371,15 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context
         reason = pr_context.get("reason")
         prs = pr_context.get("prs") or []
         if reason == "critical" and prs:
-            lines += ["- 关联修复 PR 仍在途（%s），但本告警严重度已为 `%s`，因此照常派单：请优先核实线上影响，评估是否需加速既有 PR 合并上线或先止血，勿重复开同类 PR。" % (_format_pr_refs(prs), alert["severity"]), ""]
+            lines += ["- 关联修复 PR 仍在途（%s），但本告警严重度已为 `%s`，因此照常派单：请优先核实线上影响，推进既有 PR 复核合入并发布上线或先止血，勿重复开同类 PR。" % (_format_pr_refs(prs), alert["severity"]), ""]
+        elif reason == "merged" and prs:
+            lines += ["- 此前关联的修复 PR 已合入（%s），不再算待处理，已移除过期的 `%s` 标签并照常派单：若已部署到告警环境且实测恢复（涉钱告警并查明零资金损失），直接带证据关单；若已合入但尚未部署，按项目文档部署并回读；若已部署但告警仍复发，说明修复未根治或另有根因，请继续排查修复并上线。" % (_format_pr_refs(prs, include_state=True), L_PR_OPEN), ""]
         elif reason == "closed" and prs:
-            lines += ["- 此前关联的修复 PR 均已合并或关闭（%s），但告警仍然复发（说明修复未生效或尚未上线），已移除过期的 `%s` 标签并照常派单：请核实发布状态与根因。" % (_format_pr_refs(prs, include_state=True), L_PR_OPEN), ""]
+            lines += ["- 此前关联的修复 PR 已关闭未合入（%s），已移除过期的 `%s` 标签并照常派单：请重新核实根因并按完整流程修复上线。" % (_format_pr_refs(prs, include_state=True), L_PR_OPEN), ""]
         elif reason == "missing":
-            lines += ["- 本单带有 `%s` 标签但未查到仍开着的关联修复 PR，因此照常派单：请先核实是否已有在途 PR 并补充链接，或移除过期标签。" % L_PR_OPEN, ""]
+            lines += ["- 本单带有 `%s` 标签但未查到仍开着的关联修复 PR，因此照常派单：请先核实是否已有在途 PR，无在途 PR 则移除过期标签并按正常流程推进。" % L_PR_OPEN, ""]
     if money:
-        lines += ["- 涉钱告警：只读定因，不改任何业务数据，不关单，评论写清结论后打 `needs-owner`。", ""]
+        lines += ["- 涉钱告警（按窄名单边界处理）：只要修复不改计费、扣费、余额、退款的业务逻辑与业务数据（例如只修探针、对账脚本、告警口径），同样自动走「开 PR → 另起只读复核 → 测绿 → squash 合入 → 按项目文档发布到告警环境」；关单条件为发布后回读确认告警恢复，并且双侧核对查明零资金损失后带证据关单。若查明存在资金损失，或修复涉及修改用户被扣多少钱的逻辑（计费、扣费、余额、退款业务逻辑与数据），则只读定因、评论写清依据后打 `needs-owner`，不改业务数据、不关单。", ""]
     if drill:
         lines += ["- 这是流程演练单（检查名以 drill/ 开头）：不要查生产，只确认你能读到这张单、认领标签在位，然后写一句结论评论、去掉 `handling:` 与 `triage:claimed` 标签并关单。", ""]
     recent = [c for c in comments if "<!-- alert-hub-status -->" not in (c.get("body") or "")][-6:]
@@ -1342,7 +1389,6 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context
             lines.append("- %s %s：%s" % ((c.get("user") or {}).get("login", "?"), c.get("created_at", ""), re.sub(r"\s+", " ", c.get("body") or "")[:360]))
         lines.append("")
     lines += ["## 刚部署的线索", ""]
-    env_label = {"prod": "生产", "staging": "预发", "test": "测试"}.get(alert["env"], alert["env"])
     if deploy.get("rollouts") is not None:
         lines.append("- 告警前 %d 分钟内 %s %s集群的滚动发布：%s" % (DEPLOY_WINDOW_MIN, alert["product"], env_label, rollout_text(deploy["rollouts"])))
     else:
@@ -1355,12 +1401,15 @@ def build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context
         lines.append("- 有滚动发布但没有对应的 fleet 部署单：可能是同事走团队流水线发的。先判断是不是这次发布引起，是的话在评论里写清哪个服务、哪个时间点，别自己回滚。")
     lines.append("")
     lines += ["## 你可以做什么（按风险分三档）", "",
-              "1. 直接做：现场只读核实（日志、监控、集群只读、数据库只读）；在告警单上评论结论；加 `false-positive` 标签；有实测证据的误报、已恢复、重复单，用 `fleet alerts close %d --evidence \"<实测输出>\"` 关单。不动单子正文里的 alert-hub 标记和字段行。" % alert["number"],
-              "2. 要改代码或阈值（含告警口径、发送端脚本、alert-hub 的 catalog）：在独立 worktree 开功能分支，开 PR，PR 正文写 `Refs next-space/alerts#%d`，请独立复核，然后停在 PR：给告警单打 `triage:pr-open`，评论写清 PR 链接和下一步（有 `triage:pr-open` 且 PR 仍开着时，非 critical 复发会自动跳过，不必另加 `needs-owner`）。测试、预发、生产发布不在本单授权内，由主会话另派带部署授权的单。" % alert["number"],
-              "3. 只读定因、评论、打 `needs-owner`，不动手：涉及钱（续费、扣费、退款、余额）、删数据、生产库删行或写入、权限变更、花钱的操作。",
+              "1. 直接做：现场只读核实（日志、监控、集群只读、数据库只读；`🤖 AI 分诊` 未做现场复检，不可直接当关单依据）；在告警单上评论结论；加 `false-positive` 标签；有实测证据的误报、已恢复、重复单，用 `fleet alerts close %d --evidence \"<实测输出>\"` 关单（涉钱告警须同时查明零资金损失）。不动单子正文里的 alert-hub 标记和字段行。" % alert["number"],
+              "2. 要改代码或阈值（含告警口径、发送端脚本、alert-hub 的 catalog；非窄名单）：在独立 worktree 开功能分支，开 PR（PR 正文写 `Refs next-space/alerts#%d`，勿用 Closes/Fixes 自动关单）→ 另起只读复核（不同会话对照 diff，结论可放行）→ CI 绿（仓库没有 CI 就跑仓库里相关测试全绿）→ squash 合入目标分支（`deploy-test` 指向内置测试分支时按授权块用 `fleet-go merge-test-pr`，其余按项目规则 `gh pr merge --squash`）→ 按项目 `AGENTS.md` / `.rankup` 记载的发布方式发布到告警的环境（%s，`%s`；发布前按项目规范避让同服务在途发布）→ 回读确认告警恢复（涉钱告警须同时双侧核对查明零资金损失）→ 用 `fleet alerts close %d --pr <PR链接> --evidence \"<发布与回读证据>\"` 带证据关单。发布方式不要硬猜：若项目文档里没写发布方式，停在 PR、给告警单打 `triage:pr-open`、评论 PR 链接，并在报告里列出缺少哪项目的发布说明。复核不放行或发布失败时，按回滚方案止损，打 `needs-owner` 并写清卡点。" % (
+                  alert["number"], env_label, alert["env"], alert["number"]
+              ),
+              "3. 窄名单（只读定因、评论、打 `needs-owner`，不自动改代码/不发布/不关单）：改用户被扣多少钱的逻辑（计费、扣费、余额、退款的业务逻辑与业务数据）、删数据或生产库写行、数据库结构迁移、权限变更、花钱操作。注：涉钱告警只要不触碰计费/扣费/余额/退款业务逻辑与数据（如只修探针、对账脚本、告警口径），按第 2 档自动合入部署并在查明零资金损失后关单。",
+              "- 回滚条件：发布验证异常时按项目 `AGENTS.md` / `.rankup` 记载的回滚方式切回上一稳定版本或开关 0%，止损闸门见上方授权块。",
               "", "## 认领与收尾（硬约定）", "",
               "- 本单开工时已经替你在告警单上打好 `handling:%s` 和 `triage:claimed`。别的任务看到它们会让开。" % name,
-              "- 做完后：评论一条结论（查了什么、证据、结论、下一步），再去掉 `handling:%s` 和 `triage:claimed`；单子关了就不用别的标签；还要人决定就留 `needs-owner`。" % name,
+              "- 做完后：评论一条结论（查了什么、证据、结论、发布与回读结果或卡点），再去掉 `handling:%s` 和 `triage:claimed`；已合入部署并回读恢复后带证据关单（同时去掉过期 `triage:pr-open`）；仅项目缺发布说明停在 PR 时留 `triage:pr-open`；命中窄名单、复核不放行或发布失败时留 `needs-owner`。" % name,
               "- 要是你查到这就是刚才的部署引起的：先在评论里写清依据，别另起修复单；有对应的部署单就 `fleet say <部署单名或 runId> \"<告警链接和依据>\"` 转给它。",
               "- 同一张告警你失败后会被再派一次，两次都失败就停手交给人，所以遇到做不下去的事别硬撑，写清卡点后打 `needs-owner`。", ""]
     return "\n".join(lines)
@@ -1436,7 +1485,8 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             elif closed_prs and not pr_info["unknown"] and not pr_info["timeline_error"]:
                 if not dry_run and hub.remove_label(number, L_PR_OPEN):
                     alert["labels"] = [l for l in alert["labels"] if l != L_PR_OPEN]
-                pr_context = {"reason": "closed", "prs": closed_prs}
+                reason = "merged" if any(p.get("merged") for p in closed_prs) else "closed"
+                pr_context = {"reason": reason, "prs": closed_prs}
             else:
                 pr_context = {"reason": "missing", "prs": closed_prs}
 
@@ -1496,10 +1546,10 @@ def skip_pr_open(hub, alert, comments, gen, open_prs, dry_run, state, now):
     occ = alert["occurrences"] or "?"
     pr_list = _format_pr_refs(open_prs)
     text = (
-        "🤖 自动分诊跳过：关联修复 PR 仍在途（%s），本次不再重复派单。\n"
+        "🤖 自动分诊跳过：关联修复 PR 仍在途未合入（%s），本次不再重复派单。\n"
         "- 累计发生次数：%s；最近时间：%s UTC（%s 北京时间）\n"
-        "- 若关联 PR 合并或关闭后告警仍复发，或严重度升至 `critical`，自动分诊会照常派单。"
-        % (pr_list, occ, iso(at), bj(at))
+        "- 若关联 PR 已合入/部署或关闭后告警仍存在，或严重度升至 `critical`，自动分诊会移除过期 `%s` 并照常派单。"
+        % (pr_list, occ, iso(at), bj(at), L_PR_OPEN)
     )
     post_once(hub, alert["number"], comments, marker("skip", gen, extra="pr-open"), text, dry_run)
     if not dry_run:
@@ -1583,11 +1633,38 @@ def forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run
     return Outcome(kind="deploy-forward", run=name, runId=run["runId"])
 
 
+def dispatch_plan(name, alert):
+    """Build the fleet-go dispatch parameters (auth, deploy target, project, command) for an alert."""
+    auth = deploy_auth_for_alert(alert)
+    deploy_target = deploy_target_for_alert(alert)
+    project = project_for_alert(alert)
+    action = "只读/改代码/本地提交/推送/部署"
+    goal = "分诊并处理告警 next-space/alerts#%d（%s %s %s）" % (alert["number"], alert["product"], alert["env"], alert["check"])
+    cmd = [
+        "fleet-go", "new", name, "--to", "gemini", "--model", "apily-neon", "--xhigh", "--no-wait",
+        "--scene", "none", "--project", project, "--auth", auth, "--deploy-target", deploy_target,
+        "--action", action, "--type", "ops", "--goal", goal, "--body", "-",
+    ]
+    return {
+        "auth": auth,
+        "deploy_target": deploy_target,
+        "project": project,
+        "action": action,
+        "goal": goal,
+        "cmd": cmd,
+    }
+
+
 def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, pr_context=None):
     name = task_name(alert, now)
+    plan = dispatch_plan(name, alert)
     brief = build_brief(alert, comments, deploy, name, attempt, money, drill, pr_context=pr_context)
     if dry_run:
-        return Outcome(kind="dispatch", name=name, dry_run=True, brief=brief)
+        return Outcome(
+            kind="dispatch", name=name, dry_run=True,
+            auth=plan["auth"], deploy_target=plan["deploy_target"], project=plan["project"],
+            brief=brief,
+        )
     label_run = "handling:" + name
     hub.add_labels(alert["number"], [L_CLAIMED, label_run])
     # claim, then re-read: if someone else's handling label landed at the same moment, back off.
@@ -1605,23 +1682,20 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
         return Outcome(kind="error", reason="fleet-go new failed")
     state.data["dispatches"].append({"issue": alert["number"], "gen": str(gen), "key": key, "kind": "task", "name": name, "runId": run_id, "ts": iso(now), "attempt": attempt})
     hub.remove_label(alert["number"], L_QUEUED)
-    text = ("🤖 自动分诊已接手：派出分诊单 `%s`（Apily Neon，第 %d 次）。已打 `%s` 和 `%s`，别的任务和主会话看到会让开。\n"
-            "- 它会先现场核实；误报或已恢复的带证据关单；要改代码的开 PR 后停下等人发布；涉及钱、删数据的只读定因并打 `needs-owner`。\n"
+    text = ("🤖 自动分诊已接手：派出分诊单 `%s`（Apily Neon，第 %d 次，授权 `%s` / 目标 `%s`）。已打 `%s` 和 `%s`，别的任务和主会话看到会让开。\n"
+            "- 它会先现场核实；误报或已恢复的带证据关单；要改代码的会开 PR → 另起只读复核 → 测绿 squash 合入 → 按项目文档发布到 `%s` 并回读恢复后关单（缺项目发布说明则停在 PR 打 `triage:pr-open`；复核不放行或发布失败打 `needs-owner`）；仅窄名单高危操作（改计费/扣费/余额/退款逻辑、删数据或生产库写行、库结构迁移、权限变更、花钱）只读定因并打 `needs-owner`。\n"
             "- 如果你已经在处理这张单，直接把 `%s` 换成 `handling:<你的单名>`，或加 `needs-owner`，它会让开。\n"
-            "- 部署线索：%s" % (name, attempt, label_run, L_CLAIMED, label_run,
+            "- 部署线索：%s" % (name, attempt, plan["auth"], plan["deploy_target"], label_run, L_CLAIMED, alert["env"], label_run,
                               rollout_text(deploy.get("rollouts")) if deploy.get("rollouts") is not None else "该产品或环境没有可查的集群记录"))
     post_once(hub, alert["number"], comments, marker("taken", gen, attempt), text, False)
     track(state, alert["number"], gen, "taken", now)
-    return Outcome(kind="dispatch", name=name, runId=run_id)
+    return Outcome(kind="dispatch", name=name, runId=run_id, auth=plan["auth"], deploy_target=plan["deploy_target"])
 
 
 # ---------------------------------------------------------------- fleet bridges
 def fleet_dispatch(name, alert, brief, money, drill):
-    goal = "分诊并处理告警 next-space/alerts#%d（%s %s %s）" % (alert["number"], alert["product"], alert["env"], alert["check"])
-    cmd = ["fleet-go", "new", name, "--to", "gemini", "--model", "apily-neon", "--xhigh", "--no-wait", "--scene", "alerts",
-           "--project", str(NEXTSPACE), "--auth", "local-commit", "--action", "只读/改代码/本地提交/推送", "--type", "ops",
-           "--goal", goal, "--body", "-"]
-    r = run_cmd(cmd, brief, timeout=180, env=detached_env())
+    plan = dispatch_plan(name, alert)
+    r = run_cmd(plan["cmd"], brief, timeout=180, env=detached_env())
     out = (r.stdout or "") + (r.stderr or "")
     log("fleet-go new rc=%d" % r.returncode)
     m = re.search(r"\d{4}-\d\d-\d\dT[\d-]+Z-detach-[0-9a-f]+", out)
@@ -1662,7 +1736,7 @@ def reconcile(state, hub, now, dry_run=False):
             if d.get("kind") == "forward":
                 hub.comment(number, "🤖 自动分诊：部署单 `%s` 已结束（状态 %s），告警仍开着，改走正常分诊。" % (d["name"], d["outcome"]))
                 t.update({"status": "pending", "open": True, "next_check": iso(now)})
-            elif d["outcome"] in FAILED:
+            elif d["outcome"] in FAILED and L_OWNER not in labels:
                 fails = state.fails_for(number)
                 if fails >= MAX_FAILS:
                     stop_for_owner(hub, parse_alert(issue) or {"number": number, "labels": labels}, hub.comments(number), d.get("gen"),
