@@ -256,13 +256,25 @@ echo '[{"runId":"old-run","status":"done"}]'
     launch_bin = tmp/'launch-bin'; launch_bin.mkdir()
     launch_fleet = launch_bin/'fleet'
     line_record = tmp / 'line-env'
-    launch_fleet.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\nprintf "%s" "$FLEET_LINE" > {line_record}\necho "runId: directory-run"\n')
+    launch_fleet.write_text(f'''#!/bin/sh
+if [ "$1" = status ]; then echo "[]"; exit 0; fi
+printf '%s\n' "$FLEET_LINE" "${{FLEET_CODEX_MEMORIES-unset}}" "${{FLEET_CODEX_EFFORT-unset}}" > {line_record}
+echo "runId: directory-run"
+''')
     launch_fleet.chmod(0o755)
     for configured in (launch_bin, launch_fleet):
-        with patch.object(mini, 'REMOTE_BIN', str(configured)), patch.object(mini, 'call', local_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)):
-            assert mini.launch({**meta, 'report': str(tmp/'report.md')}, ['fleet', 'code', str(brief), '--report', str(tmp/'report.md')]) == 0
-            assert line_record.read_text() == 'nextspace-main'
-            assert mini.forward(['status']) == 0
+        for local_codex, expected in (({}, ['unset', 'high']), ({'FLEET_CODEX_MEMORIES': '1', 'FLEET_CODEX_EFFORT': 'xhigh'}, ['1', 'xhigh'])):
+            def launch_call(script, payload, timeout=30):
+                with patch.dict(os.environ, {'FLEET_CODEX_EFFORT': 'high'}):
+                    os.environ.pop('FLEET_CODEX_MEMORIES', None)
+                    return local_call(script, payload, timeout)
+            with patch.object(mini, 'REMOTE_BIN', str(configured)), patch.object(mini, 'call', launch_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)), patch.dict(os.environ, local_codex):
+                for key in ('FLEET_CODEX_MEMORIES', 'FLEET_CODEX_EFFORT'):
+                    if key not in local_codex:
+                        os.environ.pop(key, None)
+                assert mini.launch({**meta, 'report': str(tmp/'report.md')}, ['fleet', 'code', str(brief), '--report', str(tmp/'report.md')]) == 0
+                assert line_record.read_text().splitlines() == ['nextspace-main', *expected]
+                assert mini.forward(['status']) == 0
     cwd_record = tmp / 'readonly-cwd'
     launch_fleet.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\npwd > {cwd_record}\necho "runId: readonly-run"\n')
     with patch.object(mini, 'REMOTE_HOME', str(tmp)), patch.object(mini, 'REMOTE_BIN', str(launch_fleet)), patch.object(mini, 'call', local_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)), patch.dict(os.environ, {'TMPDIR': str(tmp)}):

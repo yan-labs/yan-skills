@@ -175,11 +175,16 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
   });
   await test('R2-2', '安全动作直达 brief 与四个执行器共享共识（五类渠道），隐式项目手册送达', async () => {
     const empty = join(temp, 'empty'); mkdirSync(empty);
+    const installed = join(home, '.agents/skills/agent-fleet/references');
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, 'operations.md'), 'previous runtime fixture');
+    writeFileSync(join(installed, 'dispatch-discipline.md'), 'previous runtime fixture');
     const r = spawnSync(script, ['new', 'r2-safe', '--to', 'gpt', '--auth', 'local-commit', '--goal', '安全检查', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 't'], { encoding: 'utf8', env, cwd: empty });
     assert.equal(r.status, 0, r.stderr);
     const ops = r.stdout.match(/先读 (\S+operations\.md)/)?.[1];
     assert.ok(ops?.startsWith('/') && existsSync(ops), `必读入口须为可读绝对路径：${ops}`);
-    for (const token of ['共享工作树改前核对 git status', '/tmp/r2-safe/']) {
+    assert.equal(ops, realpathSync(join(root, 'skill/references/operations.md')), '工作树应读取当前源码的手册');
+    for (const token of ['改前 git status', '/tmp/r2-safe/']) {
       assert.ok(r.stdout.includes(token), `brief 缺安全动作：${token}`);
     }
     const { SCOPE_LOCK } = await import('../src/scope.mjs');

@@ -680,8 +680,8 @@ def auth_block(name, values=None):
         return base + '禁合入环境分支或覆盖共享 TEST 他人版本。共享 TEST 仅按合测试分支并走流水线发布。'
     if name == 'deploy-prod':
         return (
-            '发布全流程授权（`deploy-prod`）：限正文服务和环境。可编辑、提交、推分支开 PR，按规合并走团队流水线。'
-            '指定开关、受控数据改后回读。禁迁移。止损见同目录 dispatch-discipline.md。'
+            '发布全流程授权（`deploy-prod`）：限正文，推分支开 PR 合并走流水线。'
+            '开关、受控数据回读，禁迁移。止损见同目录 dispatch-discipline.md。'
         )
     if name == 'paid':
         base = '付费验证授权（`paid`）：允许当前目标必需的付费调用或验证（优先复用已有结果，失败先查因再换策），严守正文预算上限；不含充值、购买订阅或变更套餐。'
@@ -694,21 +694,18 @@ def auth_block(name, values=None):
 def brief_rule_line(name='', *, orchestrator=False, is_review=False,
                     readonly_review_hint=False, worktree_note='', shared_tree=False, location='local'):
     role = '可派子步骤并负责验收' if orchestrator else '禁转派'
-    verdict = '完成/部分完成/受阻/需裁定'
+    parts = [f'{role}，用户无法动手。']
     if is_review:
-        verdict = '可放行 / 不可放行（注明必修数）'
+        parts.append('## 结论：可放行 / 不可放行（注明必修数）。')
     elif readonly_review_hint:
-        verdict += '（正式复核：可放行 / 不可放行）'
-    parts = [f'{role}，用户无法动手。', f'## 结论：{verdict}。']
+        parts.append('正式复核结论用可放行 / 不可放行。')
     if shared_tree:
-        parts.append('共享工作树改前核对 git status。')
+        parts.append('改前 git status。')
     if worktree_note:
         parts.append(worktree_note + '。')
     tmp_dir = f'/tmp/{name}/' if name else '/tmp/<单名>/'
-    parts.append(f'临时仅用 {tmp_dir}。')
-    installed = Path.home() / '.agents/skills/agent-fleet' / GUIDE_REF
-    guide = f'~/.agents/skills/agent-fleet/{GUIDE_REF}' if installed.is_file() else skill_ref_path(GUIDE_REF, location)
-    parts.append(f'先读 {guide}。')
+    parts.append(f'限用 {tmp_dir}。')
+    parts.append(f'先读 {skill_ref_path(GUIDE_REF, location)}。')
     return ''.join(parts)
 
 
@@ -4615,13 +4612,18 @@ def new(args, prepare=False):
         return text, meta
     if args.dry_run:
         if meta['to'] == 'gpt':
-            resolver = Path(__file__).resolve().with_name('model-family.mjs').as_uri()
-            script = (f"import {{codexEffort, resolveCodexModel}} from '{resolver}';"
-                      "const [family, flags] = process.argv.slice(1);"
+            src = Path(__file__).resolve().parent
+            script = (f"import {{codexEffort, resolveCodexModel}} from '{(src / 'model-family.mjs').as_uri()}';"
+                      f"import {{loadRuntimeEnv}} from '{(src / 'env.mjs').as_uri()}';"
+                      "import {homedir} from 'node:os';"
+                      "const [pkgRoot, family, flags] = process.argv.slice(1);"
+                      "loadRuntimeEnv(pkgRoot, homedir());"
                       "console.log(resolveCodexModel(family), '/ effort', codexEffort(family, JSON.parse(flags)));")
             flags = {key: meta.get(key, False) for key in GPT_EFFORTS}
             flags['codex-default-effort'] = routing.codex_default_effort(meta)
-            actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier'], json.dumps(flags)], text=True).strip()
+            actual = subprocess.check_output(
+                ['node', '--input-type=module', '-e', script, str(src.parent), meta['tier'], json.dumps(flags)],
+                text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
         if meta.get('desktop_snapshot'):
             snapshot = meta['desktop_snapshot']

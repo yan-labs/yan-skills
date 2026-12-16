@@ -46,7 +46,11 @@ if (process.argv[2] === 'exec') {
   send({type:'turn.started'});
   if (process.env.MODE.startsWith('persistent-')) {
     const mode = process.env.MODE;
-    const reply = mode.endsWith('refusal') ? 'I am unable to assist with this request' : '验收结果已记录';
+    if (/empty-|security-word$/.test(mode)) {
+      send({type:'item.completed',item:{id:'verify',type:'command_execution',command:'check',aggregated_output:'fixture',exit_code:0}});
+    }
+    const reply = mode.endsWith('refusal') ? 'I am unable to assist with this request'
+      : mode.endsWith('security-word') ? '已修改权限校验和安全 policy，待补测试' : '验收结果已记录';
     if (n === 2 && mode.endsWith('passes')) fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture');
     fs.writeFileSync(args[args.indexOf('-o')+1], reply);
     send({type:'turn.completed'});
@@ -119,7 +123,11 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   setTimeout(() => {
    const mode = process.env.MODE;
    if (mode.startsWith('persistent-')) {
-    const text = mode.endsWith('refusal') ? 'I am unable to assist with this request' : '验收结果已记录';
+    if (/empty-|security-word$/.test(mode)) {
+      send({method:'item/completed',params:{item:{id:'verify',type:'commandExecution',command:'check',aggregatedOutput:'fixture',exitCode:0}}});
+    }
+    const text = mode.endsWith('refusal') ? 'I am unable to assist with this request'
+      : mode.endsWith('security-word') ? '已修改权限校验和安全 policy，待补测试' : '验收结果已记录';
     if (count === 2 && mode.endsWith('passes')) fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture');
     send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text}}});
     send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
@@ -345,23 +353,30 @@ try {
   console.log('PASS - baton handoff scope, benign zero-tool recovery and refusal preservation in both backends');
   for (const backend of ['app-server', 'exec']) {
     process.env.FLEET_CODEX_BACKEND = backend;
-    for (const mode of ['passes', 'missing', 'refusal', 'stop', 'external', 'disabled']) {
+    for (const mode of ['passes', 'missing', 'empty-named', 'empty-verify', 'missing-row', 'missing-proof',
+      'prose-security-word', 'refusal', 'stop', 'external', 'disabled']) {
       const id = `persistent-${backend}-${mode}`;
       Object.assign(process.env, { MODE: 'persistent-' + mode, FLEET_DETACHED_RUN_ID: id,
         TRACE: join(scratch, id + '.trace'), REPORT_FILE: join(scratch, id + '.md'), YIELD_FILE: join(scratch, id + '.yield') });
       const conclusion = mode === 'stop' ? '受阻：缺授权\n' : '';
-      const evidence = mode === 'external' ? 'V1｜外等｜CI 仍在运行' : 'V1｜未过｜fixture';
-      writeFileSync(process.env.REPORT_FILE, '## 结论\n' + conclusion + evidence);
-      const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 fixture｜owner：本单`,
+      const evidence = {
+        external: 'V1｜等外部｜CI 仍在运行',
+        'missing-row': '部分完成。已核对基线。',
+        'missing-proof': 'V1｜已过｜待补',
+      }[mode] ?? 'V1｜未过｜fixture';
+      if (!mode.startsWith('empty-')) writeFileSync(process.env.REPORT_FILE, '## 结论\n' + conclusion + evidence);
+      if (mode === 'empty-named') writeFileSync(process.env.REPORT_FILE, '  \n');
+      const criteria = mode === 'empty-verify' ? '## VERIFY\n- 运行 check，断言成功；反例：缺文件须失败。' : '## 验收\nV1 fixture｜owner：本单';
+      const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n${criteria}`,
         reportPath: process.env.REPORT_FILE, cwd: scratch, codexBin: mock, persistent: true, noContinue: mode === 'disabled' });
       const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
       const turns = trace.filter(e => backend === 'exec' ? e.args : e.method === 'turn/start');
-      const expected = ['passes', 'missing'].includes(mode) ? 2 : 1;
+      const expected = ['refusal', 'stop', 'external', 'disabled'].includes(mode) ? 1 : 2;
       assert.equal(turns.length, expected, id);
       assert.equal(result.continueCount, expected - 1, id);
       if (expected === 2) assert.match(backend === 'exec' ? turns[1].prompt : turns[1].params.input[0].text, /做一次收口检查/);
       if (mode === 'passes') assert.equal(result.acceptance.verdict, 'ok', id);
-      else assert.notEqual(result.acceptance.verdict, 'ok', id);
+      else assert.notEqual(result.acceptance?.verdict, 'ok', id);
     }
   }
   delete process.env.FLEET_CODEX_BACKEND;

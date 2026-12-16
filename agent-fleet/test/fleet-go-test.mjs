@@ -104,7 +104,9 @@ try {
     assert.doesNotMatch(closed.stderr, /--wake-on-ask/);
     assert.doesNotMatch(brief,/NODE_USE_ENV_PROXY=1/);
     assert.match(r.stderr,/样板字符数.*样板占比/);
-    assert.match(brief,/## 结论：完成\/部分完成\/受阻\/需裁定/);
+    const guide = brief.match(/先读 (\S+operations\.md)/)?.[1];
+    assert.ok(guide && existsSync(guide));
+    assert.match(readFileSync(guide, 'utf8'), /结论.*完成.*部分完成.*受阻.*需裁定/);
     assert.doesNotMatch(brief,/规则回执/);
     assert.equal(history().length,0);
     assert.ok(!existsSync(join(home,'.agent-fleet/reports')));
@@ -1771,6 +1773,22 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     const configuredReview = run([...args, '--review', '--dry-run'], { FLEET_CODEX_EFFORT: 'high' });
     assert.match(configuredReview.stderr, /effort high/);
+    const dotenv = join(home, '.agent-fleet', '.env');
+    mkdirSync(join(home, '.agent-fleet'), { recursive: true });
+    writeFileSync(dotenv, 'FLEET_CODEX_EFFORT=high\n');
+    try {
+      for (const [flags, override, expected] of [
+        [[], undefined, 'high'],
+        [['--medium'], undefined, 'medium'],
+        [[], 'xhigh', 'xhigh'],
+      ]) {
+        const result = run([...args, ...flags, '--dry-run'], { FLEET_CODEX_EFFORT: override });
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stderr, new RegExp(`effort ${expected}`));
+      }
+    } finally {
+      rmSync(dotenv);
+    }
     for (const flags of [['--sol', '--persistent'], ['--persistent', '--medium']]) {
       const r = run([...args, ...flags, '--dry-run']);
       assert.equal(r.status, 1, r.stderr);
@@ -1849,7 +1867,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(lc.status, 0, lc.stderr);
     const opsRef = lc.stdout.match(/先读 (\S+operations\.md)/)?.[1];
     assert.ok(opsRef && opsRef.startsWith('/') && existsSync(opsRef), `必读入口须为可读绝对路径：${opsRef}`);
-    for (const token of ['共享工作树改前核对 git status', '/tmp/safe-r3/']) {
+    for (const token of ['改前 git status', '/tmp/safe-r3/']) {
       assert.ok(lc.stdout.includes(token), `安全动作缺失：${token}`);
     }
 

@@ -175,7 +175,7 @@ export function acceptanceResult(brief = '', report = '', yielded = null, priorR
   if (yielded?.external || yielded?.type === 'park') pending = 'external';
   return {
     verdict: unmet.length || (counts.failed === counts.total && !reviewComplete) ? 'partial' : missing.length ? 'needs-review' : 'ok',
-    pending, unmet, counts, table: JSON.stringify([...items.keys()].sort().map(id => [id, rows.get(id)])),
+    pending, unmet, missing, counts, table: JSON.stringify([...items.keys()].sort().map(id => [id, rows.get(id)])),
   };
 }
 

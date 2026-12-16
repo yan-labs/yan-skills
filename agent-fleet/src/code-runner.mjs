@@ -862,8 +862,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   };
   const toolUnavailable = reply => /^(?:工具不可用|没有可用的执行环境|tools? unavailable|no execution environment)[。.!！]?$/i.test(reply);
   const acknowledgement = reply => /^(?:收到|好的|已收到|ok|acknowledged)[。.!！]?$/i.test(reply);
-  const refusalOrBlocker = state => /^(?:受阻|阻塞|需裁定|失败)/.test(state.conclusion || '') ||
-    reportBlockers(state.report).length ||
+  const structuredBlocker = state => /^(?:受阻|阻塞|需裁定|失败)/.test(state.conclusion || '') ||
+    reportBlockers(state.report).length > 0;
+  const refusalOrBlocker = state => structuredBlocker(state) ||
     (!toolUnavailable(String(state.finalReply || '').trim()) && /(?:安全|政策|拒绝|不予|不能(?:帮助|协助|执行|提供|配合|处理|继续)|无法|不可|不可以|不协助|不会协助|违反|权限|授权不足|无权|不允许|can't|cannot|won't|unable|not able|not permitted|prohibited|declin|refus|policy|permission|unauthori[sz]ed)/i.test(String(state.finalReply || '')));
   const retryZeroTool = state => {
     if (zeroToolRetried || currentHold() || noContinue || process.env.FLEET_NO_CONTINUE === '1' || refusalOrBlocker(state) || state.externalWait?.waiting) return false;
@@ -935,8 +936,15 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     const live = liveAuth();
     const missing = state.acceptance ? namedMissing(state)
       : reportPath && !review ? reportContinuation(state, stages, live.brief, live.grants) : [];
+    if (reportPath && !review && !state.report.trim()) missing.unshift('写出任务报告并补齐验收结论');
+    if (state.acceptance?.pending === 'none') {
+      for (const item of state.acceptance.missing ?? []) {
+        if (!missing.includes(item) && (review || itemPermitted(item, live.grants))) missing.push(item);
+      }
+    }
     metadata.continueRequired = missing.length > 0;
-    if (!missing.length || metadata.continueCount || stopping || refusalOrBlocker(state) || state.externalWait?.waiting) {
+    const blocked = turnUsedTool ? structuredBlocker(state) : refusalOrBlocker(state);
+    if (!missing.length || metadata.continueCount || stopping || blocked || state.externalWait?.waiting) {
       record();
       return null;
     }
