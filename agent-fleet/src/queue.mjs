@@ -62,13 +62,12 @@ export function taskObject(briefPath) {
   const reportRoots = [join(process.env.HOME, '.agent-fleet', 'reports'), join(process.env.HOME, '.agent-reports')].map(canonicalPath);
   const repo = meta.worktree?.repo && resolve(meta.worktree.repo);
   const worktree = meta.worktree?.path && canonicalPath(meta.worktree.path);
-  const rawWorktree = meta.worktree?.path && resolve(meta.worktree.path);
   // 可写任务的范围以 grants 为准（派单器已先映射到工作树再保存）；旧任务或只读任务沿用任务对象并在这里映射。
   const facts = meta.grants?.version === 1 && meta.grants.project_write && Array.isArray(meta.grants.writes) ? meta.grants : null;
   const scopeWrites = facts ? facts.writes : object.writes;
   const scopeRepo = facts?.repo || object.repo;
-  const inWorktree = path => rawWorktree && (path === rawWorktree || path.startsWith(rawWorktree + '/'));
-  const writes = scopeWrites.map(path => resolve(path)).map(path => repo && worktree && !inWorktree(path) && (path === repo || path.startsWith(repo + '/'))
+  const inWorktree = path => worktree && (path === worktree || path.startsWith(worktree + '/'));
+  const writes = scopeWrites.map(path => resolve(path)).map(path => repo && worktree && !inWorktree(canonicalPath(path)) && (path === repo || path.startsWith(repo + '/'))
     ? canonicalPath(worktree + path.slice(repo.length)) : canonicalPath(path)).filter(path => !report ||
     !(path === report || path === report.replace(/\.md$/, '.checkpoint.md') ||
       reportRoots.some(root => (path === root || path.startsWith(root + '/')) && report.startsWith(path + '/'))));

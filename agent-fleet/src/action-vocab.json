@@ -1,14 +1,22 @@
 {
-  "comment": "动作行的唯一词表：fleet-go.py positive_actions 与 code-continue.mjs positiveActions 共读。只认按「/」分段后、整段或整项完全等于下列别名的正向动作；段里出现否定或条件词时，该段只保留收紧类动作（只读），放行类动作一律不计。判例表见 test/fixtures/action-cases.json，两种语言跑同一份。",
-  "aliases": {
-    "只读": ["只读", "read", "readonly", "read-only"],
-    "改代码": ["改代码", "修改代码", "code", "edit"],
-    "本地提交": ["本地提交", "commit", "local-commit"],
-    "推送": ["推送", "push", "git push"],
-    "部署": ["部署", "发布", "上线", "deploy"],
-    "付费": ["付费", "paid"]
+  "comment": "动作行的唯一词表：fleet-go.py positive_actions 与 code-continue.mjs positiveActions 共读，判例表 test/fixtures/action-cases.json 两种语言共跑。算法：按「/」分段、段内按不在括号里的逗号分号分句；在括号外找动作关键词，关键词前（同一分句）或后（同一分句，含括号说明）出现否定或条件词即不计；「不部署」「no push」这类直接否定另一个动作、且没有用顿号或「和」连到本动作的短语先剔除，不影响本动作。只读只认整项。",
+  "actions": {
+    "改代码": "改代码|修改代码|(?<![A-Za-z0-9_-])(?:code|edit)(?![A-Za-z0-9_-])",
+    "本地提交": "本地提交|(?<![A-Za-z0-9_-])(?:local-commit|commit)(?![A-Za-z0-9_-])",
+    "推送": "推送|(?<![A-Za-z0-9_-])push(?![A-Za-z0-9_-])|推(?:到|至)|推(?=\\s*(?:根仓|子仓)?\\s*(?:功能|feature)?\\s*分支)|推(?=\\s*(?:main|master|test|origin|GitHub|github|远端|远程)(?![A-Za-z0-9_-]))",
+    "部署": "部署|发布|上线|(?<![A-Za-z0-9_-])deploy(?![A-Za-z0-9_-])",
+    "付费": "付费|(?<![A-Za-z0-9_-])paid(?![A-Za-z0-9_-])"
   },
-  "restrictive": ["只读"],
-  "item_separators": "[、,，;；和\\s]+",
-  "negation": "不|无|非|未|免|禁|勿|别|没|除|暂|缓|需|须|待|另行|如果|如|若|假如|仅当|仅在|才|视情况|批准|同意|确认后|之后|以后|前提|条件|(?<![A-Za-z])(?:no|not|non|never|don'?t|without|unless|if|until|pending|after|once|requires?|needs?|approval|except|skip)(?![A-Za-z])"
+  "readonly": [
+    "只读",
+    "read",
+    "readonly",
+    "read-only"
+  ],
+  "readonly_split": "[、,，;；和\\s]+",
+  "mention": "推送|(?<![A-Za-z])push(?![A-Za-z])|推[^\\s、，,；;（）()和/]{0,3}分支|部署|发布|发版|上线|(?<![A-Za-z])deploy(?![A-Za-z])|付费|(?<![A-Za-z])paid(?![A-Za-z])|改[^\\s、，,；;（）()和/不]{0,4}|提交|(?<![A-Za-z])commit(?![A-Za-z])|合并|合入|(?<![A-Za-z])merge(?![A-Za-z])|开\\s*PR|(?<![A-Za-z])PR(?![A-Za-z])|只读",
+  "simple_negation": "不得|不要|不许|不允许|不含|不包括|暂不|禁止|无需|无须|不|别|勿|未|(?<![A-Za-z])(?:no|not|never|without|don'?t)(?![A-Za-z])",
+  "joined_tail": "^\\s*[、和及与或跟]\\s*$",
+  "joined_next": "^\\s*[、和及与或跟]\\s*",
+  "negation": "不|无|非|未|免|禁|勿|别|没|除|暂|缓|需(?!求)|须|待(?!办)|另行|如果|(?<![例比假])如|若|假如|仅当|仅在|才|视情况|撤|取消|收回|延迟|推迟|跳过|拒绝|停止|中止|批准|同意|(?:审核|评审|审批|确认|授权|允许)后|前提|条件|(?<![A-Za-z])(?:no|not|non|never|don'?t|without|unless|if|until|pending|after|once|requires?|needs?|approval|except|skip|revoke|cancel|forbid|prohibit|block|defer|hold|deny|disable|omit|stop|reject|delay|postpone|later)(?![A-Za-z])"
 }

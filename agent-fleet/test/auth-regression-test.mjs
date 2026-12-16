@@ -1,9 +1,9 @@
-// 派单工具精简版 r2–r6 五轮独立复审的复现用例与对照组回归（fleet-slim-r6、r7）。
+// 派单工具精简版 r2–r7 六轮独立复审的复现用例与对照组回归（fleet-slim-r6、r7、r8）。
 // 每个用例带编号：R<轮>-<必修号><序号>，对照组以 C 结尾；任何改动只要让其中一条回到复审时的错误结果就会失败。
 // 重点：授权档、动作、写入范围、推送/部署/付费许可只从结构化 grants 读，不再对正文做子串或正则匹配。
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -95,7 +95,7 @@ try {
   // ───────────── 结构化授权本身 ─────────────
   const actionCases = JSON.parse(readFileSync(join(root, 'test/fixtures/action-cases.json'), 'utf8')).cases;
   await test('G-1', 'Python 与 JS 正向动作解析跑同一份判例表（test/fixtures/action-cases.json）', () => {
-    const extra = [['改代码 / 本地提交 / 不推送', ['改代码', '本地提交']], ['本地提交，暂不推送', []], ['只读', ['只读']], ['只读 / 不部署', ['只读']],
+    const extra = [['改代码 / 本地提交 / 不推送', ['改代码', '本地提交']], ['本地提交，暂不推送', ['本地提交']], ['只读', ['只读']], ['只读 / 不部署', ['只读']],
       ['部署 / 付费', ['部署', '付费']], ['无需付费', []], ['调研', []]];
     const cases = [...actionCases.map(c => [c.input, c.expect]), ...extra];
     const py = JSON.parse(execFileSync('python3', ['-c', `import importlib.util, json, sys
@@ -761,6 +761,194 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);
     }
+  });
+
+  // ---- r7 复审（对 bef23c54）三项必修 ----
+  await test('R7-1a', '括号与空格里的否定、撤销、条件写法一律不给推送；只读行不被括号绕过放宽（复审 6 例 + 14 例抽样走真实 new）', () => {
+    for (const [i, action] of ['改代码 / 本地提交 / 推送（本地提交后暂不推送）', '改代码 / 本地提交 / 推送（仅改代码，不推送）', '改代码 / 本地提交 / 推送（改代码后另行批准）',
+      '改代码 / 本地提交 / 撤销 push', '改代码 / 本地提交 / cancel push', '改代码 / 本地提交 / 审核后 push', '改代码 / 本地提交 / forbid git push'].entries()) {
+      const { bp } = newFile('r7-1a-' + i, 'local-commit', '## 入口\n仓库: ' + proj + '\n', ['--write', singleFile, '--action', action]);
+      assert.equal(metaOf(bp).grants.push, false, action);
+      assert.ok(!textOf(bp).includes(PUSH_NOTE), action);
+    }
+    const { bp } = newFile('r7-1a-ro', 'local-commit', '## 入口\n仓库: ' + proj + '\n', ['--action', '只读 / 推送（不改代码、不推送）']);
+    assert.deepEqual(metaOf(bp).grants.actions, ['只读']);
+    assert.equal(metaOf(bp).grants.push, false);
+  });
+  await test('R7-1b', '真实在用的正向写法（推送功能分支、推功能分支、推 main、提交推送）都给推送许可，与运行版相比不丢', () => {
+    for (const [i, action] of ['本地提交/推送功能分支/合开发分支', '改代码 / 本地提交 / 推功能分支 / 开 PR（不合并不发布）', '改代码 / 本地提交 / 推送 main / 发布 Mini', '改文档、提交推送', '修运行时/推main/Mini部署'].entries()) {
+      const { bp } = newFile('r7-1b-' + i, 'local-commit', '## 入口\n仓库: ' + proj + '\n', ['--write', singleFile, '--action', action]);
+      assert.equal(metaOf(bp).grants.push, true, action);
+      assert.ok(textOf(bp).includes(PUSH_NOTE), action);
+    }
+  });
+  await test('R7-3a', '验收许可识别不误杀：预览、Release 构建、路径与标识符、旁及生产、文档方案建议、可合并性、权限说明、否定与推迟句都不标许可', () => {
+    for (const item of ['报告附 preview 的路径和自审结论', '给出 prompt', '打开 profile', '提出 priority', 'Release 未签名 archive 成功', 'App Release 模拟器编译通过',
+      'python3 deploy/test-apily-host-monitor.py 通过', 'ops/fu-title-rollout.ts 单测通过', 'fleet-deploy 测试通过', '打开 /releases 页', '状态为 awaiting_payment 且无扣款',
+      '推后确认 TEST 环境部署为绿。生产随下次发版生效', '对比 TEST 与生产每次发版的请求数', '等批量发布后核对，凭据为正式上传状态', '发布后 15 分钟计费错误为零，回执同步生产任务',
+      '上线建议', '建议上线日期', '发布注意事项', '上线/回滚方式', '发版 10 分钟方案', '探针若属生产发版脚本，只改 test', '是否与今日上线相关', '没夹带别人没上线的改动',
+      '任务分支可无冲突合入 main。', '顺带列可删的远程分支清单。', '可推分支开 PR，不合并不部署。', 'PR 已合并并部署到 Mini，测试通过', '核对最终 TEST 自动部署及各服务运行版本',
+      'PR 合 fe-api test（授权推送与合 test）；生产发布不做，写清待发 SHA。', '实现与发布不在本单，由主会话另派。', '到 TEST 为止就交回：生产分支和生产发布等独立复核放行后另派。',
+      '实际付款禁止；若无法验完整链路，向派单方裁定', '仅本地提交，不推送、开 PR 或部署。', '消息推送到飞书群正常']) {
+      assert.deepEqual(requiredPermissions(item), [], item);
+    }
+    for (const [item, need] of [['有提交并推送', 'push'], ['改动已推送，SHA 写进报告。', 'push'], ['提交并推到 origin 同名分支。', 'push'], ['推分支后发信号。', 'push'],
+      ['报告写 PR 链接与 head SHA', 'push'], ['合完后删远端分支。', 'push'], ['部署到 staging 并回读', 'deploy_test'], ['deploy to production', 'deploy_prod']]) {
+      assert.ok(requiredPermissions(item).includes(need), `${item} → ${JSON.stringify(requiredPermissions(item))}`);
+    }
+  });
+
+  // 三个执行器共用 liveAuth：运行中 amend 撤销推送后，续做判定按最新授权，不再催推送。
+  const fakeFleet = `#!${process.execPath}
+const fs = require('fs'), a = process.argv.slice(2), e = process.env;
+if (a[0] === 'status') { console.log(JSON.stringify(e.AMENDING ? [{ runId: e.FLEET_DETACHED_RUN_ID, name: e.NAME, briefPath: e.BP, state: 'running' }] : [])); }
+else if (a[0] === 'say') { fs.appendFileSync(e.AGENT_FLEET_RUNS_DIR + '/' + a[1] + '.inbox', JSON.stringify({ type: 'say', text: a[2], at: new Date().toISOString() }) + '\\n'); }
+else process.exit(7);
+`;
+  const amendCut = (name, runId, bp) => spawnSync(script, ['amend', name, '撤销推送许可，仅本地提交', '--action', '改代码 / 本地提交', '--say', '--on', 'local', '--local-reason', 'test'],
+    { env: { ...process.env, AMENDING: 'yes', FLEET_DETACHED_RUN_ID: runId, NAME: name, BP: bp }, encoding: 'utf8', cwd: proj });
+  const withEnv = async (extra, fn) => {
+    const saved = { ...process.env };
+    Object.assign(process.env, env, extra);
+    delete process.env.FLEET_CODEX_BACKEND;
+    delete process.env.FLEET_NO_CONTINUE;
+    delete process.env.FLEET_DETACHED_BATCH;
+    try { return await fn(); } finally {
+      for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+      Object.assign(process.env, saved);
+    }
+  };
+  const slotFiles = (runId, bp) => {
+    const runs = env.AGENT_FLEET_RUNS_DIR;
+    mkdirSync(runs, { recursive: true });
+    writeFileSync(join(runs, `${runId}.queue.json`), JSON.stringify({ runId, briefPath: bp, state: 'running', pid: process.pid }));
+  };
+  const pushBrief = (name, start) => newFile(name, 'local-commit', '## 入口\n仓库: ' + proj + '\n## 验收\n- 推送到远端分支\n',
+    ['--write', singleFile, '--action', '改代码 / 本地提交' + (start ? ' / 推送' : '')]).bp;
+
+  await test('R7-2a', 'Claude/网关执行器（runTask）真跑 + 运行中 amend 撤销推送：之后不再催推送；始终有权对照照催', async () => {
+    writeFileSync(join(bin, 'fleet'), fakeFleet, { mode: 0o755 });
+    const { runTask } = await import('../src/run-task.mjs');
+    const rows = {};
+    for (const [name, cut] of [['r7-2a-cut', true], ['r7-2a-yes', false]]) {
+      const bp = pushBrief(name, true);
+      const runId = `2026-12-16T03-00-00-000Z-detach-${name}`;
+      const report = metaOf(bp).report;
+      slotFiles(runId, bp);
+      rows[name] = await withEnv({ FLEET_DETACHED_RUN_ID: runId, FLEET_SLOT_RUN_ID: runId, FLEET_TEST_KEY: 'dummy' }, async () => {
+        const prompts = [];
+        let turn = 0, amend = null;
+        const queryImpl = ({ prompt: stream }) => ({
+          async interrupt() {},
+          async *[Symbol.asyncIterator]() {
+            for await (const msg of stream) {
+              turn++;
+              prompts.push(typeof msg === 'string' ? msg : JSON.stringify(msg));
+              if (turn === 1 && cut) amend = amendCut(name, runId, bp).status;
+              if (turn === 1) await new Promise(r => setTimeout(r, 150));
+              writeFileSync(report, '## 结论\n完成。\n已本地提交 abc1234。\n');
+              if (turn === 1) yield { type: 'system', subtype: 'init', session_id: 'sess-' + name };
+              yield { type: 'assistant', message: { content: [{ type: 'text', text: '已本地提交' }] } };
+              yield { type: 'result', is_error: false, result: '已本地提交', queued_turn_count: 0 };
+              if (turn >= 4) return;
+            }
+          },
+        });
+        const keep = setInterval(() => {}, 500);
+        try {
+          await runTask({ friendlyModel: 'test', prompt: textOf(bp), cwd: proj, reportPath: report, queryImpl,
+            config: { test: { model: 'claude-sonnet-5-5', baseURL: 'https://example.invalid', apiKeyEnv: 'FLEET_TEST_KEY' } },
+            progress: { log() {}, stop() {}, logPath: join(env.AGENT_FLEET_RUNS_DIR, `${runId}.log`) } });
+        } finally { clearInterval(keep); }
+        return { amend, rev: metaOf(bp).grants.rev, push: metaOf(bp).grants.push, nudged: prompts.slice(1).some(p => p.includes('完成验收项：推送到远端分支')), turns: prompts.length };
+      });
+    }
+    const dump = JSON.stringify(rows);
+    assert.equal(rows['r7-2a-cut'].amend, 0, dump);
+    assert.equal(rows['r7-2a-cut'].push, false, dump);
+    assert.ok(rows['r7-2a-cut'].rev >= 2, dump);
+    assert.equal(rows['r7-2a-cut'].nudged, false, `撤权后不得再催推送 ${dump}`);
+    assert.equal(rows['r7-2a-yes'].nudged, true, `对照：始终有权仍催推送 ${dump}`);
+  });
+
+  await test('R7-2b', 'Gemini/agy 执行器（runAgy）真跑 + 运行中 amend 撤销推送：之后不再催推送；始终有权对照照催', async () => {
+    writeFileSync(join(bin, 'fleet'), fakeFleet, { mode: 0o755 });
+    const { runAgy } = await import('../src/agy-runner.mjs');
+    const rows = {};
+    for (const [name, cut] of [['r7-2b-cut', true], ['r7-2b-yes', false]]) {
+      const bp = pushBrief(name, true);
+      const runId = `2026-12-16T04-00-00-000Z-detach-${name}`;
+      const report = metaOf(bp).report;
+      const dir = join(temp, name);
+      mkdirSync(dir, { recursive: true });
+      const fakeAgy = join(dir, 'agy');
+      writeFileSync(fakeAgy, `#!${process.execPath}
+const fs = require('fs'), cp = require('child_process'), e = process.env, args = process.argv.slice(2), dir = ${JSON.stringify(dir)};
+if (args[0] === 'conversations') { if (fs.existsSync(dir + '/conv')) console.log('11111111-2222-4333-8444-555555555555 x'); process.exit(0); }
+const n = fs.readdirSync(dir).filter(f => f.startsWith('turn-')).length + 1;
+fs.writeFileSync(dir + '/turn-' + n, args[args.indexOf('-p') + 1] || '');
+fs.writeFileSync(dir + '/conv', '1');
+if (n === 1 && ${cut}) fs.writeFileSync(dir + '/amend', String(cp.spawnSync(${JSON.stringify(script)}, ['amend', ${JSON.stringify(name)}, '撤销推送许可，仅本地提交', '--action', '改代码 / 本地提交', '--say', '--on', 'local', '--local-reason', 'test'],
+  { env: { ...e, AMENDING: 'yes', NAME: ${JSON.stringify(name)}, BP: ${JSON.stringify(bp)} }, encoding: 'utf8', cwd: ${JSON.stringify(proj)} }).status));
+fs.writeFileSync(${JSON.stringify(report)}, '## 结论\\n完成。\\n已本地提交 abc1234。\\n');
+console.log(JSON.stringify({ type: 'result', result: '已本地提交' }));
+setTimeout(() => process.exit(0), n === 1 ? 300 : 10);
+`, { mode: 0o755 });
+      slotFiles(runId, bp);
+      rows[name] = await withEnv({ FLEET_DETACHED_RUN_ID: runId, FLEET_SLOT_RUN_ID: runId, FLEET_AGY_BIN: fakeAgy, FLEET_AGY_IDLE_TIMEOUT_S: '30', FLEET_AGY_MAX_PARALLEL: '4' }, async () => {
+        await runAgy({ prompt: textOf(bp), cwd: proj, agent: true, reportPath: report });
+        const turns = readdirSync(dir).filter(f => f.startsWith('turn-')).sort().map(f => readFileSync(join(dir, f), 'utf8'));
+        return { amend: existsSync(join(dir, 'amend')) ? readFileSync(join(dir, 'amend'), 'utf8') : null, push: metaOf(bp).grants.push,
+          nudged: turns.slice(1).some(p => p.includes('完成验收项：推送到远端分支')), turns: turns.length };
+      });
+    }
+    const dump = JSON.stringify(rows);
+    assert.equal(rows['r7-2b-cut'].amend, '0', dump);
+    assert.equal(rows['r7-2b-cut'].push, false, dump);
+    assert.equal(rows['r7-2b-cut'].nudged, false, `撤权后不得再催推送 ${dump}`);
+    assert.equal(rows['r7-2b-yes'].nudged, true, `对照：始终有权仍催推送 ${dump}`);
+  });
+
+  await test('R7-2c', 'Codex 具名验收路径按最新授权判：验收表已过、只剩未授权推送时不发笼统催办；对照有权时照催', async () => {
+    writeFileSync(join(bin, 'fleet'), fakeFleet, { mode: 0o755 });
+    const { runCode } = await import('../src/code-runner.mjs');
+    const rows = {};
+    for (const [name, start] of [['r7-2c-no', false], ['r7-2c-yes', true]]) {
+      const { bp } = newFile(name, 'local-commit', '## 入口\n仓库: ' + proj + '\n## 验收\n- V1 单元测试通过｜owner: 本单\n', ['--write', singleFile, '--action', '改代码 / 本地提交' + (start ? ' / 推送' : '')]);
+      const report = metaOf(bp).report;
+      const trace = join(temp, name + '.trace');
+      const mock = join(temp, name + '.cjs');
+      writeFileSync(mock, `#!${process.execPath}
+const fs = require('fs'), send = x => console.log(JSON.stringify(x));
+let n = 0;
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const r = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(trace)}, line + '\\n');
+  if (r.method === 'thread/start' || r.method === 'thread/resume') return send({ id: r.id, result: { thread: { id: 't1' } } });
+  if (r.method !== 'turn/start') { if (r.id !== undefined) send({ id: r.id, result: {} }); return; }
+  n++;
+  const id = 'turn-' + n;
+  send({ id: r.id, result: { turn: { id } } });
+  send({ method: 'turn/started', params: { turn: { id } } });
+  setTimeout(() => {
+    send({ method: 'item/completed', params: { item: { type: 'commandExecution', id: 'cmd', command: 'true', exitCode: 0, aggregatedOutput: 'ok' } } });
+    fs.writeFileSync(${JSON.stringify(report)}, '## 结论\\n部分完成。\\n- V1｜已过｜单测 10/10 通过（exit 0）\\n\\n## 未完成\\n- 推送到 GitHub\\n');
+    send({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text: 'ok' } } });
+    send({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } });
+  }, 50);
+});
+`, { mode: 0o755 });
+      rows[name] = await withEnv({ BP: bp, NAME: name, FLEET_DETACHED_RUN_ID: name }, async () => {
+        await runCode({ prompt: textOf(bp), briefPath: bp, reportPath: report, cwd: proj, codexBin: mock,
+          continuationJudge: async () => ({ ok: true, answers: { deliverable: { choice: 'done', confidence: 0.9 } } }) });
+        const turns = readFileSync(trace, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(x => x.method === 'turn/start');
+        return { turns: turns.length, generic: turns.slice(1).some(x => JSON.stringify(x).includes('完成报告中未完成的任务')), push: turns.slice(1).some(x => JSON.stringify(x).includes('推送到 GitHub')) };
+      });
+    }
+    const dump = JSON.stringify(rows);
+    assert.equal(rows['r7-2c-no'].generic, false, `只剩未授权推送时不得笼统催办 ${dump}`);
+    assert.equal(rows['r7-2c-no'].turns, 1, dump);
+    assert.ok(rows['r7-2c-yes'].generic || rows['r7-2c-yes'].push, `对照：有推送许可时照催 ${dump}`);
   });
 
   console.log(`授权回归：${results.length} 条用例全部通过（${results.join(' ')}）。`);

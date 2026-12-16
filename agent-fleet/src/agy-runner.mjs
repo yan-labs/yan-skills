@@ -15,6 +15,7 @@ import { readYield } from './yield.mjs';
 import { liveChildren, adopt } from './manager-guard.mjs';
 import { parkSdkTurn } from './sdk-park.mjs';
 import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
+import { createLiveAuth } from './live-auth.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel } from './executor-caps.mjs';
@@ -294,6 +295,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const checkpointPath = effectiveReportPath && effectiveReportPath.replace(/\.md$/i, '') + '.checkpoint.md';
   const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
   const initialReport = fleetPark ? readReport() : '';
+  // 启动时记下派单正文与 grants；续做判定前经 liveAuth 重读最新一版（src/live-auth.mjs）。
+  const liveAuth = createLiveAuth({ prompt });
   const nudgePartial = Boolean(fleetPark && effectiveReportPath && process.env.FLEET_NO_CONTINUE !== '1');
   let sessionId = originalSession || null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
   let stopRequested = false, signalName = null, parked = false, wakeIdle = null;
@@ -765,11 +768,13 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       }
       if (!yieldEntry && nudgePartial && !nudgedPartial && outcome.code === 0 && !stopping()) {
         const report = readReport();
+        // 按最新授权判定：运行中 amend 撤销的推送、部署或付费不再催办。
+        const live = liveAuth();
         const missing = report !== initialReport ? reportContinuation({
           report,
           conclusion: conclusionLine(report),
-          acceptance: acceptanceResult(prompt, report),
-        }, null, prompt) : [];
+          acceptance: acceptanceResult(live.brief, report),
+        }, null, live.brief, live.grants) : [];
         if (missing.length && discoverSession()) {
           nudgedPartial = true;
           resume = true;

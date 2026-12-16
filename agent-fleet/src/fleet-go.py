@@ -1007,36 +1007,87 @@ def parse_actions(value):
 
 
 ACTION_VOCAB = json.loads(Path(__file__).with_name('action-vocab.json').read_text())
-ACTION_ALIASES = {alias.lower(): name for name, aliases in ACTION_VOCAB['aliases'].items() for alias in aliases}
-ACTION_RESTRICTIVE = set(ACTION_VOCAB['restrictive'])
-ACTION_ITEM_SPLIT = re.compile(ACTION_VOCAB['item_separators'])
+ACTION_PATTERNS = [(name, re.compile(rx, re.I)) for name, rx in ACTION_VOCAB['actions'].items()]
+ACTION_READONLY = {alias.lower() for alias in ACTION_VOCAB['readonly']}
+ACTION_READONLY_SPLIT = re.compile(ACTION_VOCAB['readonly_split'])
 ACTION_NEGATION = re.compile(ACTION_VOCAB['negation'], re.I)
+ACTION_NEGATED_OTHER = re.compile('(?:' + ACTION_VOCAB['simple_negation'] + r')\s*(?:含|包括|带|做|进行|要)?\s*(' + ACTION_VOCAB['mention'] + ')', re.I)
+ACTION_JOINED_TAIL = re.compile(ACTION_VOCAB['joined_tail'])
+ACTION_JOINED_NEXT = re.compile(ACTION_VOCAB['joined_next'] + '(?:' + ACTION_VOCAB['mention'] + ')', re.I)
 
 
-def action_mentions(text):
-    """文本里提到的动作名（按词表别名子串找；拉丁别名要求前后不是字母）。"""
-    lowered = str(text or '').lower()
-    return {name for alias, name in ACTION_ALIASES.items()
-            if (re.search(r'(?<![a-z])' + re.escape(alias) + r'(?![a-z])', lowered) if re.match(r'[a-z]', alias) else alias in lowered)}
+def _action_class(text):
+    return next((name for name, pattern in ACTION_PATTERNS if pattern.search(text)), None)
+
+
+def _paren_mask(text):
+    """括号内字符换成空格（长度不变），返回 (掩码文本, 每个字符的括号深度)。"""
+    depth, masked, depths = 0, [], []
+    for ch in text:
+        if ch in '（(':
+            depth += 1
+            masked.append(' ')
+        elif ch in '）)':
+            depth = max(depth - 1, 0)
+            masked.append(' ')
+        else:
+            masked.append(' ' if depth else ch)
+        depths.append(depth)
+    return ''.join(masked), depths
+
+
+def _clauses(segment):
+    """按不在括号里的逗号、分号、句号分句，返回 (起点, 分句)。"""
+    _, depths = _paren_mask(segment)
+    out, start = [], 0
+    for i, ch in enumerate(segment):
+        if ch in '，,；;。' and depths[i] == 0:
+            out.append((start, segment[start:i]))
+            start = i + 1
+    out.append((start, segment[start:]))
+    return out
+
+
+def _strip_negated_others(text, name, before):
+    """剔除直接否定另一个动作、且没用顿号或「和」连到本动作的短语（「不部署」「no push」）。"""
+    def repl(m):
+        if _action_class(m.group(1)) == name:
+            return m.group(0)
+        tail = text[m.end():]
+        if (before and ACTION_JOINED_TAIL.match(tail)) or ACTION_JOINED_NEXT.match(tail):
+            return m.group(0)
+        return ' ' * len(m.group(0))
+    return ACTION_NEGATED_OTHER.sub(repl, text)
+
+
+def _negated(before, after, name):
+    return bool(ACTION_NEGATION.search(_strip_negated_others(before, name, True))
+                or ACTION_NEGATION.search(_strip_negated_others(after, name, False)))
 
 
 def positive_actions(value):
-    """动作文本 → 有序的正向动作列表（VALID_ACTIONS 子集），与 code-continue.mjs positiveActions 共用 action-vocab.json 与同一份判例表。
-    按「/」分段；整段或分出的每一项必须完全等于词表别名才算数，「推送功能分支」这类改写不认。
-    段的正文出现否定或条件词，或括号说明里有否定/条件词且没点名别的动作（「推送（需另行授权）」），该段只保留收紧类动作（只读）；
-    括号里否定的是别的动作（「本地提交（不推送）」）时不影响本段。"""
-    out = []
+    """动作文本 → 正向动作列表（按出现顺序），与 code-continue.mjs positiveActions 同一词表（action-vocab.json）、同一算法、同一份判例表。
+    按「/」分段、段内按不在括号里的逗号分号分句；在括号外找动作关键词，同一分句里关键词前或后（含括号说明）有否定或条件词就不计；
+    直接否定别的动作且没连到本动作的短语（「本地提交（不推送）」「推送（不含部署）」）不影响本动作；只读只认整项。"""
+    found = {}
+    offset = 0
     for segment in str(value or '').split('/'):
-        notes = re.findall(r'[（(](.*?)[）)]', segment)
-        plain = re.sub(r'\s+', ' ', re.sub(r'[（(].*?[）)]', ' ', segment)).strip().lower()
-        if not plain:
-            continue
-        whole = ACTION_ALIASES.get(plain)
-        names = [whole] if whole else [ACTION_ALIASES[item] for item in ACTION_ITEM_SPLIT.split(plain) if item in ACTION_ALIASES]
-        negated = bool(ACTION_NEGATION.search(plain)) or any(
-            ACTION_NEGATION.search(note) and not (action_mentions(note) - set(names)) for note in notes)
-        out.extend(name for name in names if not negated or name in ACTION_RESTRICTIVE)
-    return list(dict.fromkeys(out))
+        masked_segment, _ = _paren_mask(segment)
+        pos = 0
+        for piece in ACTION_READONLY_SPLIT.split(masked_segment):
+            if piece.strip().lower() in ACTION_READONLY:
+                found.setdefault('只读', offset + masked_segment.find(piece))
+        for start, clause in _clauses(segment):
+            masked, _ = _paren_mask(clause)
+            for name, pattern in ACTION_PATTERNS:
+                if name in found:
+                    continue
+                for m in pattern.finditer(masked):
+                    if not _negated(clause[:m.start()], clause[m.end():], name):
+                        found[name] = offset + start + m.start()
+                        break
+        offset += len(segment) + 1
+    return [name for name, _ in sorted(found.items(), key=lambda kv: kv[1])]
 
 
 def normalize_actions(text):
@@ -4474,7 +4525,7 @@ def new(args, prepare=False):
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
-    store_grants(meta, normalize_action_value(actions), review=bool(args.review))
+    store_grants(meta, normalize_action_value(actions), review=meta['review'])
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull):
@@ -4505,7 +4556,7 @@ def new(args, prepare=False):
     # 任务模式与工作树独立：无仓库或只读任务也需要工具。
     if args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk:
         meta['gemini_agent'] = True
-        if repo and set(parse_actions(actions)) != {'只读'} and args.worktree is None:
+        if repo and not is_readonly_action(actions) and args.worktree is None:
             args.worktree = ''
     if args.to == 'gemini-app':
         args.worktree = desktop_workspace(meta, location, args.worktree)

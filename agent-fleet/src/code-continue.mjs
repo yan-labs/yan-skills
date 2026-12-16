@@ -243,42 +243,80 @@ function extractAuthSection(brief) {
 const AUTH_NAMES = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review'];
 const READONLY_AUTH = new Set(['review', 'readonly-web']);
 const PROJECT_WRITE_AUTH = new Set(['local', 'local-commit', 'deploy-test', 'deploy-prod']);
-// 动作词表与否定/条件词只在 action-vocab.json 写一处，fleet-go.py 读同一份；判例表 test/fixtures/action-cases.json 两边共跑。
+// 动作词表与算法只在 action-vocab.json 写一处，fleet-go.py positive_actions 读同一份、同一算法；判例表 test/fixtures/action-cases.json 两边共跑。
 const ACTION_VOCAB = JSON.parse(readFileSync(new URL('./action-vocab.json', import.meta.url), 'utf8'));
-const ACTION_ALIASES = new Map(Object.entries(ACTION_VOCAB.aliases).flatMap(([name, aliases]) => aliases.map(alias => [alias.toLowerCase(), name])));
-const ACTION_RESTRICTIVE = new Set(ACTION_VOCAB.restrictive);
-const ACTION_ITEM_SPLIT = new RegExp(ACTION_VOCAB.item_separators);
+const ACTION_PATTERNS = Object.entries(ACTION_VOCAB.actions).map(([name, rx]) => [name, new RegExp(rx, 'gi')]);
+const ACTION_READONLY = new Set(ACTION_VOCAB.readonly.map(alias => alias.toLowerCase()));
+const ACTION_READONLY_SPLIT = new RegExp(ACTION_VOCAB.readonly_split);
 const ACTION_NEGATION = new RegExp(ACTION_VOCAB.negation, 'i');
+const ACTION_NEGATED_OTHER = new RegExp(`(?:${ACTION_VOCAB.simple_negation})\\s*(?:含|包括|带|做|进行|要)?\\s*(${ACTION_VOCAB.mention})`, 'gi');
+const ACTION_JOINED_TAIL = new RegExp(ACTION_VOCAB.joined_tail);
+const ACTION_JOINED_NEXT = new RegExp(`${ACTION_VOCAB.joined_next}(?:${ACTION_VOCAB.mention})`, 'i');
 
-/** 文本里提到的动作名（按词表别名子串找；拉丁别名要求前后不是字母），与 fleet-go.py action_mentions 同口径。 */
-function actionMentions(text) {
-  const lowered = String(text ?? '').toLowerCase();
-  const out = new Set();
-  for (const [alias, name] of ACTION_ALIASES) {
-    const hit = /^[a-z]/.test(alias)
-      ? new RegExp(`(?<![a-z])${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z])`).test(lowered)
-      : lowered.includes(alias);
-    if (hit) out.add(name);
+const actionClass = text => ACTION_PATTERNS.find(([, pattern]) => new RegExp(pattern.source, 'i').test(text))?.[0] ?? null;
+
+/** 括号内字符换成空格（长度不变），同时给出每个字符的括号深度。 */
+function parenMask(text) {
+  let depth = 0;
+  const masked = [], depths = [];
+  for (const ch of text) {
+    if ('（('.includes(ch)) { depth += 1; masked.push(' '); }
+    else if ('）)'.includes(ch)) { depth = Math.max(depth - 1, 0); masked.push(' '); }
+    else masked.push(depth ? ' ' : ch);
+    depths.push(depth);
   }
+  return { masked: masked.join(''), depths };
+}
+
+/** 按不在括号里的逗号、分号、句号分句，返回 [起点, 分句]。 */
+function actionClauses(segment) {
+  const { depths } = parenMask(segment);
+  const chars = [...segment];
+  const out = [];
+  let start = 0;
+  chars.forEach((ch, i) => {
+    if ('，,；;。'.includes(ch) && depths[i] === 0) { out.push([start, chars.slice(start, i).join('')]); start = i + 1; }
+  });
+  out.push([start, chars.slice(start).join('')]);
   return out;
 }
 
-/** 与 fleet-go.py positive_actions 同一算法：按「/」分段，整段或每一项必须完全等于词表别名；
- * 段的正文有否定或条件词，或括号说明里有否定/条件词且没点名别的动作时，该段只保留收紧类动作（只读）；
- * 括号里否定的是别的动作（「本地提交（不推送）」）时不影响本段。 */
+/** 剔除直接否定另一个动作、且没用顿号或「和」连到本动作的短语（「不部署」「no push」）。 */
+function stripNegatedOthers(text, name, before) {
+  return text.replace(ACTION_NEGATED_OTHER, (whole, mention, index) => {
+    if (actionClass(mention) === name) return whole;
+    const tail = text.slice(index + whole.length);
+    if ((before && ACTION_JOINED_TAIL.test(tail)) || ACTION_JOINED_NEXT.test(tail)) return whole;
+    return ' '.repeat(whole.length);
+  });
+}
+
+const actionNegated = (before, after, name) =>
+  ACTION_NEGATION.test(stripNegatedOthers(before, name, true)) || ACTION_NEGATION.test(stripNegatedOthers(after, name, false));
+
+/** 动作文本 → 正向动作列表（按出现顺序）。与 fleet-go.py positive_actions 同一算法：
+ * 按「/」分段、段内按不在括号里的逗号分号分句；在括号外找动作关键词，同一分句里关键词前或后（含括号说明）有否定或条件词就不计；
+ * 直接否定别的动作且没连到本动作的短语（「本地提交（不推送）」「推送（不含部署）」）不影响本动作；只读只认整项。 */
 export function positiveActions(value) {
-  const out = [];
+  const found = new Map();
+  let offset = 0;
   for (const segment of String(value ?? '').split('/')) {
-    const notes = [...segment.matchAll(/[（(](.*?)[）)]/g)].map(m => m[1]);
-    const plain = segment.replace(/[（(].*?[）)]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
-    if (!plain) continue;
-    const whole = ACTION_ALIASES.get(plain);
-    const names = whole ? [whole] : plain.split(ACTION_ITEM_SPLIT).filter(item => ACTION_ALIASES.has(item)).map(item => ACTION_ALIASES.get(item));
-    const negated = ACTION_NEGATION.test(plain) || notes.some(note => ACTION_NEGATION.test(note)
-      && ![...actionMentions(note)].some(name => !names.includes(name)));
-    out.push(...names.filter(name => !negated || ACTION_RESTRICTIVE.has(name)));
+    const { masked: maskedSegment } = parenMask(segment);
+    for (const piece of maskedSegment.split(ACTION_READONLY_SPLIT)) {
+      if (ACTION_READONLY.has(piece.trim().toLowerCase()) && !found.has('只读')) found.set('只读', offset + maskedSegment.indexOf(piece));
+    }
+    for (const [start, clause] of actionClauses(segment)) {
+      const { masked } = parenMask(clause);
+      for (const [name, pattern] of ACTION_PATTERNS) {
+        if (found.has(name)) continue;
+        for (const m of masked.matchAll(pattern)) {
+          if (!actionNegated(clause.slice(0, m.index), clause.slice(m.index + m[0].length), name)) { found.set(name, offset + start + m.index); break; }
+        }
+      }
+    }
+    offset += [...segment].length + 1;
   }
-  return [...new Set(out)];
+  return [...found.entries()].sort((a, b) => a[1] - b[1]).map(([name]) => name);
 }
 
 /** 由授权档与正向动作推导事实；与 fleet-go.py authorization_facts 同口径。 */
@@ -822,20 +860,63 @@ function isAuthorizedCriterion(item, brief, grants) {
 }
 
 // ---- 验收项、未完成项、阶段共用的「所需许可」标注：先标出一句话要用到哪些许可，再和 grants 比对。----
-const NEED_PUSH = /推送|推到|推上|推至|(?<![A-Za-z])push(?:ed|es|ing)?(?![A-Za-z])|上传(?:到|至)?\s*(?:GitHub|远端|远程|origin)|(?:创建|新建|开|提|发起|打开|给出|附上?|贴出?)\s*(?:一个\s*)?(?:PR|pull\s*request|合并请求)|(?<![A-Za-z])PR\s*(?:链接|地址|号|#?\d)|pull\s*request|合并请求|远端分支|远程分支|合(?:并|入)(?:到|进|入|至)?\s*(?:test|测试分支|环境分支|master|main|buildin|生产分支)(?![A-Za-z])/i;
-const NEED_DEPLOY = /(?:部署|发布|上线|发版|(?<![A-Za-z])(?:deploy(?:ed|ing|ment)?|release[ds]?|rollout)(?![A-Za-z]))(?!\s*(?:脚本|配置|文档|说明|方案|模板|工具|逻辑|代码|步骤|清单|文件|规范|记录|日志|notes?|scripts?|config|docs?)(?![A-Za-z]))/i;
-const NEED_PROD = /生产|线上|正式(?:环境|站|服)?|主站|(?<![A-Za-z])(?:prod(?:uction)?|live)(?![A-Za-z])/i;
-const NEED_PAID = /付费(?:验证|测试|调用|操作|购买|开通)|(?:完成|进行|执行|发起|实际|真实)\s*(?:付费|付款|支付|购买|充值|订阅|扣费)|真实扣费|(?<![A-Za-z])(?:paid\s+(?:run|call|test|verification)|purchase|payment|charge)(?![A-Za-z])/i;
+// 运行版（8ee93cf8）已按授权过滤的三类说法原样保留，保证不比运行版放宽；其余是补充识别，只认明确的推送、部署、付费动作。
+const LEGACY_NEEDS = [
+  ['deploy_prod', /(?:部署|发布|上线)(?:到|至)?(?:生产|线上|正式)/],
+  ['deploy_test', /(?:(?:部署|发布|上线)(?:到|至)?(?:测试|预览)|已上线并回读)/],
+  ['push', /(?:(?:推送|push)(?:到|至)?(?:远端|远程|分支|origin)|git\s+push)/i],
+];
+// 补充识别只认「把改动推上远端、部署到指定环境、实际付费」这类明确要做的动作，宁缺毋滥：认不出的按运行版处理（照催），不会误杀。
+// 英文词两侧不能是字母、数字、下划线、点、斜杠或连字符，路径、标识符、构建配置（deploy/test-x.py、fleet-deploy、Release、awaiting_payment）都不算。
+const EN = word => `(?<![A-Za-z0-9_./-])(?:${word})(?![A-Za-z0-9_./-])`;
+// 一句话（按句号、分号、换行分）里有许可、否定、推迟、条件或交给别人做的说法时，整句不作补充识别（「可推分支开 PR，不合并」「生产发布不做」「实际付款禁止」「放行后另派」）；
+// 宁可少认：少认的句子按运行版照催，不会比运行版更严。
+const SENTENCE_NOT_REQUIRED = new RegExp([
+  '^\\s*(?:可以?|允许|授权|准许|获准)', '(?:可以?|允许|授权|准许)\\s*(?:推|合|开\\s*PR|部署|发布|上线)',
+  '不在本单', '另(?:派|行|做|外安排|起)', '由[^，。；]{0,12}(?:负责|另|安排|执行|处理|合并|部署|发布)', '交(?:回|给|由)?\\s*(?:派单方|主线程|主会话|总管)',
+  '(?:放行|批准|授权|裁定|复核)(?:之)?后', '未获[^，。；]{0,12}前', '(?:需|待|等)[^，。；]{0,12}授权', '授权需', '受[^，。；]{0,12}限制',
+  '不得|不许|不要|不做|不可|不能|禁止|无需|无须|暂不|切勿|不再', '不\\s*(?:合并|合入|部署|发布|上线|推送|推|付费|付款|发版|开\\s*PR)',
+  '(?:没有|未|无)[^，。；]{0,10}授权', EN("do\\s+not|don't|never|without|unless|after\\s+approval"),
+].join('|'), 'i');
+// 「能无冲突合入 main」「可合并性」是核对能否合并，不是要合并。
+const MERGEABILITY = /(?:可以?|能否?|是否)\s*(?:无冲突)?\s*地?\s*合(?:并|入)|可合并性?/g;
+const PUSH_TARGET = `(?:远端|远程|origin|GitHub|github|gitlab|${EN('main|master|test|dev')}|(?:根仓|子仓)?\\s*(?:功能|同名|任务|指定|专属)?\\s*分支)`;
+const NEED_PUSH = new RegExp([
+  `推送(?:到|至)?\\s*(?:代码|改动|提交)?\\s*(?:到|至)?\\s*${PUSH_TARGET}`, '(?:提交|代码|改动|commit)\\s*(?:并|后|和|与)?\\s*推送', '已推送',
+  '推送并\\s*(?:给出|附|创建|开|回读|核)', `推(?:到|至)?\\s*${PUSH_TARGET}`,
+  EN('git\\s+push|push(?:ed|es|ing)?\\s+(?:the\\s+)?(?:branch|commits?|changes|code|to)'), '上传(?:到|至)\\s*(?:GitHub|github|远端|远程|origin)',
+  `(?:创建|新建|开|提|发起|打开|给出|附上?|贴出?)\\s*(?:一个\\s*)?(?:草稿\\s*)?(?:${EN('PR|pull\\s*request')}|合并请求|变更请求)`, `${EN('PR')}\\s*(?:链接|地址)`,
+  `合(?:并|入)(?:到|进|入|至)?\\s*(?:测试分支|环境分支|生产分支|${EN('test|master|main')})`, '删(?:除|掉)?\\s*(?:远端|远程)\\s*分支',
+].join('|'), 'i');
+// 部署只认带目标环境的说法；部署到 Mini、本机这类本地运行版切换不算环境部署，「核对 TEST 自动部署」「TEST 部署已停止」这类核对状态的也不算。
+const DEPLOY_VERB = `(?<![没未不别勿无])(?:部署|发布|上线|发版|${EN('deploy(?:ed|ing)?')})`;
+const DEPLOY_NOUNS = '(?![^，。；\\n]{0,6}?(?:脚本|配置|文档|说明|方案|模板|工具|步骤|清单|规范|记录|建议|注意事项|方式|日期|计划|窗口|流程|策略|时间))';
+const PROD_ENV = `(?:生产|线上|正式|${EN('prod|production|live')})`;
+const NEED_PROD_DEPLOY = new RegExp([
+  `${DEPLOY_VERB}\\s*(?:到|至|进)\\s*${PROD_ENV}`, `(?<![没未不别勿无])(?:部署|发布)\\s*(?:生产|线上)`,
+  `${PROD_ENV}\\s*(?:环境)?\\s*(?:部署|发布|上线|发版)${DEPLOY_NOUNS}`, EN('deploy(?:ed|ing)?\\s+to\\s+(?:prod|production|live)|(?:prod|production)\\s+deploy(?:ment)?'),
+].join('|'), 'i');
+const NEED_TEST_DEPLOY = new RegExp([
+  `${DEPLOY_VERB}\\s*(?:到|至|进|在)?\\s*(?:${EN('TEST|test|staging|preview|alpha|qa')}|测试|预览|预发)`,
+  EN('deploy(?:ed|ing)?\\s+to\\s+(?:test|staging|preview)'),
+].join('|'), 'i');
+const NEED_PAID = new RegExp(['付费(?:验证|测试|调用|操作|购买|开通)', '(?:完成|进行|执行|发起|实际|真实)\\s*(?:付费|付款|支付|购买|充值|订阅|扣费)', '真实扣费',
+  EN('paid\\s+(?:run|call|test|verification)')].join('|'), 'i');
 
 /** 一句要求（验收项、未完成项、阶段）需要的许可：push、deploy_test、deploy_prod、paid（字段名与 grants 一致）。
- * 否定分句先剥掉；部署没写环境时至少要测试部署许可，写了生产/线上则要生产部署许可。 */
+ * 运行版的三类说法照旧识别（不比运行版放宽）；补充识别逐句进行，含许可、否定、推迟、条件、交给别人做的句子跳过。 */
 export function requiredPermissions(text) {
   const affirmative = stripNegatedClauses(String(text ?? ''));
-  const needs = [];
-  if (NEED_PUSH.test(affirmative)) needs.push('push');
-  if (NEED_DEPLOY.test(affirmative)) needs.push(NEED_PROD.test(affirmative) ? 'deploy_prod' : 'deploy_test');
-  if (NEED_PAID.test(affirmative)) needs.push('paid');
-  return needs;
+  const needs = new Set(LEGACY_NEEDS.filter(([, pattern]) => pattern.test(affirmative)).map(([need]) => need));
+  for (const sentence of String(text ?? '').split(/[。；;\n]/)) {
+    if (!sentence.trim() || SENTENCE_NOT_REQUIRED.test(sentence)) continue;
+    if (NEED_PUSH.test(sentence.replace(MERGEABILITY, ' '))) needs.add('push');
+    if (NEED_PROD_DEPLOY.test(sentence)) needs.add('deploy_prod');
+    else if (NEED_TEST_DEPLOY.test(sentence)) needs.add('deploy_test');
+    if (NEED_PAID.test(sentence)) needs.add('paid');
+  }
+  if (needs.has('deploy_prod')) needs.delete('deploy_test');
+  return ['push', 'deploy_test', 'deploy_prod', 'paid'].filter(need => needs.has(need));
 }
 
 /** grants 是否覆盖这句要求所需的全部许可；facts 为空（无授权段的手写提示词）时不过滤。 */
@@ -911,10 +992,11 @@ export function unmetBriefCriteria(brief, report = '', grants = undefined) {
   return unblockedItems(unmet, report);
 }
 
-export function reportContinuation(state, stages = null, brief = '', grants = undefined) {
+/** options.criteria=false：只用 brief 与 grants 判许可，不核对 brief 验收项（具名验收路径由验收表承接）。 */
+export function reportContinuation(state, stages = null, brief = '', grants = undefined, { criteria = true } = {}) {
   if (state.yield || state.acceptance?.pending === 'handoff') return [];
   const missing = [];
-  const unmetCriteria = brief ? unmetBriefCriteria(brief, state.report, grants) : [];
+  const unmetCriteria = brief && criteria ? unmetBriefCriteria(brief, state.report, grants) : [];
   if (/^(?:未完成|部分完成)/.test(state.conclusion || '')) {
     const blockers = reportBlockers(state.report);
     const section = String(state.report || '').match(/^## 未完成[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] || '';

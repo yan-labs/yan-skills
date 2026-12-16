@@ -30,6 +30,7 @@ import { readYield } from './yield.mjs';
 import { parkSdkTurn } from './sdk-park.mjs';
 import { adopt } from './manager-guard.mjs';
 import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-continue.mjs';
+import { createLiveAuth } from './live-auth.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
 import { compressReadImage, isImageOverflow, recoverImageSession } from './image-budget.mjs';
@@ -360,6 +361,8 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
   const nudgePartial = fleetPark && reportPath && process.env.FLEET_NO_CONTINUE !== '1';
   const initialReport = fleetPark ? readReport() : '';
+  // 启动时记下派单正文与 grants；续做判定前经 liveAuth 重读最新一版（src/live-auth.mjs）。
+  const liveAuth = createLiveAuth({ prompt });
   let stream, q;
   let pendingAfterResult = 0;
   let seenResult = false;
@@ -619,8 +622,10 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         }
         if (!entry && nudgePartial && !nudgedPartial && !message.is_error && !stopping()) {
           const report = readReport();
+          // 按最新授权判定：运行中 amend 撤销的推送、部署或付费不再催办。
+          const live = liveAuth();
           const missing = report !== initialReport ? reportContinuation({ report, conclusion: conclusionLine(report),
-            acceptance: acceptanceResult(prompt, report) }, null, prompt) : [];
+            acceptance: acceptanceResult(live.brief, report) }, null, live.brief, live.grants) : [];
           if (missing.length) {
             inbox?.pump();
             if (!pendingAfterResult && !stopping()) {

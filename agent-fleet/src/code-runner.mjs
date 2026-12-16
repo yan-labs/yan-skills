@@ -8,7 +8,8 @@ import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, local
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, briefGrants, itemPermitted } from './code-continue.mjs';
+import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
+import { createLiveAuth } from './live-auth.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
 import { spawn } from 'node:child_process';
@@ -229,20 +230,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   let yielding = false;
   const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
   briefPath ??= slot?.briefPath;
-  const briefMetaPath = briefPath ? briefPath.replace(/\.md$/, '.json') : null;
-  const briefMetaInit = briefMetaPath && readJSON(briefMetaPath);
-  const readBriefFile = () => { try { return briefPath ? readFileSync(briefPath, 'utf8') : null; } catch { return null; } };
-  const initialBriefText = readBriefFile();
-  // 续做器只读派单器写下的结构化授权（grants），且每轮续做与判定前都重读：amend 会先换 grants 再换正文，
-  // 运行中撤销的推送、部署或付费在下一次判定就生效。正文没被修订时沿用启动时的 prompt，判定口径与原来一致；
-  // 旧任务没有 grants 时由 briefGrants 按授权标签回退。
-  const liveAuth = () => {
-    const text = readBriefFile();
-    const brief = text == null || text === initialBriefText ? prompt
-      : (initialBriefText && prompt.includes(initialBriefText) ? prompt.replace(initialBriefText, () => text) : text);
-    const meta = (briefMetaPath && readJSON(briefMetaPath)) || briefMetaInit;
-    return { brief, grants: briefGrants(brief, meta), rev: meta?.grants?.rev ?? null };
-  };
+  // 续做器只读派单器写下的结构化授权（grants），且每轮续做与判定前都经共享的 liveAuth 重读（src/live-auth.mjs）。
+  const liveAuth = createLiveAuth({ prompt, briefPath });
+  const briefMetaInit = liveAuth.initialMeta;
   const appendRevision = text => {
     stages.revisions = [...(stages.revisions || []), text];
     stages.anchor += '\n\n修订 ' + stages.revisions.length + '：\n' + text;
@@ -920,10 +910,11 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const namedMissing = state => {
     const count = commandEvidence.size;
     const { missing: acceptanceMissing } = acceptanceContinuation(lastAcceptance, state, count > previousCommandEvidence);
-    // 具名验收与阶段催办和续做规则共用 itemPermitted：需要未授权推送、部署或付费的项不催。
-    const { grants: liveGrants } = liveAuth();
-    const missing = [...new Set([...(review ? acceptanceMissing : unblockedItems(acceptanceMissing, state.report)), ...(review ? [] : reportContinuation(state, stages))])]
-      .filter(item => review || itemPermitted(item, liveGrants));
+    // 具名验收与阶段催办和续做规则共用 itemPermitted，且按最新授权判：需要未授权推送、部署或付费的项不催。
+    const live = liveAuth();
+    const missing = [...new Set([...(review ? acceptanceMissing : unblockedItems(acceptanceMissing, state.report)),
+      ...(review ? [] : reportContinuation(state, stages, live.brief, live.grants, { criteria: false }))])]
+      .filter(item => review || itemPermitted(item, live.grants));
     if (!missing.length) return missing;
     const blocked = !continuationProgress(lastAcceptance, state).progress && count === previousCommandEvidence;
     acceptanceStagnant = !turnUsedTool || !blocked || state.externalWait?.waiting ? 0 : acceptanceStagnant + 1;
