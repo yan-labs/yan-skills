@@ -5,6 +5,7 @@ import { createExternalSupervision, artifactFingerprint } from './external-super
 import { liveChildren } from './manager-guard.mjs';
 import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
+import { pendingFor, repliedAskIds } from './requests.mjs';
 import { health } from './health.mjs';
 import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
@@ -788,6 +789,64 @@ function createFileWakeSet() {
       watchers.clear();
     },
   };
+}
+
+export function formatDispatchWake(runId, signals) {
+  const lines = [];
+  for (const ask of signals) {
+    const kind = ask.kind || 'ask';
+    const text = String(ask.text || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+    lines.push(`[agent-fleet] 未答 ${kind} runId=${runId} askId=${ask.id}${text ? ' ' + text : ''}`);
+    lines.push(`回复：fleet say ${runId} "<答复>" --ask ${ask.id}`);
+  }
+  lines.push('本单仍在运行。答复后重挂（run_in_background:true）：');
+  lines.push(`fleet wait --any ${runId}`);
+  return `${lines.join('\n')}\n`;
+}
+
+export function formatDispatchDone(runId) {
+  return `本单已结束，无需再挂监听。runId=${runId}\n`;
+}
+
+/** 派单默认监听：终态或未答 ask 即返回。已答复、等任务恢复的信号不返回。 */
+export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {}) {
+  const wakeSet = createFileWakeSet();
+  try {
+    const id = resolveDetached(spec, cwd, { includeArchive: true });
+    const started = Date.now();
+    const cmdCache = new Map();
+    const asksPath = join(runsDir(), `${id}.asks`);
+    let notedResume = false;
+    wakeSet.watchOne(statePath(id));
+    for (;;) {
+      const initial = readState(id, { includeArchive: true });
+      if (!initial) throw new Error(`找不到 detach 任务 ${id}`);
+      wakeSet.watchOne(statePath(id));
+      if (existsSync(asksPath)) wakeSet.watchOne(asksPath);
+      const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
+      const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
+      const replied = repliedAskIds().get(id);
+      const pending = pendingFor(id);
+      const unanswered = pending.filter(a => !replied?.has(a.id));
+      if (unanswered.length) return { event: 'pending', runId: id, signals: unanswered };
+      if (!notedResume && pending.some(a => replied?.has(a.id))) {
+        notedResume = true;
+        process.stderr.write(`[agent-fleet] ${id} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。\n`);
+      }
+      const state = detachedState(rec, { cmdCache, verifyTtlMs });
+      if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) return { event: 'terminal', runId: id, status: state };
+      if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) return { event: 'timeout', runId: id };
+      let waitMs = 500;
+      if (timeout !== undefined) {
+        const rem = Number(timeout) * 1000 - (Date.now() - started);
+        if (rem <= 0) return { event: 'timeout', runId: id };
+        waitMs = Math.min(waitMs, Math.max(10, rem));
+      }
+      await wakeSet.wait(waitMs);
+    }
+  } finally {
+    wakeSet.close();
+  }
 }
 
 export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false } = {}) {

@@ -248,10 +248,10 @@ try {
     const front = go(['new', 'neon-front', '--stage', 'brief', '--goal', '搜索太慢还搜不到', '--dry-run']);
     assert.equal(front.status, 0, front.stderr);
     const cmd = front.stderr.match(/将执行：(fleet [^\n]*)/)[1];
-    assert.match(cmd, /^fleet copy \S+neon-front\.brief\.md --name neon-front --report \S+ --xhigh --model apily-neon$/, 'agy 停用时入口自动落到 fleet copy + apily-neon --xhigh，不带 agy 的 --type、--agent-mode');
+    assert.match(cmd, /^fleet copy \S+neon-front\.brief\.md --name neon-front --report \S+ --xhigh --model apily-neon --wake-on-ask$/, 'agy 停用时入口自动落到 fleet copy + apily-neon --xhigh，不带 agy 的 --type、--agent-mode');
     assert.match(front.stdout, /## 前端单：只产出 brief/);
     const explicitNeon = go(['new', 'neon-explicit-default', '--stage', 'brief', '--to', 'gemini', '--model', 'apily-neon', '--goal', '搜索太慢', '--dry-run']);
-    assert.match(explicitNeon.stderr, /将执行：fleet copy \S+neon-explicit-default\.brief\.md --name neon-explicit-default --report \S+ --model apily-neon$/m);
+    assert.match(explicitNeon.stderr, /将执行：fleet copy \S+neon-explicit-default\.brief\.md --name neon-explicit-default --report \S+ --model apily-neon --wake-on-ask$/m);
     const deep = go(['new', 'neon-deep', '--stage', 'brief', '--to', 'gemini', '--model', 'apily-neon', '--xhigh', '--goal', '搜索太慢', '--dry-run']);
     assert.match(deep.stderr, /将执行：fleet copy [^\n]* --xhigh [^\n]*--model apily-neon|将执行：fleet copy [^\n]*--model apily-neon[^\n]* --xhigh/);
     // 独立通道：gemini 与 gemini-sub 同时停用不影响 Neon；apily 停用才跳过自动选人，显式点名只打提示照常派发。
@@ -283,7 +283,7 @@ try {
     const self = go(['new', 'rv-self', '--to', 'gemini', '--model', 'apily-neon', '--for', 'mk-neon', '--goal', '复核', '--dry-run']);
     assert.equal(self.status, 0, self.stderr);
     assert.match(self.stdout, /只读授权（`review`）/);
-    assert.match(self.stderr, /将执行：fleet copy [^\n]* --model apily-neon$/m);
+    assert.match(self.stderr, /将执行：fleet copy [^\n]* --model apily-neon --wake-on-ask$/m);
     // --to gemini 的 --model 只收网关路由名。
     const badModel = go(['new', 'neon-bad', '--to', 'gemini', '--model', 'gemini-4-neon', '--auth', 'review', '--action', '只读', '--goal', '核对文档', '--dry-run']);
     assert.equal(badModel.status, 1);
@@ -555,7 +555,7 @@ try {
       assert.equal(r.status, 0, JSON.stringify(rows) + r.stderr);
       assert.match(r.stderr, /提示：gemini-sub 已停用，改派到 Neon/);
       const cmd = r.stderr.match(/将执行：(fleet [^\n]*)/)[1];
-      assert.match(cmd, /^fleet copy \S+gem-fallback\.brief\.md --name gem-fallback --report \S+ --xhigh --model apily-neon$/);
+      assert.match(cmd, /^fleet copy \S+gem-fallback\.brief\.md --name gem-fallback --report \S+ --xhigh --model apily-neon --wake-on-ask$/);
       assert.doesNotMatch(cmd, /--agent-mode|--type/);
     }
     // 落盘元信息同步记下 apily-neon、xhigh 与 reroute_reason，且带代码仓时不误入 agy agent 模式。

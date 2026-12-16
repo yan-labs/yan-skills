@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { readJSON, localCondition, duration } from './yield.mjs';
-import { pendingFor, records } from './requests.mjs';
+import { pendingFor, records, repliedAskIds } from './requests.mjs';
 import { isRecordedProcessAlive, readPidRecord } from './pid.mjs';
 import { queueRecord } from './queue.mjs';
 
@@ -65,6 +65,8 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000, readOn
   const pid = readPidRecord(rec.runId) || {};
   const y = readJSON(join(runsDir(), `${rec.runId}.yield`));
   const pending = pendingFor(rec.runId, readOnly ? reviewRecords : undefined).map(a => ({ ...a, ageMs: now - Date.parse(a.at), overdue: now - Date.parse(a.at) >= overdueMs }));
+  const answered = repliedAskIds().get(rec.runId);
+  const unanswered = answered ? pending.filter(a => !answered.has(a.id)) : pending;
   const active = ['running','queued','parked','waiting','abnormal'].includes(rec.state || rec.status);
   const orphan = isOrphan(rec, now);
   let last = Date.parse(rec.startedAt) || now;
@@ -125,5 +127,5 @@ export async function health(rec, { now = Date.now(), overdueMs = 900000, readOn
       panelHints.push('持续无进展');
     }
   }
-  return {runId:rec.runId, name:rec.name, category, queuedMs, queueBlocked:rec.queueBlocked || null, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, parkWarning, overdue:pending.some(a=>a.overdue), panelHints};
+  return {runId:rec.runId, name:rec.name, category, queuedMs, queueBlocked:rec.queueBlocked || null, waiting:parked ? y.until : null, lastProgressMs:Math.max(0,now-last), pending, orphan, conditionResult, parkWarning, overdue:unanswered.some(a=>a.overdue), panelHints};
 }

@@ -226,6 +226,20 @@ with tempfile.TemporaryDirectory() as td:
         assert res['row']['status'] == 'done' and res['row']['verdict'] == 'ok', res
         assert res['chunk']['offset'] > 0 and any('等待测试' in l for l in res['chunk']['lines']), res['chunk']
         assert any('V1 | 已过' in l for l in res['chunk']['reports']), res['chunk']
+        ask_run = 'run-ask-1'
+        (runs_dir / (ask_run + '.json')).write_text(json.dumps({
+            'detach': True, 'runId': ask_run, 'status': 'running', 'model': 'agy',
+            'resultPath': str(runs_dir / (ask_run + '.result.md')),
+        }))
+        (runs_dir / (ask_run + '.asks')).write_text(json.dumps({'id':'need','runId':ask_run,'kind':'review','text':'请复核','at':'2026-12-16T00:00:00Z'}) + '\\n')
+        res_ask = mini.wait_poll({'id': ask_run, 'report': ''}, 0, quiet=True)
+        assert [a['id'] for a in res_ask['unanswered']] == ['need'], res_ask
+        mail = runs_dir / 'deferred-mail'
+        mail.mkdir()
+        mail_id = 'c' * 64
+        (mail / (mail_id + '.json')).write_text(json.dumps({'id': mail_id, 'runId': ask_run, 'askId': 'need', 'text': 'ok', 'auth': [], 'actions': []}))
+        res_held = mini.wait_poll({'id': ask_run, 'report': ''}, 0, quiet=True)
+        assert res_held['unanswered'] == [] and res_held['awaitingResume'] is True, res_held
 
     # 5c. fleet-go _should_exec_fleet & --no-wait flag
     spec = importlib.util.spec_from_file_location('fleet_go_mod', ${JSON.stringify(join(fleetRoot, 'src/fleet-go.py'))})
@@ -236,7 +250,9 @@ with tempfile.TemporaryDirectory() as td:
     mock_fleet.write_text('#!/bin/sh\\nexit 0\\n'); mock_fleet.chmod(0o755)
     assert fg._should_exec_fleet([str(mock_fleet)]) is False
     cmd = fg.command({'to': 'gemini', 'name': 'x', 'brief': '/tmp/b', 'report': '/tmp/r', 'no_wait': True})
-    assert '--no-wait' in cmd, cmd
+    assert '--no-wait' in cmd and '--wake-on-ask' not in cmd, cmd
+    cmd_wait = fg.command({'to': 'gemini', 'name': 'x', 'brief': '/tmp/b', 'report': '/tmp/r', 'no_wait': False})
+    assert cmd_wait[-1] == '--wake-on-ask' and '--no-wait' not in cmd_wait, cmd_wait
 print('PYTHON_SLIM_OK')
 `], { encoding: 'utf8' });
     assert.equal(pyCheck.status, 0, pyCheck.stderr || pyCheck.stdout);

@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Read-only line reconciliation. No status reconciliation, ask expiration or ledger.
 import { readFileSync } from 'node:fs';
-import { records } from '../src/requests.mjs';
-import { deferredMessages } from '../src/inbox.mjs';
+import { records, repliedAskIds } from '../src/requests.mjs';
 import { health } from '../src/health.mjs';
 import { detachedState } from '../src/detach.mjs';
 import { redactEvidence } from '../src/brief.mjs';
@@ -29,16 +28,8 @@ const anchors = block.split('\n').filter(s => /^- [ACE]\w*\s/.test(s)).map(raw =
     handled: names(fields.find(s => s.startsWith('已处置='))?.split('=')[1])};
 });
 const all = records();
-// Delivery and receipt are separate: count a persisted reply as answered in
-// this report, while retaining its unacknowledged mailbox delivery state.
-const replied = new Map();
-for (const mail of deferredMessages()) {
-  if (mail.state === 'corrupt' || !mail.askId) continue;
-  const owner = mail.askOwnerId || mail.runId;
-  if (!owner) continue;
-  if (!replied.has(owner)) replied.set(owner, new Set());
-  replied.get(owner).add(mail.askId);
-}
+// 已投递（含尚未认领）的答复不算未答；收件箱仍保留未回执状态。
+const replied = repliedAskIds();
 const legacy = args.includes('--legacy-names') ? readFileSync(opt('--legacy-names'),'utf8').split(/\r?\n/).filter(n=>/^[\w.-]+$/.test(n)) : [];
 const explicit = new Set([...anchors.flatMap(a => [...a.tasks, ...a.replaced, ...a.handled]), ...legacy]);
 const selected = r => r.watchLine === line || (!r.watchLine && explicit.has(r.name));

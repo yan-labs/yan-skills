@@ -139,10 +139,30 @@ export function allPending() {
     .sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || String(a.at).localeCompare(String(b.at)));
 }
 
+// 已投递的答复（未认领、待回执、已回执都算）和「未答」分开。
+// 投递过就不该再把 wait --any 立刻叫醒；收件箱仍要等执行者认领，pendingFor 保持原语义。
+export function repliedAskIds(getDeferred = deferredMessages) {
+  const byRun = new Map();
+  const add = (runId, askId) => {
+    if (!runId || !askId) return;
+    let set = byRun.get(runId);
+    if (!set) byRun.set(runId, set = new Set());
+    set.add(askId);
+  };
+  for (const mail of getDeferred()) {
+    if (mail.state === 'corrupt' || !mail.askId) continue;
+    add(mail.runId, mail.askId);
+    if (mail.askOwnerId && mail.askOwnerId !== mail.runId) add(mail.askOwnerId, mail.askId);
+  }
+  return byRun;
+}
+
 export function pendingRows() {
+  const replied = repliedAskIds();
   return allPending().map(a => {
     const ageMs = Math.max(0, Date.now() - Date.parse(a.at));
-    return { ...a, ageMs, status: ageMs >= 900000 ? 'overdue' : 'pending' };
+    const awaiting = replied.get(a.runId)?.has(a.id);
+    return { ...a, ageMs, status: awaiting ? 'awaiting-resume' : (ageMs >= 900000 ? 'overdue' : 'pending') };
   });
 }
 

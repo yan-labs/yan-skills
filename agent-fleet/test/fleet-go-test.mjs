@@ -96,6 +96,7 @@ try {
     }
     assert.doesNotMatch(brief,/^对象: /m);
     assert.match(r.stderr,/将执行：fleet code .*--name one --report /);
+    assert.match(r.stderr,/--wake-on-ask/);
     assert.doesNotMatch(brief,/NODE_USE_ENV_PROXY=1/);
     assert.match(r.stderr,/样板字符数.*样板占比/);
     assert.match(brief,/## 结论首行：完成\/部分完成\/受阻\/需裁定/);
@@ -162,7 +163,7 @@ try {
     const r=run(['new','--to','gpt','one','--goal','独有目标']);
     assert.equal(r.status,7,r.stderr);
     assert.notEqual(history().at(-1).pid,r.pid);
-    assert.deepEqual(history().at(-1).args,['code',path,'--name','one','--report',report,'--astra','--no-fast']);
+    assert.deepEqual(history().at(-1).args,['code',path,'--name','one','--report',report,'--astra','--no-fast','--wake-on-ask']);
     assert.ok(existsSync(path));
     const metadata=JSON.parse(readFileSync(path.replace(/\.md$/,'.json'),'utf8'));
     assert.equal(metadata.tier,'astra');
@@ -480,7 +481,7 @@ try {
     assert.equal(r.status,0,r.stderr);
     const args=history().at(-1).args;
     assert.deepEqual(args.slice(0,2),['resume','latest-match']);
-    assert.ok(args.includes('--no-wait'));
+    assert.ok(args.includes('--no-wait') && !args.includes('--wake-on-ask'));
     assert.equal(run(['relaunch','one','--new-session']).status,7);
     assert.equal(history().at(-1).args[0],'code');
     assert.equal(run(['relaunch','one','--to','gpt']).status,7);
@@ -497,6 +498,7 @@ try {
     const r=run(['relaunch','one'],{AGENT_FLEET_RUNS_DIR:join(root,'runs')});
     assert.equal(r.status,0,r.stderr);
     assert.deepEqual(history().at(-1).args.slice(0,2),['resume','archived']);
+    assert.ok(history().at(-1).args.includes('--wake-on-ask'));
     writeFileSync(states,'[]');
   });
   test('ambiguous dead park requires explicit --new-session', () => {
@@ -1013,7 +1015,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     writeFileSync(states,'[]'); reset();
     const current=readFileSync(path,'utf8');
     let r=run(['relaunch','one','--to','claude','--tier','opus']); assert.equal(r.status,7,r.stderr);
-    assert.deepEqual(history().at(-1).args,['opus',path,'--name','one','--report',report]);
+    assert.deepEqual(history().at(-1).args,['opus',path,'--name','one','--report',report,'--wake-on-ask']);
     assert.equal(readFileSync(path,'utf8'),current);
     const meta=JSON.parse(readFileSync(path.replace(/\.md$/,'.json'),'utf8')); assert.equal(meta.to,'claude'); assert.equal(meta.tier,'opus');
     reset(); r=run(['relaunch','one']); assert.equal(r.status,7,r.stderr); assert.equal(history().at(-1).args[0],'opus');
@@ -1075,7 +1077,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const jp=j.stdout.match(/已生成：(.+)/)[1]; const meta=JSON.parse(readFileSync(jp.replace(/\.md$/,'.json'),'utf8'));
     assert.equal(meta.to,'jev'); assert.deepEqual(JSON.parse(readFileSync(meta.questions,'utf8')),{decision:{type:'noul',instructions:'判断是否符合条件'}});
     reset(); writeFileSync(states,'[]'); assert.equal(run(['relaunch','decision']).status,7);
-    assert.deepEqual(history().at(-1).args,['judge',jp,meta.questions,'--name','decision','--report',meta.report]);
+    assert.deepEqual(history().at(-1).args,['judge',jp,meta.questions,'--name','decision','--report',meta.report,'--wake-on-ask']);
   });
   test('显式 Sol 在多入口预览中保留指定档位', () => {
     const repos=[join(temp,'repo-a'),join(temp,'repo-b')];
@@ -2080,6 +2082,42 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(boBackMeta.deploy_target, 't1');
     assert.deepEqual(boBackMeta.writes, [singleFile]);
     assert.deepEqual(boBackMeta.actions, ['部署']);
+  });
+  test('首次允许的 fleet-go new 提醒巡检一次，拒绝和已有巡检不重复', () => {
+    const hook = join(root, 'hooks/check-fleet-launch.py');
+    const marker = join(temp, 'patrol-reminded');
+    const transcript = join(temp, 'session.jsonl');
+    writeFileSync(transcript, JSON.stringify({type:'user',message:{content:'普通对话'}}) + '\n');
+    const runHook = (command, extra = {}) => rawSpawnSync('python3', [hook], {
+      encoding: 'utf8',
+      input: JSON.stringify({
+        hook_event_name: 'PreToolUse',
+        session_id: extra.session || 'sess-patrol',
+        transcript_path: extra.transcript || transcript,
+        tool_input: { command, run_in_background: extra.background !== false },
+      }),
+      env: { ...env, HOME: home, FLEET_PATROL_REMIND_DIR: marker },
+    });
+    const denied = runHook('fleet-go new reject-hook --to gpt --goal x', { background: false, session: 'sess-deny' });
+    assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    assert.equal(existsSync(join(marker, 'sess-deny')), false);
+    const first = runHook('fleet-go new wake-hook --to gpt --goal x');
+    const reminded = JSON.parse(first.stdout).hookSpecificOutput.additionalContext;
+    assert.match(reminded, /【15 分钟巡检】/);
+    assert.match(reminded, /7,22,37,52/);
+    assert.equal(JSON.parse(first.stdout).hookSpecificOutput.permissionDecision, undefined);
+    assert.equal(existsSync(join(marker, 'sess-patrol')), true);
+    const second = runHook('fleet-go new wake-hook-2 --to gpt --goal x');
+    assert.equal(second.stdout, '');
+    const patrolled = join(home, 'already.jsonl');
+    writeFileSync(patrolled, '【15 分钟巡检】已挂\n');
+    const skipped = runHook('fleet-go new wake-hook-3 --to gpt --goal x', { session: 'sess-has', transcript: patrolled });
+    assert.equal(skipped.stdout, '');
+    assert.equal(existsSync(join(marker, 'sess-has')), false);
+    const relaunch = runHook('fleet-go relaunch wake-hook', { session: 'sess-relaunch' });
+    assert.equal(relaunch.stdout, '');
+    const dry = runHook('fleet-go new wake-hook --dry-run', { session: 'sess-dry' });
+    assert.equal(dry.stdout, '');
   });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }

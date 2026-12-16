@@ -4,7 +4,7 @@ import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
-import { pendingRows, pendingFor, createPendingReader, reviewRecords as requestRecords } from '../src/requests.mjs';
+import { pendingRows, pendingFor, createPendingReader, repliedAskIds, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, stopJobsForRun, listOrphanJobs, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
@@ -50,7 +50,7 @@ import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
-import { launchDetached, readState, resolveDetached, supervise, waitDetached, reconcileDetached, detachedState } from '../src/detach.mjs';
+import { launchDetached, readState, resolveDetached, supervise, waitDetached, waitUntilUnansweredOrTerminal, formatDispatchWake, formatDispatchDone, reconcileDetached, detachedState } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
@@ -70,9 +70,9 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet run-many --config batch.json | status | tail [--follow]
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
-  fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回
+  fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
-  fleet asks --pending   列全部未答信号及年龄
+  fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
   fleet signal --kind resource|decision|challenge "说明"
   fleet review-request --repo owner/repo --range base..head [--range base..head] --focus "重点"
   fleet heavy [--gcp] -- <命令> [参数]
@@ -99,7 +99,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
 run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quiet、--max-turns、--cwd、
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
-code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等待；--no-wait 立即返回，--attach 前台，--detach 兼容默认。
+code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等到终态；--wake-on-ask 改为终态或未答 ask 即返回（fleet-go 不带 --no-wait 时会加上）。--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
 code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --sol/--astra/--fast/--no-fast 或 fleet gpt 时走 Codex。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
@@ -373,6 +373,7 @@ async function cmdStatus(argv, cachedRows) {
   let reviewRecords;
   const rows = cachedRows ? cachedRows.filter(r => !cwd || sameCwd(r.cwd, cwd)) : collectStatus({ cwd, active: Boolean(flags.running), onDetached: records => { reviewRecords = records.filter(r => r.detach && r.runId); } });
   const pendingForStatus = createPendingReader(() => reviewRecords ??= requestRecords());
+  const replied = repliedAskIds();
   // --name / --brief-path 只留同名或同 brief 的行(派单判重用),先过滤再算未答信号。
   const byName = typeof flags.name === 'string' ? flags.name : null;
   const byBrief = typeof flags['brief-path'] === 'string' ? flags['brief-path'] : null;
@@ -387,9 +388,12 @@ async function cmdStatus(argv, cachedRows) {
       const rowOrphans = orphansByParent.get(r.runId);
       if (cachedRows) return rowOrphans?.length ? { ...r, orphanJobs: rowOrphans } : r;
       const pending = pendingForStatus(r.runId);
+      const awaitingResumeCount = pending.filter(a => replied.get(r.runId)?.has(a.id)).length;
       return {
         ...r,
         pendingAskCount: pending.length,
+        unansweredAskCount: pending.length - awaitingResumeCount,
+        awaitingResumeCount,
         oldestAskAgeMs: pending.length ? Math.max(0, Date.now() - Math.min(...pending.map(a => Date.parse(a.at)))) : null,
         pendingSignals: pending,
         ...(rowOrphans?.length ? { orphanJobs: rowOrphans } : {}),
@@ -411,7 +415,7 @@ async function cmdStatus(argv, cachedRows) {
     const items = selected.filter(r => statusGroup(r) === group);
     if (!items.length) return '';
     return `【${group}】\n` + items.map(r =>
-      `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.pendingAskCount}\n`).join('');
+      `${formatStatusHuman([r]).trimEnd()}${r.launchDetached ? '  ⚠ detached-launch' : ''}${r.parkWarning ? `  ${process.stdout.isTTY ? '\x1b[31m' : ''}⚠ ${r.parkWarning}${process.stdout.isTTY ? '\x1b[0m' : ''}` : ''}  未答=${r.unansweredAskCount ?? r.pendingAskCount}${r.awaitingResumeCount ? ` 已答复待恢复=${r.awaitingResumeCount}` : ''}\n`).join('');
   }).join('') : formatStatusHuman(selected);
   process.stdout.write(mainOutput + formatOrphanJobsHuman(orphans));
 }
@@ -456,6 +460,18 @@ async function cmdStop(argv) {
 }
 
 const defaultCodexResumePrompt = '继续完成上次未完成的工作，给出最终结论。';
+
+async function finishLaunchWait(runId, { quiet = false, wakeOnAsk = false } = {}) {
+  if (!wakeOnAsk) return waitDetached(runId, { originalOutput: true, quiet });
+  const hit = await waitUntilUnansweredOrTerminal(runId);
+  if (hit.event === 'pending') {
+    process.stdout.write(formatDispatchWake(runId, hit.signals));
+    return 0;
+  }
+  const code = await waitDetached(runId, { originalOutput: true, quiet });
+  process.stdout.write(formatDispatchDone(runId));
+  return code;
+}
 
 async function cmdResume(argv) {
   const { flags, positionals } = splitShortArgs(argv);
@@ -535,7 +551,7 @@ async function cmdResume(argv) {
     }
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd: flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd(), model: `grok-cli:${model}`,
       review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, taskId: rec.taskId, briefPath: rec.briefPath, name: flags.name ?? rec.name, reportPath: flags.report ?? rec.reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
-    if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
+    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: true });
     return;
   }
   if (isCodexModel(rec.model)) {
@@ -574,7 +590,7 @@ async function cmdResume(argv) {
     const resumedModel = resolveCodexModel(resumeFamily, { log: () => {} });
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd, model: resumedModel,
       review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, taskId: rec.taskId, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
-    if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
+    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: true });
     return;
   }
   if (!rec.sessionId) {
@@ -652,7 +668,7 @@ async function cmdResume(argv) {
     noWait: Boolean(flags['no-wait']),
     resumedFrom: runId,
   });
-  if (!flags['no-wait']) process.exitCode = await waitDetached(nextId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
+  if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: true });
 }
 
 function cmdListModels(argv) {
@@ -999,7 +1015,7 @@ async function main() {
       if (command === 'run-many' && !flags.config) throw new Error('run-many 需要 --config');
       const brief = command === 'run-many' ? flags.config : flags.prompt ?? positionals[0];
       const text = command === 'run-many' ? '' : resolveBrief(brief);
-      const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'name', 'prompt']);
+      const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'wake-on-ask', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
       const isCodeCmd = ['code', 'gpt'].includes(command);
       const codeRoute = isCodeCmd ? resolveCodeRoute(flags, { forceCodex: command === 'gpt' }) : null;
@@ -1038,7 +1054,7 @@ async function main() {
         const runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
         launchAdmitted = true;
         delete process.env.FLEET_LAUNCH_META_PATH;
-        if (!flags['no-wait']) process.exitCode = await waitDetached(runId, { originalOutput: true, quiet: Boolean(flags.quiet || flags.json) });
+        if (!flags['no-wait']) process.exitCode = await finishLaunchWait(runId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: Boolean(flags['wake-on-ask']) });
         return;
       }
     }
@@ -1108,6 +1124,20 @@ async function main() {
         const { flags, positionals } = splitShortArgs(rest);
         if (!positionals[0]) throw new Error('用法: fleet wait <runId|latest> [--timeout 秒]');
         if (flags.any) {
+          const miniPy = fileURLToPath(new URL('../src/mini.py', import.meta.url));
+          const miniHits = positionals.filter(spec => /^[\w.-]+$/.test(spec) && spawnSync('python3', [miniPy, 'has', spec], { encoding: 'utf8' }).status === 0);
+          if (miniHits.length && miniHits.length === positionals.length) {
+            const args = [miniPy, 'wait-any', ...positionals];
+            if (flags.timeout) args.push('--timeout', String(flags.timeout));
+            const child = spawnSync('python3', args, { stdio: 'inherit' });
+            process.exitCode = child.status === null ? 1 : child.status;
+            break;
+          }
+          if (miniHits.length) {
+            console.error('fleet wait --any 不能同时等本机任务和 Mini 任务，请分开挂。');
+            process.exitCode = 2;
+            break;
+          }
           const resume = await releaseParentSlot();
           const watchers = new Map();
           let wakeAny = null;
@@ -1133,6 +1163,7 @@ async function main() {
           const ids = positionals.map(spec => resolveDetached(spec, matchCwd(flags), { includeArchive: true }));
           const start = Date.now();
           const cmdCache = new Map();
+          const notedResume = new Set();
           let nextHeartbeat = 0;
           const cursorPath = join(runsDir(), '.wait-any-' + createHash('sha256').update(JSON.stringify([...ids].sort())).digest('hex') + '.json');
           let seen; try { seen = new Set(JSON.parse(readFileSync(cursorPath, 'utf8'))); } catch { seen = new Set(); }
@@ -1143,6 +1174,7 @@ async function main() {
           }
           for (;;) {
             if (Date.now() >= nextHeartbeat) { for (const id of ids) heartbeatWaiter(id, process.env.FLEET_DISPATCH_SESSION || process.env.CODEX_THREAD_ID || null); nextHeartbeat = Date.now() + 60000; }
+            const replied = repliedAskIds();
             for (const id of ids) {
               const initial = readState(id, { includeArchive: true });
               if (!initial) throw new Error(`找不到 detach 任务 ${id}`);
@@ -1150,8 +1182,13 @@ async function main() {
               watchPath(join(runsDir(), `${id}.asks`));
               const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
               const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
-              const pending = pendingFor(id).filter(a => !seen.has(a.id));
+              const pendingAll = pendingFor(id);
+              const pending = pendingAll.filter(a => !seen.has(a.id) && !replied.get(id)?.has(a.id));
               if (pending.length) { for (const a of pending) seen.add(a.id); saveCursor(); console.log(JSON.stringify({ runId: id, event: 'pending', signals: pending.map(a => ({...a, ageMs: Date.now() - Date.parse(a.at)})) })); return; }
+              if (!notedResume.has(id) && pendingAll.some(a => replied.get(id)?.has(a.id))) {
+                notedResume.add(id);
+                process.stderr.write(`[agent-fleet] ${id} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。\n`);
+              }
               const state = detachedState(rec, { cmdCache, verifyTtlMs });
               if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); return; } }
             }

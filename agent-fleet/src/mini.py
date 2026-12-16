@@ -525,7 +525,8 @@ r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,'FLEET_MACHINE':'mini'
     print('Mini runId: ' + rec['id'], flush=True)
     if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1':
         return 0
-    return wait(rec, meta.get('pull', False), '--quiet' in argv)
+    # 远端命令仍带 --no-wait（ssh 不能堵到任务结束）。本机轮询在未答 ask 或终态时返回。
+    return wait(rec, meta.get('pull', False), '--quiet' in argv, wake_on_ask=True)
 
 STATUS_KEYS = ('runId', 'taskId', 'status', 'state', 'verdict', 'exitCode', 'resultPath', 'startedAt', 'finishedAt', 'model', 'duration', 'parkSummary', 'parkWarning', 'heartbeatAt', 'launchDetached', 'activeMs', 'waitMs', 'pollCount', 'pending', 'autoFallbackPending')
 
@@ -678,9 +679,29 @@ def parent_slot_released():
         if lease.returncode: raise ValueError('父单恢复槽位失败')
 
 
-def wait(rec, pull=False, quiet=False):
+def print_dispatch_wake(run_id, signals, file=None):
+    """未答 ask 叫醒派单方时打印的下一步。已答复的信号不要走这里。"""
+    out = file or sys.stdout
+    for ask in signals:
+        kind = ask.get('kind') or 'ask'
+        text = (ask.get('text') or '').strip()
+        print(f"[agent-fleet] 未答 {kind} runId={run_id} askId={ask.get('id')}{(' ' + text) if text else ''}", file=out, flush=True)
+        print(f'回复：fleet say {run_id} "<答复>" --ask {ask.get("id")}', file=out, flush=True)
+    print('本单仍在运行。答复后重挂（run_in_background:true）：', file=out, flush=True)
+    print(f'fleet wait --any {run_id}', file=out, flush=True)
+
+
+def row_is_terminal(row):
+    terminal = row.get('status') not in ('running', 'queued', 'parked', 'waiting', 'abnormal')
+    handoff = row.get('autoFallback') or {}
+    if terminal and row.get('autoFallbackPending') and handoff.get('active'):
+        return False
+    return terminal
+
+
+def wait(rec, pull=False, quiet=False, wake_on_ask=False):
     with parent_slot_released():
-        return _wait(rec, pull, quiet)
+        return _wait(rec, pull, quiet, wake_on_ask=wake_on_ask)
 
 
 def record_quota_order(rec, row):
@@ -943,7 +964,54 @@ if not p['quiet']:
         except Exception:
             events_ok=False
 
-print(json.dumps({'row':output,'chunk':chunk,'events':events,'eventsOk':events_ok}))
+unanswered=[]; awaiting_resume=False
+ask_file=runs/(run_id+'.asks')
+if ask_file.is_file():
+    def load_lines(path):
+        try: text=path.read_text(errors='replace')
+        except OSError: return []
+        rows=[]
+        for line in text.splitlines():
+            try: item=json.loads(line)
+            except ValueError: continue
+            if isinstance(item, dict): rows.append(item)
+        return rows
+    asks=[a for a in load_lines(ask_file) if isinstance(a.get('id'), str) and isinstance(a.get('at'), str)]
+    expired={a['id'] for a in load_lines(runs/(run_id+'.asks-expired')) if isinstance(a.get('id'), str)}
+    replied=set()
+    for entry in load_lines(runs/(run_id+'.inbox')):
+        if entry.get('type')=='say' and isinstance(entry.get('askId'), str): replied.add(entry['askId'])
+    mail_dir=runs/'deferred-mail'
+    if mail_dir.is_dir():
+        for mail_path in mail_dir.glob('*.json'):
+            try: mail=json.loads(mail_path.read_text(errors='replace'))
+            except (OSError, ValueError): continue
+            if isinstance(mail, dict) and isinstance(mail.get('askId'), str) and (mail.get('runId')==run_id or mail.get('askOwnerId')==run_id):
+                replied.add(mail['askId'])
+    open_asks=[a for a in asks if a['id'] not in expired and a['id'] not in replied]
+    awaiting_resume=any(a['id'] in replied for a in asks)
+    review_ids={a['id'] for a in open_asks if a.get('kind')=='review'}
+    if review_ids and row.get('taskId'):
+        linked=set(); task=row.get('taskId')
+        for cand in runs.glob('*.json'):
+            if cand.name.count('.')!=1 or cand.name==run_id+'.json': continue
+            try: recj=json.loads(cand.read_text(errors='replace'))
+            except (OSError, ValueError): continue
+            if isinstance(recj, dict) and recj.get('review') and recj.get('forTaskId')==task and recj.get('reviewRequestId') in review_ids:
+                linked.add(recj['reviewRequestId'])
+        open_asks=[a for a in open_asks if a['id'] not in linked]
+    redact_bin=remote_fleet(p['bin']).parent.parent/'bin'/'redact'
+    def clip(text):
+        safe=re.sub(r'\s+',' ', text or '').strip()[:400]
+        if redact_bin.is_file():
+            try:
+                done=subprocess.run([str(redact_bin)], input=safe, capture_output=True, text=True, timeout=5)
+                if done.returncode==0: return (done.stdout or '').strip()[:400]
+            except (OSError, subprocess.TimeoutExpired): pass
+        return safe
+    for a in open_asks:
+        unanswered.append({'id':a['id'],'kind':a.get('kind') or 'ask','text':clip(a.get('text') if isinstance(a.get('text'), str) else '')})
+print(json.dumps({'row':output,'chunk':chunk,'events':events,'eventsOk':events_ok,'unanswered':unanswered,'awaitingResume':awaiting_resume}))
 '''
     p = call(script, {
         'id': rec['id'],
@@ -963,8 +1031,9 @@ _ORIG_PROGRESS_CHUNK = progress_chunk
 _ORIG_WAIT_EVENTS = wait_events
 
 
-def _wait(rec, pull=False, quiet=False):
+def _wait(rec, pull=False, quiet=False, wake_on_ask=False):
     warned_mailbox = False
+    noted_resume = set()
     offset = 0
     last = None
     repeated = count = omitted = 0
@@ -1037,10 +1106,18 @@ def _wait(rec, pull=False, quiet=False):
                         if read(rec, 'report', pull=True, row=row): return 1
                     return 0 if handoff.get('exitCode') == 0 else 1
                 break
+            if wake_on_ask and use_combined:
+                signals = polled.get('unanswered') or []
+                if signals:
+                    print_dispatch_wake(rec['id'], signals)
+                    return 0
+                if polled.get('awaitingResume') and rec['id'] not in noted_resume:
+                    print(f"[agent-fleet] {rec['id']} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。", file=sys.stderr, flush=True)
+                    noted_resume.add(rec['id'])
         except (ConnectionError, OSError, subprocess.TimeoutExpired, ValueError):
             if not disconnected: print('Mini 连接中断，等待重连…', file=sys.stderr, flush=True)
             disconnected = True
-        time.sleep(15)
+        time.sleep(2 if wake_on_ask else 15)
     record_quota_order(rec, row)
     while True:
         try:
@@ -1065,6 +1142,62 @@ def _wait(rec, pull=False, quiet=False):
         except (ConnectionError, OSError, subprocess.TimeoutExpired):
             print('Mini 连接中断，等待重连…', file=sys.stderr, flush=True); time.sleep(5)
 
+def wait_any_cli(argv):
+    """Mini 上的 fleet wait --any：任一终态或未答 ask 即返回。已答复的不返回。"""
+    timeout = None
+    ids = []
+    index = 0
+    while index < len(argv):
+        if argv[index] == '--timeout' and index + 1 < len(argv):
+            timeout = float(argv[index + 1])
+            index += 2
+            continue
+        if argv[index].startswith('--'):
+            index += 1
+            continue
+        ids.append(argv[index])
+        index += 1
+    if not ids:
+        print('用法: fleet wait --any <runId>...', file=sys.stderr)
+        return 2
+    recs = []
+    for spec in ids:
+        rec = find(spec)
+        if not rec or rec.get('local'):
+            print(spec + ' 不是 Mini 上的任务。', file=sys.stderr)
+            return 2
+        recs.append(rec)
+    with parent_slot_released():
+        return _wait_any(recs, timeout)
+
+
+def _wait_any(recs, timeout):
+    started = time.time()
+    noted = set()
+    while True:
+        for rec in recs:
+            try:
+                polled = wait_poll(rec, 0, quiet=True, timeout=20)
+            except (ConnectionError, OSError, subprocess.TimeoutExpired, ValueError):
+                continue
+            row = polled['row']
+            signals = polled.get('unanswered') or []
+            if signals and not row_is_terminal(row):
+                print(json.dumps({'runId': rec['id'], 'event': 'pending', 'signals': signals}, ensure_ascii=False), flush=True)
+                print_dispatch_wake(rec['id'], signals, file=sys.stderr)
+                return 0
+            if polled.get('awaitingResume') and rec['id'] not in noted:
+                print(f"[agent-fleet] {rec['id']} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。", file=sys.stderr, flush=True)
+                noted.add(rec['id'])
+            if row_is_terminal(row):
+                print(json.dumps({'runId': rec['id'], 'event': 'terminal', 'status': row.get('status')}, ensure_ascii=False), flush=True)
+                print(f"本单已结束，无需再挂监听。runId={rec['id']}", file=sys.stderr, flush=True)
+                return 0 if row.get('verdict') == 'ok' else (row.get('exitCode') or 1)
+        if timeout is not None and time.time() - started >= timeout:
+            return 1
+        time.sleep(2)
+
+
 def forward(args):
     p = call(PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys
 p=json.loads(base64.b64decode(sys.argv[1])); p[0]=str(remote_fleet(p[0])); r=subprocess.run(p, text=True); sys.exit(r.returncode)
@@ -1073,6 +1206,8 @@ p=json.loads(base64.b64decode(sys.argv[1])); p[0]=str(remote_fleet(p[0])); r=sub
     return p.returncode
 
 if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == 'wait-any':
+        sys.exit(wait_any_cli(sys.argv[2:]))
     rec = find(sys.argv[2]) if len(sys.argv) > 2 else None
     if not rec: sys.exit(2)
     if sys.argv[1] == 'local-id':
@@ -1080,5 +1215,7 @@ if __name__ == '__main__':
         sys.exit(0)
     if rec.get('local'): sys.exit(2)
     if sys.argv[1] == 'has': sys.exit(0)
-    if sys.argv[1] == 'wait': sys.exit(wait(rec, '--pull' in sys.argv[3:], '--quiet' in sys.argv[3:]))
+    if sys.argv[1] == 'wait':
+        extra = sys.argv[3:]
+        sys.exit(wait(rec, '--pull' in extra, '--quiet' in extra, '--wake-on-ask' in extra))
     sys.exit(forward([sys.argv[1], rec['id'], *sys.argv[3:]]))
