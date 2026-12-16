@@ -11,7 +11,7 @@ import { readPidRecord, processCommand } from '../src/pid.mjs';
 import { buildBrief, formatBriefHuman } from '../src/brief.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'fleet-codex-steer-'));
-const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS', 'FLEET_HANDOFF_REMIND_MS'];
+const envKeys = ['AGENT_FLEET_RUNS_DIR', 'FLEET_DETACHED_RUN_ID', 'FLEET_CODEX_BACKEND', 'FLEET_STEER_TEST_MODE', 'FLEET_STEER_TEST_TRACE', 'HTTPS_PROXY', 'FLEET_EXPECTED_PROXY', 'CODEX_HOME', 'FLEET_HANDOFF_ACTIVE_MS', 'FLEET_HANDOFF_REMIND_MS', 'FLEET_CODEX_MEMORIES', 'FLEET_CODEX_EFFORT'];
 const saved = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
 process.env.HTTPS_PROXY = process.env.FLEET_EXPECTED_PROXY = 'http://127.0.0.1:19876';
 const mock = join(scratch, 'codex-mock');
@@ -299,6 +299,8 @@ try {
   assert.equal(childCompletes.result.numTurns,1,'child turn is not counted as our turn');
   assert.equal(childCompletes.result.usage.total.totalTokens,17,'child tokens cannot trigger our handoff');
   assert.equal(childCompletes.result.ok,true);
+  delete process.env.FLEET_CODEX_MEMORIES;
+  delete process.env.FLEET_CODEX_EFFORT;
   const normal = await scenario('normal', { low: true });
   assert.equal(normal.result.ok, true);
   assert.equal(normal.result.backend, 'codex-app-server');
@@ -323,7 +325,17 @@ try {
     assert(args.includes('mcp_servers.node_repl.enabled=false'));
     assert(args.includes('mcp_servers.computer-use.enabled=false'));
     assert(args.includes('features.computer_use=false'));
+    assert(args.includes('memories.use_memories=false'));
+    assert(args.includes('memories.generate_memories=false'));
   }
+  assert(defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('model_reasoning_effort=medium'));
+  process.env.FLEET_CODEX_MEMORIES = '1';
+  for (const backend of [undefined, 'exec']) {
+    const optedIn = await scenario('normal', { backend });
+    assert(!optedIn.trace.find(entry => entry.args).args.some(arg => arg.startsWith('memories.')));
+    assert.equal(optedIn.record.tier, 'medium');
+  }
+  delete process.env.FLEET_CODEX_MEMORIES;
   const gui = await scenario('normal', { grant: '允许范围：可使用本机已登录 Chrome 验收页面。' });
   assert(!gui.trace.find(entry => entry.args).args.includes('mcp_servers.node_repl.enabled=false'));
   const denied = await scenario('normal', { grant: '允许范围：只读检查，不允许浏览器操作。' });
@@ -377,9 +389,9 @@ try {
     assert.equal(run.record.luna, false);
     assert.equal(run.record.sol, true);
     const start = run.trace.find(entry => entry.method === 'thread/start');
-    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, undefined); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'high'); }
+    if (start) { assert.equal(familyOf(start.params.model), 'sol'); assert.equal(start.params.serviceTier, undefined); assert.equal(run.trace.find(entry => entry.method === 'turn/start').params.effort, 'medium'); }
     const exec = run.trace.find(entry => entry.args?.[0] === 'exec');
-    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=high')); assert(!exec.args.includes('service_tier="priority"')); }
+    if (exec) { assert(exec.args.some(arg => familyOf(arg) === 'sol')); assert(exec.args.includes('model_reasoning_effort=medium')); assert(!exec.args.includes('service_tier="priority"')); }
   }
   const lunaNoFast = await scenario('normal', { luna: true, noFast: true, low: true });
   assert.equal('serviceTier' in lunaNoFast.trace.find(entry => entry.method === 'thread/start').params, false);
@@ -423,7 +435,7 @@ try {
   const steer = steered.trace.find(entry => entry.method === 'turn/steer');
   assert.equal(steer.params.threadId, 'thread-one');
   assert.equal(steer.params.expectedTurnId, 'turn-one');
-  assert.equal(steer.params.input[0].text, '只写到 3 并停止');
+  assert.match(steer.params.input[0].text, /^【途中纠偏，不重启】[^\n]*\n只写到 3 并停止$/);
   assert.equal(steered.result.steerCount, 1);
   assert.equal(steered.result.numTurns, 1);
   assert.equal(steered.result.resumeCount, 0);
@@ -444,7 +456,7 @@ try {
   assert(raceArchives[0].idx > secondStartIdx, '线程只能在下一轮插话完成后归档');
   assert.equal(raceComplete.trace.filter(entry => entry.method === 'thread/unarchive').length, 0);
   assert.equal(raceComplete.trace.filter(entry => entry.args?.[0] === 'exec').length, 0);
-  assert.match(readFileSync(raceComplete.result.resultPath, 'utf8'), /收到插话：回合边界插话/);
+  assert.match(readFileSync(raceComplete.result.resultPath, 'utf8'), /收到插话：【途中纠偏，不重启】[^\n]*\n回合边界插话/);
   assert.equal(buildBrief(raceComplete.result).verdict, 'ok');
 
   for (const mode of ['reject', 'refused-steer', 'reject-turn-failed', 'crash', 'crash-empty']) {
@@ -473,7 +485,7 @@ try {
     assert.equal(deferred.result.numTurns, 2);
     assert.equal(deferred.result.resumeCount, 1);
     assert(!deferred.trace.some(entry => entry.signal === 'SIGINT' && entry.backend === 'exec'), 'exec 插话不杀进程');
-    assert.deepEqual(deferred.trace.filter(entry => entry.prompt).map(entry => entry.prompt).slice(1), ['回合结束后收到我']);
+    assert.match(deferred.trace.filter(entry => entry.prompt).at(-1).prompt, /^【途中纠偏，不重启】[^\n]*\n回合结束后收到我$/);
     assert.equal(buildBrief(deferred.result).verdict, 'ok');
   }
   const missingResume = await scenario('reject-missing', { backend: 'exec', waitFor: 'execReady', say: '旧线程不见也要执行这句' });
@@ -558,7 +570,7 @@ try {
   assert.equal(review.result.backend, 'codex-app-server');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.sandbox, 'danger-full-access');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.approvalPolicy, 'never');
-  assert.match(review.trace.find(entry => entry.method === 'turn/start').params.input[0].text, /自己的.*mktemp -d/);
+  assert.match(review.trace.find(entry => entry.method === 'turn/start').params.input[0].text, /临时文件仅写本单指定目录/);
   const reviewSol = await scenario('normal', { review: true, sol: true });
   assert.equal(familyOf(reviewSol.result.model), 'sol');
   const reviewExec = await scenario('normal', { review: true, backend: 'exec' });

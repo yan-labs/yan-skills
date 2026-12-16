@@ -177,9 +177,9 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
     const empty = join(temp, 'empty'); mkdirSync(empty);
     const r = spawnSync(script, ['new', 'r2-safe', '--to', 'gpt', '--auth', 'local-commit', '--goal', '安全检查', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 't'], { encoding: 'utf8', env, cwd: empty });
     assert.equal(r.status, 0, r.stderr);
-    const ops = r.stdout.match(/细则见 (\S+operations\.md)/)?.[1];
+    const ops = r.stdout.match(/先读 (\S+operations\.md)/)?.[1];
     assert.ok(ops?.startsWith('/') && existsSync(ops), `必读入口须为可读绝对路径：${ops}`);
-    for (const token of ['safe-grep/redact', '不动他人改动与进程', '共享工作树，改前核对 git status', '禁 pkill/killall', 'pgrep -fl', 'kill <PID>', '/tmp/r2-safe/']) {
+    for (const token of ['共享工作树改前核对 git status', '/tmp/r2-safe/']) {
       assert.ok(r.stdout.includes(token), `brief 缺安全动作：${token}`);
     }
     const { SCOPE_LOCK } = await import('../src/scope.mjs');
@@ -195,11 +195,14 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
   await test('R2-3', '生产单带完整回退判据 8/8', () => {
     const r = go(['new', 'r2-prod', '--to', 'gpt', '--auth', 'deploy-prod', '--project', proj, '--deploy-target', 'p1', '--goal', '发布', '--dry-run']);
     assert.equal(r.status, 0, r.stderr);
-    for (const token of ['冒烟失败须复测一次', '确认来自新实例', '且高于基线', '滚动期零星报错不计入', '样本不足', '超时无答复', '开关回 0%', '受控数据操作']) {
-      assert.ok(r.stdout.includes(token), `生产回退判据缺失：${token}`);
+    const ops = r.stdout.match(/先读 (\S+operations\.md)/)?.[1];
+    const discipline = r.stdout.match(/止损见同目录 (\S+\.md)/)?.[1];
+    assert.ok(ops && discipline && existsSync(resolve(ops, '..', discipline)), '回退原文路径可读');
+    assert.match(r.stdout, /受控数据/);
+    const rules = readFileSync(resolve(ops, '..', discipline), 'utf8');
+    for (const token of ['冒烟失败复测一次', '确认来自新 Pod', '且高于基线', '样本不足', '超时无答复', '开关回 0%']) {
+      assert.ok(rules.includes(token), `生产回退判据缺失：${token}`);
     }
-    const discipline = r.stdout.match(/原文见 `([^`]+dispatch-discipline\.md)`/)?.[1];
-    assert.ok(discipline && existsSync(discipline), '回退原文路径可读');
   });
   await test('R2-4', '三小时巡检扣除 park：有效等待不催停，过期等待提示活跃 3.3h', async () => {
     const dir = process.env.AGENT_FLEET_RUNS_DIR;
@@ -225,8 +228,8 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
     assert.deepEqual(reviewConclusion('## 结论\n不可放行（必修 2 项）。'), { blockers: 2, verdict: 'fail' });
     const r = go(['new', 'r2-review', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '独立复核', '--dry-run']);
     assert.equal(r.status, 0, r.stderr);
-    for (const token of ['可放行 / 不可放行', '现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步', '安全点：无进行中的外部写入', '巡检换班，快照在 ', 'r2-review.checkpoint.md']) {
-      assert.ok(r.stdout.includes(token), `换班/复核约定缺失：${token}`);
+    for (const token of ['可放行 / 不可放行', '现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步', '安全点：无进行中的外部写入', '巡检换班，快照在 ']) {
+      assert.ok((r.stdout + readFileSync(join(root, 'skill/references/operations.md'), 'utf8')).includes(token), `换班/复核约定缺失：${token}`);
     }
   });
   await test('R2-6', '调遣令摘要保留原因栏例外与精确到期时间，过期行隐藏', () => {

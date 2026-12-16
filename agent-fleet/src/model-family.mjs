@@ -14,8 +14,26 @@ export function latestModel(models, family) {
 export function codexFamily({ sol, luna }) {
   return sol || luna ? 'sol' : 'astra';
 }
-export function codexEffort(family, { low, high, xhigh }) {
-  return xhigh ? 'xhigh' : high ? 'high' : low ? 'low' : process.env.FLEET_CODEX_EFFORT || 'high';
+export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'persistent'];
+export const CODEX_MAX_ERROR = '--max 仅用于原 Luna，Luna 已停派；GPT 默认 medium，可显式选择 --low/--medium/--high/--xhigh/--persistent。';
+export const PERSISTENT_HINT = '提示：--persistent 请核对 brief 中可自动执行的 VERIFY 终点与时间预算。';
+
+export function codexEffort(family, flags = {}) {
+  const selected = CODEX_EFFORTS.filter(effort => flags[effort]);
+  if (selected.length + Number(Boolean(flags.max)) > 1) {
+    throw new Error('推理档位参数不能同用。');
+  }
+  if (flags.max) throw new Error(CODEX_MAX_ERROR);
+  if (selected[0] === 'persistent' && family !== 'astra') {
+    throw new Error('--persistent 仅支持 Astra。');
+  }
+  if (selected.length) return selected[0];
+  const configured = process.env.FLEET_CODEX_EFFORT?.trim();
+  if (!configured) return 'medium';
+  if (!CODEX_EFFORTS.slice(0, -1).includes(configured)) {
+    throw new Error('FLEET_CODEX_EFFORT 仅支持 low、medium、high、xhigh；persistent 须显式传参。');
+  }
+  return configured;
 }
 export function resolveCodexModel(family, { cachePath = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json'), log = console.error } = {}) {
   const effectiveFamily = family === 'luna' ? 'sol' : family;

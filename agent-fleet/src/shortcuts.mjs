@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { CODEX_EFFORTS } from './model-family.mjs';
 
 export const MODEL_ALIASES = Object.freeze({
   copy: 'agy',
@@ -13,7 +14,7 @@ export const MODEL_ALIASES = Object.freeze({
   fable: 'claude-fable',
 });
 
-const BOOLEAN_FLAGS = new Set(['force', 'any', 'local', 'follow', 'pending', 'quiet', 'verbose', 'low', 'high', 'xhigh', 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-ambition', 'no-subagents', 'subagents', 'agent-mode', 'handoff', 'detach', 'attach', 'no-wait', 'wake-on-ask', 'wait', 'help']);
+const BOOLEAN_FLAGS = new Set(['force', 'any', 'local', 'follow', 'pending', 'quiet', 'verbose', ...CODEX_EFFORTS, 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'review', 'json', 'full', 'expect-changes', 'judge', 'no-voice', 'no-continue', 'no-ambition', 'no-subagents', 'subagents', 'agent-mode', 'handoff', 'detach', 'attach', 'no-wait', 'wake-on-ask', 'wait', 'help']);
 
 export function splitShortArgs(argv) {
   const positionals = [];

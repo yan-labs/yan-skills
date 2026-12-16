@@ -262,14 +262,14 @@ assert.equal(state(lunaContinuedId).sol, true);
 assert.equal(state(lunaContinuedId).serviceTier, null);
 const lunaArgs = readFileSync(lunaArgsPath, 'utf8').trim().split('\n');
 assert(lunaArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && !lunaArgs.includes('service_tier="priority"') && !lunaArgs.includes('model_reasoning_effort=max'));
-assert(lunaArgs.includes('model_reasoning_effort=high'), 'Sol（含退场 Luna 映射）默认使用 high 思考力度');
-assert.equal(state(lunaContinuedId).tier, 'high');
-// 验证默认思考力度：Sol 默认 high，Astra 默认 high；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
+assert(lunaArgs.includes('model_reasoning_effort=medium'), 'Sol（含退场 Luna 映射）默认使用 medium 思考力度');
+assert.equal(state(lunaContinuedId).tier, 'medium');
+// 验证默认思考力度：Sol 与 Astra 默认 medium；支持 --low/--high/--xhigh 与 FLEET_CODEX_EFFORT 覆盖
 const solDefaultArgs = join(scratch, 'sol-default-args');
 const solDefaultId = await launch('code', { FLEET_TEST_ARGS: solDefaultArgs }, ['--sol', '--no-continue']);
 assert.equal((await waitForResult(solDefaultId)).code, 0);
-assert.equal(state(solDefaultId).tier, 'high');
-assert(readFileSync(solDefaultArgs, 'utf8').includes('model_reasoning_effort=high'));
+assert.equal(state(solDefaultId).tier, 'medium');
+assert(readFileSync(solDefaultArgs, 'utf8').includes('model_reasoning_effort=medium'));
 const solLowArgs = join(scratch, 'sol-low-args');
 const solLowId = await launch('code', { FLEET_TEST_ARGS: solLowArgs }, ['--sol', '--low', '--no-continue']);
 assert.equal((await waitForResult(solLowId)).code, 0);
@@ -290,10 +290,10 @@ const previewGpt = await cliRun(['gpt', 'stub brief', '--cwd', scratch, '--no-co
 assert.equal(previewGpt.code, 0, previewGpt.stderr);
 const astraDefaultId = previewGpt.stdout.match(/runId: (.+)/)[1];
 assert.equal((await waitForResult(astraDefaultId)).code, 0);
-assert.equal(state(astraDefaultId).tier, 'high');
+assert.equal(state(astraDefaultId).tier, 'medium');
 assert.match(state(astraDefaultId).model, /^gpt-[\d.]+-astra$/);
 assert.equal(state(astraDefaultId).astra, true);
-assert(readFileSync(astraDefaultArgs, 'utf8').includes('model_reasoning_effort=high'));
+assert(readFileSync(astraDefaultArgs, 'utf8').includes('model_reasoning_effort=medium'));
 assert.equal((await cliRun(['code', 'x', '--luna', '--max'])).code, 1);
 assert.equal((await cliRun(['code', 'x', '--luna', '--astra'])).code, 1);
 const noFastId = await launch('code', { FLEET_TEST_SESSION:'no-fast-thread' }, ['--sol','--no-fast']);

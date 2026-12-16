@@ -16,20 +16,14 @@ description: >-
 
 ## Launching a Codex Sub-Agent
 
-1. **Pick effort + sandbox from context** — never call `AskUserQuestion` before launching unless the user explicitly asks to be prompted:
-   - **Model**: default is `sol` (configured in `~/.codex/config.toml`; check CLI with `codex --version`). Pass `-m` only when the user names another model in the current request.
-   - **Reasoning effort**: `medium` by default; `low` for single-file edits with clear boundaries. **Never escalate to `high`/`xhigh` on your own**; use them only on the user's explicit request.
-   - **Sandbox**: `read-only` unless the task clearly needs edits (`workspace-write`) or network (`danger-full-access`). Standing authorization exists on this machine for `--full-auto` and `--sandbox danger-full-access` — never ask permission for a sandbox flag, just pick what the task needs and disclose it in the launch line.
-   - **No artificial caps**: set no turn, context, or time cap unless the user states one explicitly (`AGENTS.md §3`).
-   - **Prompt caching**: cached input is 90% off for 24h — reuse the same prompt prefix across workers when possible.
+1. **Pick the sandbox from the task**. Use `read-only` for inspection, `workspace-write` for edits, and broader access only when the task requires it and the existing authorization covers it. Use the installed config defaults for native CLI. Model and effort guidance lives in [Codex dispatch](../agent-fleet/skill/references/codex-coding.md) and `~/.agent-fleet/dispatch-order.md`.
 2. **Write non-trivial prompts to a temp file** and pipe via stdin so quoting never breaks. Always pass `--skip-git-repo-check`, put flags between `exec` and `resume` when resuming, and append `2>/dev/null` by default to suppress stderr thinking noise (drop `2>/dev/null` when debugging failures):
    ```bash
    cat /tmp/codex-prompt-<tag>.md | codex exec --skip-git-repo-check \
-     --config model_reasoning_effort="medium" \
      --sandbox read-only \
      -C <workdir> 2>/dev/null
    ```
-3. **Launch with `run_in_background: true`**, record shell id + short tag (e.g. `codex-review`), and report in one line naming tag, effort, and sandbox (e.g. `Launched Codex worker codex-review (medium effort, read-only) in background.`).
+3. **Launch with `run_in_background: true`**, record shell id + short tag (e.g. `codex-review`), and report in one line naming tag, effort, and sandbox (e.g. `Launched Codex worker codex-review (read-only) in background.`).
 
 ## Checking Results & Resuming
 

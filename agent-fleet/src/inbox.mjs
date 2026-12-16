@@ -153,7 +153,7 @@ export function claimMail(runId, onEntry, getRecords = records, alive = isLiveRe
       continue;
     }
     onEntry({type:'say', text: (sameRun ? '本棒' : '旧棒 ' + row.runId) + ' 的持久消息。先运行 fleet mailbox ack ' + row.id +
-      ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at});
+      ' 登记收件。涉及外部动作先核对远端回执，保持原授权和验收门禁。\n' + row.text, at:row.at, askId:row.askId});
   }
   return { skippedPending };
 }
@@ -225,6 +225,7 @@ export function parseInboxLine(line) {
   return {
     type: obj.type,
     ...(obj.type === 'ask' ? { id: obj.id, runId: obj.runId, kind: obj.kind } : {}),
+    ...(obj.type === 'say' && typeof obj.askId === 'string' ? { askId: obj.askId } : {}),
     text: typeof obj.text === 'string' ? obj.text : '',
     at: typeof obj.at === 'string' ? obj.at : null,
     ...(Number.isFinite(grace) ? { grace } : {}),

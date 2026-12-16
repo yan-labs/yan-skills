@@ -10,7 +10,7 @@ import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { pendingFor, createPendingReader, repliedAskIds, reviewRecords as requestRecords } from '../src/requests.mjs';
-import { codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
+import { CODEX_EFFORTS, CODEX_MAX_ERROR, PERSISTENT_HINT, codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
 import { pushPrHead, currentRun, writeYield, ask, startBackground, stopJobsForRun, listOrphanJobs, watchBinding, watchRequest } from '../src/yield.mjs';
 import { adopt } from '../src/manager-guard.mjs';
 // agent-fleet CLI 入口。
@@ -68,7 +68,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet copy|grok|bulk|gpt|openai <brief文件或文本> [--low|--high|--xhigh] [--cwd dir] [--verbose]
   fleet gemini-app <brief> --cwd dir --model carbon --name name --report path
   fleet grok-cli <brief文件或文本> [--review] [--cwd dir] [--model id] [--name name] [--report path] [--no-subagents|--subagents]
-  fleet code <brief文件或文本> [--low|--high|--xhigh] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
+  fleet code <brief文件或文本> [--low|--medium|--high|--xhigh|--persistent] [--sol|--astra] [--fast|--no-fast] [--review] [--no-continue] [--cwd dir]
   fleet haiku|sonnet|opus <brief.md|文本>   # Claude 官方端点，走每月 API 赠送额度
   fleet judge <state文件> <questions文件> [--json]
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
@@ -111,7 +111,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等到终态；--wake-on-ask 改为终态或未答 ask 即返回（fleet-go 不带 --no-wait 时会加上）。--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
-code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --sol/--astra/--fast/--no-fast 或 fleet gpt 时走 Codex。
+code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --sol/--astra/--medium/--persistent/--fast/--no-fast 或 fleet gpt 时走 Codex。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -526,6 +526,9 @@ async function cmdResume(argv) {
     if (!flags['no-wait']) process.exitCode = await waitDetached(id, { originalOutput: true, quiet: Boolean(flags.quiet) });
     return;
   }
+  if ((flags.medium || flags.persistent) && !isCodexModel(rec.model)) {
+    throw new Error('--medium 和 --persistent 仅用于 Codex。');
+  }
   if (rec.model?.startsWith('grok-cli:')) {
     if (!rec.sessionId) throw new Error('Grok CLI 没有 sessionId，暂不支持 fleet resume。');
     if ((!rec.finished && isRecordedProcessAlive(rec.pid, rec.command)) || (rec.childPid && isRecordedProcessAlive(rec.childPid, rec.childCommand))) {
@@ -563,7 +566,7 @@ async function cmdResume(argv) {
     const extra = typeof flags.prompt === 'string' ? flags.prompt : positionals.slice(1).join(' ').trim();
     const args = ['code', extra || defaultCodexResumePrompt,
       '--resume-session', sessionId, '--resumed-from', runId, '--cwd', cwd];
-    if (flags.max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
+    if (flags.max) throw new Error(CODEX_MAX_ERROR);
     const rawFamily = rec.astra || familyOf(rec.model) === 'astra' ? 'astra'
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : 'sol';
@@ -573,7 +576,9 @@ async function cmdResume(argv) {
     // 续跑保持记录的实际服务档，不因模型升档改变。
     const resumeFast = rec.serviceTier === 'priority';
     args.push(resumeFast ? '--fast' : '--no-fast');
-    const selectedEffort = flags.low ? 'low' : flags.high ? 'high' : flags.xhigh ? 'xhigh' : rec.low || rec.tier === 'low' ? 'low' : rec.high || rec.tier === 'high' ? 'high' : rec.xhigh || rec.tier === 'xhigh' ? 'xhigh' : null;
+    const selectedEffort = CODEX_EFFORTS.find(effort => flags[effort])
+      ?? CODEX_EFFORTS.find(effort => rec[effort] || rec.tier === effort);
+    if (selectedEffort === 'persistent' && resumeFamily !== 'astra') throw new Error('--persistent 仅支持 Astra。');
     if (selectedEffort) args.push('--' + selectedEffort);
     if (rec.review || flags.review) args.push('--review');
     const name = flags.name ?? rec.name;
@@ -801,7 +806,7 @@ async function enterAttachedSlot(options) {
 
 function hasCodexCodeFlags(flags) {
   return Boolean(
-    flags.sol || flags.luna || flags.astra
+    flags.sol || flags.luna || flags.astra || flags.medium || flags.persistent
     || flags.fast || flags['no-fast'] || flags.max
     || flags.workspace === 'gcp' || flags['resume-session'],
   );
@@ -900,7 +905,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   }
   // Store only the operator's text, without the injected ambition block or a supervisor retry.
   const resumeInstruction = flags.prompt === undefined && originalPrompt !== defaultCodexResumePrompt ? originalPrompt : null;
-  const result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: sourceCwd, low: Boolean(flags.low), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+  const result = await runCode({ handoff: Boolean(flags.handoff), prompt, resumeInstruction, briefPath: source && existsSync(source) ? resolvePath(source) : null, cwd: sourceCwd, low: Boolean(flags.low), medium: Boolean(flags.medium), high: Boolean(flags.high), xhigh: Boolean(flags.xhigh), persistent: Boolean(flags.persistent), max: Boolean(flags.max), sol: Boolean(flags.sol), luna: Boolean(flags.luna), astra: Boolean(flags.astra), fast: flags.fast ? true : undefined, noFast: Boolean(flags['no-fast']), review: Boolean(flags.review), noContinue: Boolean(flags['no-continue']), reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   await printRunResult(result, outputOptions(flags));
   process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
 }
@@ -992,11 +997,17 @@ async function main() {
     if (rest.includes('--fast') && !['code', 'gpt'].includes(command)) throw new Error('--fast 仅用于 fleet code。');
     if (rest.includes('--no-fast') && !['code', 'gpt'].includes(command)) throw new Error('--no-fast 仅用于 fleet code。');
     if (rest.includes('--fast') && rest.includes('--no-fast')) throw new Error('--fast 和 --no-fast 不能同用。');
-    if (rest.includes('--low') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
-    if (rest.includes('--high') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
-    if (['--low', '--high', '--xhigh', '--max'].filter(flag => rest.includes(flag)).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
-    if (rest.includes('--max')) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
-    if (rest.includes('--xhigh') && !['code', 'gpt'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于 fleet code|copy|bulk。');
+    if (rest.includes('--low') && !['code', 'gpt', 'resume'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
+    if (rest.includes('--high') && !['code', 'gpt', 'resume'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
+    const hasCodexEffort = rest.includes('--medium') || rest.includes('--persistent');
+    if (hasCodexEffort && !['code', 'gpt', 'resume'].includes(command)) {
+      throw new Error('--medium 和 --persistent 仅用于 Codex。');
+    }
+    if ([...CODEX_EFFORTS, 'max'].filter(effort => rest.includes(`--${effort}`)).length > 1) {
+      throw new Error('推理档位参数不能同用。');
+    }
+    if (rest.includes('--max')) throw new Error(CODEX_MAX_ERROR);
+    if (rest.includes('--xhigh') && !['code', 'gpt', 'resume'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--xhigh 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--luna')) {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');
     }
@@ -1017,6 +1028,7 @@ async function main() {
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
       const isCodeCmd = ['code', 'gpt'].includes(command);
       const codeRoute = isCodeCmd ? resolveCodeRoute(flags, { forceCodex: command === 'gpt' }) : null;
+      if (codeRoute?.effort === 'persistent') console.error(PERSISTENT_HINT);
       const retiredCodexFlag = isCodeCmd && codeRoute?.kind === 'codex' && flags.luna;
       if (retiredCodexFlag && !flags.attach) {
         if (flags.luna) console.error('提示：已停派 Luna，改用 Sol。');

@@ -208,7 +208,7 @@ try {
   const isolated = { ...process.env, HOME: join(scratch, 'review-home') };
   spawnSync(join(root, 'bin/fleet-go'), ['new', 'alpha', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gpt', '--goal', '原单', '--no-launch', '--no-lint'], { encoding: 'utf8', env: isolated, input: '' });
   const review = spawnSync(join(root, 'bin/fleet-go'), ['new', 'ledger-chk', '--on', 'local', '--local-reason', 'test fixture', '--to', 'gemini', '--type', 'copy', '--for', 'alpha', '--level', '3', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: isolated, input: '' });
-  assert(review.status === 0 && review.stdout.includes('只读复核写 可放行 / 不可放行') && review.stdout.includes('复核核完全部范围再下结论') && !review.stdout.includes('LEDGER: blockers=<n>'), '--for 的 brief 带自然复核提示且不强加 LEDGER 尾注');
+  assert(review.status === 0 && review.stdout.includes('归类：Gemini 只读复核') && review.stdout.includes('可放行 / 不可放行（注明必修数）') && review.stdout.includes('references/operations.md') && !review.stdout.includes('LEDGER: blockers=<n>'), '--for 的 brief 带自然复核提示且不强加 LEDGER 尾注');
   const badLevel = spawnSync(join(root, 'bin/fleet-go'), ['new', 'x', '--to', 'gpt', '--level', '7', '--goal', '目标', '--dry-run', '--no-lint'], { encoding: 'utf8', env: process.env, input: '' });
   assert(badLevel.status !== 0 && /L1.L4/.test(badLevel.stderr), '难度档非法时报错');
 

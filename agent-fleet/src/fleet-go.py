@@ -84,6 +84,8 @@ PITFALLS = ['node-proxy', 'zsh', 'pnpm-entry', 'local-preview', 'playwright-clea
 
 EARLY_RULE = "你是这单的负责人，自己掌握全局；可以把边界清晰的子步骤交给更便宜的 agent，并消化、验证它们的结果，最终给出真正的结论作为你的最终答案。"
 GUIDE_REF = 'references/operations.md'
+GPT_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'persistent')
+PERSISTENT_HINT = '提示：--persistent 请核对 brief 中可自动执行的 VERIFY 终点与时间预算。'
 
 
 def skill_ref_path(rel, location='local'):
@@ -168,7 +170,17 @@ PREFLOW_STEPS = (
 )
 
 
-def inspect_preflow(text):
+VERIFY_SECTION = re.compile(r'完成标准|验证|VERIFY|验收', re.I)
+VERIFY_COMMAND = re.compile(
+    r'\b(?:pnpm|npm|yarn|node|python3?|pytest|go|cargo|git|curl|make|fleet(?:-go)?|EXPLAIN)\s+\S+', re.I)
+VERIFY_ASSERTION = re.compile(
+    r'\bassert\w*\s*\(\s*\S|退出(?:码)?\s*(?:[0-9]|非零)'
+    r'|(?:必须|应|预期)(?:等于|包含|返回|拦截|拒绝|失败)\s*[^\s。；，、]|\d{3}\b', re.I)
+VERIFY_NEGATIVE = re.compile(
+    r'必须失败|(?:应|预期|必须)(?:拦截|拒绝|失败)|非零|non.?zero|must fail|rejects', re.I)
+
+
+def inspect_preflow(text, *, require_verify=False):
     """检测派单方正文是否具备必走四步（需求分析、拆解、抽象、许愿目标）；忽略代码围栏与空标题。"""
     lines = str(text or '').splitlines()
     fenced = False
@@ -184,6 +196,7 @@ def inspect_preflow(text):
         if m:
             headings.append((idx, len(m.group(1)), m.group(2).strip()))
     present_set = set()
+    verify_present = False
     for pos, (start_idx, level, title) in enumerate(headings):
         end_idx = len(lines)
         for next_idx, next_level, _ in headings[pos + 1:]:
@@ -192,17 +205,23 @@ def inspect_preflow(text):
                 break
         inner_fenced = False
         has_content = False
+        verification_lines = []
         for raw in lines[start_idx + 1:end_idx]:
-            s = raw.strip()
-            if re.match(r'^(?:```|~~~)', s):
+            line = raw.strip()
+            if re.match(r'^(?:```|~~~)', line):
                 inner_fenced = not inner_fenced
                 continue
-            if not s:
-                continue
-            if not inner_fenced and re.match(r'^#{1,6}[ \t]+', s):
+            if not line or re.match(r'^#{1,6}[ \t]+', line):
                 continue
             has_content = True
-            break
+            if not inner_fenced or VERIFY_COMMAND.search(line) or VERIFY_ASSERTION.search(line):
+                verification_lines.append(line)
+        if VERIFY_SECTION.search(title):
+            verification = '\n'.join(verification_lines)
+            verify_present |= bool(
+                (VERIFY_COMMAND.search(verification) or VERIFY_ASSERTION.search(verification))
+                and VERIFY_NEGATIVE.search(verification)
+            )
         if not has_content:
             continue
         for key, _, pattern in PREFLOW_STEPS:
@@ -215,7 +234,13 @@ def inspect_preflow(text):
         'label': '前置流程：全' if not missing else '前置流程：缺',
         'present': present,
         'missing': missing,
+        'verify_missing': require_verify and not verify_present,
     }
+
+
+def verify_hint_required(action, auth):
+    return bool(set(parse_actions(action)) & {'实现', '改代码', '本地提交', '部署', '发布'}) or bool(
+        set(auth) & {'local-commit', 'deploy-test', 'deploy-prod'} and not is_readonly_action(action))
 
 
 def format_preflow_checklist(info):
@@ -631,48 +656,32 @@ COMPACT_AUTH_RE = re.compile(
 def auth_block(name, values=None):
     vals = dict(values or {})
     task = vals.get('NAME', '')
-    checkpoint = vals.get('CHECKPOINT', '')
     merge_branch = vals.get('MERGE_BRANCH', '')
     has_project_write = vals.get('HAS_PROJECT_WRITE', False)
-    location = vals.get('LOCATION', 'local')
-    discipline_ref = vals.get('DISCIPLINE_REF') or skill_ref_path('references/dispatch-discipline.md', location)
-    ro_targets = f'本单报告、交接文件 `{checkpoint}` 与 `/tmp/{task}/`' if checkpoint else f'本单报告、交接文件与 `/tmp/{task}/`'
-    if name == 'review':
-        return f'只读授权（`review`）：项目文件保持原样；允许联网、运行测试脚本和读取已授权数据，仅可写{ro_targets}；禁 git 写入、部署、付费或任何远程写入。'
-    if name == 'readonly-web':
-        return f'只读授权（`readonly-web`）：项目文件保持原样；允许联网、运行测试脚本和读取已授权数据，仅可写{ro_targets}；禁 git 写入、部署、付费或任何远程写入。'
+    ro_targets = '本单报告、换班检查点与临时目录'
+    if name in READONLY_AUTH:
+        return f'只读授权（`{name}`）：可联网、测试、读取授权数据，仅可写{ro_targets}。禁 git 写入、部署、付费及远程写入。'
     if name == 'local':
         return (
-            '本地开发授权（`local`）：允许在指定工作区修改文件、构建与预览，以及按正文提供方式在目标设备执行命令与修改文件；'
-            '本单不做 git 提交，不含 git 提交/推送、部署与线上写入；付费须另行授权。'
+            '本地开发授权（`local`）：可按正文在指定设备与工作区编辑、构建和预览。'
+            '本单不做 git 提交、推送、部署、线上写入或付费。'
         )
     if name == 'local-commit':
         return (
-            '本地开发授权（`local-commit`）：允许在指定工作区修改文件、构建与预览，按正文提供方式在目标设备执行命令与修改文件，'
-            '并允许在本地分支提交（仅授权分支；授权含提交，列出本地提交哈希）；'
-            '推送、合入环境分支、部署与线上写入未另授权则不做；付费须另行授权。'
+            '本地开发授权（`local-commit`）：按正文在指定设备与工作区编辑、构建、预览，可在授权分支本地提交并报告哈希。'
+            '推送、合入环境分支、部署、线上写入和付费须另有授权。'
         )
     if name == 'deploy-test':
+        base = ('测试环境部署授权（`deploy-test`）：可编辑、提交、推功能分支。仅部署登记目标并回读，'
+                '用受管 TEST 身份和数据，可编辑保存。禁生产、预发及直接推环境分支。')
         if merge_branch:
-            return (
-                f'测试环境部署授权（`deploy-test`，已含本地编辑/提交/推功能分支）：\n'
-                f'1. 允许：把正文指定候选版本发布到下方「部署目标」一行给出的那一个登记目标并回读；'
-                f'功能分支开 PR（base 是 `{merge_branch}`），用 `fleet-go merge-test-pr {task} <PR 号> --head <候选提交完整 SHA>` 合并，'
-                f'再触发团队流水线部署 `{merge_branch}` 的分支头（不直接运行 `gh pr merge`；子模块加 `--repo <owner/repo>`）。\n'
-                f'2. 身份与数据：按项目受管配置用 TEST 身份连 TEST 数据，可用测试账号编辑保存，凭据不进对话/日志/报告。\n'
-                f'3. 不含：生产与预发、「部署目标」之外的任何机器和环境（正文别处环境不构成授权）、合入 `{merge_branch}` 之外的任何环境分支；直接推送任何环境分支（含 `{merge_branch}`）；本地构建直发和其他不经团队流水线的部署。'
-            )
-        return (
-            f'测试环境部署授权（`deploy-test`，已含本地编辑/提交/推功能分支）：\n'
-            f'1. 允许：把正文指定候选版本部署到下方「部署目标」一行给出的那一个登记目标并回读。\n'
-            f'2. 身份与数据：按项目受管配置用 TEST 身份连 TEST 数据，可用测试账号编辑保存，凭据不进对话/日志/报告。\n'
-            f'3. 不含：生产与预发；「部署目标」之外的任何机器和环境（正文别处环境不构成授权）；合入环境分支；覆盖共享 TEST 上他人正在运行的版本（共享 TEST 仅按「合入测试分支后走流水线」发布）。'
-        )
+            return (base + f'仅可向 `{merge_branch}` 开 PR，用 `fleet-go merge-test-pr {task} <PR> --head <完整SHA>`'
+                    f'合并后走团队流水线发分支头（子模块加 `--repo <owner/repo>`），禁直发及直接 `gh pr merge`。')
+        return base + '禁合入环境分支或覆盖共享 TEST 他人版本。共享 TEST 仅按合测试分支并走流水线发布。'
     if name == 'deploy-prod':
         return (
-            '发布全流程授权（`deploy-prod`，已含本地编辑与提交）：允许针对正文指定服务与环境完成本地提交、推送分支/开 PR、按项目规则合入环境分支并推送、走团队流水线发布、调整正文指定的开关与受控数据操作并完成回读；不含未提及项目或数据迁移。\n'
-            f'止损闸门（原文见 `{discipline_ref}`）：阈值仅触发复核不自动回退；先做四步判断（证据/是否本次改动造成/代价与风险/结论）发 `fleet signal --kind challenge` 并 `fleet park --until reply --timeout 10m`（超时无答复：归因本次改动且回退代价小于风险才回退，判断不清不回退继续观察，持续恶化除外）。'
-            '紧急才先止损（开关回 0% 或回退并回读，后补四步）：5m 内 5xx+超时（不含 499）≥2% 且 ≥30 且确认来自新实例、核心接口 P95 超可用线（默认 3s 且高于基线）连续 5m、核心冒烟/真实用户路径/付费失败（冒烟失败须复测一次排脚本/网络/旧实例退出 502）、崩溃循环或确证数据/误删/配额/权限错。滚动期零星报错不计入；基线取发版前稳态 ≥2h，低样本/零分母记「样本不足」。'
+            '发布全流程授权（`deploy-prod`）：限正文服务和环境。可编辑、提交、推分支开 PR、按规则合并、'
+            '走团队流水线，改指定开关及受控数据并回读。禁迁移。止损见同目录 dispatch-discipline.md。'
         )
     if name == 'paid':
         base = '付费验证授权（`paid`）：允许当前目标必需的付费调用或验证（优先复用已有结果，失败先查因再换策），严守正文预算上限；不含充值、购买订阅或变更套餐。'
@@ -682,38 +691,25 @@ def auth_block(name, values=None):
     raise ValueError('未知授权块：' + name)
 
 
-def brief_rule_line(name='', *, checkpoint='', orchestrator=False, is_review=False,
+def brief_rule_line(name='', *, orchestrator=False, is_review=False,
                     readonly_review_hint=False, worktree_note='', shared_tree=False, location='local'):
-    guide_ref = skill_ref_path(GUIDE_REF, location)
-    role = '可派清晰子步骤并负责验收收尾' if orchestrator else '禁转派'
-    shared = '（当前为共享工作树，改前核对 git status）' if shared_tree else ''
-    tmp_dir = f'/tmp/{name}/' if name else '/tmp/<单名>/'
+    role = '可派子步骤并负责验收' if orchestrator else '禁转派'
+    verdict = '完成/部分完成/受阻/需裁定'
     if is_review:
-        verdict = (
-            '## 结论首行：完成/部分完成/受阻/需裁定；只读复核写 可放行 / 不可放行（后者注明必修项数）；'
-            '复核核完全部范围再下结论，避免过度优化、过度防御、过多门槛，往前推进，出问题就地修继续走，'
-            '每条必修写影响 + 发生频率，只拦现实会发生的问题，仅罕见条件才出现的问题另列「记录不修」，没有新的现实会发生的问题就放行'
-        )
+        verdict = '可放行 / 不可放行（注明必修数）'
     elif readonly_review_hint:
-        verdict = (
-            '## 结论首行：完成/部分完成/受阻/需裁定（若本单为复核写 可放行 / 不可放行，后者注明必修项数，'
-            '每条必修写影响 + 发生频率，只拦现实会发生的问题，罕见条件另列「记录不修」）'
-        )
-    else:
-        verdict = '## 结论首行：完成/部分完成/受阻/需裁定'
-    cp = checkpoint or '<报告去.md>.checkpoint.md'
-    handoff = (
-        f'换班把五标题交接单（现状与证据、已定决策、坑与勿重做、剩余目标、下一步；确认无进行中外部写入另行写「安全点：无进行中的外部写入」）'
-        f'写入检查点，并在报告结论首行写「巡检换班，快照在 {cp}」后结束本轮'
-    )
-    wt = f'；{worktree_note}' if worktree_note else ''
-    return (
-        f'{role}；用户无法动手（缺登录先自动脚本处理，不推用户操作）；'
-        f'硬边界：密钥不进输出（读配置用 safe-grep/redact），不动他人改动与进程{shared}，'
-        f'禁 pkill/killall 按模式杀进程（先 pgrep -fl 再 kill <PID>），临时文件只放 {tmp_dir} 收尾清目录与本单进程；'
-        f'等待>2m 先做独立事再 fleet park（禁 sleep 轮询），硬伤暂停风险动作发 fleet signal --kind challenge；'
-        f'{verdict}；{handoff}{wt}；细则见 {guide_ref}'
-    )
+        verdict += '（正式复核：可放行 / 不可放行）'
+    parts = [f'{role}，用户无法动手。', f'## 结论：{verdict}。']
+    if shared_tree:
+        parts.append('共享工作树改前核对 git status。')
+    if worktree_note:
+        parts.append(worktree_note + '。')
+    tmp_dir = f'/tmp/{name}/' if name else '/tmp/<单名>/'
+    parts.append(f'临时文件仅放 {tmp_dir}。')
+    installed = Path.home() / '.agents/skills/agent-fleet' / GUIDE_REF
+    guide = f'~/.agents/skills/agent-fleet/{GUIDE_REF}' if installed.is_file() else skill_ref_path(GUIDE_REF, location)
+    parts.append(f'先读 {guide}。')
+    return ''.join(parts)
 
 
 def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_target=None,
@@ -738,7 +734,7 @@ def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_
     values['PUSH_NOTE'] = push_note
     readonly_review_hint = (not is_review) and ('review' in effective_auth)
     rule_line = brief_rule_line(
-        name=name, checkpoint=checkpoint, orchestrator=orchestrator,
+        name=name, orchestrator=orchestrator,
         is_review=is_review, readonly_review_hint=readonly_review_hint,
         worktree_note=worktree_note, shared_tree=shared_tree, location=location,
     )
@@ -753,7 +749,7 @@ def stage_brief_text(name, location='local'):
         readme_ref = mini.remote_path(readme_ref)
     return (
         f'## 前端单：只产出 brief\n'
-        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 10–100 倍、默认 100 倍，先查实基线数字及出处）按正文六段写到 `/tmp/{name}/brief.md`'
+        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 10–100 倍、默认 100 倍，先查实基线数字及出处）按该规范的正文四块写到 `/tmp/{name}/brief.md`'
         f'（规则见 `{discipline_ref}`，选人见 `{readme_ref}`，先查自明性），'
         f'用 `fleet-go new <名> --body /tmp/{name}/brief.md --brief-from {name} --dry-run` 预览并把命令、执行档位、理由、建议风险档与待裁定事项写进报告；'
         f'无法写文件或跑命令时把 brief 正文完整放进报告「brief 正文」节并注明待派单方预览。'
@@ -1397,17 +1393,17 @@ def gpt_tier(meta):
 
 def resolve_gpt_options(*, sol=False, luna=False, astra=False,
                         fast=False, no_fast=False, review=False, low=False, high=False,
-                        xhigh=False, max=False, base_tier='astra', base_fast=None,
+                        xhigh=False, max=False, medium=False, persistent=False, base_tier='astra', base_fast=None,
                         base_no_fast=False, notify=True):
     """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Astra（停派 Luna），仅显式 --fast 开启 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
     if sum([bool(sol), bool(luna), bool(astra)]) > 1:
         raise ValueError('--sol、--luna 和 --astra 不能同用。')
-    if sum([bool(low), bool(high), bool(xhigh), bool(max)]) > 1:
-        raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
+    if sum(map(bool, (low, medium, high, xhigh, persistent, max))) > 1:
+        raise ValueError('推理档位参数不能同用。')
     if max:
-        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。')
+        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 默认 medium，可显式选择 --low/--medium/--high/--xhigh/--persistent。')
     upgraded_from = None
     if astra:
         tier = 'astra'
@@ -1426,6 +1422,8 @@ def resolve_gpt_options(*, sol=False, luna=False, astra=False,
             upgraded_from = base_tier
             if notify:
                 print(f'提示：旧单档位 {RETIRED_GPT_TIERS[base_tier]} 已停派，自动升为 Sol。', file=sys.stderr)
+    if persistent and tier != 'astra':
+        raise ValueError('--persistent 仅支持 Astra。')
     if no_fast:
         eff_fast, eff_no_fast = False, True
     elif fast:
@@ -1570,7 +1568,7 @@ def command(meta):
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
     if to == 'gpt':
         args.append({'sol': '--sol', 'astra': '--astra'}[gpt_tier(meta)])
-    options = ['review', 'low', 'high', 'xhigh', 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
+    options = ['review', *GPT_EFFORTS, 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
             args.append('--' + option)
@@ -1628,7 +1626,7 @@ def launch(meta, resume_id=None):
         cmd = ['fleet', 'resume', resume_id, f'接着做。先读取最新任务说明 {brief}，核对已完成工作与在途操作，保留原授权、拒绝和停止决定。']
         if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1': cmd.append('--no-wait')
         if os.environ.get('FLEET_WAIT_QUIET') == '1': cmd.append('--quiet')
-        for level in ('low', 'high', 'xhigh'):
+        for level in (GPT_EFFORTS if meta['to'] == 'gpt' else ('low', 'high', 'xhigh')):
             if meta.get(level): cmd.append('--' + level)
         if wake_on_ask(meta): cmd.append('--wake-on-ask')
     else:
@@ -1953,7 +1951,8 @@ def refresh_body(path, meta, text):
     meta['body'], meta['body_text'] = str(body_path), body
     sync_meta_action(meta, text, effective_action)
     store_grants(meta, effective_action)
-    refreshed_preflow = inspect_preflow(body)
+    refreshed_preflow = inspect_preflow(body, require_verify=bool(meta.get('persistent')) or verify_hint_required(effective_action, meta.get('auth', ())))
+    meta['verify_missing'] = refreshed_preflow['verify_missing']
     meta['preflow'], meta['preflow_missing'] = refreshed_preflow['label'], refreshed_preflow['missing']
     path.write_text(text)
     print(f'已按 {body_path} 更新 brief 正文（修订块保留）：{path}', flush=True)
@@ -1964,18 +1963,34 @@ def ensure_principles(text, *, name='', report=None, location='local'):
     """relaunch/amend 重派时，缺执行共识的旧 brief 补上；已有则原样返回。"""
     if GUIDE_REF in text or 'references/operations.md' in text or '动手前先按工程共识想清楚' in text or '## 思维准则（每单首要' in text:
         return text
-    checkpoint = str(Path(report).with_suffix('.checkpoint.md')) if report else ''
     lines = text.splitlines(keepends=True)
-    return ''.join(lines[:2]) + brief_rule_line(name=name, checkpoint=checkpoint, location=location) + '\n' + ''.join(lines[2:])
+    return ''.join(lines[:2]) + brief_rule_line(name=name, location=location) + '\n' + ''.join(lines[2:])
 
 
-def collect_context_pointers(body, project, explicit_skills):
+ENTRY_SECTION = re.compile(r'^##?\s*入口\s*[:：]?\s*\n(.*?)(?=^##?\s|\Z)', re.M | re.S)
+CONTEXT_TOPICS = {
+    '.rankup/infra/alerts.md': re.compile(r'告警|\b(?:alert|alerts|issue)\b', re.I),
+    '.rankup/infra/dev-workflow.md': re.compile(
+        r'发布|部署|合并|合入|预发|灰度|发版|流水线|实现|改代码|本地提交|开发|修复|\b(?:PR|worktree|staging|TEST|deploy|release)\b', re.I),
+    '.rankup/decisions.md': re.compile(r'决策|裁定|授权先例|DEC-\d+', re.I),
+    'rankup': re.compile(r'resume|rankup|\bSEO\b|建站|接力|接班|项目记忆', re.I),
+}
+
+
+def collect_context_pointers(body, project, explicit_skills, *, action='', goal='', codex=False, worktree=False, local_cwd=True):
     """收集项目与全局 context-map 指针（只放路径，不全文硬塞）。"""
     pointers = []
+    topic_text = '\n'.join(filter(None, (action, goal, ENTRY_SECTION.sub('', body))))
     repo_path = entry_repo(body)
     repo_dir = Path(repo_path).expanduser().resolve() if repo_path else None
+    autoloaded = None
     if repo_dir:
-        for candidate in (repo_dir / 'AGENTS.md', repo_dir / 'CLAUDE.md', repo_dir / 'README.md'):
+        agents = repo_dir / 'AGENTS.md'
+        # An explicit repo in the brief need not be the runner's cwd.
+        if (codex and (worktree or (local_cwd and Path.cwd().resolve().is_relative_to(repo_dir)))
+                and not (repo_dir / 'AGENTS.override.md').is_file()):
+            autoloaded = agents.resolve()
+        for candidate in (agents, repo_dir / 'CLAUDE.md', repo_dir / 'README.md'):
             if candidate.is_file():
                 pointers.append(candidate)
     if project:
@@ -1983,13 +1998,16 @@ def collect_context_pointers(body, project, explicit_skills):
             project / '.agent-fleet/handbook.md',
             project / '.agent-fleet/README.md',
             project / '.rankup/INDEX.md',
-            project / '.rankup/decisions.md',
-            project / '.rankup/README.md',
         ):
             if candidate.is_file():
                 pointers.append(candidate)
     mapped_skills = []
-    if project and (project / '.rankup').is_dir() and (Path.home() / '.agents/skills/rankup/SKILL.md').is_file():
+    if project:
+        for rel, topic in CONTEXT_TOPICS.items():
+            if rel != 'rankup' and topic.search(topic_text) and (project / rel).is_file():
+                pointers.append(project / rel)
+    if (project and (project / '.rankup').is_dir() and CONTEXT_TOPICS['rankup'].search(topic_text)
+            and (Path.home() / '.agents/skills/rankup/SKILL.md').is_file()):
         mapped_skills.append('rankup')
     # 全局 ~/.agent-fleet/context-map.json（按规则匹配仓库/项目/正文）
     global_map = Path.home() / '.agent-fleet/context-map.json'
@@ -2022,10 +2040,15 @@ def collect_context_pointers(body, project, explicit_skills):
                 for k in ('skills', 'documents')
             ):
                 raise ValueError(f'{context_map.name} 的 skills 和 documents 必须是字符串数组')
-            mapped_skills.extend(mapping.get('skills', []))
+            mapped_skills.extend(skill for skill in mapping.get('skills', [])
+                                 if skill != 'rankup' or CONTEXT_TOPICS['rankup'].search(topic_text))
+            topics = {(project / rel).resolve(): topic for rel, topic in CONTEXT_TOPICS.items() if rel != 'rankup'}
             for doc in mapping.get('documents', []):
                 candidate = Path(doc).expanduser()
-                candidate = (candidate if candidate.is_absolute() else project / candidate).resolve()
+                candidate = candidate if candidate.is_absolute() else project / candidate
+                topic = topics.get(candidate.resolve())
+                if topic and not topic.search(topic_text):
+                    continue
                 if not candidate.is_file():
                     raise ValueError('找不到项目文档：' + str(candidate))
                 pointers.append(candidate)
@@ -2037,7 +2060,12 @@ def collect_context_pointers(body, project, explicit_skills):
         if not candidate.is_file():
             raise ValueError('找不到 Skill：' + str(candidate))
         pointers.append(candidate)
-    return list(dict.fromkeys(pointers))
+    unique = {}
+    for pointer in pointers:
+        resolved = pointer.resolve()
+        if resolved != autoloaded:
+            unique.setdefault(resolved, pointer)
+    return list(unique.values())
 
 
 def project_root(path):
@@ -2350,7 +2378,7 @@ def scene_default(scenes, field):
 
 
 def entry_repo(text):
-    entry_match = re.search(r'^##?\s*入口\s*[:：]?\s*\n(.*?)(?=^##?\s|\Z)', text, re.M | re.S)
+    entry_match = ENTRY_SECTION.search(text)
     entry = entry_match.group(1) if entry_match else ''
     match = re.search(r'^[ \t]*(?:[-*][ \t]*)?仓库[ \t]*[:：][ \t]*([^\s，,；;（(]+)', entry, re.M)
     if not match:
@@ -2436,7 +2464,7 @@ def previous_run(candidates, meta, path, root):
     return None
 
 
-def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, model=None, no_wait=False, new_session=False):
+def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, model=None, no_wait=False, new_session=False, *, medium=False, persistent=False):
     """复用既有 brief 元信息启动；amend 重启与独立 relaunch 共用此入口。"""
     if mini.on_mini() and (on is None or (on == 'local' and not (local_reason or '').strip())):
         if on is None:
@@ -2574,6 +2602,9 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         raise ValueError('--no-fast 仅用于 --to gpt。')
     if max and target != 'gpt':
         raise ValueError('--max 仅用于 --to gpt。')
+    if (medium or persistent) and target != 'gpt':
+        raise ValueError('--medium 和 --persistent 仅用于 --to gpt。')
+    effort_flags = dict(low=low, medium=medium, high=high, xhigh=xhigh, persistent=persistent, max=max)
     if (low or high or xhigh) and target not in ('gpt', 'gemini'):
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
     if model and target not in ('grok', 'gemini', 'gemini-app'):
@@ -2584,7 +2615,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             sol=sol, luna=luna, astra=astra,
             fast=fast, no_fast=no_fast, review=meta.get('review', False),
-            low=low, high=high, xhigh=xhigh, max=max,
+            **effort_flags,
             base_tier=raw_gpt_tier(meta) if meta['to'] == 'gpt' else 'astra',
             base_fast=bool(meta.get('fast')) if meta['to'] == 'gpt' else None,
             base_no_fast=bool(meta.get('no-fast')) if meta['to'] == 'gpt' else False,
@@ -2593,6 +2624,9 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         selected, eff_fast, eff_no_fast = None, False, False
         if sum([low, high, xhigh, max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
+    carry_persistent = target == 'gpt' and old_to == 'gpt' and meta.get('persistent') and not any(effort_flags.values())
+    if carry_persistent and selected != 'astra':
+        raise ValueError('原单使用 --persistent，改用 Sol 时请显式选择 --medium、--low、--high 或 --xhigh。')
     text = ensure_principles(dispatch_lessons(text), name=name, report=meta.get('report'), location=on or meta.get('on') or 'mini')
     if on != 'local' and not mini.available():
         hint = fix_hint(
@@ -2641,7 +2675,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
-                                 ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
+                                 ('medium', ['gpt']), ('persistent', ['gpt']), ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
                 meta.pop(option, None)
@@ -2680,24 +2714,14 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         )
         meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
         meta['max'] = False
-    if low:
-        meta['low'] = True
-        meta['high'] = meta['xhigh'] = meta['max'] = False
-    if high:
-        meta['low'] = False
-        meta['high'] = True
-        meta['xhigh'] = False
-        meta['max'] = False
-    if xhigh:
-        meta['low'] = False
-        meta['high'] = False
-        meta['xhigh'] = True
-        meta['max'] = False
-    if max:
-        meta['low'] = False
-        meta['high'] = False
-        meta['xhigh'] = False
-        meta['max'] = True
+    if any(effort_flags.values()):
+        meta.update(effort_flags)
+    if target != 'gpt':
+        for level in ('medium', 'persistent'):
+            meta.pop(level, None)
+    elif meta.get('persistent'):
+        meta['verify_missing'] = inspect_preflow(meta.get('body_text', ''), require_verify=True)['verify_missing']
+        print(PERSISTENT_HINT, file=sys.stderr)
     if target == 'gemini' and not via_gateway(target, eff_model) and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
         meta['xhigh'] = True
     if target == 'jev' and not meta.get('questions'):
@@ -3114,20 +3138,25 @@ def amend(args):
                 p.write_bytes(content)
             print('重派前置失败，已恢复修订前的 brief 和元数据。', file=sys.stderr)
             raise
-    has_option_change = bool(args.sol or args.luna or args.astra or args.fast or args.no_fast or args.low or args.high or args.xhigh or args.max)
+    effort_flags = {level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')}
+    has_option_change = any((args.sol, args.luna, args.astra, args.fast, args.no_fast, *effort_flags.values()))
     needs_gpt_upgrade = meta['to'] == 'gpt' and raw_gpt_tier(meta) in RETIRED_GPT_TIERS
     if has_option_change or needs_gpt_upgrade:
         if (args.sol or args.luna or args.astra or args.fast or args.no_fast or args.max) and meta['to'] != 'gpt':
             raise ValueError('--sol、--luna、--astra、--fast、--no-fast 和 --max 仅用于 --to gpt。')
+        if (args.medium or args.persistent) and meta['to'] != 'gpt':
+            raise ValueError('--medium 和 --persistent 仅用于 --to gpt。')
         if (args.low or args.high or args.xhigh) and meta['to'] not in ('gpt', 'gemini'):
             raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
         if meta['to'] == 'gpt':
             selected, eff_fast, eff_no_fast = resolve_gpt_options(
                 sol=args.sol, luna=args.luna, astra=args.astra,
                 fast=args.fast, no_fast=args.no_fast, review=meta.get('review', False),
-                low=args.low, high=args.high, xhigh=args.xhigh, max=args.max,
+                **effort_flags,
                 base_tier=raw_gpt_tier(meta), base_fast=bool(meta.get('fast')), base_no_fast=bool(meta.get('no-fast')),
             )
+            if selected != 'astra' and meta.get('persistent') and not any(effort_flags.values()):
+                raise ValueError('原单使用 --persistent，改用 Sol 时请显式选择其他推理档。')
             meta['tier'] = selected
             meta['sol'], meta['luna'], meta['astra'] = (
                 selected == 'sol', False, selected == 'astra'
@@ -3136,24 +3165,8 @@ def amend(args):
             meta['max'] = False
         elif sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-        if args.low:
-            meta['low'] = True
-            meta['high'] = meta['xhigh'] = meta['max'] = False
-        if args.high:
-            meta['low'] = False
-            meta['high'] = True
-            meta['xhigh'] = False
-            meta['max'] = False
-        if args.xhigh:
-            meta['low'] = False
-            meta['high'] = False
-            meta['xhigh'] = True
-            meta['max'] = False
-        if args.max:
-            meta['low'] = False
-            meta['high'] = False
-            meta['xhigh'] = False
-            meta['max'] = True
+        if any(effort_flags.values()):
+            meta.update(effort_flags)
     if args.on is not None:
         meta['on'] = args.on
     if meta['to'] == 'gpt' and meta.get('tier') not in ('sol', 'astra'):
@@ -4148,7 +4161,7 @@ def review_context(args, info):
         lines.append('- 前几轮复审：无，这是第一轮。')
     lines.extend('- ' + line for line in info['lines'] if line.startswith(('降级', '与原单')))
     lines.append('')
-    lines.append('原则：往前推进，出问题就地修继续走；避免过度优化、过度防御、过多门槛，不加监控、自动回退、自动暂停、层层门槛，不一出问题就回退重写重验。')
+    lines.append('原则：只拦现实会发生的问题。往前推进，出问题就地修继续走；避免过度优化、过度防御、过多门槛，不加监控、自动回退、自动暂停、层层门槛，不一出问题就回退重写重验。')
     lines.append('复审不只判可放行或不可放行，还要给指导：每条必修项写清根因、修复方向和下一轮具体怎么改（改哪里、改成什么样、怎么验证），让执行者一次修对，不用再来回试。')
     if info['escalated']:
         lines.append(f'这张单已经返修 {routing.ESCALATE_AFTER} 轮以上还没过：不要再只列问题，直接给出完整的修复方案，写到执行者照着做就能过的程度。')
@@ -4242,6 +4255,7 @@ def new(args, prepare=False):
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
     for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
+                             ('medium', ['gpt']), ('persistent', ['gpt']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
                              ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
                              ('fast', ['gpt']), ('no_fast', ['gpt']),
@@ -4275,6 +4289,8 @@ def new(args, prepare=False):
             setattr(args, key, False)
         if cand.get('flag'):
             setattr(args, cand['flag'], True)
+        if args.to != 'gpt':
+            args.medium = args.persistent = False
         if args.to == 'gpt':
             if prev_to != 'gpt':
                 args.low = args.high = args.xhigh = False
@@ -4295,22 +4311,24 @@ def new(args, prepare=False):
         preview_tier, preview_fast = 'sol', False
     original = ', '.join(
         [preview_tier]
-        + [f'--{k.replace("_", "-")}' for k in ('sol', 'astra', 'luna', 'fast', 'no_fast', 'low', 'high', 'xhigh', 'max')
+        + [f'--{k.replace("_", "-")}' for k in ('sol', 'astra', 'luna', 'fast', 'no_fast', *GPT_EFFORTS, 'max')
            if (preview_fast if k == 'fast' else getattr(args, k))]
     )
     fallback = dispatch_gate(args, 'order', lambda: quota_fallback(args.to, args.review, original))
     if fallback:
         args.to = 'openai'
-        for key in ('sol', 'astra', 'luna', 'fast', 'no_fast', 'low', 'high', 'xhigh', 'max'):
+        for key in ('sol', 'astra', 'luna', 'fast', 'no_fast', *GPT_EFFORTS, 'max'):
             setattr(args, key, False)
     deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order, model=args.model))
     if args.to == 'gpt':
         gpt_selected, eff_fast, eff_no_fast = resolve_gpt_options(
             sol=args.sol, luna=args.luna, astra=args.astra,
             fast=args.fast, no_fast=args.no_fast, review=args.review,
-            low=args.low, high=args.high, xhigh=args.xhigh, max=args.max,
+            **{level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')},
             base_tier=scene_tier or 'astra',
         )
+        if args.persistent:
+            print(PERSISTENT_HINT, file=sys.stderr)
         args.sol = gpt_selected == 'sol'
         args.luna = False
         args.astra = gpt_selected == 'astra'
@@ -4428,7 +4446,8 @@ def new(args, prepare=False):
         parts.append(body.strip())
     if rework and not inherited_body:
         parts.append(rework_context(rework))
-    pointers = collect_context_pointers(body, project, args.skill)
+    pointers = collect_context_pointers(body, project, args.skill, action=action, goal=args.goal,
+                                        codex=args.to == 'gpt', worktree=args.worktree is not None, local_cwd=args.on == 'local')
     if pointers:
         parts.append('## 开工前先看\n' + '\n'.join('- ' + str(p) for p in pointers))
     if args.make:
@@ -4509,7 +4528,7 @@ def new(args, prepare=False):
     workspace = 'local'
     parameter_paths = [*(mini.expand_path(p) for p in (args.read or [])), *explicit_writes]
     explicit_agent_project = bool(args.project and args.to == 'gemini' and not via_gateway(args.to, args.model) and args.type not in ('copy', 'translation') and not args.bulk)
-    preflow = inspect_preflow(body)
+    preflow = inspect_preflow(body, require_verify=args.persistent or verify_hint_required(actions, auth))
     temporary_cwd = repository_free(text, set(parse_actions(actions))) and not repo and not explicit_agent_project
     task_id = getattr(args, 'task_id', None) or (retry or {}).get('task_id') or inherited_task_id or f"task-{day.replace('-', '')}-{args.name}-{uuid.uuid4().hex[:8]}"
     candidate_sha = getattr(args, 'candidate_sha', None) or (retry or {}).get('candidate_sha')
@@ -4527,11 +4546,11 @@ def new(args, prepare=False):
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': deploy_target, 'configured_auth': list(auth), 'configured_deploy_target': deploy_target,
             'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions), 'last_action': normalize_action_value(actions),
-            'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'high': args.high,
+            'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'medium': args.medium, 'high': args.high, 'persistent': args.persistent,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
-            'preflow': preflow['label'], 'preflow_missing': preflow['missing'],
+            'preflow': preflow['label'], 'preflow_missing': preflow['missing'], 'verify_missing': preflow['verify_missing'],
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID、前置流程状态；relaunch/amend 沿用 meta，不另存。
             'parameterPaths': parameter_paths,
             'paths': list(dict.fromkeys([*parameter_paths, *([repo] if repo else []), *report_writes(entry_writes, report)])),
@@ -4563,6 +4582,8 @@ def new(args, prepare=False):
             print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)
         if preflow['missing']:
             print(format_preflow_hint(preflow), file=sys.stderr)
+        if preflow['verify_missing']:
+            print('提示：正文 VERIFY 缺可执行命令或断言及必须失败的反例（不拦截）。', file=sys.stderr)
         if args.no_ambition:
             print('提示：--no-ambition 已取消豁免，仅保留为兼容参数；仍拼入许愿块并检查前置四步。', file=sys.stderr)
         if temporary_cwd:
@@ -4595,7 +4616,7 @@ def new(args, prepare=False):
             script = (f"import {{codexEffort, resolveCodexModel}} from '{resolver}';"
                       "const [family, flags] = process.argv.slice(1);"
                       "console.log(resolveCodexModel(family), '/ effort', codexEffort(family, JSON.parse(flags)));")
-            flags = {key: meta.get(key, False) for key in ('low', 'high', 'xhigh')}
+            flags = {key: meta.get(key, False) for key in GPT_EFFORTS}
             actual = subprocess.check_output(['node', '--input-type=module', '-e', script, meta['tier'], json.dumps(flags)], text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
         if meta.get('desktop_snapshot'):
@@ -4837,7 +4858,7 @@ def build_parser():
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--model')
     p.add_argument('--make', choices=['image', 'video'])
-    for option in ['review', 'low', 'high', 'xhigh', 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'subagents', 'bulk', 'expect-changes']:
+    for option in ['review', *GPT_EFFORTS, 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'subagents', 'bulk', 'expect-changes']:
         p.add_argument('--' + option, action='store_true')
     for option in ['why', 'goal', 'body', 'budget', 'forbid', 'pitfalls', 'report', 'after', 'environment', 'question']:
         p.add_argument('--' + option)
@@ -4891,6 +4912,8 @@ def build_parser():
     p.add_argument('--low', action='store_true', help='后续重派使用 low 推理')
     p.add_argument('--high', action='store_true', help='后续重派使用 high 推理')
     p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（Gemini agy 默认 xhigh）')
+    p.add_argument('--medium', action='store_true', help='GPT 使用 medium 推理')
+    p.add_argument('--persistent', action='store_true', help='Astra 持久推理，仅用于有自动验收终点的任务')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
     group = p.add_mutually_exclusive_group()
     group.add_argument('--say', action='store_true')
@@ -4922,6 +4945,8 @@ def build_parser():
     p.add_argument('--low', action='store_true', help='GPT/Gemini 任务使用 low 推理')
     p.add_argument('--high', action='store_true', help='GPT/Gemini 任务使用 high 推理')
     p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（Gemini agy 默认 xhigh）')
+    p.add_argument('--medium', action='store_true', help='GPT 使用 medium 推理')
+    p.add_argument('--persistent', action='store_true', help='Astra 持久推理，仅用于有自动验收终点的任务')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
     p.add_argument('--fast', action='store_true', help='GPT 任务开启 fast（默认普通模式）')
     p.add_argument('--no-fast', action='store_true', help='GPT 任务关闭 fast')
@@ -5261,7 +5286,7 @@ def main():
     elif args.action == 'merge-test-pr':
         merge_test_pr(args)
     elif args.action == 'relaunch':
-        relaunch(args.name, args.to, args.tier, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, model=args.model, no_wait=getattr(args, 'no_wait', False), new_session=args.new_session)
+        relaunch(args.name, args.to, args.tier, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, model=args.model, no_wait=getattr(args, 'no_wait', False), new_session=args.new_session, medium=args.medium, persistent=args.persistent)
     elif args.action == 'order':
         order.main(args)
     elif args.action == 'review':

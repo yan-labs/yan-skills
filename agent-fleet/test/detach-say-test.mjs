@@ -54,7 +54,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
  } else if(q.method==='turn/steer') {
   const text = q.params.input[0].text;
   reply(text);
-  if (text.startsWith('park for child ')) cli('park','--until','run:'+text.slice('park for child '.length),'--say','子任务完成后收尾');
+  const child = text.match(/(?:^|\\n)park for child (\\S+)$/);
+  if (child) cli('park','--until','run:'+child[1],'--say','子任务完成后收尾');
   send({id:q.id,result:{}});
   send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'完成'}}});
   send({method:'turn/completed',params:{turn:{id:'turn-test',status:'completed'}}});
@@ -97,8 +98,8 @@ try {
   await checkFinished(outer);
   await checkFinished(nested);
   const trace = readFileSync(env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
-  assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '修订后的具体要求'));
-  assert(trace.some(q => q.method === 'turn/steer' && q.params.input[0].text === '嵌套任务要求'));
+  assert(trace.some(q => q.method === 'turn/steer' && /^【途中纠偏，不重启】[^\n]*\n修订后的具体要求$/.test(q.params.input[0].text)));
+  assert(trace.some(q => q.method === 'turn/steer' && /^【途中纠偏，不重启】[^\n]*\n嵌套任务要求$/.test(q.params.input[0].text)));
   // Use the real supervisor, queue and say command while the mock model is parked.
   const local = { FLEET_SLOT_CAPACITY:'1', FLEET_TEST_CLI:cli };
   run(['code','park fixture','--sol','--cwd',scratch,'--name','parked','--no-wait'],local);
@@ -125,7 +126,7 @@ try {
   assert.equal(await waitResult,0,'wait returns success only after say and terminal completion');
   assert.equal((waitOutput.match(/【待答复 ask】/g)||[]).length,1,'ask printed once');
   const wakeTrace = readFileSync(env.TRACE,'utf8').trim().split('\n').map(JSON.parse);
-  assert(wakeTrace.some(q => q.method === 'turn/start' && q.params.threadId === 'thread-test' && /答复.*收到/.test(q.params.input[0].text)));
+  assert(wakeTrace.some(q => q.method === 'turn/start' && q.params.threadId === 'thread-test' && /答复：[^\n]*(?:\n)?收到，按原方案继续/.test(q.params.input[0].text)));
   assert(!wakeTrace.some(q => q.method === 'turn/steer' && /收到，按原方案继续/.test(q.params.input[0].text)),'park 答复不可 steer 已完成的 turn');
   // A real child ask must reach the parent's model, which replies to that exact child.
   for (const parkedParent of [false, true]) {

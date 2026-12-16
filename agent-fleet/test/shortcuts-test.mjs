@@ -52,7 +52,7 @@ try {
   assert(splitShortArgs(['--review', brief]).positionals[0] === brief, '布尔选项在 brief 前也能解析');
   assert(splitShortArgs(['--sol', '--astra', '--fast', '--no-fast', brief]).positionals[0] === brief, 'sol/astra 与 no-fast 不吞掉正文');
   assert(DEFAULT_EXECUTOR_SYSTEM_PROMPT.includes('禁止调用 Agent/Task 工具，禁止转派任务'), '默认系统提示禁止转派');
-  assert(reviewPrompt().includes('你是独立 reviewer'), 'review 模板来自唯一文档段落');
+  assert(reviewPrompt().includes('你是独立复核者'), 'review 模板来自唯一文档段落');
   const missing = await runCode({ prompt: '不发送', cwd: scratch, codexBin: join(scratch, 'missing-codex') });
   assert(!missing.ok && missing.errorObject.code === 'ENOENT', '缺少 codex 返回原始失败证据');
   const mockCodex = join(scratch, 'mock-codex');
@@ -79,7 +79,7 @@ printf 'mock codex log\n'
   assert(readFileSync(code.logPath, 'utf8').includes('mock codex log'), 'Codex stdout 写入同名 log');
   const args = readFileSync(capturedArgs, 'utf8');
   assert(!args.includes('service_tier="priority"'), 'Codex 默认不开 fast (priority)');
-  assert(args.includes('model_reasoning_effort=high') && args.includes('danger-full-access') && args.includes(scratch), 'review 默认 Astra 使用 high、全权限 sandbox 和指定 cwd');
+  assert(args.includes('model_reasoning_effort=medium') && args.includes('danger-full-access') && args.includes(scratch), 'review 默认 Astra 使用 medium、全权限 sandbox 和指定 cwd');
   const astraDefault = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex });
   assert(familyOf(astraDefault.model) === 'astra' && astraDefault.serviceTier === null, '普通任务默认 Astra 普通模式');
   const noFast = await runCode({ prompt: '检查文件', cwd: scratch, codexBin: mockCodex, noFast: true });

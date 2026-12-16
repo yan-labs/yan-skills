@@ -30,9 +30,9 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
-渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model apily-neon --xhigh|bailian-deepseek-flash|bailian-qwen4-max|agy-carbon|agy-sonnet|agy-opus`) · `--to gpt`(Astra/`--sol|--low|--high|--xhigh|--fast`) · `--to grok|openai|claude|gemini-app|jev`。
+渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model apily-neon --xhigh|bailian-deepseek-flash|bailian-qwen4-max|agy-carbon|agy-sonnet|agy-opus`) · `--to gpt`(Astra/`--sol|--low|--medium|--high|--xhigh|--persistent|--fast`) · `--to grok|openai|claude|gemini-app|jev`。
 
-正文写四步(需求分析/拆解/抽象/许愿目标+基线)+「用户无法动手」；脱敏`[REDACTED]`；`--auth review`仅控只读权限，正式复核加`--for <原单>`或`--review`；看`## 结论`首行(完成/部分完成/受阻/需裁定;复核:可放行/不可放行)。
 每轮巡检用 `fleet alerts ls` 查未关告警，优先看严重和超时未处理的单。
 
-[运维](references/operations.md) [纪律](references/dispatch-discipline.md) [Codex](references/codex-coding.md) [文案](references/copy-voice.md) [告警分诊（含复核后自动合入发布）](references/alerts-triage.md) [GPU](references/colab-gpu.md)
+brief 派前思考与正文写法见 [派单纪律](references/dispatch-discipline.md)。授权、执行和报告格式见 [运维规则](references/operations.md)。
+[Codex](references/codex-coding.md) [文案](references/copy-voice.md) [告警分诊（含复核后自动合入发布）](references/alerts-triage.md) [GPU](references/colab-gpu.md)

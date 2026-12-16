@@ -654,7 +654,7 @@ with tempfile.TemporaryDirectory() as tmp_dir:
     assert saved_meta['on'] == 'local' and saved_meta['local_reason'] == '已在 Mini 本机运行'
     # 派单不设拦截，且自动识别本机不会放宽默认授权块（仍只含 local 授权）
     preview = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env=env, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
-    assert preview.returncode == 0 and '不含 git 提交/推送、部署与线上写入' in preview.stdout, (preview.stdout, preview.stderr)
+    assert preview.returncode == 0 and '本单不做 git 提交、推送、部署、线上写入或付费' in preview.stdout, (preview.stdout, preview.stderr)
 print('PASS: mini refresh probe & auto-detect on Mini')
 
 # Bulk dry-run keeps a broken repository and continues to the next entry.

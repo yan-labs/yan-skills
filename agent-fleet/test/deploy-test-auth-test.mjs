@@ -27,11 +27,15 @@ try {
   const modes = [{}, { FLEET_STRICT: '1' }];
   const refused = (r, pattern, label) => { assert.equal(r.status, 1, label + r.stdout.slice(0, 200) + r.stderr); assert.match(r.stderr, pattern, label); assert.equal(r.stdout, '', label + '：被拦时不输出 brief'); };
 
-  test('deploy-test 生成结构化三条授权和一行登记的部署目标，不带「部署未授权」的冲突句', () => {
+  test('deploy-test 限定唯一登记目标、测试身份和共享环境权限', () => {
     for (const auth of ['deploy-test', 'local-commit,deploy-test', 'local,deploy-test']) {
       const r = preview('dt-block', { auth, target: 'gcp-test-03', body: '把候选版本部署上去，连现有 TEST 数据验证。\n' });
       assert.equal(r.status, 0, auth + r.stderr);
-      assert.match(r.stdout, /\n1\. 允许：[^\n]*下方「部署目标」一行给出的那一个登记目标[^\n]*\n2\. 身份与数据：[^\n]*TEST 身份[^\n]*\n3\. 不含：[^\n]*生产与预发[^\n]*「部署目标」之外的任何机器和环境[^\n]*覆盖共享 TEST/);
+      const grant = r.stdout.split('\n').find(line => line.startsWith('测试环境部署授权'));
+      for (const text of ['可编辑、提交、推功能分支', '仅部署登记目标并回读', '用受管 TEST 身份和数据',
+        '禁生产、预发及直接推环境分支', '禁合入环境分支或覆盖共享 TEST 他人版本', '共享 TEST 仅按合测试分支并走流水线发布']) {
+        assert.ok(grant?.includes(text), text);
+      }
       assert.match(r.stdout, /\n部署目标: gcp-test-03\n（本单唯一的部署目标，项目登记 id；GCP 测试机 03。正文别处提到的环境不构成授权）/);
       assert.equal((r.stdout.match(/^部署目标: /gm) || []).length, 1, '一单一个目标');
       assert.doesNotMatch(r.stdout, /未另授权则不做|不含 git 提交\/推送、部署与线上写入|发布全流程授权|本地开发授权（`local/, auth);
@@ -109,15 +113,16 @@ try {
       for (const [target, branch] of [['fu-test-flow', 'test'], ['bin-test-flow', 'test-oversea']]) {
         const r = preview('dt-flow', { auth: 'deploy-test', target, env, body: `候选版本经 PR 合入 ${branch} 后走流水线。\n` });
         assert.equal(r.status, 0, target + r.stderr);
-        assert.ok(r.stdout.includes('功能分支开 PR（base 是 `' + branch + '`），用 `fleet-go merge-test-pr dt-flow <PR 号> --head <候选提交完整 SHA>` 合并，再触发团队流水线部署 `' + branch + '` 的分支头'), target);
-        assert.ok(r.stdout.includes('不直接运行 `gh pr merge`'), target);
-        assert.ok(r.stdout.includes('合入 `' + branch + '` 之外的任何环境分支；直接推送任何环境分支（含 `' + branch + '`）；本地构建直发和其他不经团队流水线的部署'), target);
+        for (const text of ['仅可向 `' + branch + '` 开 PR', 'fleet-go merge-test-pr dt-flow <PR> --head <完整SHA>',
+          '走团队流水线发分支头', '禁直发及直接 `gh pr merge`', '禁生产、预发及直接推环境分支']) {
+          assert.ok(r.stdout.includes(text), target + ': ' + text);
+        }
         assert.match(r.stdout, new RegExp('\\n部署目标: ' + target + '\\n'));
         assert.doesNotMatch(r.stdout, /\{MERGE_BRANCH\}|\{NAME\}|不含：[^\n]*；合入环境分支；/, '没有未替换的占位符，也不再同时写「不含合入环境分支」');
       }
       const plain = preview('dt-noflow', { auth: 'deploy-test', target: 'fu-test', env });
       assert.equal(plain.status, 0, plain.stderr);
-      assert.match(plain.stdout, /3\. 不含：[^\n]*；合入环境分支；覆盖共享 TEST 上他人正在运行的版本/);
+      assert.match(plain.stdout, /禁合入环境分支或覆盖共享 TEST 他人版本/);
       assert.doesNotMatch(plain.stdout, /merge-test-pr|触发团队流水线/);
     }
   });
@@ -129,7 +134,7 @@ try {
     const moved = go(['amend', 'dt-merge-move', '更新测试环境', '--auth', 'deploy-test', '--deploy-target', 'bin-test-flow', '--on', 'local', '--local-reason', 'test']);
     assert.equal(moved.status, 0, moved.stderr);
     const movedText = readFileSync(join(dir, 'dt-merge-move.brief.md'), 'utf8');
-    assert.ok(movedText.includes('（base 是 `test-oversea`）') && movedText.includes('\n部署目标: bin-test-flow\n'));
+    assert.ok(movedText.includes('仅可向 `test-oversea` 开 PR') && movedText.includes('\n部署目标: bin-test-flow\n'));
     assert.doesNotMatch(movedText, /`test`|fu-test-flow/, '旧目标和旧分支不留在 brief 里');
     // 单独传 --deploy-target 不带 --auth 同样放行并更新。
     const targetOnly = go(['amend', 'dt-merge-move', '仅换目标', '--deploy-target', 'fu-test', '--on', 'local', '--local-reason', 'test']);

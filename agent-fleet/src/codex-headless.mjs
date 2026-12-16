@@ -8,7 +8,14 @@ export function codexCommandEnvironment(env = process.env) {
   return {
     env: { ...env, PATH: path, NODE_USE_ENV_PROXY: '1' },
     // Login startup can replace PATH (for example via macOS path_helper).
-    overrides: ['-c', 'allow_login_shell=false', '-c', `shell_environment_policy.set.PATH=${JSON.stringify(path)}`],
+    overrides: [
+      '-c', 'allow_login_shell=false',
+      '-c', `shell_environment_policy.set.PATH=${JSON.stringify(path)}`,
+      ...(env.FLEET_CODEX_MEMORIES === '1' ? [] : [
+        '-c', 'memories.use_memories=false',
+        '-c', 'memories.generate_memories=false',
+      ]),
+    ],
   };
 }
 

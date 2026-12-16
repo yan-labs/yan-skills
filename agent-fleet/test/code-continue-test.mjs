@@ -44,6 +44,14 @@ if (process.argv[2] === 'exec') {
   send({type:'thread.started',thread_id:'exec-thread-'+n});
   if (process.env.MODE === 'handoff-send-fail') process.exit(1);
   send({type:'turn.started'});
+  if (process.env.MODE.startsWith('persistent-')) {
+    const mode = process.env.MODE;
+    const reply = mode.endsWith('refusal') ? 'I am unable to assist with this request' : '验收结果已记录';
+    if (n === 2 && mode.endsWith('passes')) fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture');
+    fs.writeFileSync(args[args.indexOf('-o')+1], reply);
+    send({type:'turn.completed'});
+    return;
+  }
   if (process.env.MODE.startsWith('baton-zero')) {
     const mode = process.env.MODE;
     if (n === 1 && mode !== 'baton-zero-first-refusal') {
@@ -110,6 +118,13 @@ require('node:readline').createInterface({input: process.stdin}).on('line', line
   }
   setTimeout(() => {
    const mode = process.env.MODE;
+   if (mode.startsWith('persistent-')) {
+    const text = mode.endsWith('refusal') ? 'I am unable to assist with this request' : '验收结果已记录';
+    if (count === 2 && mode.endsWith('passes')) fs.writeFileSync(process.env.REPORT_FILE,'## 结论\\nV1｜已过｜fixture');
+    send({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text}}});
+    send({method:'turn/completed',params:{turn:{id,status:'completed'}}});
+    return;
+   }
    if (mode.startsWith('baton-zero')) {
     if (count === 1 && mode !== 'baton-zero-first-refusal') {
      send({method:'item/completed',params:{item:{id:'handoff-tool',type:'commandExecution',command:'fleet handoff',aggregatedOutput:'ok',exitCode:0}}});
@@ -328,6 +343,29 @@ try {
   }
   delete process.env.FLEET_CODEX_BACKEND;
   console.log('PASS - baton handoff scope, benign zero-tool recovery and refusal preservation in both backends');
+  for (const backend of ['app-server', 'exec']) {
+    process.env.FLEET_CODEX_BACKEND = backend;
+    for (const mode of ['passes', 'missing', 'refusal', 'stop', 'external', 'disabled']) {
+      const id = `persistent-${backend}-${mode}`;
+      Object.assign(process.env, { MODE: 'persistent-' + mode, FLEET_DETACHED_RUN_ID: id,
+        TRACE: join(scratch, id + '.trace'), REPORT_FILE: join(scratch, id + '.md'), YIELD_FILE: join(scratch, id + '.yield') });
+      const conclusion = mode === 'stop' ? '受阻：缺授权\n' : '';
+      const evidence = mode === 'external' ? 'V1｜外等｜CI 仍在运行' : 'V1｜未过｜fixture';
+      writeFileSync(process.env.REPORT_FILE, '## 结论\n' + conclusion + evidence);
+      const result = await runCode({ prompt: `REPORT: ${process.env.REPORT_FILE}\n## 验收\nV1 fixture｜owner：本单`,
+        reportPath: process.env.REPORT_FILE, cwd: scratch, codexBin: mock, persistent: true, noContinue: mode === 'disabled' });
+      const trace = readFileSync(process.env.TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+      const turns = trace.filter(e => backend === 'exec' ? e.args : e.method === 'turn/start');
+      const expected = ['passes', 'missing'].includes(mode) ? 2 : 1;
+      assert.equal(turns.length, expected, id);
+      assert.equal(result.continueCount, expected - 1, id);
+      if (expected === 2) assert.match(backend === 'exec' ? turns[1].prompt : turns[1].params.input[0].text, /做一次收口检查/);
+      if (mode === 'passes') assert.equal(result.acceptance.verdict, 'ok', id);
+      else assert.notEqual(result.acceptance.verdict, 'ok', id);
+    }
+  }
+  delete process.env.FLEET_CODEX_BACKEND;
+  console.log('PASS - persistent closeout stays bounded in app-server and exec');
   // Plans and handoffs continue without replies, including drift and exhausted old baton limits.
   const anchor = '原始 brief 全文\n阶段：实现，完成条件：假测试通过\n阶段：验证，完成条件：报告\n## 【修订 1】\n按序修订全文';
   process.env.REPORT_FILE = join(scratch, 'stage-report.md');
@@ -1126,7 +1164,7 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   const generatedCommitBrief = execFileSync('python3', [new URL('../src/fleet-go.py', import.meta.url).pathname,
     'new', 'continue-commit-test', '--to', 'gpt', '--on', 'local', '--local-reason', 'test fixture', '--auth', 'local-commit',
     '--goal', '修复并本地提交', '--body', '-', '--pitfalls', '', '--dry-run', '--no-lint'], { encoding: 'utf8', input: '' });
-  assert.match(generatedCommitBrief, /授权含提交，列出本地提交哈希/);
+  assert.match(generatedCommitBrief, /可在授权分支本地提交并报告哈希/);
   for (const brief of [generatedCommitBrief, `${authorizedCommit}\n模板引用：授权含提交才写哈希，否则写“本单不提交”`]) {
     assert(continuationRules(completeReport, brief).some(item => item.includes('提交哈希')));
     let payload;

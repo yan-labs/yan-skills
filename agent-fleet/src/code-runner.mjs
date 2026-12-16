@@ -176,16 +176,14 @@ export function isCompleteHandoff(text) {
   });
 }
 
-export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, high = false, xhigh = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
+export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), low = false, medium = false, high = false, xhigh = false, persistent = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
   codexBin = process.env.FLEET_CODEX_BIN || 'codex' }) {
-  if ([low, high, xhigh, max].filter(Boolean).length > 1) throw new Error('--low、--high、--xhigh 和 --max 不能同用。');
   if (fast && noFast) throw new Error('--fast 和 --no-fast 不能同用。');
   if (astra && (sol || luna)) throw new Error('--astra 不能与 --sol 或 --luna 同用。');
   if (sol && luna) throw new Error('--sol 不能与 --luna 同用。');
-  if (max) throw new Error('--max 仅用于原 Luna，Luna 已停派；GPT 请使用默认档位（Sol 默认 high、Astra 默认 high）或 --low/--high/--xhigh。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
   const family = codexFamily({ sol, luna });
-  const effort = codexEffort(family, { low, high, xhigh });
+  const effort = codexEffort(family, { low, medium, high, xhigh, persistent, max });
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
   const effectiveFast = noFast ? false : Boolean(fast);
@@ -197,12 +195,12 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const taskHeader = prompt.match(/^归类：[^\n]*/m)?.[0] || '';
   const taskGoal = prompt.match(/^## 目标\s*\n([^\n]+)/m)?.[1] || '';
   const documentTask = /文档|文案|写作|翻译|校对|review|复核|审查/i.test(taskHeader) || /^(?:写|撰写|编写|更新|修改|整理|翻译|校对|复核|审查)(?:文档|报告|文章|文案|资料|说明|代码)/.test(taskGoal);
-  const continueEnabled = !review && !documentTask && !noContinue && process.env.FLEET_NO_CONTINUE !== '1';
+  const automaticFollowUp = !noContinue && process.env.FLEET_NO_CONTINUE !== '1';
+  const continueEnabled = !persistent && !review && !documentTask && automaticFollowUp;
   // 总管守护（manager-guard.mjs）：有在途子单或未答求助时不收尾；--no-continue 与 FLEET_MANAGER_GUARD=0 关闭。
   const guardEnabled = !noContinue && process.env.FLEET_NO_CONTINUE !== '1' && process.env.FLEET_MANAGER_GUARD !== '0';
-  const waitRule = '外部等待用 fleet park --until <条件> --say <醒后首动作>（长命令用 fleet bg），禁止自行 sleep 轮询；遇方案硬伤/需裁定/需资源发 fleet signal --kind challenge|decision|resource "<说明>"。';
-  const basePrompt = review ? `${reviewPrompt()}\n\n${SCOPE_LOCK}` : `${SCOPE_LOCK}\n\n预计超过2小时且 brief 未给阶段时，第一棒先列出各阶段范围和完成条件，用 fleet plan --file <计划文件> 提交后直接继续，不等批准；阶段边界用 fleet handoff --next <第一动作> --file <五项交接单>。`;
-  const fullPrompt = handoff ? prompt : [basePrompt, ...(prompt.includes('fleet park --until') ? [] : [waitRule]), prompt].join('\n\n');
+  const basePrompt = review ? `${reviewPrompt()}\n\n${SCOPE_LOCK}` : SCOPE_LOCK;
+  const fullPrompt = handoff ? prompt : `${basePrompt}\n\n${prompt}`;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   mkdirSync(runsDir(), { recursive: true });
   const runId = process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_SLOT_RUN_ID || `${stamp}-codex`;
@@ -305,7 +303,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const metadata = { ...identity, yieldHandoffProtocol: 1, yieldHandoffClosed: false, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
-    fallbacks: [], low, high, xhigh, max: false, sol: family === 'sol', luna: false, astra: family === 'astra', noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
+    fallbacks: [], low, medium, high, xhigh, persistent, max: false, sol: family === 'sol', luna: false, astra: family === 'astra', noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
   const countedToolIds = new Set();
   let anonToolCalls = 0;
   const countToolCall = (id, isStart) => {
@@ -555,7 +553,14 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     else if (entry.type === 'say') {
       appendRevision(entry.text);
       persistStages();
-      offsetQueue.push(entry.text); schedule();
+      const wait = readYield(runId);
+      const isParkReply = wait?.type === 'park' && !wait.resolvedAt;
+      const isCorrection = !isParkReply && !entry.askId &&
+        !/^\s*(?:【途中纠偏，不重启】|(?:请|现在)?(?:重启|推翻)|(?:please )?(?:restart|start over)\b)/i.test(entry.text);
+      offsetQueue.push(isCorrection
+        ? `【途中纠偏，不重启】保留原目标和不受影响的已完成工作，只按新口径修改并重验受影响部分。\n${entry.text}`
+        : entry.text);
+      schedule();
     }
     else if (entry.type === 'ask') {
       const text = `子任务 ${entry.runId} 请求帮助（${entry.kind}）：\n${entry.text}\n请用 fleet say ${entry.runId} "<答复>" 回复。`;
@@ -925,6 +930,19 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       log(fleetEvent(FLEET_EVENTS.BLOCKED));
     }
     return missing;
+  };
+  const persistentCloseout = state => {
+    const live = liveAuth();
+    const missing = state.acceptance ? namedMissing(state)
+      : reportPath && !review ? reportContinuation(state, stages, live.brief, live.grants) : [];
+    metadata.continueRequired = missing.length > 0;
+    if (!missing.length || metadata.continueCount || stopping || refusalOrBlocker(state) || state.externalWait?.waiting) {
+      record();
+      return null;
+    }
+    metadata.continueCount++;
+    record();
+    return `做一次收口检查，核对已有验收证据和外部等待回执，补齐报告或登记确有依据的等待。发现缺口就如实写明，保留原授权和拒绝。\n${missing.map(item => `- ${item}`).join('\n')}`;
   };
   let reportRecoveryPrompt = null;
   const recoverEmptyReport = state => {
@@ -1380,6 +1398,14 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           if (syncStageProgress(stages, state).changed) persistStages();
           if (/^(?:阻塞|受阻)/.test(state.conclusion)) log(fleetEvent(FLEET_EVENTS.BLOCKED));
           checkProgress(state);
+          if (persistent) {
+            const closeout = automaticFollowUp && completed?.status === 'completed' && persistentCloseout(state);
+            const held = closeout ? null : await holdInstead();
+            nextPrompt = closeout || held?.prompt;
+            if (held?.stop || !nextPrompt) break;
+            if (!activeChild) wakePrompt = nextPrompt;
+            continue;
+          }
           const stalled = zeroToolStop(state);
           const startFreshZeroToolRetry = async () => {
             await archive();
@@ -1671,6 +1697,14 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         metadata.reportConclusion = state.conclusion;
         if (syncStageProgress(stages, state).changed) persistStages();
         checkProgress(state);
+        if (persistent) {
+          const closeout = automaticFollowUp && outcome.code === 0 && persistentCloseout(state);
+          const held = closeout ? null : await holdInstead();
+          nextPrompt = closeout || held?.prompt;
+          if (held?.stop || !nextPrompt) break;
+          session = metadata.threadId;
+          continue;
+        }
         const stalled = zeroToolStop(state);
         const startFreshExecZeroToolRetry = async () => {
           await archive();
