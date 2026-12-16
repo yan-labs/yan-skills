@@ -9,8 +9,8 @@ allowed-tools: Bash(fleet-go context*)
 ## 命令（配`run_in_background:true`，禁`&`/`nohup`）
 ```sh
 fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --body task.md --dry-run
-# 单张：去掉 --dry-run，不带 --no-wait，Bash 用 run_in_background:true。命令等到终态，或出现未答 ask 就返回并打印重挂命令。
-# 批量：每条可加 --no-wait，同一回复再挂 fleet wait --any <全部 runId>（也 run_in_background:true）；返回后处理完，重挂还没结束的。
+# 派单最后一步必挂监听（没挂＝没派完）：单张去掉 --dry-run、不带 --no-wait，Bash 用 run_in_background:true，命令本身就是监听，等到终态或未答 ask 返回并打印重挂命令。
+# 批量或用了 --no-wait：同一回复挂 fleet wait --any <全部 runId>（run_in_background:true）；返回后处理完，重挂还没结束的。
 # --body -读stdin;--auth review|readonly-web|local|local-commit|deploy-test|deploy-prod|paid;--report|--worktree|--for|--scene|--deploy-target
 fleet-go status [--all] [--json]  # fleet status --running | tail/wait <id|latest> | read <名>
 fleet say <id> "<话>" [--ask <id>] # fleet-go amend <名> "<口径>" --say
