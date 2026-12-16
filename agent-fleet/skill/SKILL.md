@@ -11,7 +11,6 @@ allowed-tools: Bash(fleet-go context*)
 fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --body task.md --dry-run
 # 派单最后一步必挂监听（没挂＝没派完）：单张去掉 --dry-run、不带 --no-wait，Bash 用 run_in_background:true，命令本身就是监听，等到终态或未答 ask 返回并打印重挂命令。
 # 批量或用了 --no-wait：同一回复挂 fleet wait --any <全部 runId>（run_in_background:true）；返回后处理完，重挂还没结束的。
-fleet-go new --batch manifest.json  # 整批共用一个监听，清单是 new 参数数组
 fleet wait --owner <会话> --follow  # 也可用 fleet wait --line <业务线>，后续派单自动纳入
 # --body -读stdin;--auth review|readonly-web|local|local-commit|deploy-test|deploy-prod|paid;--report|--worktree|--for|--scene|--deploy-target
 fleet ls [--owner <会话>] [--line <业务线>] [--disposition <处置状态>] [--sort duration]
@@ -23,6 +22,8 @@ fleet say <id> "<话>" [--ask <id>] # fleet-go amend <名> "<口径>" --say
 fleet-go relaunch <名> [--to ...] # fleet resume <id> "<补>" | new <新名> --rework-of <原单>
 fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | stop <id>
 ```
+批量派单用 `fleet-go new --batch manifest.json`。清单为 JSON 数组，每项是单张 `new` 命令的参数数组，整批共用一个监听。
+
 巡检从 `fleet ls` 开始，处理自己名下的待回复和待验收，发现他人单搁置就唤醒归属会话。派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
