@@ -19,6 +19,11 @@ func role(_ e: Element) -> String { str(e, "AXRole") }
 func id(_ e: Element) -> String { str(e, "AXIdentifier") }
 func label(_ e: Element) -> String { str(e, "AXDescription") }
 func selected(_ e: Element) -> Bool { attr(e, "AXSelected") as? Bool == true }
+func editableTextArea(_ e: Element) -> Bool {
+    guard role(e) == "AXTextArea" else { return false }
+    var settable: DarwinBoolean = false
+    return AXUIElementIsAttributeSettable(e, "AXValue" as CFString, &settable) == .success && settable.boolValue
+}
 func children(_ e: Element) -> [Element] { attr(e, "AXChildren") as? [Element] ?? [] }
 func tree(_ e: Element, _ depth: Int = 20) -> [Element] {
     guard depth > 0 else { return [] }
@@ -83,7 +88,7 @@ struct View {
     var lastSubmission: String? { headings.last { $0.hasPrefix(request.marker + "。") } }
     var busy: Bool { buttons.contains { id($0) == "stop_button" || label($0).hasPrefix("停止回答") } }
     var sheet: [Element] { nodes.filter { role($0) == "AXSheet" } }
-    var box: Element { one(nodes.filter { role($0) == "AXTextArea" }, "任务输入框") }
+    var box: Element { one(nodes.filter(editableTextArea), "任务输入框") }
     func button(_ name: String) -> Element {
         one(buttons.filter { !id($0).hasPrefix(prefix) && label($0) == name }, name)
     }
@@ -217,7 +222,10 @@ func observe() {
     check(v.sheet.isEmpty, "任务出现确认弹窗")
     if v.busy { emit(["busy": true]); return }
     guard let index = v.nodes.lastIndex(where: { role($0) == "AXHeading" && label($0).hasPrefix(request.marker + "。") }) else { fail("未找到本单回答") }
-    let body = v.nodes[(index+1)...].filter { role($0) == "AXStaticText" }.map { str($0,"AXValue") }.joined(separator:"\n")
+    // Gemini's research view exposes its Markdown answer as a read-only text area.
+    let body = v.nodes[(index+1)...].filter {
+        role($0) == "AXStaticText" || (role($0) == "AXTextArea" && !editableTextArea($0))
+    }.map { str($0,"AXValue") }.joined(separator:"\n")
     let after = View()
     guard after.selectedTask(cid) != nil else { emit(["unavailable": true]); return }
     _ = after.owned(cid)
