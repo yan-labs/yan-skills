@@ -59,7 +59,7 @@ fleet tail demo --follow
 fleet stop latest
 ```
 
-任务默认由独立监督进程承载。直接 `fleet code` 时 launcher 阻塞到终态并按 verdict 退出。`fleet-go new` / `relaunch` / `fleet resume` 不带 `--no-wait` 时会加上 `--wake-on-ask`：终态或未答 ask 即返回（已用 `fleet say --ask` 答复、等任务恢复的不返回），并打印下一步命令。`--detach` 为默认兼容别名，`--no-wait` 立即返回。关闭终端、退出会话或杀 launcher 不影响任务；命令不加 `&` / `nohup` / `disown`（Claude Code 派单写法见 [Skill](skill/SKILL.md)）。检测到父进程变化时会在 status 标 `⚠ detached-launch`（`launchDetached: true`），任务继续执行，不杀掉重派。
+任务默认由独立监督进程承载。直接 `fleet code` 时 launcher 阻塞到终态并按 verdict 退出。`fleet-go new` / `relaunch` 不带 `--no-wait` 时会加上 `--wake-on-ask`：终态或未答 ask 即返回（已用 `fleet say --ask` 答复、等任务恢复的不返回），并打印下一步命令。普通 `fleet resume` 不带 `--no-wait` 时同样在终态或未答 ask 返回；`fleet resume --handoff` 仍等到终态。自动换线和排队改道设 `FLEET_NO_WAKE_ON_ASK=1`，关闭这次提前返回，一直阻塞到新单结束。`--detach` 为默认兼容别名，`--no-wait` 立即返回。关闭终端、退出会话或杀 launcher 不影响任务；命令不加 `&` / `nohup` / `disown`（Claude Code 派单写法见 [Skill](skill/SKILL.md)）。检测到父进程变化时会在 status 标 `⚠ detached-launch`（`launchDetached: true`），任务继续执行，不杀掉重派。
 
 新会话先 `fleet status --running`，用 `fleet wait --any <id>...` 等终态或未答信号（已答复、等恢复的不立刻返回），不重派；`fleet asks --pending` 里 `status=awaiting-resume` 表示已答复、等任务恢复。`status` 默认列全部非终态及近 24 小时终态（`--name` / `--brief-path` 按目标过滤，扫描复用终态索引，上限受 `FLEET_STATUS_TIMEOUT_SECONDS` 默认 60 秒控制）。`--name` / `--report` 未传时从 brief 抬头与 `REPORT:` 提取。
 

@@ -50,7 +50,7 @@ import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
 import { runGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
-import { launchDetached, readState, resolveDetached, supervise, waitDetached, waitUntilUnansweredOrTerminal, formatDispatchWake, formatDispatchDone, reconcileDetached, detachedState } from '../src/detach.mjs';
+import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
@@ -461,18 +461,6 @@ async function cmdStop(argv) {
 
 const defaultCodexResumePrompt = '继续完成上次未完成的工作，给出最终结论。';
 
-async function finishLaunchWait(runId, { quiet = false, wakeOnAsk = false } = {}) {
-  if (!wakeOnAsk) return waitDetached(runId, { originalOutput: true, quiet });
-  const hit = await waitUntilUnansweredOrTerminal(runId);
-  if (hit.event === 'pending') {
-    process.stdout.write(formatDispatchWake(runId, hit.signals));
-    return 0;
-  }
-  const code = await waitDetached(runId, { originalOutput: true, quiet });
-  process.stdout.write(formatDispatchDone(runId));
-  return code;
-}
-
 async function cmdResume(argv) {
   const { flags, positionals } = splitShortArgs(argv);
   const spec = positionals[0];
@@ -551,7 +539,7 @@ async function cmdResume(argv) {
     }
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd: flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd(), model: `grok-cli:${model}`,
       review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, taskId: rec.taskId, briefPath: rec.briefPath, name: flags.name ?? rec.name, reportPath: flags.report ?? rec.reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
-    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: true });
+    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: wakesOnAsk(true) });
     return;
   }
   if (isCodexModel(rec.model)) {
@@ -590,7 +578,7 @@ async function cmdResume(argv) {
     const resumedModel = resolveCodexModel(resumeFamily, { log: () => {} });
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, { cwd, model: resumedModel,
       review: Boolean(rec.review || flags.review), auth: rec.auth, actions: rec.actions, taskId: rec.taskId, briefPath: rec.briefPath, name, reportPath, noWait: Boolean(flags['no-wait']), resumedFrom: runId });
-    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: true });
+    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: wakesOnAsk(true) });
     return;
   }
   if (!rec.sessionId) {
@@ -668,7 +656,7 @@ async function cmdResume(argv) {
     noWait: Boolean(flags['no-wait']),
     resumedFrom: runId,
   });
-  if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: true });
+  if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: wakesOnAsk(true) });
 }
 
 function cmdListModels(argv) {
@@ -1054,7 +1042,7 @@ async function main() {
         const runId = await launchDetached(fileURLToPath(import.meta.url), [command, ...positionals, ...launchArgs], launchOptions);
         launchAdmitted = true;
         delete process.env.FLEET_LAUNCH_META_PATH;
-        if (!flags['no-wait']) process.exitCode = await finishLaunchWait(runId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: Boolean(flags['wake-on-ask']) });
+        if (!flags['no-wait']) process.exitCode = await finishLaunchWait(runId, { quiet: Boolean(flags.quiet || flags.json), wakeOnAsk: wakesOnAsk(flags['wake-on-ask']) });
         return;
       }
     }

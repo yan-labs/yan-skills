@@ -183,6 +183,7 @@ class QueueReroute(unittest.TestCase):
         args = popen.call_args.args[0]
         self.assertEqual(args[args.index('--to') + 1], 'gemini')
         self.assertIn('--keep-brief', args)
+        self.assertEqual(popen.call_args.kwargs['env']['FLEET_NO_WAKE_ON_ASK'], '1')
         self.assertIn('排队改道：原执行者 codex', self.brief.read_text())
         self.assertIn('新执行者 Gemini（agy）', self.report.read_text())
         reroute.append_report(self.report, reroute.record_line(d, 'run1'), ' 新 runId x。')

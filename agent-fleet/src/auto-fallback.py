@@ -290,6 +290,8 @@ def main(run_id):
         for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_REROUTE_REASON'):
             env.pop(key, None)
         env['FLEET_AUTO_FALLBACK_SOURCE'] = run_id
+        # 新单一发未答信号就返回会把退出码 0 写成换线终态。这里必须阻塞到新单真正结束。
+        env['FLEET_NO_WAKE_ON_ASK'] = '1'
         if candidate.get('ledgerNote'):
             env['FLEET_REROUTE_REASON'] = str(candidate['ledgerNote'])
         # The admission lock revalidates this source and target before any worker starts.

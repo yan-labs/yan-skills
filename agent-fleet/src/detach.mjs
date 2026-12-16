@@ -808,6 +808,25 @@ export function formatDispatchDone(runId) {
   return `本单已结束，无需再挂监听。runId=${runId}\n`;
 }
 
+/** 自动换线和排队改道设 FLEET_NO_WAKE_ON_ASK=1，避免未答信号被写成新单终态。 */
+export function wakesOnAsk(explicit = false) {
+  if (process.env.FLEET_NO_WAKE_ON_ASK === '1') return false;
+  return Boolean(explicit);
+}
+
+/** 派单命令的返回路径：未答信号打印重挂命令并退出 0；否则等到终态。 */
+export async function finishLaunchWait(runId, { quiet = false, wakeOnAsk = false } = {}) {
+  if (!wakeOnAsk) return waitDetached(runId, { originalOutput: true, quiet });
+  const hit = await waitUntilUnansweredOrTerminal(runId);
+  if (hit.event === 'pending') {
+    process.stdout.write(formatDispatchWake(runId, hit.signals));
+    return 0;
+  }
+  const code = await waitDetached(runId, { originalOutput: true, quiet });
+  process.stdout.write(formatDispatchDone(runId));
+  return code;
+}
+
 /** 派单默认监听：终态或未答 ask 即返回。已答复、等任务恢复的信号不返回。 */
 export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {}) {
   const wakeSet = createFileWakeSet();

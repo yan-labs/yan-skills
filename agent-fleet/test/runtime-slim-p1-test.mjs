@@ -253,6 +253,11 @@ with tempfile.TemporaryDirectory() as td:
     assert '--no-wait' in cmd and '--wake-on-ask' not in cmd, cmd
     cmd_wait = fg.command({'to': 'gemini', 'name': 'x', 'brief': '/tmp/b', 'report': '/tmp/r', 'no_wait': False})
     assert cmd_wait[-1] == '--wake-on-ask' and '--no-wait' not in cmd_wait, cmd_wait
+    with patch.dict(os.environ, {'FLEET_NO_WAKE_ON_ASK': '1'}):
+        cmd_closed = fg.command({'to': 'gemini', 'name': 'x', 'brief': '/tmp/b', 'report': '/tmp/r', 'no_wait': False})
+        assert '--wake-on-ask' not in cmd_closed and '--no-wait' not in cmd_closed, cmd_closed
+        assert fg.wake_on_ask({'no_wait': False}) is False
+    assert fg.wake_on_ask({'no_wait': False}) is True
 print('PYTHON_SLIM_OK')
 `], { encoding: 'utf8' });
     assert.equal(pyCheck.status, 0, pyCheck.stderr || pyCheck.stdout);

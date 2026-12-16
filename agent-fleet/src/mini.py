@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import base64
 from clean import report_roots
 import routing
+import hashlib
 import json
 import os
 import re
@@ -993,12 +994,30 @@ if ask_file.is_file():
     review_ids={a['id'] for a in open_asks if a.get('kind')=='review'}
     if review_ids and row.get('taskId'):
         linked=set(); task=row.get('taskId')
-        for cand in runs.glob('*.json'):
-            if cand.name.count('.')!=1 or cand.name==run_id+'.json': continue
-            try: recj=json.loads(cand.read_text(errors='replace'))
-            except (OSError, ValueError): continue
-            if isinstance(recj, dict) and recj.get('review') and recj.get('forTaskId')==task and recj.get('reviewRequestId') in review_ids:
-                linked.add(recj['reviewRequestId'])
+        ids_key=sorted(review_ids)
+        cache_path=None; stamp=None
+        if re.fullmatch(r'[\w.-]+', run_id):
+            cache_path=root/'watch'/'review-links'/(run_id+'.json')
+            try: stamp=runs.stat().st_mtime_ns
+            except OSError: stamp=None
+        cached=None
+        if cache_path is not None and stamp is not None:
+            try: cached=json.loads(cache_path.read_text())
+            except (OSError, ValueError): cached=None
+        if isinstance(cached, dict) and cached.get('task')==task and cached.get('ids')==ids_key and cached.get('stamp')==stamp and isinstance(cached.get('linked'), list):
+            linked=set(x for x in cached['linked'] if isinstance(x, str))
+        else:
+            for cand in runs.glob('*.json'):
+                if cand.name.count('.')!=1 or cand.name==run_id+'.json' or cand.name.startswith('.'): continue
+                try: recj=json.loads(cand.read_text(errors='replace'))
+                except (OSError, ValueError): continue
+                if isinstance(recj, dict) and recj.get('review') and recj.get('forTaskId')==task and recj.get('reviewRequestId') in review_ids:
+                    linked.add(recj['reviewRequestId'])
+            if cache_path is not None and stamp is not None:
+                try:
+                    cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    cache_path.write_text(json.dumps({'task':task,'ids':ids_key,'linked':sorted(linked),'stamp':stamp}))
+                except OSError: pass
         open_asks=[a for a in open_asks if a['id'] not in linked]
     redact_bin=remote_fleet(p['bin']).parent.parent/'bin'/'redact'
     def clip(text):
@@ -1008,6 +1027,7 @@ if ask_file.is_file():
                 done=subprocess.run([str(redact_bin)], input=safe, capture_output=True, text=True, timeout=5)
                 if done.returncode==0: return (done.stdout or '').strip()[:400]
             except (OSError, subprocess.TimeoutExpired): pass
+            return '[REDACTED]'
         return safe
     for a in open_asks:
         unanswered.append({'id':a['id'],'kind':a.get('kind') or 'ask','text':clip(a.get('text') if isinstance(a.get('text'), str) else '')})
@@ -1117,7 +1137,7 @@ def _wait(rec, pull=False, quiet=False, wake_on_ask=False):
         except (ConnectionError, OSError, subprocess.TimeoutExpired, ValueError):
             if not disconnected: print('Mini 连接中断，等待重连…', file=sys.stderr, flush=True)
             disconnected = True
-        time.sleep(2 if wake_on_ask else 15)
+        time.sleep(5 if wake_on_ask else 15)
     record_quota_order(rec, row)
     while True:
         try:
@@ -1171,9 +1191,32 @@ def wait_any_cli(argv):
         return _wait_any(recs, timeout)
 
 
+def wait_any_cursor_path(ids):
+    root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', Path.home() / '.agent-fleet/runs'))
+    key = hashlib.sha256(json.dumps(sorted(ids), separators=(',', ':')).encode()).hexdigest()
+    return root / ('.wait-any-' + key + '.json')
+
+
+def load_reported_asks(path):
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return set()
+    return {item for item in data if isinstance(item, str)} if isinstance(data, list) else set()
+
+
+def save_reported_asks(path, seen):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + f'.{os.getpid()}.tmp')
+    temp.write_text(json.dumps(sorted(seen), separators=(',', ':')))
+    os.replace(temp, path)
+
+
 def _wait_any(recs, timeout):
     started = time.time()
     noted = set()
+    cursor = wait_any_cursor_path([rec['id'] for rec in recs])
+    seen = load_reported_asks(cursor)
     while True:
         for rec in recs:
             try:
@@ -1181,10 +1224,16 @@ def _wait_any(recs, timeout):
             except (ConnectionError, OSError, subprocess.TimeoutExpired, ValueError):
                 continue
             row = polled['row']
-            signals = polled.get('unanswered') or []
-            if signals and not row_is_terminal(row):
-                print(json.dumps({'runId': rec['id'], 'event': 'pending', 'signals': signals}, ensure_ascii=False), flush=True)
-                print_dispatch_wake(rec['id'], signals, file=sys.stderr)
+            signals = [item for item in (polled.get('unanswered') or []) if isinstance(item, dict)]
+            fresh = [item for item in signals if item.get('id') not in seen]
+            if fresh and not row_is_terminal(row):
+                seen.update(item.get('id') for item in fresh if item.get('id'))
+                try:
+                    save_reported_asks(cursor, seen)
+                except OSError:
+                    pass
+                print(json.dumps({'runId': rec['id'], 'event': 'pending', 'signals': fresh}, ensure_ascii=False), flush=True)
+                print_dispatch_wake(rec['id'], fresh, file=sys.stderr)
                 return 0
             if polled.get('awaitingResume') and rec['id'] not in noted:
                 print(f"[agent-fleet] {rec['id']} 有已答复、等任务恢复的信号，继续等到终态或新的未答信号。", file=sys.stderr, flush=True)
@@ -1195,7 +1244,7 @@ def _wait_any(recs, timeout):
                 return 0 if row.get('verdict') == 'ok' else (row.get('exitCode') or 1)
         if timeout is not None and time.time() - started >= timeout:
             return 1
-        time.sleep(2)
+        time.sleep(5)
 
 
 def forward(args):

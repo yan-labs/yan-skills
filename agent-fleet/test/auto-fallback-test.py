@@ -60,6 +60,7 @@ class Handoff(unittest.TestCase):
                 self.assertIn('relaunch', args)
                 self.assertEqual(args[args.index('--to')+1], 'gemini')
                 self.assertNotIn('--model', args)
+                self.assertEqual(launch.call_args.kwargs['env']['FLEET_NO_WAKE_ON_ASK'], '1')
                 fallback.main(self.rec['runId'])
                 self.assertEqual(launch.call_count, 1)
                 marker = json.loads((runs / (self.rec['runId'] + '.auto-fallback')).read_text())

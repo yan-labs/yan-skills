@@ -337,6 +337,8 @@ def handoff(run_id):
             env.pop(key, None)
         if decision.get('ledgerNote'):
             env['FLEET_REROUTE_REASON'] = str(decision['ledgerNote'])
+        # 同上：未答信号不是新单终态，不能在这里提前写报告。
+        env['FLEET_NO_WAKE_ON_ASK'] = '1'
         started = int(time.time() * 1000)
         proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)
         # 记下新 runId，方便 fleet status / 报告追溯；只在启动后短时间内找，不长轮询。

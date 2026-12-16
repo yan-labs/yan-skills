@@ -1584,8 +1584,15 @@ def command(meta):
         resolved_model = routing.gateway_route(to, meta['model']) or (routing.resolve_agy_model(meta['model'], effort) if to == 'gemini' else None) or meta['model']
         args.extend(['--model', resolved_model])
     # 放在最后：不带 --no-wait 时，launcher 等到终态或未答 ask 就返回。
-    if not (meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1'): args.append('--wake-on-ask')
+    if wake_on_ask(meta): args.append('--wake-on-ask')
     return args
+
+
+def wake_on_ask(meta):
+    """默认提前返回。FLEET_NO_WAKE_ON_ASK=1 时改回阻塞到终态（自动换线、排队改道）。"""
+    if meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1':
+        return False
+    return os.environ.get('FLEET_NO_WAKE_ON_ASK') != '1'
 
 
 def watch_seat(meta):
@@ -1622,7 +1629,7 @@ def launch(meta, resume_id=None):
         if os.environ.get('FLEET_WAIT_QUIET') == '1': cmd.append('--quiet')
         for level in ('low', 'high', 'xhigh'):
             if meta.get(level): cmd.append('--' + level)
-        if not (meta.get('no_wait') or os.environ.get('FLEET_DEFAULT_NO_WAIT') == '1'): cmd.append('--wake-on-ask')
+        if wake_on_ask(meta): cmd.append('--wake-on-ask')
     else:
         cmd = command(meta)
     # Relaunch follows its recorded line; pre-line legacy briefs can inherit the current seat's line.

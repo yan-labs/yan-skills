@@ -680,3 +680,110 @@ for state, code, expected in [('finished', 0, 0), ('finished', 1, 1), ('skipped'
         assert mini._wait(rec,quiet=True) == expected
         assert query.call_count == 2 and quota.call_count == 1
 print('PASS - Mini wait follows auto fallback active, success, failure and skipped')
+
+import datetime
+from contextlib import redirect_stderr
+
+wake_rec = {'id': 'wake-run', 'report': '/tmp/none.md'}
+wake_chunk = {'offset': 0, 'lines': [], 'reports': []}
+
+def poll_ask(record, offset, quiet=False, timeout=20):
+    return {'row': {'status': 'running'}, 'chunk': dict(wake_chunk), 'events': [], 'eventsOk': True,
+            'unanswered': [{'id': 'ask-1', 'kind': 'review', 'text': '请复核'}], 'awaitingResume': False}
+
+with patch.object(mini, 'wait_poll', side_effect=poll_ask), patch.object(mini, 'record_quota_order'), redirect_stdout(io.StringIO()) as wake_out, redirect_stderr(io.StringIO()):
+    assert mini._wait(wake_rec, quiet=True, wake_on_ask=True) == 0
+wake_text = wake_out.getvalue()
+assert 'fleet wait --any wake-run' in wake_text and 'askId=ask-1' in wake_text and '终态摘要' not in wake_text, wake_text
+
+wake_sleeps = []
+wake_calls = {'n': 0}
+
+def poll_later(record, offset, quiet=False, timeout=20):
+    wake_calls['n'] += 1
+    if wake_calls['n'] == 1:
+        return {'row': {'status': 'running'}, 'chunk': dict(wake_chunk), 'events': [], 'eventsOk': True, 'unanswered': [], 'awaitingResume': False}
+    return {'row': {'status': 'done', 'verdict': 'ok', 'exitCode': 0}, 'chunk': dict(wake_chunk), 'events': [], 'eventsOk': True, 'unanswered': [], 'awaitingResume': False}
+
+with patch.object(mini, 'wait_poll', side_effect=poll_later), patch.object(mini.time, 'sleep', side_effect=lambda n: wake_sleeps.append(n)), patch.object(mini, 'record_quota_order'), redirect_stdout(io.StringIO()):
+    assert mini._wait(wake_rec, quiet=True, wake_on_ask=True) == 0
+assert wake_sleeps == [5], wake_sleeps
+
+with tempfile.TemporaryDirectory() as cursor_dir:
+    cursor_env = {'AGENT_FLEET_RUNS_DIR': cursor_dir}
+
+    def same_ask(record, offset, quiet=False, timeout=20):
+        return {'row': {'status': 'running'}, 'chunk': dict(wake_chunk), 'events': [], 'eventsOk': True,
+                'unanswered': [{'id': 'ask-1', 'kind': 'review', 'text': '请复核'}], 'awaitingResume': False}
+
+    with patch.dict(os.environ, cursor_env), patch.object(mini, 'wait_poll', side_effect=same_ask), redirect_stdout(io.StringIO()) as first_out, redirect_stderr(io.StringIO()):
+        assert mini._wait_any([{'id': 'mini-a'}], None) == 0
+    assert 'ask-1' in first_out.getvalue()
+    with patch.dict(os.environ, cursor_env), patch.object(mini, 'wait_poll', side_effect=same_ask), patch.object(mini.time, 'sleep'), redirect_stdout(io.StringIO()) as second_out, redirect_stderr(io.StringIO()):
+        assert mini._wait_any([{'id': 'mini-a'}], 0.05) == 1
+    assert second_out.getvalue() == '', second_out.getvalue()
+
+    def new_ask(record, offset, quiet=False, timeout=20):
+        return {'row': {'status': 'running'}, 'chunk': dict(wake_chunk), 'events': [], 'eventsOk': True,
+                'unanswered': [{'id': 'ask-1', 'kind': 'review', 'text': '请复核'}, {'id': 'ask-2', 'kind': 'resource', 'text': '新的'}], 'awaitingResume': False}
+
+    with patch.dict(os.environ, cursor_env), patch.object(mini, 'wait_poll', side_effect=new_ask), redirect_stdout(io.StringIO()) as third_out, redirect_stderr(io.StringIO()):
+        assert mini._wait_any([{'id': 'mini-a'}], None) == 0
+    third = json.loads(third_out.getvalue())
+    assert [item['id'] for item in third['signals']] == ['ask-2'], third
+print('PASS - Mini wake_on_ask、5 秒轮询与 wait-any 游标')
+
+with tempfile.TemporaryDirectory() as clip_dir:
+    clip_home = Path(clip_dir) / 'home'
+    clip_runs = clip_home / '.agent-fleet' / 'runs'
+    clip_runs.mkdir(parents=True)
+    clip_bin = Path(clip_dir) / 'agent-fleet' / 'bin'
+    clip_bin.mkdir(parents=True)
+    (clip_bin / 'fleet').write_text('#!/bin/sh\nexit 0\n')
+    (clip_bin / 'fleet').chmod(0o755)
+    (clip_bin / 'redact').write_text('#!/bin/sh\nexit 1\n')
+    (clip_bin / 'redact').chmod(0o755)
+    clip_pid = os.getpid()
+    clip_command = subprocess.check_output(['ps', '-ww', '-p', str(clip_pid), '-o', 'command='], text=True).strip()
+    clip_now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    clip_id = 'clip-run'
+    (clip_runs / f'{clip_id}.json').write_text(json.dumps({
+        'detach': True, 'runId': clip_id, 'status': 'running', 'pid': clip_pid, 'command': clip_command,
+        'heartbeatAt': clip_now, 'taskId': 'task-clip', 'model': 'agy',
+    }))
+    (clip_runs / f'{clip_id}.asks').write_text(json.dumps({
+        'id': 'rev-1', 'runId': clip_id, 'kind': 'review', 'text': 'SECRET-VALUE', 'at': '2026-12-16T00:00:00Z',
+    }) + '\n')
+    (clip_runs / 'reviewer.json').write_text(json.dumps({
+        'runId': 'reviewer', 'review': True, 'forTaskId': 'task-clip', 'reviewRequestId': 'rev-1', 'status': 'running',
+    }))
+    clip_last = {}
+
+    def local_call(script, payload, timeout=30, kill_group=False):
+        data = base64.b64encode(json.dumps(payload).encode()).decode()
+        result = subprocess.run([sys.executable, '-c', script, data],
+                                env={**os.environ, 'HOME': str(clip_home), 'AGENT_FLEET_RUNS_DIR': str(clip_runs)},
+                                capture_output=True, text=True)
+        clip_last['err'] = result.stderr
+        clip_last['out'] = result.stdout
+        return result
+
+    def poll_or_fail(record):
+        try:
+            return mini.wait_poll(record, 0, quiet=True)
+        except Exception as error:
+            raise AssertionError(f'{error}\n{clip_last.get("err")}\n{clip_last.get("out")}') from error
+
+    with patch.object(mini, 'call', local_call), patch.object(mini, 'REMOTE_BIN', str(clip_bin / 'fleet')), patch.object(mini, 'LOCAL_HOME', str(clip_home)), patch.object(mini, 'REMOTE_HOME', str(clip_home)):
+        linked = poll_or_fail({'id': clip_id, 'report': ''})
+        assert linked['unanswered'] == [], linked
+        (clip_runs / 'reviewer.json').write_text(json.dumps({
+            'runId': 'reviewer', 'review': False, 'forTaskId': 'task-clip', 'reviewRequestId': 'rev-1', 'status': 'running',
+        }))
+        held = poll_or_fail({'id': clip_id, 'report': ''})
+        assert held['unanswered'] == [], held
+        (clip_runs / 'bump.json').write_text('{}\n')
+        shown = poll_or_fail({'id': clip_id, 'report': ''})
+        assert shown['unanswered'] and shown['unanswered'][0]['text'] == '[REDACTED]', shown
+    assert (clip_home / '.agent-fleet/watch/review-links' / f'{clip_id}.json').is_file()
+print('PASS - Mini redact 失败时不回原文，复核关联按目录时间缓存')

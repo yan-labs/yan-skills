@@ -75,13 +75,37 @@ const solo = mkdtempSync(join(tmpdir(), 'fleet-wake-solo-'));
 process.env.AGENT_FLEET_RUNS_DIR = solo;
 writeFileSync(join(solo, 'solo.json'), JSON.stringify({detach:true,runId:'solo',name:'solo',status:'running'}));
 writeFileSync(join(solo, 'solo.asks'), JSON.stringify({id:'ask-solo',runId:'solo',kind:'review',text:'请复核',at:new Date().toISOString()})+'\n');
-const { waitUntilUnansweredOrTerminal } = await import('../src/detach.mjs');
+const { waitUntilUnansweredOrTerminal, finishLaunchWait, wakesOnAsk } = await import('../src/detach.mjs');
 const soloStarted = Date.now();
 const soloHit = await waitUntilUnansweredOrTerminal('solo', { timeout: 5 });
 const soloMs = Date.now() - soloStarted;
 assert.equal(soloHit.event, 'pending');
 assert.equal(soloHit.signals[0].id, 'ask-solo');
 assert.ok(soloMs < 5000, `默认等待 ${soloMs}ms`);
+const chunks = [];
+const write = process.stdout.write.bind(process.stdout);
+process.stdout.write = (chunk, enc, cb) => {
+  chunks.push(String(chunk));
+  const done = typeof enc === 'function' ? enc : cb;
+  if (typeof done === 'function') done();
+  return true;
+};
+let cliCode;
+try {
+  cliCode = await finishLaunchWait('solo', { wakeOnAsk: true });
+} finally {
+  process.stdout.write = write;
+}
+assert.equal(cliCode, 0);
+const cliText = chunks.join('');
+assert.match(cliText, /fleet wait --any solo/);
+assert.match(cliText, /askId=ask-solo/);
+assert.doesNotMatch(cliText, /终态摘要/);
+process.env.FLEET_NO_WAKE_ON_ASK = '1';
+assert.equal(wakesOnAsk(true), false);
+delete process.env.FLEET_NO_WAKE_ON_ASK;
+assert.equal(wakesOnAsk(true), true);
+assert.equal(wakesOnAsk(false), false);
 const repliedSolo = mkdtempSync(join(tmpdir(), 'fleet-wake-replied-'));
 process.env.AGENT_FLEET_RUNS_DIR = repliedSolo;
 writeFileSync(join(repliedSolo, 'solo.json'), JSON.stringify({detach:true,runId:'solo',name:'solo',status:'running'}));

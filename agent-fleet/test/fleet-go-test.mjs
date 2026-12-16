@@ -97,6 +97,10 @@ try {
     assert.doesNotMatch(brief,/^对象: /m);
     assert.match(r.stderr,/将执行：fleet code .*--name one --report /);
     assert.match(r.stderr,/--wake-on-ask/);
+    const closed = run(['new','no-wake','--to','gpt','--goal','关闭提前返回','--dry-run'], { FLEET_NO_WAKE_ON_ASK: '1' });
+    assert.equal(closed.status, 0, closed.stderr);
+    assert.match(closed.stderr, /将执行：fleet code /);
+    assert.doesNotMatch(closed.stderr, /--wake-on-ask/);
     assert.doesNotMatch(brief,/NODE_USE_ENV_PROXY=1/);
     assert.match(r.stderr,/样板字符数.*样板占比/);
     assert.match(brief,/## 结论首行：完成\/部分完成\/受阻\/需裁定/);
@@ -1316,7 +1320,9 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(badInput.status,1); assert.match(badInput.stderr,/未知授权块/);
     const hook = rawSpawnSync('python3',[join(root,'hooks/check-fleet-launch.py')], { encoding:'utf8',env:fixture,
       input:JSON.stringify({tool_input:{command:'fleet-go new reject-hook --to gpt --goal x'}}) });
-    assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision,'deny');
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.equal(JSON.parse(hook.stdout).hookSpecificOutput.permissionDecision, undefined);
+    assert.match(JSON.parse(hook.stdout).hookSpecificOutput.additionalContext, /run_in_background/);
     writeFileSync(join(scripts,'fleet'), `#!${process.execPath}
 (async()=>{
   const {registerQueue,setSlotState}=await import(${JSON.stringify(new URL('../src/queue.mjs',import.meta.url).href)});
@@ -1342,8 +1348,8 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(score.status,0,score.stderr);
     for(const metric of ['判定与 outcome','无进展续做停机','部分完成','涉及报告路径','示例 dry-run','快照巡检部分完成']) assert.ok(score.stdout.includes(metric));
     const rows = readFileSync(rejects,'utf8').trim().split('\n').map(JSON.parse);
-    assert.deepEqual(rows.map(row=>row.stage),['lint','launch-hook','queue']);
-    assert.equal(new Set(rows.map(row=>row.attemptId)).size,3);
+    assert.deepEqual(rows.map(row=>row.stage),['lint','queue']);
+    assert.equal(new Set(rows.map(row=>row.attemptId)).size,2);
     const cmd = name => ['new',name,'--to','gpt','--scene','snapshot-patrol','--goal','固定巡检'];
     const one = invoke(cmd('snapshot-one'), base + '时间窗: 08:00–08:15\n');
     const two = invoke(cmd('snapshot-two'), base + '时间窗: 08:15–08:30\n');
@@ -2083,41 +2089,76 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.deepEqual(boBackMeta.writes, [singleFile]);
     assert.deepEqual(boBackMeta.actions, ['部署']);
   });
-  test('首次允许的 fleet-go new 提醒巡检一次，拒绝和已有巡检不重复', () => {
+  test('首次允许的 fleet-go new 提醒巡检一次，说明文字和已有 CronCreate 不误判', () => {
     const hook = join(root, 'hooks/check-fleet-launch.py');
     const marker = join(temp, 'patrol-reminded');
-    const transcript = join(temp, 'session.jsonl');
+    const transcript = join(home, 'session.jsonl');
     writeFileSync(transcript, JSON.stringify({type:'user',message:{content:'普通对话'}}) + '\n');
     const runHook = (command, extra = {}) => rawSpawnSync('python3', [hook], {
       encoding: 'utf8',
       input: JSON.stringify({
         hook_event_name: 'PreToolUse',
         session_id: extra.session || 'sess-patrol',
-        transcript_path: extra.transcript || transcript,
+        transcript_path: extra.transcript === undefined ? transcript : extra.transcript,
+        tool_name: 'Bash',
         tool_input: { command, run_in_background: extra.background !== false },
       }),
       env: { ...env, HOME: home, FLEET_PATROL_REMIND_DIR: marker },
     });
-    const denied = runHook('fleet-go new reject-hook --to gpt --goal x', { background: false, session: 'sess-deny' });
-    assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    assert.equal(existsSync(join(marker, 'sess-deny')), false);
-    const first = runHook('fleet-go new wake-hook --to gpt --goal x');
+    const foreground = runHook('fleet-go new reject-hook --to claude --goal x', { background: false, session: 'sess-deny' });
+    assert.equal(foreground.status, 0, foreground.stderr);
+    const foregroundOut = JSON.parse(foreground.stdout).hookSpecificOutput;
+    assert.equal(foregroundOut.permissionDecision, undefined);
+    assert.match(foregroundOut.additionalContext, /run_in_background/);
+    assert.match(foregroundOut.additionalContext, /【15 分钟巡检】/);
+    assert.equal(existsSync(join(marker, 'sess-deny')), true);
+    const first = runHook('fleet-go new wake-hook --to claude --goal x');
     const reminded = JSON.parse(first.stdout).hookSpecificOutput.additionalContext;
     assert.match(reminded, /【15 分钟巡检】/);
     assert.match(reminded, /7,22,37,52/);
     assert.equal(JSON.parse(first.stdout).hookSpecificOutput.permissionDecision, undefined);
     assert.equal(existsSync(join(marker, 'sess-patrol')), true);
-    const second = runHook('fleet-go new wake-hook-2 --to gpt --goal x');
+    const second = runHook('fleet-go new wake-hook-2 --to claude --goal x');
     assert.equal(second.stdout, '');
+    const prose = join(home, 'docs.jsonl');
+    writeFileSync(prose, '说明里写着【15 分钟巡检】和 7,22,37,52，这不是已挂上的巡检\n');
+    const still = runHook('fleet-go new wake-hook-docs --to claude --goal x', { session: 'sess-docs', transcript: prose });
+    assert.match(JSON.parse(still.stdout).hookSpecificOutput.additionalContext, /【15 分钟巡检】/);
     const patrolled = join(home, 'already.jsonl');
-    writeFileSync(patrolled, '【15 分钟巡检】已挂\n');
-    const skipped = runHook('fleet-go new wake-hook-3 --to gpt --goal x', { session: 'sess-has', transcript: patrolled });
+    writeFileSync(patrolled, JSON.stringify({type:'tool_use',name:'CronCreate',input:{cron:'7,22,37,52 * * * *',prompt:'【15 分钟巡检】看在途单'}}) + '\n');
+    const skipped = runHook('fleet-go new wake-hook-3 --to claude --goal x', { session: 'sess-has', transcript: patrolled });
     assert.equal(skipped.stdout, '');
-    assert.equal(existsSync(join(marker, 'sess-has')), false);
+    assert.equal(existsSync(join(marker, 'sess-has')), true);
     const relaunch = runHook('fleet-go relaunch wake-hook', { session: 'sess-relaunch' });
     assert.equal(relaunch.stdout, '');
-    const dry = runHook('fleet-go new wake-hook --dry-run', { session: 'sess-dry' });
+    const dry = runHook('fleet-go new wake-hook \\\n  --dry-run', { session: 'sess-dry' });
     assert.equal(dry.stdout, '');
+    assert.equal(existsSync(join(marker, 'sess-dry')), false);
+  });
+  test('hook 额度闸门保持拦截，坏输入不拦截', () => {
+    const hook = join(root, 'hooks/check-fleet-launch.py');
+    const rollout = join(home, '.codex/sessions/2026/12/16/rollout-quota.jsonl');
+    mkdirSync(join(home, '.codex/sessions/2026/12/16'), { recursive: true });
+    const broken = rawSpawnSync('python3', [hook], { encoding: 'utf8', input: '{', env: { ...env, HOME: home } });
+    assert.equal(broken.status, 0);
+    assert.equal(broken.stdout, '');
+    writeFileSync(rollout, '{"primary":{"used_percent":96.2,"window_minutes":10080,"resets_at":9999999999}}\n');
+    const blocked = rawSpawnSync('python3', [hook], {
+      encoding: 'utf8',
+      input: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'fleet-go new quota-hook --to gpt --goal x', run_in_background: true } }),
+      env: { ...env, HOME: home },
+    });
+    assert.equal(blocked.status, 2);
+    assert.match(blocked.stderr, /Codex 周额度已用 96%/);
+    assert.equal(blocked.stdout, '');
+    writeFileSync(rollout, '{"primary":{"used_percent":10,"window_minutes":10080,"resets_at":9999999999}}\n');
+    const open = rawSpawnSync('python3', [hook], {
+      encoding: 'utf8',
+      input: JSON.stringify({ tool_name: 'Bash', session_id: 'sess-quota-open', tool_input: { command: 'fleet code brief.md', run_in_background: true } }),
+      env: { ...env, HOME: home, FLEET_PATROL_REMIND_DIR: join(temp, 'quota-reminded') },
+    });
+    assert.equal(open.status, 0, open.stderr);
+    assert.equal(open.stdout, '');
   });
   console.log(`fleet-go：${checks} 组通过。`);
 } finally { rmSync(temp,{recursive:true,force:true}); }
