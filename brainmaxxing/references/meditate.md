@@ -2,17 +2,21 @@
 
 让每条规则只写一处、层与层不矛盾、原则库保持精炼。
 
-和 rankup doctor 的分工：doctor 管单个项目 `.rankup/` 的格式与清理；meditate 管各层之间的重复和矛盾，这些层是全局 `AGENTS.md`、`~/.rankup/`、`~/.agent-fleet/`、原则库、自动记忆和 Skill。
+和 rankup doctor 的分工：doctor 管单个项目 `.rankup/` 的格式与清理；meditate 管各层之间的重复和矛盾，这些层是全局 `AGENTS.md`、配置仓 `decisions.md`、`~/.rankup/`、`~/.agent-fleet/`、原则库、自动记忆和 Skill；查某个项目时再加它的 `.rankup/` 与 `.agent-fleet/`。
 
 ## 1. 快照（只读）
 
 ```bash
 S=<本Skill>/scripts/snapshot.sh; O=/tmp/meditate-<日期>; mkdir -p $O
-sh $S $O/rules.md ~/.agents/AGENTS.md ~/.agents/brain ~/.rankup \
+CFG=$(dirname "$(readlink ~/.agents/AGENTS.md)")   # 配置仓目录
+sh $S $O/rules.md ~/.agents/AGENTS.md "$CFG/decisions.md" ~/.agents/brain \
+  $(find -L ~/.rankup -maxdepth 1 -name '*.md') \
   ~/.agent-fleet/README.md ~/.agent-fleet/dispatch-order.md ~/.agent-fleet/patrol-brief.md
-sh $S $O/memory.md ~/.claude/projects/*/memory
+sh $S $O/memory.md $(find ~/.claude/projects -maxdepth 2 -type d -name memory 2>/dev/null)
 sh $S $O/skills.md <要查的 Skill 目录…>
 ```
+
+`~/.rankup` 只取顶层规则文件，不收 `research/`、`evidence/` 里的证据；目录参数里的 `evidence/` 也会被跳过。
 
 rankup 记忆 lint 已有的告警一并带上。
 
@@ -30,7 +34,7 @@ rankup 记忆 lint 已有的告警一并带上。
 
 ## 3. 落笔
 
-直接改，不等用户逐条批。在仓库里的文件按 SKILL.md「在哪台机器、怎么改」处理。授权、偏好类条目拿不准就保留，并标「未确认」。改完通读改过的文件，再用 rankup 收尾第 ① 步的 `ref-scan` 查旧说法有没有残留。
+直接改，不等用户逐条批。在仓库里的文件按 SKILL.md「在哪台机器、怎么改」处理。授权、偏好类条目拿不准就保留，并标「未确认」。改完通读改过的文件，再用 rankup 收尾第 ① 步的 `ref-scan` 查旧说法有没有残留（它默认只扫 rankup 自己，跨仓要用 `--rankup <目录>` 把配置仓和改过的 Skill 目录逐个加上）。
 
 ## 4. 报告
 

@@ -57,6 +57,7 @@ npx skills add $SKILLS_SOURCE -g --all
 | 「上次发的到底生效没有」 | [`backlink`](backlink/) |
 | **「Semrush / Similarweb 能查什么」「这个报表在哪」「这个站没有 API，把数据给我」** | [`backlink`](backlink/) → 它会带你去 [`platforms/`](platforms/) 的 64 页平台手册 |
 | 「今天有什么新游戏词」「小游戏机会日报」 | [`game-opportunity`](game-opportunity/) |
+| 「复盘一下记下来」「翻翻以前的对话有什么反复踩的坑」「规则有没有重复打架」 | [`brainmaxxing`](brainmaxxing/) |
 | 「有没有现成的 skill 能做 X」「我想写个 skill，别人写过没」 | [`skillsmp`](skillsmp/) |
 | 「用我的浏览器打开」「登录后台查一下」「标签页被抢了」「doctor 报错」 | [`opencli`](opencli/) |
 | 「用 cf CLI」「创建 Cloudflare zone」「管理 DNS / 绑定域名」 | [`cf-cli`](cf-cli/)；网站上线流程仍由 [`rankup`](rankup/) 总控 |

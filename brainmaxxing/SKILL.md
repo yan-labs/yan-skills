@@ -22,7 +22,7 @@ metadata:
 
 ## 优先级
 
-用户当场指令 > 全局 `AGENTS.md` 的授权与红线 > 调遣令 > 项目层 > 全局层 > Skill 默认。原则库算「Skill 默认」：和任何上层冲突时以上层为准，并在 meditate 时改掉原则库里的冲突。
+层级优先级照全局 `AGENTS.md` §2.2。原则库算「Skill 默认」，排在最后：和任何上层冲突时以上层为准，并在 meditate 时改掉原则库里的冲突。
 
 ## 路由表：经验写到哪（唯一真源）
 
@@ -31,15 +31,21 @@ metadata:
 | 经验类型 | 去处 |
 |---|---|
 | 某项目的事实、规则、状态、坑 | `<项目>/.rankup/`，按 rankup「沉淀义务」分文件；没有 `.rankup/` 的项目写项目 `AGENTS.md` 或 `HANDOFF.md` |
+| 某项目的凭据位置（不是凭据值）、资源 ID | `<项目>/.rankup/secrets.md`、`infrastructure.md` |
+| 某项目的派单手册、场景、部署目标、上下文映射 | `<项目>/.agent-fleet/`（`handbook.md`、`scenes/`、`context-map.json`） |
 | 跨项目的用户偏好 | `~/.rankup/preferences.md` |
 | 跨项目、已验证的环境与工具经验 | `~/.rankup/lessons.md` |
+| 跨项目的账号档位、提供方能力、本机凭据路径 | `~/.rankup/provider-accounts.md` |
 | 对别的用户也成立的 rankup 方法 | `~/.rankup/upstream-candidates.md`，过晋升门再进 Skill 源码 |
 | 执行者、模型、派单偏好 | 短期用 `fleet-go order set`；长期写 `~/.agent-fleet/README.md`「派单分工」 |
-| 授权和产品决策的原话 | 配置仓 `decisions.md`（只追加） |
+| 全局上下文映射、巡检做法 | `~/.agent-fleet/context-map.json`、`patrol-brief.md` |
+| 常设授权、产品决策 | 配置仓 `decisions.md`（只写长期规则，原地改，不存原话，历史看 git） |
 | 所有 Agent 都该守的行为规则 | 全局 `AGENTS.md` |
 | 某个 Skill 的做法、步骤、坑 | 该 Skill 的 `SKILL.md` 或 `references/` |
 | 跨领域都成立的工程原则 | `~/.agents/brain/principles/`，同时更新 `principles.md` |
-| 换个会话推不出、又一定会用到的事实（账号、ID、资源位置） | Claude 自动记忆 `~/.claude/projects/<项目>/memory/` |
+| 只对本机 Claude 主会话有用、又不该进仓库的个人事实 | Claude 自动记忆 `~/.claude/projects/<项目>/memory/`；和上面任何一层重复就删掉这里的 |
+
+用户纠正的原话不进任何规则层：留在项目 journal、任务报告或提交说明里。
 
 写法统一照 rankup：条目格式、蒸馏四步、晋升与下沉、体积上限见 `maintenance.md`「七」，自动记忆见 `agent-memory.md`。先搜同主题，已有就原地改，没有才新增。
 
@@ -58,6 +64,6 @@ metadata:
 ## 共同约束
 
 - 不把决定推给用户：能查的自己查，有默认值就用默认值，直接写，报告里列清单。只有要删或推翻授权、偏好类条目又拿不准时，保留原条目并标「未确认」。
-- 读和分析可以并行交给只读执行者；汇总判断和落笔在主会话做。
+- 读和分析可以并行交给只读执行者；汇总判断和定稿在主会话做，实际写入按上一节「在哪台机器、怎么改」执行。
 - 密钥不进规则、报告和提交；导出历史对话时脚本先脱敏。
 - 报告写清：写了哪几条、各写进哪个文件；没写的给一句理由。

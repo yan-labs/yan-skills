@@ -6,12 +6,14 @@
 
 case "${1:-}" in -h|--help) sed -n '2,5p' "$0"; exit 0;; esac
 output="${1:?用法：snapshot.sh <输出文件> <文件或目录>...}"; shift
-[ $# -gt 0 ] || { echo "至少给一个文件或目录" >&2; exit 2; }
+# 没给路径（例如 find 没找到任何目录）时生成空快照，不报错。
+[ $# -gt 0 ] || echo "没有路径，生成空快照：$output" >&2
 
 : > "$output"
 for src in "$@"; do
   if [ -d "$src" ]; then
-    find -L "$src" -name '*.md' -type f -not -path '*/node_modules/*' -not -path '*/.git/*' | sort
+    find -L "$src" -name '*.md' -type f -not -path '*/node_modules/*' -not -path '*/.git/*' \
+      -not -path '*/evidence/*' | sort
   elif [ -f "$src" ]; then
     echo "$src"
   else
