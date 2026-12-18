@@ -982,7 +982,13 @@ async function main() {
     const { flags } = splitShortArgs(rest);
     if (flags.model === 'apily-neon' && !flags['models-config'] && !flags['resume-session']
         && queryDefaultGeminiRoute().route === 'agy') {
-      rest[rest.indexOf('--model') + 1] = 'agy-neon';
+      const modelIndex = rest.lastIndexOf('--model');
+      if (modelIndex !== -1 && modelIndex + 1 < rest.length) {
+        rest[modelIndex + 1] = 'agy-neon';
+        const needsTools = command === 'run'
+          || (command === 'copy' && (flags.review || !['copy', 'translation'].includes(flags.type)));
+        if (needsTools && !flags['agent-mode']) rest.push('--agent-mode');
+      }
     }
   }
 
