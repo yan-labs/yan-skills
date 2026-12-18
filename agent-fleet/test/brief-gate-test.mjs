@@ -544,6 +544,14 @@ try {
     assert(relaunchArgs.includes('--sol') && relaunchArgs.includes('--xhigh'), JSON.stringify(relaunchArgs));
   });
 
+  test('Apily 省着用时旧的显式派单优先改走订阅 Neon', () => {
+    const orderFile = join(home, 'apily-limited.md');
+    writeFileSync(orderFile, '| apily | 省着用 | 用户另说 | 仅在 agy 停用时兜底 |\n| gemini-sub | 正常 | 用户另说 | |\n');
+    const r = go(['new', 'neon-limited', '--to', 'gemini', '--model', 'apily-neon', '--xhigh', '--goal', '核对路由', '--dry-run'], '', { AGENT_FLEET_ORDER_FILE: orderFile });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /将执行：fleet copy [^\n]*--model gemini-4-neon-xhigh/);
+  });
+
   test('--to gemini 未带 --model：gemini-sub 停用时自动走 apily-neon，可用时保持 agy 原行为', () => {
     const setOrderWithUntil = rows => writeFileSync(orderFile, '| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n' +
       [...rows, ['全局', '正常', '用户另说']].map(([who, state, until]) => `| ${who} | ${state} | ${until || '用户另说'} | 测试 |`).join('\n') + '\n');

@@ -367,7 +367,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       const reason = `agy 席位已满（${limit}/${limit}），排队等待空闲席位`;
       setAgyQueue({ waiting: true, limit, since: new Date().toISOString(), reason });
       try { appendFileSync(progress.logPath, `${fleetEvent('queued', { detail: reason })}\n`); } catch { /* ignore */ }
-      const notice = `[agy] ${reason}（可另派 --to gemini --model apily-neon --xhigh）`;
+      const notice = `[agy] ${reason}`;
       progress.log(notice);
       if (!process.env.FLEET_DETACHED_RUN_ID) console.error(notice);
       return true;

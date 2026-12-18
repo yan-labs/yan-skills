@@ -709,27 +709,42 @@ def auto_record(info, now=None, warn=lambda m: print(m, file=sys.stderr)):
     return result
 
 
+def apily_neon_fallback_reason(orders, now):
+    """Only an active, valid agy stop order can authorize paid Neon fallback."""
+    sub = orders.get('gemini-sub')
+    if not (sub and not sub.bad_until and sub.effective_state(now) == '停用'):
+        return None
+    for channel in ('apily', '全局'):
+        blocked = orders.get(channel)
+        if blocked and blocked.effective_state(now) == '停用':
+            return None
+    return f'调遣令停用 gemini-sub（有效至 {sub.until_raw or NO_LIMIT}）'
+
+
 def default_gemini_route(now=None):
-    """给 fleet code / --to gemini 共用的唯一调遣令判定：
-    gemini-sub 未停用时返回 agy；gemini-sub 停用且 apily 与全局未停用时返回 apily-neon（xhigh）。"""
     now = now or now_local()
     try:
         orders, _ = load(order_path(), now)
     except (OSError, OrderError, UnicodeDecodeError):
-        return {'route': 'agy', 'model': None, 'effort': None, 'reason': None}
-    sub = orders.get('gemini-sub')
-    if not (sub and sub.active(now) and sub.state == '停用'):
-        return {'route': 'agy', 'model': None, 'effort': None, 'reason': None}
-    for channel in ('apily', '全局'):
-        blocked = orders.get(channel)
-        if blocked and blocked.active(now) and blocked.state == '停用':
-            return {'route': 'agy', 'model': None, 'effort': None, 'reason': None}
-    return {
-        'route': 'apily-neon',
-        'model': 'apily-neon',
-        'effort': 'xhigh',
-        'reason': f'调遣令停用 gemini-sub（有效至 {sub.until_raw or NO_LIMIT}）',
-    }
+        orders = {}
+    reason = apily_neon_fallback_reason(orders, now)
+    return ({'route': 'apily-neon', 'model': 'apily-neon', 'effort': 'xhigh', 'reason': reason}
+            if reason else {'route': 'agy', 'model': None, 'effort': None, 'reason': None})
+
+
+def prefer_agy_neon(model):
+    """Honor the team's limited-use order for older explicit dispatch commands."""
+    if model != 'apily-neon':
+        return model
+    now = now_local()
+    try:
+        orders, _ = load(order_path(), now)
+    except (OSError, OrderError, UnicodeDecodeError):
+        return model
+    apily = orders.get('apily')
+    if apily and apily.effective_state(now) == '省着用' and not apily_neon_fallback_reason(orders, now):
+        return 'agy-neon'
+    return model
 
 
 # ---- Codex 积分开关 ----

@@ -44,5 +44,5 @@
 - 查告警时先在 Mac Mini 跑 `fleet alerts ls`。逐条查置顶的 `critical`、`outage` 和「被遗忘」，从最近实质处理、在线认领及恢复状态决定接手或跟进。需要核实短时恢复时加 `--recent-closed`。读取失败记为未核实。认领与重评规则见 [告警自动分诊](alerts-triage.md)。
 
 ## 换手顺位与运维工具
-- 换手顺位：以 `~/.agent-fleet/README.md`「派单分工」与调遣令为准；默认 `agy` → `apily-neon --xhigh` → `claude`（或按调遣令指定）；402/额度尽/拒做不在原执行者重试，立即 `fleet-go relaunch <名> --to <下一顺位> --new-session` 并在报告记原因。
+- 换手顺位：以 `~/.agent-fleet/README.md`「派单分工」与调遣令为准；默认用 agy 的 Gemini。只有调遣令明确停用 agy 的 Gemini 通道时才可兜底到 Apily Neon，发请求前记录告警。席位满时排队或改派其他通道。402、额度用尽或拒做时，按调遣令用 `fleet-go relaunch <名> --to <下一顺位> --new-session` 换手，并在报告记录原因。
 - 工具：`fleet archive-runs --restore` · `bin/fleet-{line,handoff}-check.mjs` · `fleet web start|say|close|list`（视频生成 Grok 用内置 `image_to_video` / `reference_to_video` 留空 model）。

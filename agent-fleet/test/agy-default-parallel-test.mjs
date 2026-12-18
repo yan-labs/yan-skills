@@ -418,6 +418,60 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   assert.match(readFileSync(claudeCap, 'utf8'), /--model\nclaude-opus-5-5-high/);
   assert.doesNotMatch(readFileSync(claudeCap, 'utf8'), /gemini-4-neon-high/);
 
+  // Legacy fleet invocations keep their tool and copy-voice behavior after the subscription cutover.
+  for (const [args, needsTools] of [
+    [['run', '--model', 'bailian-qwen4-max', '--model', 'apily-neon', '--prompt', '检查文件'], true],
+    [['copy', '检查文件', '--model', 'apily-neon', '--type', 'work'], true],
+    [['copy', '复核文案', '--model', 'apily-neon', '--type', 'copy', '--review'], true],
+    [['copy', '起草文案', '--model', 'apily-neon', '--type', 'copy'], false],
+  ]) {
+    const migrated = spawnSync(process.execPath, [cli, ...args, '--attach', '--cwd', scratch], {
+      env: cleanEnv({ FLEET_AGY_BIN: agyClaudeMock }),
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(migrated.status, 0, migrated.stderr);
+    const argv = readFileSync(claudeCap, 'utf8');
+    assert.match(argv, /--model\ngemini-4-neon-high/);
+    assert.equal(argv.includes('--dangerously-skip-permissions'), needsTools, args.join(' '));
+    assert.equal(argv.includes('COPY VOICE'), !needsTools, args.join(' '));
+  }
+
+  const batch = join(scratch, 'legacy-neon-batch.json');
+  writeFileSync(batch, JSON.stringify([{ model: 'apily-neon', prompt: '检查文件', type: 'work' }]));
+  const migratedBatch = spawnSync(process.execPath, [cli, 'run-many', '--config', batch, '--attach', '--cwd', scratch], {
+    env: cleanEnv({ FLEET_AGY_BIN: agyClaudeMock }),
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(migratedBatch.status, 0, migratedBatch.stderr);
+  const batchArgv = readFileSync(claudeCap, 'utf8');
+  assert.match(batchArgv, /--model\ngemini-4-neon-high/);
+  assert.match(batchArgv, /--dangerously-skip-permissions/);
+  assert.doesNotMatch(batchArgv, /COPY VOICE/);
+
+  for (const [state, until, fallbackAllowed] of [
+    ['正常', '用户另说', false],
+    ['停用', 'bad_until', false],
+    ['停用', '2020-01-01', false],
+    ['停用', '2099-01-01', true],
+  ]) {
+    writeOrder([['gemini-sub', state, until], ['apily', '省着用']]);
+    // The real config exercises the SDK boundary, but this fixture HOME has no managed credential.
+    const managed = spawnSync(process.execPath, [cli, 'run', '--model', 'apily-neon', '--prompt', '测试付费兜底',
+      '--models-config', join(root, 'models.config.json'), '--attach', '--cwd', scratch, '--json'], {
+      env: cleanEnv(), encoding: 'utf8', timeout: 20000,
+    });
+    assert.equal(managed.status, 1, managed.stderr);
+    const warning = '警告：Apily Neon 计费用量兜底';
+    assert.equal(managed.stderr.includes(warning), fallbackAllowed, until);
+    assert.match(managed.stdout, fallbackAllowed ? /未找到 Apily 托管凭据/ : /仅在调遣令确认 agy 停用时兜底/);
+    const configAttempt = JSON.parse(managed.stdout);
+    assert.equal(readFileSync(configAttempt.logPath, 'utf8').includes(warning), fallbackAllowed, until);
+  }
+  writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
+  console.log('PASS - 旧 Apily Neon 命令与批处理保留工具模式，实发门禁只认有效的 agy 停用令并记告警');
+
   // 6. 回归：--to claude --tier opus / sonnet 必须走 Anthropic SDK（带完整工具），绝不误路由到 agy 纯文本模式
   const goClaudeOpus = go(['new', 'claude-api-opus', '--to', 'claude', '--tier', 'opus', '--auth', 'review', '--action', '只读', '--goal', '验证官方 Claude Opus 路由与工具', '--dry-run']);
   assert.equal(goClaudeOpus.status, 0, goClaudeOpus.stderr);

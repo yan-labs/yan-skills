@@ -11,6 +11,8 @@
 import { runTask } from './run-task.mjs';
 import { createProgress } from './progress.mjs';
 import { runAgy } from './agy-runner.mjs';
+import { isManagedApilyNeon } from './config.mjs';
+import { apilyNeonFallbackReason, readOrderStates } from './executor-caps.mjs';
 
 /**
  * 校验一份 batch 任务数组的形状,提前把明显错误的条目挡在真正发起 SDK 调用之前。
@@ -46,9 +48,21 @@ function validateBatch(tasks) {
 export async function runMany(tasks, { config, defaultCwd, quiet = false }) {
   validateBatch(tasks);
 
+  const useAgy = !apilyNeonFallbackReason(readOrderStates());
   const settled = await Promise.allSettled(
-    tasks.map((task, index) =>
-      ['gemini', 'copy', 'bulk', 'agy'].includes(task.model) ? runAgy({ prompt: task.prompt, cwd: task.cwd ?? defaultCwd, agent: !['copy', 'bulk'].includes(task.model) && !['copy', 'translation'].includes(task.type), taskType: task.type }).then(result => result ?? { ok: false, model: 'agy', error: 'agy 不可用，请由派单方改派' }) : runTask({
+    tasks.map(async (task, index) => {
+      const migrateNeon = useAgy && isManagedApilyNeon(config[task.model]);
+      if (migrateNeon || ['gemini', 'copy', 'bulk', 'agy'].includes(task.model)) {
+        const result = await runAgy({
+          prompt: task.prompt,
+          cwd: task.cwd ?? defaultCwd,
+          agent: !['copy', 'bulk'].includes(task.model) && !['copy', 'translation'].includes(task.type),
+          taskType: task.type,
+          model: migrateNeon ? 'agy-neon' : null,
+        });
+        return result ?? { ok: false, model: 'agy', error: 'agy 不可用，请由派单方改派' };
+      }
+      return runTask({
         friendlyModel: task.model,
         prompt: task.prompt,
         cwd: task.cwd ?? defaultCwd,
@@ -58,8 +72,8 @@ export async function runMany(tasks, { config, defaultCwd, quiet = false }) {
         // label 用「#序号-模型名」:并发时每个任务各写各的日志文件,tail/人工翻找都好认。
         // runTask 的 finally 会 stop 掉各自的心跳定时器,不会泄漏。
         progress: createProgress({ quiet, label: `#${index + 1}-${task.model}` }),
-      }),
-    ),
+      });
+    }),
   );
 
   // runTask 本身已经把已知错误(配置错误、SDK 异常)收敛成 { ok:false, error }

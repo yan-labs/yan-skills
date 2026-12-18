@@ -73,6 +73,8 @@ def _legacy_gateway_402(rec, meta, orders, now):
                       'bailian' if str(meta.get('model') or '').startswith('bailian-') else
                       order.TO_EXECUTOR.get(meta.get('to')))
     for name in chain[chain.index(source) + 1:]:
+        if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
+            continue
         candidate = routing.CANDIDATES[name]
         channel = candidate.get('channel') or order.TO_EXECUTOR.get(candidate['to'])
         # Sonnet patrol uses the paid Claude API, not the subscription.
@@ -96,6 +98,8 @@ def _source_channel(rec, meta):
 
 def _channel_candidate_ok(orders, now, source_channel, codex_full=False):
     def check(name):
+        if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
+            return False, 'agy 未停用，不启用 Apily Neon 兜底'
         cand = routing.CANDIDATES[name]
         to = cand['to']
         channels = [cand.get('channel') or order.TO_EXECUTOR[to], *({'claude': ['claude-api']}.get(to, [])), '全局']

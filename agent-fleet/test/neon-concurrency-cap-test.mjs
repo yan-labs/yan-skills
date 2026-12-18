@@ -449,8 +449,16 @@ try {
     taskInfo: classifyTask({ type: 'research' }),
     env: { AGENT_FLEET_ORDER_FILE: orderFile },
   });
-  assert.equal(resPick.candidate?.capKey, 'neon', '调研探索 Codex 满时优先改派 Neon');
-  assert.equal(resPick.reasonTag, '擅长');
+  assert.equal(resPick.candidate?.capKey, 'agy', 'agy 可用时，调研探索从 Codex 改派到 agy');
+  const agyStoppedOrder = join(scratch, 'agy-stopped-order.md');
+  writeOrder(agyStoppedOrder, [['apily', '正常'], ['codex', '正常'], ['gemini-sub', '停用']]);
+  const stoppedPick = pickOverflowCandidate(sixCodex, {
+    sourceKey: 'codex',
+    taskInfo: classifyTask({ type: 'research' }),
+    env: { AGENT_FLEET_ORDER_FILE: agyStoppedOrder },
+  });
+  assert.equal(stoppedPick.candidate?.capKey, 'neon', 'agy 确认停用时可以兜底到 Apily Neon');
+  assert.equal(stoppedPick.reasonTag, '擅长');
   const resNeonFull = pickOverflowCandidate(sixNeon, {
     sourceKey: 'neon',
     taskInfo: classifyTask({ type: 'research' }),

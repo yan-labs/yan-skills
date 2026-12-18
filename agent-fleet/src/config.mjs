@@ -254,6 +254,11 @@ export function loadModelsConfig(configPath = defaultConfigPath()) {
   return entries;
 }
 
+export function isManagedApilyNeon(model) {
+  return model?.apiKeyEnv === 'APILY_AGENT_FLEET_API_KEY'
+    && model.baseURL === 'https://app.apily.ai' && model.model === 'gemini-4-neon';
+}
+
 /**
  * 把「友好名字」解析成可以直接喂给 Claude Agent SDK 的完整参数,包括从环境变量里
  * 取出的真实 API key。找不到模型、缺 baseURL(尤其是 gemini 这种需要自备网关但还没
