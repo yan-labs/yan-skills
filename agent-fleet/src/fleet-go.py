@@ -2606,6 +2606,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         raise ValueError('--no-fast 仅用于 --to gpt。')
     if max and target != 'gpt':
         raise ValueError('--max 仅用于 --to gpt。')
+    if target == 'gemini' and routing.is_agy_helium_model(eff_model):
+        medium = False  # Helium 固定 xhigh。
     if (medium or persistent) and target != 'gpt':
         raise ValueError('--medium 和 --persistent 仅用于 --to gpt。')
     effort_flags = dict(low=low, medium=medium, high=high, xhigh=xhigh, persistent=persistent, max=max)
@@ -2614,7 +2616,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if model and target not in ('grok', 'gemini', 'gemini-app'):
         raise ValueError('--model 仅用于 --to grok|gemini|gemini-app。')
     if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-carbon、agy-neon、agy-sonnet、agy-opus、gemini-4-carbon-medium、claude-sonnet-5-5-high）；不带 --model 走默认 agy。')
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-helium、agy-neon、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走默认 agy。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             sol=sol, luna=luna, astra=astra,
@@ -3148,7 +3150,8 @@ def amend(args):
     if has_option_change or needs_gpt_upgrade:
         if (args.sol or args.luna or args.astra or args.fast or args.no_fast or args.max) and meta['to'] != 'gpt':
             raise ValueError('--sol、--luna、--astra、--fast、--no-fast 和 --max 仅用于 --to gpt。')
-        if (args.medium or args.persistent) and meta['to'] != 'gpt':
+        helium = meta['to'] == 'gemini' and routing.is_agy_helium_model(meta.get('model'))
+        if meta['to'] != 'gpt' and (args.persistent or (args.medium and not helium)):
             raise ValueError('--medium 和 --persistent 仅用于 --to gpt。')
         if (args.low or args.high or args.xhigh) and meta['to'] not in ('gpt', 'gemini'):
             raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
@@ -4260,6 +4263,8 @@ def new(args, prepare=False):
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
+    if args.to == 'gemini' and routing.is_agy_helium_model(args.model):
+        args.medium = False  # Helium 固定 xhigh。
     for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
                              ('medium', ['gpt']), ('persistent', ['gpt']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
@@ -4347,7 +4352,7 @@ def new(args, prepare=False):
         if sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
     if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-carbon、agy-neon、agy-sonnet、agy-opus、gemini-4-carbon-medium、claude-sonnet-5-5-high）；不带 --model 走默认 agy。')
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-helium、agy-neon、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走默认 agy。')
     if args.make == 'video' and args.to != 'grok':
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):
@@ -4633,6 +4638,8 @@ def new(args, prepare=False):
                 ['node', '--input-type=module', '-e', script, str(src.parent), meta['tier'], json.dumps(flags)],
                 text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
+        elif meta['to'] == 'gemini' and routing.is_agy_helium_model(meta.get('model')):
+            print(f"渠道：{order.channel_of(meta['to'], meta['model'])}", file=sys.stderr)
         if meta.get('desktop_snapshot'):
             snapshot = meta['desktop_snapshot']
             text = text.replace(snapshot['repo'], snapshot['path'])

@@ -19,6 +19,7 @@ import sys
 import tempfile
 
 from codex_quota import parse_instant, read_credits, read_snapshot, write_credits
+from routing import is_agy_helium_model
 
 EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'agy-claude', 'gemini-app', 'apily', 'bailian', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
@@ -537,6 +538,8 @@ def clear_order(executor, now=None):
 # ---- 额度类失败自动记账 ----
 
 def executor_of_route(route):
+    if is_agy_helium_model(route):
+        return 'gemini-sub'
     return next((ex for pattern, ex in ROUTE_EXECUTOR if re.search(pattern, str(route or ''), re.I)), None)
 
 

@@ -19,9 +19,11 @@ AGY_MODEL_ALIASES = {
     'agy-opus': ('claude-opus-5-5', 'high', ('low', 'medium', 'high')),
     'agy-carbon': ('gemini-4-carbon', 'medium', ('low', 'medium', 'high')),
     'agy-neon': ('gemini-4-neon', 'high', ('low', 'medium', 'high', 'xhigh')),
+    'agy-helium': ('gemini-helium', 'xhigh', ('xhigh',)),
 }
 AGY_CLAUDE_MODEL_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$')
 AGY_GEMINI_MODEL_RE = re.compile(r'^(?:gemini-4-(?:neon|hydrogen)-(?:low|medium|high|xhigh)|gemini-4-carbon-(?:low|medium|high))$')
+AGY_HELIUM_MODEL_RE = re.compile(r'^gemini-helium-(?:low|medium|high|xhigh)$')
 CANDIDATES = {
     'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
     'sonnet': {'label': 'Claude Sonnet', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'sonnet'},
@@ -29,6 +31,7 @@ CANDIDATES = {
     'agy-opus': {'label': 'Claude Opus（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-opus-5-5-high', 'channel': 'agy-claude'},
     'agy-carbon': {'label': 'Gemini Carbon（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-4-carbon-medium', 'channel': 'gemini-sub'},
     'agy-neon': {'label': 'Gemini Neon（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-4-neon-high', 'channel': 'gemini-sub'},
+    'agy-helium': {'label': 'Gemini Helium（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-helium-xhigh', 'channel': 'gemini-sub'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
@@ -50,9 +53,13 @@ HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|
 ESCALATE_AFTER = 2
 
 
+def is_agy_helium_model(model):
+    text = str(model or '').strip()
+    return text == 'agy-helium' or bool(AGY_HELIUM_MODEL_RE.fullmatch(text))
+
+
 def resolve_agy_model(model, effort=None):
-    """把 agy 简写（agy-carbon / agy-neon / agy-sonnet / agy-opus）或原生 agy 模型 ID
-    （如 gemini-4-carbon-medium / gemini-4-neon-high / claude-sonnet-5-5-high）解析为 agy CLI 接收的完整模型 ID；其余返回 None。"""
+    """解析 agy 原生模型名或简写。Helium 固定使用 xhigh。"""
     raw = str(model or '').strip()
     if not raw:
         return None
@@ -66,6 +73,8 @@ def resolve_agy_model(model, effort=None):
         else:
             tier = default_tier
         return f'{base}-{tier}'
+    if is_agy_helium_model(raw):
+        return 'gemini-helium-xhigh'
     if AGY_CLAUDE_MODEL_RE.fullmatch(raw) or AGY_GEMINI_MODEL_RE.fullmatch(raw):
         return raw
     return None
@@ -97,6 +106,8 @@ def identity(meta):
     if to == 'gemini':
         agy_m = resolve_agy_model(meta.get('model'))
         if agy_m:
+            if is_agy_helium_model(agy_m):
+                return 'agy-helium'
             if agy_m.startswith('claude-opus-'):
                 return 'agy-opus'
             if agy_m.startswith('claude-sonnet-'):

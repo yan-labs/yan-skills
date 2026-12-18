@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+import executor_caps  # noqa: E402
+import order  # noqa: E402
 import routing  # noqa: E402
 
 MAKERS = ['sol', 'astra', 'gemini', 'neon', 'grok', 'fable', 'sonnet', None]
@@ -59,6 +61,25 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(routing.CANDIDATES[selected]['effort'], 'xhigh')
         selected, _ = routing.pick(chain, lambda n: (n in ('sol', 'astra'), '停用'))
         self.assertIsNone(selected)
+
+    def test_helium_always_uses_xhigh_on_the_agy_subscription(self):
+        native_models = [f'gemini-helium-{tier}' for tier in ('low', 'medium', 'high', 'xhigh')]
+        for model in ('agy-helium', *native_models):
+            with self.subTest(model=model):
+                for effort in (None, 'low', 'medium', 'high', 'xhigh'):
+                    self.assertEqual(routing.resolve_agy_model(model, effort), 'gemini-helium-xhigh')
+                self.assertEqual(routing.identity({'to': 'gemini', 'model': model}), 'agy-helium')
+                self.assertIsNone(routing.gateway_route('gemini', model))
+                self.assertEqual(order.channel_of('gemini', model), 'gemini-sub')
+                self.assertEqual(order.executor_of_route(model), 'gemini-sub')
+                self.assertEqual(executor_caps.cap_key_of_model(model), 'agy')
+                self.assertEqual(executor_caps.normalize_maker_key(model), 'agy')
+        for model in ('gemini-helium', 'gemini-helium-max'):
+            self.assertIsNone(routing.resolve_agy_model(model))
+            self.assertIsNone(executor_caps.cap_key_of_model(model))
+            self.assertEqual(order.executor_of_route(model), 'gemini')
+        self.assertEqual(routing.CANDIDATES['agy-helium']['model'], 'gemini-helium-xhigh')
+        self.assertEqual(routing.CANDIDATES['agy-helium']['channel'], 'gemini-sub')
 
     def test_identity_and_risk(self):
         self.assertEqual(routing.identity({'to': 'gpt'}), 'sol')

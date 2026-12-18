@@ -20,6 +20,12 @@ const NEON_MODEL_RE = /^apily-neon$/i;
 const AGY_CLAUDE_RE = /^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$/;
 const AGY_GEMINI_RE = /^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$/;
 const GROK_MODEL_RE = /^grok/i;
+const AGY_HELIUM_MODEL_RE = /^gemini-helium-(?:low|medium|high|xhigh)$/;
+
+export function isAgyHeliumModel(model) {
+  const text = String(model ?? '').trim();
+  return text === 'agy-helium' || AGY_HELIUM_MODEL_RE.test(text);
+}
 
 function parseCapInt(raw, fallback, min = 1) {
   const text = String(raw ?? '').trim();
@@ -36,7 +42,7 @@ export function orderChannelOfModel(model) {
   if (/^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$/i.test(text) || AGY_CLAUDE_RE.test(text)) return 'agy-claude';
   if (/^claude-/i.test(text)) return 'claude-api';
   if (GROK_MODEL_RE.test(text)) return 'grok';
-  if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text)) return 'gemini-sub';
+  if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) return 'gemini-sub';
   if (/^apily-/i.test(text)) return 'apily';
   if (/^bailian-/i.test(text)) return 'bailian';
   if (/^gemini-app(?:$|:)/i.test(text)) return 'gemini-app';
@@ -52,7 +58,7 @@ export function capKeyOfModel(model) {
   if (NEON_MODEL_RE.test(text)) return 'neon';
   if (text === 'gemini-app:carbon' || text === 'gemini-app') return 'gemini-app';
   if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon'
-    || text === 'agy-sonnet' || text === 'agy-opus' || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text)) {
+    || text === 'agy-sonnet' || text === 'agy-opus' || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) {
     return 'agy';
   }
   if (GROK_MODEL_RE.test(text)) return 'grok';
@@ -65,7 +71,7 @@ export function normalizeMakerKey(maker) {
   if (['codex', 'gpt', 'astra', 'sol', 'luna'].includes(text) || text.startsWith('gpt-')) return 'codex';
   if (['neon', 'apily', 'apily-neon'].includes(text) || text.startsWith('apily-')) return 'neon';
   if (['agy', 'gemini', 'gemini-sub', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus'].includes(text)
-    || text.startsWith('agy:') || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text)) return 'agy';
+    || text.startsWith('agy:') || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) return 'agy';
   if (text === 'grok' || text.startsWith('grok')) return 'grok';
   if (text === 'gemini-app' || text.startsWith('gemini-app:')) return 'gemini-app';
   return null;

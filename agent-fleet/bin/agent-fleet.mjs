@@ -724,7 +724,7 @@ async function cmdTeam() {
     ? '可用/已登录' : r.error?.code === 'ETIMEDOUT' ? '检查超时（未确认）' : '登录检查失败（未确认）';
   const key = name => process.env[name] ? '已配置' : '未配置';
   console.log('产品  | 擅长 | 派用者重派顺位 | 当前可用性');
-  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | agy 订阅 CLI（默认在途上限 6，含 agy-carbon / agy-neon / agy-sonnet / agy-opus）；没额度自动落到 apily-neon --xhigh');
+  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | agy 订阅 CLI（默认在途上限 6，含 agy-carbon / agy-neon / agy-helium（固定 xhigh） / agy-sonnet / agy-opus）；没额度自动落到 apily-neon --xhigh');
   console.log(`gpt   | Codex（仅显式点名使用，不再自动选） | 失败由派单方改派 | Codex ${available(codex)}`);
   console.log(`openai| ChatGPT API组织额度，默认 Sol | 官方 Responses API + 原 Agent SDK | OPENAI_CREDIT_API_KEY ${key('OPENAI_CREDIT_API_KEY')}`);
   console.log(`claude| 官方端点，每月 API 赠送额度 | ANTHROPIC_CREDIT_API_KEY ${key('ANTHROPIC_CREDIT_API_KEY')}`);
