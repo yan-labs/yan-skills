@@ -246,6 +246,19 @@ export function readOrderStates(env = process.env, nowMs = Date.now()) {
   return states;
 }
 
+export function apilyNeonFallbackReason(orders) {
+  const agy = orders.get('gemini-sub');
+  if (!agy?.active || agy.state !== '停用') return null;
+  const until = agy.untilRaw;
+  if (until && !['用户另说', '-', '—', '无'].includes(until)
+      && !Number.isFinite(Date.parse(until.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')))) return null;
+  if (['apily', '全局'].some(channel => {
+    const row = orders.get(channel);
+    return row?.active && row.state === '停用';
+  })) return null;
+  return `调遣令停用 gemini-sub（有效至 ${until || '用户另说'}）`;
+}
+
 const CANDIDATE_SPECS = Object.freeze({
   codex: {
     capKey: 'codex',
@@ -319,6 +332,10 @@ export function pickDisabledCandidate(rows, {
   const checkAvailable = (key, { allowFull = false } = {}) => {
     const spec = CANDIDATE_SPECS[key];
     if (!spec) return { ok: false };
+    if (key === 'neon' && !apilyNeonFallbackReason(orders)) {
+      skipped.push([spec.label, 'agy 未停用，不启用 Apily Neon 兜底']);
+      return { ok: false };
+    }
     if (sourceChannel && spec.channels.includes(sourceChannel)) {
       skipped.push([spec.label, '与已停用通道相同']);
       return { ok: false };
@@ -436,6 +453,10 @@ export function pickOverflowCandidate(rows, {
   const checkAvailable = (key, { allowFull = false, allowSource = false } = {}) => {
     const spec = CANDIDATE_SPECS[key];
     if (!spec) return { ok: false };
+    if (key === 'neon' && !apilyNeonFallbackReason(orders)) {
+      skipped.push([spec.label, 'agy 未停用，不启用 Apily Neon 兜底']);
+      return { ok: false };
+    }
     if (!allowSource && key === sourceKey) return { ok: false };
     if (info.excludeMaker && info.makerKey && key === info.makerKey) {
       skipped.push([spec.label, '与写这单的执行者相同']);

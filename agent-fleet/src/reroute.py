@@ -148,6 +148,8 @@ class Availability:
         return bool(item and item.active(self.now) and item.state == '停用')
 
     def candidate_ok(self, name, source):
+        if name == 'neon' and not order.apily_neon_fallback_reason(self.orders, self.now):
+            return False, 'agy 未停用，不启用 Apily Neon 兜底'
         candidate = routing.CANDIDATES[name]
         to = candidate['to']
         channels = [candidate.get('channel') or order.TO_EXECUTOR[to]] + (['claude-api'] if to == 'claude' else [])

@@ -978,6 +978,14 @@ async function main() {
     return;
   }
 
+  if (['code', 'copy', 'bulk', 'run'].includes(command) && !process.env.FLEET_DETACHED_RUN_ID) {
+    const { flags } = splitShortArgs(rest);
+    if (flags.model === 'apily-neon' && !flags['models-config'] && !flags['resume-session']
+        && queryDefaultGeminiRoute().route === 'agy') {
+      rest[rest.indexOf('--model') + 1] = 'agy-neon';
+    }
+  }
+
   let finishAttached;
   let resumeParent = async () => {};
   let launchAdmitted = false;
@@ -1043,7 +1051,7 @@ async function main() {
         if (!flags.model) launchArgs.push('--model', codeRoute.agyModel || codeRoute.model);
         if (codeRoute.effort && !resolveEffortFlag(flags)) launchArgs.push(`--${codeRoute.effort}`);
       }
-      const explicitCopyAgy = ['copy', 'bulk'].includes(command) ? resolveAgyModel(flags.model, resolveEffortFlag(flags)) : null;
+      const explicitCopyAgy = ['copy', 'bulk', 'run'].includes(command) ? resolveAgyModel(flags.model, resolveEffortFlag(flags)) : null;
       if (command === 'gemini-app') checkDesktopFlags(flags);
       const selectedModel = command === 'gemini-app' ? 'gemini-app:carbon' : isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : explicitCopyAgy ? `agy:${explicitCopyAgy}` : flags.model ?? shortRunOptions(command, rest).model;
       const launchOptions = {

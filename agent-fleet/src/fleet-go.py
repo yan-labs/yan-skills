@@ -1497,6 +1497,8 @@ def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs
         cand = routing.CANDIDATES[cand_name]
         cand_to = cand['to']
         cand_channels = [cand.get('channel') or order.TO_EXECUTOR[cand_to], *({'claude': ['claude-api']}.get(cand_to, [])), '全局']
+        if cand_name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
+            return False, 'agy 未停用，不启用 Apily Neon 兜底'
         if channel in cand_channels:
             return False, '与已停用通道相同'
         if cand_to == 'gpt' and codex_full:
@@ -2502,6 +2504,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
             raise ValueError('原会话保留原服务档和工作区，更改请显式 --new-session。')
     target_to = to or old_to
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
+    if not resume_id and target_to == 'gemini':
+        eff_model = order.prefer_agy_neon(eff_model)
     if target_to == 'gemini-app':
         eff_model = desktop_model(eff_model)
     override = override_order or meta.get('order_override')
@@ -3999,7 +4003,9 @@ def executor_available(name):
     try:
         orders, _ = order.load(order.order_path(), now)
     except (OSError, order.OrderError, UnicodeDecodeError):
-        return True, ''
+        orders = {}
+    if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
+        return False, 'agy 未停用，不启用 Apily Neon 兜底'
     channels = [candidate.get('channel') or order.TO_EXECUTOR[to], *({'claude': ['claude-api']}.get(to, [])), '全局']
     for channel in channels:
         o = orders.get(channel)
@@ -4263,6 +4269,8 @@ def new(args, prepare=False):
                              ('bulk', ['gemini'])]:
         if getattr(args, option) and args.to not in products:
             raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
+    if args.to == 'gemini':
+        args.model = order.prefer_agy_neon(args.model)
     disabled_task_meta = {
         'stage': stage_info.get('stage'),
         'type': args.type,

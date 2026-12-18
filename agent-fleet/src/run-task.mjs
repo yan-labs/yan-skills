@@ -10,7 +10,8 @@ import { resolveApiModel, familyOf } from './model-family.mjs';
 // 交给调用方(Promise.allSettled 或者操作系统层面的多进程)。
 
 import { startOpenAIBridge } from './openai-bridge.mjs';
-import { resolveModel, ConfigError } from './config.mjs';
+import { resolveModel, ConfigError, isManagedApilyNeon } from './config.mjs';
+import { apilyNeonFallbackReason, readOrderStates } from './executor-caps.mjs';
 import { buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
 import { assertProjectSettingsTrusted, ProjectTrustError } from './project-trust.mjs';
 import { createProgress, runsDir } from './progress.mjs';
@@ -305,6 +306,15 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     // 安全保证由不加载来满足,无需为每个仓库维护白名单;白名单仅加载过滤后的配置。
     projectSettings = assertProjectSettingsTrusted(cwd);
     if (projectSettings !== undefined) process.stderr.write('cwd 在受信白名单内，已跳过项目配置越权检查（项目凭据、地址和请求头设置仍被忽略）\n');
+    if (isManagedApilyNeon(config[friendlyModel])) {
+      const reason = apilyNeonFallbackReason(readOrderStates());
+      if (!reason) {
+        throw new ConfigError('Apily Neon 仅在调遣令确认 agy 停用时兜底。已有 Apily 会话可用 fleet-go relaunch --new-session --to gemini --model agy-neon 接手。');
+      }
+      const warning = `警告：Apily Neon 计费用量兜底，${reason}。`;
+      log(warning);
+      console.error(warning);
+    }
     resolved = await resolveApiModel(resolveModel(friendlyModel, config), { log });
     // typesafe-systemone 协议(JEV 等结构化决策 API)不实现 Anthropic Messages 协议,
     // Claude Agent SDK 的 query() 没法驱动它——它不生成文本、不支持多轮工具调用,委派

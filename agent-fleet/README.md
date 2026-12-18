@@ -27,7 +27,7 @@ fleet team  # 查看通道及登录或配置状态
 
 GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 与自动兜底的 `apily-neon` 均默认 `xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
 
-`fleet copy` 默认走 `agy` 订阅，显式走 Apily Neon 用 `--model apily-neon`；`fleet copy` 及带 `--type copy` 的文案任务自动前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block（纯机械改写用 `--no-voice` 跳过）。brief 仍须提供事实清单、禁止项与输出格式。
+`fleet copy` 默认走 `agy` 订阅，指定订阅 Gemini Neon 用 `--model agy-neon`。托管 Apily Neon 只在调遣令明确停用 agy 的 Gemini 通道时兜底，发请求前把原因写入日志；`fleet copy` 及带 `--type copy` 的文案任务自动前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block（纯机械改写用 `--no-voice` 跳过）。brief 仍须提供事实清单、禁止项与输出格式。
 
 ## 失败上报
 
