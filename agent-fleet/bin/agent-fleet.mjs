@@ -58,6 +58,7 @@ import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState, waitDispatches, formatDispatchWake } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
+import { isAgyHeliumModel } from '../src/executor-caps.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -111,7 +112,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等到终态；--wake-on-ask 改为终态或未答 ask 即返回（fleet-go 不带 --no-wait 时会加上）。--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
-code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；显式传 --sol/--astra/--medium/--persistent/--fast/--no-fast 或 fleet gpt 时走 Codex。
+code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；点名 Helium 固定 xhigh，其他 code 调用传 --sol/--astra/--medium/--persistent/--fast/--no-fast 或使用 fleet gpt 时走 Codex。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -193,6 +194,7 @@ async function printRunResult(result, options) {
 }
 
 function resolveEffortFlag(flags) {
+  if (isAgyHeliumModel(flags.model)) return 'xhigh';
   return flags.max ? 'max' : flags.xhigh ? 'xhigh' : flags.high ? 'high' : flags.low ? 'low' : undefined;
 }
 
@@ -526,7 +528,10 @@ async function cmdResume(argv) {
     if (!flags['no-wait']) process.exitCode = await waitDetached(id, { originalOutput: true, quiet: Boolean(flags.quiet) });
     return;
   }
-  if ((flags.medium || flags.persistent) && !isCodexModel(rec.model)) {
+  const recordedModel = rec.model?.replace(/^agy:/, '');
+  const resumeHelium = isAgyHeliumModel(flags.model || recordedModel)
+    && (rec.model === 'agy' || rec.model?.startsWith('agy:') || isAgyHeliumModel(recordedModel));
+  if ((flags.persistent || (flags.medium && !resumeHelium)) && !isCodexModel(rec.model)) {
     throw new Error('--medium 和 --persistent 仅用于 Codex。');
   }
   if (rec.model?.startsWith('grok-cli:')) {
@@ -624,10 +629,11 @@ async function cmdResume(argv) {
   const prompt = extra || '继续完成上次未完成的工作，简要说明当前进度并给出结果。';
   const configPath = flags['models-config'] ? resolvePath(flags['models-config']) : undefined;
   const config = loadModelsConfig(configPath);
-  const agy = rec.model === 'agy' || rec.model?.startsWith('agy:');
-  const model = flags.model || (config[rec.model] ? rec.model : (rec.route && config[rec.route] ? rec.route : rec.model));
+  const agy = resumeHelium || rec.model === 'agy' || rec.model?.startsWith('agy:');
+  const model = resumeHelium ? `agy:${resolveAgyModel(flags.model || recordedModel)}`
+    : flags.model || (config[rec.model] ? rec.model : (rec.route && config[rec.route] ? rec.route : rec.model));
   const cwd = flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd();
-  const effort = resolveTaskEffort({
+  const effort = resumeHelium ? 'xhigh' : resolveTaskEffort({
     effort: resolveEffortFlag(flags) ?? rec.tier ?? (rec.xhigh ? 'xhigh' : rec.high ? 'high' : rec.low ? 'low' : undefined),
     friendlyModel: model,
     config,
@@ -806,7 +812,7 @@ async function enterAttachedSlot(options) {
 
 function hasCodexCodeFlags(flags) {
   return Boolean(
-    flags.sol || flags.luna || flags.astra || flags.medium || flags.persistent
+    flags.sol || flags.luna || flags.astra || (flags.medium && !isAgyHeliumModel(flags.model)) || flags.persistent
     || flags.fast || flags['no-fast'] || flags.max
     || flags.workspace === 'gcp' || flags['resume-session'],
   );
@@ -834,6 +840,7 @@ function launchModelsConfig(flags) {
 
 function resolveCodeRoute(flags, { forceCodex = false } = {}) {
   if (forceCodex || hasCodexCodeFlags(flags)) {
+    if (isAgyHeliumModel(flags.model)) throw new Error('Helium 使用 agy，不能与 Codex 专用选项同用。');
     const family = codexFamily(flags);
     return {
       kind: 'codex',
@@ -996,7 +1003,8 @@ async function main() {
   let resumeParent = async () => {};
   let launchAdmitted = false;
   try {
-    const requestedWorkspace = splitShortArgs(rest).flags.workspace;
+    const { flags: parsedFlags } = splitShortArgs(rest);
+    const requestedWorkspace = parsedFlags.workspace;
     if (requestedWorkspace && !['local', 'gcp'].includes(requestedWorkspace)) throw new Error('无效工作区。');
     if (requestedWorkspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
     if (['wait', 'resume', 'code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
@@ -1004,7 +1012,7 @@ async function main() {
     }
     // Terra 档位已删除：不留别名。已删除的 --terra/--simple 若不单独拦下，会被当成普通旗标静默忽略（甚至吞掉后面的 brief 路径）。
     if (['code', 'gpt', 'copy', 'bulk', 'grok', 'grok-cli', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run'].includes(command)) {
-      const removedFlag = ['terra', 'simple'].find(key => Object.hasOwn(splitShortArgs(rest).flags, key));
+      const removedFlag = ['terra', 'simple'].find(key => Object.hasOwn(parsedFlags, key));
       if (removedFlag) throw new Error(`未知参数: --${removedFlag}（Terra 档位已删除，Codex 只剩 --sol 和 --astra）`);
     }
     const geminiEffortCommands = new Set(['copy', 'bulk', 'run', 'resume']);
@@ -1013,7 +1021,8 @@ async function main() {
     if (rest.includes('--fast') && rest.includes('--no-fast')) throw new Error('--fast 和 --no-fast 不能同用。');
     if (rest.includes('--low') && !['code', 'gpt', 'resume'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--low 仅用于 fleet code|copy|bulk。');
     if (rest.includes('--high') && !['code', 'gpt', 'resume'].includes(command) && !geminiEffortCommands.has(command)) throw new Error('--high 仅用于 fleet code|copy|bulk。');
-    const hasCodexEffort = rest.includes('--medium') || rest.includes('--persistent');
+    const helium = geminiEffortCommands.has(command) && isAgyHeliumModel(parsedFlags.model);
+    const hasCodexEffort = (rest.includes('--medium') && !helium) || rest.includes('--persistent');
     if (hasCodexEffort && !['code', 'gpt', 'resume'].includes(command)) {
       throw new Error('--medium 和 --persistent 仅用于 Codex。');
     }
