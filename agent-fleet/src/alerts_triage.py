@@ -306,6 +306,39 @@ def detached_env():
 TRANSIENT_GH_RE = re.compile(r"\bEOF\b|connection reset|TLS handshake timeout|i/o timeout|unexpected EOF", re.I)
 
 
+class GitHubIssuesReadError(RuntimeError):
+    """An alerts repository read could not complete."""
+
+    returncode = 1
+
+
+class GitHubReadDeferred(GitHubIssuesReadError):
+    returncode = 75
+    marker = re.compile(r"^fleet-github-deferred (\d{1,13}) ([a-z-]{1,40})$", re.M | re.ASCII)
+    reasons = {
+        "upstream-limit": "GitHub 上游限流",
+        "write-reserve": "GitHub 配额优先保留给写入",
+        "quota-pending": "GitHub 读取配额等待更新",
+        "busy": "GitHub 读取守卫忙碌",
+        "observation-pending": "GitHub 读取守卫等待上次请求的配额信息",
+        "credential-unavailable": "GitHub 凭据暂不可用",
+        "guard-unavailable": "GitHub 读取守卫暂不可用",
+    }
+
+    def __init__(self, stderr):
+        match = self.marker.search(stderr or "")
+        self.retry_at_ms = int(match[1]) if match else None
+        self.reason = match[2] if match else None
+        reason = self.reasons.get(self.reason, self.reason or "延期原因未提供")
+        if self.retry_at_ms is None:
+            retry = "重试时间未提供"
+        else:
+            taipei = dt.timezone(dt.timedelta(hours=8))
+            instant = dt.datetime.fromtimestamp(self.retry_at_ms / 1000, tz=taipei)
+            retry = "台北时间 " + instant.isoformat(sep=" ", timespec="milliseconds") + " 起可重试"
+        super().__init__("暂缓读取 GitHub 开放告警（%s），%s" % (reason, retry))
+
+
 def gh_api(path, method="GET", data=None, paginate=False):
     args = ["gh", "api", path, "--method", method]
     if paginate:
@@ -318,6 +351,8 @@ def gh_api(path, method="GET", data=None, paginate=False):
         r = run_cmd(args, payload, timeout=90)
         if r.returncode == 0:
             break
+        if method.upper() == "GET" and r.returncode == GitHubReadDeferred.returncode:
+            raise GitHubReadDeferred(r.stderr)
         err = (r.stderr or r.stdout)[:200]
         if attempt + 1 < attempts and TRANSIENT_GH_RE.search(err):
             time.sleep(0.3 * (attempt + 1))
@@ -1280,14 +1315,24 @@ class Hub:
             args = ["gh", "api", "--include", "repos/" + route]
             if page == 1 and etag:
                 args += ["-H", "If-None-Match: " + etag]
-            result = run_cmd(args)
+            try:
+                result = run_cmd(args)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise GitHubIssuesReadError("无法读取 GitHub 开放告警") from exc
+            if result.returncode == GitHubReadDeferred.returncode:
+                raise GitHubReadDeferred(result.stderr)
             headers, _, body = result.stdout.partition("\n\n")
             status = re.match(r"HTTP/[^ ]+ (\d+)\b", headers)
-            if status and status[1] == "304":
+            if page == 1 and etag and status and status[1] == "304":
                 return [], etag, False
-            if result.returncode or not status:
-                raise RuntimeError("GitHub open issues read did not complete")
-            rows = json.loads(body)
+            if result.returncode or not status or status[1] != "200":
+                raise GitHubIssuesReadError("无法读取 GitHub 开放告警")
+            try:
+                rows = json.loads(body)
+            except ValueError as exc:
+                raise GitHubIssuesReadError("GitHub 开放告警响应无法解析") from exc
+            if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+                raise GitHubIssuesReadError("GitHub 开放告警响应格式无效")
             if page == 1:
                 match = re.search(r"^etag: (.+)$", headers, re.I | re.M)
                 new_etag = match[1].strip() if match else None
@@ -1834,12 +1879,17 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
 def watch_loop(interval, only_if_runner_offline=False):
     log("watching %s every %ds%s" % (REPO, interval, " (only due retries while the runner is online)" if only_if_runner_offline else ""))
     while True:
+        delay = interval
         try:
             for n, ev, out in watch_once(only_if_runner_offline=only_if_runner_offline):
                 log("#%d %s -> %s" % (n, ev, out.get("kind")))
+        except GitHubReadDeferred as e:
+            log(e)
+            if e.retry_at_ms is not None:
+                delay = max(interval, e.retry_at_ms / 1000 - time.time())
         except Exception as e:
             log("watch cycle error:", e)
-        time.sleep(interval)
+        time.sleep(delay)
 
 
 def ensure_labels(hub=None):
@@ -1873,7 +1923,12 @@ def main(argv=None):
         return 1 if out.get("kind") == "error" else 0
     if a.cmd == "watch":
         if a.once:
-            for n, ev, out in watch_once(only_if_runner_offline=a.fallback):
+            try:
+                results = watch_once(only_if_runner_offline=a.fallback)
+            except GitHubIssuesReadError as e:
+                log(e)
+                return e.returncode
+            for n, ev, out in results:
                 print("#%d %s -> %s" % (n, ev, out.get("kind")))
             return 0
         watch_loop(a.interval, only_if_runner_offline=a.fallback)

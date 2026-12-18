@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from alerts_ls import list_rows, print_rows
+from alerts_triage import GitHubIssuesReadError
 
 REPO = "next-space/alerts"
 API = "repos/" + REPO
@@ -191,6 +192,9 @@ def main(argv=None):
             if note: args += ["--comment",note]
             gh(*args)
 
+    except GitHubIssuesReadError as e:
+        print(e, file=sys.stderr)
+        return e.returncode
     except (OSError,ValueError,KeyError,StopIteration,RuntimeError,subprocess.SubprocessError) as e:
         print("alerts command failed:",type(e).__name__,file=sys.stderr)
         return 1

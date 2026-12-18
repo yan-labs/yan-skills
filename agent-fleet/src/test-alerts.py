@@ -11,13 +11,78 @@ import unittest
 from unittest.mock import Mock, patch
 
 from alerts_ls import issue_row, list_rows, substantive_action, table_cells
-from alerts_triage import live_claim_runs
+from alerts_triage import GitHubReadDeferred, Hub, live_claim_runs
+import alerts_triage
 
 spec=importlib.util.spec_from_file_location("alerts",Path(__file__).with_name("alerts.py"))
 alerts=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(alerts)
 
 class FleetAlertsTest(unittest.TestCase):
+    def test_ls_distinguishes_deferred_failed_and_empty_reads(self):
+        cases = [
+            (75, "", "fleet-github-deferred 1797620408000 upstream-limit\n", 75, "",
+             "GitHub 上游限流），台北时间 2026-12-19 03:00:08.000+08:00"),
+            (75, "", "unexpected guard output", 75, "", "重试时间未提供"),
+            (1, "", "network error", 1, "", "无法读取 GitHub 开放告警"),
+            (0, "HTTP/2 500\n\n[]", "", 1, "", "无法读取 GitHub 开放告警"),
+            (0, "HTTP/2 200\n\n{}", "", 1, "", "响应格式无效"),
+            (0, 'HTTP/2 200\netag: "fresh"\n\n[]', "", 0, "[]\n", ""),
+        ]
+        for code, stdout, stderr, exit_code, expected_out, expected_error in cases:
+            with self.subTest(code=code, stdout=stdout, stderr=stderr):
+                result = subprocess.CompletedProcess(["gh"], code, stdout, stderr)
+                with patch.object(alerts_triage, "run_cmd", return_value=result), \
+                     patch("alerts_ls.live_claim_runs", return_value=[]), \
+                     contextlib.redirect_stdout(io.StringIO()) as output, \
+                     contextlib.redirect_stderr(io.StringIO()) as errors:
+                    self.assertEqual(alerts.main(["ls", "--json"]), exit_code)
+                self.assertEqual(output.getvalue(), expected_out)
+                if expected_error:
+                    self.assertIn(expected_error, errors.getvalue())
+                else:
+                    self.assertEqual(errors.getvalue(), "")
+
+    def test_list_open_preserves_defer_on_later_page(self):
+        rows = json.dumps([{"number": n} for n in range(1, 101)])
+        first = subprocess.CompletedProcess(["gh"], 0, "HTTP/2 200\n\n" + rows, "")
+        deferred = subprocess.CompletedProcess(
+            ["gh"], 75, "", "fleet-github-deferred 1797620408123 write-reserve\n")
+        with patch.object(alerts_triage, "run_cmd", side_effect=[first, deferred]):
+            with self.assertRaises(GitHubReadDeferred) as error:
+                Hub().list_open()
+        self.assertEqual(error.exception.returncode, 75)
+        self.assertEqual(error.exception.retry_at_ms, 1797620408123)
+        self.assertEqual(error.exception.reason, "write-reserve")
+
+    def test_list_open_keeps_etag_on_304(self):
+        response = subprocess.CompletedProcess(["gh"], 1, "HTTP/2 304\n\n", "gh: Not Modified")
+        with patch.object(alerts_triage, "run_cmd", return_value=response):
+            self.assertEqual(Hub().list_open('"old"'), ([], '"old"', False))
+
+    def test_ls_with_recent_closed_propagates_defer_from_extra_read(self):
+        first = subprocess.CompletedProcess(["gh"], 0, "HTTP/2 200\n\n[]", "")
+        deferred = subprocess.CompletedProcess(
+            ["gh"], 75, "", "fleet-github-deferred 1797620408000 upstream-limit\n")
+        with patch.object(alerts_triage, "run_cmd", side_effect=[first, deferred]), \
+             patch("alerts_ls.live_claim_runs", return_value=[]), \
+             contextlib.redirect_stdout(io.StringIO()) as output, \
+             contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(alerts.main(["ls", "--recent-closed", "--json"]), 75)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("GitHub 上游限流", errors.getvalue())
+
+    def test_watcher_defers_next_cycle_until_retry_time(self):
+        deferred = GitHubReadDeferred("fleet-github-deferred 1797620408000 upstream-limit")
+        with patch.object(alerts_triage, "watch_once", side_effect=deferred), \
+             patch.object(alerts_triage.time, "time", return_value=1797620000), \
+             patch.object(alerts_triage.time, "sleep", side_effect=KeyboardInterrupt) as sleep, \
+             contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(alerts_triage.main(["watch", "--once"]), 75)
+            with self.assertRaises(KeyboardInterrupt):
+                alerts_triage.watch_loop(300)
+        sleep.assert_called_once_with(408)
+
     def test_list_open_includes_claimed(self):
         with patch.object(alerts,"gh") as gh:
             self.assertEqual(alerts.main(["list","--json"]),0)
