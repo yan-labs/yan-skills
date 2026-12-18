@@ -276,10 +276,11 @@ const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --unti
 
 export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, handoff = false, taskType, reportPath, attachedRunId, resume: originalSession, resumedFrom }) {
   const timeout = agyIdleTimeout();
-  const explicitModel = resolveAgyModel(model, effort);
-  const displayModel = explicitModel ? `agy:${explicitModel}` : 'agy';
   const envModel = process.env.FLEET_AGY_MODEL;
-  const effectiveModel = explicitModel || (isAgyHeliumModel(envModel) ? resolveAgyModel(envModel) : envModel);
+  const selectedModel = resolveAgyModel(model, effort)
+    || (isAgyHeliumModel(envModel) ? resolveAgyModel(envModel) : null);
+  const effectiveModel = selectedModel || envModel;
+  const displayModel = selectedModel ? `agy:${selectedModel}` : 'agy';
   const effectiveTier = effectiveModel || 'default';
   const before = snapshotGit(cwd);
   const progress = createProgress({ quiet: true, label: displayModel, attachedRunId });
@@ -412,7 +413,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     pid: process.pid, command: processCommand(process.pid), model: displayModel, route: displayModel, cwd, startedAt,
     logPath: progress.logPath, sessionId, agyAgent: agent, finished: false,
   });
-  emitAgyMeta({ agyAgent: agent, sessionId, route: displayModel });
+  emitAgyMeta({
+    agyAgent: agent, sessionId, route: displayModel,
+    ...(isAgyHeliumModel(selectedModel) ? { model: displayModel } : {}),
+  });
   if (fleetPark && resumedFrom && resumedFrom !== runId) {
     try { adopt(runId, [resumedFrom], { manager: false }); }
     catch (error) { progress.log('[agy] 未接管旧棒：' + redactEvidence(error.message)); }

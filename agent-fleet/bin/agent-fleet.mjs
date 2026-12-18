@@ -529,8 +529,12 @@ async function cmdResume(argv) {
     return;
   }
   const recordedModel = rec.model?.replace(/^agy:/, '');
-  const resumeHelium = isAgyHeliumModel(flags.model || recordedModel)
-    && (rec.model === 'agy' || rec.model?.startsWith('agy:') || isAgyHeliumModel(recordedModel));
+  const agySession = rec.model === 'agy' || rec.model?.startsWith('agy:');
+  const recordedHelium = isAgyHeliumModel(recordedModel);
+  if (isAgyHeliumModel(flags.model) && !agySession && !recordedHelium) {
+    throw new Error('原会话无法在 agy 中续跑。请用 Helium 新开任务。');
+  }
+  const resumeHelium = isAgyHeliumModel(flags.model || recordedModel) && (agySession || recordedHelium);
   if ((flags.persistent || (flags.medium && !resumeHelium)) && !isCodexModel(rec.model)) {
     throw new Error('--medium 和 --persistent 仅用于 Codex。');
   }
@@ -629,7 +633,7 @@ async function cmdResume(argv) {
   const prompt = extra || '继续完成上次未完成的工作，简要说明当前进度并给出结果。';
   const configPath = flags['models-config'] ? resolvePath(flags['models-config']) : undefined;
   const config = loadModelsConfig(configPath);
-  const agy = resumeHelium || rec.model === 'agy' || rec.model?.startsWith('agy:');
+  const agy = resumeHelium || agySession;
   const model = resumeHelium ? `agy:${resolveAgyModel(flags.model || recordedModel)}`
     : flags.model || (config[rec.model] ? rec.model : (rec.route && config[rec.route] ? rec.route : rec.model));
   const cwd = flags.cwd ? resolvePath(flags.cwd) : rec.cwd || process.cwd();
