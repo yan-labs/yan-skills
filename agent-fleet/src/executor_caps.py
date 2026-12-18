@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import re
 
+from routing import is_agy_helium_model
+
 CAPS_PATH = Path(__file__).with_name('executor-caps.json')
 _CAPS_CONFIG = json.loads(CAPS_PATH.read_text(encoding='utf-8'))
 DEFAULT_MAX_INFLIGHT = _CAPS_CONFIG.get('defaultMaxInflight', 6)
@@ -94,7 +96,7 @@ def cap_key_of_model(model):
     if (text in ('agy', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus')
             or text.startswith('agy:')
             or AGY_CLAUDE_RE.fullmatch(text)
-            or AGY_GEMINI_RE.fullmatch(text)):
+            or AGY_GEMINI_RE.fullmatch(text) or is_agy_helium_model(text)):
         return 'agy'
     if text.lower().startswith('grok'):
         return 'grok'
@@ -134,7 +136,7 @@ def normalize_maker_key(maker):
     if text in ('neon', 'apily', 'apily-neon') or text.startswith('apily-'):
         return 'neon'
     if (text in ('agy', 'gemini', 'gemini-sub', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus')
-            or text.startswith('agy:') or AGY_CLAUDE_RE.fullmatch(text) or AGY_GEMINI_RE.fullmatch(text)):
+            or text.startswith('agy:') or AGY_CLAUDE_RE.fullmatch(text) or AGY_GEMINI_RE.fullmatch(text) or is_agy_helium_model(text)):
         return 'agy'
     if text == 'grok' or text.startswith('grok'):
         return 'grok'

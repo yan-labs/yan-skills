@@ -18,7 +18,7 @@ import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-cont
 import { createLiveAuth } from './live-auth.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
-import { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel } from './executor-caps.mjs';
+import { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel, isAgyHeliumModel } from './executor-caps.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
   makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
@@ -60,11 +60,12 @@ const AGY_MODEL_ALIASES = Object.freeze({
   'agy-opus': { base: 'claude-opus-5-5', defaultTier: 'high', allowed: ['low', 'medium', 'high'] },
   'agy-carbon': { base: 'gemini-4-carbon', defaultTier: 'medium', allowed: ['low', 'medium', 'high'] },
   'agy-neon': { base: 'gemini-4-neon', defaultTier: 'high', allowed: ['low', 'medium', 'high', 'xhigh'] },
+  'agy-helium': { base: 'gemini-helium', defaultTier: 'xhigh', allowed: ['xhigh'] },
 });
 const AGY_CLAUDE_MODEL_RE = /^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$/;
 const AGY_GEMINI_MODEL_RE = /^(?:gemini-4-(?:neon|hydrogen)-(?:low|medium|high|xhigh)|gemini-4-carbon-(?:low|medium|high))$/;
 
-/** 解析 agy 原生模型名或简写（如 agy-carbon / agy-neon / agy-sonnet / agy-opus / gemini-4-carbon-medium）；非显式 agy 模型返回 null。 */
+/** 解析 agy 原生模型名或简写。Helium 固定使用 xhigh。 */
 export function resolveAgyModel(model, effort = null) {
   const raw = String(model ?? '').trim();
   if (!raw) return null;
@@ -76,6 +77,7 @@ export function resolveAgyModel(model, effort = null) {
       : (req === 'xhigh' && spec.allowed.includes('high') ? 'high' : spec.defaultTier);
     return `${spec.base}-${tier}`;
   }
+  if (isAgyHeliumModel(raw)) return 'gemini-helium-xhigh';
   if (AGY_CLAUDE_MODEL_RE.test(raw) || AGY_GEMINI_MODEL_RE.test(raw)) return raw;
   return null;
 }
@@ -223,9 +225,8 @@ function buildAgyArgs({ prompt, agent, handoff, effort, model = null, sessionId 
   args.push('-p', prompt);
   if (handoff) args.push('--mode', 'plan', '--sandbox', '--disable-slash-commands');
   else if (agent) args.push('--dangerously-skip-permissions');
-  const effectiveModel = model || process.env.FLEET_AGY_MODEL || null;
-  if (effectiveModel) args.push('--model', effectiveModel);
-  if (effort && !effectiveModel) args.push('--effort', effort);
+  if (model) args.push('--model', model);
+  if (effort && !model) args.push('--effort', effort);
   return args;
 }
 
@@ -275,9 +276,12 @@ const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --unti
 
 export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, handoff = false, taskType, reportPath, attachedRunId, resume: originalSession, resumedFrom }) {
   const timeout = agyIdleTimeout();
-  const explicitModel = resolveAgyModel(model, effort);
-  const displayModel = explicitModel ? `agy:${explicitModel}` : 'agy';
-  const effectiveTier = explicitModel || process.env.FLEET_AGY_MODEL || 'default';
+  const envModel = process.env.FLEET_AGY_MODEL;
+  const selectedModel = resolveAgyModel(model, effort)
+    || (isAgyHeliumModel(envModel) ? resolveAgyModel(envModel) : null);
+  const effectiveModel = selectedModel || envModel;
+  const displayModel = selectedModel ? `agy:${selectedModel}` : 'agy';
+  const effectiveTier = effectiveModel || 'default';
   const before = snapshotGit(cwd);
   const progress = createProgress({ quiet: true, label: displayModel, attachedRunId });
   const runId = runIdFromLogPath(progress.logPath);
@@ -409,7 +413,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     pid: process.pid, command: processCommand(process.pid), model: displayModel, route: displayModel, cwd, startedAt,
     logPath: progress.logPath, sessionId, agyAgent: agent, finished: false,
   });
-  emitAgyMeta({ agyAgent: agent, sessionId, route: displayModel });
+  emitAgyMeta({
+    agyAgent: agent, sessionId, route: displayModel,
+    ...(isAgyHeliumModel(selectedModel) ? { model: displayModel } : {}),
+  });
   if (fleetPark && resumedFrom && resumedFrom !== runId) {
     try { adopt(runId, [resumedFrom], { manager: false }); }
     catch (error) { progress.log('[agy] 未接管旧棒：' + redactEvidence(error.message)); }
@@ -478,7 +485,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         if (failed) stderr = `${stderr}\n工作目录已不存在：${cwd}`.trim();
         break;
       }
-      const args = buildAgyArgs({ prompt: nextPrompt, agent, handoff, effort, model: explicitModel, sessionId: resume ? sessionId : null });
+      const args = buildAgyArgs({ prompt: nextPrompt, agent, handoff, effort, model: effectiveModel, sessionId: resume ? sessionId : null });
       let turnRaw = '', turnPlain = '', lineBuf = '', errLineBuf = '', turnErr = '';
       const activeTools = new Set();
       let structuredResponse = null, resultError = false, sawStructured = false, turnToolSteps = 0;

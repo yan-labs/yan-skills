@@ -12,6 +12,7 @@ import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
 import { NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
 import { COPY_VOICE_MODELS } from './copy-voice.mjs';
+import { isAgyHeliumModel } from './executor-caps.mjs';
 import {
   FAILURE_CATEGORIES,
   VALID_FAILURE_CODES,
@@ -81,6 +82,7 @@ export function executorOf(model = '', resolved = '') {
   if (/^gemini-app:/.test(m)) return 'gemini-app';
   if (/^agy(?::|\s|$)/.test(m)) return 'gemini-sub';
   if (/grok/.test(m)) return 'grok';
+  if (isAgyHeliumModel(model)) return 'gemini-sub';
   if (/^apily-|gemini/.test(m)) return 'gemini';
   const claude = /claude-(haiku|sonnet|opus|fable)/.exec(m);
   if (claude) return claude[1];

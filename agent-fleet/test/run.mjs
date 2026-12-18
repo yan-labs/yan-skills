@@ -53,7 +53,7 @@ const related = {
   'action-vocab.json': ['auth-regression', 'code-continue'],
   yield: ['park-job-wake', 'objective-wait', 'wait-health', 'orphan-jobs'],
   'run-task': ['sdk-402', 'security-unit', 'image-budget', 'auth-regression'],
-  'agy-runner': ['agy-default-parallel', 'agy-park', 'auth-regression'],
+  'agy-runner': ['agy-default-parallel', 'agy-helium-resume', 'agy-park', 'auth-regression'],
   'live-auth': ['auth-regression'],
   'gemini-api-runner': ['gemini-dual', 'gemini-fallback-e2e'],
   'grok-runner': ['shortcuts'],

@@ -7,6 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { agyIdleTimeout, agyMaxParallel, DEFAULT_AGY_IDLE_TIMEOUT_S, DEFAULT_AGY_MAX_PARALLEL, resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
 import { executorOf } from '../src/ledger.mjs';
+import { capKeyOfModel, normalizeMakerKey, orderChannelOfModel } from '../src/executor-caps.mjs';
 import { startMockAnthropicServer } from './mock-anthropic-server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -361,7 +362,7 @@ fi
   }
   console.log('PASS - 空闲无输出超时（持续有输出长单不被杀、静默才超时、排队期间不计空闲超时）');
 
-  // 5. agy Carbon / Neon / Claude Sonnet / Opus 路由与简写
+  // 5. agy Carbon / Neon / Helium / Claude Sonnet / Opus 路由与简写
   assert.equal(resolveAgyModel('agy-carbon'), 'gemini-4-carbon-medium');
   assert.equal(resolveAgyModel('agy-carbon', 'low'), 'gemini-4-carbon-low');
   assert.equal(resolveAgyModel('agy-carbon', 'high'), 'gemini-4-carbon-high');
@@ -387,6 +388,32 @@ fi
   const goNeonExplicit = go(['new', 'agy-n', '--model', 'agy-neon', '--xhigh', '--auth', 'review', '--action', '只读', '--goal', '显式 agy Neon', '--dry-run']);
   assert.equal(goNeonExplicit.status, 0, goNeonExplicit.stderr);
   assert.match(goNeonExplicit.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model gemini-4-neon-xhigh --wake-on-ask$/m);
+  const heliumTiers = ['low', 'medium', 'high', 'xhigh'];
+  const heliumModels = ['agy-helium', ...heliumTiers.map(tier => `gemini-helium-${tier}`)];
+  for (const model of heliumModels) {
+    for (const effort of [undefined, ...heliumTiers]) {
+      assert.equal(resolveAgyModel(model, effort), 'gemini-helium-xhigh');
+    }
+    assert.equal(capKeyOfModel(model), 'agy');
+    assert.equal(normalizeMakerKey(model), 'agy');
+    assert.equal(orderChannelOfModel(model), 'gemini-sub');
+    assert.equal(executorOf(model), 'gemini-sub');
+  }
+  for (const model of ['gemini-helium', 'gemini-helium-max']) {
+    assert.equal(resolveAgyModel(model), null);
+    assert.equal(capKeyOfModel(model), null);
+    assert.equal(orderChannelOfModel(model), 'gemini');
+  }
+  for (const [model, ...flags] of [
+    ['agy-helium'], ['agy-helium', '--low'], ['agy-helium', '--medium'],
+    ['agy-helium', '--high'], ['gemini-helium-medium'],
+  ]) {
+    const preview = go(['new', 'x', '--to', 'gemini', '--model', model, ...flags,
+      '--auth', 'review', '--action', '只读', '--goal', '预览 Helium 派单', '--dry-run']);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stderr, /^渠道：gemini-sub$/m);
+    assert.match(preview.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model gemini-helium-xhigh --wake-on-ask$/m);
+  }
   const goSonnet = go(['new', 'claude-s', '--to', 'gemini', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', '用 agy Sonnet', '--dry-run']);
   assert.equal(goSonnet.status, 0, goSonnet.stderr);
   assert.match(goSonnet.stderr, /将执行：fleet copy [^\n]*--agent-mode[^\n]*--model claude-sonnet-5-5-high --wake-on-ask$/m);
@@ -417,6 +444,63 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   assert.equal(runOpus.status, 0, runOpus.stderr);
   assert.match(readFileSync(claudeCap, 'utf8'), /--model\nclaude-opus-5-5-high/);
   assert.doesNotMatch(readFileSync(claudeCap, 'utf8'), /gemini-4-neon-high/);
+
+  const heliumBatch = join(scratch, 'helium-batch.json');
+  writeFileSync(heliumBatch, JSON.stringify([{ model: 'gemini-helium-low', prompt: '测试批量 Helium' }]));
+  const heliumEnv = extra => cleanEnv({
+    PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+    FLEET_AGY_BIN: agyClaudeMock,
+    FLEET_AGY_MODEL: 'gemini-4-neon-high',
+    FLEET_CODEX_BIN: codexTrap,
+    ...extra,
+  });
+  const expectHelium = (label, executable, args, env = heliumEnv()) => {
+    rmSync(claudeCap, { force: true });
+    const result = spawnSync(executable, args, { env, cwd: scratch, encoding: 'utf8', timeout: 20000 });
+    assert.equal(existsSync(trapHit), false, `${label} 不得启动 Codex`);
+    assert.equal(result.status, 0, `${label}: ${result.stderr}\n${result.stdout}`);
+    const captured = readFileSync(claudeCap, 'utf8');
+    assert.match(captured, /--model\ngemini-helium-xhigh\n/, label);
+    return captured;
+  };
+  for (const [args, envModel] of [
+    [['copy', '测试 Helium', '--agent-mode', '--model', 'agy-helium', '--medium']],
+    [['bulk', '测试 Helium', '--model', 'gemini-helium-medium', '--medium']],
+    [['run', '--prompt', '测试原生 Helium', '--model', 'gemini-helium-low', '--medium']],
+    [['copy', '测试环境变量 Helium', '--agent-mode'], 'gemini-helium-medium'],
+    [['run-many', '--config', heliumBatch]],
+  ]) {
+    expectHelium(args[0], process.execPath, [cli, ...args, '--attach'], heliumEnv({ FLEET_AGY_MODEL: envModel }));
+  }
+  const codeName = 'helium-code';
+  expectHelium('code', process.execPath, [cli, 'code', '测试 Helium 编码', '--name', codeName, '--model', 'agy-helium', '--medium']);
+  const stateFor = predicate => readdirSync(runs)
+    .filter(name => /^\d.*-detach-[a-f0-9]{8}\.json$/.test(name))
+    .map(name => JSON.parse(readFileSync(join(runs, name), 'utf8')))
+    .find(predicate);
+  const original = stateFor(row => row.name === codeName);
+  assert.equal(original.model, 'agy:gemini-helium-xhigh');
+  assert.equal(original.tier, 'xhigh');
+  const resumed = expectHelium('resume', process.execPath, [cli, 'resume', original.runId, '--medium']);
+  assert.ok(resumed.includes(`--conversation\n${original.sessionId}\n`));
+  assert.equal(stateFor(row => row.resumedFrom === original.runId).tier, 'xhigh');
+
+  const local = ['--on', 'local', '--local-reason', 'test'];
+  const taskName = 'helium-relaunch';
+  expectHelium('new', fleetGo, ['new', taskName, '--to', 'gemini', '--model', 'agy-helium', '--high',
+    '--auth', 'review', '--action', '只读', '--goal', '验证 Helium 派单', ...local]);
+  const dispatched = stateFor(row => row.name === taskName);
+  assert.equal(dispatched.tier, 'xhigh');
+  const relaunched = expectHelium('relaunch 原会话', fleetGo, ['relaunch', taskName, '--medium', ...local]);
+  assert.ok(relaunched.includes(`--conversation\n${dispatched.sessionId}\n`));
+  expectHelium('relaunch 新会话', fleetGo, ['relaunch', taskName, '--model', 'gemini-helium-medium', '--medium', ...local]);
+
+  rmSync(claudeCap, { force: true });
+  const codexMedium = spawnSync(process.execPath, [cli, 'code', '普通 Codex 编码', '--medium', '--attach', '--cwd', scratch],
+    { env: heliumEnv(), encoding: 'utf8', timeout: 20000 });
+  assert.equal(existsSync(trapHit), true, codexMedium.stderr);
+  assert.equal(existsSync(claudeCap), false, '普通 code --medium 不得走 agy');
+  rmSync(trapHit, { force: true });
 
   // Legacy fleet invocations keep their tool and copy-voice behavior after the subscription cutover.
   for (const [args, needsTools] of [
