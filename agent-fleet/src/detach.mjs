@@ -692,8 +692,10 @@ export async function supervise(cli) {
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
     const firstGatewayFailure = rec.firstTaskAdmission && rec.firstAttemptId &&
       (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true);
-    const solUnavailable = rec.solDispatch && rec.family === 'sol' && rec.brief?.toolCalls === 0 &&
-      rec.failureSignal?.source === 'code-runner' && rec.failureSignal.codexAvailability;
+    const solUnavailable = rec.solDispatch && !rec.resumedFrom && rec.family === 'sol' && rec.brief?.toolCalls === 0 &&
+      rec.failureSignal?.source === 'code-runner' &&
+      Boolean(rec.failureSignal.codexAvailability ||
+        (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode));
     rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
       (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
