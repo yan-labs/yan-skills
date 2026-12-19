@@ -1,4 +1,5 @@
-"""First-request gateway 402 & channel-unavailable handoff. Unknown execution history fails closed."""
+"""One-time handoff for confirmed provider failures. Unknown execution history fails closed."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -123,7 +124,60 @@ def _channel_unavailable_eligible(rec, meta, rows, orders, now):
     return rec.get('failureSignal', {}).get('code') in ('channel-unavailable', 'quota')
 
 
-def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False):
+CODEX_POLICY_CODES = frozenset((
+    'cyberPolicy', 'cyber_policy',
+    'bioPolicy', 'bio_policy',
+    'policyCapacityUnavailable', 'policy_capacity_unavailable',
+    'misalignmentPolicyViolation', 'misalignment_policy_violation',
+))
+
+
+def _sol_signal(rec):
+    signal = rec.get('failureSignal') or {}
+    if not (rec.get('solDispatch') and rec.get('family') == 'sol' and signal.get('source') == 'code-runner'
+            and signal.get('codexErrorCode')):
+        return None
+    if (signal.get('code') == 'refusal' and signal.get('codexPolicy') is True
+            and signal.get('codexErrorCode') in CODEX_POLICY_CODES):
+        return 'policy'
+    reason = signal.get('codexAvailability')
+    if reason == signal.get('code') and reason in ('capacity', 'quota', 'channel-unavailable'):
+        return reason
+    return None
+
+
+def _sol_candidate(rec, rows, orders, now, codex_full, *, root=None, current_run=None):
+    reason = _sol_signal(rec)
+    if (codex_full or not reason or rec.get('status') != 'failed' or rec.get('stopped') or not rec.get('taskId') or
+        not rec.get('dispatchAttempt') or rec.get('resumedFrom') or rec.get('autoFallbackFrom') or
+        rec.get('brief', {}).get('toolCalls') != 0):
+        return None
+    if any(r.get('taskId') == rec['taskId'] and r.get('autoFallbackFrom') for r in rows):
+        return None
+    if root is not None:
+        try:
+            admission = json.loads(_admission_path(root, rec['taskId']).read_text())
+        except (OSError, ValueError):
+            admission = {}
+        if admission.get('stopped'):
+            return None
+        prior_target = admission.get('autoFallbackRun')
+        if prior_target and (not current_run or prior_target != current_run or admission.get('autoFallbackSource') != rec.get('runId')):
+            return None
+    for name in ('全局', 'codex', 'astra'):
+        item = orders.get(name)
+        if item and (item.bad_until or item.effective_state(now) == '停用'):
+            return None
+    detail = {'capacity': '容量故障', 'quota': '额度不可用', 'channel-unavailable': '模型不可用', 'policy': '安全拦截'}[reason]
+    code = rec['failureSignal']['codexErrorCode']
+    return {**routing.CANDIDATES['astra'], 'solFallback': True, 'codexErrorCode': code,
+            'reason': 'model' if reason == 'channel-unavailable' else reason,
+            'ledgerNote': f'Sol {detail}（{code}），自动改派 Astra（原运行编号 {rec["runId"]}）'}
+
+
+def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False, root=None, current_run=None):
+    if rec.get('solDispatch'):
+        return _sol_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
     if not _common_eligible(rec, meta, rows, orders, now):
         return None
     legacy = _legacy_gateway_402(rec, meta, orders, now)
@@ -151,7 +205,10 @@ def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False):
     return cand
 
 
-def _eligible_candidates(rec, meta, rows, orders, now, *, codex_full=False):
+def _eligible_candidates(rec, meta, rows, orders, now, *, codex_full=False, root=None, current_run=None):
+    if rec.get('solDispatch'):
+        candidate = _sol_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
+        return [candidate] if candidate else []
     if not _common_eligible(rec, meta, rows, orders, now):
         return []
     out = []
@@ -176,6 +233,11 @@ def root_path():
     return Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
 
 
+def _admission_path(root, task_id):
+    key = hashlib.sha256(task_id.encode()).hexdigest()
+    return root / '.task-admission' / (key + '.json')
+
+
 def _load_state(run_id, current_run=None):
     root = root_path()
     rec = json.loads((root / (run_id + '.json')).read_text())
@@ -192,7 +254,10 @@ def _load_state(run_id, current_run=None):
             if isinstance(row, dict) and row.get('runId') and row.get('runId') != current_run:
                 rows.append(row)
     now = order.now_local()
-    orders, invalid = order.load(now=now)
+    try:
+        orders, invalid = order.load(now=now)
+    except FileNotFoundError:
+        orders, invalid = {}, 0
     return root, rec, meta, rows, (None if invalid else orders), now
 
 
@@ -202,7 +267,7 @@ def current_candidate(run_id, current_run=None):
         return rec, None
     live_rows = executor_caps.live_queue_rows(root)
     codex_full = _codex_quota_blocked(root)
-    return rec, select(rec, meta, rows, orders, now, live_rows=live_rows, codex_full=codex_full)
+    return rec, select(rec, meta, rows, orders, now, live_rows=live_rows, codex_full=codex_full, root=root, current_run=current_run)
 
 
 def _matches_candidate(meta, candidate):
@@ -216,11 +281,11 @@ def check_admission(run_id, brief, current_run=None):
     root, rec, first_meta, rows, orders, now = _load_state(run_id, current_run)
     if orders is None or rec.get('briefPath') != brief:
         return False
-    candidates = _eligible_candidates(rec, first_meta, rows, orders, now, codex_full=_codex_quota_blocked(root))
+    candidates = _eligible_candidates(rec, first_meta, rows, orders, now, codex_full=_codex_quota_blocked(root), root=root, current_run=current_run)
     if not candidates:
         return False
     meta = json.loads(Path(brief).with_suffix('.json').read_text())
-    if meta.get('task_id') != rec.get('taskId') or meta.get('attemptId') == rec.get('firstAttemptId'):
+    if meta.get('task_id') != rec.get('taskId') or meta.get('attemptId') == (rec.get('dispatchAttempt') or rec.get('firstAttemptId')):
         return False
     return any(_matches_candidate(meta, cand) for cand in candidates)
 
@@ -265,22 +330,33 @@ def main(run_id):
         json.dump(state, stream)
     try:
         raw_rec = json.loads((root / (run_id + '.json')).read_text())
-        recorded = _record_unavailable_order(raw_rec, root)
+        recorded = None if _sol_signal(raw_rec) else _record_unavailable_order(raw_rec, root)
         if recorded:
             state['orderRecord'] = recorded
             save()
         rec, candidate = current_candidate(run_id)
         path = Path(rec['briefPath'])
         meta = json.loads(path.with_suffix('.json').read_text())
-        if not candidate or meta.get('attemptId') != rec.get('firstAttemptId'):
+        if not candidate or meta.get('attemptId') != (rec.get('dispatchAttempt') or rec.get('firstAttemptId')):
             state['state'] = 'skipped'
             save()
             return
+        if candidate.get('solFallback'):
+            admission_path = _admission_path(root, rec['taskId'])
+            admission = json.loads(admission_path.read_text())
+            if admission.get('autoFallbackRun') or admission.get('lastRun') != run_id or admission.get('stopped'):
+                state['state'] = 'skipped'
+                save()
+                return
         state['candidate'] = candidate['label']
+        if candidate.get('solFallback'):
+            state.update(reason=candidate['reason'], codexErrorCode=candidate['codexErrorCode'])
         if candidate.get('ledgerNote'):
             state['rerouteReason'] = candidate['ledgerNote']
         save()
         reason_text = '通道不可用自动改派' if rec.get('brief', {}).get('channelUnavailable') and not rec.get('brief', {}).get('firstRequest402') else '402 自动换线'
+        if candidate.get('solFallback'):
+            reason_text = 'Sol 安全拦截自动改派 Astra' if candidate.get('reason') == 'policy' else 'Sol 通道故障自动改派 Astra'
         args = [sys.executable, str(Path(__file__).with_name('fleet-go.py')), 'relaunch', str(path), '--to', candidate['to'], '--on', 'local', '--local-reason', reason_text, '--keep-brief']
         if candidate.get('model'):
             args += ['--model', candidate['model']]
@@ -294,12 +370,30 @@ def main(run_id):
         for key in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DETACHED_BATCH', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK', 'FLEET_LAUNCH_META_PATH', 'FLEET_REROUTE_REASON'):
             env.pop(key, None)
         env['FLEET_AUTO_FALLBACK_SOURCE'] = run_id
+        env.pop('FLEET_DEFAULT_NO_WAIT', None)
         # 新单一发未答信号就返回会把退出码 0 写成换线终态。这里必须阻塞到新单真正结束。
         env['FLEET_NO_WAKE_ON_ASK'] = '1'
         if candidate.get('ledgerNote'):
             env['FLEET_REROUTE_REASON'] = str(candidate['ledgerNote'])
         # The admission lock revalidates this source and target before any worker starts.
         result = subprocess.run(args, env=env, check=False)
+        if candidate.get('solFallback'):
+            admission = json.loads(admission_path.read_text())
+            if admission.get('autoFallbackSource') == run_id:
+                state['target'] = admission['autoFallbackRun']
+                try:
+                    target = json.loads((root / (state['target'] + '.json')).read_text())
+                except (OSError, ValueError):
+                    target = {}
+                if target.get('status'):
+                    signal = target.get('failureSignal') or {}
+                    state['targetTerminal'] = {'status': target['status'],
+                                               'failureCode': signal.get('code'),
+                                               'codexErrorCode': signal.get('codexErrorCode')}
+            else:
+                state['state'] = 'skipped'
+                save()
+                return
         state.update(state='finished', exitCode=result.returncode)
         save()
     except Exception:

@@ -27,6 +27,7 @@ import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, 
 import { recordRun } from './ledger.mjs';
 import { registerAndAdmit, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { rewriteArgsForCandidate } from './executor-caps.mjs';
+import { queueChildEnv } from './env.mjs';
 import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
 import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
@@ -188,7 +189,7 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   const fd = openSync(rec.logPath, 'a');
   let child;
   try {
-    const superviseEnv = { ...process.env };
+    const superviseEnv = queueChildEnv();
     delete superviseEnv.FLEET_LAUNCH_META_PATH;
     child = spawn(process.execPath, [cli, '__supervise', runId], {
       detached: true, stdio: ['ignore', fd, fd, 'ipc'], env: superviseEnv,
@@ -335,7 +336,15 @@ export async function supervise(cli) {
     if (existsSync(stopPath(process.argv[3]))) stop();
     else console.error(`[agent-fleet] 忽略外部信号 ${signal}`);
   });
-  const payload = await new Promise(resolve => process.once('message', resolve));
+  const payload = await new Promise(resolve => {
+    const disconnected = () => resolve(null);
+    process.once('disconnect', disconnected);
+    process.once('message', message => {
+      process.off('disconnect', disconnected);
+      resolve(message);
+    });
+  });
+  if (!payload) return;
   if (process.env.FLEET_WATCH_TIMER_RUN) {
     const claimed = watchRequest('claim', { run: payload.rec.runId });
     delete process.env.FLEET_WATCH_TIMER_RUN;
@@ -346,7 +355,21 @@ export async function supervise(cli) {
   }
   rec = { ...payload.rec, pid: process.pid, command: processCommand(process.pid) };
   process.env.FLEET_SLOT_RUN_ID = rec.runId;
-  const beat = () => { rec.heartbeatAt = new Date().toISOString(); writeState(rec, { notice: false }); };
+  let stateWritten = false;
+  let retired = false;
+  const stillOwnsRun = () => {
+    if (retired) return false;
+    if (!stateWritten) return true;
+    const saved = readState(rec.runId);
+    if (saved?.pid === rec.pid && !saved.finishedAt && ['running', 'queued', 'parked', 'waiting'].includes(saved.status)) return true;
+    retired = true;
+    return false;
+  };
+  const beat = () => {
+    rec.heartbeatAt = new Date().toISOString();
+    writeState(rec, { notice: false });
+    stateWritten = true;
+  };
   try {
     await admitTask(rec, () => beat(), { autoSource: process.env.FLEET_AUTO_FALLBACK_SOURCE });
   } catch (err) {
@@ -358,7 +381,7 @@ export async function supervise(cli) {
   delete process.env.FLEET_DISPATCH_ATTEMPT;
   delete process.env.FLEET_LAUNCH_META_PATH;
   process.on('message', msg => {
-    if (!msg.launchDetached || rec.launchDetached) return;
+    if (!msg.launchDetached || rec.launchDetached || !stillOwnsRun()) return;
     rec.launchDetached = true;
     // 执行器输出由监督器串行写入，前插警告不会覆盖并发追加的日志。
     writeFileSync(rec.logPath, `${detachedLaunchWarning(rec.runId)}\n${readFileSync(rec.logPath, 'utf8')}`);
@@ -446,7 +469,13 @@ export async function supervise(cli) {
     }
     rec.genericSupervision = view;
   };
-  timer = setInterval(() => { try { sampleExternal(); } catch (error) { console.error(`[监督] ${error.message}`); } beat(); }, 30_000);
+  timer = setInterval(() => {
+    if (!stillOwnsRun()) { stop(); return; }
+    if (rec.finishedAt) return;
+    try { sampleExternal(); }
+    catch (error) { console.error(`[监督] ${error.message}`); }
+    beat();
+  }, 30_000);
   try {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, route: rec.route ?? rec.model ?? null, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
@@ -476,6 +505,7 @@ export async function supervise(cli) {
       beat();
     }
     const acknowledge = () => {
+      warnings.push(`执行者：${rec.route || rec.model || '未知'}`);
       rec.readyAt = new Date().toISOString();
       beat();
       if (process.connected) process.send({ ready: true, warnings });
@@ -500,26 +530,29 @@ export async function supervise(cli) {
           } else if (rec.queueBlocked) { delete rec.queueBlocked; beat(); }
         }
         await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
+        if (!stillOwnsRun()) break;
         if (!stopping && await acquireSlot(rec.runId)) break;
       }
     }
+    if (!stillOwnsRun()) return;
     if (!stopping && rec.model === 'gemini-app:carbon') {
       removeDesktopSnapshot = prepareDesktopSnapshot(splitShortArgs(payload.args).flags);
     }
     let outcome;
     const startWorker = () => {
       if (existsSync(stopPath(rec.runId))) stopping = true;
-      if (stopping) throw new Error('排队任务已停止。');
+      if (stopping || !stillOwnsRun()) throw new Error('排队任务已停止。');
       if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...process.env, FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+        env: { ...queueChildEnv(), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
       child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
       rec.stderr = '';
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
       child.on('message', msg => {
+        if (retired) return;
         if (msg.interruptions) interruptions.update(msg.interruptions);
         if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
         if (msg.executionReady && rec.taskId && child.connected) {
@@ -619,6 +652,7 @@ export async function supervise(cli) {
       await startTask(rec, startWorker);
       ended = await outcome;
     }
+    if (!stillOwnsRun()) return;
     const { code, signal } = ended;
     const fallbackSig = isFailureSignal(rec.failureSignal)
       ? rec.failureSignal
@@ -647,7 +681,7 @@ export async function supervise(cli) {
     if (stopping || (!blocked && rec.verdict === 'ok' && rec.pending === 'none')) forceStop();
   } catch (err) {
     if (existsSync(stopPath(rec.runId))) stopping = true;
-    if (stopping && child?.pid) forceStop();
+    if (child?.pid) forceStop();
     rec.status = stopping ? 'stopped' : 'failed';
     rec.verdict = stopping ? 'stopped' : 'fail';
     rec.exitCode = 1;
@@ -666,6 +700,10 @@ export async function supervise(cli) {
   } finally {
     clearInterval(timer);
     clearTimeout(killTimer);
+    if (retired) {
+      if (process.connected) process.disconnect();
+      return;
+    }
     rec.finishedAt = new Date().toISOString();
     try {
       const pending = readYield(rec.runId);
@@ -691,7 +729,14 @@ export async function supervise(cli) {
       appendFileSync(rec.logPath, `[agent-fleet] 终止本单后台作业失败：${redactEvidence(error.message)}\n`);
     }
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
-    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true) && !stopping && !existsSync(stopPath(rec.runId)));
+    const firstGatewayFailure = rec.firstTaskAdmission && rec.firstAttemptId &&
+      (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true);
+    const solUnavailable = rec.solDispatch && !rec.resumedFrom && rec.family === 'sol' && rec.brief?.toolCalls === 0 &&
+      rec.failureSignal?.source === 'code-runner' &&
+      Boolean(rec.failureSignal.codexAvailability ||
+        (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode));
+    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
+      (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
@@ -728,6 +773,7 @@ export async function supervise(cli) {
       }
     } catch (err) { appendFileSync(rec.logPath, `[agent-fleet] 自动收尾失败：${err.message}\n`); appendResidual(rec, [`清理失败：${err.message}`]); }
     await setSlotState(rec.runId, rec.status);
+    if (readPidRecord(rec.runId)) patchPidRecord(rec.runId, { finished: true });
     rec.admissionReleased = true;
     beat();
     if (rec.autoFallbackPending) {
@@ -1087,7 +1133,14 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       }
       if (handoff?.state === 'finished') {
         if (!quiet) progress.finish();
-        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}\n`);
+        const target = handoff.targetTerminal;
+        const details = handoff.target
+          ? redactEvidence(` runId=${handoff.target}` +
+              (target?.status ? ` status=${target.status}` : '') +
+              (target?.failureCode ? ` failure=${target.failureCode}` : '') +
+              (target?.codexErrorCode ? ` codexErrorCode=${target.codexErrorCode}` : ''))
+          : '';
+        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}${details}\n`);
         return handoff.exitCode === 0 ? 0 : 1;
       }
     }

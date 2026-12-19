@@ -572,6 +572,7 @@ if row.get('autoFallbackPending'):
     except (OSError,ValueError): handoff=None
     active=(not handoff and (alive(row.get('pid'),row.get('command')) or alive(row.get('autoFallbackPid')))) or (handoff and handoff.get('state')=='starting' and alive(handoff.get('pid')))
     output['autoFallback']={'active':bool(active),**{k:(handoff or {}).get(k) for k in ('state','candidate','exitCode')}}
+    output['autoFallback'].update({k:handoff[k] for k in ('target','targetTerminal') if handoff and k in handoff})
 
 brief=row.get('brief'); output['usage']=brief.get('usage') if isinstance(brief,dict) else None
 print(json.dumps(output))
@@ -874,6 +875,7 @@ if row.get('autoFallbackPending'):
     except (OSError,ValueError): handoff=None
     active=(not handoff and (alive(row.get('pid'),row.get('command')) or alive(row.get('autoFallbackPid')))) or (handoff and handoff.get('state')=='starting' and alive(handoff.get('pid')))
     output['autoFallback']={'active':bool(active),**{k:(handoff or {}).get(k) for k in ('state','candidate','exitCode')}}
+    output['autoFallback'].update({k:handoff[k] for k in ('target','targetTerminal') if handoff and k in handoff})
 brief=row.get('brief'); output['usage']=brief.get('usage') if isinstance(brief,dict) else None
 
 terminal=state not in ('running','queued','parked','waiting','abnormal')
@@ -1144,7 +1146,11 @@ def _wait_progress(rec, pull, quiet, wake_on_ask, renew):
                 if omitted: emit(f'           [progress] 超出上限，省略 {omitted} 条事件')
                 if row.get('autoFallbackPending') and handoff.get('state') == 'finished':
                     record_quota_order(rec, row)
-                    print(f"[agent-fleet] 自动换线 {handoff.get('candidate')} 终态 exit={handoff.get('exitCode')}", flush=True)
+                    target = handoff.get('targetTerminal') or {}
+                    fields = (('runId', handoff.get('target')), ('status', target.get('status')),
+                              ('failure', target.get('failureCode')), ('codexErrorCode', target.get('codexErrorCode')))
+                    detail = ''.join(f' {key}={value}' for key, value in fields if value)
+                    print(f"[agent-fleet] 自动换线 {handoff.get('candidate')} 终态 exit={handoff.get('exitCode')}{detail}", flush=True)
                     if pull or os.environ.get('FLEET_PULL_REPORTS') == '1':
                         if read(rec, 'report', pull=True, row=row): return 1
                     return 0 if handoff.get('exitCode') == 0 else 1

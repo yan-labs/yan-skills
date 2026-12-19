@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 const root = mkdtempSync(join(tmpdir(), 'task-admission-e2e-'));
 const src = join(root,'src'); cpSync(resolve(import.meta.dirname,'../src'),src,{recursive:true});
@@ -22,15 +22,35 @@ else if(mode==='execute') {
     process.send({brief:{ok:false,verdict:'fail',firstRequest402:true,toolCalls:0,failureSignal:makeFailureSignal({code:'quota',source:'run-task',raw:'Payment Required',httpStatus:402})},resultText:'402'});
     process.disconnect();
   } else if(kind.startsWith('sol-')) {
+    if (process.env.TEST_DISABLE_CODEX_ON_FAILURE)
+      writeFileSync(process.env.AGENT_FLEET_ORDER_FILE,'| codex | 停用 | 用户另说 | fixture |\\n',{flag:'a'});
     const fixture={
-      'sol-model':{errorObject:{code:'model_not_found'},httpStatus:404},
-      'sol-rate':{errorChannel:'unexpected status 429'},
-      'sol-quota':{errorObject:{code:'insufficient_quota'},httpStatus:429},
-      'sol-refusal':{errorObject:{code:'content_filter'},httpStatus:429},
-      'sol-policy':{errorChannel:'HTTP 429: blocked by safety filter'},
+      'sol-model':{errorObject:{codexErrorInfo:'modelNotFound'}},
+      'sol-rate':{errorObject:{codexErrorInfo:'rateLimitExceeded'}},
+      'sol-overload':{errorObject:{codexErrorInfo:'serverOverloaded'}},
+      'sol-quota':{errorObject:{codexErrorInfo:'usageLimitExceeded'},httpStatus:429},
+      'sol-policy-clean':{errorObject:{codexErrorInfo:'cyberPolicy'}},
+      'sol-refusal':{errorObject:{codexErrorInfo:'cyberPolicy'},httpStatus:429},
+      'sol-policy-capacity':{errorObject:{codexErrorInfo:'policyCapacityUnavailable'},httpStatus:429},
+      'sol-misalignment':{errorObject:{codexErrorInfo:'misalignmentPolicyViolation'}},
+      'sol-policy':{errorChannel:'HTTP 429: blocked by safety filter',httpStatus:429},
+      'sol-unknown':{errorObject:{codexErrorInfo:'futureProviderError'},httpStatus:429},
+      'sol-unknown-policy':{errorObject:{codexErrorInfo:'futurePolicyError'},httpStatus:429},
+      'sol-bare429':{httpStatus:429},
+      'sol-auth':{errorObject:{codexErrorInfo:'modelNotFound'},httpStatus:403},
+      'sol-policy-auth':{errorObject:{codexErrorInfo:'cyberPolicy'},httpStatus:401},
+      'sol-business':{errorChannel:'test suite failed'},
+      'sol-worked':{errorObject:{codexErrorInfo:'modelNotFound'}},
     }[kind];
     const failureSignal=classifyRunnerErrorChannel({source:'code-runner',...fixture});
     process.send({codexMetadata:{family:'sol',failureSignal}});
+    process.send({brief:{ok:false,verdict:'fail',toolCalls:kind==='sol-worked'?1:0,failureSignal},resultText:kind});
+    process.disconnect();
+  } else if(kind==='astra-refusal'||kind==='astra-bio-policy') {
+    const astraCode=kind==='astra-bio-policy'?'bioPolicy':'cyberPolicy';
+    const message='Server blocked the request';
+    const failureSignal=classifyRunnerErrorChannel({source:'code-runner',errorChannel:message,
+      errorObject:{message,codexErrorInfo:astraCode}});
     process.send({brief:{ok:false,verdict:'fail',toolCalls:0,failureSignal},resultText:kind});
     process.disconnect();
   } else if(kind==='hold') {
@@ -45,7 +65,7 @@ else if(mode==='execute') {
   const model=process.env.TEST_PROVIDER_FAULT
     ? (kind.startsWith('sol-') ? 'gpt-6.2-sol' : 'gpt-6.3-astra')
     : 'apily-neon';
-  const id=await launchDetached(import.meta.filename,['execute',kind],{cwd:process.env.TEST_ROOT,model,briefPath:brief,name:process.argv[5],noWait:true});
+  const id=await launchDetached(import.meta.filename,['execute',kind],{cwd:process.env.TEST_ROOT,model,briefPath:brief,name:process.argv[5],noWait:true,resumedFrom:process.env.TEST_RESUMED_FROM||null});
   if(mode==='wait') process.exitCode=await waitDetached(id,{quiet:true,timeout:25});
 }`);
 // Mock only the provider-specific relaunch invocation. The real Python selection,
@@ -71,7 +91,9 @@ function scenario(name, extra={}) {
   const dir=join(root,name);mkdirSync(dir);mkdirSync(join(dir,'runs'));
   const orders=join(dir,'order.md');
   writeFileSync(orders,'| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n| gemini-sub | 正常 | 用户另说 | |\n| apily | 正常 | 用户另说 | |\n');
-  const env={...process.env,AGENT_FLEET_RUNS_DIR:join(dir,'runs'),AGENT_FLEET_ORDER_FILE:orders,TEST_ROOT:dir,TEST_CLI:cli,TEST_NODE:process.execPath,...extra};
+  const baseEnv={...process.env};
+  for(const k of ['FLEET_SLOT_RUN_ID','FLEET_DETACHED_RUN_ID','FLEET_PARENT_RUN_ID','FLEET_OWNER','FLEET_DISPATCH_SESSION','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID']) delete baseEnv[k];
+  const env={...baseEnv,AGENT_FLEET_RUNS_DIR:join(dir,'runs'),FLEET_WATCH_DIR:join(dir,'watch'),AGENT_FLEET_ORDER_FILE:orders,TEST_ROOT:dir,TEST_CLI:cli,TEST_NODE:process.execPath,...extra};
   const make=(name,attempt='first')=>{
     const brief=join(dir,name+'.brief.md');writeFileSync(brief,'fixture');
     writeFileSync(brief.replace(/\.md$/,'.json'),JSON.stringify({task_id:'task-'+dir.split('/').at(-1),attemptId:attempt,first_attempt_id:attempt,to:'gemini',model:'apily-neon'}));
@@ -187,6 +209,7 @@ case "$1" in
  copy|code)
   kind=ok
   case " $* " in *" --model apily-neon "*) kind=402;; *" --sol "*) kind="$TEST_PROVIDER_FAULT";; esac
+  if [ "$kind" = ok ] && [ -n "$TEST_ASTRA_REFUSAL" ] && [ "$TEST_ASTRA_REFUSAL" != 0 ]; then kind="$TEST_ASTRA_REFUSAL"; fi
   exec "$TEST_NODE" "$TEST_CLI" wait "$2" "$kind" fixture;;
  *) exit 3;;
 esac
@@ -202,24 +225,114 @@ esac
   assert.equal(rows.filter(r=>r.autoFallbackFrom).length,1);
   console.log('PASS real fleet-go new -> genuine relaunch -> successor worker with same taskId, new attemptId');
 
-  for (const fault of ['model', 'rate', 'quota', 'refusal', 'policy']) {
-    const test = scenario('sol-' + fault, { TEST_PROVIDER_FAULT: 'sol-' + fault });
+  const cases = [
+    ['model', 'modelNotFound', 'model'], ['rate', 'rateLimitExceeded', 'capacity'],
+    ['quota', 'usageLimitExceeded', 'quota'], ['overload', 'serverOverloaded', 'capacity', null, 'astra-refusal'],
+    ['policy-clean', 'cyberPolicy', 'policy'],
+    ['refusal', 'cyberPolicy', 'policy'],
+    ['policy-capacity', 'policyCapacityUnavailable', 'policy'],
+    ['misalignment', 'misalignmentPolicyViolation', 'policy'],
+    ['refusal', 'cyberPolicy', 'policy', null, 'astra-bio-policy', 'policy-both-refuse'],
+    ['policy'], ['unknown'], ['unknown-policy'], ['bare429'], ['auth'], ['policy-auth'], ['business'], ['worked'],
+    ['model', null, null, 'astra'], ['rate', null, null, 'codex'], ['refusal', null, null, 'astra', null, 'policy-astra-disabled'],
+  ];
+  await Promise.all(cases.map(async ([fault, originalCode, reason, disabled, astraRefusal, label]) => {
+    const test = scenario('sol-' + (label || disabled || fault), {
+      TEST_PROVIDER_FAULT: 'sol-' + fault,
+      TEST_ASTRA_REFUSAL: astraRefusal || '0',
+      FLEET_DISPATCH_SESSION: 'e2e-owner',
+      ...(disabled === 'codex' ? { TEST_DISABLE_CODEX_ON_FAILURE: '1' } : {}),
+    });
     const home = join(test.dir,'home');
     mkdirSync(join(home,'.agent-fleet','runs'),{recursive:true});
-    const runFleetGo = async args => {
+    if (disabled === 'astra') writeFileSync(test.orders, readFileSync(test.orders,'utf8') +
+      '| ' + disabled + ' | 停用 | 用户另说 | fixture |\n');
+    const runFleetGo = async (args, extraEnv = {}) => {
       const p = spawn('python3',[join(src,'fleet-go.py'),...args],
-        {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
+        {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local',...extraEnv},stdio:['ignore','pipe','pipe']});
       let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
       const [code]=await once(p,'close');
       return {code,out,err};
     };
     const result = await runFleetGo(['new','sol-first','--to','gpt','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint']);
-    assert.equal(result.code, 1, JSON.stringify(result));
-    assert.deepEqual(test.workers(), ['sol-' + fault], JSON.stringify(result));
-    const [source, ...successors] = test.states();
-    assert.equal(source.family, 'sol');
-    assert.equal(source.status, 'failed');
-    assert.deepEqual(successors, []);
-    console.log('PASS Sol', fault, 'preserves source failure');
+    assert.equal(result.code, originalCode && !astraRefusal ? 0 : 1, JSON.stringify(result));
+    const expectedWorkers=['sol-' + fault];
+    if (originalCode) expectedWorkers.push(astraRefusal || 'ok');
+    assert.deepEqual(test.workers(), expectedWorkers, JSON.stringify(result));
+    const rows=test.states();
+    if (originalCode) {
+      assert.equal(rows.length,2);
+      const source=rows.find(row=>row.family==='sol');
+      const successor=rows.find(row=>row.autoFallbackFrom);
+      assert.equal(source.failureSignal.codexErrorCode,originalCode);
+      assert.equal(successor.autoFallbackFrom,source.runId);
+      assert.equal(successor.taskId,source.taskId);
+      assert.equal(successor.model,'gpt-6.3-astra');
+      const audit=JSON.parse(readFileSync(join(test.dir,'runs',source.runId+'.auto-fallback'),'utf8'));
+      assert.equal(audit.source,source.runId);
+      assert.equal(audit.target,successor.runId);
+      assert.equal(audit.reason,reason);
+      assert.equal(audit.codexErrorCode,originalCode);
+      assert.match(audit.rerouteReason,/Sol .+自动改派 Astra/);
+      assert.equal(successor.rerouteReason,audit.rerouteReason);
+      if (astraRefusal) {
+        const expectedAstraCode = astraRefusal === 'astra-bio-policy' ? 'bioPolicy' : 'cyberPolicy';
+        assert.equal(successor.status,'failed');
+        assert.equal(successor.failureSignal.code,'refusal');
+        assert.equal(successor.failureSignal.raw,'Server blocked the request');
+        assert.equal(successor.failureSignal.codexErrorCode,expectedAstraCode);
+        assert.equal(successor.failureSignal.codexAvailability,undefined);
+        assert.deepEqual(audit.targetTerminal,{status:'failed',failureCode:'refusal',codexErrorCode:expectedAstraCode});
+        assert.ok(result.out.includes(`runId=${successor.runId} status=failed failure=refusal codexErrorCode=${expectedAstraCode}`),
+          JSON.stringify(result));
+        const mail = spawnSync('python3', [join(src,'watch-store.py'), 'dispatch-mail', '--owner', 'e2e-owner', '--once'],
+          { env: { ...test.env, HOME: home }, encoding: 'utf8' });
+        assert.equal(mail.status, 0, mail.stdout + mail.stderr);
+        const notices = mail.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+        assert.ok(notices.some(row => row.summary.includes(`Codex 拒绝（${expectedAstraCode}）`) &&
+          row.summary.includes(`运行编号 ${successor.runId}`)), JSON.stringify(notices));
+      }
+      if (fault==='model') {
+        // Earlier availability fallback already consumed the 1-per-task cap:
+        // a later Sol policy block on the same task must NOT reroute again.
+        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--new-session','--on','local','--local-reason','fixture'],
+          { TEST_PROVIDER_FAULT: 'sol-refusal' });
+        assert.equal(repeat.code,1,JSON.stringify(repeat));
+        assert.deepEqual(test.workers(),['sol-model','ok','sol-refusal']);
+        assert.equal(test.states().filter(r=>r.autoFallbackFrom).length,1);
+      }
+      if (fault==='policy-clean') {
+        // Earlier policy fallback already consumed the 1-per-task cap, even if
+        // the prior Astra run state file was archived out of runs/.
+        rmSync(join(test.dir,'runs',successor.runId+'.json'));
+        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--new-session','--on','local','--local-reason','fixture'],
+          { TEST_PROVIDER_FAULT: 'sol-refusal' });
+        assert.equal(repeat.code,1,JSON.stringify(repeat));
+        assert.deepEqual(test.workers(),['sol-policy-clean','ok','sol-refusal']);
+      }
+    } else {
+      assert.equal(rows.length,1);
+      if (['refusal','policy-capacity','policy','unknown-policy','policy-auth'].includes(fault))
+        assert.equal(rows[0].failureSignal.code,'refusal');
+    }
+    console.log('PASS Sol', label || fault, disabled ? disabled + ' disabled' : '', originalCode ? 'routes once to Astra with audit' : 'preserves source failure');
+  }));
+
+  // Resumed Sol session hitting policy must never trigger automatic fallback.
+  {
+    const test = scenario('sol-resumed-policy', {
+      TEST_PROVIDER_FAULT: 'sol-refusal',
+      TEST_RESUMED_FROM: 'prior-sol-run',
+    });
+    const home = join(test.dir, 'home');
+    mkdirSync(join(home, '.agent-fleet', 'runs'), { recursive: true });
+    const p = spawn('python3', [join(src,'fleet-go.py'),'new','sol-resumed','--to','gpt','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
+      { env: { ...test.env, HOME: home, PATH: bin + ':' + process.env.PATH, FLEET_DEFAULT_ON: 'local' }, stdio: ['ignore','pipe','pipe'] });
+    let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
+    const [code] = await once(p, 'close');
+    assert.equal(code, 1, JSON.stringify({ out, err }));
+    assert.deepEqual(test.workers(), ['sol-refusal']);
+    assert.equal(test.states().length, 1);
+    console.log('PASS resumed Sol policy block does not trigger fallback');
   }
 }

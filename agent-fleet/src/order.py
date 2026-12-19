@@ -21,7 +21,7 @@ import tempfile
 from codex_quota import parse_instant, read_credits, read_snapshot, write_credits
 from routing import is_agy_helium_model
 
-EXECUTORS = ('codex', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'agy-claude', 'gemini-app', 'apily', 'bailian', 'jev', '全局')
+EXECUTORS = ('codex', 'astra', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'agy-claude', 'gemini-app', 'apily', 'bailian', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
            'agy-third-party': 'agy-claude', 'agy-sonnet': 'agy-claude', 'agy-opus': 'agy-claude',
            'global': '全局'}
@@ -626,6 +626,9 @@ def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
     命中返回 {executor,until,estimated,basis,summary}，否则 None。瞬时限流（重置不足 10 分钟）也返回 None。"""
     code = failure_signal.get('code') if isinstance(failure_signal, dict) else None
     if code not in ('quota', 'channel-unavailable'):
+        return None
+    # A Sol model failure does not prove account-wide unavailability.
+    if re.fullmatch(r'gpt-[\d.]+-sol', route or '') and failure_signal.get('codexAvailability'):
         return None
     now = now or now_local()
     raw = re.sub(r'\s+', ' ', str(failure_signal.get('raw') or '')).strip()
