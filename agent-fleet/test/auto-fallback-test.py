@@ -74,4 +74,32 @@ class Handoff(unittest.TestCase):
         self.meta['attemptId'] = 'different'
         self.assertIsNone(self.pick())
 
+    def test_sol_policy_selection_and_single_cap(self):
+        sol_rec = {
+            'runId': 'sol-1', 'status': 'failed', 'taskId': 'task-sol', 'briefPath': '/fixture/sol.brief.md',
+            'dispatchAttempt': 'a1', 'solDispatch': True, 'family': 'sol', 'admissionReleased': True,
+            'brief': {'toolCalls': 0},
+            'failureSignal': {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': 'cyberPolicy'},
+        }
+        sol_meta = {'task_id': 'task-sol', 'attemptId': 'a1', 'to': 'gpt', 'tier': 'sol'}
+        for code in ('cyberPolicy', 'bioPolicy', 'policyCapacityUnavailable', 'misalignmentPolicyViolation', 'cyber_policy'):
+            sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': code}
+            cand = fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now)
+            self.assertEqual(cand['flag'], 'astra')
+            self.assertEqual(cand['reason'], 'policy')
+            self.assertEqual(cand['codexErrorCode'], code)
+        for bad_code in ('futurePolicyError', 'futureProviderError', 'tooManyDenials', 'inferenceHookDenied', ''):
+            sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': bad_code}
+            self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now))
+        sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexErrorCode': 'cyberPolicy'}
+        self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now))
+        sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': 'cyberPolicy'}
+        with tempfile.TemporaryDirectory() as temp:
+            runs = Path(temp)
+            admission = fallback._admission_path(runs, 'task-sol')
+            admission.parent.mkdir(parents=True, exist_ok=True)
+            admission.write_text(json.dumps({'autoFallbackSource': 'sol-0', 'autoFallbackRun': 'astra-0', 'lastRun': 'sol-1'}))
+            self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now, root=runs))
+            self.assertIsNotNone(fallback.select({**sol_rec, 'runId': 'sol-0'}, sol_meta, [], self.orders, self.now, root=runs, current_run='astra-0'))
+
 if __name__ == '__main__': unittest.main()

@@ -19,7 +19,7 @@ import { computeVerdict, acceptanceResult, conclusionLine, reviewConclusion } fr
 import { buildBrief } from '../src/brief.mjs';
 import { classifyFailure, classifyFailureReason, buildRow, LedgerIndex } from '../src/ledger.mjs';
 import { quotaEvidence, recordQuotaOrder } from '../src/order-hook.mjs';
-import { classifyAgyFailureChannel, classifyRunnerErrorChannel, makeFailureSignal } from '../src/failure-signal.mjs';
+import { CODEX_POLICY_CODES, classifyAgyFailureChannel, classifyRunnerErrorChannel, makeFailureSignal } from '../src/failure-signal.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const { assert: check, finish } = createAsserter('源头结构化失败信号守护测试');
@@ -419,19 +419,33 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     [{ codex_error_info: 'modelNotFound', httpStatusCode: 429 }, 'channel-unavailable', 'modelNotFound'],
     [{ error: { codexErrorInfo: 'organizationSpendLimitExceeded' } }, 'quota', 'organizationSpendLimitExceeded'],
     [{ codexErrorInfo: 'usageLimitExceeded' }, 'quota', 'usageLimitExceeded'],
-    [{ message: 'Request blocked', codexErrorInfo: 'cyberPolicy', httpStatusCode: 429 }, 'refusal', 'cyberPolicy'],
-    [{ error: { codex_error_info: 'policyCapacityUnavailable' }, httpStatusCode: 429 }, 'refusal', 'policyCapacityUnavailable'],
+    [{ message: 'Request blocked', codexErrorInfo: 'cyberPolicy', httpStatusCode: 429 }, 'refusal', 'cyberPolicy', [], true],
+    [{ error: { codex_error_info: 'policyCapacityUnavailable' }, httpStatusCode: 429 }, 'refusal', 'policyCapacityUnavailable', [], true],
+    [{ codexErrorInfo: 'misalignmentPolicyViolation', misalignment: { explanation: 'blocked' } }, 'refusal', 'misalignmentPolicyViolation', [], true],
+    [{ error: { codex_error_info: 'cyber_policy' } }, 'refusal', 'cyber_policy', [], true],
     [{ message: 'Blocked by safety filter' }, 'refusal', 'bioPolicy', [
       { message: 'Request blocked', codexErrorInfo: 'bioPolicy' },
-    ]],
+    ], true],
+    [{ message: 'HTTP 429: blocked by safety filter', httpStatusCode: 429 }, 'refusal', undefined, [], false],
     [{ codexErrorInfo: 'futureProviderError', httpStatusCode: 429 }, 'capacity'],
+    [{ codexErrorInfo: 'futurePolicyError', httpStatusCode: 429 }, 'refusal', 'futurePolicyError', [], false],
+    [{ codexErrorInfo: 'tooManyDenials' }, 'refusal', 'tooManyDenials', [], false],
+    [{ codexErrorInfo: 'inferenceHookDenied' }, 'refusal', 'inferenceHookDenied', [], false],
     [{ codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, httpStatusCode: 429 }, 'capacity'],
+    [{ codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, httpStatusCode: 429 }, 'refusal', 'policyCapacityUnavailable', [
+      { codexErrorInfo: 'policyCapacityUnavailable', httpStatusCode: 429 },
+    ], true],
     [{ codexErrorInfo: 'rateLimitExceeded' }, 'refusal', 'bioPolicy', [
       { codexErrorInfo: 'bioPolicy' }, { codexErrorInfo: 'rateLimitExceeded' },
-    ]],
+    ], true],
+    [{ codexErrorInfo: 'bioPolicy' }, 'refusal', 'bioPolicy', [
+      { codexErrorInfo: 'futureProviderError' },
+    ], false],
     [{ codexErrorInfo: 'rateLimitExceeded' }, 'capacity', undefined, [{ codexErrorInfo: 'futureProviderError' }]],
   ];
-  for (const [turnError, code, originalCode, fatalErrors = []] of appErrors) {
+  assert.equal(CODEX_POLICY_CODES.has('cyberPolicy'), true);
+  assert.equal(CODEX_POLICY_CODES.has('futurePolicyError'), false);
+  for (const [turnError, code, originalCode, fatalErrors = [], expectPolicy = false] of appErrors) {
     process.env.TEST_CODEX_TURN_ERROR = JSON.stringify(turnError);
     process.env.TEST_CODEX_FATAL_ERRORS = JSON.stringify(fatalErrors);
     const result = await runCode({ prompt: '## 目标\n测试 Codex 错误字段', cwd: dir, codexBin: codexAppCompletedErr, noContinue: true });
@@ -439,6 +453,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     assert.equal(result.ok, false);
     assert.equal(signal?.code, code, JSON.stringify({ turnError, fatalErrors, signal }));
     assert.equal(signal.codexAvailability, originalCode && code !== 'refusal' ? code : undefined);
+    assert.equal(signal.codexPolicy, expectPolicy ? true : undefined, JSON.stringify({ turnError, fatalErrors, signal }));
     assert.equal(signal.codexErrorCode, originalCode);
   }
 

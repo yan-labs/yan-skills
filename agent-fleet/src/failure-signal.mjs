@@ -356,6 +356,21 @@ const CODEX_AVAILABILITY = new Map([
   ['gatewaySpendLimitExceeded', 'quota'],
 ]);
 
+export const CODEX_POLICY_CODES = Object.freeze(new Set([
+  'cyberPolicy',
+  'cyber_policy',
+  'bioPolicy',
+  'bio_policy',
+  'policyCapacityUnavailable',
+  'policy_capacity_unavailable',
+  'misalignmentPolicyViolation',
+  'misalignment_policy_violation',
+]));
+
+export function isCodexAvailabilityCode(value) {
+  return typeof value === 'string' && CODEX_AVAILABILITY.has(value);
+}
+
 export function codexErrorInfoValues(errorObject) {
   return [
     errorObject?.codexErrorInfo, errorObject?.codex_error_info,
@@ -425,6 +440,12 @@ export function classifyRunnerErrorChannel({
       const signal = makeFailureSignal({ code: 'refusal', raw, source, httpStatus });
       if (refusalInfo && /^[a-z][a-z\d_-]{0,79}$/i.test(refusalInfo)) {
         signal.codexErrorCode = sanitizeRawError(refusalInfo, 80);
+        const explicitAuth = machineCode === 'auth' || infos.includes('unauthorized') ||
+          [httpStatus, errorObject?.httpStatusCode, errorObject?.error?.httpStatusCode].includes(401) ||
+          /\b(?:unauthori[sz]ed|invalid[_ ]api[_ ]key|authentication|not logged in|login (?:required|expired)|failed to refresh|not scoped to a workspace)\b/i.test(combined);
+        if (CODEX_POLICY_CODES.has(refusalInfo) && infos.every(info => info === refusalInfo) && !explicitAuth) {
+          signal.codexPolicy = true;
+        }
       }
       return signal;
     }

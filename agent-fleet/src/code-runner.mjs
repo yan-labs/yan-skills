@@ -30,7 +30,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyMachineError, classifyRunnerErrorChannel, isTransientNetworkFailure,
-  codexErrorInfoValues, makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
+  CODEX_POLICY_CODES, codexErrorInfoValues, isCodexAvailabilityCode, makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
 } from './failure-signal.mjs';
 
 const REVIEW_REFERENCE = fileURLToPath(new URL('../skill/references/codex-coding.md', import.meta.url));
@@ -1862,9 +1862,26 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     ];
     const signals = diagnostics.map(diagnostic => classifyRunnerErrorChannel({ source: 'code-runner', ...diagnostic }));
     const refusals = [failureSignal, ...signals].filter(signal => signal.code === 'refusal');
-    const refusal = refusals.find(signal => signal.codexErrorCode) ?? refusals[0];
-    if (refusal) failureSignal = refusal;
-    else if (failureSignal.codexAvailability) {
+    const refusal = refusals.find(signal => signal.codexPolicy) ??
+      refusals.find(signal => signal.codexErrorCode) ?? refusals[0];
+    if (refusal) {
+      failureSignal = refusal;
+      if (failureSignal.codexPolicy) {
+        const allowCompanionInfo = info => {
+          if (CODEX_POLICY_CODES.has(info) || isCodexAvailabilityCode(info)) return true;
+          if (info && typeof info === 'object' && !Array.isArray(info)) {
+            const retry = info.responseTooManyFailedAttempts ?? info.response_too_many_failed_attempts;
+            if (retry && (retry.httpStatusCode === 429 || retry.http_status_code === 429)) return true;
+          }
+          return false;
+        };
+        if (metadata.numTurns > 1 || result.trim() || signals.some(signal => signal.code === 'auth') ||
+            [completed?.error, ...diagnostics.map(d => d.errorObject)].some(obj =>
+              codexErrorInfoValues(obj).some(info => !allowCompanionInfo(info)))) {
+          delete failureSignal.codexPolicy;
+        }
+      }
+    } else if (failureSignal.codexAvailability) {
       const auth = signals.find(signal => signal.code === 'auth');
       if (auth) failureSignal = auth;
       else if (metadata.numTurns > 1 || result.trim() ||
