@@ -29,6 +29,8 @@ import clean
 import review_record
 import routing
 import executor_caps
+from deploy_registration import (TEST_MERGE_BRANCHES, merge_branches_by_repo, registered_merge_branch,
+                                 repo_slug, task_origin_repo, valid_deploy_merge_branch)
 from types import SimpleNamespace
 
 watch_store = runpy.run_path(str(Path(__file__).with_name('watch-store.py')))
@@ -1183,9 +1185,6 @@ def warn_local_auth_action(auth, action_text):
 
 # deploy-test 能合入的分支只有这几条内置的测试分支，写死在这里，不靠登记放行：
 # 登记项的 mergeBranch 只能从中选一条，登记成 master、staging 等别的分支一律无效。
-TEST_MERGE_BRANCHES = ('test', 'test-oversea', 'ai-dev', 'ai-dev-oversea')
-
-
 def deploy_registry(project=None):
     """本项目登记的部署目标：只读 <项目根>/.agent-fleet/project.json 的 deployTargets。
     用户级或别的项目的登记不参与授权：项目自己没登记的目标，在这个项目里就是没登记。
@@ -1198,19 +1197,10 @@ def deploy_registry(project=None):
     for key, value in targets.items():
         if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
             raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
+        merge_branches_by_repo(value)
         if 'mergeBranch' in value and not valid_deploy_merge_branch(value['tier'], value['mergeBranch']):
             raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效。测试目标须使用登记允许的测试分支。')
     return targets
-
-
-def valid_deploy_merge_branch(tier, branch):
-    if not isinstance(branch, str) or not branch:
-        return False
-    if tier == 'test':
-        return branch in TEST_MERGE_BRANCHES
-    return (tier == 'prod' and not branch.startswith('-') and branch not in TEST_MERGE_BRANCHES
-            and subprocess.run(['git', 'check-ref-format', f'refs/heads/{branch}'],
-                               capture_output=True, timeout=5).returncode == 0)
 
 
 def deploy_tier(auth):
@@ -2893,22 +2883,6 @@ def strip_legacy_sections(text):
         moved += 1
 
 
-def repo_slug(value):
-    """把 owner/repo、https 或 ssh 形式的 GitHub 地址规范成小写 owner/repo；认不出返回空。"""
-    match = re.fullmatch(r'(?:(?:https://|ssh://git@|git@)?github\.com[:/])?([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+?)(?:\.git)?/?', (value or '').strip())
-    return match.group(1).lower() if match else ''
-
-
-def task_origin_repo(meta):
-    """本单登记的仓库的 origin（owner/repo）。只取最具体的那一个登记：本单 worktree，没有就取入口仓库，再没有才是项目根；
-    取到的那个读不出 origin 就返回空，不往下一个猜。"""
-    path = (meta.get('worktree') or {}).get('path') or (meta.get('object') or {}).get('repo') or meta.get('project')
-    if not path or not Path(path).is_dir():
-        return '', path
-    result = subprocess.run(['git', '-C', str(path), 'remote', 'get-url', 'origin'], capture_output=True, text=True)
-    return (repo_slug(result.stdout) if result.returncode == 0 else ''), path
-
-
 def submodule_repo_slug(url, origin):
     """只解析 GitHub URL 或 Git 相对于根仓 origin 的写法。"""
     if url.startswith(('./', '../')):
@@ -3091,9 +3065,9 @@ def triage_pr(args):
     )
     registration = (json.loads(base64.b64decode(encoded)).get('deployTargets') or {}).get(target) or {}
     tier = 'prod' if facts.get('deploy_prod') else 'test'
-    branch = registration.get('mergeBranch')
-    if registration.get('tier') != tier or not valid_deploy_merge_branch(tier, branch):
-        raise ValueError(f'项目发布目标 {target} 缺少有效的 {tier} 发布分支登记。')
+    branch = registered_merge_branch(registration, tier, requested)
+    if branch is None:
+        raise ValueError(f'项目发布目标 {target} 缺少仓库 {requested} 的有效 {tier} 发布分支登记。')
     if args.base and args.base != branch:
         raise ValueError(f'本单只允许合入登记的发布分支 {branch}。')
     branch_ref = urllib.parse.quote(branch, safe='/')
