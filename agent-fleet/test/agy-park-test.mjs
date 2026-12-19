@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isMissingAgyConversation } from '../src/agy-runner.mjs';
+import { registerAndAdmit, setSlotState } from '../src/queue.mjs';
 
 const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
 const call = promisify(execFile);
@@ -661,4 +663,38 @@ emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-1111111111
   assert.equal(next.reportPath, first.reportPath);
   assert.equal(f.trace()[1].conv, first.sessionId);
   assert.match(f.trace()[1].prompt, /最新任务说明/);
+});
+
+test('agy waits without a Fleet slot and reacquires before starting its CLI', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+emit({type: 'result', status: 'success', response: '## 结论\\n完成。'});
+`);
+  f.env.FLEET_AGY_MAX_PARALLEL = '1';
+  const lock = spawn('python3', ['-c',
+    'import fcntl,sys; lock=open(sys.argv[1],"a"); fcntl.flock(lock,fcntl.LOCK_EX); print("ready",flush=True); sys.stdin.read()',
+    join(f.cwd, 'fleet-agy.lock'),
+  ]);
+  const lockClosed = once(lock, 'close');
+  t.after(() => { lock.stdin.end(); return lockClosed; });
+  assert.match(String((await once(lock.stdout, 'data'))[0]), /ready/);
+  const id = await f.start('agy waits for its internal seat');
+  await f.until(() => f.read(id, 'json')?.agyQueue?.waiting &&
+    f.read(id, 'queue.json')?.state === 'waiting', 'agy yields a previously running slot');
+
+  const original = process.env;
+  process.env = { ...original, ...f.env };
+  try {
+    const holder = await registerAndAdmit({ runId: 'other-fleet-task', model: 'mock' });
+    assert.equal(holder.admitted, true);
+    lock.stdin.end();
+    await lockClosed;
+    await f.until(() => f.read(id, 'queue.json')?.state === 'queued', 'agy reacquisition queues for the occupied Fleet slot');
+    assert.equal(f.read(id, 'json').agyQueue.waiting, true);
+    assert.equal(f.trace().length, 0, 'agy CLI started before reacquiring capacity');
+    await setSlotState('other-fleet-task', 'done');
+    await f.terminal(id, 'done');
+    assert.equal(f.trace().length, 1);
+  } finally {
+    process.env = original;
+  }
 });

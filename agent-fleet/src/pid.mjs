@@ -23,6 +23,25 @@ export function runIdFromLogPath(logPath) {
   return base.endsWith('.log') ? base.slice(0, -4) : base;
 }
 
+/** Check the live, unarchived supervisor record before publishing a run update. */
+export function ownsRunState(runId, owner, finishedAt = null) {
+  try {
+    const rec = JSON.parse(readFileSync(join(runsDir(), `${runId}.json`), 'utf8'));
+    if (!rec?.detach || Object.entries(owner).some(([key, value]) => rec[key] !== value)) return false;
+    return finishedAt ? rec.finishedAt === finishedAt
+      : !rec.finishedAt && ['running', 'queued', 'parked', 'waiting'].includes(rec.status);
+  } catch {
+    return false;
+  }
+}
+
+export function writeRunResult(path, text) {
+  const runId = process.env.FLEET_DETACHED_RUN_ID;
+  if (runId && path === join(runsDir(), `${runId}.result.md`) &&
+      !ownsRunState(runId, { childPid: process.pid })) return;
+  writeFileSync(path, text);
+}
+
 export function readPidRecord(runId, { includeArchive = false } = {}) {
   const path = pidPath(runId);
   if (!existsSync(path)) {

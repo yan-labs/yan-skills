@@ -228,7 +228,7 @@ export function firstRequest402Evidence({ status, error, message, failureSignal,
       toolCalls !== 0 || assistantTurnMessages !== 0 || queryCount !== 1 || resume || resumedFrom) return false;
   // A structured HTTP status alone is not enough if the error payload does
   // not affirm a billing failure. Unknown provider responses fail closed.
-  return BILLING_EXHAUSTED_RE.test([message, JSON.stringify(error ?? {})].join(' ')) && !hasRefusalOrAuthEvidence(message, error);
+  return BILLING_EXHAUSTED_RE.test([message, redactEvidence(error ?? {})].join(' ')) && !hasRefusalOrAuthEvidence(message, error);
 }
 
 // First-request channel-unavailable proof (model not accessible or credit balance exhausted,
@@ -240,7 +240,7 @@ export function firstRequestChannelUnavailableEvidence({ error, message, failure
   if (code !== 'channel-unavailable' && code !== 'quota') return false;
   if (hasRefusalOrAuthEvidence(message, error)) return false;
   if (code === 'channel-unavailable') return true;
-  return BILLING_EXHAUSTED_RE.test([message, JSON.stringify(error ?? {})].join(' '));
+  return BILLING_EXHAUSTED_RE.test([message, redactEvidence(error ?? {})].join(' '));
 }
 
 export const STOP_USER_MESSAGE = '请立即收尾：停止新工作，简要写出当前进度与结果';
@@ -952,7 +952,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     ...(bridge ? { sdkReportedCostUsd: finalResult.total_cost_usd, providerUsage: bridge.getUsage?.(), billingProvider: 'openai-api' } : {}),
     sessionId: finalResult.session_id,
     errors: finalResult.errors ?? [],
-    ...(finalResult.is_error ? { error: errorText } : {}),
+    ...(finalResult.is_error ? { error: errorText, errorObject: finalResult.error } : {}),
     failureSignal,
     ...(!wasStopped && finalResult.is_error && firstRequest402Evidence({ status: httpStatus, error: finalResult.error, message: [errorText, finalResult.result].filter(x => typeof x === 'string').join(' '), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { firstRequest402: true } : {}),
     ...(!wasStopped && finalResult.is_error && firstRequestChannelUnavailableEvidence({ error: finalResult.error, message: [errorText, finalResult.result].filter(x => typeof x === 'string').join(' '), failureSignal, explicitRefusal, preToolObserved, toolCalls, assistantTurnMessages, queryCount, resume, resumedFrom }) ? { channelUnavailable: true } : {}),

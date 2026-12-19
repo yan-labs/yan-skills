@@ -4,8 +4,10 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchDetached, readState, supervise, waitDetached } from '../src/detach.mjs';
-import { attachArtifacts } from '../src/brief.mjs';
+import { buildBrief, writeResultFile } from '../src/brief.mjs';
+import { runTask } from '../src/run-task.mjs';
 import { isPidAlive } from '../src/pid.mjs';
+import { pickDisabledCandidate } from '../src/executor-caps.mjs';
 import { queueRecord, registerAndAdmit, setSlotState } from '../src/queue.mjs';
 
 const self = fileURLToPath(import.meta.url);
@@ -13,14 +15,33 @@ const runs = process.env.AGENT_FLEET_RUNS_DIR;
 const id = 'ipc-disconnect-regression';
 const base = join(runs, id);
 if (process.argv[2] === '__supervise') {
-  await supervise(self);
+  await supervise(self, { heartbeatMs: 150 });
 } else if (process.argv[2] === 'circular-error') {
-  const error = new Error('fixture runner failed');
-  error.cause = error;
-  const result = attachArtifacts({ ok: false, error: error.message, errorObject: error }, base + '.failure.log');
-  process.send({ brief: { ...result, verdict: 'fail' }, resultText: readFileSync(result.resultPath, 'utf8') });
+  const error = new Error('fixture SDK failed');
+  const providerError = new Error('fixture provider quota exhausted');
+  providerError.code = 'credit_balance_exhausted';
+  providerError.cause = providerError;
+  error.error = providerError;
+  error.status = 402;
+  process.env.FLEET_TEST_SDK_KEY = 'fixture-sdk-credential';
+  const result = await runTask({
+    friendlyModel: 'claude-sonnet', prompt: 'test', cwd: process.cwd(),
+    config: { 'claude-sonnet': { model: 'sonnet', baseURL: 'http://127.0.0.1:1', apiKeyEnv: 'FLEET_TEST_SDK_KEY' } },
+    queryImpl: () => (async function* () { throw error; })(),
+  });
+  process.send({ brief: buildBrief(result), resultText: readFileSync(result.resultPath, 'utf8') });
   process.disconnect();
   process.exitCode = 1;
+} else if (process.argv[2] === 'late-result') {
+  const runId = process.env.FLEET_DETACHED_RUN_ID;
+  const marker = join(runs, runId + '.late');
+  const watch = setInterval(() => {
+    if (!existsSync(marker)) return;
+    clearInterval(watch);
+    writeResultFile(join(runs, runId + '.log'), 'late direct result');
+    process.send({ sdkMetadata: { sessionId: 'too-late' }, brief: { ok: true, verdict: 'ok' }, resultText: 'late IPC result' });
+    process.disconnect();
+  }, 10);
 } else if (['execute', 'code', 'copy'].includes(process.argv[2])) {
   writeFileSync(base + '.started', 'running');
   process.send({brief: {ok:true, verdict:'ok'}, resultText:'completed'});
@@ -94,11 +115,30 @@ if (process.argv[2] === '__supervise') {
   assert.equal(readState(queuedId).status, 'done');
   console.log('PASS no-wait disconnect preserved the original queue until capacity opened');
 
+  // A stopped source may still execute under the old policy. It cannot consume
+  // a different executor's last slot via the JS disabled-route selector.
+  const disabledOrder = '| claude-api | 停用 | 用户另说 | 测试 |\n'
+    + '| gemini-sub | 停用 | 用户另说 | 测试 |\n| apily | 停用 | 用户另说 | 测试 |\n'
+    + '| grok | 停用 | 用户另说 | 测试 |\n';
+  writeFileSync(process.env.AGENT_FLEET_ORDER_FILE, disabledOrder);
+  const fullCodex = [{ runId: 'full-codex', model, state: 'running' }];
+  const blocked = pickDisabledCandidate(fullCodex, { sourceChannel: 'claude-api' });
+  assert.equal(blocked.candidate, null);
+  assert.match(blocked.skipped.flat().join(' '), /达到在途上限（1\/1）/);
+  assert.equal(pickDisabledCandidate([], { sourceChannel: 'claude-api' }).candidate?.capKey, 'codex');
+
+  process.env.FLEET_SLOT_CAPACITY = '1';
   const failedId = await launchDetached(self, ['circular-error'], { name: 'circular-error', model: 'mock', noWait: true });
   await waitDetached(failedId, { timeout: 15 });
   const failed = readState(failedId);
   assert.equal(failed.status, 'failed');
   assert.equal(failed.exitCode, 1);
+  assert.equal(failed.failureSignal.code, 'quota');
+  assert.match(failed.brief.error, /fixture SDK failed/);
+  assert.match(readFileSync(failed.resultPath, 'utf8'), /fixture provider quota exhausted/);
+  assert.equal(queueRecord(failedId).state, 'failed');
+  assert.equal((await registerAndAdmit({ runId: 'slot-after-sdk-failure', model: 'mock' })).admitted, true);
+  await setSlotState('slot-after-sdk-failure', 'done');
   assert.equal(failed.brief.failureReport.errorObject.cause, '[Circular]');
 
   // Keep admission blocked until a terminal record is published by another owner.
@@ -124,6 +164,32 @@ if (process.argv[2] === '__supervise') {
     }
   } finally {
     await setSlotState('slot-holder', 'done');
+  }
+  for (const archive of [false, true]) {
+    const runId = await launchDetached(self, ['late-result'], { model: 'mock', noWait: true });
+    const active = readState(runId);
+    const path = join(runs, runId + '.json');
+    const terminal = { ...active, status: 'stopped', finishedAt: new Date().toISOString() };
+    writeFileSync(active.resultPath, 'original terminal result');
+    const tmp = path + '.terminal';
+    writeFileSync(tmp, JSON.stringify(terminal));
+    renameSync(tmp, path);
+    if (archive) {
+      renameSync(path, path + '.archived');
+      renameSync(active.resultPath, active.resultPath + '.archived');
+    }
+    writeFileSync(join(runs, runId + '.late'), 'send');
+    const deadline = Date.now() + 5000;
+    while (isPidAlive(active.pid)) {
+      if (Date.now() >= deadline) assert.fail('retired running supervisor did not exit');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(JSON.parse(readFileSync(path + (archive ? '.archived' : ''), 'utf8')), terminal);
+    assert.equal(readFileSync(active.resultPath + (archive ? '.archived' : ''), 'utf8'), 'original terminal result');
+    if (archive) {
+      assert(!existsSync(path));
+      assert(!existsSync(active.resultPath));
+    }
   }
   console.log('PASS terminal and archived queue records release the supervisor');
 }

@@ -28,7 +28,7 @@ ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub'
 STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
 # gemini 是 agy 订阅通道；apily / bailian 是独立网关通道，独立于 gemini / gemini-sub 停用状态。
-TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-app': 'gemini-app', 'gemini-api': 'gemini', 'apily': 'apily', 'bailian': 'bailian', 'jev': 'jev'}
+TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'claude-api': 'claude-api', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-app': 'gemini-app', 'gemini-api': 'gemini', 'apily': 'apily', 'bailian': 'bailian', 'jev': 'jev'}
 NO_LIMIT = '用户另说'
 HEADER = ('执行者', '状态', '有效至', '原因')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
@@ -230,7 +230,7 @@ def channel_of(to, model=None):
     if to == 'gemini' and is_agy_claude_model(text):
         return 'agy-claude'
     if to == 'claude':
-        return 'claude-sub' if text.startswith('claude-sub:') else 'claude-api'
+        return 'claude-sub'
     return TO_EXECUTOR.get(to)
 
 

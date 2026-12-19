@@ -776,11 +776,11 @@ export async function acquireSlot(id) {
   }));
 }
 // Step 4 calls this only after parking the executor, and reacquires before waking it.
-export async function setSlotState(id, state) {
+export async function setSlotState(id, state, canWrite = () => true) {
   if (!['parked', 'queued', 'done', 'failed', 'stopped', 'blocked'].includes(state)) throw new Error('无效槽位状态。');
   return locked(() => {
     const row = queueRecord(id);
-    if (!row) return;
+    if (!row || !canWrite()) return;
     row.state = state;
     if (state === 'queued') row.queuedAt = Date.now();
     if (!live.has(state)) row.finishedAt = Date.now();

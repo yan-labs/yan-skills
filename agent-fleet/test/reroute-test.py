@@ -1,6 +1,9 @@
 import datetime
 import json
 import os
+import runpy
+import shutil
+import subprocess
 import tempfile
 import time
 import importlib.util
@@ -72,6 +75,41 @@ class QueueReroute(unittest.TestCase):
             decision = reroute.decide('run1')
         self.assertIsNone(decision['candidate'])
         self.assertTrue(any('达到在途上限（1/1）' in reason for reason in decision['skipped']))
+
+    def test_target_filled_between_selection_and_stop(self):
+        with patch.dict(os.environ, {'FLEET_AGY_MAX_INFLIGHT': '1'}):
+            selected = reroute.decide('run1')
+            self.assertEqual(selected['candidate']['name'], 'gemini')
+            self.queue('racing-agy', 'agy', 'running')
+            with patch.object(reroute, 'decide', return_value=selected):
+                guarded = reroute.guarded_decision('run1')
+            self.assertIsNone(guarded['candidate'])
+            self.assertIn('达到在途上限（1/1）', guarded['skipped'][-1])
+            self.assertEqual(reroute.read(self.runs / 'run1.queue.json')['state'], 'queued')
+
+    def test_old_supervisor_entrypoint_uses_current_guard_after_cutover(self):
+        deploy = runpy.run_path(str(root.parent / 'bin/fleet-deploy'))['bridge_queued_supervisors']
+        runtime = Path(self.temp.name) / 'runtime'
+        old, new = '1' * 12, '2' * 12
+        old_src, new_src = [runtime / version / 'agent-fleet/src' for version in (old, new)]
+        old_src.mkdir(parents=True)
+        shutil.copytree(root, new_src, ignore=shutil.ignore_patterns('__pycache__'))
+        for version in (old, new):
+            (runtime / version / '.fleet-release').write_text(version)
+        old_entry = old_src / 'reroute.py'
+        old_entry.write_text('print('{"candidate":{"name":"gemini"}}')\n')
+        (runtime / 'current').symlink_to(old)
+        with patch.dict(deploy.__globals__, {'RUNTIME': runtime}):
+            deploy(new)
+        (runtime / 'current').unlink()
+        (runtime / 'current').symlink_to(new)
+        with patch.dict(os.environ, {'FLEET_AGY_MAX_INFLIGHT': '1'}):
+            cmd = [sys.executable, str(old_entry), 'decide', 'run1']
+            self.assertEqual(json.loads(subprocess.check_output(cmd))['candidate']['name'], 'gemini')
+            self.queue('full-agy', 'agy', 'running')
+            decision = json.loads(subprocess.check_output(cmd))
+            self.assertIsNone(decision['candidate'])
+            self.assertEqual(reroute.read(self.runs / 'run1.queue.json')['state'], 'queued')
 
     def test_session_refresh_before_reroute(self):
         self.set_order(codex='正常', **{'全局': '正常'})

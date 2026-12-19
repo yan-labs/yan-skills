@@ -22,13 +22,13 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { runsDir } from './progress.mjs';
 import { findArchivedFile } from './runs-archive.mjs';
-import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord, patchPidRecord } from './pid.mjs';
+import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile, sameCwd, signalProcessTree, processCommand, collectDescendantPids, readPidPpidTable, readPidRecord, writePidRecord, patchPidRecord, ownsRunState } from './pid.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
 import { registerAndAdmit, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
 import { rewriteArgsForCandidate } from './executor-caps.mjs';
 import { queueChildEnv } from './env.mjs';
-import { decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
+import { confirmReroute, decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
 import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
@@ -300,7 +300,7 @@ function workerGone(pid) {
   catch (error) { return error.code === 'ESRCH'; }
 }
 
-export async function supervise(cli) {
+export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
   process.on('SIGHUP', () => {});
   process.on('error', err => {
     if (err.code === 'EPIPE' || err.code === 'ERR_IPC_CHANNEL_CLOSED') console.error(`[agent-fleet] 父 IPC 已断开: ${err.code}`);
@@ -356,19 +356,22 @@ export async function supervise(cli) {
   rec = { ...payload.rec, pid: process.pid, command: processCommand(process.pid) };
   process.env.FLEET_SLOT_RUN_ID = rec.runId;
   let stateWritten = false;
+  let terminalWrittenAt = null;
   let retired = false;
   const stillOwnsRun = () => {
     if (retired) return false;
     if (!stateWritten) return true;
-    const saved = readState(rec.runId);
-    if (saved?.pid === rec.pid && !saved.finishedAt && ['running', 'queued', 'parked', 'waiting'].includes(saved.status)) return true;
+    if (ownsRunState(rec.runId, { pid: rec.pid }, terminalWrittenAt)) return true;
     retired = true;
     return false;
   };
   const beat = () => {
+    if (!stillOwnsRun()) return false;
     rec.heartbeatAt = new Date().toISOString();
     writeState(rec, { notice: false });
     stateWritten = true;
+    terminalWrittenAt = rec.finishedAt || null;
+    return true;
   };
   try {
     await admitTask(rec, () => beat(), { autoSource: process.env.FLEET_AUTO_FALLBACK_SOURCE });
@@ -475,7 +478,7 @@ export async function supervise(cli) {
     try { sampleExternal(); }
     catch (error) { console.error(`[监督] ${error.message}`); }
     beat();
-  }, 30_000);
+  }, heartbeatMs);
   try {
     writePidRecord(rec.runId, { pid: rec.pid, command: rec.command, model: rec.model, route: rec.route ?? rec.model ?? null, cwd: rec.cwd,
       startedAt: rec.startedAt, logPath: rec.logPath, finished: false });
@@ -520,7 +523,7 @@ export async function supervise(cli) {
           const decision = decideReroute(rec.runId);
           if (decision && !existsSync(stopPath(rec.runId))) {
             rec.queueBlocked = { source: decision.source, reason: decision.reason, candidate: decision.candidate?.label || null, skipped: decision.skipped, checkedAt: new Date().toISOString() };
-            if (decision.candidate) {
+            if (decision.candidate && confirmReroute(rec.runId, decision.candidate) && stillOwnsRun()) {
               rec.reroute = decision;
               stopping = true;
               appendFileSync(rec.logPath, `[agent-fleet] 排队改道：${decision.source} 不可用（${decision.reason}），改派 ${decision.candidate.label}\n`);
@@ -552,8 +555,9 @@ export async function supervise(cli) {
       rec.stderr = '';
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
+      const worker = child;
       child.on('message', msg => {
-        if (retired) return;
+        if (child !== worker || rec.finishedAt || !stillOwnsRun()) return;
         if (msg.interruptions) interruptions.update(msg.interruptions);
         if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
         if (msg.executionReady && rec.taskId && child.connected) {
@@ -701,10 +705,13 @@ export async function supervise(cli) {
   } finally {
     clearInterval(timer);
     clearTimeout(killTimer);
-    if (retired) {
+    const detachIfRetired = () => {
+      if (stillOwnsRun()) return false;
+      if (child?.pid) forceStop();
       if (process.connected) process.disconnect();
-      return;
-    }
+      return true;
+    };
+    if (detachIfRetired()) return;
     rec.finishedAt = new Date().toISOString();
     try {
       const pending = readYield(rec.runId);
@@ -729,6 +736,7 @@ export async function supervise(cli) {
     } catch (error) {
       appendFileSync(rec.logPath, `[agent-fleet] 终止本单后台作业失败：${redactEvidence(error.message)}\n`);
     }
+    if (detachIfRetired()) return;
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
     const firstGatewayFailure = rec.firstTaskAdmission && rec.firstAttemptId &&
       (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true);
@@ -754,6 +762,7 @@ export async function supervise(cli) {
         appendFileSync(rec.logPath, note + '\n');
         appendResidual(rec, [note]);
       }
+      if (detachIfRetired()) return;
       beat();
     }
     if (removeDesktopSnapshot) {
@@ -773,7 +782,8 @@ export async function supervise(cli) {
         if (notes.some(n => n.startsWith('跳过'))) appendResidual(rec, notes.filter(n => n.startsWith('跳过')));
       }
     } catch (err) { appendFileSync(rec.logPath, `[agent-fleet] 自动收尾失败：${err.message}\n`); appendResidual(rec, [`清理失败：${err.message}`]); }
-    await setSlotState(rec.runId, rec.status);
+    await setSlotState(rec.runId, rec.status, stillOwnsRun);
+    if (detachIfRetired()) return;
     if (readPidRecord(rec.runId)) patchPidRecord(rec.runId, { finished: true });
     rec.admissionReleased = true;
     beat();

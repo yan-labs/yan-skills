@@ -812,15 +812,15 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     r=spawnSync(script,['new','--to','gpt','stdin','--dry-run','--no-lint'],{encoding:'utf8',env,input:'## stdin 独有正文'}); assert.equal(r.status,0); assert.match(r.stdout,/stdin 独有正文/);
   });
   test('五产品、各档及选项映射，必填产品与旧参数拒绝', () => {
-    for(const [to,cmd] of Object.entries({gpt:'code',openai:'openai',claude:'sonnet',grok:'grok-cli',gemini:'copy',jev:'judge'})) {
+    for(const [to,cmd] of Object.entries({gpt:'code',openai:'openai','claude-api':'sonnet',grok:'grok-cli',gemini:'copy',jev:'judge'})) {
       const r=run(['new',to,'--to',to,'--goal','是否满足判断条件','--dry-run']);
       assert.equal(r.status,0,r.stderr); assert.ok(r.stderr.includes('fleet '+cmd+' '));
       assert.match(r.stdout,/归类：/); assert.match(r.stdout,/REPORT: /); assert.match(r.stdout,/references\/operations\.md/);
     }
-    const blocked = run(['new','owner','--to','claude','--tier','fable','--goal','x','--dry-run']);
+    const blocked = run(['new','owner','--to','claude-api','--tier','fable','--goal','x','--dry-run']);
     assert.equal(blocked.status,0); assert.ok(blocked.stderr.includes('fleet fable '));
     for(const tier of ['haiku','sonnet','opus']) {
-      const r=run(['new','tier','--to','claude','--tier',tier,'--goal','任务','--dry-run']);
+      const r=run(['new','tier','--to','claude-api','--tier',tier,'--goal','任务','--dry-run']);
       assert.equal(r.status,0,r.stderr); assert.ok(r.stderr.includes('fleet '+tier+' '));
     }
     for(const [to,opts,entry] of [['gpt',['--review','--low'],'code'],['grok',['--review','--model','grok-code','--subagents','--type','orchestrate'],'grok-cli'],['gemini',['--bulk'],'bulk']]) {
@@ -911,7 +911,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const solFast = run(['new','sol-fast','--to','gpt','--fast','--goal','x','--dry-run']);
     assert.equal(solFast.status, 0);
     assert.equal(run(['new','compat','--to','gpt','--no-fast','--goal','x','--dry-run']).status, 0);
-    for (const to of ['openai','claude','grok','gemini','jev']) {
+    for (const to of ['openai','claude-api','grok','gemini','jev']) {
       for (const flag of ['--sol','--astra','--no-fast']) {
         const bad = run(['new','bad-gpt-flag','--to',to,flag,'--goal','x','--dry-run']);
         assert.equal(bad.status, 1); assert.match(bad.stderr, new RegExp(`${flag}.*--to gpt`));
@@ -924,7 +924,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(reviewSol.status, 0);
     assert(reviewSol.stderr.includes('--sol') && reviewSol.stderr.includes('--review') && !reviewSol.stderr.includes('--fast') && !reviewSol.stderr.includes('--astra'));
     reset();
-    assert.equal(run(['relaunch','sol-low-mode','--to','claude']).status, 7);
+    assert.equal(run(['relaunch','sol-low-mode','--to','claude-api']).status, 7);
     assert(!history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--astra') && !history().at(-1).args.includes('--fast') && !history().at(-1).args.includes('--no-fast'));
     reset();
     assert.equal(run(['relaunch','sol-low-mode','--to','gpt']).status, 7);
@@ -1025,10 +1025,10 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
   test('relaunch --to/--tier 改执行者、保留 brief/name/report，拒绝运行中的重复派发', () => {
     writeFileSync(states,'[]'); reset();
     const current=readFileSync(path,'utf8');
-    let r=run(['relaunch','one','--to','claude','--tier','opus']); assert.equal(r.status,7,r.stderr);
+    let r=run(['relaunch','one','--to','claude-api','--tier','opus']); assert.equal(r.status,7,r.stderr);
     assert.deepEqual(history().at(-1).args,['opus',path,'--name','one','--report',report,'--wake-on-ask']);
     assert.equal(readFileSync(path,'utf8'),current);
-    const meta=JSON.parse(readFileSync(path.replace(/\.md$/,'.json'),'utf8')); assert.equal(meta.to,'claude'); assert.equal(meta.tier,'opus');
+    const meta=JSON.parse(readFileSync(path.replace(/\.md$/,'.json'),'utf8')); assert.equal(meta.to,'claude-api'); assert.equal(meta.tier,'opus');
     reset(); r=run(['relaunch','one']); assert.equal(r.status,7,r.stderr); assert.equal(history().at(-1).args[0],'opus');
     assert.equal(run(['relaunch','one','--to','gpt','--tier','haiku']).status,1);
     r=run(['relaunch','one','--tier','fable']); assert.equal(r.status,7); assert.equal(history().at(-1).args[0], 'fable');
@@ -1078,7 +1078,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
   });
   test('图片六项、视频工具与隐私错误要求、JEV问题元信息', () => {
-    for(const to of ['gpt','grok','claude','gemini','jev']) {
+    for(const to of ['gpt','grok','claude-api','gemini','jev']) {
       const r=run(['new','image','--to',to,'--make','image','--goal','生成猫','--dry-run']); assert.equal(r.status,0,r.stderr);
       for(const item of ['/tmp/image/','~/.agents/skills/imagegen/SKILL.md','不留占位图']) assert.ok(r.stdout.includes(item),item);
     }

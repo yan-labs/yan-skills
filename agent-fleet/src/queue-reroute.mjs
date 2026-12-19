@@ -19,6 +19,10 @@ export function decideReroute(runId) {
   try { return JSON.parse(res.stdout); } catch { return null; }
 }
 
+export function confirmReroute(runId, candidate) {
+  return call(['confirm', runId, candidate.name], 30_000).status === 0;
+}
+
 /** 巡检用：全机 queued 单中排队超 15 分钟或排在不可用执行者上的单。脚本失败时返回 [{error}] 让巡检照样报出来。 */
 export function queueAnomalies() {
   const res = call(['scan'], 60_000);

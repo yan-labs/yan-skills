@@ -132,6 +132,45 @@ def prepare(repo, commit):
     return short
 
 
+# Remove this bridge once all pre-guard supervisors have exited. They spawn
+# reroute.py by absolute release path, so updating runtime/current alone
+# cannot protect their queued runs. Handoff also uses the current launcher.
+REROUTE_BRIDGE = """# Fleet queued reroute upgrade bridge
+import os
+from pathlib import Path
+import sys
+
+entry = Path(__file__)
+current = entry.parents[3] / 'current/agent-fleet/src/reroute.py'
+if current.resolve() == entry.resolve():
+    current = entry.with_name('reroute-before-guard.py')
+os.execv(sys.executable, [sys.executable, str(current), *sys.argv[1:]])
+"""
+
+
+def bridge_queued_supervisors(target):
+    target_src = RUNTIME / target / 'agent-fleet/src'
+    if 'def guarded_decision(' not in (target_src / 'reroute.py').read_text():
+        return
+    for release in RUNTIME.iterdir():
+        if (release.name == target or not RELEASE.fullmatch(release.name)
+                or release.is_symlink() or not (release / '.fleet-release').is_file()):
+            continue
+        entry = release / 'agent-fleet/src/reroute.py'
+        if not entry.is_file():
+            continue
+        source = entry.read_text()
+        if source == REROUTE_BRIDGE or 'def guarded_decision(' in source:
+            continue
+        with tempfile.TemporaryDirectory(prefix='.reroute-', dir=entry.parent) as folder:
+            original = Path(folder) / 'original.py'
+            original.write_text(source)
+            os.replace(original, entry.with_name('reroute-before-guard.py'))
+            bridge = Path(folder) / 'bridge.py'
+            bridge.write_text(REROUTE_BRIDGE)
+            os.replace(bridge, entry)
+
+
 def prune(current):
     # A running supervisor or worker identifies its resolved release in ps.
     processes = subprocess.check_output(["ps", "-Aww", "-o", "command="], text=True, errors="replace")
@@ -191,6 +230,7 @@ def deploy(args):
             if subprocess.run(["git", "-C", args.repo, "merge-base", "--is-ancestor", commit, main]).returncode:
                 raise ValueError("提交必须已进入 origin/main")
             target = prepare(args.repo, commit)
+            bridge_queued_supervisors(target)
             if target != current:
                 switch_link("current", target)
                 restart_watch()

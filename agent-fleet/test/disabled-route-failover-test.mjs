@@ -269,7 +269,7 @@ process.exit(0);
       ['rv-apily-6', 'fix-apily-price-5'],
     ]) {
       const t0 = performance.now();
-      const r = go(['new', rvName, '--to', 'claude', '--tier', 'sonnet', '--for', forName, '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
+      const r = go(['new', rvName, '--to', 'claude-api', '--tier', 'sonnet', '--for', forName, '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
       const ms = performance.now() - t0;
       assert.equal(r.status, 0, `${rvName}: ${r.stderr}`);
       assert.ok(ms < 1000, `${rvName} 改派耗时 ${ms.toFixed(0)}ms 应 <1000ms`);
@@ -277,7 +277,7 @@ process.exit(0);
     }
 
     // 非 Codex 原单的复核单：点名停用的 claude-api → 优先 Codex
-    const rvCodex = go(['new', 'rv-prefer-codex', '--to', 'claude', '--tier', 'sonnet', '--for', 'mk-neon-maker', '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
+    const rvCodex = go(['new', 'rv-prefer-codex', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'mk-neon-maker', '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
     assert.equal(rvCodex.status, 0, rvCodex.stderr);
     assert.match(rvCodex.stderr, /提示：claude-api 已停用，改派到 Codex（原因：擅长/, rvCodex.stderr);
 
@@ -315,6 +315,27 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
     const subCalls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(subCalls.filter(call => call.name === 'claude-sub-new').map(call => call.route),
       ['claude-sub:sonnet', 'claude-sub:sonnet']);
+    const denied = (name, ...flags) => go(['new', name, ...subArgs, '--goal', '检查订阅拒绝', ...flags]);
+    const unsupported = denied('sub-unsupported', '--tier', 'fable');
+    assert.notEqual(unsupported.status, 0);
+    assert.match(unsupported.stderr, /Claude 订阅不支持档位 fable/);
+    env.FLEET_CLAUDE_SUBSCRIPTION_ONLY = '0';
+    const off = denied('sub-off');
+    assert.notEqual(off.status, 0);
+    assert.match(off.stderr, /Claude 订阅不可用/);
+    env.FLEET_CLAUDE_SUBSCRIPTION_ONLY = '1';
+    const claude = join(binDir, 'claude');
+    const goodProbe = readFileSync(claude);
+    writeFileSync(claude, '#!/bin/sh\nexit 2\n');
+    const broken = denied('sub-probe-failed');
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /就绪探测未通过/);
+    const brokenRelaunch = go(['relaunch', 'claude-sub-new', '--new-session', '--to', 'claude']);
+    assert.notEqual(brokenRelaunch.status, 0);
+    assert.match(brokenRelaunch.stderr, /就绪探测未通过/);
+    writeFileSync(claude, goodProbe);
+    assert.deepEqual(readFileSync(callsFile, 'utf8').trim().split('\n').map(JSON.parse), subCalls);
+    console.log('PASS explicit Claude subscription rejects disabled, failed probe, unsupported tier and relaunch without API use');
     const previousEnv = process.env;
     try {
       process.env = env;
@@ -501,7 +522,7 @@ process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
     assert.equal(mk.status, 0, mk.stderr);
 
     const p = spawn(join(root, 'bin/fleet-go'), [
-      'new', 'rv-runtime', '--to', 'claude', '--tier', 'sonnet', '--for', 'maker-task',
+      'new', 'rv-runtime', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'maker-task',
       '--auth', 'review', '--action', '只读', '--goal', '运行中通道不可用自动改派', '--on', 'local', '--local-reason', 'test', '--no-lint',
     ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';

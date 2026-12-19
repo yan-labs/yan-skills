@@ -404,7 +404,7 @@ try:
   cmd=[os.environ.get('FLEET_AGY_BIN','agy'),'--help']
  elif kind=='claude-sub':
   cmd=[str(binary),'claude-sub-ready']
- elif kind=='claude':
+ elif kind in ('claude', 'claude-api'):
   cmd=['claude','auth','status']
  elif kind in envnames:
   js="import {loadModelsConfig,resolveModel} from './src/config.mjs'; import {loadRuntimeEnv} from './src/env.mjs'; loadRuntimeEnv(process.cwd(), process.argv[2]); try { if (process.argv[1] === 'APILY_AGENT_FLEET_API_KEY') resolveModel('apily-neon',loadModelsConfig()); else if (!process.env[process.argv[1]]) process.exit(1); } catch { process.exit(1); }"

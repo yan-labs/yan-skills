@@ -336,7 +336,7 @@ export function pickDisabledCandidate(rows, {
   }
 
   const skipped = [];
-  const checkAvailable = (key, { allowFull = false } = {}) => {
+  const checkAvailable = key => {
     const spec = CANDIDATE_SPECS[key];
     if (!spec) return { ok: false };
     if (key === 'neon' && !apilyNeonFallbackReason(orders)) {
@@ -364,17 +364,17 @@ export function pickDisabledCandidate(rows, {
     }
     const cnt = countsByKey[key] || { running: 0, queued: 0, inflight: 0 };
     const limit = executorMaxInflight(key, env);
-    if (!allowFull && cnt.inflight >= limit) {
+    if (cnt.inflight >= limit) {
       skipped.push([spec.label, `达到在途上限（${cnt.inflight}/${limit}）`]);
       return { ok: false };
     }
     return { ok: true, spec, inflight: cnt.inflight, running: cnt.running, limit };
   };
 
-  const pickBest = (keys, opts) => {
+  const pickBest = keys => {
     const eligible = [];
     for (let idx = 0; idx < keys.length; idx++) {
-      const res = checkAvailable(keys[idx], opts);
+      const res = checkAvailable(keys[idx]);
       if (!res.ok) continue;
       eligible.push({ ...res, idx });
     }
@@ -384,23 +384,17 @@ export function pickDisabledCandidate(rows, {
 
   const preferred = info.preferred.filter(k => Object.hasOwn(CANDIDATE_SPECS, k));
   const capable = info.capable.filter(k => Object.hasOwn(CANDIDATE_SPECS, k) && !preferred.includes(k));
-  const allCapable = [...preferred, ...capable];
 
   let chosen = null;
   let reasonTag = null;
   if (preferred.length) {
-    chosen = pickBest(preferred, { allowFull: false });
+    chosen = pickBest(preferred);
     if (chosen) reasonTag = '擅长';
   }
   if (!chosen && capable.length) {
-    chosen = pickBest(capable, { allowFull: false });
+    chosen = pickBest(capable);
     if (chosen) reasonTag = '负载';
   }
-  if (!chosen && allCapable.length) {
-    chosen = pickBest(allCapable, { allowFull: true });
-    if (chosen) reasonTag = preferred.includes(chosen.spec.capKey) ? '擅长' : '负载';
-  }
-
   const decisionMs = performance.now() - t0;
   if (!chosen) return { candidate: null, reasonTag: null, skipped, decisionMs };
 
@@ -417,7 +411,6 @@ export function pickDisabledCandidate(rows, {
       liveCount: chosen.inflight,
       inflightCount: chosen.inflight,
       runningCount: chosen.running,
-      allFull: chosen.inflight >= chosen.limit,
     },
     reasonTag,
     skipped,

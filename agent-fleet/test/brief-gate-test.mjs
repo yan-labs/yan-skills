@@ -180,7 +180,7 @@ try {
     assert.match(nobody.stderr, /前端候选都不可用/);
     setOrder([]);
     // 显式点名谁就派谁，仅提示不拦截。
-    for (const extra of [['--to', 'gpt'], ['--to', 'claude', '--tier', 'sonnet']]) {
+    for (const extra of [['--to', 'gpt'], ['--to', 'claude-api', '--tier', 'sonnet']]) {
       const r = go(['new', 'front-explicit', '--stage', 'brief', ...extra, '--goal', '搜索太慢', '--dry-run']);
       assert.equal(r.status, 0, extra.join(' ') + r.stderr);
       assert.match(r.stderr, /提示：前端单通常推荐/);
@@ -297,7 +297,7 @@ try {
   test('一张单只有一个阶段：--for 与其他阶段或巡检场景冲突参数报错；显式写授权/非只读动作只打提示照常派发', () => {
     setOrder([]);
     maker('mk-stage');
-    for (const extra of [['--stage', 'brief'], ['--stage', 'patrol'], ['--stage', 'brief', '--to', 'claude', '--tier', 'fable'], ['--stage', 'patrol', '--to', 'gemini']]) {
+    for (const extra of [['--stage', 'brief'], ['--stage', 'patrol'], ['--stage', 'brief', '--to', 'claude-api', '--tier', 'fable'], ['--stage', 'patrol', '--to', 'gemini']]) {
       const r = review('rv-stage', 'mk-stage', extra);
       assert.equal(r.status, 1, extra.join(' ') + r.stderr);
       assert.match(r.stderr, /--for 表示这是复审单，不能同时写 --stage (brief|patrol)/, extra.join(' '));
@@ -532,7 +532,7 @@ try {
       ['Astra 升 Sol 新会话重派', ['new', 'ref-astra-sol', '--rework-of', 'ref-astra', '--to', 'gpt', '--sol', '--goal', '升 Sol 新会话重试', '--dry-run']],
       ['Sol 提思考档 --xhigh 重派', ['new', 'ref-sol-xhigh', '--rework-of', 'ref-astra', '--to', 'gpt', '--sol', '--xhigh', '--goal', 'Sol xhigh 重试', '--dry-run']],
       ['改派 Neon', ['new', 'ref-astra-neon', '--rework-of', 'ref-astra', '--to', 'gemini', '--model', 'apily-neon', '--goal', '改派 Neon', '--dry-run']],
-      ['改派 Claude Sonnet', ['new', 'ref-astra-claude', '--rework-of', 'ref-astra', '--to', 'claude', '--tier', 'sonnet', '--goal', '改派 Sonnet', '--dry-run']],
+      ['改派 Claude Sonnet', ['new', 'ref-astra-claude', '--rework-of', 'ref-astra', '--to', 'claude-api', '--tier', 'sonnet', '--goal', '改派 Sonnet', '--dry-run']],
     ]) {
       const r = go(argv, '', lextra);
       assert.equal(r.status, 0, label + ': ' + r.stderr);

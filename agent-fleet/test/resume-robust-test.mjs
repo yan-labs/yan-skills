@@ -1022,7 +1022,7 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     // 6b. 显式指定 --to gemini --model apily-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。
     for (const [rvName, extraArgs] of [
       ['rv-explicit-apily-neon', ['--to', 'gemini', '--model', 'apily-neon']],
-      ['rv-explicit-claude', ['--to', 'claude', '--tier', 'sonnet']],
+      ['rv-explicit-claude', ['--to', 'claude-api', '--tier', 'sonnet']],
       ['rv-explicit-gpt', ['--to', 'gpt', '--sol']],
     ]) {
       const r = go(['new', rvName, ...extraArgs, '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--no-launch']);
