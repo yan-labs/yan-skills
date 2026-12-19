@@ -206,13 +206,13 @@ class QueueReroute(unittest.TestCase):
         self.assertEqual(d1['ledgerNote'], 'Neon 超限改派到 agy（原因：负载）')
         self.queue('agy1', 'agy', state='running', created=3000)
         d2 = reroute.decide('nq0')
-        self.assertEqual(d2['candidate']['name'], 'astra')
+        self.assertEqual(d2['candidate']['name'], 'sol')
         self.assertEqual(d2['ledgerNote'], 'Neon 超限改派到 Codex（原因：负载）')
         # Specialty: review prefers Codex
         self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon'}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
         d3 = reroute.decide('nq0')
-        self.assertEqual(d3['candidate']['name'], 'astra')
+        self.assertEqual(d3['candidate']['name'], 'sol')
         self.assertEqual(d3['ledgerNote'], 'Neon 超限改派到 Codex（原因：擅长）')
         # All 3 non-media executors full (codex=6, agy=6, neon=7) while Grok=0 -> stay queued, NEVER overflow to Grok
         for i in range(5):

@@ -181,7 +181,7 @@ await test('调遣令：文件缺失或无法解析只警告不阻断', () => {
 
 await test('relaunch 对停用执行者自动改派到可用能做执行者，不拦截直接派发', () => {
   clearCalls();
-  let r = go(['new', 'rl', '--to', 'grok', '--goal', 'x', '--no-launch', '--no-lint']); assert.equal(r.status, 0, r.stderr);
+  let r = go(['new', 'rl', '--to', 'grok', '--goal', '核对调遣令', '--action', '只读', '--no-launch', '--no-lint']); assert.equal(r.status, 0, r.stderr);
   r = go(['relaunch', 'rl', '--to', 'gpt']); assert.equal(r.status, 7, r.stderr); assert.match(r.stderr, /提示：codex 已停用，改派到 (?:Neon|agy)/); assert.ok(calledFleet());
 });
 

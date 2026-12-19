@@ -27,7 +27,7 @@ COPY_SKILLS = frozenset(('write', 'blog', 'skill-link-check', 'agy-customization
 RESEARCH_SKILLS = frozenset(('deep-research', 'pagesift', 'agent-reach', 'gefei'))
 
 CAP_TO_CANDIDATE = {
-    'codex': 'astra',
+    'codex': 'sol',
     'neon': 'neon',
     'agy': 'gemini',
     'grok': 'grok',

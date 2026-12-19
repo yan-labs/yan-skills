@@ -8,7 +8,7 @@
       "defaultMaxParallel": null,
       "enforceInQueue": true,
       "overflowReroute": true,
-      "candidate": "astra",
+      "candidate": "sol",
       "channels": ["codex"]
     },
     "neon": {
