@@ -419,9 +419,14 @@ export function classifyRunnerErrorChannel({
   const machineCode = classifyMachineError({ httpStatus, errorObject, errCode, errorInstance });
   if (source === 'code-runner') {
     const infos = codexErrorInfoValues(errorObject);
-    if (machineCode === 'refusal' || infos.some(isCodexRefusal) || RUNNER_REFUSAL_RE.test(combined) ||
+    const refusalInfo = infos.find(isCodexRefusal);
+    if (machineCode === 'refusal' || refusalInfo || RUNNER_REFUSAL_RE.test(combined) ||
         errorObject?.misalignment || errorObject?.error?.misalignment) {
-      return makeFailureSignal({ code: 'refusal', raw, source, httpStatus });
+      const signal = makeFailureSignal({ code: 'refusal', raw, source, httpStatus });
+      if (refusalInfo && /^[a-z][a-z\d_-]{0,79}$/i.test(refusalInfo)) {
+        signal.codexErrorCode = sanitizeRawError(refusalInfo, 80);
+      }
+      return signal;
     }
     if (machineCode === 'auth' || infos.includes('unauthorized') ||
         [httpStatus, errorObject?.httpStatusCode, errorObject?.error?.httpStatusCode].some(status => status === 401 || status === 403)) {

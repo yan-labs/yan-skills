@@ -43,7 +43,9 @@ else if(mode==='execute') {
     process.send({brief:{ok:false,verdict:'fail',toolCalls:kind==='sol-worked'?1:0,failureSignal},resultText:kind});
     process.disconnect();
   } else if(kind==='astra-refusal') {
-    const failureSignal=classifyRunnerErrorChannel({source:'code-runner',errorObject:{codexErrorInfo:'cyberPolicy'}});
+    const message='Server blocked the request';
+    const failureSignal=classifyRunnerErrorChannel({source:'code-runner',errorChannel:message,
+      errorObject:{message,codexErrorInfo:'cyberPolicy'}});
     process.send({brief:{ok:false,verdict:'fail',toolCalls:0,failureSignal},resultText:kind});
     process.disconnect();
   } else if(kind==='hold') {
@@ -217,12 +219,12 @@ esac
   console.log('PASS real fleet-go new -> genuine relaunch -> successor worker with same taskId, new attemptId');
 
   const cases = [
-    ['model', 'modelNotFound'], ['rate', 'rateLimitExceeded'], ['quota', 'usageLimitExceeded'],
-    ['overload', 'serverOverloaded', undefined, true],
+    ['model', 'modelNotFound', 'model'], ['rate', 'rateLimitExceeded', 'capacity'],
+    ['quota', 'usageLimitExceeded', 'quota'], ['overload', 'serverOverloaded', 'capacity', null, true],
     ['refusal'], ['policy-capacity'], ['policy'], ['unknown'], ['bare429'], ['auth'], ['business'], ['worked'],
-    ['model', null, 'astra'], ['rate', null, 'codex'],
+    ['model', null, null, 'astra'], ['rate', null, null, 'codex'],
   ];
-  await Promise.all(cases.map(async ([fault, originalCode, disabled, astraRefusal]) => {
+  await Promise.all(cases.map(async ([fault, originalCode, reason, disabled, astraRefusal]) => {
     const test = scenario('sol-' + (disabled || fault), {
       TEST_PROVIDER_FAULT: 'sol-' + fault,
       TEST_ASTRA_REFUSAL: astraRefusal ? '1' : '0',
@@ -255,13 +257,18 @@ esac
       const audit=JSON.parse(readFileSync(join(test.dir,'runs',source.runId+'.auto-fallback'),'utf8'));
       assert.equal(audit.source,source.runId);
       assert.equal(audit.target,successor.runId);
-      assert.equal(audit.reason,'capacity');
+      assert.equal(audit.reason,reason);
       assert.equal(audit.codexErrorCode,originalCode);
       assert.match(audit.rerouteReason,/Sol .+自动改派 Astra/);
       assert.equal(successor.rerouteReason,audit.rerouteReason);
       if (astraRefusal) {
         assert.equal(successor.status,'failed');
         assert.equal(successor.failureSignal.code,'refusal');
+        assert.equal(successor.failureSignal.raw,'Server blocked the request');
+        assert.equal(successor.failureSignal.codexErrorCode,'cyberPolicy');
+        assert.equal(successor.failureSignal.codexAvailability,undefined);
+        assert.ok(result.out.includes(`runId=${successor.runId} status=failed failure=refusal codexErrorCode=cyberPolicy`),
+          JSON.stringify(result));
       }
       if (fault==='model') {
         // Re-run the same task on Sol. The earlier Astra reservation persists.

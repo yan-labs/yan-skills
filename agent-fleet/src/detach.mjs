@@ -1091,7 +1091,14 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       }
       if (handoff?.state === 'finished') {
         if (!quiet) progress.finish();
-        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}\n`);
+        const target = handoff.target && readState(handoff.target, { includeArchive: true });
+        const failure = target?.failureSignal;
+        const details = target
+          ? redactEvidence(` runId=${target.runId} status=${target.status}` +
+              (failure ? ` failure=${failure.code}` : '') +
+              (failure?.codexErrorCode ? ` codexErrorCode=${failure.codexErrorCode}` : ''))
+          : '';
+        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}${details}\n`);
         return handoff.exitCode === 0 ? 0 : 1;
       }
     }

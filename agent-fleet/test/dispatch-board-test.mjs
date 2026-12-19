@@ -235,16 +235,20 @@ try {
   publishDispatchEvent(eventRun, 'ask', { id: 'mail-ask', kind: 'resource', text: 'fixture question' });
   publishDispatchEvent(eventRun, 'terminal');
   publishDispatchEvent(eventRun, 'terminal'); // same event is durable once
+  publishDispatchEvent({ ...eventRun, runId: 'astra-refusal', status: 'failed',
+    failureSignal: { code: 'refusal', codexErrorCode: 'cyberPolicy' } }, 'terminal');
   const mailbox = command(['watch', 'dispatch-mail', '--owner', 'hook-owner', '--once']);
   assert.equal(mailbox.status, 0, mailbox.stdout + mailbox.stderr);
   const notices = mailbox.stdout.trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(notices.length, 2);
+  assert.equal(notices.length, 3);
   assert.ok(notices.some(row => row.summary.includes('mail-ask')));
   assert.ok(notices.some(row => row.summary.includes('做完待验收')));
+  assert.ok(notices.some(row => row.summary.includes('Codex 拒绝（cyberPolicy）') &&
+    row.summary.includes('运行编号 astra-refusal')));
   const ack = spawnSync('python3', [store, '--serve'], { env, encoding: 'utf8',
     input: JSON.stringify(['ack', { event_id: notices[0].id, session: 'hook-owner', seat: null }]) });
   assert.equal(ack.status, 0, ack.stdout + ack.stderr);
-  assert.equal(command(['watch', 'dispatch-mail', '--owner', 'hook-owner', '--once']).stdout.trim().split('\n').length, 1);
+  assert.equal(command(['watch', 'dispatch-mail', '--owner', 'hook-owner', '--once']).stdout.trim().split('\n').length, 2);
 
   const claudeEnv = join(root, 'claude-env');
   const startup = command(['watch', 'dispatch-hook'], 'hook-owner', {

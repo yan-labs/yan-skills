@@ -24,8 +24,12 @@ export function publishDispatchEvent(run, kind, ask) {
   const task = run.taskId || run.runId;
   const phase = kind === 'ask' ? `ask:${ask.id}` : `terminal:${run.runId}`;
   const name = run.name || run.runId;
+  const failure = run.failureSignal;
+  const refusalDetail = failure?.code === 'refusal' && failure.codexErrorCode
+    ? `，Codex 拒绝（${failure.codexErrorCode}）`
+    : '';
   const detail = kind === 'ask' ? `提问 ${ask.id}（${ask.kind}） ${String(ask.text || '').replace(/\s+/g, ' ').slice(0, 180)}`
-    : `执行已结束（${run.status}），做完待验收`;
+    : `执行已结束（${run.status}）${refusalDetail}，做完待验收`;
   const summary = redactEvidence(`派单 ${name} ${detail}。运行编号 ${run.runId}。报告 ${run.reportPath || run.resultPath || '待生成'}`);
   try {
     const notice = boardStore('board-notice', { task, run: run.runId, initial_owner: owner, phase, summary });

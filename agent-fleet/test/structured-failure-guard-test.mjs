@@ -419,11 +419,14 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     [{ codex_error_info: 'modelNotFound', httpStatusCode: 429 }, 'channel-unavailable', 'modelNotFound'],
     [{ error: { codexErrorInfo: 'organizationSpendLimitExceeded' } }, 'quota', 'organizationSpendLimitExceeded'],
     [{ codexErrorInfo: 'usageLimitExceeded' }, 'quota', 'usageLimitExceeded'],
-    [{ codexErrorInfo: 'cyberPolicy', httpStatusCode: 429 }, 'refusal'],
-    [{ error: { codex_error_info: 'policyCapacityUnavailable' }, httpStatusCode: 429 }, 'refusal'],
+    [{ message: 'Request blocked', codexErrorInfo: 'cyberPolicy', httpStatusCode: 429 }, 'refusal', 'cyberPolicy'],
+    [{ error: { codex_error_info: 'policyCapacityUnavailable' }, httpStatusCode: 429 }, 'refusal', 'policyCapacityUnavailable'],
+    [{ message: 'Blocked by safety filter' }, 'refusal', 'bioPolicy', [
+      { message: 'Request blocked', codexErrorInfo: 'bioPolicy' },
+    ]],
     [{ codexErrorInfo: 'futureProviderError', httpStatusCode: 429 }, 'capacity'],
     [{ codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, httpStatusCode: 429 }, 'capacity'],
-    [{ codexErrorInfo: 'rateLimitExceeded' }, 'refusal', undefined, [
+    [{ codexErrorInfo: 'rateLimitExceeded' }, 'refusal', 'bioPolicy', [
       { codexErrorInfo: 'bioPolicy' }, { codexErrorInfo: 'rateLimitExceeded' },
     ]],
     [{ codexErrorInfo: 'rateLimitExceeded' }, 'capacity', undefined, [{ codexErrorInfo: 'futureProviderError' }]],
@@ -435,7 +438,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const signal = result.failureSignal;
     assert.equal(result.ok, false);
     assert.equal(signal?.code, code, JSON.stringify({ turnError, fatalErrors, signal }));
-    assert.equal(signal.codexAvailability, originalCode ? code : undefined);
+    assert.equal(signal.codexAvailability, originalCode && code !== 'refusal' ? code : undefined);
     assert.equal(signal.codexErrorCode, originalCode);
   }
 

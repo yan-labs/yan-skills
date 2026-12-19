@@ -146,9 +146,10 @@ def _sol_candidate(rec, rows, orders, now, codex_full):
         item = orders.get(name)
         if item and (item.bad_until or item.effective_state(now) == '停用'):
             return None
-    detail = {'capacity': '限流', 'quota': '额度不可用', 'channel-unavailable': '模型不可用'}[reason]
+    detail = {'capacity': '容量故障', 'quota': '额度不可用', 'channel-unavailable': '模型不可用'}[reason]
     code = rec['failureSignal']['codexErrorCode']
     return {**routing.CANDIDATES['astra'], 'solFallback': True, 'codexErrorCode': code,
+            'reason': 'model' if reason == 'channel-unavailable' else reason,
             'ledgerNote': f'Sol {detail}（{code}），自动改派 Astra（原运行编号 {rec["runId"]}）'}
 
 
@@ -327,7 +328,7 @@ def main(run_id):
                 return
         state['candidate'] = candidate['label']
         if candidate.get('solFallback'):
-            state.update(reason='capacity', codexErrorCode=candidate['codexErrorCode'])
+            state.update(reason=candidate['reason'], codexErrorCode=candidate['codexErrorCode'])
         if candidate.get('ledgerNote'):
             state['rerouteReason'] = candidate['ledgerNote']
         save()

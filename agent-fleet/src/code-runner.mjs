@@ -1861,7 +1861,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       { errorObject: outcome.error?.rpcError, errorChannel: outcome.error?.message },
     ];
     const signals = diagnostics.map(diagnostic => classifyRunnerErrorChannel({ source: 'code-runner', ...diagnostic }));
-    const refusal = [failureSignal, ...signals].find(signal => signal.code === 'refusal');
+    const refusals = [failureSignal, ...signals].filter(signal => signal.code === 'refusal');
+    const refusal = refusals.find(signal => signal.codexErrorCode) ?? refusals[0];
     if (refusal) failureSignal = refusal;
     else if (failureSignal.codexAvailability) {
       const auth = signals.find(signal => signal.code === 'auth');
