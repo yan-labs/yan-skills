@@ -66,6 +66,8 @@ const savedEnv = {
   FLEET_NO_CONTINUE: process.env.FLEET_NO_CONTINUE,
   FLEET_MACHINE: process.env.FLEET_MACHINE,
   TMPDIR: process.env.TMPDIR,
+  TEST_CODEX_TURN_ERROR: process.env.TEST_CODEX_TURN_ERROR,
+  TEST_CODEX_FATAL_ERRORS: process.env.TEST_CODEX_FATAL_ERRORS,
 };
 
 try {
@@ -397,14 +399,48 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     send({ id: req.id, result: { turn: { id: 'turn-b2' } } });
     send({ method: 'turn/started', params: { turn: { id: 'turn-b2' } } });
     send({ method: 'error', params: { willRetry: true, error: { message: 'Reconnecting... 1/5 (429 Too Many Requests)', httpStatusCode: 429 } } });
-    send({ method: 'turn/completed', params: { turn: { id: 'turn-b2', status: 'failed', error: { message: 'authentication_error', httpStatusCode: 401 } } } });
+    for (const error of JSON.parse(process.env.TEST_CODEX_FATAL_ERRORS || '[]'))
+      send({ method: 'error', params: { willRetry: false, error } });
+    const error = JSON.parse(process.env.TEST_CODEX_TURN_ERROR || '{"message":"authentication_error","httpStatusCode":401}');
+    send({ method: 'turn/completed', params: { turn: { id: 'turn-b2', status: 'failed', error } } });
   } else if (req.id !== undefined) send({ id: req.id, result: {} });
 });
 `);
   chmodSync(codexAppCompletedErr, 0o755);
   delete process.env.FLEET_CODEX_BACKEND;
+  delete process.env.TEST_CODEX_TURN_ERROR;
+  delete process.env.TEST_CODEX_FATAL_ERRORS;
   const b2AppCompleted = await runCode({ prompt: '## 目标\n测试 B2 app-server', cwd: dir, codexBin: codexAppCompletedErr, noContinue: true });
   check(b2AppCompleted.ok === false && b2AppCompleted.failureSignal?.code === 'auth', `B2 codex-app-server 优先 completed.error(401) 归 auth，不被已恢复 429 污染 (${JSON.stringify(b2AppCompleted.failureSignal)})`);
+
+  const appErrors = [
+    [{ codexErrorInfo: 'rateLimitExceeded' }, 'capacity', 'rateLimitExceeded'],
+    [{ codexErrorInfo: 'serverOverloaded' }, 'capacity', 'serverOverloaded'],
+    [{ codex_error_info: 'modelNotFound', httpStatusCode: 429 }, 'channel-unavailable', 'modelNotFound'],
+    [{ error: { codexErrorInfo: 'organizationSpendLimitExceeded' } }, 'quota', 'organizationSpendLimitExceeded'],
+    [{ codexErrorInfo: 'usageLimitExceeded' }, 'quota', 'usageLimitExceeded'],
+    [{ message: 'Request blocked', codexErrorInfo: 'cyberPolicy', httpStatusCode: 429 }, 'refusal', 'cyberPolicy'],
+    [{ error: { codex_error_info: 'policyCapacityUnavailable' }, httpStatusCode: 429 }, 'refusal', 'policyCapacityUnavailable'],
+    [{ message: 'Blocked by safety filter' }, 'refusal', 'bioPolicy', [
+      { message: 'Request blocked', codexErrorInfo: 'bioPolicy' },
+    ]],
+    [{ codexErrorInfo: 'futureProviderError', httpStatusCode: 429 }, 'capacity'],
+    [{ codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, httpStatusCode: 429 }, 'capacity'],
+    [{ codexErrorInfo: 'rateLimitExceeded' }, 'refusal', 'bioPolicy', [
+      { codexErrorInfo: 'bioPolicy' }, { codexErrorInfo: 'rateLimitExceeded' },
+    ]],
+    [{ codexErrorInfo: 'rateLimitExceeded' }, 'capacity', undefined, [{ codexErrorInfo: 'futureProviderError' }]],
+  ];
+  for (const [turnError, code, originalCode, fatalErrors = []] of appErrors) {
+    process.env.TEST_CODEX_TURN_ERROR = JSON.stringify(turnError);
+    process.env.TEST_CODEX_FATAL_ERRORS = JSON.stringify(fatalErrors);
+    const result = await runCode({ prompt: '## 目标\n测试 Codex 错误字段', cwd: dir, codexBin: codexAppCompletedErr, noContinue: true });
+    const signal = result.failureSignal;
+    assert.equal(result.ok, false);
+    assert.equal(signal?.code, code, JSON.stringify({ turnError, fatalErrors, signal }));
+    assert.equal(signal.codexAvailability, originalCode && code !== 'refusal' ? code : undefined);
+    assert.equal(signal.codexErrorCode, originalCode);
+  }
 
   finish();
 } finally {

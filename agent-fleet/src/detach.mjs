@@ -484,7 +484,7 @@ export async function supervise(cli) {
       acknowledge();
       // 排在不可用执行者上（调遣令停用、额度满、连续额度/鉴权失败）就改道，不等它恢复。
       for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
-        if (!rec.resumedFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
+        if (!rec.resumedFrom && !rec.autoFallbackFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
           nextCheck = Date.now() + REROUTE_CHECK_MS;
           const decision = decideReroute(rec.runId);
           if (decision && !existsSync(stopPath(rec.runId))) {
@@ -690,7 +690,12 @@ export async function supervise(cli) {
       appendFileSync(rec.logPath, `[agent-fleet] 终止本单后台作业失败：${redactEvidence(error.message)}\n`);
     }
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
-    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && rec.firstTaskAdmission && rec.firstAttemptId && (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true) && !stopping && !existsSync(stopPath(rec.runId)));
+    const firstGatewayFailure = rec.firstTaskAdmission && rec.firstAttemptId &&
+      (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true);
+    const solUnavailable = rec.solDispatch && rec.family === 'sol' && rec.brief?.toolCalls === 0 &&
+      rec.failureSignal?.source === 'code-runner' && rec.failureSignal.codexAvailability;
+    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
+      (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId)));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
@@ -1086,7 +1091,14 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       }
       if (handoff?.state === 'finished') {
         if (!quiet) progress.finish();
-        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}\n`);
+        const target = handoff.targetTerminal;
+        const details = handoff.target
+          ? redactEvidence(` runId=${handoff.target}` +
+              (target?.status ? ` status=${target.status}` : '') +
+              (target?.failureCode ? ` failure=${target.failureCode}` : '') +
+              (target?.codexErrorCode ? ` codexErrorCode=${target.codexErrorCode}` : ''))
+          : '';
+        process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}${details}\n`);
         return handoff.exitCode === 0 ? 0 : 1;
       }
     }
