@@ -133,6 +133,11 @@ export async function acquireToolsShareBrowserLocks(session, tool, options = {})
 
 const BLOCKED_PAGE = /(?:登录|登入|login|session|会话).{0,20}(?:过期|失效|无效|expired|invalid)|(?:冻结|封禁|冷却|cooldown|frozen|temporarily blocked|too many requests|请求过于频繁)/i;
 
+export function toolsShareDashboardNeedsLogin({ path = '', title = '', text = '', hasCard = false, hasPassword = false } = {}) {
+  if (hasPassword || /(?:^|\/)(?:login|signin|sign-in)(?:\/|$)/i.test(path)) return true;
+  return !hasCard && /登录.{0,12}(?:过期|失效)|请(?:先|重新)登录|没有账号|去注册|(?:login|session).{0,12}expired|sign in again/i.test(`${title}\n${text}`);
+}
+
 /** 返回可公开的原因，不返回页面正文，避免错误日志夹带会话信息。 */
 export function toolsShareBlockReason({ url = '', title = '', bodyText = '' } = {}) {
   let host = '';
@@ -284,7 +289,8 @@ async function launchToolInner({
   timeout = 40,
   evalTimeoutMs = 60_000,
   dashboardUrl = process.env.TOOLS_SHARE_DASHBOARD_URL || DEFAULT_DASHBOARD,
-}) {
+  loginOrigins = (process.env.TOOLS_SHARE_LOGIN_ORIGINS || '').split(','),
+}, { browser, closeSession, pause, now }) {
   const tool = TOOLS[String(toolKey || '').toLowerCase()];
   if (!tool) throw new Error(`tool must be one of: ${Object.keys(TOOLS).join(', ')}`);
   if (!tool.origin) throw new Error('Set TOOLS_SHARE_DOMAIN in the environment or backlink/.env before using Tools Share.');
@@ -296,7 +302,7 @@ async function launchToolInner({
   const env = buildToolLaunchEnv(windowMode, opencliEnv);
 
   const evalPage = async (expression, timeoutMs = evalTimeoutMs) =>
-    firstJson((await opencli(['browser', session, 'eval', expression], { env, timeoutMs })).stdout);
+    firstJson((await browser(['browser', session, 'eval', expression], { env, timeoutMs })).stdout);
 
   // 同一任务会连续查很多域名/关键词。先复用已经停在目标工具 origin 的 session；
   // dashboard 每次打开都可能被平台计作一个新客户端登录，不能拿它当普通导航页反复进。
@@ -304,7 +310,7 @@ async function launchToolInner({
     evalPage,
     origin: tool.origin,
     windowMode,
-    closeSession: () => opencli(['browser', session, 'close'], { env, timeoutMs: 30_000 }).catch(() => {}),
+    closeSession,
   });
   if (reuse.reused) {
     return {
@@ -326,8 +332,8 @@ async function launchToolInner({
   const directToken = (process.env[tool.tokenEnv] || '').trim();
   if (directToken && !node) {
     const entry = `https://${tool.origin}/home/?__gmitm=${encodeURIComponent(directToken)}`;
-    await opencli(['browser', session, 'open', entry], { env, timeoutMs: 90_000 });
-    await sleep(Math.max(4, Number(wait)) * 1000);
+    await browser(['browser', session, 'open', entry], { env, timeoutMs: 90_000 });
+    await pause(Math.max(4, Number(wait)) * 1000);
     const here = assertToolsShareAvailable(await evalPage('(() => { const bodyText = (document.body?.innerText||"").trim(); return JSON.stringify({ url: location.href, title: document.title, len: bodyText.length, bodyText: bodyText.slice(0, 1000) }); })()'));
     const onTool = (() => { try { return new URL(here.url).hostname.endsWith(tool.origin); } catch { return false; } })();
     if (onTool && here.len > 40) {
@@ -342,55 +348,66 @@ async function launchToolInner({
     // 抛了就把一条还能走的路（面板登录态尚在）也堵死了。
   }
 
-  await opencli(['browser', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
-  await sleep(wait * 1000);
-
-  // **会话会卡在上一次落地的工具 origin 上。** 点过一次「打开」之后这个会话的标签页就在
-  // sim/sem 那边了；再 open 面板**不保证**导航回来。表现是面板上一个 nb-select 都找不到，
-  // 看起来完全像选择器写错了，能查很久。判据是当前 host。
-  const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
-  const panelHost = new URL(dashboardUrl).hostname;
-  {
-    const here = await evalPage('JSON.stringify({ url: location.href })');
-    if (hostOf(here.url) !== panelHost) {
-      await opencli(['browser', session, 'close'], { env, timeoutMs: 30_000 }).catch(() => {});
-      await opencli(['browser', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
-      await sleep(wait * 1000);
-      const retry = await evalPage('JSON.stringify({ url: location.href })');
-      if (hostOf(retry.url) !== panelHost) {
-        throw new Error(
-          `This OpenCLI session is stuck on ${hostOf(retry.url) || 'an unknown page'} and will not navigate back ` +
-            `to the panel; close + open did not recover it. Do not debug the selectors — they are fine. ` +
-            `Rerun with a fresh --session name, or do this one by hand in the owner's Chrome. ` +
-            `See references/authorized-data-sources.md → "节点会挂，会话会焊死".`,
-        );
-      }
+  const dashboard = new URL(dashboardUrl);
+  const trustedLoginOrigins = new Set();
+  for (const url of [dashboard.href, ...loginOrigins]) {
+    if (!url.trim()) continue;
+    const destination = new URL(url);
+    if (destination.protocol === 'https:' && !destination.username && !destination.password) {
+      trustedLoginOrigins.add(destination.origin);
     }
   }
-
-  // 面板是 Angular SPA，首屏经常要 20-40 秒才渲染，期间 body.innerText 是空白。
-  // **空白页和「未登录」在这里长得一模一样**，而下面的 loggedIn 判据（没有卡片 = 未登录）
-  // 会把前者读成后者，抛出一条「请手动登录」——于是人跑去看，发现明明是登录着的。
-  // 2026-08-21 实测：连抛两次，reload 一次之后面板正常显示订阅到期 2027-02-21。
-  // 所以先轮询等「渲染完成」，只有渲染完了才允许判断登录态。
+  const openPanel = async () => {
+    await browser(['browser', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
+    await pause(wait * 1000);
+  };
   const readPanel = () => evalPage(`(() => {
-    const text = (document.body?.innerText || '').replace(/\\s+/g, ' ');
-    return JSON.stringify({ len: text.trim().length, hasCard: /打开/.test(text), text: text.slice(0, 200) });
+    const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+    const page = new URL(location.href);
+    return JSON.stringify({
+      len: text.length,
+      hasCard: [...document.querySelectorAll('button')].some(b => b.innerText.trim() === '打开'),
+      origin: page.username || page.password ? '' : page.origin,
+      path: page.pathname,
+      hashPath: page.hash.startsWith('#/') ? page.hash.slice(1).split('?')[0] : '',
+      title: document.title,
+      text: text.slice(0, 500),
+      hasPassword: [...document.querySelectorAll('input[type=password]')].some(input => input.getClientRects().length > 0),
+    });
   })()`);
-  {
-    const deadline = Date.now() + Math.max(60, Number(wait) * 4) * 1000;
-    let seen = await readPanel();
-    while (!seen.hasCard && Date.now() < deadline) {
-      await evalPage(`(() => { location.reload(); return JSON.stringify({ r: 1 }); })()`).catch(() => {});
-      await sleep(12_000);
-      seen = await readPanel();
-    }
-    if (!seen.hasCard && seen.len < 40) {
-      throw new Error(
-        'Tools Share panel never rendered (body is blank after reloads). This is NOT a logged-out panel — '
-        + 'a logged-out one still renders text. Most likely a dead node or a slow SPA boot; '
-        + 'open the panel by hand in the owner\'s Chrome and check, or retry with a fresh --session.',
-      );
+  const stopForDashboardAuth = () => {
+    const error = new Error('Tools Share dashboard login expired or is unavailable in this Chrome profile. Automatic session recovery did not complete. Contact the dispatch owner to restore the shared browser session.');
+    error.code = 'TOOLS_SHARE_DASHBOARD_AUTH_REQUIRED';
+    throw error;
+  };
+  await openPanel();
+  const deadline = now() + Math.max(60, Number(wait) * 4) * 1000;
+  let triedLoginRecovery = false;
+  let reopenedPanel = false;
+  while (true) {
+    const seen = await readPanel();
+    const onPanel = seen.origin === dashboard.origin;
+    const isLogin = toolsShareDashboardNeedsLogin(seen) || toolsShareDashboardNeedsLogin({ path: seen.hashPath });
+    if (isLogin && trustedLoginOrigins.has(seen.origin)) {
+      if (triedLoginRecovery || now() >= deadline) stopForDashboardAuth();
+      triedLoginRecovery = true;
+      await pause(Math.max(0, Math.min(3_000, deadline - now())));
+    } else if (!onPanel) {
+      // 陈旧工具页可能留在同一租约里。可信登录跳转在上面处理，只有其它页面才重开面板。
+      if (reopenedPanel || now() >= deadline) {
+        throw new Error('OpenCLI did not return to the Tools Share dashboard after reopening the session.');
+      }
+      reopenedPanel = true;
+      await closeSession();
+      await openPanel();
+    } else if (isLogin) {
+      stopForDashboardAuth();
+    } else if (seen.hasCard) {
+      break;
+    } else {
+      if (now() >= deadline) throw new Error('Tools Share dashboard did not finish rendering its tool cards.');
+      if (seen.len < 40) await evalPage(`(() => { location.reload(); return JSON.stringify({ r: 1 }); })()`).catch(() => {});
+      await pause(12_000);
     }
   }
 
@@ -417,13 +434,7 @@ async function launchToolInner({
     });
   })()`);
 
-  if (!state.loggedIn) {
-    // 到这里页面确定已经渲染过了（上面的轮询保证），所以「没有卡片」才真的意味着未登录。
-    throw new Error(
-      `Tools Share is not logged in for this Chrome profile. Sign in manually at ${dashboardUrl} — ` +
-        'this script does not handle credentials.',
-    );
-  }
+  if (!state.loggedIn) stopForDashboardAuth();
 
   const index = state.cards.findIndex((label) => tool.label.test(label));
   if (index === -1) {
@@ -449,8 +460,8 @@ async function launchToolInner({
     //      firstJson 解析不出字段，表现为 seen 永远是 []，会被误判成「页面上没有节点选择器」。
     // Angular 水合比「打开」按钮出现晚：state 已读到卡片时 nb-select 可能还是 0 个，所以轮询。
     let picked = { ok: false, why: 'node selector never appeared', seen: [] };
-    const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline) {
+    const deadline = now() + 20_000;
+    while (now() < deadline) {
       picked = await evalPage(`(() => {
         const selects = [...document.querySelectorAll('nb-select')];
         const texts = selects.map((e) => (e.innerText || '').trim());
@@ -461,12 +472,12 @@ async function launchToolInner({
         return JSON.stringify({ ok: true, current: texts[i] });
       })()`);
       if (picked.ok) break;
-      await sleep(1000);
+      await pause(1000);
     }
     if (!picked.ok) {
       throw new Error(`Could not open the node selector: ${picked.why}. Seen: ${JSON.stringify(picked.seen || [])}`);
     }
-    await sleep(1200);
+    await pause(1200);
     const chosen = await evalPage(`(() => {
       const opts = [...document.querySelectorAll('nb-option')];
       const texts = opts.map((e) => (e.innerText || '').trim());
@@ -476,7 +487,7 @@ async function launchToolInner({
       return JSON.stringify({ ok: true, picked: texts[i] });
     })()`);
     if (!chosen.ok) throw new Error(`Node "${wanted}" not offered. Available: ${JSON.stringify(chosen.options)}`);
-    await sleep(800);
+    await pause(800);
   }
 
   await evalPage(`(() => {
@@ -487,11 +498,11 @@ async function launchToolInner({
 
   // 启动器在同一个标签页里导航，轮询到工具域名出现为止。
   let landed = null;
-  const deadline = Date.now() + timeout * 1000;
-  while (Date.now() < deadline) {
-    await sleep(3000);
+  const landingDeadline = now() + timeout * 1000;
+  while (now() < landingDeadline) {
+    await pause(3000);
     const here = assertToolsShareAvailable(await evalPage('(() => JSON.stringify({ url: location.href, title: document.title, bodyText: (document.body?.innerText||"").slice(0, 1000) }))()'));
-    if (here.url && hostOf(here.url).endsWith(tool.origin)) { landed = here; break; }
+    if (URL.canParse(here.url) && new URL(here.url).hostname.endsWith(tool.origin)) { landed = here; break; }
   }
   if (!landed) {
     throw new Error(
@@ -563,13 +574,35 @@ export function toolSession(toolKey, { session, allowParallelSession = false, ba
  * 其它 window 值（foreground/active/background/isolated/dedicated/未传）走的路径一个
  * 字节都没变。
  */
-export async function launchTool(options) {
+export async function launchTool(options, { browser = opencli, pause = sleep, now = Date.now, lockRoot } = {}) {
   const toolKey = String(options.tool || '').toLowerCase();
   // 收敛放在这里而不是每个脚本里：这是 11 个调用方唯一都要经过的地方，
   // 逐个脚本改的话，第一个忘记的人就把 19 个标签页带回来了。
   const session = toolSession(toolKey, options);
-  const locks = await acquireToolsShareBrowserLocks(session, toolKey);
+  const locks = await acquireToolsShareBrowserLocks(session, toolKey, { lockRoot });
   let automationWindow = null;
+  let env = buildToolLaunchEnv(options.window);
+  const closeSession = async () => {
+    let closeFailed = false;
+    try {
+      const { code, stdout } = await browser(['browser', session, 'close'], { env, timeoutMs: 30_000, allowFailure: true });
+      closeFailed = code !== 0 || JSON.parse(stdout)?.ok !== true;
+    } catch {
+      closeFailed = true;
+    }
+    // OpenCLI can report success even when the bridge did not release the lease.
+    let status = 'lease state unknown';
+    try {
+      const { code, stdout } = await browser(['browser', 'sessions'], { env, timeoutMs: 30_000, allowFailure: true });
+      const leases = code === 0 ? firstJson(stdout) : null;
+      if (Array.isArray(leases) && leases.every((lease) => typeof lease?.session === 'string')) {
+        status = leases.some((lease) => lease.session === session) ? 'lease still listed' : 'lease absent';
+      }
+    } catch { /* Session state remains unknown. */ }
+    if (closeFailed || status !== 'lease absent') {
+      throw new Error(`Tools Share OpenCLI session ${session}: ${closeFailed ? 'close command failed' : 'close not confirmed'} (${status}).`);
+    }
+  };
   try {
     let window = options.window;
     if (window === VIRTUAL_DISPLAY_WINDOW) {
@@ -591,13 +624,29 @@ export async function launchTool(options) {
         })}`);
       }
     }
-    const launched = await launchToolInner({ ...options, window, session, opencliEnv: automationWindow ? automationWindow.opencliEnv : {} });
+    const opencliEnv = automationWindow?.opencliEnv ?? {};
+    env = buildToolLaunchEnv(window, opencliEnv);
+    const launched = await launchToolInner({ ...options, window, session, opencliEnv }, { browser, closeSession, pause, now });
     // 启动流程可能 close + 重开标签页（会话焊死 / hidden 复用），新标签页在 isolated 窗口里默认不是活动标签。
     if (automationWindow) await automationWindow.ensureVisible('after-launch');
     return { ...launched, session, automationWindow, releaseBrowserLocks: locks.release };
   } catch (error) {
+    try {
+      if (automationWindow) env = buildToolLaunchEnv(automationWindow.windowMode, automationWindow.opencliEnv);
+      await closeSession();
+    } catch (cleanupError) {
+      if (error instanceof Error) error.message += ` ${cleanupError.message}`;
+      else console.error(cleanupError.message);
+    } finally {
+      try {
+        await locks.release();
+      } catch {
+        const message = 'Tools Share browser lock release failed.';
+        if (error instanceof Error) error.message += ` ${message}`;
+        else console.error(message);
+      }
+    }
     if (automationWindow && error && typeof error === 'object') error.automationWindow = automationWindow.summary();
-    await locks.release();
     throw error;
   }
 }

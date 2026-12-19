@@ -11,6 +11,18 @@ import { acquireLock, randomMs, windowWait, reserveConversation, healthFailure, 
 // 按本文件位置定位仓库根目录，从哪个目录运行 node --test 都能找到脚本和文档
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const script = resolve(root, 'rankup/scripts/geo-loop.mjs');
+
+function readBrowserCommand(args) {
+  const [scope, sessionFlag, session, windowFlag, windowMode, action, ...params] = args;
+  assert.equal(scope, 'browser');
+  assert.equal(sessionFlag, '--session');
+  assert.ok(session && !session.startsWith('-'), 'browser command must name a session');
+  assert.equal(windowFlag, '--window');
+  assert.ok(['foreground', 'background', 'dedicated'].includes(windowMode), 'browser command must set a valid window mode');
+  assert.ok(['open', 'eval', 'type', 'click', 'close'].includes(action), 'unexpected browser subcommand');
+  return { session, windowMode, action, params };
+}
+
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'geo-loop-pacing-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -19,15 +31,21 @@ function fixture(t) {
   const preload = join(dir, 'offline.mjs');
   writeFileSync(preload, `let count = 0; globalThis.fetch = async url => { if (url !== 'https://api.country.is/') throw new Error('Unexpected network request'); return {ok:true,json:async()=>({ip:process.env.MOCK_EXIT_CHANGE && ++count > 1 ? '192.0.2.2' : '192.0.2.1',country:'JP'})}; };`);
   writeFileSync(join(dir, 'opencli'), `#!/usr/bin/env node
+import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,appendFileSync} from 'node:fs';
+${readBrowserCommand.toString()}
 const args=process.argv.slice(2), statePath=process.env.HOME+'/mock-count';
 appendFileSync(process.env.HOME+'/commands.jsonl',JSON.stringify(args)+'\\n');
 let count=0; try { count=Number(readFileSync(statePath,'utf8')); } catch {}
-if(args[0]==='doctor') console.log('[OK] Daemon: mock\\n[OK] Extension: mock\\n[OK] Connectivity: mock');
-else if(args[2]==='open') writeFileSync(statePath,'0');
-else if(args[2]==='click') {writeFileSync(statePath,String(++count));writeFileSync(process.env.HOME+'/sent','yes',{flag:'a'});}
-else if(args[2]==='eval') {
- const expression=args[3];
+if(args[0]==='doctor') {
+ console.log('[OK] Daemon: mock\\n[OK] Extension: mock\\n[OK] Connectivity: mock');
+ process.exit(0);
+}
+const {action,params}=readBrowserCommand(args);
+if(action==='open') writeFileSync(statePath,'0');
+else if(action==='click') {writeFileSync(statePath,String(++count));writeFileSync(process.env.HOME+'/sent','yes',{flag:'a'});}
+else if(action==='eval') {
+ const [expression]=params;
  const gate=process.env.MOCK_GATE || '';
  const result=expression.includes('loggedIn:') ? {text:gate,loggedIn:gate!=='logout' && gate!=='unknown',login:gate==='logout'}
  : expression.includes('mode:document') ? {url:'https://chatgpt.com/?temporary-chat=true',text:'临时聊天'}
@@ -37,7 +55,7 @@ else if(args[2]==='eval') {
  console.log(JSON.stringify(result));
 }
 `, {mode:0o755});
-  const env={...process.env, HOME:dir, PATH:dir+':'+process.env.PATH, NODE_OPTIONS:'--import='+preload};
+  const env={...process.env, HOME:dir, PATH:dir+':'+process.env.PATH, NODE_OPTIONS:'--import='+preload, AI_PROBE_WEB_WINDOW:'dedicated'};
   const base=['--domain','example.invalid','--prompt','test need','--no-pitch','--reps','2','--out',join(dir,'out'),'--sample-min','0','--sample-max','0','--followup-min','0','--followup-max','0'];
   return {dir, env, base, run:(extra=[], overrides={})=>spawnSync(process.execPath,[script,...base,...extra],{env:{...env,...overrides},encoding:'utf8',timeout:10000})};
 }
@@ -175,15 +193,20 @@ test('fixed workflow retains two chats and lock through deployment, sends fresh 
   let ended=new Promise(resolve=>child.on('exit',code=>resolve(code)));
   t.after(()=>{if(child.exitCode===null) child.kill('SIGKILL');});
   const state=()=>{try{return JSON.parse(readFileSync(join(out,'summary.json'),'utf8'));}catch{return {};}};
-  const commands=()=>readFileSync(join(f.dir,'commands.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+  const commands=action=>readFileSync(join(f.dir,'commands.jsonl'),'utf8').trim().split('\n')
+    .map(JSON.parse).filter(args=>args[0]==='browser').map(readBrowserCommand).filter(command=>command.action===action);
   await until(()=>state().status==='awaiting-publish');
   assert.equal(child.exitCode,null,stderr);
   assert.equal(state().samples.length,2);
   assert.deepEqual(state().samples.map(s=>s.turns.map(t=>t.stage)),[['OPEN','WHY','GAPS'],['OPEN','WHY','GAPS']]);
   assert.equal(state().samples[0].turns[0].prompt,'first original');
   assert.ok(existsSync(join(f.dir,'.cache/rankup/chatgpt-web.lock')));
-  assert.equal(commands().filter(a=>a[2]==='close').length,0);
-  assert.equal(commands().filter(a=>a[2]==='open' && a.includes('--keep-alive')).length,2);
+  assert.equal(commands('close').length,0);
+  const opened = commands('open');
+  assert.equal(opened.length,2);
+  assert.ok(opened.every(({ windowMode, params })=>windowMode==='dedicated' && params.includes('--keep-alive')));
+  const sessions = opened.map(({ session })=>session).sort();
+  assert.equal(new Set(sessions).size,2);
   child.kill('SIGTERM');await ended;
   assert.ok(existsSync(join(f.dir,'.cache/rankup/chatgpt-web.lock')),'unexpected exit must retain lease');
   child=launch(['--resume']);child.stderr.on('data',s=>{stderr+=s;});
@@ -197,10 +220,10 @@ test('fixed workflow retains two chats and lock through deployment, sends fresh 
     assert.match(sample.turns[3].prompt,/https:\/\/example.invalid\/changed/);
     assert.ok(sample.turns.every(t=>t.ok));
   }
-  assert.equal(commands().filter(a=>a[2]==='open').length,2,'review must reuse existing sessions');
-  assert.equal(commands().filter(a=>a[2]==='close').length,0);
+  assert.equal(commands('open').length,2,'review must reuse existing sessions');
+  assert.equal(commands('close').length,0);
   writeFileSync(join(out,'close.json'),JSON.stringify({userRequested:true}));
   assert.equal(await ended,0,stderr);
-  assert.equal(commands().filter(a=>a[2]==='close').length,2);
+  assert.deepEqual(commands('close').map(({ session })=>session).sort(),sessions);
   assert.equal(existsSync(join(f.dir,'.cache/rankup/chatgpt-web.lock')),false);
 });

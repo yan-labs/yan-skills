@@ -49,7 +49,7 @@ export function classifyWebSend(text) {
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export function browserCommand(web, args, options = {}) {
   lockChatgpt();
-  const command = ['browser', web.session, ...args, '--window', process.env.AI_PROBE_WEB_WINDOW || 'dedicated'];
+  const command = ['browser', '--session', web.session, '--window', process.env.AI_PROBE_WEB_WINDOW || 'dedicated', ...args];
   if (!web.keepAlive || args[0] !== 'open') return oc(command, options);
   if (!web.legacyKeepAlive) {
     const result = oc([...command, '--keep-alive'], options);

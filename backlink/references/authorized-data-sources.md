@@ -50,7 +50,9 @@ lands on their **own** account there:
 https://dash.proxy.example.com/zh/#/page/m/home
 ```
 
-`TOOLS_SHARE_DASHBOARD_URL` still overrides it, for anyone on a different panel.
+`TOOLS_SHARE_DASHBOARD_URL` overrides the panel URL. If the panel uses a separate
+identity provider, list its exact HTTPS origins in `TOOLS_SHARE_LOGIN_ORIGINS`
+(comma-separated) so the launcher can give Chrome's existing sign-in time to finish.
 There is nothing secret in the URL — the account lives in the browser session,
 so a reader of this file gains nothing without the owner's logged-in Chrome.
 
