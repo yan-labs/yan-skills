@@ -2509,7 +2509,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         eff_model = desktop_model(eff_model)
     override = override_order or meta.get('order_override')
     disabled_reroute = None
-    if not resume_id and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+    queue_reroute = os.environ.pop('FLEET_QUEUE_REROUTE', None) == '1'
+    if not resume_id and not queue_reroute and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         disabled_reroute = disabled_channel_failover(
             target_to,
             eff_model,
@@ -2733,6 +2734,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
         Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n')
+    meta['dispatch_rerouted'] = bool(queue_reroute or disabled_reroute or fallback)
     explicit_reroute = (os.environ.get('FLEET_REROUTE_REASON') or '').strip()
     if explicit_reroute:
         meta['reroute_reason'] = explicit_reroute
@@ -4553,6 +4555,7 @@ def new(args, prepare=False):
             'writes': explicit_writes, 'configured_writes': list(explicit_writes), 'configured_entry_writes': configured_entry_writes,
             'body': body_file, 'body_text': normalize_actions(body.strip()), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
+            'dispatch_rerouted': bool(disabled_reroute or fallback),
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
@@ -4642,7 +4645,7 @@ def new(args, prepare=False):
                 print(f'提示：{task_info["hint"]}。', file=sys.stderr)
             cap_key = executor_caps.cap_key_of_meta(meta)
             cap = executor_caps.executor_cap(cap_key) if cap_key else None
-            if cap and cap.get('overflowReroute') and not task_info.get('hintOnly'):
+            if cap and cap.get('overflowReroute') and not task_info.get('hintOnly') and not meta['dispatch_rerouted']:
                 runs_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
                 live_rows = executor_caps.live_queue_rows(runs_dir)
                 cnt = executor_caps.inflight_counts(live_rows).get(cap_key, {'running': 0, 'queued': 0, 'inflight': 0})
@@ -4656,10 +4659,10 @@ def new(args, prepare=False):
                     if cand:
                         target_key = next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == cand), '')
                         target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or routing.CANDIDATES[cand]['label']
-                        target_desc = f'{target_label}（原因：{reason_tag or "负载"}）'
+                        next_step = f'改派到 {target_label}（原因：{reason_tag or "负载"}）'
                     else:
-                        target_desc = '（其他执行者当前均不可用，将继续排队）'
-                    print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将自动改派到 {target_desc}（不拦截）。', file=sys.stderr)
+                        next_step = '留在原队列等空位'
+                    print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将{next_step}。', file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):
             print('使用默认回滚：发布前版本或开关 0%。', file=sys.stderr)
         blocks = {'header': header_text, 'rule': rule_line,

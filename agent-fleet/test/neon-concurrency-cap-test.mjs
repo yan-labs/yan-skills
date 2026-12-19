@@ -350,10 +350,10 @@ try {
   assert.equal((b30.dist.neon || 0) + (b30.dist.codex || 0) + (b30.dist.agy || 0), 30, '30单全由三家非媒体执行者承接，0丢单');
   assert.equal(b30.ledgerRows.length, 30, '30单零丢单，账本记满 30 条');
   assert.equal(b30.liveMissingModelOrRoute, 0, '30单压测在途 model/route 为空数应为 0');
-  assert.ok(b30.decisionTimes.length >= 20 && b30.decisionTimes.every(ms => Number.isFinite(ms) && ms <= 100),
+  assert.ok(b30.decisionTimes.length === 12 && b30.decisionTimes.every(ms => Number.isFinite(ms) && ms <= 100),
     `改派判断耗时应 ≤100ms，实际最大 ${Math.max(...b30.decisionTimes)}ms`);
   const rerouted30 = b30.ledgerRows.filter(r => /^Neon 超限改派到 (Codex|agy)（原因：(擅长|负载)）$/.test(String(r.reroute || '')));
-  assert.ok(rerouted30.length >= 20, `超出部分应改派至 Codex/agy 并记入台账，实际 ${rerouted30.length}`);
+  assert.equal(rerouted30.length, 12, `超出部分应改派至 Codex/agy 并记入台账，实际 ${rerouted30.length}`);
   assert.equal(b30.ledgerRows.filter(r => String(r.reroute || '').includes('Grok')).length, 0, '编码台账不得出现改派到 Grok');
   console.log(`PASS - 18/30单 Neon 压测（18单 6/6/6/Grok 0 严格 ≤6；30单在跑峰值全 ≤6、分布 ${JSON.stringify(b30.dist)}、Grok 0、0丢单、最大判断 ${Math.max(...b30.decisionTimes).toFixed(1)}ms）`);
 
@@ -439,9 +439,7 @@ try {
       taskInfo: classifyTask(meta),
       env: { AGENT_FLEET_ORDER_FILE: orderFile },
     });
-    assert.ok(p.candidate && p.candidate.capKey !== 'grok',
-      `${label} 三家全满且 Grok 空闲时必须队内排队，不得溢出给 Grok，实际 ${JSON.stringify(p.candidate)}`);
-    assert.ok(p.candidate.allFull, `${label} 三家全满时应标记 allFull=true`);
+    assert.equal(p.candidate, null, `${label} 三家全满且 Grok 空闲时留在原队列`);
   }
   const sixCodex = Array.from({ length: 6 }, (_, k) => ({ runId: `cx${k}`, model: 'gpt-6.3-astra', state: 'running' }));
   const resPick = pickOverflowCandidate(sixCodex, {
@@ -480,7 +478,7 @@ try {
     taskInfo: classifyTask({ type: 'media' }),
     env: { AGENT_FLEET_ORDER_FILE: orderFile },
   });
-  assert.equal(mediaFull.candidate?.capKey, 'grok', 'Grok 满时媒体单留在 Grok 排队，不改派到非 Grok');
+  assert.equal(mediaFull.candidate, null, 'Grok 满时媒体单留在 Grok 排队，不改派到非 Grok');
 
   const uiPick = pickOverflowCandidate(sixNeon, {
     sourceKey: 'neon',
@@ -535,7 +533,7 @@ try {
     taskInfo: classifyTask({ type: 'code' }),
     env: { AGENT_FLEET_ORDER_FILE: orderFile },
   });
-  assert.equal(onlySelf.candidate?.capKey, 'neon', '其余全停用时回落到自身排队，不拦截不丢单');
+  assert.equal(onlySelf.candidate, null, '其余全停用时回落到自身排队，不拦截不丢单');
   assert.equal(executorCapBusy({ runId: 'x', model: 'apily-neon', readonly: true }, sixNeon), true, '只读单同样受在途并发上限约束');
 
   console.log('PASS - 媒体只给 Grok、UI 仅提示不改派、dry-run 预览、全停用不拦截');

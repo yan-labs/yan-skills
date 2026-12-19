@@ -610,7 +610,7 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
 
       let rerouted = null;
       const sourceChannel = orderChannelOfModel(row.model);
-      const canAutoReroute = allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override;
+      const canAutoReroute = allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override && !briefMeta?.dispatch_rerouted;
       if (canAutoReroute && sourceChannel && sourceChannel !== 'gemini-app' && sourceChannel !== 'jev') {
         const orders = readOrderStates();
         const globalOrder = orders.get('全局');

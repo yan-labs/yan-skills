@@ -66,6 +66,13 @@ class QueueReroute(unittest.TestCase):
         self.assertIn('Codex 用量已满', d['reason'])
         self.assertEqual(d['candidate']['name'], 'gemini')
 
+    def test_unavailable_source_waits_when_alternative_is_full(self):
+        self.queue('agy-running', 'agy', state='running')
+        with patch.dict(os.environ, {'FLEET_AGY_MAX_INFLIGHT': '1', 'FLEET_AGY_MAX_PARALLEL': '1'}):
+            decision = reroute.decide('run1')
+        self.assertIsNone(decision['candidate'])
+        self.assertTrue(any('达到在途上限（1/1）' in reason for reason in decision['skipped']))
+
     def test_session_refresh_before_reroute(self):
         self.set_order(codex='正常', **{'全局': '正常'})
         now = time.time()
@@ -176,14 +183,18 @@ class QueueReroute(unittest.TestCase):
         class Proc:
             def poll(self): return 0
             def wait(self): return 0
-        with patch.object(reroute.subprocess, 'Popen', return_value=Proc()) as popen:
+        with (patch.dict(os.environ, {'FLEET_DEFAULT_NO_WAIT': '1'}),
+              patch.object(reroute.subprocess, 'Popen', return_value=Proc()) as popen):
             self.assertEqual(reroute.handoff('run1'), 0)
             self.assertEqual(reroute.handoff('run1'), 0)  # marker 已存在：不重复改派
         self.assertEqual(popen.call_count, 1)
         args = popen.call_args.args[0]
         self.assertEqual(args[args.index('--to') + 1], 'gemini')
         self.assertIn('--keep-brief', args)
-        self.assertEqual(popen.call_args.kwargs['env']['FLEET_NO_WAKE_ON_ASK'], '1')
+        env = popen.call_args.kwargs['env']
+        self.assertEqual(env['FLEET_NO_WAKE_ON_ASK'], '1')
+        self.assertEqual(env['FLEET_DEFAULT_NO_WAIT'], '0')
+        self.assertEqual(env['FLEET_QUEUE_REROUTE'], '1')
         self.assertIn('排队改道：原执行者 codex', self.brief.read_text())
         self.assertIn('新执行者 Gemini（agy）', self.report.read_text())
         reroute.append_report(self.report, reroute.record_line(d, 'run1'), ' 新 runId x。')
@@ -232,6 +243,33 @@ class QueueReroute(unittest.TestCase):
         self.assertIsNotNone(d_media)
         self.assertEqual(d_media['candidate']['name'], 'grok')
         self.assertEqual(d_media['ledgerNote'], 'Neon 超限改派到 Grok（原因：擅长）')
+
+    def test_agy_overflow_leaves_full_codex_alone_and_reroutes_only_once(self):
+        self.set_order(codex='正常', **{'gemini-sub': '正常', '全局': '正常'})
+        self.meta['to'] = 'gemini'
+        meta_path = self.brief.with_suffix('.json')
+        meta_path.write_text(json.dumps(self.meta))
+        for i in range(6):
+            self.queue(f'agy-running-{i}', 'agy', state='running', created=1000 + i)
+        for i in range(11):
+            self.queue(f'agy-queued-{i}', 'agy', created=2000 + i)
+        self.queue('run1', 'agy', created=3000)
+        for i in range(7):
+            self.queue(f'codex-{i}', 'gpt-6.2-sol', state='running', created=1000 + i)
+        with patch.dict(os.environ, {'FLEET_CODEX_MAX_INFLIGHT': '7', 'FLEET_AGY_MAX_INFLIGHT': '6',
+                                     'FLEET_AGY_MAX_PARALLEL': '6'}):
+            self.assertIsNone(reroute.decide('run1'))
+            (self.runs / 'codex-6.queue.json').unlink()
+            self.assertEqual(reroute.decide('run1')['candidate']['name'], 'sol')
+
+            # Admission-time reroutes and relaunches both spend the same budget.
+            row_path = self.runs / 'run1.queue.json'
+            row = json.loads(row_path.read_text())
+            row_path.write_text(json.dumps({**row, 'overflowFrom': 'gpt-6.2-sol'}))
+            self.assertIsNone(reroute.decide('run1'))
+            row_path.write_text(json.dumps(row))
+            meta_path.write_text(json.dumps({**self.meta, 'dispatch_rerouted': True}))
+            self.assertIsNone(reroute.decide('run1'))
 
     def test_agy_claude_third_party_pool_isolated_from_gemini_sub(self):
         self.set_order(**{'agy-claude': '停用', 'gemini-sub': '正常', 'apily': '正常', '全局': '正常'})

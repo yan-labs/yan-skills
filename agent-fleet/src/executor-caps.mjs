@@ -456,14 +456,14 @@ export function pickOverflowCandidate(rows, {
   }
 
   const skipped = [];
-  const checkAvailable = (key, { allowFull = false, allowSource = false } = {}) => {
+  const checkAvailable = key => {
     const spec = CANDIDATE_SPECS[key];
     if (!spec) return { ok: false };
     if (key === 'neon' && !apilyNeonFallbackReason(orders)) {
       skipped.push([spec.label, 'agy 未停用，不启用 Apily Neon 兜底']);
       return { ok: false };
     }
-    if (!allowSource && key === sourceKey) return { ok: false };
+    if (key === sourceKey) return { ok: false };
     if (info.excludeMaker && info.makerKey && key === info.makerKey) {
       skipped.push([spec.label, '与写这单的执行者相同']);
       return { ok: false };
@@ -481,49 +481,40 @@ export function pickOverflowCandidate(rows, {
     }
     const cnt = countsByKey[key] || { running: 0, queued: 0, inflight: 0 };
     const limit = executorMaxInflight(key, env);
-    if (!allowFull && cnt.inflight >= limit) {
+    if (cnt.inflight >= limit) {
       skipped.push([spec.label, `达到在途上限（${cnt.inflight}/${limit}）`]);
       return { ok: false };
     }
-    return { ok: true, spec, inflight: cnt.inflight, running: cnt.running, limit };
+    return { ok: true, spec, inflight: cnt.inflight, running: cnt.running };
   };
 
-  const pickBest = (keys, opts) => {
+  const pickBest = keys => {
     const eligible = [];
     for (let idx = 0; idx < keys.length; idx++) {
-      const res = checkAvailable(keys[idx], opts);
+      const res = checkAvailable(keys[idx]);
       if (!res.ok) continue;
-      eligible.push({ ...res, idx, isSource: keys[idx] === sourceKey ? 1 : 0 });
+      eligible.push({ ...res, idx });
     }
-    eligible.sort((a, b) => a.inflight - b.inflight || a.running - b.running || a.isSource - b.isSource || a.idx - b.idx);
+    eligible.sort((a, b) => a.inflight - b.inflight || a.running - b.running || a.idx - b.idx);
     return eligible[0] ?? null;
   };
 
   const preferred = info.preferred.filter(k => Object.hasOwn(CANDIDATE_SPECS, k));
   const capable = info.capable.filter(k => Object.hasOwn(CANDIDATE_SPECS, k) && !preferred.includes(k));
-  const allCapable = [...preferred, ...capable];
 
   let chosen = null;
   let reasonTag = null;
 
   // 1. 先从擅长这类活的执行者里选合计最少的（未满上限）
   if (preferred.length) {
-    chosen = pickBest(preferred, { allowFull: false, allowSource: false });
+    chosen = pickBest(preferred);
     if (chosen) reasonTag = '擅长';
   }
   // 2. 擅长的都满了，才给其他能做的（未满上限）
   if (!chosen && capable.length) {
-    chosen = pickBest(capable, { allowFull: false, allowSource: false });
+    chosen = pickBest(capable);
     if (chosen) reasonTag = '负载';
   }
-  // 3. 全满就排到最少者队里，不丢单（含原执行者参与比较，免得把已多的往更满处推）
-  if (!chosen && allCapable.length) {
-    chosen = pickBest(allCapable, { allowFull: true, allowSource: true });
-    if (chosen) {
-      reasonTag = preferred.includes(chosen.spec.capKey) && chosen.spec.capKey !== sourceKey ? '擅长' : '负载';
-    }
-  }
-
   const decisionMs = performance.now() - t0;
   if (!chosen) return { candidate: null, reasonTag: null, skipped, decisionMs };
 
@@ -540,7 +531,6 @@ export function pickOverflowCandidate(rows, {
       liveCount: chosen.inflight,
       inflightCount: chosen.inflight,
       runningCount: chosen.running,
-      allFull: chosen.inflight >= chosen.limit,
     },
     reasonTag,
     skipped,

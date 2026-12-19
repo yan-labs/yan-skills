@@ -305,6 +305,7 @@ export async function supervise(cli) {
     if (err.code === 'EPIPE' || err.code === 'ERR_IPC_CHANNEL_CLOSED') console.error(`[agent-fleet] 父 IPC 已断开: ${err.code}`);
     else throw err;
   });
+  // Launcher IPC only carries the dispatch and receipt. The supervisor owns the queue.
   process.on('disconnect', () => console.error('[agent-fleet] 父 IPC 已断开'));
   let stopping = false;
   let child;
@@ -484,7 +485,7 @@ export async function supervise(cli) {
       acknowledge();
       // 排在不可用执行者上（调遣令停用、额度满、连续额度/鉴权失败）就改道，不等它恢复。
       for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
-        if (!rec.resumedFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
+        if (!rec.resumedFrom && !rec.autoFallbackFrom && !rec.overflowFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
           nextCheck = Date.now() + REROUTE_CHECK_MS;
           const decision = decideReroute(rec.runId);
           if (decision && !existsSync(stopPath(rec.runId))) {

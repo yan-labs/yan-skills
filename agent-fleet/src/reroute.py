@@ -182,6 +182,9 @@ def decide(run_id, avail=None):
     rec = read(root / f'{run_id}.json') or {}
     brief = row.get('briefPath') or rec.get('briefPath')
     meta = read(Path(brief).with_suffix('.json')) if brief else None
+    if (row.get('overflowFrom') or rec.get('overflowFrom') or rec.get('autoFallbackFrom')
+            or (meta or {}).get('dispatch_rerouted') or (meta or {}).get('order_override')):
+        return None
     to = (meta or {}).get('to')
     model = row.get('model') or rec.get('model')
     source = executor_of(model, to)
@@ -208,8 +211,6 @@ def decide(run_id, avail=None):
                 overflow = True
                 cap_label = cap['label']
                 source_cap_key = cap_key
-                source_inflight = my['inflight']
-                overflow_task_info = task_info
     if not reason:
         return None
     result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
@@ -226,26 +227,39 @@ def decide(run_id, avail=None):
             live_rows or [],
             lambda n: avail.candidate_ok(n, source),
             source_key=source_cap_key,
-            task_info=overflow_task_info,
+            task_info=task_info,
             exclude_run_id=run_id,
-            strict_better_than=source_inflight - 1,
         )
         if not name:
             return None
     else:
+        live_rows = executor_caps.live_queue_rows(root)
+        counts = executor_caps.inflight_counts(live_rows)
+
+        def candidate_with_space(name):
+            ok, why = avail.candidate_ok(name, source)
+            if not ok:
+                return ok, why
+            key = executor_caps.candidate_cap_key(name)
+            if key:
+                inflight = counts.get(key, {}).get('inflight', 0)
+                limit = executor_caps.executor_max_inflight(key)
+                if inflight >= limit:
+                    return False, f'达到在途上限（{inflight}/{limit}）'
+            return True, ''
+
         reason_tag = None
         task_info = executor_caps.classify_task(meta, {'review': row.get('review')})
         if task_info.get('kind') == 'review':
-            live_rows = executor_caps.live_queue_rows(root)
             name, reason_tag, skipped = executor_caps.pick_disabled_candidate(
                 live_rows,
-                lambda n: avail.candidate_ok(n, source),
+                candidate_with_space,
                 source_channel=source,
                 task_info=task_info,
                 exclude_run_id=run_id,
             )
         else:
-            name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
+            name, skipped = routing.pick(chain_for(meta), candidate_with_space)
     result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped if n in routing.CANDIDATES]
     if name:
         result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
@@ -341,6 +355,8 @@ def handoff(run_id):
             env['FLEET_REROUTE_REASON'] = str(decision['ledgerNote'])
         # 同上：未答信号不是新单终态，不能在这里提前写报告。
         env['FLEET_NO_WAKE_ON_ASK'] = '1'
+        env['FLEET_DEFAULT_NO_WAIT'] = '0'
+        env['FLEET_QUEUE_REROUTE'] = '1'
         started = int(time.time() * 1000)
         proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)
         # 记下新 runId，方便 fleet status / 报告追溯；只在启动后短时间内找，不长轮询。

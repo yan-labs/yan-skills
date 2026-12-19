@@ -3,7 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { supervise, waitDetached } from '../src/detach.mjs';
+import { launchDetached, readState, supervise, waitDetached } from '../src/detach.mjs';
+import { queueRecord, registerAndAdmit, setSlotState } from '../src/queue.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const runs = process.env.AGENT_FLEET_RUNS_DIR;
@@ -11,7 +12,7 @@ const id = 'ipc-disconnect-regression';
 const base = join(runs, id);
 if (process.argv[2] === '__supervise') {
   await supervise(self);
-} else if (process.argv[2] === 'execute') {
+} else if (['execute', 'code', 'copy'].includes(process.argv[2])) {
   writeFileSync(base + '.started', 'running');
   process.send({brief: {ok:true, verdict:'ok'}, resultText:'completed'});
   process.disconnect();
@@ -47,4 +48,40 @@ if (process.argv[2] === '__supervise') {
   assert.equal(readFileSync(base+'.result.md', 'utf8'), 'completed');
   assert(!existsSync(base+'.stop'));
   console.log('PASS parent exited before ready; executor completed and terminal state is done');
+
+  // Unequal queue sizes must not make a full agy channel a Codex overflow target.
+  process.env.FLEET_CODEX_MAX_INFLIGHT = '1';
+  process.env.FLEET_AGY_MAX_INFLIGHT = '1';
+  process.env.AGENT_FLEET_ORDER_FILE = base + '.order.md';
+  writeFileSync(process.env.AGENT_FLEET_ORDER_FILE,
+    '| 执行者 | 状态 | 有效至 | 原因 |\n|---|---|---|---|\n'
+    + '| codex | 正常 | 用户另说 | 测试 |\n| gemini-sub | 正常 | 用户另说 | 测试 |\n');
+  const model = 'gpt-6.2-sol';
+  for (const [runId, route] of [['codex-running', model], ['codex-queued', model], ['agy-running', 'agy']]) {
+    await registerAndAdmit({runId, model: route});
+  }
+  const briefPath = base + '.queued.brief.md';
+  writeFileSync(briefPath, 'Queued fixture');
+  writeFileSync(briefPath.replace(/\.md$/, '.json'), JSON.stringify({to: 'gpt'}));
+  const queuedId = await launchDetached(self, ['code'], {
+    name: 'queued-after-no-wait', briefPath, cwd: process.cwd(), model, noWait: true,
+  });
+  try {
+    const queued = readState(queuedId);
+    const deadline = Date.now() + 5000;
+    while (!readFileSync(queued.logPath, 'utf8').includes('父 IPC 已断开')) {
+      if (Date.now() >= deadline) throw Error('launcher IPC did not disconnect');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.equal(queueRecord(queuedId).state, 'queued');
+    assert.equal(readState(queuedId).model, model);
+    assert(!existsSync(queued.resultPath));
+  } finally {
+    await setSlotState('codex-queued', 'done');
+    await setSlotState('codex-running', 'done');
+    await setSlotState('agy-running', 'done');
+    await waitDetached(queuedId, {timeout: 15});
+  }
+  assert.equal(readState(queuedId).status, 'done');
+  console.log('PASS no-wait disconnect preserved the original queue until capacity opened');
 }
