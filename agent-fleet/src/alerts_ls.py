@@ -4,7 +4,7 @@ import json
 import re
 
 from alerts_triage import (
-    Hub, SEVERITY_RANK, alert_claims, handling_label, is_critical_severity,
+    GitHubNotFound, Hub, SEVERITY_RANK, alert_claims, handling_label, is_critical_severity,
     live_claim_runs, now_utc, parse_alert, parse_ts,
 )
 
@@ -111,6 +111,15 @@ def issue_row(issue, events, live_runs, now, forgotten_minutes):
     }
 
 
+def issue_activity(hub, number):
+    try:
+        return hub.timeline(number)
+    except GitHubNotFound:
+        events = hub.issue_events(number)
+        comments = hub.comments(number)
+        return events + [{**comment, "event": "commented"} for comment in comments]
+
+
 def list_rows(*, recent_closed=False, forgotten_minutes=None, hub=None, now=None, live_runs=None):
     hub = hub or Hub()
     now = now or now_utc()
@@ -123,7 +132,7 @@ def list_rows(*, recent_closed=False, forgotten_minutes=None, hub=None, now=None
             opened, closed = parse_ts(issue.get("created_at")), parse_ts(issue.get("closed_at"))
             if opened and closed and cutoff <= opened <= closed <= now:
                 issues.setdefault(issue["number"], issue)
-    rows = [issue_row(issue, hub.timeline(issue["number"]), live_runs, now, forgotten_minutes)
+    rows = [issue_row(issue, issue_activity(hub, issue["number"]), live_runs, now, forgotten_minutes)
             for issue in issues.values()]
     return sorted(rows, key=lambda row: (row["status"] == "已关闭",
                                          row["status"] != "被遗忘" and row["severity"] not in {"critical", "outage"},
