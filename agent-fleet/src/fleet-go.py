@@ -4303,7 +4303,8 @@ def new(args, prepare=False):
         'skills': list(args.skill or []),
         'bulk': bool(args.bulk),
     }
-    disabled_reroute = disabled_channel_failover(
+    triage_dispatch = os.environ.get("FLEET_TRIAGE_DISPATCH") == "1"
+    disabled_reroute = None if triage_dispatch else disabled_channel_failover(
         args.to,
         args.model,
         task_meta=disabled_task_meta,

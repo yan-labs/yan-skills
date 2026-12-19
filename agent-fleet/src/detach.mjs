@@ -744,8 +744,9 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       rec.failureSignal?.source === 'code-runner' &&
       Boolean(rec.failureSignal.codexAvailability ||
         (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode));
-    rec.autoFallbackPending = rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
-      (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId)));
+    rec.autoFallbackPending = process.env.FLEET_TRIAGE_DISPATCH !== '1' &&
+      (rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
+        (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId))));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
