@@ -137,7 +137,7 @@ if queued_at is not None and os.environ.get('FLEET_AGY_WAIT_FOR_SLOT') == '1':
 if locks:
  env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
  try:
-  child=subprocess.Popen(sys.argv[2:],env=env)
+  child=subprocess.Popen(sys.argv[2:],env=env,stdin=subprocess.DEVNULL)
   rc=child.wait()
   signal.alarm(0)
   sys.exit(128 + got_sig if got_sig is not None else (128 - rc if rc < 0 else rc))

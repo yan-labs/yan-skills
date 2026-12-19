@@ -667,9 +667,13 @@ emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-1111111111
 
 test('agy waits without a Fleet slot and reacquires before starting its CLI', { timeout: 30000 }, async t => {
   const f = createFixture(t, `
-emit({type: 'result', status: 'success', response: '## 结论\\n完成。'});
+if (fs.readFileSync(0, 'utf8') !== '') throw new Error('Fleet slot handshake reached the agy CLI');
+emit({ event: 'result', result: { status: 'SUCCESS', response: '## 结论\\n完成。' } });
 `);
   f.env.FLEET_AGY_MAX_PARALLEL = '1';
+  const immediate = await f.start('agy starts with an immediately available seat');
+  await f.terminal(immediate, 'done');
+  assert.equal(f.trace().length, 1);
   const lock = spawn('python3', ['-c',
     'import fcntl,sys; lock=open(sys.argv[1],"a"); fcntl.flock(lock,fcntl.LOCK_EX); print("ready",flush=True); sys.stdin.read()',
     join(f.cwd, 'fleet-agy.lock'),
@@ -690,10 +694,10 @@ emit({type: 'result', status: 'success', response: '## 结论\\n完成。'});
     await lockClosed;
     await f.until(() => f.read(id, 'queue.json')?.state === 'queued', 'agy reacquisition queues for the occupied Fleet slot');
     assert.equal(f.read(id, 'json').agyQueue.waiting, true);
-    assert.equal(f.trace().length, 0, 'agy CLI started before reacquiring capacity');
+    assert.equal(f.trace().length, 1, 'agy CLI started before reacquiring capacity');
     await setSlotState('other-fleet-task', 'done');
     await f.terminal(id, 'done');
-    assert.equal(f.trace().length, 1);
+    assert.equal(f.trace().length, 2);
   } finally {
     process.env = original;
   }
