@@ -18,6 +18,7 @@ import { parkWaitReason, reportContinuation, CONTINUE_ACTION } from './code-cont
 import { createLiveAuth } from './live-auth.mjs';
 import { acceptanceResult, conclusionLine } from './verdict.mjs';
 import { fleetEvent } from './timeline.mjs';
+import { releaseParentSlot } from './queue.mjs';
 import { DEFAULT_AGY_MAX_PARALLEL, agyMaxParallel, isAgyHeliumModel } from './executor-caps.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyAgyFailureChannel, isTransientNetworkFailure, lastAgyFatalLine,
@@ -130,10 +131,13 @@ while not locks:
 waited_ms=int((time.monotonic()-queued_at)*1000) if queued_at is not None else 0
 sys.stderr.write(f'__FLEET_AGY_SEAT__ acquired slot={seat} limit={limit} waitedMs={waited_ms}\\n')
 sys.stderr.flush()
+if queued_at is not None and os.environ.get('FLEET_AGY_WAIT_FOR_SLOT') == '1':
+ if sys.stdin.readline() != 'run'+chr(10):
+  sys.exit(1)
 if locks:
  env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
  try:
-  child=subprocess.Popen(sys.argv[2:],env=env)
+  child=subprocess.Popen(sys.argv[2:],env=env,stdin=subprocess.DEVNULL)
   rc=child.wait()
   signal.alarm(0)
   sys.exit(128 + got_sig if got_sig is not None else (128 - rc if rc < 0 else rc))
@@ -358,7 +362,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     try { patchPidRecord(runId, { agyQueue }); } catch { /* ignore */ }
     emitAgyMeta({ agyQueue });
   };
-  const handleSeatEvent = line => {
+  const handleSeatEvent = (line, onQueued, onAcquired) => {
     if (!line.startsWith(SEAT_PREFIX)) return false;
     const body = line.slice(SEAT_PREFIX.length).trim();
     const [kind, ...rest] = body.split(/\s+/);
@@ -369,6 +373,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     const limit = Number(kv.limit) || agyMaxParallel();
     if (kind === 'queued') {
       const reason = `agy 席位已满（${limit}/${limit}），排队等待空闲席位`;
+      onQueued();
       setAgyQueue({ waiting: true, limit, since: new Date().toISOString(), reason });
       try { appendFileSync(progress.logPath, `${fleetEvent('queued', { detail: reason })}\n`); } catch { /* ignore */ }
       const notice = `[agy] ${reason}`;
@@ -381,11 +386,13 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       const seatWaitedMs = Number(kv.waitedMs) || 0;
       const wasWaiting = Boolean(agyQueue?.waiting);
       if (wasWaiting) {
-        setAgyQueue({ waiting: false, slot, limit, waitedMs: seatWaitedMs });
-        try { appendFileSync(progress.logPath, `${fleetEvent('wake')}\n`); } catch { /* ignore */ }
-        const notice = `[agy] 已取得席位 #${slot + 1}/${limit}（排队 ${(seatWaitedMs / 1000).toFixed(1)}s），开始执行`;
-        progress.log(notice);
-        if (!process.env.FLEET_DETACHED_RUN_ID) console.error(notice);
+        onAcquired(() => {
+          setAgyQueue({ waiting: false, slot, limit, waitedMs: seatWaitedMs });
+          try { appendFileSync(progress.logPath, `${fleetEvent('wake')}\n`); } catch { /* ignore */ }
+          const notice = `[agy] 已取得席位 #${slot + 1}/${limit}（排队 ${(seatWaitedMs / 1000).toFixed(1)}s），开始执行`;
+          progress.log(notice);
+          if (!process.env.FLEET_DETACHED_RUN_ID) console.error(notice);
+        });
       } else {
         agyQueue = { waiting: false, slot, limit, waitedMs: 0 };
       }
@@ -526,9 +533,39 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           }
         }, Math.min(idleTimeoutMs, 2147483647));
       };
+      // The wrapper holds an agy seat once available, but waits on stdin
+      // until this worker has reacquired its shared Fleet slot.
+      const sharedSlot = process.env.FLEET_SLOT_RUN_ID === runId;
+      let slotLease;
+      let seatResumeError;
       const handleErrLine = line => {
-        if (handleSeatEvent(line)) {
-          if (line.startsWith(`${SEAT_PREFIX}acquired `)) {
+        const onQueued = () => {
+          if (sharedSlot) slotLease = releaseParentSlot(runId).catch(error => {
+            seatResumeError = error;
+            activeChild?.stdin.destroy();
+          });
+        };
+        const onAcquired = notify => {
+          const wrapperChild = activeChild;
+          const resume = async () => {
+            if (slotLease) {
+              const reacquire = await slotLease;
+              if (!reacquire) return;
+              await reacquire();
+            }
+            if (wrapperChild !== activeChild || stopping()) return;
+            notify();
+            if (sharedSlot) wrapperChild.stdin.end('run\n');
+            seatAcquired = true;
+            armIdleTimer();
+          };
+          resume().catch(error => {
+            seatResumeError = error;
+            wrapperChild?.stdin.destroy();
+          });
+        };
+        if (handleSeatEvent(line, onQueued, onAcquired)) {
+          if (!agyQueue?.waiting) {
             seatAcquired = true;
             armIdleTimer();
           }
@@ -583,7 +620,11 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         }
       };
       const outcome = await new Promise(resolveOutcome => {
-        const child = spawn('python3', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn('python3', args, {
+          cwd, stdio: [sharedSlot ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+          env: { ...process.env, FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0' },
+        });
+        child.stdin?.on('error', () => {}); // A stop can close the wrapper before its admission reply.
         activeChild = child;
         child.stdout.setEncoding('utf8');
         child.stderr.setEncoding('utf8');
@@ -613,8 +654,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       });
       if (agent && lineBuf) handleLine(lineBuf);
       if (errLineBuf) handleErrLine(errLineBuf);
+      if (slotLease) await slotLease; // Finish the release before publishing a failed/stopped turn.
       if (agyQueue?.waiting) setAgyQueue({ ...agyQueue, waiting: false });
       activeChild = null;
+      if (seatResumeError) throw seatResumeError;
       inbox.pump();
       const turnOut = agent ? (sawStructured ? (structuredResponse ?? '') : turnPlain) : turnRaw;
       exitCode = outcome.idleTimedOut ? 124 : (outcome.code ?? null);

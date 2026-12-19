@@ -557,7 +557,7 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   console.log('PASS - 旧 Apily Neon 命令与批处理保留工具模式，实发门禁只认有效的 agy 停用令并记告警');
 
   // 6. 回归：--to claude --tier opus / sonnet 必须走 Anthropic SDK（带完整工具），绝不误路由到 agy 纯文本模式
-  const goClaudeOpus = go(['new', 'claude-api-opus', '--to', 'claude', '--tier', 'opus', '--auth', 'review', '--action', '只读', '--goal', '验证官方 Claude Opus 路由与工具', '--dry-run']);
+  const goClaudeOpus = go(['new', 'claude-api-opus', '--to', 'claude-api', '--tier', 'opus', '--auth', 'review', '--action', '只读', '--goal', '验证官方 Claude Opus 路由与工具', '--dry-run']);
   assert.equal(goClaudeOpus.status, 0, goClaudeOpus.stderr);
   assert.match(goClaudeOpus.stderr, /将执行：fleet opus /);
   assert.doesNotMatch(goClaudeOpus.stderr, /将执行：fleet copy /);

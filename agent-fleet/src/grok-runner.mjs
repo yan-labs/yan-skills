@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
 import { runsDir } from './progress.mjs';
-import { writePidRecord, processCommand, signalProcessTree } from './pid.mjs';
+import { writePidRecord, processCommand, signalProcessTree, writeRunResult } from './pid.mjs';
 import { watchInbox } from './inbox.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
 import { grokTimelineEvent } from './timeline.mjs';
@@ -44,7 +44,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
     writeFileSync(`${base}.grok.json`, `${JSON.stringify({ ...metadata }, null, 2)}\n`);
     process.send?.({ grokMetadata: { route: modelId, ...metadata } });
   };
-  writeFileSync(resultPath, '');
+  writeRunResult(resultPath, '');
   appendFileSync(logPath, '[grok-cli] checking authentication and default model\n');
   record(false);
   try {
@@ -235,7 +235,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
       !['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'https_proxy', 'http_proxy', 'all_proxy'].some(key => process.env[key]))
       error += '；终端未设置 HTTPS_PROXY，Grok 需要它联网，请使用本机实际代理地址';
     if (error) appendFileSync(logPath, `\n[grok-cli] ${redactEvidence(error)}\n`);
-    writeFileSync(resultPath, result);
+    writeRunResult(resultPath, result);
     appendFileSync(logPath, `[grok-cli] done ${error || suspectNote ? 'error' : 'ok'}${suspectNote ? ' verdict=suspect' : ''}\n`);
     timeline({ method: 'grok/end', emittedAtMs: Date.now() });
     record(true);

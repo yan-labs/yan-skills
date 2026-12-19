@@ -6,44 +6,67 @@
 //   - 支持 `# 注释` 整行和行内注释、空行、可选的单/双引号包裹值。
 //   - 找不到 .env 文件时静默跳过——没有 .env 也应该能跑(比如用户直接 export 了变量)。
 
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-/**
- * 从指定路径读取 .env 文件并写入 process.env(不覆盖已存在的变量)。
- * 调用方:bin/agent-fleet.mjs 启动时,以及 test/smoke-test.mjs 里为了不污染真实
- * 环境而单独调用。
- */
-export function loadEnvFile(envPath) {
-  if (!existsSync(envPath)) return;
-
-  const raw = readFileSync(envPath, 'utf8');
+function readEnvFile(path) {
+  const values = Object.create(null);
+  let raw;
+  try { raw = readFileSync(path, 'utf8'); }
+  catch (error) {
+    if (error.code === 'ENOENT') return values;
+    throw error;
+  }
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-
     const eq = trimmed.indexOf('=');
     if (eq === -1) continue;
-
     const key = trimmed.slice(0, eq).trim();
     let value = trimmed.slice(eq + 1).trim();
-
-    // 去掉包裹的引号(简单场景足够,不处理转义字符)。
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
       value = value.slice(1, -1);
     }
-
-    if (process.env[key] === undefined) {
-      process.env[key] = value;
-    }
+    values[key] ??= value;
   }
+  return values;
+}
+
+export function loadEnvFile(path) {
+  for (const [key, value] of Object.entries(readEnvFile(path))) process.env[key] ??= value;
+}
+
+let runtimePaths = [];
+const loadedQueueLimits = new Map();
+const isQueueLimit = key => /^FLEET_(?:[A-Z_]*CAPACITY|[A-Z_]+MAX_(?:INFLIGHT|PARALLEL))$/.test(key);
+
+function runtimeValues() {
+  return Object.assign(Object.create(null), ...[...runtimePaths].reverse().map(readEnvFile));
 }
 
 /** Shell values win, then user configuration, then package defaults. */
 export function loadRuntimeEnv(packageRoot, userHome) {
-  loadEnvFile(join(userHome, '.agent-fleet', '.env'));
-  loadEnvFile(join(packageRoot, '.env'));
+  runtimePaths = [join(userHome, '.agent-fleet', '.env'), join(packageRoot, '.env')];
+  for (const [key, value] of Object.entries(runtimeValues())) {
+    if (process.env[key] !== undefined) continue;
+    process.env[key] = value;
+    if (isQueueLimit(key)) loadedQueueLimits.set(key, value);
+  }
+}
+
+// Keep explicit overrides in a child, but let it load file-backed limits itself.
+export function queueChildEnv() {
+  const env = { ...process.env };
+  for (const [key, loaded] of loadedQueueLimits) {
+    if (env[key] === loaded) delete env[key];
+  }
+  return env;
+}
+
+export function currentQueueEnv() {
+  const env = queueChildEnv();
+  for (const [key, value] of Object.entries(runtimeValues())) {
+    if (isQueueLimit(key)) env[key] ??= value;
+  }
+  return env;
 }

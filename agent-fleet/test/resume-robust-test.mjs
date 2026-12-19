@@ -217,6 +217,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   chmodSync(codexMock, 0o755);
 
   process.env.AGENT_FLEET_RUNS_DIR = join(scratch, 'runs-codex');
+  mkdirSync(process.env.AGENT_FLEET_RUNS_DIR, { recursive: true });
   process.env.CODEX_HOME = join(scratch, 'empty-codex-home');
   process.env.FLEET_NETWORK_RETRY_DELAYS_MS = '20,40,80';
   delete process.env.FLEET_CODEX_BACKEND;
@@ -226,6 +227,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const traceFile = join(scratch, `${id}.trace`);
     const stateFile = join(scratch, `${id}.state.json`);
     process.env.FLEET_DETACHED_RUN_ID = id;
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, id + '.json'), JSON.stringify({
+      runId: id, detach: true, childPid: process.pid, status: 'running',
+    }));
     process.env.MOCK_MODE = mode;
     process.env.MOCK_TRACE = traceFile;
     process.env.MOCK_STATE = stateFile;
@@ -1022,7 +1026,7 @@ print(json.dumps({'runs': rows, 'patrol': pat['rows']}))
     // 6b. 显式指定 --to gemini --model apily-neon / --to claude / --to gpt / --to gemini + --for + --auth review，一律 review=true。
     for (const [rvName, extraArgs] of [
       ['rv-explicit-apily-neon', ['--to', 'gemini', '--model', 'apily-neon']],
-      ['rv-explicit-claude', ['--to', 'claude', '--tier', 'sonnet']],
+      ['rv-explicit-claude', ['--to', 'claude-api', '--tier', 'sonnet']],
       ['rv-explicit-gpt', ['--to', 'gpt', '--sol']],
     ]) {
       const r = go(['new', rvName, ...extraArgs, '--for', 'mk-l1-strip', '--auth', 'review', '--on', 'local', '--local-reason', 'test', '--goal', '复核整理', '--no-launch']);

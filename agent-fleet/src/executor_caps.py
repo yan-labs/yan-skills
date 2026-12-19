@@ -287,7 +287,7 @@ def pick_disabled_candidate(rows, candidate_ok, *, source_channel=None, task_inf
     counts = inflight_counts(rows, exclude_run_id=exclude_run_id)
     skipped = []
 
-    def evaluate(keys, *, allow_full=False):
+    def evaluate(keys):
         eligible = []
         for idx, key in enumerate(keys):
             cand = CAP_TO_CANDIDATE.get(key)
@@ -306,7 +306,7 @@ def pick_disabled_candidate(rows, candidate_ok, *, source_channel=None, task_inf
                 continue
             cnt = counts.get(key, {'running': 0, 'queued': 0, 'inflight': 0})
             limit = executor_max_inflight(key, env)
-            if not allow_full and cnt['inflight'] >= limit:
+            if cnt['inflight'] >= limit:
                 skipped.append((cand, f'达到在途上限（{cnt["inflight"]}/{limit}）'))
                 continue
             eligible.append((cnt['inflight'], cnt['running'], idx, key, cand))
@@ -315,23 +315,17 @@ def pick_disabled_candidate(rows, candidate_ok, *, source_channel=None, task_inf
 
     preferred = [k for k in info['preferred'] if k in CAP_TO_CANDIDATE]
     capable = [k for k in info['capable'] if k in CAP_TO_CANDIDATE and k not in preferred]
-    all_capable = preferred + capable
 
     chosen = None
     reason_tag = None
     if preferred:
-        chosen = evaluate(preferred, allow_full=False)
+        chosen = evaluate(preferred)
         if chosen:
             reason_tag = '擅长'
     if not chosen and capable:
-        chosen = evaluate(capable, allow_full=False)
+        chosen = evaluate(capable)
         if chosen:
             reason_tag = '负载'
-    if not chosen and all_capable:
-        chosen = evaluate(all_capable, allow_full=True)
-        if chosen:
-            reason_tag = '擅长' if chosen[3] in preferred else '负载'
-
     if not chosen:
         return None, None, skipped
     return chosen[4], reason_tag, skipped
@@ -360,8 +354,8 @@ def eligible_disabled_candidates(candidate_ok, *, source_channel=None, task_info
     return out
 
 
-def pick_overflow_candidate(rows, candidate_ok, *, source_key='neon', task_info=None, env=None, exclude_run_id=None, strict_better_than=None):
-    """先从擅长这类活的执行者里选在途最少的；都满才给其他能做的；全满排到最少者队里。
+def pick_overflow_candidate(rows, candidate_ok, *, source_key='neon', task_info=None, env=None, exclude_run_id=None):
+    """先从擅长这类活的执行者里选在途最少的；都满才给其他能做的；全满留在原队列。
     返回 (candidate_name_or_None, reason_tag_or_None, [(candidate_name, reason), ...])。"""
     info = task_info or classify_task(None)
     if info.get('hintOnly'):
@@ -370,13 +364,13 @@ def pick_overflow_candidate(rows, candidate_ok, *, source_key='neon', task_info=
     counts = inflight_counts(rows, exclude_run_id=exclude_run_id)
     skipped = []
 
-    def evaluate(keys, *, allow_full=False, allow_source=False):
+    def evaluate(keys):
         eligible = []
         for idx, key in enumerate(keys):
             cand = CAP_TO_CANDIDATE.get(key)
             if not cand:
                 continue
-            if not allow_source and key == source_key:
+            if key == source_key:
                 continue
             if info.get('excludeMaker') and info.get('makerKey') and key == info['makerKey']:
                 skipped.append((cand, '与写这单的执行者相同'))
@@ -387,37 +381,26 @@ def pick_overflow_candidate(rows, candidate_ok, *, source_key='neon', task_info=
                 continue
             cnt = counts.get(key, {'running': 0, 'queued': 0, 'inflight': 0})
             limit = executor_max_inflight(key, env)
-            if not allow_full and cnt['inflight'] >= limit:
+            if cnt['inflight'] >= limit:
                 skipped.append((cand, f'达到在途上限（{cnt["inflight"]}/{limit}）'))
                 continue
-            if strict_better_than is not None and cnt['inflight'] >= strict_better_than:
-                continue
-            eligible.append((cnt['inflight'], cnt['running'], 1 if key == source_key else 0, idx, key, cand))
+            eligible.append((cnt['inflight'], cnt['running'], idx, cand))
         eligible.sort()
         return eligible[0] if eligible else None
 
     preferred = [k for k in info['preferred'] if k in CAP_TO_CANDIDATE]
     capable = [k for k in info['capable'] if k in CAP_TO_CANDIDATE and k not in preferred]
-    all_capable = preferred + capable
 
     chosen = None
     reason_tag = None
     if preferred:
-        chosen = evaluate(preferred, allow_full=False, allow_source=False)
+        chosen = evaluate(preferred)
         if chosen:
             reason_tag = '擅长'
     if not chosen and capable:
-        chosen = evaluate(capable, allow_full=False, allow_source=False)
+        chosen = evaluate(capable)
         if chosen:
             reason_tag = '负载'
-    if not chosen and all_capable:
-        chosen = evaluate(all_capable, allow_full=True, allow_source=True)
-        if chosen:
-            key = chosen[4]
-            if key == source_key:
-                return None, None, skipped
-            reason_tag = '擅长' if key in preferred else '负载'
-
     if not chosen:
         return None, None, skipped
-    return chosen[5], reason_tag, skipped
+    return chosen[3], reason_tag, skipped

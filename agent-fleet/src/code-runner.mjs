@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
 import { runsDir } from './progress.mjs';
-import { readPidRecord, patchPidRecord, processCommand, collectDescendantPids, readPidPpidTable, isPidAlive } from './pid.mjs';
+import { readPidRecord, patchPidRecord, processCommand, collectDescendantPids, readPidPpidTable, isPidAlive, writeRunResult } from './pid.mjs';
 import { watchInbox } from './inbox.mjs';
 import { liveChildren, managerHold, autoParkEntry, childAskPrompt, describeHold, adopt, previousSameName } from './manager-guard.mjs';
 import { readState } from './detach.mjs';
@@ -220,7 +220,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const initial = readContinuationState(workdir, reportPath, prompt, null, null, gitRunner, progressExtra());
   let handoffBaseline = initial.report;
   const startedAt = Date.now();
-  writeFileSync(resultPath, '');
+  writeRunResult(resultPath, '');
   if (!process.env.FLEET_DETACHED_RUN_ID) writeFileSync(logPath, '');
   let stderr = '', turnStderr = '', activeChild, closed, rpc, turnId, completed, turnFinished, stopping = false;
   let lastCodexQuota = null, lastFatalError = null, lastReconnectError = null;
@@ -1104,7 +1104,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             }
           }
           if (event.method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.phase !== 'commentary')
-            writeFileSync(resultPath, params.item.text || '');
+            writeRunResult(resultPath, params.item.text || '');
           if (event.method === 'thread/tokenUsage/updated') {
             metadata.usage = params.tokenUsage;
             const total = params.tokenUsage?.total;
@@ -1262,7 +1262,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           interruptedForPark = false;
           interruptedForHandoff = false;
           const turnDone = turnFinished = new Promise(resolve => { finishTurn = resolve; });
-          writeFileSync(resultPath, '');
+          writeRunResult(resultPath, '');
           turnSubmitted = true;
           let turn;
           try {
@@ -1527,7 +1527,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       if (recovered?.handoff) session = null;
       do {
         resetTurn();
-        writeFileSync(resultPath, '');
+        writeRunResult(resultPath, '');
         const args = ['exec', '--skip-git-repo-check', '--json', '-m', model, ...(serviceTier ? ['-c', 'service_tier="priority"'] : []), '-c', `model_reasoning_effort=${effort}`,
           '--sandbox', sandbox, '-C', workdir, '-o', resultPath,
           ...(session ? ['resume', session, '-'] : ['-'])];
@@ -1793,7 +1793,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   }
   outcome ||= { error: new Error('Codex stopped') };
   const result = existsSync(resultPath) ? readFileSync(resultPath, 'utf8') : '';
-  if (!existsSync(resultPath)) writeFileSync(resultPath, '');
+  if (!existsSync(resultPath)) writeRunResult(resultPath, '');
   const git = inspectGit(workdir, before, gitRunner);
   let report = '';
   try { if (reportPath) report = readFileSync(resolve(workdir, reportPath), 'utf8'); } catch {}

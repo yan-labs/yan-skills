@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { subscriptionClaude } from '../src/claude-sub.mjs';
 import { ownerName } from '../src/dispatch-board.mjs';
 import { boardCli } from '../src/board-cli.mjs';
 import { asksCli } from '../src/asks-cli.mjs';
@@ -982,6 +983,10 @@ async function main() {
   }
   if (!['park', 'blocked', 'ask', 'bg', 'adopt'].includes(command)) {
     loadRuntimeEnv(PKG_ROOT, homedir());
+    if (command === 'claude-sub-ready') {
+      process.exitCode = subscriptionClaude() ? 0 : 1;
+      return;
+    }
   }
 
   if (!command || command === 'help' || command === '--help' || command === '-h') {

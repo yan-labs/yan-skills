@@ -6,6 +6,7 @@ import { writeFileSync, readFileSync, existsSync, mkdirSync, linkSync, unlinkSyn
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+import { writeRunResult } from './pid.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { acceptanceResult, computeVerdict, conclusionLine, hasControlTokens } from './verdict.mjs';
 import { isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
@@ -68,7 +69,7 @@ export function resultPathFromLog(logPath) {
 export function writeResultFile(logPath, text) {
   const resultPath = resultPathFromLog(logPath);
   if (!resultPath) return null;
-  writeFileSync(resultPath, text == null ? '' : String(text));
+  writeRunResult(resultPath, text == null ? '' : String(text));
   return resultPath;
 }
 

@@ -72,7 +72,7 @@ def dispatch_gate(args, stage, operation, category=None):
 BLOCKS = Path(__file__).resolve().parents[1] / 'skill/templates/blocks'
 SKILL_ROOT = Path(__file__).resolve().parents[1] / 'skill'
 LEGACY_RULE = "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案"
-PRODUCTS = {'gpt': 'Codex', 'claude': 'Claude', 'openai': 'OpenAI',
+PRODUCTS = {'gpt': 'Codex', 'claude': 'Claude 订阅', 'claude-api': 'Claude API', 'openai': 'OpenAI',
             'grok': 'Grok', 'gemini': 'Gemini', 'gemini-app': 'Gemini-App', 'jev': 'JEV'}
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
 PROJECT_WRITE_AUTH = frozenset({'local', 'local-commit', 'deploy-test', 'deploy-prod'})
@@ -1464,6 +1464,26 @@ def _codex_quota_blocked(runs_dir):
     return used >= 100 or bool(limit and used > float(limit))
 
 
+def claude_dispatch_model(to, tier, location):
+    if to != 'claude':
+        return None
+    tier = tier or 'sonnet'
+    if tier not in ('haiku', 'sonnet', 'opus'):
+        raise ValueError(f'Claude 订阅不支持档位 {tier}。')
+    if location != 'local' and not mini.on_mini():
+        ready = mini.claude_sub_ready()
+    else:
+        binary = Path(__file__).resolve().parent.parent / 'bin' / 'fleet'
+        try:
+            ready = subprocess.run([str(binary), 'claude-sub-ready'], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=12).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError('Claude 订阅就绪探测无法执行或超时。') from error
+    if not ready:
+        raise ValueError('Claude 订阅不可用：就绪探测未通过（订阅开关、账号登录或调遣令）。')
+    return f'claude-sub:{tier}'
+
+
 def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs_dir=None):
     """点名通道在调遣令里是「停用」时，不拦截、不报错，按能做名单（executor-caps.json）直接改派。
     复核单优先 Codex 且不派回写这单的执行者；返回改派结果字典，未改派返回 None。"""
@@ -1493,7 +1513,7 @@ def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs
     def candidate_ok(cand_name):
         cand = routing.CANDIDATES[cand_name]
         cand_to = cand['to']
-        cand_channels = [cand.get('channel') or order.TO_EXECUTOR[cand_to], *({'claude': ['claude-api']}.get(cand_to, [])), '全局']
+        cand_channels = [cand.get('channel') or order.TO_EXECUTOR[cand_to], '全局']
         if cand_name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
             return False, 'agy 未停用，不启用 Apily Neon 兜底'
         if channel in cand_channels:
@@ -1534,7 +1554,7 @@ def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs
 
 def command(meta):
     to = meta['to']
-    entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
+    entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'claude-api': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
              'gemini-app': 'gemini-app', 'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
     args = ['fleet', entry, meta['brief']]
     if to == 'gemini-app':
@@ -1551,7 +1571,7 @@ def command(meta):
     gateway = via_gateway(to, meta.get('model'))
     if to == 'gemini' and meta.get('type') and (not gateway or meta['type'] in ('copy', 'translation')):
         args.extend(['--type', meta['type']])
-    if (gateway or to == 'gpt') and meta.get('worktree'):
+    if (gateway or to == 'gpt' or str(meta.get('model') or '').startswith('claude-sub:')) and meta.get('worktree'):
         args.extend(['--cwd', meta['worktree']['path']])
     if to == 'gemini' and meta.get('gemini_agent') and not gateway:
         args.append('--agent-mode')
@@ -2502,14 +2522,19 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         if fast or no_fast or worktree_base is not None:
             raise ValueError('原会话保留原服务档和工作区，更改请显式 --new-session。')
     target_to = to or old_to
+    if resume_id and target_to == 'claude' and not str(meta.get('model') or '').startswith('claude-sub:'):
+        raise ValueError('原会话使用 Claude API。Claude 订阅需使用 --new-session；API 任务须显式选择 --to claude-api。')
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
+    if not resume_id and target_to == 'claude':
+        eff_model = claude_dispatch_model(target_to, tier or (old_tier if old_to == 'claude' else None), on)
     if not resume_id and target_to == 'gemini':
         eff_model = order.prefer_agy_neon(eff_model)
     if target_to == 'gemini-app':
         eff_model = desktop_model(eff_model)
     override = override_order or meta.get('order_override')
     disabled_reroute = None
-    if not resume_id and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+    queue_reroute = os.environ.pop('FLEET_QUEUE_REROUTE', None) == '1'
+    if not resume_id and not queue_reroute and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         disabled_reroute = disabled_channel_failover(
             target_to,
             eff_model,
@@ -2595,8 +2620,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     else:
         meta.pop('previous_wait_run_id', None)
     target = to or meta['to']
-    if tier and target != 'claude':
-        raise ValueError('--tier 仅用于 --to claude。')
+    if tier and target not in ('claude', 'claude-api'):
+        raise ValueError('--tier 仅用于 --to claude|claude-api。')
     if (sol or luna or astra) and target != 'gpt':
         raise ValueError('--sol、--luna 和 --astra 仅用于 --to gpt。')
     if fast and target != 'gpt':
@@ -2680,7 +2705,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     path.write_text(text)
     if target != meta['to']:
         meta.pop('tier', None)
-        for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
+        for option, products in [('tier', ['claude', 'claude-api']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'claude-api', 'openai']),
                                  ('medium', ['gpt']), ('persistent', ['gpt']), ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
@@ -2698,7 +2723,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
     if eff_model:
         meta['model'] = eff_model
-    elif target != old_to or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+    elif target != old_to or (target == 'claude' and not resume_id) or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
@@ -2733,6 +2758,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
         Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n')
+    meta['dispatch_rerouted'] = bool(queue_reroute or disabled_reroute or fallback)
     explicit_reroute = (os.environ.get('FLEET_REROUTE_REASON') or '').strip()
     if explicit_reroute:
         meta['reroute_reason'] = explicit_reroute
@@ -3033,9 +3059,9 @@ def apply_rework(args):
         print(f'提示：原单 {name} 仍在运行，按要求继续开返修新单。', file=sys.stderr)
     if args.to is None:
         args.to = meta['to']
-        if args.to == 'claude' and not args.tier:
+        if args.to in ('claude', 'claude-api') and not args.tier:
             args.tier = meta.get('tier')
-        if not args.model:
+        if not args.model and args.to not in ('claude', 'claude-api'):
             args.model = meta.get('model')
     if args.auth is None and meta.get('auth'):
         args.auth = ','.join(meta['auth'])
@@ -4004,7 +4030,7 @@ def executor_available(name):
         orders = {}
     if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
         return False, 'agy 未停用，不启用 Apily Neon 兜底'
-    channels = [candidate.get('channel') or order.TO_EXECUTOR[to], *({'claude': ['claude-api']}.get(to, [])), '全局']
+    channels = [candidate.get('channel') or order.TO_EXECUTOR[to], '全局']
     for channel in channels:
         o = orders.get(channel)
         if o and o.active(now) and o.state == '停用':
@@ -4248,13 +4274,13 @@ def new(args, prepare=False):
         tier = scene_default(scenes, 'tier')
         if tier in RETIRED_GPT_TIERS:
             print(f'提示：场景默认档位 {RETIRED_GPT_TIERS[tier]} 已停派，改用 Sol。', file=sys.stderr)
-    if args.to == 'claude' and args.tier is None:
+    if args.to in ('claude', 'claude-api') and args.tier is None:
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
             args.tier = tier
     if args.to == 'gemini' and routing.is_agy_helium_model(args.model):
         args.medium = False  # Helium 固定 xhigh。
-    for option, products in [('tier', ['claude']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'openai']),
+    for option, products in [('tier', ['claude', 'claude-api']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'claude-api', 'openai']),
                              ('medium', ['gpt']), ('persistent', ['gpt']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
                              ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
@@ -4265,6 +4291,8 @@ def new(args, prepare=False):
             raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
     if args.to == 'gemini':
         args.model = order.prefer_agy_neon(args.model)
+    if args.to == 'claude':
+        args.model = claude_dispatch_model(args.to, args.tier, args.on)
     disabled_task_meta = {
         'stage': stage_info.get('stage'),
         'type': args.type,
@@ -4410,7 +4438,7 @@ def new(args, prepare=False):
     worktree_note = '合回推送后清本单worktree与分支，未合写明释放条件' if (args.worktree is not None and can_write and not is_review) else ''
     shared_tree = bool('shared-tree' in pitfalls or (args.worktree is None and not is_review and can_write))
     classification = PRODUCTS[args.to] + (' 只读复核' if args.review else '')
-    if args.to == 'claude':
+    if args.to in ('claude', 'claude-api'):
         classification += ' ' + (args.tier or 'sonnet')
     responsibility = ('review' if is_review else 'orchestrator' if orchestrator else
                       'astra' if args.astra else 'sol')
@@ -4553,6 +4581,7 @@ def new(args, prepare=False):
             'writes': explicit_writes, 'configured_writes': list(explicit_writes), 'configured_entry_writes': configured_entry_writes,
             'body': body_file, 'body_text': normalize_actions(body.strip()), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
+            'dispatch_rerouted': bool(disabled_reroute or fallback),
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
@@ -4621,6 +4650,8 @@ def new(args, prepare=False):
                 ['node', '--input-type=module', '-e', script, str(src.parent), meta['tier'], json.dumps(flags)],
                 text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
+        elif meta['to'] in ('claude', 'claude-api'):
+            print(f"执行者：{meta.get('model') or 'Claude API ' + (meta.get('tier') or 'sonnet')}", file=sys.stderr)
         elif meta['to'] == 'gemini' and routing.is_agy_helium_model(meta.get('model')):
             print(f"渠道：{order.channel_of(meta['to'], meta['model'])}", file=sys.stderr)
         if meta.get('desktop_snapshot'):
@@ -4642,7 +4673,7 @@ def new(args, prepare=False):
                 print(f'提示：{task_info["hint"]}。', file=sys.stderr)
             cap_key = executor_caps.cap_key_of_meta(meta)
             cap = executor_caps.executor_cap(cap_key) if cap_key else None
-            if cap and cap.get('overflowReroute') and not task_info.get('hintOnly'):
+            if cap and cap.get('overflowReroute') and not task_info.get('hintOnly') and not meta['dispatch_rerouted']:
                 runs_dir = Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
                 live_rows = executor_caps.live_queue_rows(runs_dir)
                 cnt = executor_caps.inflight_counts(live_rows).get(cap_key, {'running': 0, 'queued': 0, 'inflight': 0})
@@ -4656,10 +4687,10 @@ def new(args, prepare=False):
                     if cand:
                         target_key = next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == cand), '')
                         target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or routing.CANDIDATES[cand]['label']
-                        target_desc = f'{target_label}（原因：{reason_tag or "负载"}）'
+                        next_step = f'自动改派到 {target_label}（原因：{reason_tag or "负载"}）'
                     else:
-                        target_desc = '（其他执行者当前均不可用，将继续排队）'
-                    print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将自动改派到 {target_desc}（不拦截）。', file=sys.stderr)
+                        next_step = '留在原队列等空位'
+                    print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将{next_step}。', file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):
             print('使用默认回滚：发布前版本或开关 0%。', file=sys.stderr)
         blocks = {'header': header_text, 'rule': rule_line,
@@ -5241,7 +5272,7 @@ def worktree_command(args):
 def main():
     parser = build_parser()
     if any(a == '--kind' or a.startswith('--kind=') for a in sys.argv[1:]):
-        raise ValueError('请使用 --to gpt|openai|claude|grok|gemini|gemini-app|jev。')
+        raise ValueError('请使用 --to gpt|openai|claude|claude-api|grok|gemini|gemini-app|jev。')
     argv = sys.argv[1:]
     monitored_batch = argv[:2] == ['new', '--batch']
     args = parser.parse_args(['batch', *argv[2:]] if monitored_batch else argv)

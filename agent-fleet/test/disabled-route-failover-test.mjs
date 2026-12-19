@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { classifyRunnerErrorChannel } from '../src/failure-signal.mjs';
 import { firstRequestChannelUnavailableEvidence, runTask } from '../src/run-task.mjs';
 import { buildBrief } from '../src/brief.mjs';
+import { subscriptionClaude } from '../src/claude-sub.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -228,9 +229,9 @@ if (a[0] === 'status') { console.log('[]'); process.exit(0); }
 const cmd = a[0], brief = a[1];
 const flag = f => { const i = a.indexOf(f); return i >= 0 ? a[i + 1] : null; };
 const name = flag('--name'), report = flag('--report'), model = flag('--model');
-const route = cmd === 'sonnet' ? 'claude-sonnet' : cmd === 'code' ? 'gpt-6.3-astra' : (model || 'agy');
+const route = cmd === 'sonnet' ? (model || 'claude-sonnet') : cmd === 'code' ? 'gpt-6.3-astra' : (model || 'agy');
 appendFileSync(process.env.CALLS_FILE, JSON.stringify({ name, cmd, route, args: a }) + '\\n');
-if (cmd === 'sonnet') { console.error('should not call sonnet'); process.exit(1); }
+if (cmd === 'sonnet' && !model?.startsWith('claude-sub:')) { console.error('should not call Claude API'); process.exit(1); }
 const meta = JSON.parse(readFileSync(brief.replace(/\\.md$/, '.json'), 'utf8'));
 if (report) writeFileSync(report, '## 结论\\n可放行：测试替身通过。\\n');
 recordRun({
@@ -268,7 +269,7 @@ process.exit(0);
       ['rv-apily-6', 'fix-apily-price-5'],
     ]) {
       const t0 = performance.now();
-      const r = go(['new', rvName, '--to', 'claude', '--tier', 'sonnet', '--for', forName, '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
+      const r = go(['new', rvName, '--to', 'claude-api', '--tier', 'sonnet', '--for', forName, '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
       const ms = performance.now() - t0;
       assert.equal(r.status, 0, `${rvName}: ${r.stderr}`);
       assert.ok(ms < 1000, `${rvName} 改派耗时 ${ms.toFixed(0)}ms 应 <1000ms`);
@@ -276,7 +277,7 @@ process.exit(0);
     }
 
     // 非 Codex 原单的复核单：点名停用的 claude-api → 优先 Codex
-    const rvCodex = go(['new', 'rv-prefer-codex', '--to', 'claude', '--tier', 'sonnet', '--for', 'mk-neon-maker', '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
+    const rvCodex = go(['new', 'rv-prefer-codex', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'mk-neon-maker', '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
     assert.equal(rvCodex.status, 0, rvCodex.stderr);
     assert.match(rvCodex.stderr, /提示：claude-api 已停用，改派到 Codex（原因：擅长/, rvCodex.stderr);
 
@@ -293,6 +294,80 @@ process.exit(0);
     for (const row of ledgerRows) {
       assert.equal(row.outcome, 'complete');
       assert.match(row.reroute || '', /^claude-api 已停用，改派到 (?:Codex|Neon|agy)/, JSON.stringify(row));
+    }
+    writeFileSync(join(binDir, 'claude'), `#!/bin/sh
+[ "$1 $2" = "auth status" ] || exit 99
+printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'
+`, { mode: 0o755 });
+    env.FLEET_CLAUDE_SUBSCRIPTION_ONLY = '1';
+    const probe = status => subscriptionClaude(env, (file, args) =>
+      file === 'which' ? join(binDir, 'claude') : JSON.stringify(status));
+    const valid = { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: 'max' };
+    assert.ok(probe(valid));
+    assert.equal(probe({ ...valid, subscriptionType: null }), null);
+    assert.equal(probe({ ...valid, authMethod: 'api_key' }), null);
+    assert.equal(probe({ ...valid, loginExpiresAt: '2000-01-01T00:00:00Z' }), null);
+    const subArgs = ['--to', 'claude', '--auth', 'local-commit', '--action', '改代码', '--no-lint'];
+    const sub = go(['new', 'claude-sub-new', ...subArgs, '--goal', '检查订阅子代理路由']);
+    assert.equal(sub.status, 0, sub.stderr);
+    const again = go(['relaunch', 'claude-sub-new', '--new-session', '--to', 'claude']);
+    assert.equal(again.status, 0, again.stderr);
+    const subCalls = readFileSync(callsFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(subCalls.filter(call => call.name === 'claude-sub-new').map(call => call.route),
+      ['claude-sub:sonnet', 'claude-sub:sonnet']);
+    const denied = (name, ...flags) => go(['new', name, ...subArgs, '--goal', '检查订阅拒绝', ...flags]);
+    const unsupported = denied('sub-unsupported', '--tier', 'fable');
+    assert.notEqual(unsupported.status, 0);
+    assert.match(unsupported.stderr, /Claude 订阅不支持档位 fable/);
+    env.FLEET_CLAUDE_SUBSCRIPTION_ONLY = '0';
+    const off = denied('sub-off');
+    assert.notEqual(off.status, 0);
+    assert.match(off.stderr, /Claude 订阅不可用/);
+    env.FLEET_CLAUDE_SUBSCRIPTION_ONLY = '1';
+    const claude = join(binDir, 'claude');
+    const goodProbe = readFileSync(claude);
+    writeFileSync(claude, '#!/bin/sh\nexit 2\n');
+    const broken = denied('sub-probe-failed');
+    assert.notEqual(broken.status, 0);
+    assert.match(broken.stderr, /就绪探测未通过/);
+    const brokenRelaunch = go(['relaunch', 'claude-sub-new', '--new-session', '--to', 'claude']);
+    assert.notEqual(brokenRelaunch.status, 0);
+    assert.match(brokenRelaunch.stderr, /就绪探测未通过/);
+    writeFileSync(claude, goodProbe);
+    assert.deepEqual(readFileSync(callsFile, 'utf8').trim().split('\n').map(JSON.parse), subCalls);
+    console.log('PASS explicit Claude subscription rejects disabled, failed probe, unsupported tier and relaunch without API use');
+    const previousEnv = process.env;
+    try {
+      process.env = env;
+      for (const completed of [false, true]) {
+        const result = await runTask({
+          friendlyModel: 'claude-sub:sonnet',
+          prompt: '执行原始授权任务',
+          cwd: dir,
+          config: {},
+          queryImpl: ({ options }) => (async function* () {
+            assert.equal(options.pathToClaudeCodeExecutable, join(binDir, 'claude'));
+            assert.equal(options.agents['fleet-executor'].model, 'sonnet');
+            assert.equal(options.env.ANTHROPIC_API_KEY, undefined);
+            const [before] = options.hooks.PreToolUse[0].hooks;
+            assert.equal((await before({ tool_name: 'Bash' })).hookSpecificOutput.permissionDecision, 'deny');
+            const { updatedInput } = (await before({ tool_name: 'Agent' })).hookSpecificOutput;
+            assert.equal(updatedInput.prompt, '执行原始授权任务');
+            assert.equal(updatedInput.run_in_background, false);
+            assert.equal((await before({ tool_name: 'Agent' })).hookSpecificOutput.permissionDecision, 'deny');
+            const event = { agent_id: 'test-worker', agent_type: 'fleet-executor' };
+            await options.hooks.SubagentStart[0].hooks[0](event);
+            assert.deepEqual(await before({ ...event, tool_name: 'Read' }), {});
+            if (completed) await options.hooks.SubagentStop[0].hooks[0]({ ...event, last_assistant_message: '子代理完成' });
+            yield { type: 'result', subtype: 'success', result: '父会话声称完成', is_error: false };
+          })(),
+        });
+        assert.equal(result.ok, completed, result.error);
+        if (completed) assert.equal(result.result, '子代理完成');
+        else assert.match(result.error, /没有返回完成回执/);
+      }
+    } finally {
+      process.env = previousEnv;
     }
     console.log('PASS 2 - 三张失败复核单回放全部 <1s 改派成功、0 张派到 claude、台账落盘完整');
   }
@@ -447,7 +522,7 @@ process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
     assert.equal(mk.status, 0, mk.stderr);
 
     const p = spawn(join(root, 'bin/fleet-go'), [
-      'new', 'rv-runtime', '--to', 'claude', '--tier', 'sonnet', '--for', 'maker-task',
+      'new', 'rv-runtime', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'maker-task',
       '--auth', 'review', '--action', '只读', '--goal', '运行中通道不可用自动改派', '--on', 'local', '--local-reason', 'test', '--no-lint',
     ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';

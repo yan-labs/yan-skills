@@ -5,6 +5,8 @@
 // 2. 下游消费者（ledger.mjs、order-hook.mjs、order.py、mini.py、fleet-go stats）只读结构化字段；
 //    拿不到结构化信号一律记 unknown，不从自由文本猜测。
 
+import { redactEvidence } from './redact-evidence.mjs';
+
 export const FAILURE_CATEGORIES = Object.freeze([
   'program-bug',
   'quota',
@@ -88,7 +90,7 @@ export function legacyFailureForCode(code) {
 /** 脱敏并压成单行，保证原始错误一行绝不携带凭据、密钥、令牌。 */
 export function sanitizeRawError(value, max = 300) {
   if (value == null) return '';
-  let text = typeof value === 'string' ? value : JSON.stringify(value);
+  let text = typeof value === 'string' ? value : redactEvidence(value);
   for (const [name, secret] of Object.entries(process.env)) {
     if (/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)/i.test(name) && secret?.length >= 4) {
       text = text.split(secret).join('[REDACTED]');
@@ -385,7 +387,7 @@ function isCodexRefusal(value) {
 
 // A mixed gateway error must never turn a refusal or permission failure into a reroute.
 export function hasRefusalOrAuthEvidence(message, errorObject) {
-  const text = [String(message || ''), errorObject ? JSON.stringify(errorObject) : ''].join('\n');
+  const text = [String(message || ''), errorObject ? redactEvidence(errorObject) : ''].join('\n');
   const machine = classifyMachineError({ errorObject });
   return machine === 'refusal' || machine === 'auth' || codexErrorInfoValues(errorObject).some(isCodexRefusal) ||
     Boolean(errorObject?.misalignment || errorObject?.error?.misalignment) ||
@@ -427,7 +429,7 @@ export function classifyRunnerErrorChannel({
   codexQuota = null,
 } = {}) {
   const errText = String(errorChannel || '').trim();
-  const objText = errorObject ? JSON.stringify(errorObject) : '';
+  const objText = errorObject ? redactEvidence(errorObject) : '';
   const combined = [errText, objText].filter(Boolean).join('\n');
   const raw = errText || objText || (httpStatus ? `HTTP ${httpStatus}` : '');
 

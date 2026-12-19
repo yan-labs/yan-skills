@@ -13,7 +13,7 @@ import re
 # Neon 默认走 Apily；'gemini' 是 agy 订阅通道。两者同属 --to gemini，靠 model 区分。
 # channel 是调遣令里的独立通道名；Apily 不受 gemini / gemini-sub 停用令影响。
 NEON_ROUTES = ('apily-neon',)
-# 只映射显式 agy-* 简写；claude-sonnet / claude-opus 保留给 Anthropic 官方端点（--to claude）。
+# 只映射显式 agy-* 简写；claude-sonnet / claude-opus 保留给 Anthropic 官方端点（--to claude-api）。
 AGY_MODEL_ALIASES = {
     'agy-sonnet': ('claude-sonnet-5-5', 'high', ('low', 'medium', 'high')),
     'agy-opus': ('claude-opus-5-5', 'high', ('low', 'medium', 'high')),
@@ -25,7 +25,7 @@ AGY_CLAUDE_MODEL_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|m
 AGY_GEMINI_MODEL_RE = re.compile(r'^(?:gemini-4-(?:neon|hydrogen)-(?:low|medium|high|xhigh)|gemini-4-carbon-(?:low|medium|high))$')
 AGY_HELIUM_MODEL_RE = re.compile(r'^gemini-helium-(?:low|medium|high|xhigh)$')
 CANDIDATES = {
-    'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'fable'},
+    'fable': {'label': 'Fable', 'vendor': 'anthropic', 'to': None, 'tier': 'fable'},
     'sonnet': {'label': 'Claude Sonnet', 'vendor': 'anthropic', 'to': 'claude', 'tier': 'sonnet'},
     'agy-sonnet': {'label': 'Claude Sonnet（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-sonnet-5-5-high', 'channel': 'agy-claude'},
     'agy-opus': {'label': 'Claude Opus（agy）', 'vendor': 'anthropic', 'to': 'gemini', 'model': 'claude-opus-5-5-high', 'channel': 'agy-claude'},
@@ -98,7 +98,7 @@ def identity(meta):
         if tier not in ('sol', 'astra'):
             tier = 'astra' if meta.get('astra') else 'sol'
         return tier
-    if to == 'claude':
+    if to in ('claude', 'claude-api'):
         tier = str(meta.get('tier') or 'sonnet')
         if tier in ('fable', 'sonnet'):
             return tier

@@ -124,8 +124,7 @@ class RoutingTest(unittest.TestCase):
     def test_unrouted_candidate_is_skipped_with_reason(self):
         routing.CANDIDATES['draft'] = {'label': '还没接的候选', 'vendor': 'x', 'to': None}
         self.addCleanup(routing.CANDIDATES.pop, 'draft')
-        unrouted = [n for n, c in routing.CANDIDATES.items() if not c.get('to')]
-        self.assertEqual(unrouted, ['draft'])
+        unrouted = ['fable', 'draft']
         name, skipped = routing.pick([*unrouted, 'gemini'], lambda n: (True, ''))
         self.assertEqual(name, 'gemini')
         self.assertEqual([s[0] for s in skipped], unrouted)

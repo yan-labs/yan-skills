@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runsDir } from './progress.mjs';
 import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
+import { currentQueueEnv } from './env.mjs';
 import { fleetEvent } from './timeline.mjs';
 import {
   DEFAULT_MAX_INFLIGHT,
@@ -462,8 +463,8 @@ function follows(rows, row, predecessor, seen = new Set()) {
 export function slotPool(model) {
   return /(?:^|[-/:])(luna|gemini|copy|bulk|haiku|jev)(?:$|[-/:.0-9])/i.test(String(model || '')) ? 'light' : 'code';
 }
-function poolCapacity(pool) {
-  return Number(process.env[pool === 'light' ? 'FLEET_LIGHT_CAPACITY' : 'FLEET_CODE_CAPACITY'] || (pool === 'light' ? 10 : 4));
+function poolCapacity(pool, env) {
+  return Number(env[pool === 'light' ? 'FLEET_LIGHT_CAPACITY' : 'FLEET_CODE_CAPACITY'] || (pool === 'light' ? 10 : 4));
 }
 function countLegacyPool(rows, samePool) {
   // Older detached/foreground runs also occupy slots, without double-counting supervised children.
@@ -481,31 +482,41 @@ function countLegacyPool(rows, samePool) {
     if (!before) continue;
     if (terminalLegacyCache.get(name) === before) continue;
     const rec = read(path);
-    const runId = rec?.runId || name.replace(/\.pid\.json$/, '');
+    const runId = rec?.slotRunId || rec?.runId || fileId;
     if (!rec || (rec.detach ? rec.status !== 'running' : !name.endsWith('.pid.json') || rec.finished)) {
       if (before === fileSignature(path)) terminalLegacyCache.set(name, before);
       continue;
     }
     if (known.has(runId) || known.has(rec?.slotRunId) || registeredPids.has(rec.pid)) continue;
-    if (!taskIdentity(rec).readonly && samePool(rec) && isRecordedProcessAlive(rec.pid, rec.command)) legacy.add(runId);
+    if (taskIdentity(rec).readonly || !samePool(rec)) continue;
+    const state = rec.detach ? rec : read(join(root, `${runId}.json`));
+    if (state?.detach) {
+      if (state.status !== 'running' || state.finishedAt || state.agyQueue?.waiting ||
+          state.externalWait?.waiting || state.desktopWaiting) continue;
+      const parked = read(join(root, `${runId}.yield`));
+      if (parked?.type === 'park' && !parked.resolvedAt) continue;
+      if (isRecordedProcessAlive(state.childPid, state.childCommand)) legacy.add(runId);
+    } else if (!/\b__supervise\b/.test(rec.command || '') && isRecordedProcessAlive(rec.pid, rec.command)) {
+      legacy.add(runId);
+    }
   }
   return legacy.size;
 }
-function canAdmitRow(row, rows, quota) {
+function canAdmitRow(row, rows, quota, env = currentQueueEnv()) {
   const dep = row.after && dependency(rows, row.after);
   if (dep && live.has(dep.state)) return false;
   const quotaLimited = isCodexQuotaLimited(quota);
   if (/^gpt-/.test(row.model) && quotaLimited) return false;
-  if (executorCapBusy(row, rows)) return false;
+  if (executorCapBusy(row, rows, env)) return false;
   if (row.readonly) return true;
   const pool = slotPool(row.model);
-  const totalOverride = process.env.FLEET_SLOT_CAPACITY;
+  const totalOverride = env.FLEET_SLOT_CAPACITY;
   const samePool = r => totalOverride || slotPool(r.model) === pool;
-  const capacity = totalOverride ? Number(totalOverride) : poolCapacity(pool);
+  const capacity = totalOverride ? Number(totalOverride) : poolCapacity(pool, env);
   const active = rows.filter(r => (!row.runId || r.runId !== row.runId) && r.state === 'running' && !r.readonly && samePool(r)).length;
   if (active >= capacity) return false;
   if (active + countLegacyPool(rows, samePool) >= capacity) return false;
-  const earlier = rows.some(r => (!row.runId || r.runId !== row.runId) && r.state === 'queued' && !r.readonly && !executorCapBusy(r, rows) && slotPool(r.model) === pool &&
+  const earlier = rows.some(r => (!row.runId || r.runId !== row.runId) && r.state === 'queued' && !r.readonly && !executorCapBusy(r, rows, env) && samePool(r) &&
     (r.createdAt < row.createdAt || (r.createdAt === row.createdAt && r.runId < row.runId)) &&
     (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
     !(/^gpt-/.test(r.model) && quotaLimited));
@@ -608,9 +619,10 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
         warn(`提示：${taskInfo.hint}。`);
       }
 
+      const env = currentQueueEnv();
       let rerouted = null;
       const sourceChannel = orderChannelOfModel(row.model);
-      const canAutoReroute = allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override;
+      const canAutoReroute = allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override && !briefMeta?.dispatch_rerouted;
       if (canAutoReroute && sourceChannel && sourceChannel !== 'gemini-app' && sourceChannel !== 'jev') {
         const orders = readOrderStates();
         const globalOrder = orders.get('全局');
@@ -618,6 +630,7 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
         if (!(globalOrder?.active && globalOrder.state === '停用') && channelOrder?.active && channelOrder.state === '停用') {
           const picked = pickDisabledCandidate(rows, {
             sourceChannel,
+            env,
             taskInfo,
             quota,
             isCodexQuotaLimited,
@@ -649,12 +662,13 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
         }
       }
       const capKey = capKeyOfRow(row);
-      const cap = capKey ? executorCap(capKey) : null;
+      const cap = capKey ? executorCap(capKey, env) : null;
       if (!rerouted && canAutoReroute && cap?.overflowReroute) {
         const counts = capLiveCounts(capKey, rows, row.runId);
         if (counts.inflight >= cap.maxInflight) {
           const picked = pickOverflowCandidate(rows, {
             sourceKey: capKey,
+            env,
             taskInfo,
             quota,
             isCodexQuotaLimited,
@@ -688,7 +702,7 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
           }
         }
       }
-      if (canAdmitRow(row, rows, quota)) {
+      if (canAdmitRow(row, rows, quota, env)) {
         row.state = 'running';
         row.startedAt = Date.now();
       }
@@ -762,11 +776,11 @@ export async function acquireSlot(id) {
   }));
 }
 // Step 4 calls this only after parking the executor, and reacquires before waking it.
-export async function setSlotState(id, state) {
+export async function setSlotState(id, state, canWrite = () => true) {
   if (!['parked', 'queued', 'done', 'failed', 'stopped', 'blocked'].includes(state)) throw new Error('无效槽位状态。');
   return locked(() => {
     const row = queueRecord(id);
-    if (!row) return;
+    if (!row || !canWrite()) return;
     row.state = state;
     if (state === 'queued') row.queuedAt = Date.now();
     if (!live.has(state)) row.finishedAt = Date.now();

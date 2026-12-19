@@ -55,7 +55,7 @@ def executor_of(model, to=None):
     if found:
         return found
     if to == 'claude':
-        return 'claude-api'
+        return 'claude-api'  # Legacy briefs may lack the explicit API route.
     return order.TO_EXECUTOR.get(to)
 
 
@@ -152,7 +152,7 @@ class Availability:
             return False, 'agy 未停用，不启用 Apily Neon 兜底'
         candidate = routing.CANDIDATES[name]
         to = candidate['to']
-        channels = [candidate.get('channel') or order.TO_EXECUTOR[to]] + (['claude-api'] if to == 'claude' else [])
+        channels = [candidate.get('channel') or order.TO_EXECUTOR[to]]
         if source in channels:
             return False, '与原执行者同一通道'
         if self.global_stopped():
@@ -182,6 +182,9 @@ def decide(run_id, avail=None):
     rec = read(root / f'{run_id}.json') or {}
     brief = row.get('briefPath') or rec.get('briefPath')
     meta = read(Path(brief).with_suffix('.json')) if brief else None
+    if (row.get('overflowFrom') or rec.get('overflowFrom') or rec.get('autoFallbackFrom')
+            or (meta or {}).get('dispatch_rerouted') or (meta or {}).get('order_override')):
+        return None
     to = (meta or {}).get('to')
     model = row.get('model') or rec.get('model')
     source = executor_of(model, to)
@@ -208,8 +211,6 @@ def decide(run_id, avail=None):
                 overflow = True
                 cap_label = cap['label']
                 source_cap_key = cap_key
-                source_inflight = my['inflight']
-                overflow_task_info = task_info
     if not reason:
         return None
     result = {'runId': run_id, 'name': row.get('name'), 'source': source, 'model': row.get('model'), 'reason': reason, 'candidate': None, 'skipped': []}
@@ -226,26 +227,33 @@ def decide(run_id, avail=None):
             live_rows or [],
             lambda n: avail.candidate_ok(n, source),
             source_key=source_cap_key,
-            task_info=overflow_task_info,
+            task_info=task_info,
             exclude_run_id=run_id,
-            strict_better_than=source_inflight - 1,
         )
         if not name:
             return None
     else:
+        live_rows = executor_caps.live_queue_rows(root)
+        counts = executor_caps.inflight_counts(live_rows, exclude_run_id=run_id)
+
+        def candidate_with_space(name):
+            ok, why = avail.candidate_ok(name, source)
+            if not ok:
+                return ok, why
+            return target_has_space(name, counts)
+
         reason_tag = None
         task_info = executor_caps.classify_task(meta, {'review': row.get('review')})
         if task_info.get('kind') == 'review':
-            live_rows = executor_caps.live_queue_rows(root)
             name, reason_tag, skipped = executor_caps.pick_disabled_candidate(
                 live_rows,
-                lambda n: avail.candidate_ok(n, source),
+                candidate_with_space,
                 source_channel=source,
                 task_info=task_info,
                 exclude_run_id=run_id,
             )
         else:
-            name, skipped = routing.pick(chain_for(meta), lambda n: avail.candidate_ok(n, source))
+            name, skipped = routing.pick(chain_for(meta), candidate_with_space)
     result['skipped'] = [f'{routing.CANDIDATES[n]["label"]}：{why}' for n, why in skipped if n in routing.CANDIDATES]
     if name:
         result['candidate'] = {'name': name, **routing.CANDIDATES[name]}
@@ -258,6 +266,48 @@ def decide(run_id, avail=None):
         elif reason_tag:
             result['ledgerNote'] = f'{source} 已停用，改派到 {target_label}（原因：{reason_tag}）'
     return result
+
+
+def target_has_space(name, counts):
+    key = executor_caps.candidate_cap_key(name)
+    if key:
+        inflight = counts.get(key, {}).get('inflight', 0)
+        limit = executor_caps.executor_max_inflight(key)
+        if inflight >= limit:
+            return False, f'达到在途上限（{inflight}/{limit}）'
+    return True, ''
+
+
+def confirm_target(run_id, name):
+    """Re-read capacity after selection, immediately before the source can stop."""
+    if not re.fullmatch(r'[\w-]+', run_id) or name not in routing.CANDIDATES:
+        return False, '改派目标无效'
+    if routing.CANDIDATES[name]['to'] == 'claude':
+        binary = Path(__file__).resolve().parent.parent / 'bin' / 'fleet'
+        try:
+            ready = subprocess.run([binary, 'claude-sub-ready'], timeout=12,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ready = False
+        if not ready:
+            return False, 'Claude 订阅就绪探测未通过'
+    root = runs_root()
+    row = read(root / f'{run_id}.queue.json')
+    if not row or row.get('state') != 'queued' or (root / f'{run_id}.stop').exists():
+        return False, '原任务已离开队列'
+    counts = executor_caps.inflight_counts(executor_caps.live_queue_rows(root), exclude_run_id=run_id)
+    return target_has_space(name, counts)
+
+
+def guarded_decision(run_id):
+    decision = decide(run_id)
+    candidate = (decision or {}).get('candidate')
+    if candidate:
+        ok, reason = confirm_target(run_id, candidate['name'])
+        if not ok:
+            decision['candidate'] = None
+            decision['skipped'].append(f'{candidate["label"]}：{reason}')
+    return decision
 
 
 def record_line(decision, run_id):
@@ -341,6 +391,8 @@ def handoff(run_id):
             env['FLEET_REROUTE_REASON'] = str(decision['ledgerNote'])
         # 同上：未答信号不是新单终态，不能在这里提前写报告。
         env['FLEET_NO_WAKE_ON_ASK'] = '1'
+        env['FLEET_DEFAULT_NO_WAIT'] = '0'
+        env['FLEET_QUEUE_REROUTE'] = '1'
         started = int(time.time() * 1000)
         proc = subprocess.Popen(relaunch_args(brief, cand), env=env, stdin=subprocess.DEVNULL)
         # 记下新 runId，方便 fleet status / 报告追溯；只在启动后短时间内找，不长轮询。
@@ -397,9 +449,11 @@ if __name__ == '__main__':
     try:
         action = sys.argv[1]
         if action == 'decide':
-            result = decide(sys.argv[2])
+            result = guarded_decision(sys.argv[2])
             print(json.dumps(result, ensure_ascii=False) if result else '')
             sys.exit(0 if result else 1)
+        if action == 'confirm':
+            sys.exit(0 if confirm_target(sys.argv[2], sys.argv[3])[0] else 1)
         if action == 'handoff':
             sys.exit(handoff(sys.argv[2]))
         if action == 'scan':
