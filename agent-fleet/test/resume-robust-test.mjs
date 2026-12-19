@@ -217,6 +217,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   chmodSync(codexMock, 0o755);
 
   process.env.AGENT_FLEET_RUNS_DIR = join(scratch, 'runs-codex');
+  mkdirSync(process.env.AGENT_FLEET_RUNS_DIR, { recursive: true });
   process.env.CODEX_HOME = join(scratch, 'empty-codex-home');
   process.env.FLEET_NETWORK_RETRY_DELAYS_MS = '20,40,80';
   delete process.env.FLEET_CODEX_BACKEND;
@@ -226,6 +227,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const traceFile = join(scratch, `${id}.trace`);
     const stateFile = join(scratch, `${id}.state.json`);
     process.env.FLEET_DETACHED_RUN_ID = id;
+    writeFileSync(join(process.env.AGENT_FLEET_RUNS_DIR, id + '.json'), JSON.stringify({
+      runId: id, detach: true, childPid: process.pid, status: 'running',
+    }));
     process.env.MOCK_MODE = mode;
     process.env.MOCK_TRACE = traceFile;
     process.env.MOCK_STATE = stateFile;
