@@ -505,7 +505,7 @@ export async function supervise(cli) {
       beat();
     }
     const acknowledge = () => {
-      warnings.push(`执行者：${rec.route || rec.model || '未知'}`);
+      warnings.push(`${child ? '执行者' : '排队执行者'}：${rec.route || rec.model || '未知'}`);
       rec.readyAt = new Date().toISOString();
       beat();
       if (process.connected) process.send({ ready: true, warnings });
@@ -543,6 +543,7 @@ export async function supervise(cli) {
       if (existsSync(stopPath(rec.runId))) stopping = true;
       if (stopping || !stillOwnsRun()) throw new Error('排队任务已停止。');
       if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
+      appendFileSync(rec.logPath, `[agent-fleet] 执行者：${rec.route || rec.model || '未知'}\n`);
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         env: { ...queueChildEnv(), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },

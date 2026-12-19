@@ -1,12 +1,13 @@
 // 排队单自动改道的 JS 入口；判定与改派都在 reroute.py，规则见 skill/references/operations.md。
 import { spawnSync } from 'node:child_process';
+import { currentQueueEnv } from './env.mjs';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./reroute.py', import.meta.url));
 export const REROUTE_CHECK_MS = Number(process.env.FLEET_REROUTE_CHECK_MS) || 60_000;
 
 function call(args, timeout) {
-  const res = spawnSync('python3', [script, ...args], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+  const res = spawnSync('python3', [script, ...args], { env: currentQueueEnv(), encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
   return res;
 }
 

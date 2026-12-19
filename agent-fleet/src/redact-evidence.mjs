@@ -14,9 +14,24 @@ export function createEvidenceRedactor() {
       try { value = JSON.parse(value); }
       catch { return redactText(value); }
     }
-    return JSON.stringify(value ?? null, (key, item) =>
-      /(?:api[_-]?key|token|password|secret|authorization|_url|_dsn)$/i.test(key) ? '[REDACTED]'
-        : typeof item === 'string' ? redactText(item) : item);
+    const ancestors = [];
+    const errors = new WeakMap();
+    return JSON.stringify(value ?? null, function (key, item) {
+      if (/(?:api[_-]?key|token|password|secret|authorization|_url|_dsn)$/i.test(key)) return '[REDACTED]';
+      if (typeof item === 'string') return redactText(item);
+      if (item === null || typeof item !== 'object') return typeof item === 'bigint' ? String(item) : item;
+      if (item instanceof Error) {
+        if (!errors.has(item)) {
+          errors.set(item, { ...item, name: item.name, message: item.message, cause: item.cause });
+        }
+        item = errors.get(item);
+      }
+      // Shared objects in separate branches are evidence too. Only replace back-edges.
+      while (ancestors.length && ancestors.at(-1) !== this) ancestors.pop();
+      if (ancestors.includes(item)) return '[Circular]';
+      ancestors.push(item);
+      return item;
+    });
   };
 }
 export function redactEvidence(value) { return createEvidenceRedactor()(value); }

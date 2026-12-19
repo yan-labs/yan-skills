@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchDetached, readState, supervise, waitDetached } from '../src/detach.mjs';
+import { attachArtifacts } from '../src/brief.mjs';
+import { isPidAlive } from '../src/pid.mjs';
 import { queueRecord, registerAndAdmit, setSlotState } from '../src/queue.mjs';
 
 const self = fileURLToPath(import.meta.url);
@@ -12,6 +14,13 @@ const id = 'ipc-disconnect-regression';
 const base = join(runs, id);
 if (process.argv[2] === '__supervise') {
   await supervise(self);
+} else if (process.argv[2] === 'circular-error') {
+  const error = new Error('fixture runner failed');
+  error.cause = error;
+  const result = attachArtifacts({ ok: false, error: error.message, errorObject: error }, base + '.failure.log');
+  process.send({ brief: { ...result, verdict: 'fail' }, resultText: readFileSync(result.resultPath, 'utf8') });
+  process.disconnect();
+  process.exitCode = 1;
 } else if (['execute', 'code', 'copy'].includes(process.argv[2])) {
   writeFileSync(base + '.started', 'running');
   process.send({brief: {ok:true, verdict:'ok'}, resultText:'completed'});
@@ -84,4 +93,37 @@ if (process.argv[2] === '__supervise') {
   }
   assert.equal(readState(queuedId).status, 'done');
   console.log('PASS no-wait disconnect preserved the original queue until capacity opened');
+
+  const failedId = await launchDetached(self, ['circular-error'], { name: 'circular-error', model: 'mock', noWait: true });
+  await waitDetached(failedId, { timeout: 15 });
+  const failed = readState(failedId);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.exitCode, 1);
+  assert.equal(failed.brief.failureReport.errorObject.cause, '[Circular]');
+
+  // Keep admission blocked until a terminal record is published by another owner.
+  process.env.FLEET_SLOT_CAPACITY = '1';
+  await registerAndAdmit({runId: 'slot-holder', model: 'mock'});
+  try {
+    for (const archive of [false, true]) {
+      const retiredId = await launchDetached(self, ['execute'], { name: 'retired-supervisor', model: 'mock', noWait: true });
+      const retired = readState(retiredId);
+      assert.equal(queueRecord(retiredId).state, 'queued');
+      const path = join(runs, retiredId + '.json');
+      const terminal = { ...retired, status: 'done', finishedAt: new Date().toISOString() };
+      writeFileSync(path, JSON.stringify(terminal));
+      await setSlotState(retiredId, 'done');
+      if (archive) renameSync(path, path + '.archived');
+      const deadline = Date.now() + 5000;
+      while (isPidAlive(retired.pid)) {
+        if (Date.now() >= deadline) throw Error('retired supervisor did not exit');
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.equal(archive ? readState(retiredId) : readState(retiredId)?.finishedAt, archive ? null : terminal.finishedAt);
+      assert(!existsSync(retired.resultPath));
+    }
+  } finally {
+    await setSlotState('slot-holder', 'done');
+  }
+  console.log('PASS terminal and archived queue records release the supervisor');
 }
