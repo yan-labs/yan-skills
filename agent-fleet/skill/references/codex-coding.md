@@ -12,7 +12,7 @@
 
 调遣令见 `~/.agent-fleet/dispatch-order.md`。显式档位优先，`FLEET_CODEX_EFFORT=high` 可把默认档切回高档。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
 
-`fleet-go` 派发的 Sol 新会话在首个模型请求失败且尚未调用工具或给出答复时，只根据 Codex 的 `codexErrorInfo` 白名单决定改派。白名单覆盖模型不可用、限流、服务过载、额度用尽及 `*Policy` 结构化安全拦截（`cyberPolicy`、`bioPolicy`、`policyCapacityUnavailable`、`misalignmentPolicyViolation`）。仅有 HTTP 429 或错误文本、错误码未知以及业务失败时，保留原终态并上报派单会话。结构化错误码与 HTTP 429 同时出现时，以结构化错误码为准。
+`fleet-go` 派发的 Sol 新会话仅在首个模型请求失败（尚未调用工具或给出答复）时，只根据 Codex 的 `codexErrorInfo` 白名单决定改派；执行中途出现的拦截与拒绝照常上报，不自动改派。白名单覆盖模型不可用、限流、服务过载、额度用尽及 `*Policy` 结构化安全拦截（`cyberPolicy`、`bioPolicy`、`policyCapacityUnavailable`、`misalignmentPolicyViolation`）。仅有 HTTP 429 或错误文本、错误码未知以及业务失败时，保留原终态并上报派单会话。结构化错误码与 HTTP 429 同时出现时，以结构化错误码为准。
 
 同一任务最多自动改派 Astra 一次，沿用原授权和任务说明。审计按容量（`capacity`）、模型（`model`）、额度（`quota`）或安全拦截（`policy`）记录原因，并保留 Sol 与 Astra 两边原错误码及两个运行编号。Codex、Astra 或全局停用时保留 Sol 的失败。Astra 接手后若再遭遇拒绝，以失败结束，不再换模型，并向派单会话信箱报告运行编号和服务端提供的拒绝码。
 
