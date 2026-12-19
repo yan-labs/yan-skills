@@ -133,6 +133,11 @@ export async function acquireToolsShareBrowserLocks(session, tool, options = {})
 
 const BLOCKED_PAGE = /(?:登录|登入|login|session|会话).{0,20}(?:过期|失效|无效|expired|invalid)|(?:冻结|封禁|冷却|cooldown|frozen|temporarily blocked|too many requests|请求过于频繁)/i;
 
+export function toolsShareDashboardNeedsLogin({ path = '', title = '', text = '', hasCard = false, hasPassword = false } = {}) {
+  if (hasPassword || /(?:^|\/)(?:login|signin|sign-in)(?:\/|$)/i.test(path)) return true;
+  return !hasCard && /登录.{0,12}(?:过期|失效)|请(?:先|重新)登录|没有账号|去注册|(?:login|session).{0,12}expired|sign in again/i.test(`${title}\n${text}`);
+}
+
 /** 返回可公开的原因，不返回页面正文，避免错误日志夹带会话信息。 */
 export function toolsShareBlockReason({ url = '', title = '', bodyText = '' } = {}) {
   let host = '';
@@ -368,29 +373,42 @@ async function launchToolInner({
     }
   }
 
-  // 面板是 Angular SPA，首屏经常要 20-40 秒才渲染，期间 body.innerText 是空白。
-  // **空白页和「未登录」在这里长得一模一样**，而下面的 loggedIn 判据（没有卡片 = 未登录）
-  // 会把前者读成后者，抛出一条「请手动登录」——于是人跑去看，发现明明是登录着的。
-  // 2026-08-21 实测：连抛两次，reload 一次之后面板正常显示订阅到期 2027-02-21。
-  // 所以先轮询等「渲染完成」，只有渲染完了才允许判断登录态。
+  // 空白首屏可以重新载入。登录页留在原地，给 Chrome 已有的自动续登一次机会。
   const readPanel = () => evalPage(`(() => {
-    const text = (document.body?.innerText || '').replace(/\\s+/g, ' ');
-    return JSON.stringify({ len: text.trim().length, hasCard: /打开/.test(text), text: text.slice(0, 200) });
+    const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+    return JSON.stringify({
+      len: text.length,
+      hasCard: [...document.querySelectorAll('button')].some(b => b.innerText.trim() === '打开'),
+      path: location.pathname,
+      title: document.title,
+      text: text.slice(0, 500),
+      hasPassword: [...document.querySelectorAll('input[type=password]')].some(input => input.getClientRects().length > 0),
+    });
   })()`);
+  const stopForDashboardAuth = async () => {
+    await opencli(['browser', session, 'close'], { env, timeoutMs: 30_000 }).catch(() => {});
+    const error = new Error('Tools Share dashboard login expired or is unavailable in this Chrome profile. Automatic session recovery did not complete. Contact the dispatch owner to restore the shared browser session.');
+    error.code = 'TOOLS_SHARE_DASHBOARD_AUTH_REQUIRED';
+    throw error;
+  };
   {
     const deadline = Date.now() + Math.max(60, Number(wait) * 4) * 1000;
     let seen = await readPanel();
-    while (!seen.hasCard && Date.now() < deadline) {
-      await evalPage(`(() => { location.reload(); return JSON.stringify({ r: 1 }); })()`).catch(() => {});
+    while (!seen.hasCard || toolsShareDashboardNeedsLogin(seen)) {
+      if (toolsShareDashboardNeedsLogin(seen)) {
+        await sleep(3_000);
+        seen = await readPanel();
+        if (toolsShareDashboardNeedsLogin(seen)) await stopForDashboardAuth();
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Tools Share dashboard did not finish rendering its tool cards.');
+      }
+      if (seen.len < 40) {
+        await evalPage(`(() => { location.reload(); return JSON.stringify({ r: 1 }); })()`).catch(() => {});
+      }
       await sleep(12_000);
       seen = await readPanel();
-    }
-    if (!seen.hasCard && seen.len < 40) {
-      throw new Error(
-        'Tools Share panel never rendered (body is blank after reloads). This is NOT a logged-out panel — '
-        + 'a logged-out one still renders text. Most likely a dead node or a slow SPA boot; '
-        + 'open the panel by hand in the owner\'s Chrome and check, or retry with a fresh --session.',
-      );
     }
   }
 
@@ -417,13 +435,7 @@ async function launchToolInner({
     });
   })()`);
 
-  if (!state.loggedIn) {
-    // 到这里页面确定已经渲染过了（上面的轮询保证），所以「没有卡片」才真的意味着未登录。
-    throw new Error(
-      `Tools Share is not logged in for this Chrome profile. Sign in manually at ${dashboardUrl} — ` +
-        'this script does not handle credentials.',
-    );
-  }
+  if (!state.loggedIn) await stopForDashboardAuth();
 
   const index = state.cards.findIndex((label) => tool.label.test(label));
   if (index === -1) {

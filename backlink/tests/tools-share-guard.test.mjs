@@ -9,6 +9,7 @@ import {
   assertToolsShareAvailable,
   captureStable,
   toolsShareBlockReason,
+  toolsShareDashboardNeedsLogin,
 } from '../scripts/lib-tools-share.mjs';
 
 test('recognizes redirect, expired session, and cooldown pages', () => {
@@ -24,6 +25,15 @@ test('recognizes redirect, expired session, and cooldown pages', () => {
     () => assertToolsShareAvailable({ bodyText: 'session expired' }),
     (error) => error.code === 'TOOLS_SHARE_BLOCKED',
   );
+});
+
+test('distinguishes a dashboard login gate from loading and authenticated cards', () => {
+  assert.equal(toolsShareDashboardNeedsLogin({ path: '/auth/login' }), true);
+  assert.equal(toolsShareDashboardNeedsLogin({ hasPassword: true, hasCard: true }), true);
+  assert.equal(toolsShareDashboardNeedsLogin({ text: '登录已过期，请重新登录' }), true);
+  assert.equal(toolsShareDashboardNeedsLogin({ text: '没有账号？去注册' }), true);
+  assert.equal(toolsShareDashboardNeedsLogin({ text: '' }), false);
+  assert.equal(toolsShareDashboardNeedsLogin({ text: '订阅到期时间', hasCard: true }), false);
 });
 
 test('every launch caller explicitly releases and semrush-report has no pre-launch eval', async () => {
