@@ -50,6 +50,98 @@ def main():
                 url = prefix + password + '@localhost:6379/db'
                 check(run(url).stdout == prefix + '<redacted:password>@localhost:6379/db',
                       'database URL password masked with authority preserved')
+    for key in ('tm_ks', 'SERVICE_KS', 'keys', 'API_KEYS', 'privateKey', 'encodingKey',
+                'corpSecret', 'appKey', 'webhookSecret', 'serperKey', 'boChaKey'):
+        for text in (key + '=' + secret, '"' + key + '": "' + secret + '"',
+                     key + ": env." + key + " ?? '" + secret + "'"):
+            check(secret not in run(text).stdout, 'additional sensitive key masked: ' + key)
+    for scheme in (*database_schemes, 'http', 'https'):
+        prefix = 'const endpoint = "' + scheme + '://fake-user:'
+        suffix = '@example.test:1234/service";'
+        result = run(prefix + 'fake:p%40ss@word' + suffix).stdout
+        check(result == prefix + '<redacted:password>' + suffix, 'embedded URL keeps username and endpoint')
+        check(run(result).stdout == result, 'embedded URL redaction idempotent')
+    yaml_cases = []
+    for key in ('SECRET', 'KEY', 'TOKEN', 'PASSWORD', 'PWD', 'HEADERS', 'AUTH', 'CREDENTIAL', 'AK', 'SK', 'TM_KS'):
+        yaml_cases.append(('  - name: "TEST_' + key + '" # synthetic\n    value: "' + secret + '"\n',
+                           '  - name: "TEST_' + key + '" # synthetic\n    value: "<redacted:env>"\n'))
+    yaml_cases.extend([
+        ("-  - name: OLD_TOKEN\n+  - name: NEW_TOKEN\n-    value: " + secret +
+         "\n+    value: '" + secret + "'",
+         "-  - name: OLD_TOKEN\n+  - name: NEW_TOKEN\n-    value: <redacted:env>\n+    value: '<redacted:env>'"),
+        ("   - name: TEST_AUTH\n-    value: " + secret + "\n+    value: " + secret,
+         "   - name: TEST_AUTH\n-    value: <redacted:env>\n+    value: <redacted:env>"),
+        ("-  - name: TEST_SK\n+  - name: TASK_MODE\n     value: " + secret,
+         "-  - name: TEST_SK\n+  - name: TASK_MODE\n     value: <redacted:env>"),
+    ])
+    for source, expected in yaml_cases:
+        check(run(source).stdout == expected, 'YAML env scalar masked with layout preserved')
+        check(run(expected).stdout == expected, 'YAML env redaction idempotent')
+    yaml_crlf = subprocess.run(['redact'], input=yaml_cases[0][0].replace('\n', '\r\n').encode(),
+                               capture_output=True, env=env)
+    check(yaml_crlf.stdout == yaml_cases[0][1].replace('\n', '\r\n').encode(), 'YAML CRLF bytes preserved')
+    ordinary_code = '\n'.join([
+        'const list = Object.keys(record);', 'const workerTasks = createTasks();', 'monkeys = 2',
+        'url = "https://example.test:8443/users/person@example.test"',
+        'url = "https://fake-user@example.test/"',
+        '["https://example.test:8443","person@example.test"]',
+        '  - name: TASK_MODE', '    value: scheduled',
+        '  - name: BREAK_ON_ERROR', '    value: false',
+        '  - name: TEST_SECRET', '    valueFrom:', '      secretKeyRef:', '        name: source',
+        '  - name: PUBLIC_LABEL', '    value: visible',
+    ])
+    check(run(ordinary_code).stdout == ordinary_code, 'ordinary code, URL and YAML preserved byte-for-byte')
+    review_cases = (
+        '-tm_ks=' + secret, '-API_KEYS=' + secret, '-keys=' + secret,
+        'config.keys = "' + secret + '"', 'config.aliyun.tm_ks = "' + secret + '"',
+        'app.aliyun.tm_ks=' + secret, "config.keys = appInfo.name + '_" + secret + "';",
+        'config.keys = `${appInfo.name}_' + secret + '`;',
+        'huoshan: { ak: "' + secret + '", sk: "' + secret + '" }',
+        'HUOSHAN_SK=' + secret, 'COS_SK=' + secret,
+        'const cfg = {"tm_ks": "' + secret + '"};',
+        'const cfg={"tm_ks":"' + secret + '"};',
+        '''SPACE_RECLAIM_VECTOR_HEADERS='{"api-key":"''' + secret + '"}\'',
+        'OTEL_RESOURCE_ATTRIBUTES="service.name=ai,token=' + secret + '"',
+        'env: PASSWORD=' + secret,
+        'cmd="myapp --password=' + secret + ' --token=' + secret + '"',
+        'const url = "https://es.test:9200/?password=' + secret + '&mode=read";',
+        'https://es.test:9200/?password=' + secret + '&mode=read',
+        'curl -H "X-Api-Key: ' + secret + '" -H "Authorization: Basic ' + secret + '"',
+        '{"type":"output","text":"password=' + secret + '"}',
+        '{"name":"SPACE_RECLAIM_DELETE_GATE_KEY","value":"' + 'ab' * 24 + '"}',
+        '{\n  "name": "SPACE_RECLAIM_DELETE_GATE_KEY",\n  "value": "' + secret + '",\n  "extra": true\n}',
+        '- { name: TEST_SECRET, value: "' + secret + '" }',
+        '- name: MY_SECRET\n  # synthetic comment\n  value: ' + secret,
+        '- name: x-api-key\n  value: ' + secret,
+    )
+    for index, source in enumerate(review_cases):
+        result = run(source)
+        check(result.returncode == 0 and secret not in result.stdout and 'ab' * 24 not in result.stdout
+              and '<redacted:' in result.stdout, f'review sensitive fixture {index + 1} masked')
+        check(run(result.stdout).stdout == result.stdout, f'review sensitive fixture {index + 1} idempotent')
+    check(run(review_cases[17]).stdout.endswith('&mode=read";'), 'query neighbors preserved')
+    check(run(review_cases[21]).stdout.endswith('"<redacted:env>"}'), 'inline env JSON structure preserved')
+    check(run(review_cases[22]).stdout.endswith('"<redacted:env>",\n  "extra": true\n}'),
+          'multiline env JSON structure preserved')
+    review_ordinary = (
+        "['https://example.test:8443','person@example.test']",
+        "{url:'https://example.test',email:'person@example.test'}",
+        '[`https://example.test:8443`,`person@example.test`]',
+        '<https://example.test:8443>,<person@example.test>',
+        'const list = Object.keys(record);', 'monkeys = 2', 'workerTasks = 3',
+        'TASK_MODE=scheduled', 'BREAK_ON_ERROR=false', 'DISK_SIZE=32', 'MASK_LEVEL=low',
+        'headers = {"Content-Type": "application/json"}',
+        '{"name": "TASK_MODE", "value": "scheduled"}',
+        r'SPACE_RECLAIM_VECTOR_HEADERS="{\"api-key\":\"' + secret + r'\"}"',
+    )
+    for index, source in enumerate(review_ordinary):
+        check(run(source).stdout == source, f'review ordinary fixture {index + 1} preserved')
+    for quote in ('', '"', "'", chr(96)):
+        for prefix in ('', '+', '-'):
+            source = prefix + quote + 'amqps://fake-user:fake@pass@example.test/v' + quote
+            expected = prefix + quote + 'amqps://fake-user:<redacted:password>@example.test/v' + quote
+            check(run(source).stdout == expected, 'URI authority credential across delimiters')
+            check(run(expected).stdout == expected, 'URI authority idempotent across delimiters')
     aws = ['AKIA' + 'FAKE000000000000', 'ASIA' + 'FAKE000000000000']
     cloud_ids = [(prefix + 'Fake0000000000000000', kind)
                  for prefix, kind in [('LTAI', 'aliyun_access_key'), ('AKID', 'tencent_secret_id')]]
@@ -161,6 +253,13 @@ def main():
               'safe-grep no match status')
         failure = subprocess.run(['safe-grep', '[', directory], capture_output=True, text=True, env=env)
         check(failure.returncode == 2 and '[' not in failure.stderr, 'safe-grep errors suppressed')
+        yaml_fixture = Path(directory) / 'env.yaml'
+        yaml_fixture.write_text('  - name: TEST_HEADERS\n    value: "' + secret + '"\n')
+        yaml_grep = subprocess.run(['safe-grep', '^    value:', str(yaml_fixture)],
+                                   capture_output=True, text=True, env=env)
+        check(yaml_grep.returncode == 0 and yaml_grep.stdout ==
+              str(yaml_fixture) + ':2:    value: "<redacted:env>"\n',
+              'safe-grep masks YAML value when the name does not match')
         print('假凭据输出示例（已脱敏）：')
         print('\n'.join(output.splitlines()[-10:]))
         print('普通配置输出（原样）：')
