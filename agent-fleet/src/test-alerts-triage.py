@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+from deploy_registration import registered_merge_branch
 
 spec = importlib.util.spec_from_file_location("alerts_triage", Path(__file__).with_name("alerts_triage.py"))
 T = importlib.util.module_from_spec(spec)
@@ -111,6 +112,9 @@ class TriageTest(unittest.TestCase):
             }))
             self.projects[product] = (project, targets)
         patches.enter_context(patch.object(T, "DEPLOY_PROJECTS", self.projects))
+        patches.enter_context(patch.object(T, "production_deploy_config", side_effect=lambda project:
+            json.loads((project / ".agent-fleet/project.json").read_text())))
+
         self.hub = FakeHub()
         self.state = T.State(self.statedir)
         self.state.data["production_enabled"] = True
@@ -1033,6 +1037,34 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(seen["args"][seen["args"].index("--auth") + 1], "deploy-prod")
         self.assertEqual(seen["args"][seen["args"].index("--deploy-target") + 1], "apily-prod")
         self.assertEqual(seen["args"][seen["args"].index("--project") + 1], str(self.projects["apily"][0]))
+
+    def test_production_preview_reports_repo_branches_and_default(self):
+        self.hub.add_issue(565, product="buildin", env="prod")
+        registration = {
+            "tier": "prod",
+            "mergeBranchesByRepo": {
+                "next-space/fe-api": "buildin",
+                "next-space/k8s-deploy": "master-oversea",
+            },
+            "mergeBranch": "main",
+        }
+        self.assertEqual(registered_merge_branch(registration, "prod", "next-space/fe-api"), "buildin")
+        self.assertEqual(registered_merge_branch(registration, "prod", "next-space/k8s-deploy"), "master-oversea")
+        self.assertEqual(registered_merge_branch(registration, "prod", "next-space/website"), "main")
+        self.assertIsNone(registered_merge_branch(registration, "test", "next-space/fe-api"))
+
+        with patch.object(T, "production_deploy_config", return_value={"deployTargets": {"bin-prod": registration}}):
+            out = self.go(565, dry_run=True)
+            self.assertEqual(out["deploy_target"], "bin-prod")
+            self.assertEqual(out["merge_branches_by_repo"], registration["mergeBranchesByRepo"])
+            self.assertEqual(out["merge_branch"], "main")
+        self.assertFalse(self.dispatched)
+
+        del registration["mergeBranch"]
+        self.assertIsNone(registered_merge_branch(registration, "prod", "next-space/website"))
+        registration["mergeBranchesByRepo"]["next-space/fe-api"] = "test-oversea"
+        with self.assertRaises(ValueError):
+            registered_merge_branch(registration, "prod", "next-space/fe-api")
 
     def test_unregistered_targets_and_untrusted_issue_never_dispatch(self):
         self.hub.add_issue(570, product="flowus", env="staging")
