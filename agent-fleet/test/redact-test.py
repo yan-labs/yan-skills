@@ -91,6 +91,57 @@ def main():
         '  - name: PUBLIC_LABEL', '    value: visible',
     ])
     check(run(ordinary_code).stdout == ordinary_code, 'ordinary code, URL and YAML preserved byte-for-byte')
+    review_cases = (
+        '-tm_ks=' + secret, '-API_KEYS=' + secret, '-keys=' + secret,
+        'config.keys = "' + secret + '"', 'config.aliyun.tm_ks = "' + secret + '"',
+        'app.aliyun.tm_ks=' + secret, "config.keys = appInfo.name + '_" + secret + "';",
+        'config.keys = `${appInfo.name}_' + secret + '`;',
+        'huoshan: { ak: "' + secret + '", sk: "' + secret + '" }',
+        'HUOSHAN_SK=' + secret, 'COS_SK=' + secret,
+        'const cfg = {"tm_ks": "' + secret + '"};',
+        'const cfg={"tm_ks":"' + secret + '"};',
+        '''SPACE_RECLAIM_VECTOR_HEADERS='{"api-key":"''' + secret + '"}\'',
+        'OTEL_RESOURCE_ATTRIBUTES="service.name=ai,token=' + secret + '"',
+        'env: PASSWORD=' + secret,
+        'cmd="myapp --password=' + secret + ' --token=' + secret + '"',
+        'const url = "https://es.test:9200/?password=' + secret + '&mode=read";',
+        'https://es.test:9200/?password=' + secret + '&mode=read',
+        'curl -H "X-Api-Key: ' + secret + '" -H "Authorization: Basic ' + secret + '"',
+        '{"type":"output","text":"password=' + secret + '"}',
+        '{"name":"SPACE_RECLAIM_DELETE_GATE_KEY","value":"' + 'ab' * 24 + '"}',
+        '{\n  "name": "SPACE_RECLAIM_DELETE_GATE_KEY",\n  "value": "' + secret + '",\n  "extra": true\n}',
+        '- { name: TEST_SECRET, value: "' + secret + '" }',
+        '- name: MY_SECRET\n  # synthetic comment\n  value: ' + secret,
+        '- name: x-api-key\n  value: ' + secret,
+    )
+    for index, source in enumerate(review_cases):
+        result = run(source)
+        check(result.returncode == 0 and secret not in result.stdout and 'ab' * 24 not in result.stdout
+              and '<redacted:' in result.stdout, f'review sensitive fixture {index + 1} masked')
+        check(run(result.stdout).stdout == result.stdout, f'review sensitive fixture {index + 1} idempotent')
+    check(run(review_cases[17]).stdout.endswith('&mode=read";'), 'query neighbors preserved')
+    check(run(review_cases[21]).stdout.endswith('"<redacted:env>"}'), 'inline env JSON structure preserved')
+    check(run(review_cases[22]).stdout.endswith('"<redacted:env>",\n  "extra": true\n}'),
+          'multiline env JSON structure preserved')
+    review_ordinary = (
+        "['https://example.test:8443','person@example.test']",
+        "{url:'https://example.test',email:'person@example.test'}",
+        '[`https://example.test:8443`,`person@example.test`]',
+        '<https://example.test:8443>,<person@example.test>',
+        'const list = Object.keys(record);', 'monkeys = 2', 'workerTasks = 3',
+        'TASK_MODE=scheduled', 'BREAK_ON_ERROR=false', 'DISK_SIZE=32', 'MASK_LEVEL=low',
+        'headers = {"Content-Type": "application/json"}',
+        '{"name": "TASK_MODE", "value": "scheduled"}',
+        r'SPACE_RECLAIM_VECTOR_HEADERS="{\"api-key\":\"' + secret + r'\"}"',
+    )
+    for index, source in enumerate(review_ordinary):
+        check(run(source).stdout == source, f'review ordinary fixture {index + 1} preserved')
+    for quote in ('', '"', "'", chr(96)):
+        for prefix in ('', '+', '-'):
+            source = prefix + quote + 'amqps://fake-user:fake@pass@example.test/v' + quote
+            expected = prefix + quote + 'amqps://fake-user:<redacted:password>@example.test/v' + quote
+            check(run(source).stdout == expected, 'URI authority credential across delimiters')
+            check(run(expected).stdout == expected, 'URI authority idempotent across delimiters')
     aws = ['AKIA' + 'FAKE000000000000', 'ASIA' + 'FAKE000000000000']
     cloud_ids = [(prefix + 'Fake0000000000000000', kind)
                  for prefix, kind in [('LTAI', 'aliyun_access_key'), ('AKID', 'tencent_secret_id')]]

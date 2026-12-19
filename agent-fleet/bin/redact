@@ -6,21 +6,33 @@ import subprocess
 import sys
 
 SENSITIVE = re.compile(
-    r'password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|encoding_?key|'
-    r'app_?key|serper_?key|bo_?cha_?key|credential|auth|requirepass|redis[_.-]?pass$', re.I)
-SHORT_KEY = re.compile(r'(?:[a-z0-9_]*_(?:ks|keys)|keys)$', re.I)
-FALLBACK = re.compile(r'''(?P<prefix>(?<![\w])(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*[^\r\n,;]+?[ \t]*(?:\?\?|\|\|)[ \t]*)(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')''', re.I)
-ASSIGNMENT = re.compile(
-    r'''(?P<prefix>(?<![\w])(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*)'''
-    r'''(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|Bearer[ \t]+[^\s,;}]+|[^\s,;}]+)''', re.I)
-# Keep the final @ as the authority separator even when an unescaped @ occurs
-# in a password. Stop extra segments at string delimiters.
+    r'password|passwd|pwd|secret|token|(?:api|access|private|encoding|app|serper|bo[_-]?cha)[_-]?key|'
+    r'credential|auth|requirepass|redis[_.-]?pass$', re.I)
+SHORT_KEY = re.compile(r'(?:^|[._-])(?:ks|keys|sk|ak)$', re.I)
+QUOTES = "\"'`"
+QUOTED_SCALAR = r'''"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`'''
+KEY = r'''(?<!\w)(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*'''
+SCALAR = QUOTED_SCALAR + r'''|(?:Bearer|Basic)[ \t]+[^\s,;"'`}]+|(?![{\[])[^\s,;"'`}]+'''
+FALLBACK = re.compile(
+    r'(?P<prefix>' + KEY + r'[^\r\n,;]+?[ \t]*(?:\?\?|\|\||\+)[ \t]*)(?P<value>' + QUOTED_SCALAR + ')',
+    re.I)
+ASSIGNMENT = re.compile(r'(?P<prefix>' + KEY + r')(?P<value>' + SCALAR + ')', re.I)
+QUERY_PASSWORD = re.compile(
+    r'''(?P<prefix>[?&](?P<key>[\w.-]+)=)(?P<value>[^\s&#"'`<>]+)''', re.I)
+# Use the final @ in the authority for an unescaped @ in a password.
 URL_AUTH = re.compile(
-    r'(\b(?:rediss?|amqps?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|https?)://[^\s/@:]*:)'
-    r'''[^\s/@"]*(?:@[^\s/@"'<>]*)*@''', re.I)
-YAML_NAME = re.compile(r'''^([ ]*-[ ]+)name:[ \t]*(["']?)([A-Z0-9_]+)\2[ \t]*(?:#.*)?$''', re.I)
-YAML_SENSITIVE = re.compile(r'SECRET|KEY|TOKEN|PASS|PWD|HEADERS|AUTH|CRED|(?:^|_)(?:AK|SK)(?:_|$)|_KS$', re.I)
-YAML_VALUE = re.compile(r'^([ ]*)(value:[ \t]*)([^ \t#].*)$', re.I)
+    r'''(\b(?:rediss?|amqps?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|https?)://[^\s/@:"'<>`]*:)'''
+    r'''[^\s/@"'<>`]*(?:@[^\s/@"'<>`]*)*@''', re.I)
+ENV_NAME = r'''(?P<quote>["']?)(?P<name>[A-Z0-9_.-]+)(?P=quote)'''
+YAML_NAME = re.compile(
+    r'^(?P<indent> *- +)name:[ \t]*' + ENV_NAME + r'[ \t]*(?:#.*)?$', re.I)
+JSON_NAME = re.compile(r'^(?P<indent> *)"name":[ \t]*' + ENV_NAME + r'[ \t]*,$', re.I)
+ENV_SENSITIVE = re.compile(r'SECRET|KEY|TOKEN|PASS|PWD|HEADERS|AUTH|CRED|(?:^|[_.-])(?:AK|SK)(?:[_.-]|$)|[_.-]KS$', re.I)
+ENV_VALUE = re.compile(
+    r'''^( *)(?P<field>value|"value"):[ \t]*(?P<value>''' + SCALAR + r''')''', re.I)
+INLINE_ENV = re.compile(
+    r'''(?P<prefix>\{\s*["']?name["']?[ \t]*:[ \t]*''' + ENV_NAME
+    + r'''[ \t]*,[ \t]*["']?value["']?[ \t]*:[ \t]*)(?P<value>''' + SCALAR + r')', re.I)
 CLOUD_KEY = re.compile(
     r'(?:(?<![\w])|(?<=%[0-9A-Fa-f]{2}))'
     r'(?:(?P<aws>AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16})|'
@@ -45,24 +57,50 @@ PEM_END = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 
 
 def sensitive_key(key):
-    return SENSITIVE.search(key) or SHORT_KEY.fullmatch(key.strip("\"'"))
+    bare = key.strip(QUOTES)
+    match = SENSITIVE.search(bare) or SHORT_KEY.search(bare)
+    return match[0].lstrip('._-').lower() if match else None
 
 
-def assignment(match):
+def masked_value(value, kind):
+    quote = value[0] if value[0] in QUOTES else ''
+    return quote + '<redacted:' + kind + '>' + quote
+
+
+def assignment(match, depth=0):
     key, value = match['key'], match['value']
     kind = sensitive_key(key)
-    if not kind or value.lstrip("\"'").startswith('<redacted:'):
-        return match[0]
-    quote = value[0] if value[0] in "\"'" else ''
-    return match['prefix'] + quote + '<redacted:' + kind[0].lower() + '>' + quote
+    if kind:
+        if value.lstrip(QUOTES).startswith('<redacted:'):
+            return match[0]
+        return match['prefix'] + masked_value(value, kind)
+    # Descend through ordinary wrappers like text="password=..." without
+    # treating escaped serialization as literal assignment syntax.
+    if depth < 4 and (':' in value or '=' in value) and not any(
+            '\\' + quote in value for quote in QUOTES):
+        quoted = value[0] in QUOTES and value[-1] == value[0]
+        nested = ASSIGNMENT.sub(lambda child: assignment(child, depth + 1),
+                                value[1:-1] if quoted else value)
+        return match['prefix'] + (value[0] + nested + value[-1] if quoted else nested)
+    return match[0]
 
 
 def fallback(match):
     kind = sensitive_key(match['key'])
     if not kind:
         return match[0]
-    quote = match['value'][0]
-    return match['prefix'] + quote + '<redacted:' + kind[0].lower() + '>' + quote
+    return match['prefix'] + masked_value(match['value'], kind)
+
+
+def query_value(match):
+    kind = sensitive_key(match['key'])
+    return match['prefix'] + masked_value(match['value'], kind) if kind else match[0]
+
+
+def inline_env_value(match):
+    if ENV_SENSITIVE.search(match['name']):
+        return match['prefix'] + masked_value(match['value'], 'env')
+    return match[0]
 
 
 def redis_value(match, kind='password'):
@@ -114,14 +152,19 @@ def redact_yaml_env(lines):
 
         masked = line
         for side, content, offset in views:
-            name = YAML_NAME.fullmatch(content)
-            value = YAML_VALUE.fullmatch(content)
-            if value and pending[side] == len(value[1]):
-                scalar = value[3]
-                quote = scalar[0] if scalar[0] in "\"'" else ''
-                masked = (body[:offset + value.start(3)] + quote + '<redacted:env>' + quote
-                          + line[len(body):])
-            pending[side] = len(name[1]) if name and YAML_SENSITIVE.search(name[3]) else None
+            if content.lstrip().startswith('#'):
+                continue
+            yaml_name = YAML_NAME.fullmatch(content)
+            name = yaml_name or JSON_NAME.fullmatch(content)
+            value = ENV_VALUE.match(content)
+            if value and pending[side] == (len(value[1]), value['field'] == '"value"'):
+                start = offset + value.start('value')
+                end = offset + value.end('value')
+                if value['field'] == 'value':
+                    end = len(body)
+                masked = body[:start] + masked_value(value['value'], 'env') + body[end:] + line[len(body):]
+            pending[side] = ((len(name['indent']), not yaml_name)
+                             if name and ENV_SENSITIVE.search(name['name']) else None)
         yield masked
 
 
@@ -138,6 +181,11 @@ def redact_patterns(lines):
         line = CLOUD_KEY.sub(lambda m: '<redacted:' + {'aws': 'aws_access_key',
                                   'aliyun': 'aliyun_access_key',
                                   'tencent': 'tencent_secret_id'}[m.lastgroup] + '>', line)
+        line = URL_AUTH.sub(r'\1<redacted:password>@', line)
+        if '?' in line or '&' in line:
+            line = QUERY_PASSWORD.sub(query_value, line)
+        if '{' in line and 'name' in line.lower():
+            line = INLINE_ENV.sub(inline_env_value, line)
         line = FALLBACK.sub(fallback, line)
         line = ASSIGNMENT.sub(assignment, line)
         line = REDIS_DIRECTIVE.sub(redis_value, line)
@@ -146,7 +194,6 @@ def redact_patterns(lines):
         line = REDIS_AUTH_CMD.sub(redis_auth_cmd, line)
         if REDIS_CLI_LINE.search(line):
             line = REDIS_CLI_PASS.sub(redis_value, line)
-        line = URL_AUTH.sub(r'\1<redacted:password>@', line)
         line = BEARER.sub(r'\1<redacted:bearer>', line)
         line = JWT.sub('<redacted:jwt>', line)
         yield RANDOM.sub(random_secret, line)
