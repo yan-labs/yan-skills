@@ -19,9 +19,11 @@ const LOST = '会话已丢失，需 start 重新开始（临时聊天内容无�
 const webFor = session => ({ session, opened: true, keepAlive: true });
 let activeWeb;
 function sessions() {
-  const result = oc(['browser', 'sessions', '-f', 'json']);
+  const result = oc(['browser', 'sessions']);
   if (result.status !== 0) throw new Error(result.stderr || result.stdout);
-  return JSON.parse(result.stdout);
+  const { ok, data } = JSON.parse(result.stdout);
+  if (ok !== true || !Array.isArray(data)) throw new Error('OpenCLI 未返回有效的浏览器会话列表。');
+  return data;
 }
 function readMeta(web) {
   const result = browserCommand(web, ['eval', `sessionStorage.getItem(${JSON.stringify(KEY)})`]);
