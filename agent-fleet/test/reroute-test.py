@@ -87,7 +87,7 @@ class QueueReroute(unittest.TestCase):
             self.assertIn('达到在途上限（1/1）', guarded['skipped'][-1])
             self.assertEqual(reroute.read(self.runs / 'run1.queue.json')['state'], 'queued')
 
-    def test_old_supervisor_entrypoint_uses_current_guard_after_cutover(self):
+    def test_old_supervisor_entrypoint_uses_guard_before_and_after_cutover(self):
         deploy = runpy.run_path(str(root.parent / 'bin/fleet-deploy'))['bridge_queued_supervisors']
         runtime = Path(self.temp.name) / 'runtime'
         old, new = '1' * 12, '2' * 12
@@ -97,19 +97,21 @@ class QueueReroute(unittest.TestCase):
         for version in (old, new):
             (runtime / version / '.fleet-release').write_text(version)
         old_entry = old_src / 'reroute.py'
-        old_entry.write_text('print('{"candidate":{"name":"gemini"}}')\n')
+        old_entry.write_text('print(\'{"candidate":{"name":"gemini"}}\')\n')
         (runtime / 'current').symlink_to(old)
         with patch.dict(deploy.__globals__, {'RUNTIME': runtime}):
             deploy(new)
-        (runtime / 'current').unlink()
-        (runtime / 'current').symlink_to(new)
         with patch.dict(os.environ, {'FLEET_AGY_MAX_INFLIGHT': '1'}):
             cmd = [sys.executable, str(old_entry), 'decide', 'run1']
             self.assertEqual(json.loads(subprocess.check_output(cmd))['candidate']['name'], 'gemini')
             self.queue('full-agy', 'agy', 'running')
-            decision = json.loads(subprocess.check_output(cmd))
-            self.assertIsNone(decision['candidate'])
-            self.assertEqual(reroute.read(self.runs / 'run1.queue.json')['state'], 'queued')
+            for current in (old, new):
+                with self.subTest(current=current):
+                    (runtime / 'current').unlink()
+                    (runtime / 'current').symlink_to(current)
+                    decision = json.loads(subprocess.check_output(cmd))
+                    self.assertIsNone(decision['candidate'])
+                    self.assertEqual(reroute.read(self.runs / 'run1.queue.json')['state'], 'queued')
 
     def test_session_refresh_before_reroute(self):
         self.set_order(codex='正常', **{'全局': '正常'})

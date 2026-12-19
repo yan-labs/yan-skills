@@ -282,13 +282,7 @@ def confirm_target(run_id, name):
     """Re-read capacity after selection, immediately before the source can stop."""
     if not re.fullmatch(r'[\w-]+', run_id) or name not in routing.CANDIDATES:
         return False, '改派目标无效'
-    root = runs_root()
-    row = read(root / f'{run_id}.queue.json')
-    if not row or row.get('state') != 'queued' or (root / f'{run_id}.stop').exists():
-        return False, '原任务已离开队列'
-    counts = executor_caps.inflight_counts(executor_caps.live_queue_rows(root), exclude_run_id=run_id)
-    ok, reason = target_has_space(name, counts)
-    if ok and routing.CANDIDATES[name]['to'] == 'claude':
+    if routing.CANDIDATES[name]['to'] == 'claude':
         binary = Path(__file__).resolve().parent.parent / 'bin' / 'fleet'
         try:
             ready = subprocess.run([binary, 'claude-sub-ready'], timeout=12,
@@ -297,7 +291,12 @@ def confirm_target(run_id, name):
             ready = False
         if not ready:
             return False, 'Claude 订阅就绪探测未通过'
-    return ok, reason
+    root = runs_root()
+    row = read(root / f'{run_id}.queue.json')
+    if not row or row.get('state') != 'queued' or (root / f'{run_id}.stop').exists():
+        return False, '原任务已离开队列'
+    counts = executor_caps.inflight_counts(executor_caps.live_queue_rows(root), exclude_run_id=run_id)
+    return target_has_space(name, counts)
 
 
 def guarded_decision(run_id):
