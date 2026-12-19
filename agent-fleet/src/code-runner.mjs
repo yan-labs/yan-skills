@@ -30,7 +30,7 @@ import { SCOPE_LOCK } from './scope.mjs';
 import { fleetEvent, FLEET_EVENTS } from './timeline.mjs';
 import {
   IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyMachineError, classifyRunnerErrorChannel, isTransientNetworkFailure,
-  makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
+  codexErrorInfoValues, makeFailureSignal, NETWORK_RETRY_CONTINUE_PROMPT, networkRetryDelays,
 } from './failure-signal.mjs';
 
 const REVIEW_REFERENCE = fileURLToPath(new URL('../skill/references/codex-coding.md', import.meta.url));
@@ -224,6 +224,11 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   if (!process.env.FLEET_DETACHED_RUN_ID) writeFileSync(logPath, '');
   let stderr = '', turnStderr = '', activeChild, closed, rpc, turnId, completed, turnFinished, stopping = false;
   let lastCodexQuota = null, lastFatalError = null, lastReconnectError = null;
+  const fatalErrors = [];
+  const recordFatalError = (message, errorObject, httpStatus) => {
+    lastFatalError = { message, errorObject, httpStatus };
+    fatalErrors.push(lastFatalError);
+  };
   const isReconnectNotice = msg => /^\s*(?:\[[^\]]+\]\s*)?reconnecting\b/i.test(String(msg || '').trim());
   let yielding = false;
   const slot = process.env.FLEET_SLOT_RUN_ID ? queueRecord(process.env.FLEET_SLOT_RUN_ID) : null;
@@ -846,6 +851,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     turnUsedTool = false;
     turnStderr = '';
     lastFatalError = null;
+    fatalErrors.length = 0;
     lastReconnectError = null;
     try { turnReport = reportPath ? readFileSync(resolve(workdir, reportPath), 'utf8') : ''; }
     catch { turnReport = ''; }
@@ -1093,7 +1099,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             if (params.willRetry === true || isReconnectNotice(msg)) {
               if (msg) lastReconnectError = { message: msg, errorObject: errObj, httpStatus: errStatus };
             } else if (msg || errObj) {
-              lastFatalError = { message: msg, errorObject: errObj, httpStatus: errStatus };
+              recordFatalError(msg, errObj, errStatus);
               process.send?.({ unsafeToResume: true });
             }
           }
@@ -1573,11 +1579,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
                 resumeDiagnostic += '\n' + msg;
                 if (msg || errObj) {
                   process.send?.({ unsafeToResume: true });
-                  lastFatalError = {
-                    message: msg,
-                    errorObject: errObj,
-                    httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
-                  };
+                  recordFatalError(msg, errObj, errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode);
                 }
               } else if (event.type === 'error') {
                 const errObj = event.error && typeof event.error === 'object' ? event.error : undefined;
@@ -1590,11 +1592,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
                     httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
                   };
                 } else if (msg || errObj) {
-                  lastFatalError = {
-                    message: msg,
-                    errorObject: errObj,
-                    httpStatus: errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode,
-                  };
+                  recordFatalError(msg, errObj, errObj?.httpStatusCode ?? errObj?.status ?? errObj?.statusCode);
                 }
               } else if (event.item?.type === 'error') {
                 // Codex exec 的 item.type='error'（ErrorItem）属于非致命告警/提示，仅记入续接诊断，不覆盖 lastFatalError。
@@ -1817,7 +1815,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     // 优先级与 agy 一致：先看 completed.error，其次看最后一条致命错误事件，绝不把已恢复的重连拼进来。
     const completedErr = completed?.error;
     const completedChannel = [completedErr?.message, completedErr?.additionalDetails].filter(Boolean).join('\n');
-    if (completedErr && (completedChannel || completedErr.code || completedErr.type || completedErr.httpStatusCode)) {
+    if (completedErr && (completedChannel || completedErr.code || completedErr.type ||
+        completedErr.httpStatusCode || codexErrorInfoValues(completedErr).length)) {
       failureSignal = classifyRunnerErrorChannel({
         source: 'code-runner',
         errorChannel: completedChannel,
@@ -1854,6 +1853,26 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         errorInstance: outcome.error,
         codexQuota: lastCodexQuota,
       });
+    }
+    // A second fatal diagnostic can veto a capacity handoff.
+    const diagnostics = [
+      ...fatalErrors.map(({ message, ...fields }) => ({ ...fields, errorChannel: message })),
+      { errorChannel: turnStderr },
+      { errorObject: outcome.error?.rpcError, errorChannel: outcome.error?.message },
+    ];
+    const signals = diagnostics.map(diagnostic => classifyRunnerErrorChannel({ source: 'code-runner', ...diagnostic }));
+    const refusal = [failureSignal, ...signals].find(signal => signal.code === 'refusal');
+    if (refusal) failureSignal = refusal;
+    else if (failureSignal.codexAvailability) {
+      const auth = signals.find(signal => signal.code === 'auth');
+      if (auth) failureSignal = auth;
+      else if (metadata.numTurns > 1 || result.trim() ||
+          diagnostics.some(({ errorChannel, errorObject }) =>
+            hasRefusalOrAuthEvidence(errorChannel, errorObject) ||
+            codexErrorInfoValues(errorObject).some(info => info !== failureSignal.codexErrorCode))) {
+        delete failureSignal.codexAvailability;
+        delete failureSignal.codexErrorCode;
+      }
     }
   } else if (!result.trim()) {
     failureSignal = makeFailureSignal({ code: 'empty-result', raw: 'Codex 没有写出结果', source: 'code-runner' });

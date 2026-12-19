@@ -12,7 +12,9 @@
 
 调遣令见 `~/.agent-fleet/dispatch-order.md`。显式档位优先，`FLEET_CODEX_EFFORT=high` 可把默认档切回高档。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
 
-Fleet 保留 Sol 失败的原终态，并按现有流程上报派单会话。
+`fleet-go` 派发的 Sol 新会话在首个模型请求失败且尚未调用工具或给出答复时，只根据 Codex 的 `codexErrorInfo` 白名单决定改派。白名单覆盖模型不可用、限流、服务过载和额度用尽。仅有 HTTP 429 或错误文本、错误码未知、命中安全策略以及业务失败时，保留原终态并上报派单会话。结构化错误码与 HTTP 429 同时出现时，以结构化错误码为准。
+
+同一任务最多自动改派 Astra 一次，沿用原授权和任务说明。审计包含改派原因、Codex 原错误码与两个运行编号。Codex、Astra 或全局停用时保留 Sol 的失败，接手的 Astra 运行结束后按实际结果上报。
 
 Fleet 启动的 Codex 默认关闭个人记忆注入和回写。明确需要沿用个人记忆的单可设 `FLEET_CODEX_MEMORIES=1`，由 Codex 本机配置决定是否启用。
 

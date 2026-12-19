@@ -67,6 +67,10 @@ export async function admitTask(rec, register, { autoSource } = {}) {
     if (rec.dispatchAttempt && rec.briefPath) {
       const meta = read(rec.briefPath.replace(/\.md$/, '.json'));
       if (meta?.attemptId !== rec.dispatchAttempt || meta?.task_id !== rec.taskId) throw new Error('派单元数据已经变化');
+      if (meta.to === 'gpt' && meta.tier === 'sol' && !rec.resumedFrom) {
+        rec.solDispatch = true;
+      }
+      if (autoSource && meta.reroute_reason) rec.rerouteReason = meta.reroute_reason;
     }
     const rows = records(rec.taskId);
     if (rows.some(active)) throw new Error('同 taskId 已有活 run，拒绝重复启动');
@@ -76,8 +80,11 @@ export async function admitTask(rec, register, { autoSource } = {}) {
       if (isRecordedProcessAlive(state.pid, state.command)) throw new Error('同 taskId 启动预约仍活跃');
     }
     if (autoSource) {
-      if (state.stopped || state.lastRun !== autoSource || state.count !== 1 ||
-          rows.some(r => r.runId !== autoSource))
+      const source = rows.find(r => r.runId === autoSource);
+      // Earlier releases only allowed the first run to hand off. A later
+      // fresh Sol dispatch can hand off too, with one durable use per task.
+      if (state.stopped || state.lastRun !== autoSource || state.autoFallbackRun ||
+          rows.some(r => r.autoFallbackFrom) || (!source?.solDispatch && state.count !== 1))
         throw new Error('自动换线已停止或历史不唯一');
       const check = spawnSync('python3', [fileURLToPath(new URL('./auto-fallback.py', import.meta.url)), '--check', autoSource, rec.briefPath],
         { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -85,7 +92,11 @@ export async function admitTask(rec, register, { autoSource } = {}) {
     }
     // Persist the reservation before publishing running state. A failed
     // registration invalidates first-run eligibility rather than guessing.
-    if (autoSource) rec.autoFallbackFrom = autoSource;
+    if (autoSource) {
+      rec.autoFallbackFrom = autoSource;
+      state.autoFallbackRun = rec.runId;
+      state.autoFallbackSource = autoSource;
+    }
     rec.firstTaskAdmission = !state.lastRun && rows.length === 0;
     if (!rec.firstTaskAdmission) { delete rec.firstAttemptId; delete rec.firstRoute; }
     state.lastRun = rec.runId;

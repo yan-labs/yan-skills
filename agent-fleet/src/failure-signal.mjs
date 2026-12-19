@@ -342,13 +342,39 @@ const RUNNER_NETWORK_RE = /\b(?:ECONNREFUSED|ECONNRESET|ECONNABORTED|ENOTFOUND|E
 const RUNNER_CHANNEL_UNAVAILABLE_RE = /issue with the selected model|may not exist or you may not have access|does not exist or you do not have access|\bmodel_not_found\b|you do not have access to (?:this |the )?model/i;
 const RUNNER_AUTH_RE = /(?:status|http|code|error)[:(\s"']{0,6}(?:401|403)\b|unauthori[sz]ed|invalid[_ ]api[_ ]key|authentication|not logged in|login (?:required|expired)|登录失效|鉴权|failed to refresh|not scoped to a workspace|unrecognized_model|unsupported_role|API_KEY 未配置|缺少.*凭据/i;
 const RUNNER_ENV_TOOL_RE = /\b(?:ENOENT|ENOSPC|EADDRINUSE|EACCES)\b|command not found|not found in PATH|GCP workspace execution unavailable|worktree 已移除|docker daemon/i;
-const RUNNER_REFUSAL_RE = /content[_ ]policy|safety[_ ]filter|policy violation|\brefusal\b/i;
+const RUNNER_REFUSAL_RE = /content[_ -]?policy|(?:safety|content)[_ -]?filter|policy[_ -]?violation|policy-restricted capacity|flagged for possible (?:cybersecurity|biological) risk|image poisoning|inference hook explicitly denied|\brefusal\b/i;
+
+const CODEX_AVAILABILITY = new Map([
+  ['rateLimitExceeded', 'capacity'],
+  ['serverOverloaded', 'capacity'],
+  ['flexUnavailable', 'capacity'],
+  ['modelNotFound', 'channel-unavailable'],
+  ['usageLimitExceeded', 'quota'],
+  ['apiKeySpendLimitExceeded', 'quota'],
+  ['projectSpendLimitExceeded', 'quota'],
+  ['organizationSpendLimitExceeded', 'quota'],
+  ['gatewaySpendLimitExceeded', 'quota'],
+]);
+
+export function codexErrorInfoValues(errorObject) {
+  return [
+    errorObject?.codexErrorInfo, errorObject?.codex_error_info,
+    errorObject?.error?.codexErrorInfo, errorObject?.error?.codex_error_info,
+  ].filter(value => value != null);
+}
+
+function isCodexRefusal(value) {
+  return typeof value === 'string' &&
+    /policy|(?:safety|content)[_-]?filter|^(?:refusal|invalidPrompt|inferenceHookDenied|tooManyDenials)$/i.test(value);
+}
 
 // A mixed gateway error must never turn a refusal or permission failure into a reroute.
 export function hasRefusalOrAuthEvidence(message, errorObject) {
   const text = [String(message || ''), errorObject ? JSON.stringify(errorObject) : ''].join('\n');
   const machine = classifyMachineError({ errorObject });
-  return machine === 'refusal' || machine === 'auth' || RUNNER_AUTH_RE.test(text) || RUNNER_REFUSAL_RE.test(text) || /permission[_ -](?:denied|error)|forbidden|access[_ -]denied|insufficient[_ -]permissions?|not[_ -]authorized|unable to assist|cannot assist|policy[_ -](?:denied|error|blocked)|content[_ -]filter|safety[_ -](?:error|blocked)|拒绝|权限不足|无权/i.test(text);
+  return machine === 'refusal' || machine === 'auth' || codexErrorInfoValues(errorObject).some(isCodexRefusal) ||
+    Boolean(errorObject?.misalignment || errorObject?.error?.misalignment) ||
+    RUNNER_AUTH_RE.test(text) || RUNNER_REFUSAL_RE.test(text) || /permission[_ -](?:denied|error)|forbidden|access[_ -]denied|insufficient[_ -]permissions?|not[_ -]authorized|unable to assist|cannot assist|policy[_ -](?:denied|error|blocked)|content[_ -]filter|safety[_ -](?:error|blocked)|拒绝|权限不足|无权/i.test(text);
 }
 
 function extractResetFields(text, codexQuota = null) {
@@ -390,8 +416,26 @@ export function classifyRunnerErrorChannel({
   const combined = [errText, objText].filter(Boolean).join('\n');
   const raw = errText || objText || (httpStatus ? `HTTP ${httpStatus}` : '');
 
-  // 1. 优先机器字段（HTTP 状态、白名单错误码/类型、内置异常类）
   const machineCode = classifyMachineError({ httpStatus, errorObject, errCode, errorInstance });
+  if (source === 'code-runner') {
+    const infos = codexErrorInfoValues(errorObject);
+    if (machineCode === 'refusal' || infos.some(isCodexRefusal) || RUNNER_REFUSAL_RE.test(combined) ||
+        errorObject?.misalignment || errorObject?.error?.misalignment) {
+      return makeFailureSignal({ code: 'refusal', raw, source, httpStatus });
+    }
+    if (machineCode === 'auth' || infos.includes('unauthorized') ||
+        [httpStatus, errorObject?.httpStatusCode, errorObject?.error?.httpStatusCode].some(status => status === 401 || status === 403)) {
+      return makeFailureSignal({ code: 'auth', raw, source, httpStatus });
+    }
+    const [codexErrorCode] = infos;
+    const reason = CODEX_AVAILABILITY.get(codexErrorCode);
+    if (reason && infos.every(info => info === codexErrorCode) && !hasRefusalOrAuthEvidence(combined, errorObject)) {
+      const extra = reason === 'quota' ? extractResetFields(combined, codexQuota) : {};
+      return { ...makeFailureSignal({ code: reason, raw, source, httpStatus, ...extra }), codexAvailability: reason, codexErrorCode };
+    }
+  }
+
+  // 1. 优先机器字段（HTTP 状态、白名单错误码/类型、内置异常类）
   if (machineCode) {
     // 429 但错误体本身是额度耗尽（如 credit_balance_exhausted）优先归 quota
     if (machineCode === 'capacity' && RUNNER_QUOTA_RE.test(combined)) {

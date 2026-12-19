@@ -32,7 +32,7 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
 渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max`) · `--to gpt`（默认 Sol，`--astra` 或 `--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|gemini-app|jev`。
 
-Fleet 保留 Sol 失败的原终态，并按现有流程上报派单会话。
+`fleet-go` 派发的 Sol 新会话在首个请求遇到 Codex 结构化错误确认的模型、容量或额度故障时，同一任务最多自动改派 Astra 一次。安全拒绝与过滤保留原终态并上报派单会话。详见 [Codex 派单与复核](references/codex-coding.md)。
 
 agy 三段试行用 Neon（`--to gemini --model agy-neon`）调研和规划，Helium（`--to gemini --model agy-helium`）编码，Codex Sol（`--to gpt --sol`）复审。Helium 别名和原生档位名都固定使用 `gemini-helium-xhigh`。
 

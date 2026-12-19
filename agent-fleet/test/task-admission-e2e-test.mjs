@@ -22,15 +22,28 @@ else if(mode==='execute') {
     process.send({brief:{ok:false,verdict:'fail',firstRequest402:true,toolCalls:0,failureSignal:makeFailureSignal({code:'quota',source:'run-task',raw:'Payment Required',httpStatus:402})},resultText:'402'});
     process.disconnect();
   } else if(kind.startsWith('sol-')) {
+    if (process.env.TEST_DISABLE_CODEX_ON_FAILURE)
+      writeFileSync(process.env.AGENT_FLEET_ORDER_FILE,'| codex | 停用 | 用户另说 | fixture |\\n',{flag:'a'});
     const fixture={
-      'sol-model':{errorObject:{code:'model_not_found'},httpStatus:404},
-      'sol-rate':{errorChannel:'unexpected status 429'},
-      'sol-quota':{errorObject:{code:'insufficient_quota'},httpStatus:429},
-      'sol-refusal':{errorObject:{code:'content_filter'},httpStatus:429},
+      'sol-model':{errorObject:{codexErrorInfo:'modelNotFound'}},
+      'sol-rate':{errorObject:{codexErrorInfo:'rateLimitExceeded'}},
+      'sol-overload':{errorObject:{codexErrorInfo:'serverOverloaded'}},
+      'sol-quota':{errorObject:{codexErrorInfo:'usageLimitExceeded'},httpStatus:429},
+      'sol-refusal':{errorObject:{codexErrorInfo:'cyberPolicy'},httpStatus:429},
+      'sol-policy-capacity':{errorObject:{codexErrorInfo:'policyCapacityUnavailable'},httpStatus:429},
       'sol-policy':{errorChannel:'HTTP 429: blocked by safety filter'},
+      'sol-unknown':{errorObject:{codexErrorInfo:'futureProviderError'},httpStatus:429},
+      'sol-bare429':{httpStatus:429},
+      'sol-auth':{errorObject:{codexErrorInfo:'modelNotFound'},httpStatus:403},
+      'sol-business':{errorChannel:'test suite failed'},
+      'sol-worked':{errorObject:{codexErrorInfo:'modelNotFound'}},
     }[kind];
     const failureSignal=classifyRunnerErrorChannel({source:'code-runner',...fixture});
     process.send({codexMetadata:{family:'sol',failureSignal}});
+    process.send({brief:{ok:false,verdict:'fail',toolCalls:kind==='sol-worked'?1:0,failureSignal},resultText:kind});
+    process.disconnect();
+  } else if(kind==='astra-refusal') {
+    const failureSignal=classifyRunnerErrorChannel({source:'code-runner',errorObject:{codexErrorInfo:'cyberPolicy'}});
     process.send({brief:{ok:false,verdict:'fail',toolCalls:0,failureSignal},resultText:kind});
     process.disconnect();
   } else if(kind==='hold') {
@@ -187,6 +200,7 @@ case "$1" in
  copy|code)
   kind=ok
   case " $* " in *" --model apily-neon "*) kind=402;; *" --sol "*) kind="$TEST_PROVIDER_FAULT";; esac
+  if [ "$kind" = ok ] && [ "$TEST_ASTRA_REFUSAL" = 1 ]; then kind=astra-refusal; fi
   exec "$TEST_NODE" "$TEST_CLI" wait "$2" "$kind" fixture;;
  *) exit 3;;
 esac
@@ -202,10 +216,22 @@ esac
   assert.equal(rows.filter(r=>r.autoFallbackFrom).length,1);
   console.log('PASS real fleet-go new -> genuine relaunch -> successor worker with same taskId, new attemptId');
 
-  for (const fault of ['model', 'rate', 'quota', 'refusal', 'policy']) {
-    const test = scenario('sol-' + fault, { TEST_PROVIDER_FAULT: 'sol-' + fault });
+  const cases = [
+    ['model', 'modelNotFound'], ['rate', 'rateLimitExceeded'], ['quota', 'usageLimitExceeded'],
+    ['overload', 'serverOverloaded', undefined, true],
+    ['refusal'], ['policy-capacity'], ['policy'], ['unknown'], ['bare429'], ['auth'], ['business'], ['worked'],
+    ['model', null, 'astra'], ['rate', null, 'codex'],
+  ];
+  await Promise.all(cases.map(async ([fault, originalCode, disabled, astraRefusal]) => {
+    const test = scenario('sol-' + (disabled || fault), {
+      TEST_PROVIDER_FAULT: 'sol-' + fault,
+      TEST_ASTRA_REFUSAL: astraRefusal ? '1' : '0',
+      ...(disabled === 'codex' ? { TEST_DISABLE_CODEX_ON_FAILURE: '1' } : {}),
+    });
     const home = join(test.dir,'home');
     mkdirSync(join(home,'.agent-fleet','runs'),{recursive:true});
+    if (disabled === 'astra') writeFileSync(test.orders, readFileSync(test.orders,'utf8') +
+      '| ' + disabled + ' | 停用 | 用户另说 | fixture |\n');
     const runFleetGo = async args => {
       const p = spawn('python3',[join(src,'fleet-go.py'),...args],
         {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
@@ -214,12 +240,39 @@ esac
       return {code,out,err};
     };
     const result = await runFleetGo(['new','sol-first','--to','gpt','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint']);
-    assert.equal(result.code, 1, JSON.stringify(result));
-    assert.deepEqual(test.workers(), ['sol-' + fault], JSON.stringify(result));
-    const [source, ...successors] = test.states();
-    assert.equal(source.family, 'sol');
-    assert.equal(source.status, 'failed');
-    assert.deepEqual(successors, []);
-    console.log('PASS Sol', fault, 'preserves source failure');
-  }
+    assert.equal(result.code, originalCode && !astraRefusal ? 0 : 1, JSON.stringify(result));
+    const expectedWorkers=['sol-' + fault];
+    if (originalCode) expectedWorkers.push(astraRefusal ? 'astra-refusal' : 'ok');
+    assert.deepEqual(test.workers(), expectedWorkers, JSON.stringify(result));
+    const rows=test.states();
+    if (originalCode) {
+      assert.equal(rows.length,2);
+      const source=rows.find(row=>row.family==='sol');
+      const successor=rows.find(row=>row.autoFallbackFrom);
+      assert.equal(successor.autoFallbackFrom,source.runId);
+      assert.equal(successor.taskId,source.taskId);
+      assert.equal(successor.model,'gpt-6.3-astra');
+      const audit=JSON.parse(readFileSync(join(test.dir,'runs',source.runId+'.auto-fallback'),'utf8'));
+      assert.equal(audit.source,source.runId);
+      assert.equal(audit.target,successor.runId);
+      assert.equal(audit.reason,'capacity');
+      assert.equal(audit.codexErrorCode,originalCode);
+      assert.match(audit.rerouteReason,/Sol .+自动改派 Astra/);
+      assert.equal(successor.rerouteReason,audit.rerouteReason);
+      if (astraRefusal) {
+        assert.equal(successor.status,'failed');
+        assert.equal(successor.failureSignal.code,'refusal');
+      }
+      if (fault==='model') {
+        // Re-run the same task on Sol. The earlier Astra reservation persists.
+        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--new-session','--on','local','--local-reason','fixture']);
+        assert.equal(repeat.code,1,JSON.stringify(repeat));
+        assert.deepEqual(test.workers(),['sol-model','ok','sol-model']);
+      }
+    } else {
+      assert.equal(rows.length,1);
+      if (['refusal','policy-capacity','policy'].includes(fault)) assert.equal(rows[0].failureSignal.code,'refusal');
+    }
+    console.log('PASS Sol', fault, disabled ? disabled + ' disabled' : '', originalCode ? 'routes once to Astra with audit' : 'preserves source failure');
+  }));
 }
