@@ -30,7 +30,7 @@ class FakeHub:
         self.writes = []
 
     def add_issue(self, n, labels=(), assignees=(), state="open", comments=(), timeline=(), **kw):
-        self.issues[n] = {"number": n, "state": state, "title": "t", "body": body(**kw), "created_at": "2026-12-13T16:55:00Z",
+        self.issues[n] = {"number": n, "user": {"login": T.HUB_BOT}, "state": state, "title": "t", "body": body(**kw), "created_at": "2026-12-13T16:55:00Z",
                           "labels": [{"name": l} for l in labels], "assignees": [{"login": a} for a in assignees]}
         self.cmts[n] = list(comments)
         self.timelines[n] = list(timeline)
@@ -98,6 +98,15 @@ class TriageTest(unittest.TestCase):
         patches.enter_context(patch.object(T, "live_claim_runs", side_effect=lambda: [
             run for run in T.read_runs() if run["status"] in {"running", "parked", "queued", "waiting"}
         ]))
+        self.projects = {}
+        for product, (_, targets) in T.DEPLOY_PROJECTS.items():
+            project = base / product
+            (project / ".agent-fleet").mkdir(parents=True)
+            (project / ".agent-fleet/project.json").write_text(json.dumps({
+                "deployTargets": {target: {"tier": env} for env, target in targets.items()}
+            }))
+            self.projects[product] = (project, targets)
+        patches.enter_context(patch.object(T, "DEPLOY_PROJECTS", self.projects))
         self.hub = FakeHub()
         self.state = T.State(self.statedir)
         self.dispatched = []
@@ -960,26 +969,25 @@ class TriageTest(unittest.TestCase):
     # auto-merge / deploy authorization upgrade ------------------
     def test_dispatch_plan_upgrades_auth_and_deploy_target_by_env_and_product(self):
         cases = [
-            ("flowus", "prod", "deploy-prod", "fu-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("flowus", "staging", "deploy-prod", "fu-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("flowus", "test", "deploy-test", "fu-test", "/Users/yan/PROJECT/fu/nextspace"),
-            ("buildin", "prod", "deploy-prod", "bin-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("buildin", "staging", "deploy-prod", "bin-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("buildin", "test", "deploy-test", "bin-test", "/Users/yan/PROJECT/fu/nextspace"),
-            ("apily", "prod", "deploy-prod", "apily-prod", "/Users/yan/PROJECT/kcsx/macmini/api-platform"),
-            ("apily", "test", "deploy-test", "apily-test", "/Users/yan/PROJECT/kcsx/macmini/api-platform"),
-            ("kollab", "prod", "deploy-prod", "kollab-prod", "/Users/yan/PROJECT/fu/kollab"),
-            ("kollab", "test", "deploy-test", "kollab-test", "/Users/yan/PROJECT/fu/kollab"),
-            ("custom-app", "prod", "deploy-prod", "custom-app-prod", str(T.NEXTSPACE)),
-            ("custom-app", "test", "deploy-test", "custom-app-test", str(T.NEXTSPACE)),
+            ("flowus", "prod", "fu-prod"),
+            ("flowus", "test", "fu-test"),
+            ("buildin", "prod", "bin-prod"),
+            ("buildin", "test", "bin-test"),
+            ("apily", "prod", "apily-prod"),
+            ("apily", "test", "apily-test"),
+            ("kollab", "prod", "kollab-prod"),
+            ("kollab", "test", "kollab-test"),
         ]
-        for idx, (product, env, want_auth, want_target, want_project) in enumerate(cases, start=500):
+        for idx, (product, env, want_target) in enumerate(cases, start=500):
             self.hub.add_issue(idx, product=product, env=env, check="CHK-%d" % idx)
             alert = T.parse_alert(self.hub.issue(idx))
-            plan = T.dispatch_plan("alert%d-chk-1200" % idx, alert)
-            self.assertEqual(plan["auth"], want_auth, (product, env))
-            self.assertEqual(plan["deploy_target"], want_target, (product, env))
-            self.assertEqual(plan["project"], want_project, (product, env))
+            registration = T.registered_deploy_target(alert)
+            plan = T.dispatch_plan("alert%d-chk-1200" % idx, alert, registration)
+            want_auth = "deploy-" + env
+            want_project = str(self.projects[product][0])
+            self.assertEqual(plan["auth"], want_auth)
+            self.assertEqual(plan["deploy_target"], want_target)
+            self.assertEqual(plan["project"], want_project)
             cmd = plan["cmd"]
             self.assertEqual(cmd[cmd.index("--auth") + 1], want_auth)
             self.assertEqual(cmd[cmd.index("--deploy-target") + 1], want_target)
@@ -988,11 +996,11 @@ class TriageTest(unittest.TestCase):
             self.assertIn("部署", cmd[cmd.index("--action") + 1])
             self.assertNotIn("local-commit", cmd)
 
-        self.assertIn("--sol", T.dispatch_plan("alert1-x", alert, 1)["cmd"])
-        alternate = T.dispatch_plan("alert1-x", alert, 2)["cmd"]
+        self.assertIn("--sol", T.dispatch_plan("alert1-x", alert, registration, 1)["cmd"])
+        alternate = T.dispatch_plan("alert1-x", alert, registration, 2)["cmd"]
         self.assertIn("claude", alternate)
         self.assertNotIn("--xhigh", alternate)
-        self.assertIn("--sol", T.dispatch_plan("alert1-x", alert, 3)["cmd"])
+        self.assertIn("--sol", T.dispatch_plan("alert1-x", alert, registration, 3)["cmd"])
 
         # Verify fleet_dispatch passes the upgraded command verbatim to run_cmd
         seen = {}
@@ -1003,14 +1011,30 @@ class TriageTest(unittest.TestCase):
         real_run = T.run_cmd
         try:
             T.run_cmd = fake_run
-            alert = T.parse_alert(self.hub.issue(506))  # apily/prod
+            alert = T.parse_alert(self.hub.issue(504))  # apily/prod
             rid = T.fleet_dispatch("alert506-chk-1200", alert, "brief-body", True, False)
         finally:
             T.run_cmd = real_run
         self.assertEqual(rid, "2026-12-16T03-30-52-249Z-detach-aabbccdd")
         self.assertEqual(seen["args"][seen["args"].index("--auth") + 1], "deploy-prod")
         self.assertEqual(seen["args"][seen["args"].index("--deploy-target") + 1], "apily-prod")
-        self.assertEqual(seen["args"][seen["args"].index("--project") + 1], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
+        self.assertEqual(seen["args"][seen["args"].index("--project") + 1], str(self.projects["apily"][0]))
+
+    def test_unregistered_targets_and_untrusted_issue_never_dispatch(self):
+        self.hub.add_issue(570, product="flowus", env="staging")
+        self.hub.add_issue(571, product="unknown", env="prod")
+        self.hub.add_issue(572, product="apily", env="prod")
+        self.hub.add_issue(573, product="flowus", env="prod")
+        self.hub.issues[573]["user"] = {"login": "contributor"}
+        (self.projects["apily"][0] / ".agent-fleet/project.json").write_text(
+            '{"deployTargets":{"apily-prod":{"tier":"test"}}}'
+        )
+        for issue in (570, 571, 572):
+            self.assertEqual(self.go(issue, force=True)["kind"], "readonly")
+            self.assertIn("精确匹配", self.hub.comments(issue)[-1]["body"])
+        self.assertEqual(self.go(573, force=True)["reason"], "not an alert-hub bot issue")
+        self.assertFalse(self.dispatched)
+        self.assertFalse(self.said)
 
     def test_alternate_subscription_unavailable_uses_fresh_codex_without_paid_fallback(self):
         self.hub.add_issue(580)
@@ -1179,7 +1203,7 @@ class TriageTest(unittest.TestCase):
         self.assertTrue(out["dry_run"])
         self.assertEqual(out["auth"], "deploy-prod")
         self.assertEqual(out["deploy_target"], "apily-prod")
-        self.assertEqual(out["project"], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
+        self.assertEqual(out["project"], str(self.projects["apily"][0]))
         brief = out["brief"]
         for must_have in (
             "next-space/alerts#393",

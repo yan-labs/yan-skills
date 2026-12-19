@@ -38,20 +38,13 @@ KUBE_TARGETS = {
     ("flowus", "staging"): ("fu.yaml", ("staging",)),
     ("flowus", "test"): ("fu.yaml", ("test",)),
 }
-PRODUCT_REPO = {
-    "buildin": "/Users/yan/PROJECT/fu/nextspace",
-    "flowus": "/Users/yan/PROJECT/fu/nextspace",
-    "kollab": "/Users/yan/PROJECT/fu/kollab",
-    "apily": "/Users/yan/PROJECT/kcsx/macmini/api-platform",
+DEPLOY_PROJECTS = {
+    "buildin": (Path("/Users/yan/PROJECT/fu/nextspace"), {"test": "bin-test", "prod": "bin-prod"}),
+    "flowus": (Path("/Users/yan/PROJECT/fu/nextspace"), {"test": "fu-test", "prod": "fu-prod"}),
+    "kollab": (Path("/Users/yan/PROJECT/fu/kollab"), {"test": "kollab-test", "prod": "kollab-prod"}),
+    "apily": (Path("/Users/yan/PROJECT/kcsx/macmini/api-platform"), {"test": "apily-test", "prod": "apily-prod"}),
 }
-DEPLOY_TARGET_PREFIX = {
-    "flowus": "fu",
-    "buildin": "bin",
-    "apily": "apily",
-    "kollab": "kollab",
-    "alert-hub": "alert-hub",
-}
-PROD_DEPLOY_ENVS = frozenset({"prod", "production", "online", "staging", "pre"})
+HUB_BOT = "alert-hub-next-space[bot]"
 TRIAGE_RUN_RE = re.compile(r"^alert(\d+)-")
 
 MAX_ACTIVE = 3          # tasks started by triage that may run at once
@@ -907,23 +900,22 @@ def triage_run_issue(run):
     return int(m.group(1)) if m else None
 
 
-def deploy_auth_for_alert(alert):
-    """Map alert environment to deploy authorization tier (`deploy-prod` or `deploy-test`)."""
-    env = (alert.get("env") or "").lower()
-    return "deploy-prod" if env in PROD_DEPLOY_ENVS else "deploy-test"
-
-
-def deploy_target_for_alert(alert):
-    """Map alert product + environment to the `--deploy-target` id."""
-    product = (alert.get("product") or "").lower()
-    tier = "prod" if deploy_auth_for_alert(alert) == "deploy-prod" else "test"
-    prefix = DEPLOY_TARGET_PREFIX.get(product) or slug(product, 24)
-    return "%s-%s" % (prefix, tier)
-
-
-def project_for_alert(alert):
-    """Product workspace path passed to `fleet-go new --project`."""
-    return PRODUCT_REPO.get((alert.get("product") or "").lower(), str(NEXTSPACE))
+def registered_deploy_target(alert):
+    """Require an exact product/environment match and the project's local deployment registration."""
+    product, env = alert["product"], alert["env"]
+    entry = DEPLOY_PROJECTS.get(product)
+    if entry is None or env not in entry[1]:
+        return None
+    project, targets = entry
+    target = targets[env]
+    try:
+        config = json.loads((project / ".agent-fleet/project.json").read_text())
+        registration = config["deployTargets"][target]
+        if registration["tier"] != env:
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return str(project), target, "deploy-" + env
 
 
 def fleet_deploy_runs(product, env, at, runs, window_min=DEPLOY_WINDOW_MIN, jobs=None, exclude_issue=None):
@@ -1392,10 +1384,8 @@ def _format_pr_refs(prs, include_state=False):
     return text
 
 
-def build_brief(alert, deploy, name, repair_round, money, drill, pr_context=None, previous=None):
-    repo = project_for_alert(alert)
-    auth = deploy_auth_for_alert(alert)
-    deploy_target = deploy_target_for_alert(alert)
+def build_brief(alert, deploy, name, repair_round, money, drill, plan, pr_context=None, previous=None):
+    repo, auth, deploy_target = plan["project"], plan["auth"], plan["deploy_target"]
     env_label = {"prod": "生产", "staging": "预发", "test": "测试"}.get(alert["env"], alert["env"])
     lines = ["## 这张告警", "",
              "- 告警单：%s（next-space/alerts#%d）" % (alert["url"], alert["number"]),
@@ -1481,6 +1471,8 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         if alert is None:
             state.data["tracked"].pop(str(number), None)
             return Outcome(kind="skip", reason="not an alert-hub issue")
+        if (issue.get("user") or {}).get("login") != HUB_BOT:
+            return Outcome(kind="skip", reason="not an alert-hub bot issue")
         gen = alert["generation"]
         if guarded_retry and alert["state"] == "open":
             tracked = state.data["tracked"].get(str(number), {})
@@ -1524,6 +1516,12 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         if has_marker(comments, taken) and not force:
             track(state, number, gen, "taken", now)
             return Outcome(kind="skip", reason="this generation/attempt already triaged")
+        registration = registered_deploy_target(alert)
+        if registration is None:
+            track(state, number, gen, "no-target", now)
+            post_once(hub, number, comments, marker("skip", gen, extra="no-target"),
+                      "🤖 自动分诊：已只读核对告警的产品、环境和项目发布登记，找不到与该告警精确匹配的发布目标。告警保持开放。", dry_run)
+            return Outcome(kind="readonly", reason="no exact registered deployment target")
         if "status:recovering" in alert["labels"] and not (force or event == "reopened" or is_money(alert)):
             return observe_only(hub, alert, comments, gen, dry_run, state, now)
 
@@ -1568,7 +1566,7 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             res = forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run, state, now, say_fn, key)
             if res is not None:
                 return res
-        return dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, pr_context=pr_context, incomplete=incomplete)
+        return dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, registration, pr_context=pr_context, incomplete=incomplete)
 
 
 def track(state, number, gen, status, now, retry=None):
@@ -1672,11 +1670,9 @@ def forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run
     return Outcome(kind="deploy-forward", run=name, runId=run["runId"])
 
 
-def dispatch_plan(name, alert, repair_round=1):
-    """Build the fleet-go dispatch parameters (auth, deploy target, project, command) for an alert."""
-    auth = deploy_auth_for_alert(alert)
-    deploy_target = deploy_target_for_alert(alert)
-    project = project_for_alert(alert)
+def dispatch_plan(name, alert, registration, repair_round=1):
+    """Build the fleet-go dispatch parameters for an exact registered target."""
+    project, deploy_target, auth = registration
     action = "只读/改代码/本地提交/推送/部署"
     goal = "分诊并处理告警 next-space/alerts#%d（%s %s %s）" % (alert["number"], alert["product"], alert["env"], alert["check"])
     executor = ["--to", "claude"] if repair_round == 2 else ["--to", "gpt", "--sol", "--xhigh"]
@@ -1695,11 +1691,11 @@ def dispatch_plan(name, alert, repair_round=1):
     }
 
 
-def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, pr_context=None, incomplete=()):
+def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_run, state, now, dispatch_fn, key, registration, pr_context=None, incomplete=()):
     name = "%s-t%d" % (task_name(alert, now), attempt)
     repair_round = len(incomplete) + 1
-    plan = dispatch_plan(name, alert, repair_round)
-    brief = build_brief(alert, deploy, name, repair_round, money, drill, pr_context=pr_context,
+    plan = dispatch_plan(name, alert, registration, repair_round)
+    brief = build_brief(alert, deploy, name, repair_round, money, drill, plan, pr_context=pr_context,
                         previous=incomplete[-1] if incomplete else None)
     if dry_run:
         return Outcome(
@@ -1710,7 +1706,9 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
     label_run = handling_label(name)
     # Re-check before and after the write so a stale label cannot block dispatch, and a new live owner can.
     before = parse_alert(hub.issue(alert["number"]))
-    if not before or before["state"] != "open" or before["generation"] != gen or OWNER_BLOCKERS.intersection(before["labels"]):
+    if (not before or before["state"] != "open" or before["generation"] != gen
+            or (before["product"], before["env"]) != (alert["product"], alert["env"])
+            or OWNER_BLOCKERS.intersection(before["labels"])):
         return Outcome(kind="skip", reason="alert changed before dispatch")
     hub.add_labels(alert["number"], [L_CLAIMED, label_run])
     after = parse_alert(hub.issue(alert["number"]))
@@ -1722,7 +1720,9 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
         hub.remove_label(alert["number"], label_run)
         hub.remove_label(alert["number"], L_CLAIMED)
         raise
-    if others or not after or after["state"] != "open" or after["generation"] != gen or OWNER_BLOCKERS.intersection(after["labels"]):
+    if (others or not after or after["state"] != "open" or after["generation"] != gen
+            or (after["product"], after["env"]) != (alert["product"], alert["env"])
+            or OWNER_BLOCKERS.intersection(after["labels"])):
         hub.remove_label(alert["number"], label_run)
         hub.remove_label(alert["number"], L_CLAIMED)
         if others and after["state"] == "open" and after["generation"] == gen:
@@ -1757,7 +1757,11 @@ def fleet_dispatch(name, alert, brief, money, drill, repair_round=1):
         if not ready:
             log("Claude subscription unavailable; starting a fresh Codex subscription session")
             repair_round = 1  # selects a backend only; the brief retains the actual repair round
-    plan = dispatch_plan(name, alert, repair_round)
+    registration = registered_deploy_target(alert)
+    if registration is None:
+        log("no exact registered deployment target at dispatch")
+        return None
+    plan = dispatch_plan(name, alert, registration, repair_round)
     env = {**detached_env(), "FLEET_OWNER": "auto", "FLEET_REROUTE": "0", "FLEET_TRIAGE_DISPATCH": "1"}
     r = run_cmd(plan["cmd"], brief, timeout=180, env=env)
     out = (r.stdout or "") + (r.stderr or "")
