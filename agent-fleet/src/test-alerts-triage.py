@@ -16,7 +16,7 @@ NOW = dt.datetime(2026, 12, 13, 17, 0, tzinfo=dt.timezone.utc)
 
 
 def body(product="buildin", env="prod", check="BIN-1006", gen="100", first="2026-12-13T16:55:00Z", diag="failures=4", occurrences="1", last=None):
-    return ("<!-- alert-hub:abc -->\n- Product: %s\n- Environment: %s\n- Check: %s\n- Occurrences: %s\n- First seen: %s\n- Last seen: %s\n"
+    return ("<!-- alert-hub:" + "a" * 64 + " -->\n- Product: %s\n- Environment: %s\n- Check: %s\n- Occurrences: %s\n- First seen: %s\n- Last seen: %s\n"
             "- Event sequence: %s\n- Triage generation: %s\n- Diagnosis: %s" % (product, env, check, occurrences, first, last or first, gen, gen, diag))
 
 
@@ -30,6 +30,7 @@ class FakeHub:
         self.writes = []
 
     def add_issue(self, n, labels=(), assignees=(), state="open", comments=(), timeline=(), **kw):
+        labels = sorted(set(labels) | {"product:" + kw.get("product", "buildin"), "env:" + kw.get("env", "prod")})
         self.issues[n] = {"number": n, "user": {"login": T.HUB_BOT}, "state": state, "title": "t", "body": body(**kw), "created_at": "2026-12-13T16:55:00Z",
                           "labels": [{"name": l} for l in labels], "assignees": [{"login": a} for a in assignees]}
         self.cmts[n] = list(comments)
@@ -42,6 +43,9 @@ class FakeHub:
 
     def issue(self, n):
         return json.loads(json.dumps(self.issues[n]))
+
+    def list_open(self, etag=None):
+        return [self.issue(n) for n in self.issues if self.issues[n]["state"] == "open"], "etag-1", True
 
     def comments(self, n):
         return list(self.cmts[n])
@@ -109,6 +113,8 @@ class TriageTest(unittest.TestCase):
         patches.enter_context(patch.object(T, "DEPLOY_PROJECTS", self.projects))
         self.hub = FakeHub()
         self.state = T.State(self.statedir)
+        self.state.data["production_enabled"] = True
+        self.state.save()
         self.dispatched = []
         self.said = []
 
@@ -173,7 +179,7 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(out["kind"], "dispatch")
         self.assertEqual(len(self.dispatched), 1)
         name = self.dispatched[0]["name"]
-        self.assertRegex(name, r"^alert10-bin-1006-\d{4}-t1$")
+        self.assertRegex(name, r"^alert10-bin-1006-g100-t1$")
         self.assertLessEqual(len(("handling:" + name)), 50)
         self.assertEqual(self.hub.labels(10) & {"triage:claimed", "handling:" + name}, {"triage:claimed", "handling:" + name})
         self.assertTrue(any("<!-- alert-triage:taken:gen-100:t1 -->" in w[2] for w in self.hub.writes if w[0] == "comment"))
@@ -248,7 +254,7 @@ class TriageTest(unittest.TestCase):
         with patch.object(T, "live_claim_runs", side_effect=[[], [run]]):
             self.assertEqual(self.go(30)["kind"], "yield")
         self.assertEqual(self.dispatched, [])
-        self.assertEqual(self.hub.labels(30), {"handling:connected-during-write"})
+        self.assertEqual(self.hub.labels(30), {"handling:connected-during-write", "product:buildin", "env:prod"})
 
     def test_brief_carries_severity_and_the_two_layer_rule(self):
         self.hub.add_issue(80, check="BIN-1006", labels=["severity:info", "env:test"], env="test")
@@ -617,7 +623,7 @@ class TriageTest(unittest.TestCase):
                 T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=10 * index), T.live_claim_runs())
             out = T.triage_issue(
                 70, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10 * index + 5),
-                event="retry", guarded_retry=index < 3, dispatch_fn=self.dispatch_fn,
+                event="retry", dispatch_fn=self.dispatch_fn,
                 rollouts_fn=lambda p, a: None,
             )
             self.assertEqual(out["kind"], "dispatch" if index < 3 else "exhausted")
@@ -681,75 +687,44 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(self.dispatched, [])
 
     # watcher ----------------------------------------------------
-    def test_watcher_baselines_then_triggers_only_new_and_reopened(self):
-        class WHub(FakeHub):
-            def list_open(self, etag=None):
-                return [x for x in self.issues.values() if x["state"] == "open"], "etag-1", True
-        hub = WHub()
-        hub.add_issue(100)
-        calls = []
-        triage = lambda n, ev: calls.append((n, ev)) or T.Outcome(kind="dispatch")
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls, [])  # first run only records a baseline
-        hub.add_issue(101)
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls, [(101, "opened")])
-        hub.issues[100]["body"] = body(gen="777")
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls[-1], (100, "reopened"))
-        hub.issues[101]["state"] = "closed"
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        hub.issues[101]["state"] = "open"
-        hub.issues[101]["body"] = body(gen="888")
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls[-1], (101, "reopened"))
+    def test_fallback_dispatches_first_seen_open_and_reopened_generations(self):
+        self.hub.add_issue(100)
+        def watch(at):
+            return T.watch_once(
+                hub=self.hub, state=self.state, now=at, only_if_runner_offline=True,
+                triage=lambda n, ev: T.triage_issue(n, event=ev, hub=self.hub, state=self.state,
+                    now=at, rollouts_fn=lambda *_: None, dispatch_fn=self.dispatch_fn),
+            )
+        self.assertEqual([(n, ev, out["kind"]) for n, ev, out in watch(NOW)], [(100, "opened", "dispatch")])
+        self.assertEqual(watch(NOW), [])
+        first = self.state.data["dispatches"][0]
+        (self.runs / (first["runId"] + ".json")).write_text(json.dumps({"status": "done"}))
+        self.hub.issues[100]["state"] = "closed"
+        self.assertEqual(watch(NOW), [])
+        self.hub.issues[100]["state"] = "open"
+        self.hub.issues[100]["body"] = body(gen="101")
+        self.assertEqual([(n, ev, out["kind"]) for n, ev, out in watch(NOW)], [(100, "reopened", "dispatch")])
 
-    def test_fallback_watch_stays_out_while_the_runner_is_online(self):
-        class WHub(FakeHub):
-            online = True
-            listed = 0
+    def test_fallback_retries_after_issue_candidate_processing_error(self):
+        self.hub.add_issue(100)
+        with patch.object(T, "triage_issue", side_effect=RuntimeError("fixture failure")):
+            results = T.watch_once(hub=self.hub, state=self.state, now=NOW)
+        self.assertEqual(results[0][2]["kind"], "error")
+        self.assertNotIn("100", self.state.data["tracked"])
+        results = T.watch_once(hub=self.hub, state=self.state, now=NOW, triage=lambda n, ev: self.go(n, event=ev))
+        self.assertEqual(results[0][2]["kind"], "dispatch")
 
-            def runner_online(self):
-                return self.online
-
-            def list_open(self, etag=None):
-                self.listed += 1
-                return [x for x in self.issues.values() if x["state"] == "open"], "etag-1", True
-        hub = WHub()
-        hub.add_issue(100)
-        calls = []
-        triage = lambda n, ev: calls.append((n, ev)) or T.Outcome(kind="dispatch")
-        # runner online: the cycle is skipped before any GitHub issue read and nothing is triaged
-        self.assertEqual(T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True), [])
-        self.assertEqual((hub.listed, calls), (0, []))
-        self.assertIn("fallback_skipped_at", self.state.data)
-        # runner offline: the fallback baselines, then picks up a new alert
-        hub.online = False
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True)
-        hub.add_issue(101)
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True)
-        self.assertEqual(calls, [(101, "opened")])
-        # without the flag the old behaviour is unchanged even when the runner is online
-        hub.online = True
-        hub.add_issue(102)
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls[-1], (102, "opened"))
-
-    def test_runner_online_retries_expired_claim_without_scanning_new_issues(self):
+    def test_runner_online_retries_expired_claim_and_lists_open(self):
         self.hub.add_issue(248, labels=["handling:seems-online"], product="flowus")
         self.write_run("seems-online")
         self.assertEqual(self.go(248)["kind"], "yield")
         later = NOW + dt.timedelta(minutes=5)
-        # The run still says running on disk. The process identity is no longer live.
-        with patch.object(self.hub, "runner_online", return_value=True, create=True), \
-             patch.object(self.hub, "list_open", create=True) as list_open, \
-             patch.object(T, "live_claim_runs", return_value=[]):
+        with patch.object(T, "live_claim_runs", return_value=[]):
             results = T.watch_once(hub=self.hub, state=self.state, now=later,
                                    triage=lambda n, ev: T.triage_issue(n, event=ev, hub=self.hub, state=self.state,
                                                                     now=later, rollouts_fn=lambda *_: None,
                                                                     dispatch_fn=self.dispatch_fn),
                                    only_if_runner_offline=True)
-        list_open.assert_not_called()
         self.assertEqual([(n, ev, outcome["kind"]) for n, ev, outcome in results], [(248, "retry", "dispatch")])
 
     def test_disconnected_forward_is_requeued_with_runner_online(self):
@@ -758,24 +733,52 @@ class TriageTest(unittest.TestCase):
                                              "runId": "missing-run", "ts": T.iso(NOW), "key": "buildin/prod/BIN-1006"})
         self.state.save()
         later = NOW + dt.timedelta(minutes=6)
-        with patch.object(self.hub, "runner_online", return_value=True, create=True):
-            results = T.watch_once(hub=self.hub, state=self.state, now=later,
-                                   triage=lambda *_: T.Outcome(kind="dispatch"), only_if_runner_offline=True)
+        results = T.watch_once(hub=self.hub, state=self.state, now=later,
+                               triage=lambda *_: T.Outcome(kind="dispatch"), only_if_runner_offline=True)
         self.assertEqual([(n, ev) for n, ev, _ in results], [(248, "retry")])
         self.assertEqual(self.state.data["dispatches"][0]["outcome"], "failed")
         self.assertNotIn("handling:deploy", self.hub.labels(248))
 
-    def test_runner_online_leaves_a_reopened_alert_to_actions(self):
+    def test_fallback_collects_missed_new_generation_with_runner_online(self):
         self.hub.add_issue(248, gen="200")
         T.track(self.state, 248, "100", "yielded", NOW, retry=0)
         self.state.save()
-        with patch.object(self.hub, "runner_online", return_value=True, create=True), \
-             patch.object(T, "fleet_dispatch") as dispatch:
-            results = T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True)
-            self.assertEqual(T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True), [])
-        self.assertEqual(results[0][2]["reason"], "Actions handles the new alert generation")
-        self.assertEqual(self.hub.writes, [])
-        dispatch.assert_not_called()
+        results = T.watch_once(hub=self.hub, state=self.state, now=NOW,
+                               triage=lambda n, ev: self.go(n, event=ev), only_if_runner_offline=True)
+        self.assertEqual([(n, ev, out["kind"]) for n, ev, out in results], [(248, "reopened", "dispatch")])
+        self.assertEqual(T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True), [])
+
+    def test_managed_fields_reject_tail_overrides_and_label_mismatch(self):
+        self.hub.add_issue(248, product="flowus", env="test")
+        item = self.hub.issues[248]
+        saved = item["body"]
+        item["body"] += "\n\nSomeone's notes\n- Environment: prod"
+        self.assertEqual(self.go(248, force=True)["kind"], "readonly")
+        item["body"] = saved
+        self.hub.add_labels(248, ["env:prod"])
+        self.assertEqual(self.go(248, force=True)["kind"], "readonly")
+        self.assertFalse(self.dispatched)
+
+    def test_attempt_is_durable_even_when_github_comment_fails(self):
+        self.hub.add_issue(248)
+        with patch.object(self.hub, "comment", side_effect=RuntimeError("GitHub unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.go(248)
+        recovered = T.State(self.statedir)
+        recovered.load()
+        first = recovered.data["dispatches"][0]
+        self.assertEqual(first["runId"], self.dispatched[0]["runId"])
+        self.assertEqual(self.go(248)["kind"], "skip")
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_three_missing_launch_receipts_exhaust_the_attempt_budget(self):
+        self.hub.add_issue(248)
+        launches = []
+        for index in range(4):
+            result = T.triage_issue(248, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10 * index),
+                                    dispatch_fn=lambda name, *_: launches.append(name), rollouts_fn=lambda *_: [])
+            self.assertEqual(result["kind"], "error" if index < 3 else "exhausted")
+        self.assertEqual(len(set(launches)), 3)
 
     def test_runner_online_reads_status_and_label_and_fails_open(self):
         real = T.gh_api
@@ -996,11 +999,8 @@ class TriageTest(unittest.TestCase):
             self.assertIn("部署", cmd[cmd.index("--action") + 1])
             self.assertNotIn("local-commit", cmd)
 
-        self.assertIn("--sol", T.dispatch_plan("alert1-x", alert, registration, 1)["cmd"])
-        alternate = T.dispatch_plan("alert1-x", alert, registration, 2)["cmd"]
-        self.assertIn("claude", alternate)
-        self.assertNotIn("--xhigh", alternate)
-        self.assertIn("--sol", T.dispatch_plan("alert1-x", alert, registration, 3)["cmd"])
+        self.assertEqual(T.dispatch_plan("alert1-x", alert, registration)["cmd"][3:6],
+                         ["--to", "gemini", "--xhigh"])
 
         # Verify fleet_dispatch passes the upgraded command verbatim to run_cmd
         seen = {}
@@ -1036,16 +1036,15 @@ class TriageTest(unittest.TestCase):
         self.assertFalse(self.dispatched)
         self.assertFalse(self.said)
 
-    def test_alternate_subscription_unavailable_uses_fresh_codex_without_paid_fallback(self):
-        self.hub.add_issue(580)
+    def test_retry_uses_default_gemini_route_without_other_fallbacks(self):
+        self.hub.add_issue(580, env="test")
         alert = T.parse_alert(self.hub.issue(580))
-        probe = type("R", (), {"returncode": 1})()
         receipt = type("R", (), {"returncode": 0, "stdout": "2026-12-16T03-30-52-249Z-detach-aabbccdd", "stderr": ""})()
-        with patch.object(T, "run_cmd", side_effect=[probe, receipt]) as run:
+        with patch.object(T, "run_cmd", return_value=receipt) as run:
             self.assertTrue(T.fleet_dispatch("alert580-x", alert, "round two", False, False, 2))
-        self.assertEqual(run.call_args_list[0].args[0], ["fleet", "claude-sub-ready"])
+        self.assertEqual(run.call_count, 1)
         launch = run.call_args
-        self.assertIn("--sol", launch.args[0])
+        self.assertEqual(launch.args[0][3:6], ["--to", "gemini", "--xhigh"])
         self.assertEqual(launch.args[1], "round two")
         self.assertEqual(launch.kwargs["env"]["FLEET_REROUTE"], "0")
         self.assertEqual(launch.kwargs["env"]["FLEET_TRIAGE_DISPATCH"], "1")
@@ -1209,14 +1208,14 @@ class TriageTest(unittest.TestCase):
             "next-space/alerts#393",
             "deploy-prod",
             "apily-prod",
-            "独立会话只读复核最终提交",
-            "测试全绿",
-            "squash 合入",
+            "独立只读复核",
+            "测试回执",
+            "做 squash",
             "回读告警原始信号",
             "源侧与账务侧证据",
             "fleet alerts close 393",
             "从仓库脚本、CI 和历史成功发布交叉核实",
-            "最简方案也必须测试通过并经独立只读复核放行",
+            "最简方案仍须测试",
             "止损规则",
         ):
             self.assertIn(must_have, brief, f"missing expected clause: {must_have}")

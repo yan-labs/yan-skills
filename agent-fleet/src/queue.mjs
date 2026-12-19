@@ -87,7 +87,7 @@ export function taskIdentity(rec) {
   const isReview = Boolean(rec.review || meta?.review || (meta?.for && grants.includes('review')));
   const readonly = facts ? (!writing && grants.length > 0 && grants.every(a => a === 'review' || a === 'readonly-web')) : !writing && (list.length > 0 || isReview ||
     (grants.includes('review') && !grants.some(a => ['local', 'local-commit', 'deploy-test', 'deploy-prod', 'paid'].includes(a))));
-  return { ...(meta?.first_attempt_id && meta.first_attempt_id === meta.attemptId && meta.attemptId === process.env.FLEET_DISPATCH_ATTEMPT && meta.task_id === process.env.FLEET_DISPATCH_TASK ? { firstAttemptId: meta.first_attempt_id, firstRoute: Object.fromEntries(['task_id','attemptId','first_attempt_id','to','model','tier','review','type','stage','workspace','rework_of','adopt_runs','for','maker','scenes','skills','bulk'].map(k => [k, meta[k]])) } : {}), reviewRequestId: meta?.review_request_id || null, scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id || rec.taskId ? { taskId: rec.taskId || meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
+  return { ...(meta?.first_attempt_id && meta.first_attempt_id === meta.attemptId && meta.attemptId === process.env.FLEET_DISPATCH_ATTEMPT && meta.task_id === process.env.FLEET_DISPATCH_TASK ? { firstAttemptId: meta.first_attempt_id, firstRoute: Object.fromEntries(['task_id','attemptId','first_attempt_id','to','model','tier','review','type','stage','workspace','rework_of','adopt_runs','for','maker','scenes','skills','bulk'].map(k => [k, meta[k]])) } : {}), reviewRequestId: meta?.review_request_id || null, ...(meta?.triage_auto || rec.triageAuto ? { triageAuto: true } : {}), scopeObject: meta?.object || null, ...(meta?.worktree ? { worktree: meta.worktree, worktreeLocation: meta.worktree_location || 'local' } : {}), ...(meta?.task_id || rec.taskId ? { taskId: rec.taskId || meta.task_id } : {}), ...(meta?.for_task_id ? { forTaskId: meta.for_task_id } : {}), ...(meta?.candidate_sha ? { candidateSha: meta.candidate_sha } : {}), auth: grants, actions: list, review: isReview, readonly: Boolean(readonly) };
 }
 // Bound retry traffic even when dozens of supervisors contend for one filesystem lock.
 export function slotRetryDelay(attempt) {
@@ -622,7 +622,7 @@ export async function registerAndAdmit(rec, { warn = console.error, allowOverflo
       const env = currentQueueEnv();
       let rerouted = null;
       const sourceChannel = orderChannelOfModel(row.model);
-      const canAutoReroute = allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override && !briefMeta?.dispatch_rerouted;
+      const canAutoReroute = !row.triageAuto && allowOverflowReroute && !rec.resumedFrom && !rec.sessionId && !rec.autoFallbackFrom && !taskInfo.hintOnly && !briefMeta?.order_override && !briefMeta?.dispatch_rerouted;
       if (canAutoReroute && sourceChannel && sourceChannel !== 'gemini-app' && sourceChannel !== 'jev') {
         const orders = readOrderStates();
         const globalOrder = orders.get('全局');

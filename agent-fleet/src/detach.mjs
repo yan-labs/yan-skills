@@ -518,7 +518,7 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       acknowledge();
       // 排在不可用执行者上（调遣令停用、额度满、连续额度/鉴权失败）就改道，不等它恢复。
       for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
-        if (!rec.resumedFrom && !rec.autoFallbackFrom && !rec.overflowFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
+        if (!rec.triageAuto && !rec.resumedFrom && !rec.autoFallbackFrom && !rec.overflowFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
           nextCheck = Date.now() + REROUTE_CHECK_MS;
           const decision = decideReroute(rec.runId);
           if (decision && !existsSync(stopPath(rec.runId))) {
@@ -549,7 +549,7 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       appendFileSync(rec.logPath, `[agent-fleet] 执行者：${rec.route || rec.model || '未知'}\n`);
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...queueChildEnv(), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+        env: { ...queueChildEnv(), ...(rec.triageAuto ? { FLEET_TRIAGE_DISPATCH: '1', FLEET_REROUTE: '0' } : {}), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
       child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
       rec.stderr = '';
@@ -636,7 +636,7 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       const prompt = args.includes('--handoff') ? HANDOFF_PROMPT : idleRestart ? IDLE_PROMPT : INTERRUPTION_PROMPT;
       // 'code --resume-session' selects Codex. Other routes already carry
       // the pinned --model selected at dispatch. Go directly to that runner.
-      if (args[0] === 'code' && !isCodexModel(rec.model)) {
+      if (args[0] === 'code' && !rec.triageAuto && !isCodexModel(rec.model)) {
         if (!args.includes('--model')) break;
         args[0] = 'run';
         if (rec.agyAgent) args.push('--agent-mode');
@@ -744,7 +744,7 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       rec.failureSignal?.source === 'code-runner' &&
       Boolean(rec.failureSignal.codexAvailability ||
         (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode));
-    rec.autoFallbackPending = process.env.FLEET_TRIAGE_DISPATCH !== '1' &&
+    rec.autoFallbackPending = !rec.triageAuto && process.env.FLEET_TRIAGE_DISPATCH !== '1' &&
       (rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
         (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId))));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
