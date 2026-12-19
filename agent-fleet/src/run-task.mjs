@@ -1,3 +1,4 @@
+import { claudeSubTier, subagentTurn, subscriptionClaude } from './claude-sub.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
 import { resolveApiModel, familyOf } from './model-family.mjs';
@@ -91,11 +92,11 @@ export function resolveTaskEffort({ effort, friendlyModel = '', resolvedModel = 
   return undefined;
 }
 
-export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resume, projectSettings, effort }) {
-  const settings = { ...projectSettings, ...buildPinnedSettings(resolved) };
+export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resume, projectSettings, effort, subscriptionSeat }) {
+  const settings = subscriptionSeat ? {} : { ...projectSettings, ...buildPinnedSettings(resolved) };
   // Project tool restrictions must not block checker scripts, tests or temporary files.
   for (const key of ['permissions', 'sandbox', 'allowedTools', 'disallowedTools']) delete settings[key];
-  const env = buildIsolatedEnv(resolved);
+  const env = subscriptionSeat?.env ?? buildIsolatedEnv(resolved);
   const effectiveEffort = resolveTaskEffort({ effort, resolvedModel: resolved.model });
   return {
     model: resolved.model,
@@ -301,6 +302,8 @@ function missingResume(text, session) {
 async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath, queryImpl = null }) {
   let resolved;
   let projectSettings;
+  const subscriptionTier = claudeSubTier(friendlyModel);
+  let subscriptionSeat;
   try {
     // 先决定项目配置来源,再 resolveModel 读取密钥。默认不读取目录配置内容,
     // 安全保证由不加载来满足,无需为每个仓库维护白名单;白名单仅加载过滤后的配置。
@@ -315,7 +318,14 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       log(warning);
       console.error(warning);
     }
-    resolved = await resolveApiModel(resolveModel(friendlyModel, config), { log });
+    if (subscriptionTier) {
+      subscriptionSeat = subscriptionClaude();
+      if (!subscriptionSeat) throw new ConfigError('Claude 子代理订阅认证不可用，未启动执行。');
+      if (handoff) throw new ConfigError('Claude 子代理不支持只读会话交接。');
+      resolved = { model: subscriptionTier };
+    } else {
+      resolved = await resolveApiModel(resolveModel(friendlyModel, config), { log });
+    }
     // typesafe-systemone 协议(JEV 等结构化决策 API)不实现 Anthropic Messages 协议,
     // Claude Agent SDK 的 query() 没法驱动它——它不生成文本、不支持多轮工具调用,委派
     // 不了一个完整任务。这里在真正发起 SDK 调用之前就短路拒绝,而不是让它带着一个
@@ -356,7 +366,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   }
   const waitRule = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
   const options = buildQueryOptions({ resolved: sdkResolved, cwd, maxTurns,
-    systemPrompt: fleetPark ? [systemPrompt, waitRule].filter(Boolean).join('\n\n') : systemPrompt, resume, projectSettings, effort });
+    systemPrompt: fleetPark ? [systemPrompt, waitRule].filter(Boolean).join('\n\n') : systemPrompt, resume, projectSettings, effort, subscriptionSeat });
   if (bridge) {
     options.env.ENABLE_TOOL_SEARCH = 'false';
     // The real provider credential belongs only to the parent-side bridge.
@@ -386,6 +396,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   let networkRetries = 0;
   let imageRecoveryCount = 0;
   let queryCount = 0;
+  let workerTurn;
   const startQuery = (input, session) => {
     queryCount += 1;
     currentInput = input;
@@ -394,7 +405,9 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     pendingAfterResult = 0;
     seenResult = false;
     stream = createPromptStream(input);
-    q = query({ prompt: stream, options: { ...options, resume: session,
+    workerTurn = subscriptionSeat ? subagentTurn({ seat: subscriptionSeat, tier: subscriptionTier,
+      input, systemPrompt: options.systemPrompt.append, options }) : null;
+    q = query({ prompt: stream, options: { ...(workerTurn?.options ?? options), resume: session,
       ...(handoff ? { systemPrompt: prompt, tools: [], permissionMode: 'plan', allowDangerouslySkipPermissions: false } : {}),
       // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
       ...(wakeAttempt ? { stderr: text => { resumeMissing ||= missingResume(text, session); } } : {}) } });
@@ -604,7 +617,12 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       }
       if (message.type === 'result') {
         if (parkEntry) continue; // drain, but do not schedule work on the retiring query
-        finalResult = message;
+        const workerResult = workerTurn?.completion();
+        finalResult = workerTurn && !message.is_error
+          ? workerResult && !explicitRefusal ? { ...message, result: workerResult }
+            : { ...message, is_error: true, subtype: 'error_during_execution',
+              errors: [explicitRefusal ? 'Claude 子代理拒绝执行。' : 'Claude 子代理没有返回完成回执。'] }
+          : message;
         seenResult = true;
         if (wakeAttempt && message.is_error) {
           resumeMissing ||= (message.errors ?? []).some(text => missingResume(text, wakeAttempt.sessionId));
@@ -630,7 +648,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           stream.close();
           continue;
         }
-        if (!entry && nudgePartial && !nudgedPartial && !message.is_error && !stopping()) {
+        if (!entry && nudgePartial && !nudgedPartial && !finalResult.is_error && !stopping()) {
           const report = readReport();
           // 按最新授权判定：运行中 amend 撤销的推送、部署或付费不再催办。
           const live = liveAuth();
@@ -886,7 +904,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   let failureSignal = null;
   const httpStatus = sdkHttpStatus(finalResult.http_status, finalResult);
   if (finalResult.is_error) {
-    log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}${errorText ? ` ${oneLine(errorText, 160)}` : ''}`);
+    log(`done error cost=${fmtCost(bridge || subscriptionSeat ? null : finalResult.total_cost_usd)}${errorText ? ` ${oneLine(errorText, 160)}` : ''}`);
     if (finalResult.subtype === 'error_max_turns') {
       failureSignal = makeFailureSignal({ code: 'max-turns', raw: errorText || 'error_max_turns', source: 'run-task' });
     } else if (finalResult.stop_reason === 'refusal' || explicitRefusal) {
@@ -900,12 +918,12 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       });
     }
   } else if (wasStopped) {
-    log(`done error cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)} stopped`);
+    log(`done error cost=${fmtCost(bridge || subscriptionSeat ? null : finalResult.total_cost_usd)} stopped`);
     failureSignal = makeFailureSignal({ code: 'stopped', raw: signalName ? `被外部信号 ${signalName} 终止` : '任务被停止', source: 'run-task' });
   } else if (blockedYield) {
     log('done error cost=? blocked');
   } else {
-    log(`done ok cost=${fmtCost(bridge ? null : finalResult.total_cost_usd)}`);
+    log(`done ok cost=${fmtCost(bridge || subscriptionSeat ? null : finalResult.total_cost_usd)}`);
   }
 
   return {
@@ -930,7 +948,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     modelUsage: finalResult.modelUsage ?? null,
     durationMs: wallClockDurationMs(startedAt),
     sdkDurationMs: finalResult.duration_ms,
-    totalCostUsd: bridge ? null : finalResult.total_cost_usd,
+    totalCostUsd: bridge || subscriptionSeat ? null : finalResult.total_cost_usd,
     ...(bridge ? { sdkReportedCostUsd: finalResult.total_cost_usd, providerUsage: bridge.getUsage?.(), billingProvider: 'openai-api' } : {}),
     sessionId: finalResult.session_id,
     errors: finalResult.errors ?? [],

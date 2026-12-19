@@ -1464,6 +1464,21 @@ def _codex_quota_blocked(runs_dir):
     return used >= 100 or bool(limit and used > float(limit))
 
 
+def claude_dispatch_model(to, tier, location):
+    if to != 'claude' or tier == 'fable':
+        return None
+    if location != 'local' and not mini.on_mini():
+        ready = mini.claude_sub_ready()
+    else:
+        binary = Path(__file__).resolve().parent.parent / 'bin' / 'fleet'
+        try:
+            ready = subprocess.run([str(binary), 'claude-sub-ready'], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=12).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ready = False
+    return f'claude-sub:{tier or "sonnet"}' if ready else None
+
+
 def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs_dir=None):
     """点名通道在调遣令里是「停用」时，不拦截、不报错，按能做名单（executor-caps.json）直接改派。
     复核单优先 Codex 且不派回写这单的执行者；返回改派结果字典，未改派返回 None。"""
@@ -1551,7 +1566,7 @@ def command(meta):
     gateway = via_gateway(to, meta.get('model'))
     if to == 'gemini' and meta.get('type') and (not gateway or meta['type'] in ('copy', 'translation')):
         args.extend(['--type', meta['type']])
-    if (gateway or to == 'gpt') and meta.get('worktree'):
+    if (gateway or to == 'gpt' or str(meta.get('model') or '').startswith('claude-sub:')) and meta.get('worktree'):
         args.extend(['--cwd', meta['worktree']['path']])
     if to == 'gemini' and meta.get('gemini_agent') and not gateway:
         args.append('--agent-mode')
@@ -2503,6 +2518,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
             raise ValueError('原会话保留原服务档和工作区，更改请显式 --new-session。')
     target_to = to or old_to
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
+    if not resume_id and target_to == 'claude':
+        eff_model = claude_dispatch_model(target_to, tier or (old_tier if old_to == 'claude' else None), on)
     if not resume_id and target_to == 'gemini':
         eff_model = order.prefer_agy_neon(eff_model)
     if target_to == 'gemini-app':
@@ -2699,7 +2716,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     meta.update(to=target, name=name, brief=str(path), attemptId=attempt.attempt_id)
     if eff_model:
         meta['model'] = eff_model
-    elif target != old_to or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
+    elif target != old_to or (target == 'claude' and not resume_id) or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
         meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
@@ -4267,6 +4284,8 @@ def new(args, prepare=False):
             raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
     if args.to == 'gemini':
         args.model = order.prefer_agy_neon(args.model)
+    if args.to == 'claude':
+        args.model = claude_dispatch_model(args.to, args.tier, args.on)
     disabled_task_meta = {
         'stage': stage_info.get('stage'),
         'type': args.type,
@@ -4624,6 +4643,8 @@ def new(args, prepare=False):
                 ['node', '--input-type=module', '-e', script, str(src.parent), meta['tier'], json.dumps(flags)],
                 text=True).strip()
             print(f"模型：{meta['tier']} / {actual}" + (' / fast' if meta.get('fast') else ''), file=sys.stderr)
+        elif meta['to'] == 'claude':
+            print(f"执行者：{meta.get('model') or 'Claude API ' + (meta.get('tier') or 'sonnet')}", file=sys.stderr)
         elif meta['to'] == 'gemini' and routing.is_agy_helium_model(meta.get('model')):
             print(f"渠道：{order.channel_of(meta['to'], meta['model'])}", file=sys.stderr)
         if meta.get('desktop_snapshot'):

@@ -40,6 +40,7 @@ export function orderChannelOfModel(model) {
   if (isCodexModel(text) || /^gpt-/i.test(text) || text === 'codex') return 'codex';
   if (/^openai-/i.test(text)) return 'openai-api';
   if (/^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$/i.test(text) || AGY_CLAUDE_RE.test(text)) return 'agy-claude';
+  if (text.startsWith('claude-sub:')) return 'claude-sub';
   if (/^claude-/i.test(text)) return 'claude-api';
   if (GROK_MODEL_RE.test(text)) return 'grok';
   if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) return 'gemini-sub';

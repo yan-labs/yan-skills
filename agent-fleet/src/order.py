@@ -45,7 +45,7 @@ def is_agy_claude_model(model):
 # order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
 ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$|^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$', 'agy-claude'),
-                  (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
+                  (r'^claude-sub:', 'claude-sub'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
                   (r'^agy', 'gemini-sub'), (r'^apily-', 'apily'), (r'^bailian-', 'bailian'), (r'^gemini-app(?:$|:)', 'gemini-app'), (r'gemini', 'gemini'), (r'^jev', 'jev')]
 QUOTA_RULES = {
     'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},
@@ -230,7 +230,7 @@ def channel_of(to, model=None):
     if to == 'gemini' and is_agy_claude_model(text):
         return 'agy-claude'
     if to == 'claude':
-        return 'claude-api'
+        return 'claude-sub' if text.startswith('claude-sub:') else 'claude-api'
     return TO_EXECUTOR.get(to)
 
 

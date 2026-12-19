@@ -344,8 +344,25 @@ else:
             if result.stdout.strip() == 'written': synced.append(str(item) + ('（覆盖）' if mode == 'overwrite' else ''))
     return synced
 
+def claude_sub_ready():
+    if not REMOTE_BIN:
+        return False
+    script = PATH_FIX + REMOTE_FLEET + """
+import base64,json,subprocess,sys
+binary = remote_fleet(json.loads(base64.b64decode(sys.argv[1])))
+probe = subprocess.run([str(binary), 'claude-sub-ready'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+sys.exit(probe.returncode)
+"""
+    try:
+        return call(script, REMOTE_BIN, timeout=12).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def probe_kind(meta):
     """远端就绪检查按通道探测：agy 订阅单探 agy；网关路由（apily / bailian）只看对应凭据在不在，不要求远端装了 agy。"""
+    if meta.get('to') == 'claude' and str(meta.get('model') or '').startswith('claude-sub:'):
+        return 'claude-sub'
     if meta.get('to') != 'gemini':
         return meta.get('to')
     if not routing.gateway_route('gemini', meta.get('model')):
@@ -385,6 +402,8 @@ try:
   cmd=[str(pathlib.Path.home()/'.local/bin/gemini-app-run'),'check']
  elif kind=='gemini-sub':
   cmd=[os.environ.get('FLEET_AGY_BIN','agy'),'--help']
+ elif kind=='claude-sub':
+  cmd=[str(binary),'claude-sub-ready']
  elif kind=='claude':
   cmd=['claude','auth','status']
  elif kind in envnames:
