@@ -4659,7 +4659,7 @@ def new(args, prepare=False):
                     if cand:
                         target_key = next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == cand), '')
                         target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or routing.CANDIDATES[cand]['label']
-                        next_step = f'改派到 {target_label}（原因：{reason_tag or "负载"}）'
+                        next_step = f'自动改派到 {target_label}（原因：{reason_tag or "负载"}）'
                     else:
                         next_step = '留在原队列等空位'
                     print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将{next_step}。', file=sys.stderr)

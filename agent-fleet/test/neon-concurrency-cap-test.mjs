@@ -43,10 +43,11 @@ if (process.argv[2] && process.argv[2] !== '__test') {
     : cmd === 'grok-cli' ? 'grok-cli:default'
     : (modelFlag || 'agy');
   const gate = process.env.NEON_TEST_RELEASE_GATE;
-  const deadline = Date.now() + 25_000;
+  const deadline = Date.now() + 180_000;
   while (gate && !existsSync(gate) && Date.now() < deadline) {
     await delay(25);
   }
+  if (gate && !existsSync(gate)) throw new Error('测试未释放执行槽位');
   if (report) {
     writeFileSync(report, `## 结论\n完成：${model} 执行成功。\n`);
   }
