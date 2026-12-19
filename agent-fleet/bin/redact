@@ -5,12 +5,22 @@ import re
 import subprocess
 import sys
 
-SENSITIVE = re.compile(r'password|passwd|pwd|secret|token|api_?key|access_?key|private_key|credential|auth|requirepass|redis[_.-]?pass$', re.I)
+SENSITIVE = re.compile(
+    r'password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|encoding_?key|'
+    r'app_?key|serper_?key|bo_?cha_?key|credential|auth|requirepass|redis[_.-]?pass$', re.I)
+SHORT_KEY = re.compile(r'(?:[a-z0-9_]*_(?:ks|keys)|keys)$', re.I)
 FALLBACK = re.compile(r'''(?P<prefix>(?<![\w])(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*[^\r\n,;]+?[ \t]*(?:\?\?|\|\|)[ \t]*)(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')''', re.I)
 ASSIGNMENT = re.compile(
     r'''(?P<prefix>(?<![\w])(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*)'''
     r'''(?P<value>"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|Bearer[ \t]+[^\s,;}]+|[^\s,;}]+)''', re.I)
-URL_AUTH = re.compile(r'(\b(?:rediss?|amqps?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|https?)://[^\s/@:]*:)[^\s/@]*@', re.I)
+# Keep the final @ as the authority separator even when an unescaped @ occurs
+# in a password. Stop extra segments at string delimiters.
+URL_AUTH = re.compile(
+    r'(\b(?:rediss?|amqps?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|https?)://[^\s/@:]*:)'
+    r'''[^\s/@"]*(?:@[^\s/@"'<>]*)*@''', re.I)
+YAML_NAME = re.compile(r'''^([ ]*-[ ]+)name:[ \t]*(["']?)([A-Z0-9_]+)\2[ \t]*(?:#.*)?$''', re.I)
+YAML_SENSITIVE = re.compile(r'SECRET|KEY|TOKEN|PASS|PWD|HEADERS|AUTH|CRED|(?:^|_)(?:AK|SK)(?:_|$)|_KS$', re.I)
+YAML_VALUE = re.compile(r'^([ ]*)(value:[ \t]*)([^ \t#].*)$', re.I)
 CLOUD_KEY = re.compile(
     r'(?:(?<![\w])|(?<=%[0-9A-Fa-f]{2}))'
     r'(?:(?P<aws>AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16})|'
@@ -34,9 +44,13 @@ PEM_BEGIN = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 PEM_END = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 
 
+def sensitive_key(key):
+    return SENSITIVE.search(key) or SHORT_KEY.fullmatch(key.strip("\"'"))
+
+
 def assignment(match):
     key, value = match['key'], match['value']
-    kind = SENSITIVE.search(key)
+    kind = sensitive_key(key)
     if not kind or value.lstrip("\"'").startswith('<redacted:'):
         return match[0]
     quote = value[0] if value[0] in "\"'" else ''
@@ -44,7 +58,7 @@ def assignment(match):
 
 
 def fallback(match):
-    kind = SENSITIVE.search(match['key'])
+    kind = sensitive_key(match['key'])
     if not kind:
         return match[0]
     quote = match['value'][0]
@@ -84,7 +98,34 @@ def random_secret(match):
     return '<redacted:secret>'
 
 
-def redact_lines(lines):
+def redact_yaml_env(lines):
+    # Plain input and the old/new views of a unified diff each have their own
+    # preceding line. An edit to one side must never consume the other's name.
+    pending = {'plain': None, '-': None, '+': None}
+    for line in lines:
+        body = line.rstrip('\r\n')
+        marker = body[:1]
+        if marker in ('-', '+'):
+            views = ((marker, body[1:], 1), ('plain', body, 0))
+        elif marker == ' ':
+            views = (('plain', body, 0), ('-', body[1:], 1), ('+', body[1:], 1))
+        else:
+            views = tuple((side, body, 0) for side in pending)
+
+        masked = line
+        for side, content, offset in views:
+            name = YAML_NAME.fullmatch(content)
+            value = YAML_VALUE.fullmatch(content)
+            if value and pending[side] == len(value[1]):
+                scalar = value[3]
+                quote = scalar[0] if scalar[0] in "\"'" else ''
+                masked = (body[:offset + value.start(3)] + quote + '<redacted:env>' + quote
+                          + line[len(body):])
+            pending[side] = len(name[1]) if name and YAML_SENSITIVE.search(name[3]) else None
+        yield masked
+
+
+def redact_patterns(lines):
     in_private_key = False
     for line in lines:
         if in_private_key or PEM_BEGIN.search(line):
@@ -111,6 +152,10 @@ def redact_lines(lines):
         yield RANDOM.sub(random_secret, line)
 
 
+def redact_lines(lines):
+    return redact_yaml_env(redact_patterns(lines))
+
+
 def main():
     args = sys.argv[1:]
     if not args:
@@ -120,7 +165,7 @@ def main():
     if args[0] != '--grep' or len(args) < 3:
         print('Usage: redact < input | redact --grep PATTERN PATH [PATH ...]', file=sys.stderr)
         return 2
-    # Buffer before redacting so private-key blocks spanning multiple lines stay hidden.
+    # Search for line numbers without exposing rg's unredacted output.
     try:
         result = subprocess.run(['rg', '--no-config', '--hidden', '--no-ignore', '--glob', '!**/.git/**', '--color', 'never', '--no-heading',
                                  '--json', '--context', '0',
@@ -129,8 +174,8 @@ def main():
     except OSError:
         print('safe-grep: cannot start rg; check installation', file=sys.stderr)
         return 2
-    # A body-only PEM match lacks its header. Read each matched file through the
-    # redactor first, then select only matching line numbers from rg's result.
+    # A PEM body or YAML value can match without its preceding line. Redact
+    # each matched file in full before selecting matching line numbers.
     matches = result.stdout.decode('utf-8', errors='replace').splitlines()
     files = {}
     for match in matches:

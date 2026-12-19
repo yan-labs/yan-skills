@@ -50,6 +50,47 @@ def main():
                 url = prefix + password + '@localhost:6379/db'
                 check(run(url).stdout == prefix + '<redacted:password>@localhost:6379/db',
                       'database URL password masked with authority preserved')
+    for key in ('tm_ks', 'SERVICE_KS', 'keys', 'API_KEYS', 'privateKey', 'encodingKey',
+                'corpSecret', 'appKey', 'webhookSecret', 'serperKey', 'boChaKey'):
+        for text in (key + '=' + secret, '"' + key + '": "' + secret + '"',
+                     key + ": env." + key + " ?? '" + secret + "'"):
+            check(secret not in run(text).stdout, 'additional sensitive key masked: ' + key)
+    for scheme in (*database_schemes, 'http', 'https'):
+        prefix = 'const endpoint = "' + scheme + '://fake-user:'
+        suffix = '@example.test:1234/service";'
+        result = run(prefix + 'fake:p%40ss@word' + suffix).stdout
+        check(result == prefix + '<redacted:password>' + suffix, 'embedded URL keeps username and endpoint')
+        check(run(result).stdout == result, 'embedded URL redaction idempotent')
+    yaml_cases = []
+    for key in ('SECRET', 'KEY', 'TOKEN', 'PASSWORD', 'PWD', 'HEADERS', 'AUTH', 'CREDENTIAL', 'AK', 'SK', 'TM_KS'):
+        yaml_cases.append(('  - name: "TEST_' + key + '" # synthetic\n    value: "' + secret + '"\n',
+                           '  - name: "TEST_' + key + '" # synthetic\n    value: "<redacted:env>"\n'))
+    yaml_cases.extend([
+        ("-  - name: OLD_TOKEN\n+  - name: NEW_TOKEN\n-    value: " + secret +
+         "\n+    value: '" + secret + "'",
+         "-  - name: OLD_TOKEN\n+  - name: NEW_TOKEN\n-    value: <redacted:env>\n+    value: '<redacted:env>'"),
+        ("   - name: TEST_AUTH\n-    value: " + secret + "\n+    value: " + secret,
+         "   - name: TEST_AUTH\n-    value: <redacted:env>\n+    value: <redacted:env>"),
+        ("-  - name: TEST_SK\n+  - name: TASK_MODE\n     value: " + secret,
+         "-  - name: TEST_SK\n+  - name: TASK_MODE\n     value: <redacted:env>"),
+    ])
+    for source, expected in yaml_cases:
+        check(run(source).stdout == expected, 'YAML env scalar masked with layout preserved')
+        check(run(expected).stdout == expected, 'YAML env redaction idempotent')
+    yaml_crlf = subprocess.run(['redact'], input=yaml_cases[0][0].replace('\n', '\r\n').encode(),
+                               capture_output=True, env=env)
+    check(yaml_crlf.stdout == yaml_cases[0][1].replace('\n', '\r\n').encode(), 'YAML CRLF bytes preserved')
+    ordinary_code = '\n'.join([
+        'const list = Object.keys(record);', 'const workerTasks = createTasks();', 'monkeys = 2',
+        'url = "https://example.test:8443/users/person@example.test"',
+        'url = "https://fake-user@example.test/"',
+        '["https://example.test:8443","person@example.test"]',
+        '  - name: TASK_MODE', '    value: scheduled',
+        '  - name: BREAK_ON_ERROR', '    value: false',
+        '  - name: TEST_SECRET', '    valueFrom:', '      secretKeyRef:', '        name: source',
+        '  - name: PUBLIC_LABEL', '    value: visible',
+    ])
+    check(run(ordinary_code).stdout == ordinary_code, 'ordinary code, URL and YAML preserved byte-for-byte')
     aws = ['AKIA' + 'FAKE000000000000', 'ASIA' + 'FAKE000000000000']
     cloud_ids = [(prefix + 'Fake0000000000000000', kind)
                  for prefix, kind in [('LTAI', 'aliyun_access_key'), ('AKID', 'tencent_secret_id')]]
@@ -161,6 +202,13 @@ def main():
               'safe-grep no match status')
         failure = subprocess.run(['safe-grep', '[', directory], capture_output=True, text=True, env=env)
         check(failure.returncode == 2 and '[' not in failure.stderr, 'safe-grep errors suppressed')
+        yaml_fixture = Path(directory) / 'env.yaml'
+        yaml_fixture.write_text('  - name: TEST_HEADERS\n    value: "' + secret + '"\n')
+        yaml_grep = subprocess.run(['safe-grep', '^    value:', str(yaml_fixture)],
+                                   capture_output=True, text=True, env=env)
+        check(yaml_grep.returncode == 0 and yaml_grep.stdout ==
+              str(yaml_fixture) + ':2:    value: "<redacted:env>"\n',
+              'safe-grep masks YAML value when the name does not match')
         print('假凭据输出示例（已脱敏）：')
         print('\n'.join(output.splitlines()[-10:]))
         print('普通配置输出（原样）：')
