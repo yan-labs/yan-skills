@@ -1,4 +1,3 @@
-import { triageCommandBlock } from './triage-command.mjs';
 import { claudeSubTier, subagentTurn, subscriptionClaude } from './claude-sub.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
@@ -306,13 +305,13 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   const subscriptionTier = claudeSubTier(friendlyModel);
   let subscriptionSeat;
   try {
+    if (triage || process.env.FLEET_TRIAGE_DISPATCH === '1') {
+      throw new ConfigError('自动分诊须经 agy 订阅入口执行。');
+    }
     // 先决定项目配置来源,再 resolveModel 读取密钥。默认不读取目录配置内容,
     // 安全保证由不加载来满足,无需为每个仓库维护白名单;白名单仅加载过滤后的配置。
     projectSettings = assertProjectSettingsTrusted(cwd);
     if (projectSettings !== undefined) process.stderr.write('cwd 在受信白名单内，已跳过项目配置越权检查（项目凭据、地址和请求头设置仍被忽略）\n');
-    if (triage && (friendlyModel !== 'apily-neon' || !isManagedApilyNeon(config[friendlyModel]))) {
-      throw new ConfigError('自动分诊网关只允许已登记的 Apily Neon。');
-    }
     if (isManagedApilyNeon(config[friendlyModel])) {
       const reason = apilyNeonFallbackReason(readOrderStates());
       if (!reason) {
@@ -378,25 +377,15 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   }
 
   let preToolObserved = false;
-  let triageBlocker;
-  if (triage) options.disallowedTools = ['Agent', 'Task', 'WebFetch', 'WebSearch'];
-  options.hooks.PreToolUse = [{ hooks: [async input => {
+  options.hooks.PreToolUse = [{ hooks: [async () => {
     preToolObserved = true;
-    if (!triage) return {};
-    const blocker = triageBlocker ?? (input.tool_name === 'Bash' && triageCommandBlock(input.tool_input?.command, triage));
-    if (!blocker) return {};
-    if (!triageBlocker && blocker.startsWith('triage:block-')) {
-      triageBlocker = blocker;
-      process.send?.({ sdkMetadata: { triageBlocker } });
-    }
-    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
-      permissionDecisionReason: '自动分诊执行入口拦截：' + blocker } };
+    return {};
   }] }];
   const query = queryImpl ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
   const readReport = () => readOptionalText(cwd, reportPath);
   const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';
   const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
-  const nudgePartial = !triage && fleetPark && reportPath && process.env.FLEET_NO_CONTINUE !== '1';
+  const nudgePartial = fleetPark && reportPath && process.env.FLEET_NO_CONTINUE !== '1';
   const initialReport = fleetPark ? readReport() : '';
   // 启动时记下派单正文与 grants；续做判定前经 liveAuth 重读最新一版（src/live-auth.mjs）。
   const liveAuth = createLiveAuth({ prompt });
@@ -833,7 +822,6 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           continue;
         }
       }
-      if (triageBlocker) throw new Error("自动分诊执行入口拦截：" + triageBlocker);
       if (sdkError) throw sdkError;
       break;
     }

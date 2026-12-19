@@ -511,8 +511,9 @@ async function cmdResume(argv) {
     if (isRecordedProcessAlive(rec.pid, rec.command) || isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
       throw new Error('分诊任务仍在运行，请用 fleet say。');
     }
-    const model = rec.model?.replace(/^agy:/, '');
-    if (!['gemini-4-neon-xhigh', 'apily-neon'].includes(model)) throw new Error('旧会话不在 Gemini 自动分诊路由上。');
+    const model = 'gemini-4-neon-xhigh';
+    if (rec.model !== `agy:${model}`) throw new Error('自动分诊只可续接 agy 订阅会话。');
+    requireTriageAgy();
     const prompt = flags.prompt || positionals.slice(1).join(' ').trim() || '按原授权继续完成尚未完成的告警处理。';
     const args = ['code', rec.briefPath, '--prompt', prompt, '--model', model, '--resume-session', rec.sessionId,
       '--resumed-from', runId, '--cwd', rec.cwd, '--report', rec.reportPath];
@@ -871,17 +872,22 @@ function launchModelsConfig(flags) {
   }
 }
 
+function requireTriageAgy() {
+  const status = spawnSync('python3', [join(PKG_ROOT, 'src/order.py'), 'triage-gemini'], {
+    encoding: 'utf8', timeout: 5000,
+  });
+  if (status.status !== 0) throw new Error('无法核对免积分分诊路由，等待 agy 恢复。');
+  const { unavailable } = JSON.parse(status.stdout);
+  if (unavailable !== null) throw new Error(`${unavailable}，等待免积分分诊路由。`);
+}
+
 function resolveCodeRoute(flags, { forceCodex = false, triage = null } = {}) {
   if (triage) {
     if (forceCodex || hasCodexCodeFlags({ ...flags, 'resume-session': undefined }) || flags['models-config'] ||
-        flags.judge || (flags.model && !['gemini-4-neon-xhigh', 'apily-neon'].includes(flags.model))) {
+        flags.judge || (flags.model && flags.model !== 'gemini-4-neon-xhigh')) {
       throw new Error('自动分诊只使用 Gemini 默认路由。');
     }
-    const fallback = queryDefaultGeminiRoute();
-    if (flags.model === 'apily-neon' || (!flags.model && fallback.route === 'apily-neon')) {
-      if (fallback.route !== 'apily-neon') throw new Error('Apily Neon 兜底须有有效的 agy 停用调遣令。');
-      return { kind: 'gateway', model: 'apily-neon', effort: 'xhigh', reason: fallback.reason };
-    }
+    requireTriageAgy();
     return { kind: 'agy', model: 'agy:gemini-4-neon-xhigh', agyModel: 'gemini-4-neon-xhigh', effort: 'xhigh' };
   }
   if (forceCodex || hasCodexCodeFlags(flags)) {

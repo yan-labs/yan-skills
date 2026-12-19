@@ -95,28 +95,28 @@ def release_claims(number):
     except (subprocess.CalledProcessError,KeyError,TypeError,ValueError,OSError):
         pass
 
-def close_generation(number, generation, note):
-    """Close one verified hub generation without replacing its labels or body."""
+def close_generation(number, generation, sequence, note):
+    """Close only the hub event that was verified."""
     from alerts_triage import State, parse_alert
 
     endpoint = API + "/issues/" + str(number)
     with State().locked(save=False):
         before = parse_alert(api(endpoint), managed=True)
-        if not before or before["generation"] != generation:
-            raise ValueError("alert generation no longer matches verification")
+        if not before or before["generation"] != generation or before["sequence"] != sequence:
+            raise ValueError("alert generation or event sequence no longer matches verification; triage again")
         if before["state"] == "closed":
             return
         api(endpoint, "PATCH", {"state": "closed", "state_reason": "completed"})
         after = parse_alert(api(endpoint), managed=True)
         if not after:
             raise ValueError("could not verify alert state after close")
-        if after["generation"] != generation or after["sequence"] != before["sequence"]:
+        if after["generation"] != generation or after["sequence"] != sequence:
             if after["state"] == "closed":
                 api(endpoint, "PATCH", {"state": "open"})
             raise ValueError("alert changed during close")
         if after["state"] != "closed":
             raise ValueError("alert reopened during close")
-        api(endpoint + "/comments", "POST", {"body": "Verified generation " + generation + "\n\n" + note})
+        api(endpoint + "/comments", "POST", {"body": f"Verified generation {generation}, event {sequence}\n\n{note}"})
 
 
 def merged_pr(url):
@@ -149,7 +149,7 @@ def main(argv=None):
     ls.add_argument("--product")
     ls.add_argument("--json",action="store_true")
     claim=sub.add_parser("claim");claim.add_argument("id",type=int);claim.add_argument("--run",required=True)
-    close=sub.add_parser("close");close.add_argument("id",type=int);close.add_argument("--pr");close.add_argument("--generation");close.add_argument("--evidence",required=True)
+    close=sub.add_parser("close");close.add_argument("id",type=int);close.add_argument("--pr");close.add_argument("--generation");close.add_argument("--sequence");close.add_argument("--evidence",required=True)
     merge=sub.add_parser("merge");merge.add_argument("dup",type=int);merge.add_argument("--into",type=int,required=True)
     onboard=sub.add_parser("onboard");onboard.add_argument("product");onboard.add_argument("--repo");onboard.add_argument("--check",action="append",default=[])
     fixed=sub.add_parser("fixed");fixed.add_argument("id",type=int);fixed.add_argument("--pr",required=True)
@@ -210,13 +210,14 @@ def main(argv=None):
             if a.pr:
                 pr=merged_pr(a.pr)
                 note=(note+"\nMerged PR: "+pr["url"]).strip()
-            if a.generation is not None:
-                if not re.fullmatch(r"[1-9][0-9]*", a.generation, re.ASCII):
-                    raise ValueError("invalid expected alert generation")
-                close_generation(a.id, a.generation, note)
+            if a.generation is not None or a.sequence is not None:
+                if not all(value and re.fullmatch(r"[1-9][0-9]*", value, re.ASCII)
+                           for value in (a.generation, a.sequence)):
+                    raise ValueError("--generation and --sequence must be positive integers supplied together")
+                close_generation(a.id, a.generation, a.sequence, note)
             else:
                 if os.environ.get("FLEET_TRIAGE_DISPATCH") == "1":
-                    raise ValueError("automatic triage close requires --generation")
+                    raise ValueError("automatic triage close requires --generation and --sequence")
                 status(a.id,"closed")
                 release_claims(a.id)
                 args=["issue","close",str(a.id),"--repo",REPO]

@@ -20,25 +20,26 @@ spec.loader.exec_module(alerts)
 
 class FleetAlertsTest(unittest.TestCase):
     def test_expected_generation_close_preserves_claims_and_repairs_recurrence_race(self):
-        def issue(gen, state):
+        def issue(gen, state, sequence=None):
             return {
                 "number": 489, "state": state, "user": {"login": alerts_triage.HUB_BOT},
                 "body": f"<!-- alert-hub:{'a' * 64} -->\n- Product: flowus\n- Environment: test\n"
-                        f"- Check: deployment\n- Event sequence: {gen}\n- Triage generation: {gen}",
+                        f"- Check: deployment\n- Event sequence: {sequence or gen}\n- Triage generation: {gen}",
                 "labels": [{"name": l} for l in ("product:flowus", "env:test", "handling:new-task")],
             }
         with tempfile.TemporaryDirectory() as directory, patch.object(alerts_triage, "STATE_DIR", Path(directory)):
-            with patch.object(alerts, "api", side_effect=[issue(101, "open")]) as api:
-                with self.assertRaisesRegex(ValueError, "no longer matches"):
-                    alerts.close_generation(489, "100", "recovered")
-                self.assertEqual(api.call_count, 1)
+            for changed in (issue(101, "open"), issue(100, "open", 101)):
+                with patch.object(alerts, "api", return_value=changed) as api:
+                    with self.assertRaisesRegex(ValueError, "no longer matches"):
+                        alerts.close_generation(489, "100", "100", "recovered")
+                    self.assertEqual(api.call_count, 1)
             with patch.object(alerts, "api", side_effect=[issue(100, "open"), None, issue(101, "closed"), None]) as api:
                 with self.assertRaisesRegex(ValueError, "changed during close"):
-                    alerts.close_generation(489, "100", "recovered")
+                    alerts.close_generation(489, "100", "100", "recovered")
                 self.assertEqual(api.call_args_list[1].args[2]["state"], "closed")
                 self.assertEqual(api.call_args_list[-1].args[2], {"state": "open"})
             with patch.object(alerts, "api", side_effect=[issue(100, "open"), None, issue(100, "closed"), None]) as api:
-                alerts.close_generation(489, "100", "recovered")
+                alerts.close_generation(489, "100", "100", "recovered")
                 self.assertNotIn("labels", api.call_args_list[1].args[2])
                 self.assertIn("Verified generation 100", api.call_args_list[-1].args[2]["body"])
 

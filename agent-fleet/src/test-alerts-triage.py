@@ -641,6 +641,20 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(self.go(71, event="reopened")["kind"], "dispatch")
         self.assertNotIn(T.L_OWNER, self.hub.labels(71))
 
+    def test_unavailable_subscription_queues_without_using_a_repair_attempt(self):
+        self.hub.add_issue(711, labels=[T.L_OWNER], gen="101")
+        with patch.object(T.order, "triage_agy_unavailable", return_value="调遣令停用 gemini-sub"), \
+             patch.object(T, "run_cmd") as command:
+            outcome = T.triage_issue(711, event="reopened", force=True, hub=self.hub, state=self.state,
+                                     now=NOW, runs=[], rollouts_fn=lambda *_: None)
+            self.assertEqual(outcome["kind"], "queued")
+            command.assert_not_called()
+        self.assertIn(T.L_QUEUED, self.hub.labels(711))
+        self.assertNotIn(T.L_CLAIMED, self.hub.labels(711))
+        self.assertEqual(self.state.attempt_for(711, "101"), 1)
+        self.assertEqual(self.go(711)["kind"], "dispatch")
+        self.assertEqual(self.dispatched[-1]["repair_round"], 1)
+
     def test_payment_or_production_delete_block_recurrence_even_on_force(self):
         for i, reason in enumerate((T.L_PAYMENT, T.L_DELETE), start=72):
             self.hub.add_issue(i, labels=[T.L_OWNER, reason], gen="101")

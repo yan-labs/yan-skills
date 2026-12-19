@@ -19,6 +19,7 @@ import sys
 import time
 import tempfile
 import unicodedata
+import urllib.parse
 import uuid
 from codex_quota import read_credits, read_quota
 import mini
@@ -1197,9 +1198,19 @@ def deploy_registry(project=None):
     for key, value in targets.items():
         if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
             raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
-        if 'mergeBranch' in value and (value['tier'] != 'test' or value['mergeBranch'] not in TEST_MERGE_BRANCHES):
-            raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，且只能是内置的测试分支 ' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一。')
+        if 'mergeBranch' in value and not valid_deploy_merge_branch(value['tier'], value['mergeBranch']):
+            raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效。测试目标须使用登记允许的测试分支。')
     return targets
+
+
+def valid_deploy_merge_branch(tier, branch):
+    if not isinstance(branch, str) or not branch:
+        return False
+    if tier == 'test':
+        return branch in TEST_MERGE_BRANCHES
+    return (tier == 'prod' and not branch.startswith('-') and branch not in TEST_MERGE_BRANCHES
+            and subprocess.run(['git', 'check-ref-format', f'refs/heads/{branch}'],
+                               capture_output=True, timeout=5).returncode == 0)
 
 
 def deploy_tier(auth):
@@ -1233,10 +1244,10 @@ def deploy_merge_branch(target, project=None):
     if not target:
         return ''
     try:
-        branch = (deploy_registry(project).get(target) or {}).get('mergeBranch') or ''
+        registration = deploy_registry(project).get(target) or {}
     except (ValueError, OSError):
         return ''
-    return branch if branch in TEST_MERGE_BRANCHES else ''
+    return (registration.get('mergeBranch') or '') if registration.get('tier') == 'test' else ''
 
 
 def deploy_target_note(target, project=None):
@@ -3010,7 +3021,7 @@ def merge_test_pr(args):
     sys.exit(subprocess.run(merge).returncode)
 
 
-def triage_review_runs(maker, repo, pr):
+def triage_review_runs(maker, repo, pr, branch):
     root = review_record.runs_dir()
     rows = [review_record._read_json_dict(path) or {} for path in root.glob('*-detach-*.json')
             if path.name.count('.') == 1]
@@ -3029,7 +3040,8 @@ def triage_review_runs(maker, repo, pr):
         for line in asks.read_text().splitlines():
             ask = json.loads(line)
             review = ask.get('review') or {}
-            if ask.get('kind') == 'review' and review.get('repo') == repo and review.get('focus', '').startswith(f'自动分诊 PR #{pr} '):
+            if (ask.get('kind') == 'review' and review.get('repo') == repo
+                    and review.get('focus', '').startswith(f'自动分诊 PR #{pr} {branch}，')):
                 requests[ask['id']] = (origin, review)
     runs = []
     for row in rows:
@@ -3046,7 +3058,7 @@ def triage_review_runs(maker, repo, pr):
             continue
         if row.get('candidateSha') not in [item.split('..')[-1] for item in request['ranges']]:
             continue
-        runs.append(row)
+        runs.append({**row, 'reviewRanges': request['ranges']})
     return sorted(runs, key=lambda row: row.get('startedAt', ''))
 
 
@@ -3069,9 +3081,22 @@ def triage_pr(args):
         raise ValueError('PR 仓库超出已登记项目。')
     if not re.fullmatch(r'[0-9a-f]{40}', args.head):
         raise ValueError('--head 须为完整候选提交。')
-    branch = args.base if facts.get('deploy_prod') else deploy_merge_branch(target, meta.get('project'))
-    if not branch:
-        raise ValueError('缺登记的测试分支或按发布文档核实的生产分支。')
+    project_repo, _ = task_origin_repo({'project': meta.get('project')})
+    if not project_repo:
+        raise ValueError('无法核对登记项目的 GitHub 仓库。')
+    # 读取 GitHub 项目默认分支上的登记，候选工作树与 --base 都不能授予发布分支权限。
+    encoded = subprocess.check_output(
+        ['gh', 'api', f'repos/{project_repo}/contents/.agent-fleet/project.json', '--jq', '.content'],
+        text=True, timeout=25,
+    )
+    registration = (json.loads(base64.b64decode(encoded)).get('deployTargets') or {}).get(target) or {}
+    tier = 'prod' if facts.get('deploy_prod') else 'test'
+    branch = registration.get('mergeBranch')
+    if registration.get('tier') != tier or not valid_deploy_merge_branch(tier, branch):
+        raise ValueError(f'项目发布目标 {target} 缺少有效的 {tier} 发布分支登记。')
+    if args.base and args.base != branch:
+        raise ValueError(f'本单只允许合入登记的发布分支 {branch}。')
+    branch_ref = urllib.parse.quote(branch, safe='/')
     pr = json.loads(subprocess.check_output(
         ['gh', 'pr', 'view', str(args.pr), '-R', requested, '--json',
          'state,headRefOid,baseRefName,baseRefOid,mergeCommit,statusCheckRollup'],
@@ -3081,8 +3106,34 @@ def triage_pr(args):
         raise ValueError('远端 PR 的头或目标分支与候选不符。')
     if pr.get('state') not in ('OPEN', 'MERGED'):
         raise ValueError('PR 已关闭且未合入。')
-    reviews = triage_review_runs(maker, requested, args.pr)
-    candidates = [row for row in reviews if row['candidateSha'] == args.head]
+    def release_head():
+        return subprocess.check_output(
+            ['gh', 'api', f'repos/{requested}/git/ref/heads/{branch_ref}', '--jq', '.object.sha'],
+            text=True, timeout=25,
+        ).strip()
+
+    if args.step == 'verify':
+        merged = (pr.get('mergeCommit') or {}).get('oid')
+        if pr['state'] != 'MERGED' or not re.fullmatch(r'[0-9a-f]{40}', merged or ''):
+            raise ValueError('PR 尚无远端合入回执。')
+        parents = json.loads(subprocess.check_output(
+            ['gh', 'api', f'repos/{requested}/commits/{merged}', '--jq', '[.parents[].sha]'],
+            text=True, timeout=25,
+        ))
+        if len(parents) != 1:
+            raise ValueError('合入提交须有且仅有一个父提交。')
+        base = parents[0]
+    else:
+        if pr['state'] != 'OPEN':
+            raise ValueError('PR 已经合入，请用 verify 回读。')
+        base = release_head()
+        if base != pr.get('baseRefOid'):
+            raise ValueError('发布分支在读取 PR 后前移，请重试并重新核对复核基线。')
+    if not re.fullmatch(r'[0-9a-f]{40}', base or ''):
+        raise ValueError('无法核对独立复核所需的完整基线提交。')
+    review_range = base + '..' + args.head
+    reviews = triage_review_runs(maker, requested, args.pr, branch)
+    candidates = [row for row in reviews if row['candidateSha'] == args.head and row['reviewRanges'] == [review_range]]
     def report(row):
         path = row.get('reportPath') if row else None
         return Path(path).read_text() if path else ''
@@ -3103,15 +3154,15 @@ def triage_pr(args):
             focus += '这是两次不放行后的最简方案，请核对已实质简化。'
         request = json.loads(subprocess.check_output(
             ['fleet', 'review-request', '--run', maker_id, '--repo', requested, '--range',
-             pr['baseRefOid'] + '..' + args.head, '--focus', focus], text=True, timeout=25))
+             review_range, '--focus', focus], text=True, timeout=25))
         body = (
-            f'只读复核 {requested} 的 PR #{args.pr}，候选提交 {args.head}，目标分支 {branch}。'
-            '检查根因、diff、安全边界与发布方法。用独立临时目录核对并运行该候选的定向测试。'
+            f'只读复核 {requested} 的 PR #{args.pr}，候选提交 {args.head}，目标分支 {branch}，基线 {base}。'
+            '检查根因、安全边界和发布方法。在独立临时目录以该基线合入候选，审查实际合入差异并实跑定向测试。'
             '需改进时写具体必修项，结论首行写可放行或不可放行。'
             f'实跑成功时在报告各写一行 Tested-Head: {args.head} 和 Tests: pass <命令和结果>。'
             '不能实跑或测试失败时写明原因，禁止填通过。用户无法动手操作。'
         )
-        subprocess.run(['fleet-go', 'new', f"{args.name}-check-{args.head[:12]}",
+        subprocess.run(['fleet-go', 'new', f"{args.name}-check-{args.head[:8]}-{base[:8]}",
                         '--to', 'gemini', '--xhigh', '--no-wait',
                         '--line', 'alerts-triage', '--scene', 'none', '--auth', 'review', '--action', '只读',
                         '--review', '--for', args.name, '--review-request-id', request['id'],
@@ -3120,7 +3171,7 @@ def triage_pr(args):
                        'FLEET_TRIAGE_DISPATCH': '1'}, timeout=90)
         return
     if latest is None or latest.get('runId') == maker_id or not verdict(latest).startswith('可放行'):
-        raise ValueError('候选提交没有独立只读复核放行，禁止合并或发布。')
+        raise ValueError('候选提交与实际合入基线没有独立只读复核放行，禁止合并或发布。')
     if maker.get('sessionId') and latest.get('sessionId') == maker['sessionId']:
         raise ValueError('复核会话与执行会话相同。')
     receipt = report(latest)
@@ -3130,12 +3181,12 @@ def triage_pr(args):
            for check in pr.get('statusCheckRollup', [])):
         raise ValueError('候选提交的 GitHub 检查仍在运行或未通过。')
     if args.step == 'verify':
-        if pr.get('state') != 'MERGED' or not (pr.get('mergeCommit') or {}).get('oid'):
-            raise ValueError('PR 尚无远端合入回执。')
-        print(json.dumps({'candidate': args.head, 'merged': pr['mergeCommit']['oid'], 'review': latest['runId']}))
+        if release_head() != merged:
+            raise ValueError(f'远端 {branch} 当前提交与已复核 PR 的合入提交不同，停止发布。')
+        print(json.dumps({'candidate': args.head, 'merged': merged, 'review': latest['runId']}))
         return
-    if pr.get('state') != 'OPEN':
-        raise ValueError('PR 已经合入，请用 verify 回读。')
+    if release_head() != base:
+        raise ValueError('发布分支已更新，请从新基线重新发起复核。')
     subprocess.run(['gh', 'pr', 'merge', str(args.pr), '-R', requested, '--squash',
                     '--match-head-commit', args.head], check=True, timeout=90)
 
@@ -4452,6 +4503,8 @@ def new(args, prepare=False):
     triage_dispatch = os.environ.get("FLEET_TRIAGE_DISPATCH") == "1"
     if triage_dispatch and (args.to != 'gemini' or args.model or args.bulk):
         raise ValueError('告警自动分诊只允许 Gemini 默认路由。')
+    if triage_dispatch and (unavailable := order.triage_agy_unavailable()):
+        raise ValueError(f'{unavailable}，等待免积分分诊路由。')
     disabled_reroute = None if triage_dispatch else disabled_channel_failover(
         args.to,
         args.model,
@@ -5114,7 +5167,7 @@ def build_parser():
     p.add_argument('name')
     p.add_argument('pr', type=int)
     p.add_argument('--head', required=True)
-    p.add_argument('--base', help='项目发布文档规定的生产 PR 目标分支')
+    p.add_argument('--base', help='核对预期分支，须与项目登记的发布分支一致')
     p.add_argument('--repo', help='项目登记的 GitHub 仓库或子模块')
     p.add_argument('--simplified', action='store_true', help='连续两次不放行后重新提交最简方案')
     p = sub.add_parser('relaunch')
