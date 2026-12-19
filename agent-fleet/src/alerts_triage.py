@@ -1749,6 +1749,14 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
 
 # ---------------------------------------------------------------- fleet bridges
 def fleet_dispatch(name, alert, brief, money, drill, repair_round=1):
+    if repair_round == 2:
+        try:
+            ready = run_cmd(["fleet", "claude-sub-ready"], timeout=15).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ready = False
+        if not ready:
+            log("Claude subscription unavailable; starting a fresh Codex subscription session")
+            repair_round = 1  # selects a backend only; the brief retains the actual repair round
     plan = dispatch_plan(name, alert, repair_round)
     env = {**detached_env(), "FLEET_OWNER": "auto", "FLEET_REROUTE": "0", "FLEET_TRIAGE_DISPATCH": "1"}
     r = run_cmd(plan["cmd"], brief, timeout=180, env=env)

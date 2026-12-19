@@ -1012,6 +1012,20 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(seen["args"][seen["args"].index("--deploy-target") + 1], "apily-prod")
         self.assertEqual(seen["args"][seen["args"].index("--project") + 1], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
 
+    def test_alternate_subscription_unavailable_uses_fresh_codex_without_paid_fallback(self):
+        self.hub.add_issue(580)
+        alert = T.parse_alert(self.hub.issue(580))
+        probe = type("R", (), {"returncode": 1})()
+        receipt = type("R", (), {"returncode": 0, "stdout": "2026-12-16T03-30-52-249Z-detach-aabbccdd", "stderr": ""})()
+        with patch.object(T, "run_cmd", side_effect=[probe, receipt]) as run:
+            self.assertTrue(T.fleet_dispatch("alert580-x", alert, "round two", False, False, 2))
+        self.assertEqual(run.call_args_list[0].args[0], ["fleet", "claude-sub-ready"])
+        launch = run.call_args
+        self.assertIn("--sol", launch.args[0])
+        self.assertEqual(launch.args[1], "round two")
+        self.assertEqual(launch.kwargs["env"]["FLEET_REROUTE"], "0")
+        self.assertEqual(launch.kwargs["env"]["FLEET_TRIAGE_DISPATCH"], "1")
+
     def test_triage_runs_with_deploy_auth_do_not_self_block_or_hijack_other_alerts(self):
         # 1. Active triage run for apily/prod #393 holding deploy-prod (no deploy job yet) must NOT:
         #    - self-forward when #393 is re-evaluated with force=True
