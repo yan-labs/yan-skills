@@ -3,6 +3,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -1065,6 +1066,24 @@ class TriageTest(unittest.TestCase):
         registration["mergeBranchesByRepo"]["next-space/fe-api"] = "test-oversea"
         with self.assertRaises(ValueError):
             registered_merge_branch(registration, "prod", "next-space/fe-api")
+
+    def test_triage_pr_scope_accepts_only_explicit_production_repositories(self):
+        fleet_go = runpy.run_path(str(Path(__file__).with_name("fleet-go.py")))
+        select = fleet_go["triage_pr_merge_branch"]
+        root = "next-space/api-platform"
+        gateway = "next-space/new-api"
+        submodule = "next-space/submodule"
+        registration = {"tier": "prod", "mergeBranch": "main", "mergeBranchesByRepo": {gateway: "release"}}
+        with patch.dict(select.__globals__, {"task_submodule_repos": lambda *_: {submodule}}):
+            self.assertEqual(select(registration, "prod", gateway, root, None), "release")
+            self.assertEqual(select(registration, "prod", root, root, None), "main")
+            self.assertEqual(select(registration, "prod", submodule, root, None), "main")
+            with self.assertRaisesRegex(ValueError, "超出已登记项目"):
+                select(registration, "prod", "next-space/other", root, None)
+            with self.assertRaisesRegex(ValueError, "超出已登记项目"):
+                select({"tier": "test", "mergeBranch": "test"}, "test", gateway, root, None)
+            with self.assertRaisesRegex(ValueError, "超出已登记项目"):
+                select(registration, "test", gateway, root, None)
 
     def test_unregistered_targets_and_untrusted_issue_never_dispatch(self):
         self.hub.add_issue(570, product="flowus", env="staging")
