@@ -339,6 +339,10 @@ class GitHubReadDeferred(GitHubIssuesReadError):
         super().__init__("暂缓读取 GitHub 开放告警（%s），%s" % (reason, retry))
 
 
+class GitHubNotFound(RuntimeError):
+    """A GitHub read returned HTTP 404."""
+
+
 def gh_api(path, method="GET", data=None, paginate=False):
     args = ["gh", "api", path, "--method", method]
     if paginate:
@@ -353,6 +357,8 @@ def gh_api(path, method="GET", data=None, paginate=False):
             break
         if method.upper() == "GET" and r.returncode == GitHubReadDeferred.returncode:
             raise GitHubReadDeferred(r.stderr)
+        if method.upper() == "GET" and re.search(r"\bHTTP 404\b", r.stderr or ""):
+            raise GitHubNotFound("GitHub GET %s returned HTTP 404" % path)
         err = (r.stderr or r.stdout)[:200]
         if attempt + 1 < attempts and TRANSIENT_GH_RE.search(err):
             time.sleep(0.3 * (attempt + 1))
@@ -1274,6 +1280,9 @@ class Hub:
 
     def timeline(self, n):
         return gh_api("repos/%s/issues/%d/timeline?per_page=100" % (REPO, n), paginate=True) or []
+
+    def issue_events(self, n):
+        return gh_api("repos/%s/issues/%d/events?per_page=100" % (REPO, n), paginate=True) or []
 
     def pull(self, owner, repo, pr_num):
         return gh_api("repos/%s/%s/pulls/%d" % (owner, repo, int(pr_num)))
