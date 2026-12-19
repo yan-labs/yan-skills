@@ -267,6 +267,7 @@ esac
         assert.equal(successor.failureSignal.raw,'Server blocked the request');
         assert.equal(successor.failureSignal.codexErrorCode,'cyberPolicy');
         assert.equal(successor.failureSignal.codexAvailability,undefined);
+        assert.deepEqual(audit.targetTerminal,{status:'failed',failureCode:'refusal',codexErrorCode:'cyberPolicy'});
         assert.ok(result.out.includes(`runId=${successor.runId} status=failed failure=refusal codexErrorCode=cyberPolicy`),
           JSON.stringify(result));
       }

@@ -359,6 +359,15 @@ def main(run_id):
             admission = json.loads(admission_path.read_text())
             if admission.get('autoFallbackSource') == run_id:
                 state['target'] = admission['autoFallbackRun']
+                try:
+                    target = json.loads((root / (state['target'] + '.json')).read_text())
+                except (OSError, ValueError):
+                    target = {}
+                if target.get('status'):
+                    signal = target.get('failureSignal') or {}
+                    state['targetTerminal'] = {'status': target['status'],
+                                               'failureCode': signal.get('code'),
+                                               'codexErrorCode': signal.get('codexErrorCode')}
             else:
                 state['state'] = 'skipped'
                 save()

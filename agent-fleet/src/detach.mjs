@@ -1091,12 +1091,12 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
       }
       if (handoff?.state === 'finished') {
         if (!quiet) progress.finish();
-        const target = handoff.target && readState(handoff.target, { includeArchive: true });
-        const failure = target?.failureSignal;
-        const details = target
-          ? redactEvidence(` runId=${target.runId} status=${target.status}` +
-              (failure ? ` failure=${failure.code}` : '') +
-              (failure?.codexErrorCode ? ` codexErrorCode=${failure.codexErrorCode}` : ''))
+        const target = handoff.targetTerminal;
+        const details = handoff.target
+          ? redactEvidence(` runId=${handoff.target}` +
+              (target?.status ? ` status=${target.status}` : '') +
+              (target?.failureCode ? ` failure=${target.failureCode}` : '') +
+              (target?.codexErrorCode ? ` codexErrorCode=${target.codexErrorCode}` : ''))
           : '';
         process.stdout.write(`[agent-fleet] 自动换线 ${handoff.candidate} 终态 exit=${handoff.exitCode}${details}\n`);
         return handoff.exitCode === 0 ? 0 : 1;

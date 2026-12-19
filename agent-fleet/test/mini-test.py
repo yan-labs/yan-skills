@@ -250,7 +250,7 @@ with tempfile.TemporaryDirectory() as d:
 echo '[{"runId":"old-run","status":"done"}]'
 ''')
     status_fleet.chmod(0o755)
-    def local_call(script, payload, timeout=30):
+    def local_call(script, payload, timeout=30, kill_group=False):
         data = base64.b64encode(json.dumps(payload).encode()).decode()
         return subprocess.run([sys.executable, '-c', script, data], capture_output=True, text=True)
     launch_bin = tmp/'launch-bin'; launch_bin.mkdir()
@@ -401,6 +401,13 @@ pathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))
                 assert mini.query({'id':'old-run'})['autoFallback']['active'] is True
                 marker.write_text(json.dumps({'state':'finished','exitCode':0,'candidate':'next'}))
                 assert mini.query({'id':'old-run'})['autoFallback'] == {'active':False,'state':'finished','candidate':'next','exitCode':0}
+                terminal = {'status':'failed','failureCode':'refusal','codexErrorCode':'cyberPolicy'}
+                handoff = {'state':'finished','exitCode':1,'candidate':'astra','target':'astra-run','targetTerminal':terminal}
+                marker.write_text(json.dumps(handoff))
+                expected = {**handoff, 'active':False}
+                assert mini.query({'id':'old-run'})['autoFallback'] == expected
+                with patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR':str(raw.parent)}):
+                    assert mini.wait_poll({'id':'old-run'}, 0, quiet=True)['row']['autoFallback'] == expected
     bin = tmp/'bin'; bin.mkdir()
     fleet = bin/'fleet'
     fleet.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\nwhile [ "$#" -gt 0 ]; do if [ "$1" = --report ]; then shift; mkdir -p "$(dirname "$1")"; echo result > "$1"; break; fi; shift; done\n')
@@ -688,9 +695,14 @@ assert [x['name'] for x in result['reclaimed']] == ['healthy']
 for state, code, expected in [('finished', 0, 0), ('finished', 1, 1), ('skipped', None, 1)]:
     row = {'status':'failed', 'verdict':'fail', 'exitCode':1, 'autoFallbackPending':True}
     rec = {'id':'fixture','report':'/fixture/report.md'}
-    with patch.object(mini,'query',side_effect=[{**row,'autoFallback':{'active':True,'state':'starting'}},{**row,'autoFallback':{'active':False,'state':state,'exitCode':code,'candidate':'fixture-next'}}]) as query, patch.object(mini.time,'sleep'), patch.object(mini,'record_quota_order') as quota, patch.dict(os.environ,{'FLEET_PULL_REPORTS':'0'}), redirect_stdout(io.StringIO()):
+    handoff = {'active':False,'state':state,'exitCode':code,'candidate':'fixture-next'}
+    if state == 'finished' and code == 1:
+        handoff.update(target='astra-run', targetTerminal={'status':'failed','failureCode':'refusal','codexErrorCode':'cyberPolicy'})
+    with patch.object(mini,'query',side_effect=[{**row,'autoFallback':{'active':True,'state':'starting'}},{**row,'autoFallback':handoff}]) as query, patch.object(mini.time,'sleep'), patch.object(mini,'record_quota_order') as quota, patch.dict(os.environ,{'FLEET_PULL_REPORTS':'0'}), redirect_stdout(io.StringIO()) as output:
         assert mini._wait(rec,quiet=True) == expected
         assert query.call_count == 2 and quota.call_count == 1
+        if handoff.get('target'):
+            assert 'runId=astra-run status=failed failure=refusal codexErrorCode=cyberPolicy' in output.getvalue()
 print('PASS - Mini wait follows auto fallback active, success, failure and skipped')
 
 import datetime
