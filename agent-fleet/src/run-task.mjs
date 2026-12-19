@@ -148,7 +148,7 @@ export function buildQueryOptions({ resolved, cwd, maxTurns, systemPrompt, resum
  * @param {string} [params.resumedFrom]  被续跑的原 run-id,只进返回值/简报
  * @returns {Promise<object>} 见文件底部的返回形状说明
  */
-export async function runTask({ handoff = false, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null, queryImpl = null }) {
+export async function runTask({ handoff = false, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, progress, resume, resumedFrom, noVoice, copyVoice, effort, reportPath, reroute = null, promptTemplate = null, queryImpl = null, triage = null }) {
   const startedAt = Date.now();
   const effectiveEffort = resolveTaskEffort({ effort, friendlyModel, config });
   const effectiveTemplate = promptTemplate ?? ((copyVoice || COPY_VOICE_MODELS.has(friendlyModel)) ? (noVoice ? 'copy/no-voice' : 'copy/voice') : null);
@@ -194,7 +194,7 @@ export async function runTask({ handoff = false, friendlyModel, prompt, cwd, con
       log: line => output.log(redactEvidence(line)),
       runId,
       reportPath: reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim(),
-      handoff, queryImpl,
+      handoff, queryImpl, triage,
     });
     const withMeta = { ...inner, route: friendlyModel, ...(effectiveTemplate ? { promptTemplate: effectiveTemplate } : {}), ...(reroute ? { reroute } : {}), ...(resumedFrom ? { resumedFrom } : {}), ...(effectiveEffort ? { effort: effectiveEffort } : {}) };
     return attachArtifacts(withMeta, output.logPath, inspectGit(cwd, gitBefore));
@@ -299,12 +299,15 @@ function missingResume(text, session) {
   return String(text ?? '').split(/\r?\n/).some(line => [detail, `Error: ${detail}`].includes(line.trim()));
 }
 
-async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath, queryImpl = null }) {
+async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTurns, systemPrompt, resume, resumedFrom, effort, startedAt, log, runId, reportPath, queryImpl = null, triage }) {
   let resolved;
   let projectSettings;
   const subscriptionTier = claudeSubTier(friendlyModel);
   let subscriptionSeat;
   try {
+    if (triage || process.env.FLEET_TRIAGE_DISPATCH === '1') {
+      throw new ConfigError('自动分诊须经 agy 订阅入口执行。');
+    }
     // 先决定项目配置来源,再 resolveModel 读取密钥。默认不读取目录配置内容,
     // 安全保证由不加载来满足,无需为每个仓库维护白名单;白名单仅加载过滤后的配置。
     projectSettings = assertProjectSettingsTrusted(cwd);
@@ -374,7 +377,10 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   }
 
   let preToolObserved = false;
-  options.hooks.PreToolUse = [{ hooks: [async () => { preToolObserved = true; return {}; }] }];
+  options.hooks.PreToolUse = [{ hooks: [async () => {
+    preToolObserved = true;
+    return {};
+  }] }];
   const query = queryImpl ?? (await import('@anthropic-ai/claude-agent-sdk')).query;
   const readReport = () => readOptionalText(cwd, reportPath);
   const checkpointPath = reportPath && reportPath.replace(/\.md$/i, '') + '.checkpoint.md';

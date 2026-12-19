@@ -19,6 +19,7 @@ import sys
 import time
 import tempfile
 import unicodedata
+import urllib.parse
 import uuid
 from codex_quota import read_credits, read_quota
 import mini
@@ -674,11 +675,17 @@ def auth_block(name, values=None):
     if name == 'deploy-test':
         base = ('测试环境部署授权（`deploy-test`）：可编辑、提交、推功能分支。仅部署登记目标并回读，'
                 '用受管 TEST 身份和数据，可编辑保存。禁生产、预发及直接推环境分支。')
+        if os.environ.get('FLEET_TRIAGE_DISPATCH') == '1':
+            return base + '独立只读复核和测试放行后，用 fleet-go triage-pr merge 执行 squash 合并，再走项目既有测试流水线。'
         if merge_branch:
             return (base + f'仅可向 `{merge_branch}` 开 PR，用 `fleet-go merge-test-pr {task} <PR> --head <完整SHA>`'
                     f'合并后走团队流水线发分支头（子模块加 `--repo <owner/repo>`），禁直发及直接 `gh pr merge`。')
         return base + '禁合入环境分支或覆盖共享 TEST 他人版本。共享 TEST 仅按合测试分支并走流水线发布。'
     if name == 'deploy-prod':
+        if os.environ.get('FLEET_TRIAGE_DISPATCH') == '1':
+            return ('告警生产发布授权（`deploy-prod`）：限登记目标，允许代码 PR、独立只读复核、测试、'
+                    '经 fleet-go triage-pr merge 执行 squash 合并、走项目既有流水线发布和恢复回读。'
+                    '禁止直接改写、删除生产数据、清表、库结构迁移、付费和触碰密钥。')
         return (
             '发布全流程授权（`deploy-prod`）：限正文，推分支开 PR 合并走流水线。'
             '开关、受控数据回读，禁迁移。止损见同目录 dispatch-discipline.md。'
@@ -694,6 +701,8 @@ def auth_block(name, values=None):
 def brief_rule_line(name='', *, orchestrator=False, is_review=False,
                     readonly_review_hint=False, worktree_note='', shared_tree=False, location='local'):
     role = '可派子步骤并负责验收' if orchestrator else '禁转派'
+    if os.environ.get('FLEET_TRIAGE_DISPATCH') == '1' and not is_review:
+        role = '只允许通过 fleet-go triage-pr review 启动独立只读复核'
     parts = [f'{role}，用户无法动手。']
     if is_review:
         parts.append('## 结论：可放行 / 不可放行（注明必修数）。')
@@ -1189,9 +1198,19 @@ def deploy_registry(project=None):
     for key, value in targets.items():
         if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
             raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
-        if 'mergeBranch' in value and (value['tier'] != 'test' or value['mergeBranch'] not in TEST_MERGE_BRANCHES):
-            raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效：只能给 tier 为 "test" 的目标声明，且只能是内置的测试分支 ' + '、'.join(TEST_MERGE_BRANCHES) + ' 之一。')
+        if 'mergeBranch' in value and not valid_deploy_merge_branch(value['tier'], value['mergeBranch']):
+            raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效。测试目标须使用登记允许的测试分支。')
     return targets
+
+
+def valid_deploy_merge_branch(tier, branch):
+    if not isinstance(branch, str) or not branch:
+        return False
+    if tier == 'test':
+        return branch in TEST_MERGE_BRANCHES
+    return (tier == 'prod' and not branch.startswith('-') and branch not in TEST_MERGE_BRANCHES
+            and subprocess.run(['git', 'check-ref-format', f'refs/heads/{branch}'],
+                               capture_output=True, timeout=5).returncode == 0)
 
 
 def deploy_tier(auth):
@@ -1225,10 +1244,10 @@ def deploy_merge_branch(target, project=None):
     if not target:
         return ''
     try:
-        branch = (deploy_registry(project).get(target) or {}).get('mergeBranch') or ''
+        registration = deploy_registry(project).get(target) or {}
     except (ValueError, OSError):
         return ''
-    return branch if branch in TEST_MERGE_BRANCHES else ''
+    return (registration.get('mergeBranch') or '') if registration.get('tier') == 'test' else ''
 
 
 def deploy_target_note(target, project=None):
@@ -1556,6 +1575,10 @@ def command(meta):
     to = meta['to']
     entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'claude-api': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
              'gemini-app': 'gemini-app', 'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
+    if meta.get('triage_auto'):
+        if to != 'gemini' or meta.get('model') or meta.get('bulk'):
+            raise ValueError('告警自动分诊只允许 Gemini 默认路由。')
+        entry = 'code'
     args = ['fleet', entry, meta['brief']]
     if to == 'gemini-app':
         root = (meta.get('worktree') or {}).get('path') or (meta.get('object') or {}).get('repo') or meta.get('project')
@@ -2425,6 +2448,8 @@ def dispatch_lessons(text):
 
 
 def quota_fallback(target, review, original):
+    if os.environ.get('FLEET_TRIAGE_DISPATCH') == '1':
+        return None
     if target != 'gpt':
         return None
     now = order.now_local()
@@ -2950,6 +2975,8 @@ def merge_test_pr(args):
     """deploy-test 单合并 PR 的唯一入口：仓库限本单登记的根仓和子模块；合并前核验 PR 的 base 就是本单登记的那条内置测试分支、PR 头就是候选提交，不符就不合并。"""
     _, meta = locate(args.name)
     # 读结构化授权：修订收回部署（如改成只读）后即不可合并；同时仍要求顶层登记过 deploy-test，不比原口径更宽。
+    if meta.get('triage_auto'):
+        raise ValueError('自动分诊请用 fleet-go triage-pr merge 核验独立复核和测试。')
     facts = meta_grants(meta)
     if not facts.get('deploy_test') or 'deploy-test' not in (meta.get('auth') or []):
         raise ValueError(f'{args.name} 没有 deploy-test 授权，不能用这条命令合并。')
@@ -2992,6 +3019,176 @@ def merge_test_pr(args):
     merge = ['gh', 'pr', 'merge', args.pr, '--' + args.method, '--match-head-commit', args.head, *repo]
     print(f'已核验：{slug} 的 PR #{args.pr} 的 base 是 {branch}，头是候选提交。执行：' + ' '.join(merge), flush=True)
     sys.exit(subprocess.run(merge).returncode)
+
+
+def triage_review_runs(maker, repo, pr, branch):
+    root = review_record.runs_dir()
+    rows = [review_record._read_json_dict(path) or {} for path in root.glob('*-detach-*.json')
+            if path.name.count('.') == 1]
+    prefix = re.fullmatch(r'(alert\d+-[\w-]+-g\d+-t)\d+', maker.get('name') or '')
+    makers = [maker]
+    if prefix:
+        makers += [row for row in rows if row.get('triageAuto') and row.get('taskId')
+                   and row.get('runId') != maker['runId'] and not row.get('review')
+                   and row.get('auth') == maker.get('auth')
+                   and re.fullmatch(re.escape(prefix[1]) + r'\d+', row.get('name') or '')]
+    requests = {}
+    for origin in makers:
+        asks = root / (origin['runId'] + '.asks')
+        if not asks.is_file():
+            continue
+        for line in asks.read_text().splitlines():
+            ask = json.loads(line)
+            review = ask.get('review') or {}
+            if (ask.get('kind') == 'review' and review.get('repo') == repo
+                    and review.get('focus', '').startswith(f'自动分诊 PR #{pr} {branch}，')):
+                requests[ask['id']] = (origin, review)
+    runs = []
+    for row in rows:
+        binding = requests.get(row.get('reviewRequestId'))
+        if not binding or not row.get('review') or not row.get('readonly'):
+            continue
+        origin, request = binding
+        if row.get('forTaskId') != origin['taskId'] or row.get('runId') == origin['runId']:
+            continue
+        if row.get('status') == 'done' and (not origin.get('sessionId') or not row.get('sessionId')
+                                            or row['sessionId'] == origin['sessionId']):
+            continue
+        if row.get('auth') != ['review'] or row.get('actions') != ['只读']:
+            continue
+        if row.get('candidateSha') not in [item.split('..')[-1] for item in request['ranges']]:
+            continue
+        runs.append({**row, 'reviewRanges': request['ranges']})
+    return sorted(runs, key=lambda row: row.get('startedAt', ''))
+
+
+def triage_pr(args):
+    """Request bound review or consume it for the registered alert's PR."""
+    _, meta = locate(args.name)
+    maker_id = os.environ.get('FLEET_DETACHED_RUN_ID') or os.environ.get('FLEET_SLOT_RUN_ID', '')
+    if not meta.get('triage_auto') or not re.fullmatch(r'[\w-]+', maker_id):
+        raise ValueError('该入口仅供自动分诊执行单使用。')
+    maker = review_record._read_json_dict(review_record.runs_dir() / (maker_id + '.json')) or {}
+    if not maker.get('triageAuto') or not maker.get('taskId') or maker['taskId'] != meta.get('task_id'):
+        raise ValueError('当前运行与自动分诊任务不匹配。')
+    facts = meta_grants(meta)
+    if not (facts.get('deploy_test') or facts.get('deploy_prod')):
+        raise ValueError('当前分诊任务没有部署授权。')
+    target = facts.get('deploy_target')
+    slug, where = task_origin_repo(meta)
+    requested = repo_slug(args.repo) if args.repo else slug
+    if not slug or not requested or requested not in ({slug} | task_submodule_repos(where, slug)):
+        raise ValueError('PR 仓库超出已登记项目。')
+    if not re.fullmatch(r'[0-9a-f]{40}', args.head):
+        raise ValueError('--head 须为完整候选提交。')
+    project_repo, _ = task_origin_repo({'project': meta.get('project')})
+    if not project_repo:
+        raise ValueError('无法核对登记项目的 GitHub 仓库。')
+    # 读取 GitHub 项目默认分支上的登记，候选工作树与 --base 都不能授予发布分支权限。
+    encoded = subprocess.check_output(
+        ['gh', 'api', f'repos/{project_repo}/contents/.agent-fleet/project.json', '--jq', '.content'],
+        text=True, timeout=25,
+    )
+    registration = (json.loads(base64.b64decode(encoded)).get('deployTargets') or {}).get(target) or {}
+    tier = 'prod' if facts.get('deploy_prod') else 'test'
+    branch = registration.get('mergeBranch')
+    if registration.get('tier') != tier or not valid_deploy_merge_branch(tier, branch):
+        raise ValueError(f'项目发布目标 {target} 缺少有效的 {tier} 发布分支登记。')
+    if args.base and args.base != branch:
+        raise ValueError(f'本单只允许合入登记的发布分支 {branch}。')
+    branch_ref = urllib.parse.quote(branch, safe='/')
+    pr = json.loads(subprocess.check_output(
+        ['gh', 'pr', 'view', str(args.pr), '-R', requested, '--json',
+         'state,headRefOid,baseRefName,baseRefOid,mergeCommit,statusCheckRollup'],
+        text=True, timeout=25,
+    ))
+    if pr.get('headRefOid') != args.head or pr.get('baseRefName') != branch:
+        raise ValueError('远端 PR 的头或目标分支与候选不符。')
+    if pr.get('state') not in ('OPEN', 'MERGED'):
+        raise ValueError('PR 已关闭且未合入。')
+    def release_head():
+        return subprocess.check_output(
+            ['gh', 'api', f'repos/{requested}/git/ref/heads/{branch_ref}', '--jq', '.object.sha'],
+            text=True, timeout=25,
+        ).strip()
+
+    if args.step == 'verify':
+        merged = (pr.get('mergeCommit') or {}).get('oid')
+        if pr['state'] != 'MERGED' or not re.fullmatch(r'[0-9a-f]{40}', merged or ''):
+            raise ValueError('PR 尚无远端合入回执。')
+        parents = json.loads(subprocess.check_output(
+            ['gh', 'api', f'repos/{requested}/commits/{merged}', '--jq', '[.parents[].sha]'],
+            text=True, timeout=25,
+        ))
+        if len(parents) != 1:
+            raise ValueError('合入提交须有且仅有一个父提交。')
+        base = parents[0]
+    else:
+        if pr['state'] != 'OPEN':
+            raise ValueError('PR 已经合入，请用 verify 回读。')
+        base = release_head()
+        if base != pr.get('baseRefOid'):
+            raise ValueError('发布分支在读取 PR 后前移，请重试并重新核对复核基线。')
+    if not re.fullmatch(r'[0-9a-f]{40}', base or ''):
+        raise ValueError('无法核对独立复核所需的完整基线提交。')
+    review_range = base + '..' + args.head
+    reviews = triage_review_runs(maker, requested, args.pr, branch)
+    candidates = [row for row in reviews if row['candidateSha'] == args.head and row['reviewRanges'] == [review_range]]
+    def report(row):
+        path = row.get('reportPath') if row else None
+        return Path(path).read_text() if path else ''
+    def verdict(row):
+        return report_verdict(row.get('reportPath')) if row and row.get('status') == 'done' else ''
+    latest = candidates[-1] if candidates else None
+    if args.step == 'review':
+        if latest:
+            print(json.dumps({'runId': latest['runId'], 'status': latest['status'], 'verdict': verdict(latest)}, ensure_ascii=False))
+            return
+        failures = [row for row in reviews if verdict(row).startswith(('不可放行', '不放行'))]
+        if len(failures) >= 3:
+            raise ValueError('三次独立复核未通过，请记录最后的必修项，结束本轮修复。')
+        if len(failures) == 2 and not args.simplified:
+            raise ValueError('连续两次复核未通过，请用最简方案重做，再带 --simplified 复核候选。')
+        focus = f'自动分诊 PR #{args.pr} {branch}，只读审查并在候选提交上独立运行定向测试。'
+        if len(failures) == 2:
+            focus += '这是两次不放行后的最简方案，请核对已实质简化。'
+        request = json.loads(subprocess.check_output(
+            ['fleet', 'review-request', '--run', maker_id, '--repo', requested, '--range',
+             review_range, '--focus', focus], text=True, timeout=25))
+        body = (
+            f'只读复核 {requested} 的 PR #{args.pr}，候选提交 {args.head}，目标分支 {branch}，基线 {base}。'
+            '检查根因、安全边界和发布方法。在独立临时目录以该基线合入候选，审查实际合入差异并实跑定向测试。'
+            '需改进时写具体必修项，结论首行写可放行或不可放行。'
+            f'实跑成功时在报告各写一行 Tested-Head: {args.head} 和 Tests: pass <命令和结果>。'
+            '不能实跑或测试失败时写明原因，禁止填通过。用户无法动手操作。'
+        )
+        subprocess.run(['fleet-go', 'new', f"{args.name}-check-{args.head[:8]}-{base[:8]}",
+                        '--to', 'gemini', '--xhigh', '--no-wait',
+                        '--line', 'alerts-triage', '--scene', 'none', '--auth', 'review', '--action', '只读',
+                        '--review', '--for', args.name, '--review-request-id', request['id'],
+                        '--candidate-sha', args.head, '--goal', focus, '--body', '-'],
+                       input=body, text=True, check=True, env={**os.environ, 'FLEET_REROUTE': '0',
+                       'FLEET_TRIAGE_DISPATCH': '1'}, timeout=90)
+        return
+    if latest is None or latest.get('runId') == maker_id or not verdict(latest).startswith('可放行'):
+        raise ValueError('候选提交与实际合入基线没有独立只读复核放行，禁止合并或发布。')
+    if maker.get('sessionId') and latest.get('sessionId') == maker['sessionId']:
+        raise ValueError('复核会话与执行会话相同。')
+    receipt = report(latest)
+    if not re.search(r'^Tested-Head: ' + args.head + r'\s*$', receipt, re.M) or not re.search(r'^Tests: pass[ \t]+\S', receipt, re.M):
+        raise ValueError('缺同一候选提交的独立定向测试回执。')
+    if any(check.get('conclusion', check.get('state', '')).upper() not in ('SUCCESS', 'SKIPPED', 'NEUTRAL')
+           for check in pr.get('statusCheckRollup', [])):
+        raise ValueError('候选提交的 GitHub 检查仍在运行或未通过。')
+    if args.step == 'verify':
+        if release_head() != merged:
+            raise ValueError(f'远端 {branch} 当前提交与已复核 PR 的合入提交不同，停止发布。')
+        print(json.dumps({'candidate': args.head, 'merged': merged, 'review': latest['runId']}))
+        return
+    if release_head() != base:
+        raise ValueError('发布分支已更新，请从新基线重新发起复核。')
+    subprocess.run(['gh', 'pr', 'merge', str(args.pr), '-R', requested, '--squash',
+                    '--match-head-commit', args.head], check=True, timeout=90)
 
 
 ACTIVE_STATES = ('running', 'queued', 'parked', 'waiting', 'unreachable')
@@ -4303,7 +4500,12 @@ def new(args, prepare=False):
         'skills': list(args.skill or []),
         'bulk': bool(args.bulk),
     }
-    disabled_reroute = disabled_channel_failover(
+    triage_dispatch = os.environ.get("FLEET_TRIAGE_DISPATCH") == "1"
+    if triage_dispatch and (args.to != 'gemini' or args.model or args.bulk):
+        raise ValueError('告警自动分诊只允许 Gemini 默认路由。')
+    if triage_dispatch and (unavailable := order.triage_agy_unavailable()):
+        raise ValueError(f'{unavailable}，等待免积分分诊路由。')
+    disabled_reroute = None if triage_dispatch else disabled_channel_failover(
         args.to,
         args.model,
         task_meta=disabled_task_meta,
@@ -4584,6 +4786,7 @@ def new(args, prepare=False):
             'dispatch_rerouted': bool(disabled_reroute or fallback),
             'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
@@ -4959,6 +5162,14 @@ def build_parser():
     p.add_argument('--head', required=True, help='候选提交的完整 SHA')
     p.add_argument('--repo', help='默认用本单登记仓库的 origin；也可指定该仓库登记的子模块')
     p.add_argument('--method', choices=['merge', 'squash', 'rebase'], default='merge')
+    p = sub.add_parser('triage-pr', help='自动分诊独立复核、squash 合入和发布前回读')
+    p.add_argument('step', choices=['review', 'merge', 'verify'])
+    p.add_argument('name')
+    p.add_argument('pr', type=int)
+    p.add_argument('--head', required=True)
+    p.add_argument('--base', help='核对预期分支，须与项目登记的发布分支一致')
+    p.add_argument('--repo', help='项目登记的 GitHub 仓库或子模块')
+    p.add_argument('--simplified', action='store_true', help='连续两次不放行后重新提交最简方案')
     p = sub.add_parser('relaunch')
     p.add_argument('--new-session', action='store_true', help='显式新开会话，默认续跑上次会话')
     p.add_argument('--quiet', action='store_true')
@@ -5320,6 +5531,8 @@ def main():
         amend(args)
     elif args.action == 'merge-test-pr':
         merge_test_pr(args)
+    elif args.action == 'triage-pr':
+        triage_pr(args)
     elif args.action == 'relaunch':
         relaunch(args.name, args.to, args.tier, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, model=args.model, no_wait=getattr(args, 'no_wait', False), new_session=args.new_session, medium=args.medium, persistent=args.persistent)
     elif args.action == 'order':

@@ -1,3 +1,4 @@
+import { triageAgySettings, triageCommandBlock } from './triage-command.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -196,6 +197,7 @@ export function parseAgyJsonLine(line) {
       stepIndex: u.step_index,
       stepType: u.step_type,
       state: u.state,
+      toolInfo: u.tool_info,
       textDelta: typeof u.text_delta === 'string' ? u.text_delta : '',
     };
   }
@@ -221,7 +223,7 @@ export function parseAgyJsonLine(line) {
   return null;
 }
 
-function buildAgyArgs({ prompt, agent, handoff, effort, model = null, sessionId = null }) {
+function buildAgyArgs({ prompt, agent, handoff, effort, model = null, sessionId = null, triage }) {
   const args = ['-c', wrapper, fileURLToPath(new URL('.', import.meta.url)), resolveAgyBin()];
   if (!agent) args.push('--disable-slash-commands');
   else args.push('--output-format', 'stream-json');
@@ -229,6 +231,7 @@ function buildAgyArgs({ prompt, agent, handoff, effort, model = null, sessionId 
   args.push('-p', prompt);
   if (handoff) args.push('--mode', 'plan', '--sandbox', '--disable-slash-commands');
   else if (agent) args.push('--dangerously-skip-permissions');
+  if (triage) args.push('--no-server', '--disable-slash-commands', '--settings', JSON.stringify(triageAgySettings(triage)));
   if (model) args.push('--model', model);
   if (effort && !model) args.push('--effort', effort);
   return args;
@@ -278,7 +281,7 @@ function buildCheckpointContinuationPrompt(basePrompt, checkpoint, wakePrompt, l
 
 const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
 
-export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, handoff = false, taskType, reportPath, attachedRunId, resume: originalSession, resumedFrom }) {
+export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, handoff = false, taskType, reportPath, attachedRunId, resume: originalSession, resumedFrom, triage }) {
   const timeout = agyIdleTimeout();
   const envModel = process.env.FLEET_AGY_MODEL;
   const selectedModel = resolveAgyModel(model, effort)
@@ -291,10 +294,13 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const runId = runIdFromLogPath(progress.logPath);
   const fleetPark = Boolean(agent && runId && runId === process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_BATCH);
   const effectiveReportPath = reportPath ?? prompt.match(/^REPORT:[ \t]*(.+)$/m)?.[1]?.trim() ?? null;
+  const workspaceRule = triage && !triage.readonly
+    ? '在派单给出的隔离工作区执行。提交、推送与发布遵守本单结构化授权。'
+    : '在当前隔离工作区执行任务，不提交、不推送。';
   const prepared = handoff ? prompt : agent
     ? (fleetPark
-      ? `在当前隔离工作区执行任务，不提交、不推送。\n${SCOPE_LOCK}\n${AGY_WAIT_RULE}\n\n${prompt}`
-      : `在当前隔离工作区执行任务，不提交、不推送。\n${SCOPE_LOCK}\n\n${prompt}`)
+      ? `${workspaceRule}\n${SCOPE_LOCK}\n${AGY_WAIT_RULE}\n\n${prompt}`
+      : `${workspaceRule}\n${SCOPE_LOCK}\n\n${prompt}`)
     : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
   try { ensureInbox(runId); } catch { /* ignore */ }
   const startedMs = Date.now();
@@ -305,7 +311,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const initialReport = fleetPark ? readReport() : '';
   // 启动时记下派单正文与 grants；续做判定前经 liveAuth 重读最新一版（src/live-auth.mjs）。
   const liveAuth = createLiveAuth({ prompt });
-  const nudgePartial = Boolean(fleetPark && effectiveReportPath && process.env.FLEET_NO_CONTINUE !== '1');
+  const nudgePartial = Boolean(!triage && fleetPark && effectiveReportPath && process.env.FLEET_NO_CONTINUE !== '1');
+  let triageBlocker;
   let sessionId = originalSession || null, pendingSay = null, urgentPending = false, activeChild = null, interruptedForSay = false, sayCount = 0;
   let stopRequested = false, signalName = null, parked = false, wakeIdle = null;
   let waitedMs = 0, wakeCount = 0, blockedYield = null, waitState = null, wakeAttempt = null, nudgedPartial = false;
@@ -492,7 +499,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         if (failed) stderr = `${stderr}\n工作目录已不存在：${cwd}`.trim();
         break;
       }
-      const args = buildAgyArgs({ prompt: nextPrompt, agent, handoff, effort, model: effectiveModel, sessionId: resume ? sessionId : null });
+      const args = buildAgyArgs({ prompt: nextPrompt, agent, handoff, effort, model: effectiveModel, sessionId: resume ? sessionId : null, triage });
       let turnRaw = '', turnPlain = '', lineBuf = '', errLineBuf = '', turnErr = '';
       const activeTools = new Set();
       let structuredResponse = null, resultError = false, sawStructured = false, turnToolSteps = 0;
@@ -594,6 +601,16 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           maybeInterruptUrgent();
         }
         if (parsed.kind === 'step') {
+          const tool = parsed.toolInfo;
+          if (triage && !triageBlocker && parsed.state === 'ERROR' && tool?.name === 'run_command' &&
+              tool.error?.message?.includes('Matches user-configured deny rule')) {
+            const blocker = triageCommandBlock(tool.parameters?.CommandLine, triage);
+            if (blocker?.startsWith('triage:block-')) {
+              triageBlocker = blocker;
+              emitAgyMeta({ triageBlocker });
+              activeChild?.kill('SIGTERM');
+            }
+          }
           if (isAgyToolStep(parsed.stepType)) {
             if (/^(?:ACTIVE|STARTED|RUNNING)$/i.test(parsed.state)) activeTools.add(parsed.stepIndex);
             else if (/^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) activeTools.delete(parsed.stepIndex);
@@ -619,10 +636,15 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           }
         }
       };
+      const agyEnv = { ...process.env, FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0' };
+      if (triage) {
+        delete agyEnv.AGY_ADC_AUTH;
+        delete agyEnv.GEMINI_API_KEY;
+      }
       const outcome = await new Promise(resolveOutcome => {
         const child = spawn('python3', args, {
           cwd, stdio: [sharedSlot ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-          env: { ...process.env, FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0' },
+          env: agyEnv,
         });
         child.stdin?.on('error', () => {}); // A stop can close the wrapper before its admission reply.
         activeChild = child;
@@ -663,6 +685,11 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       exitCode = outcome.idleTimedOut ? 124 : (outcome.code ?? null);
       if (outcome.idleTimedOut) {
         turnErr = `${turnErr}\nagy 空闲超时 ${timeout} 秒（无输出）`.trim();
+      }
+      if (triageBlocker) {
+        stderr = "执行入口拦住生产数据操作：" + triageBlocker;
+        failed = true;
+        break;
       }
       if (stopping()) {
         if (turnOut) stdout = stdout ? `${stdout}\n${turnOut}` : turnOut;

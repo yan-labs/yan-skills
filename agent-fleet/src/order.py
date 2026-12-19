@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -738,6 +739,25 @@ def default_gemini_route(now=None):
             if reason else {'route': 'agy', 'model': None, 'effort': None, 'reason': None})
 
 
+def triage_agy_unavailable(now=None):
+    """Use the Gemini subscription for automatic triage or wait for it."""
+    now = now or now_local()
+    try:
+        orders, _ = load(order_path(), now)
+    except (OSError, OrderError, UnicodeDecodeError):
+        return '无法核对 Gemini 调遣令'
+    for channel in ('gemini-sub', '全局'):
+        entry = orders.get(channel)
+        if entry and entry.effective_state(now) == '停用':
+            return f'调遣令停用 {channel}'
+    explicit = os.environ.get('FLEET_AGY_BIN')
+    home = Path.home()
+    choices = (explicit,) if explicit else ('agy', home / '.local/bin/agy', home / '.gemini/antigravity-cli/bin/agy')
+    if not any(shutil.which(path) for path in choices):
+        return 'Mini 上的 agy 命令不可用'
+    return None
+
+
 def prefer_agy_neon(model):
     """Honor the team's limited-use order for older explicit dispatch commands."""
     if model != 'apily-neon':
@@ -792,6 +812,7 @@ def add_parser(sub):
     ops = p.add_subparsers(dest='order_action', required=True)
     ops.add_parser('show')
     ops.add_parser('default-gemini', help='输出 agy/apily-neon 自动路由 JSON')
+    ops.add_parser('triage-gemini', help='检查告警自动分诊能否使用 agy 订阅')
     s = ops.add_parser('set')
     s.add_argument('executor')
     s.add_argument('state', choices=STATES)
@@ -812,6 +833,8 @@ def main(args):
         print(show_text())
     elif args.order_action == 'default-gemini':
         print(json.dumps(default_gemini_route(), ensure_ascii=False))
+    elif args.order_action == 'triage-gemini':
+        print(json.dumps({'unavailable': triage_agy_unavailable()}, ensure_ascii=False))
     elif args.order_action == 'set':
         order = set_order(args.executor, args.state, args.until, args.reason)
         print(f'已写入：{order.executor} {order.state} 有效至 {order.until_raw}')
