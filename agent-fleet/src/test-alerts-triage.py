@@ -1046,6 +1046,13 @@ class TriageTest(unittest.TestCase):
             "mergeBranchesByRepo": {
                 "next-space/fe-api": "buildin",
                 "next-space/k8s-deploy": "master-oversea",
+                "next-space/prerender-ssr": "test",
+            },
+            "mergeBranchesByService": {
+                "next-space/flowus-mcp": {
+                    "buildin-mcp-server": "test-oversea",
+                    "mcp-session-router": "buildin",
+                },
             },
             "mergeBranch": "main",
         }
@@ -1053,17 +1060,30 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(registered_merge_branch(registration, "prod", "next-space/k8s-deploy"), "master-oversea")
         self.assertEqual(registered_merge_branch(registration, "prod", "next-space/website"), "main")
         self.assertIsNone(registered_merge_branch(registration, "test", "next-space/fe-api"))
+        self.assertEqual(registered_merge_branch(registration, "prod", "next-space/prerender-ssr"), "test")
+        repo = "next-space/flowus-mcp"
+        self.assertEqual(registered_merge_branch(registration, "prod", repo, "buildin-mcp-server"), "test-oversea")
+        self.assertEqual(registered_merge_branch(registration, "prod", repo, "mcp-session-router"), "buildin")
+        self.assertIsNone(registered_merge_branch(registration, "prod", repo))
+        self.assertIsNone(registered_merge_branch(registration, "prod", repo, "unknown"))
+        self.assertIsNone(registered_merge_branch(registration, "prod", "next-space/fe-api", "mcp-session-router"))
 
         with patch.object(T, "production_deploy_config", return_value={"deployTargets": {"bin-prod": registration}}):
             out = self.go(565, dry_run=True)
             self.assertEqual(out["deploy_target"], "bin-prod")
             self.assertEqual(out["merge_branches_by_repo"], registration["mergeBranchesByRepo"])
+            self.assertEqual(out["merge_branches_by_service"], registration["mergeBranchesByService"])
+            self.assertIn("`buildin-mcp-server` → `test-oversea`", out["brief"])
+            self.assertIn("`mcp-session-router` → `buildin`", out["brief"])
             self.assertEqual(out["merge_branch"], "main")
         self.assertFalse(self.dispatched)
 
+        registration["mergeBranch"] = "test-oversea"
+        self.assertIsNone(registered_merge_branch(registration, "prod", "next-space/website"))
+        self.assertEqual(registered_merge_branch(registration, "prod", "next-space/prerender-ssr"), "test")
         del registration["mergeBranch"]
         self.assertIsNone(registered_merge_branch(registration, "prod", "next-space/website"))
-        registration["mergeBranchesByRepo"]["next-space/fe-api"] = "test-oversea"
+        registration["mergeBranchesByRepo"]["next-space/fe-api"] = "invalid branch"
         with self.assertRaises(ValueError):
             registered_merge_branch(registration, "prod", "next-space/fe-api")
 
@@ -1076,6 +1096,14 @@ class TriageTest(unittest.TestCase):
         registration = {"tier": "prod", "mergeBranch": "main", "mergeBranchesByRepo": {gateway: "release"}}
         with patch.dict(select.__globals__, {"task_submodule_repos": lambda *_: {submodule}}):
             self.assertEqual(select(registration, "prod", gateway, root, None), "release")
+            mcp = "next-space/flowus-mcp"
+            registration["mergeBranchesByService"] = {
+                mcp: {"buildin-mcp-server": "test-oversea", "mcp-session-router": "buildin"}
+            }
+            self.assertEqual(select(registration, "prod", mcp, root, None, "buildin-mcp-server"), "test-oversea")
+            self.assertEqual(select(registration, "prod", mcp, root, None, "mcp-session-router"), "buildin")
+            self.assertIsNone(select(registration, "prod", mcp, root, None))
+            self.assertIsNone(select(registration, "prod", mcp, root, None, "unknown"))
             self.assertEqual(select(registration, "prod", root, root, None), "main")
             self.assertEqual(select(registration, "prod", submodule, root, None), "main")
             with self.assertRaisesRegex(ValueError, "超出已登记项目"):

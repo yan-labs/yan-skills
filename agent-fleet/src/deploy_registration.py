@@ -4,14 +4,16 @@ import re
 import subprocess
 
 TEST_MERGE_BRANCHES = ('test', 'test-oversea', 'ai-dev', 'ai-dev-oversea')
+REPO_KEY = re.compile(r'[a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+')
+SERVICE_KEY = re.compile(r'[a-z0-9][a-z0-9-]*')
 
 
-def valid_deploy_merge_branch(tier, branch):
+def valid_deploy_merge_branch(tier, branch, *, explicit=False):
     if not isinstance(branch, str) or not branch:
         return False
     if tier == 'test':
         return branch in TEST_MERGE_BRANCHES
-    return (tier == 'prod' and not branch.startswith('-') and branch not in TEST_MERGE_BRANCHES
+    return (tier == 'prod' and not branch.startswith('-') and (explicit or branch not in TEST_MERGE_BRANCHES)
             and subprocess.run(['git', 'check-ref-format', f'refs/heads/{branch}'],
                                capture_output=True, timeout=5).returncode == 0)
 
@@ -39,13 +41,34 @@ def merge_branches_by_repo(registration):
     if registration.get('tier') != 'prod' or not isinstance(branches, dict):
         raise ValueError('mergeBranchesByRepo 必须是生产目标中的仓库到分支映射。')
     for repo, branch in branches.items():
-        if not re.fullmatch(r'[a-z0-9][a-z0-9_.-]*/[a-z0-9_.-]+', repo) or not valid_deploy_merge_branch('prod', branch):
+        if not REPO_KEY.fullmatch(repo) or not valid_deploy_merge_branch('prod', branch, explicit=True):
             raise ValueError('mergeBranchesByRepo 须使用小写 owner/repo 和有效生产分支。')
     return branches
 
 
-def registered_merge_branch(registration, tier, repo):
+def merge_branches_by_service(registration):
+    if 'mergeBranchesByService' not in registration:
+        return {}
+    repos = registration['mergeBranchesByService']
+    if registration.get('tier') != 'prod' or not isinstance(repos, dict):
+        raise ValueError('mergeBranchesByService 必须是生产目标中的仓库到服务分支映射。')
+    for repo, services in repos.items():
+        if not REPO_KEY.fullmatch(repo) or not isinstance(services, dict) or not services:
+            raise ValueError('mergeBranchesByService 须使用小写 owner/repo 和非空服务映射。')
+        for service, branch in services.items():
+            if not SERVICE_KEY.fullmatch(service) or not valid_deploy_merge_branch('prod', branch, explicit=True):
+                raise ValueError('mergeBranchesByService 须使用小写服务名和有效生产分支。')
+    return repos
+
+
+def registered_merge_branch(registration, tier, repo, service=None):
     if registration.get('tier') != tier:
         return None
-    branch = merge_branches_by_repo(registration).get(repo, registration.get('mergeBranch'))
+    repo_branches = merge_branches_by_repo(registration)
+    service_branches = merge_branches_by_service(registration).get(repo)
+    if service is not None or service_branches is not None:
+        return (service_branches or {}).get(service)
+    if repo in repo_branches:
+        return repo_branches[repo]
+    branch = registration.get('mergeBranch')
     return branch if valid_deploy_merge_branch(tier, branch) else None
