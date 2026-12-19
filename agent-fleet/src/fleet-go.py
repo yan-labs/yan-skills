@@ -3038,6 +3038,16 @@ def triage_review_runs(maker, repo, pr, branch):
     return sorted(runs, key=lambda row: row.get('startedAt', ''))
 
 
+def triage_pr_merge_branch(registration, tier, requested, slug, where, service=None):
+    registered_repos = set()
+    if tier == 'prod':
+        registered_repos.update(merge_branches_by_repo(registration))
+        registered_repos.update(merge_branches_by_service(registration))
+    if requested != slug and requested not in registered_repos and requested not in task_submodule_repos(where, slug):
+        raise ValueError('PR 仓库超出已登记项目。')
+    return registered_merge_branch(registration, tier, requested, service)
+
+
 def triage_pr(args):
     """Request bound review or consume it for the registered alert's PR."""
     _, meta = locate(args.name)
@@ -3053,7 +3063,7 @@ def triage_pr(args):
     target = facts.get('deploy_target')
     slug, where = task_origin_repo(meta)
     requested = repo_slug(args.repo) if args.repo else slug
-    if not slug or not requested or requested not in ({slug} | task_submodule_repos(where, slug)):
+    if not slug or not requested:
         raise ValueError('PR 仓库超出已登记项目。')
     if not re.fullmatch(r'[0-9a-f]{40}', args.head):
         raise ValueError('--head 须为完整候选提交。')
@@ -3067,7 +3077,7 @@ def triage_pr(args):
     )
     registration = (json.loads(base64.b64decode(encoded)).get('deployTargets') or {}).get(target) or {}
     tier = 'prod' if facts.get('deploy_prod') else 'test'
-    branch = registered_merge_branch(registration, tier, requested, args.service)
+    branch = triage_pr_merge_branch(registration, tier, requested, slug, where, args.service)
     if branch is None:
         services = merge_branches_by_service(registration).get(requested)
         if services:
