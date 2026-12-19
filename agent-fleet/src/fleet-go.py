@@ -29,7 +29,8 @@ import clean
 import review_record
 import routing
 import executor_caps
-from deploy_registration import (TEST_MERGE_BRANCHES, merge_branches_by_repo, registered_merge_branch,
+from deploy_registration import (TEST_MERGE_BRANCHES, merge_branches_by_repo, merge_branches_by_service,
+                                 registered_merge_branch,
                                  repo_slug, task_origin_repo, valid_deploy_merge_branch)
 from types import SimpleNamespace
 
@@ -1198,6 +1199,7 @@ def deploy_registry(project=None):
         if not isinstance(value, dict) or value.get('tier') not in ('test', 'prod'):
             raise ValueError(f'{config} 里部署目标「{key}」缺 tier（只能是 "test" 或 "prod"）。')
         merge_branches_by_repo(value)
+        merge_branches_by_service(value)
         if 'mergeBranch' in value and not valid_deploy_merge_branch(value['tier'], value['mergeBranch']):
             raise ValueError(f'{config} 里部署目标「{key}」的 mergeBranch 无效。测试目标须使用登记允许的测试分支。')
     return targets
@@ -3065,8 +3067,13 @@ def triage_pr(args):
     )
     registration = (json.loads(base64.b64decode(encoded)).get('deployTargets') or {}).get(target) or {}
     tier = 'prod' if facts.get('deploy_prod') else 'test'
-    branch = registered_merge_branch(registration, tier, requested)
+    branch = registered_merge_branch(registration, tier, requested, args.service)
     if branch is None:
+        services = merge_branches_by_service(registration).get(requested)
+        if services:
+            raise ValueError(f'仓库 {requested} 须通过 --service 选择已登记的生产服务：' + '、'.join(sorted(services)) + '。')
+        if args.service is not None:
+            raise ValueError(f'仓库 {requested} 没有服务 {args.service} 的分支登记。')
         raise ValueError(f'项目发布目标 {target} 缺少仓库 {requested} 的有效 {tier} 发布分支登记。')
     if args.base and args.base != branch:
         raise ValueError(f'本单只允许合入登记的发布分支 {branch}。')
@@ -5142,6 +5149,7 @@ def build_parser():
     p.add_argument('pr', type=int)
     p.add_argument('--head', required=True)
     p.add_argument('--base', help='核对预期分支，须与项目登记的发布分支一致')
+    p.add_argument('--service', help='多服务仓库中经部署证据核实的生产服务名')
     p.add_argument('--repo', help='项目登记的 GitHub 仓库或子模块')
     p.add_argument('--simplified', action='store_true', help='连续两次不放行后重新提交最简方案')
     p = sub.add_parser('relaunch')
