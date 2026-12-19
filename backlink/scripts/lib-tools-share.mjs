@@ -10,7 +10,7 @@
  * 之前 similarweb-query.mjs 自己写了一份简化版启动器，漏掉了其中三个，
  * 于是稳定报 shared_proxy_blank_or_unavailable。**要用就用这一份。**
  *
- * 本模块从不输入密码。面板未登录就明确报错并停下，登录是机主自己在自己的 Chrome 里做的事。
+ * 本模块复用 Chrome 已登录状态。浏览器自动续登后继续，登录门未消失则报错并关闭面板。
  * 已验证 2026-08-26：同一 session 已在目标工具页时必须原地复用；重复打开 dashboard
  * 可能被面板计作新的客户端登录。
  */
@@ -131,6 +131,7 @@ export async function acquireToolsShareBrowserLocks(session, tool, options = {})
   };
 }
 
+const DASHBOARD_AUTH_EXPIRED = /(?:登录|登入|login|session|会话).{0,20}(?:过期|失效|无效|expired|invalid)|请(?:重新)?(?:登录|登入)|没有账号|去注册/i;
 const BLOCKED_PAGE = /(?:登录|登入|login|session|会话).{0,20}(?:过期|失效|无效|expired|invalid)|(?:冻结|封禁|冷却|cooldown|frozen|temporarily blocked|too many requests|请求过于频繁)/i;
 
 /** 返回可公开的原因，不返回页面正文，避免错误日志夹带会话信息。 */
@@ -345,54 +346,50 @@ async function launchToolInner({
   await opencli(['browser', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
   await sleep(wait * 1000);
 
-  // **会话会卡在上一次落地的工具 origin 上。** 点过一次「打开」之后这个会话的标签页就在
-  // sim/sem 那边了；再 open 面板**不保证**导航回来。表现是面板上一个 nb-select 都找不到，
-  // 看起来完全像选择器写错了，能查很久。判据是当前 host。
-  const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ''; } };
+  const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ''; } };
   const panelHost = new URL(dashboardUrl).hostname;
-  {
-    const here = await evalPage('JSON.stringify({ url: location.href })');
-    if (hostOf(here.url) !== panelHost) {
-      await opencli(['browser', session, 'close'], { env, timeoutMs: 30_000 }).catch(() => {});
-      await opencli(['browser', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
-      await sleep(wait * 1000);
-      const retry = await evalPage('JSON.stringify({ url: location.href })');
-      if (hostOf(retry.url) !== panelHost) {
-        throw new Error(
-          `This OpenCLI session is stuck on ${hostOf(retry.url) || 'an unknown page'} and will not navigate back ` +
-            `to the panel; close + open did not recover it. Do not debug the selectors — they are fine. ` +
-            `Rerun with a fresh --session name, or do this one by hand in the owner's Chrome. ` +
-            `See references/authorized-data-sources.md → "节点会挂，会话会焊死".`,
-        );
-      }
-    }
-  }
-
-  // 面板是 Angular SPA，首屏经常要 20-40 秒才渲染，期间 body.innerText 是空白。
-  // **空白页和「未登录」在这里长得一模一样**，而下面的 loggedIn 判据（没有卡片 = 未登录）
-  // 会把前者读成后者，抛出一条「请手动登录」——于是人跑去看，发现明明是登录着的。
-  // 2026-08-21 实测：连抛两次，reload 一次之后面板正常显示订阅到期 2027-02-21。
-  // 所以先轮询等「渲染完成」，只有渲染完了才允许判断登录态。
   const readPanel = () => evalPage(`(() => {
-    const text = (document.body?.innerText || '').replace(/\\s+/g, ' ');
-    return JSON.stringify({ len: text.trim().length, hasCard: /打开/.test(text), text: text.slice(0, 200) });
+    const text = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim();
+    return JSON.stringify({
+      url: location.href,
+      hasCard: [...document.querySelectorAll('button')].some(button => button.innerText.trim() === '打开'),
+      loginForm: !!document.querySelector('input[type="password"]'),
+      title: document.title,
+      bodyText: text.slice(0, 1000),
+    });
   })()`);
-  {
-    const deadline = Date.now() + Math.max(60, Number(wait) * 4) * 1000;
-    let seen = await readPanel();
-    while (!seen.hasCard && Date.now() < deadline) {
-      await evalPage(`(() => { location.reload(); return JSON.stringify({ r: 1 }); })()`).catch(() => {});
-      await sleep(12_000);
-      seen = await readPanel();
-    }
-    if (!seen.hasCard && seen.len < 40) {
-      throw new Error(
-        'Tools Share panel never rendered (body is blank after reloads). This is NOT a logged-out panel — '
-        + 'a logged-out one still renders text. Most likely a dead node or a slow SPA boot; '
-        + 'open the panel by hand in the owner\'s Chrome and check, or retry with a fresh --session.',
-      );
-    }
+  const needsLogin = (panel) => {
+    const { pathname, hash } = new URL(panel.url);
+    return panel.loginForm || /(?:^|[/#])(?:login|sign-in|signin)(?:[/#?]|$)/i.test(pathname + hash)
+      || DASHBOARD_AUTH_EXPIRED.test(panel.bodyText + ' ' + panel.title);
+  };
+  let panel = await readPanel();
+  if (hostOf(panel.url) === tool.origin && !needsLogin(panel)) {
+    // A reused tool tab can ignore dashboard navigation. Reopen it once.
+    await opencli(['browser', '--session', session, 'close'], { env, timeoutMs: 30_000 });
+    await opencli(['browser', '--session', session, 'open', dashboardUrl], { env, timeoutMs: 90_000 });
+    panel = await readPanel();
   }
+  const panelDeadline = Date.now() + Math.max(60, Number(wait) * 4) * 1000;
+  let loginDeadline = panelDeadline;
+  while (!panel.hasCard && Date.now() < Math.min(panelDeadline, loginDeadline)) {
+    if (needsLogin(panel)) loginDeadline = Math.min(loginDeadline, Date.now() + 8_000);
+    else {
+      loginDeadline = panelDeadline;
+      assertToolsShareAvailable(panel);
+    }
+    // Keep the same page open so Chrome can complete an automatic sign-in.
+    await sleep(1000);
+    panel = await readPanel();
+  }
+  if (!panel.hasCard && needsLogin(panel)) {
+    const error = new Error('Tools Share 面板登录已过期或需要登录，Chrome 未自动恢复会话。');
+    error.code = 'TOOLS_SHARE_AUTH_REQUIRED';
+    throw error;
+  }
+  assertToolsShareAvailable(panel);
+  if (hostOf(panel.url) !== panelHost) throw new Error('Tools Share 面板跳转到其他站点。');
+  if (!panel.hasCard) throw new Error('Tools Share 面板在等待时间内未显示可用工具。');
 
   const state = await evalPage(`(() => {
     const text = document.body.innerText.replace(/\\s+/g, ' ');
@@ -412,18 +409,9 @@ async function launchToolInner({
     const daysLeft = (text.match(/剩余天数\\s*(\\d+)/) || [])[1] || null;
     const quotas = [...text.matchAll(/API\\s*今日配额\\s*(\\d+%)/g)].map((m) => m[1]);
     return JSON.stringify({
-      loggedIn: !/没有账号|去注册/.test(text) && cards.length > 0,
       cards, expiry, daysLeft: daysLeft ? Number(daysLeft) : null, quotas,
     });
   })()`);
-
-  if (!state.loggedIn) {
-    // 到这里页面确定已经渲染过了（上面的轮询保证），所以「没有卡片」才真的意味着未登录。
-    throw new Error(
-      `Tools Share is not logged in for this Chrome profile. Sign in manually at ${dashboardUrl} — ` +
-        'this script does not handle credentials.',
-    );
-  }
 
   const index = state.cards.findIndex((label) => tool.label.test(label));
   if (index === -1) {
@@ -596,6 +584,14 @@ export async function launchTool(options) {
     if (automationWindow) await automationWindow.ensureVisible('after-launch');
     return { ...launched, session, automationWindow, releaseBrowserLocks: locks.release };
   } catch (error) {
+    if (error?.code === 'TOOLS_SHARE_AUTH_REQUIRED') {
+      const env = buildToolLaunchEnv(options.window, automationWindow?.opencliEnv);
+      try {
+        await opencli(['browser', '--session', session, 'close'], { env, timeoutMs: 30_000 });
+      } catch {
+        error.message += ' 面板会话关闭失败。';
+      }
+    }
     if (automationWindow && error && typeof error === 'object') error.automationWindow = automationWindow.summary();
     await locks.release();
     throw error;
