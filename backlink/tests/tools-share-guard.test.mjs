@@ -8,6 +8,8 @@ import {
   acquireToolsShareBrowserLocks,
   assertToolsShareAvailable,
   captureStable,
+  launchTool,
+  TOOLS,
   toolsShareBlockReason,
   toolsShareDashboardNeedsLogin,
 } from '../scripts/lib-tools-share.mjs';
@@ -35,6 +37,141 @@ test('distinguishes a dashboard login gate from loading and authenticated cards'
   assert.equal(toolsShareDashboardNeedsLogin({ text: '' }), false);
   assert.equal(toolsShareDashboardNeedsLogin({ text: '订阅到期时间', hasCard: true }), false);
 });
+
+async function dashboardLaunch(t, pages, { closeError, leases = [], openError } = {}) {
+  const lockRoot = await mkdtemp(join(tmpdir(), 'tools-share-dashboard-test-'));
+  const tool = TOOLS.semrush;
+  TOOLS.semrush = { ...tool, origin: 'sem.example.test', tokenEnv: '' };
+  t.after(async () => {
+    TOOLS.semrush = tool;
+    await rm(lockRoot, { recursive: true, force: true });
+  });
+  const actions = [];
+  const pauses = [];
+  let clock = 0;
+  let reads = 0;
+  const envelope = (data) => ({ code: 0, stdout: JSON.stringify({ ok: true, data }) });
+  const browser = async ([, session, action, expression]) => {
+    assert.equal((await readdir(lockRoot)).length, 2, 'browser commands must run while both locks are held');
+    if (session === 'sessions') {
+      actions.push('sessions');
+      if (leases instanceof Error) throw leases;
+      return envelope(leases);
+    }
+    assert.equal(session, 'dashboard-test');
+    actions.push(action);
+    if (action === 'open' && openError) throw openError;
+    if (action === 'open') return envelope(null);
+    if (action === 'close') {
+      if (closeError) throw closeError;
+      return envelope('Browser session tab lease released');
+    }
+    if (expression.startsWith('(() => { const bodyText')) return envelope({ url: 'about:blank' });
+    if (expression.includes('text.slice(0, 500)')) {
+      reads += 1;
+      const page = pages.length > 1 ? pages.shift() : pages[0];
+      if (page instanceof Error) throw page;
+      if (typeof page === 'string') return { stdout: page };
+      const url = new URL(page.url);
+      return envelope({ ...page, origin: url.origin, path: url.pathname, hashPath: url.hash.slice(1) });
+    }
+    if (expression.includes('location.reload()')) return envelope({ r: 1 });
+    if (expression.includes('loggedIn:')) return envelope({ loggedIn: true, cards: ['Semrush GURU'] });
+    if (expression.includes('.click()')) return envelope({ clicked: 0 });
+    if (expression.includes('bodyText:')) return envelope({ url: 'https://sem.example.test/home/' });
+    assert.fail('Unexpected OpenCLI command');
+  };
+  const start = () => launchTool({
+    tool: 'semrush', session: 'dashboard-test', allowParallelSession: true,
+    dashboardUrl: 'https://dash.example.test/', loginOrigins: ['https://id.example.test'], wait: 0,
+  }, { lockRoot, browser, pause: async (ms) => { pauses.push(ms); clock += ms; }, now: () => clock });
+  return { start, actions, pauses, lockRoot, reads: () => reads };
+}
+
+const loginPage = { url: 'https://dash.example.test/#/auth/login', hasPassword: true };
+const loadingPage = { url: 'https://dash.example.test/', len: 50 };
+const cardPage = { url: 'https://dash.example.test/', hasCard: true };
+const authRequired = { code: 'TOOLS_SHARE_DASHBOARD_AUTH_REQUIRED' };
+
+test('trusted cross-origin login gets recovery before the domain reopen check', async (t) => {
+  const fixture = await dashboardLaunch(t, [{ url: 'https://id.example.test/login' }, cardPage]);
+  const launched = await fixture.start();
+  assert.equal(launched.landed.url, 'https://sem.example.test/home/');
+  assert.equal(fixture.actions.filter((action) => action === 'open').length, 1);
+  assert.ok(!fixture.actions.includes('close'));
+  assert.deepEqual(fixture.pauses, [0, 3000, 3000]); // dashboard open, login recovery, tool landing
+  await launched.releaseBrowserLocks();
+  assert.deepEqual(await readdir(fixture.lockRoot), []);
+});
+
+test('an untrusted login-looking redirect only gets the ordinary dashboard reopen', async (t) => {
+  const fixture = await dashboardLaunch(t, [
+    { url: 'https://id.example.test.evil.test/login', hasPassword: true }, cardPage,
+  ]);
+  const launched = await fixture.start();
+  assert.equal(fixture.actions.filter((action) => action === 'open').length, 2);
+  assert.equal(fixture.actions.filter((action) => action === 'close').length, 1);
+  assert.deepEqual(fixture.pauses, [0, 0, 3000]); // only tool landing waits
+  await launched.releaseBrowserLocks();
+});
+
+for (const [name, pages, reads] of [
+  ['persistent login', [loginPage], 2],
+  ['login returning after hydration', [loginPage, loadingPage, loginPage], 3],
+  ['login returning after a domain reopen', [
+    loginPage, { url: 'https://sem.example.test/stale' }, { url: 'https://id.example.test/login' },
+  ], 3],
+]) {
+  test(name + ' uses one recovery window and releases the cleaned session', async (t) => {
+    const fixture = await dashboardLaunch(t, [...pages]);
+    await assert.rejects(fixture.start, authRequired);
+    assert.equal(fixture.reads(), reads);
+    assert.equal(fixture.pauses.filter((ms) => ms === 3000).length, 1);
+    assert.deepEqual(fixture.actions.slice(-2), ['close', 'sessions']);
+    assert.deepEqual(await readdir(fixture.lockRoot), []);
+  });
+}
+
+for (const [name, page, expected] of [
+  ['command error', new Error('probe failed'), /probe failed/],
+  ['malformed JSON', '{ bad JSON }', SyntaxError],
+  ['card timeout', loadingPage, /did not finish rendering/],
+]) {
+  test(name + ' after login recovery closes before releasing the locks', async (t) => {
+    const fixture = await dashboardLaunch(t, [loginPage, page]);
+    await assert.rejects(fixture.start, expected);
+    assert.deepEqual(fixture.actions.slice(-2), ['close', 'sessions']);
+    assert.deepEqual(await readdir(fixture.lockRoot), []);
+  });
+}
+
+test('close failure keeps the original error and reports the listed session', async (t) => {
+  const original = new Error('initial open failed');
+  const fixture = await dashboardLaunch(t, [], {
+    openError: original,
+    closeError: new Error('private detail from the browser'),
+    leases: [{ session: 'dashboard-test' }],
+  });
+  await assert.rejects(fixture.start, (error) => {
+    assert.equal(error, original);
+    assert.match(error.message, /initial open failed.*dashboard-test.*close command failed.*lease still listed/);
+    assert.doesNotMatch(error.message, /private detail/);
+    return true;
+  });
+  assert.deepEqual(fixture.actions.slice(-2), ['close', 'sessions']);
+  assert.deepEqual(await readdir(fixture.lockRoot), []);
+});
+
+for (const [leases, status] of [
+  [[{ session: 'dashboard-test' }], 'lease still listed'],
+  [new Error('list failed'), 'lease state unknown'],
+]) {
+  test('a successful close command reports ' + status + ' when release cannot be confirmed', async (t) => {
+    const fixture = await dashboardLaunch(t, [loginPage], { leases });
+    await assert.rejects(fixture.start, { ...authRequired, message: new RegExp('close not confirmed.*' + status) });
+    assert.deepEqual(await readdir(fixture.lockRoot), []);
+  });
+}
 
 test('every launch caller explicitly releases and semrush-report has no pre-launch eval', async () => {
   // Scanned, not enumerated: a hard-coded list only proves the listed files are
