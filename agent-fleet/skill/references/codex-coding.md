@@ -2,13 +2,17 @@
 
 | 任务 | 参数 |
 |---|---|
-| 常规执行 | `--to gpt` 默认用 Astra、`medium` |
-| 单文件小改、短脚本、文档 | `--sol`，可用 `--low` |
+| 常规执行 | `--to gpt` 默认用 Sol、`medium` |
+| 单文件小改、短脚本、文档 | Sol，可用 `--low` |
 | 复杂执行 | L3/L4、`--type debug/incident/troubleshoot` 或数据库灰度、删档、编辑器对齐、断线重连场景默认用 `high` |
 | 正式 Codex 复核 | `--review`、`--for` 或 `--type review` 默认用 `xhigh` |
 | 有自动验收终点和时间预算的长单 | Astra `--persistent`，Fleet 最多追加一次收口检查 |
 
+手动选 Astra 用 `--astra`。旧 Astra 单用 `fleet-go relaunch` 重派时默认迁到 Sol，并显示提示。仍需持久推理时传 `--persistent`。
+
 调遣令见 `~/.agent-fleet/dispatch-order.md`。显式档位优先，`FLEET_CODEX_EFFORT=high` 可把默认档切回高档。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
+
+Fleet 保留 Sol 失败的原终态，并按现有流程上报派单会话。
 
 Fleet 启动的 Codex 默认关闭个人记忆注入和回写。明确需要沿用个人记忆的单可设 `FLEET_CODEX_MEMORIES=1`，由 Codex 本机配置决定是否启用。
 

@@ -30,7 +30,9 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
-渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max`) · `--to gpt`(Astra/`--sol|--low|--medium|--high|--xhigh|--persistent|--fast`) · `--to grok|openai|claude|gemini-app|jev`。
+渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max`) · `--to gpt`（默认 Sol，`--astra` 或 `--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|gemini-app|jev`。
+
+Fleet 保留 Sol 失败的原终态，并按现有流程上报派单会话。
 
 agy 三段试行用 Neon（`--to gemini --model agy-neon`）调研和规划，Helium（`--to gemini --model agy-helium`）编码，Codex Sol（`--to gpt --sol`）复审。Helium 别名和原生档位名都固定使用 `gemini-helium-xhigh`。
 

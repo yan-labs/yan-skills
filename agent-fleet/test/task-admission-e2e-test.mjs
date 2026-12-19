@@ -10,7 +10,7 @@ const cli = join(root,'agent-fleet.mjs');
 writeFileSync(cli, `
 import {launchDetached,supervise,waitDetached,stopDetached,readState} from './src/detach.mjs';
 import {writeFileSync} from 'node:fs';
-import {makeFailureSignal} from './src/failure-signal.mjs';
+import {classifyRunnerErrorChannel,makeFailureSignal} from './src/failure-signal.mjs';
 import {awaitWorkerAdmission} from './src/task-admission.mjs';
 await awaitWorkerAdmission();
 const mode=process.argv[2];
@@ -21,6 +21,18 @@ else if(mode==='execute') {
   if(kind==='402') {
     process.send({brief:{ok:false,verdict:'fail',firstRequest402:true,toolCalls:0,failureSignal:makeFailureSignal({code:'quota',source:'run-task',raw:'Payment Required',httpStatus:402})},resultText:'402'});
     process.disconnect();
+  } else if(kind.startsWith('sol-')) {
+    const fixture={
+      'sol-model':{errorObject:{code:'model_not_found'},httpStatus:404},
+      'sol-rate':{errorChannel:'unexpected status 429'},
+      'sol-quota':{errorObject:{code:'insufficient_quota'},httpStatus:429},
+      'sol-refusal':{errorObject:{code:'content_filter'},httpStatus:429},
+      'sol-policy':{errorChannel:'HTTP 429: blocked by safety filter'},
+    }[kind];
+    const failureSignal=classifyRunnerErrorChannel({source:'code-runner',...fixture});
+    process.send({codexMetadata:{family:'sol',failureSignal}});
+    process.send({brief:{ok:false,verdict:'fail',toolCalls:0,failureSignal},resultText:kind});
+    process.disconnect();
   } else if(kind==='hold') {
     setTimeout(()=>process.exit(88),20000);
   } else {process.send({brief:{ok:true,verdict:'ok',pending:'none'},resultText:'done'});process.disconnect();}
@@ -29,7 +41,11 @@ else if(mode==='execute') {
   console.log(JSON.stringify(result));
 } else {
   const brief=process.argv[3];
-  const id=await launchDetached(import.meta.filename,['execute',process.argv[4]],{cwd:process.env.TEST_ROOT,model:'apily-neon',briefPath:brief,name:process.argv[5],noWait:true});
+  const kind=process.argv[4];
+  const model=process.env.TEST_PROVIDER_FAULT
+    ? (kind.startsWith('sol-') ? 'gpt-6.2-sol' : 'gpt-6.3-astra')
+    : 'apily-neon';
+  const id=await launchDetached(import.meta.filename,['execute',kind],{cwd:process.env.TEST_ROOT,model,briefPath:brief,name:process.argv[5],noWait:true});
   if(mode==='wait') process.exitCode=await waitDetached(id,{quiet:true,timeout:25});
 }`);
 // Mock only the provider-specific relaunch invocation. The real Python selection,
@@ -170,7 +186,7 @@ case "$1" in
  status) printf '[]\\n';;
  copy|code)
   kind=ok
-  case " $* " in *" --model apily-neon "*) kind=402;; esac
+  case " $* " in *" --model apily-neon "*) kind=402;; *" --sol "*) kind="$TEST_PROVIDER_FAULT";; esac
   exec "$TEST_NODE" "$TEST_CLI" wait "$2" "$kind" fixture;;
  *) exit 3;;
 esac
@@ -185,4 +201,25 @@ esac
   assert.equal(rows.length,2);assert.equal(rows[0].taskId,rows[1].taskId);
   assert.equal(rows.filter(r=>r.autoFallbackFrom).length,1);
   console.log('PASS real fleet-go new -> genuine relaunch -> successor worker with same taskId, new attemptId');
+
+  for (const fault of ['model', 'rate', 'quota', 'refusal', 'policy']) {
+    const test = scenario('sol-' + fault, { TEST_PROVIDER_FAULT: 'sol-' + fault });
+    const home = join(test.dir,'home');
+    mkdirSync(join(home,'.agent-fleet','runs'),{recursive:true});
+    const runFleetGo = async args => {
+      const p = spawn('python3',[join(src,'fleet-go.py'),...args],
+        {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
+      let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
+      const [code]=await once(p,'close');
+      return {code,out,err};
+    };
+    const result = await runFleetGo(['new','sol-first','--to','gpt','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint']);
+    assert.equal(result.code, 1, JSON.stringify(result));
+    assert.deepEqual(test.workers(), ['sol-' + fault], JSON.stringify(result));
+    const [source, ...successors] = test.states();
+    assert.equal(source.family, 'sol');
+    assert.equal(source.status, 'failed');
+    assert.deepEqual(successors, []);
+    console.log('PASS Sol', fault, 'preserves source failure');
+  }
 }

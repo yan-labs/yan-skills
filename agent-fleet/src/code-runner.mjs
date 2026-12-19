@@ -182,7 +182,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   if (astra && (sol || luna)) throw new Error('--astra 不能与 --sol 或 --luna 同用。');
   if (sol && luna) throw new Error('--sol 不能与 --luna 同用。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
-  const family = codexFamily({ sol, luna });
+  const family = codexFamily({ sol, luna, astra, persistent });
   const effort = codexEffort(family, { low, medium, high, xhigh, persistent, max, review, 'codex-default-effort': defaultEffort });
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });

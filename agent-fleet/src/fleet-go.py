@@ -1390,9 +1390,9 @@ def gpt_tier(meta):
 
 def resolve_gpt_options(*, sol=False, luna=False, astra=False,
                         fast=False, no_fast=False, review=False, low=False, high=False,
-                        xhigh=False, max=False, medium=False, persistent=False, base_tier='astra', base_fast=None,
+                        xhigh=False, max=False, medium=False, persistent=False, base_tier='sol', base_fast=None,
                         base_no_fast=False, notify=True):
-    """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Astra（停派 Luna），仅显式 --fast 开启 fast。"""
+    """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Sol，仅显式 --fast 开启 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
     if sum([bool(sol), bool(luna), bool(astra)]) > 1:
@@ -1401,12 +1401,10 @@ def resolve_gpt_options(*, sol=False, luna=False, astra=False,
         raise ValueError('推理档位参数不能同用。')
     if max:
         raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 默认 medium，可显式选择 --low/--medium/--high/--xhigh/--persistent。')
-    upgraded_from = None
-    if astra:
+    if astra or (persistent and not (sol or luna)):
         tier = 'astra'
     elif luna:
         tier = 'sol'
-        upgraded_from = 'luna'
         if notify:
             print('提示：已停派 Luna，改用 Sol。', file=sys.stderr)
     elif sol:
@@ -1416,7 +1414,6 @@ def resolve_gpt_options(*, sol=False, luna=False, astra=False,
     else:
         tier = 'sol'
         if base_tier in RETIRED_GPT_TIERS:
-            upgraded_from = base_tier
             if notify:
                 print(f'提示：旧单档位 {RETIRED_GPT_TIERS[base_tier]} 已停派，自动升为 Sol。', file=sys.stderr)
     if persistent and tier != 'astra':
@@ -1618,7 +1615,7 @@ def _should_exec_fleet(cmd):
         return False
 
 
-def launch(meta, resume_id=None):
+def launch(meta, resume_id=None, *, resume_sol=False):
     """由 new/relaunch 前台替换为 fleet，保留完成通知和退出码。"""
     if meta.get('workspace') == 'gcp':
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
@@ -1630,6 +1627,8 @@ def launch(meta, resume_id=None):
         if os.environ.get('FLEET_WAIT_QUIET') == '1': cmd.append('--quiet')
         for level in (GPT_EFFORTS if meta['to'] == 'gpt' else ('low', 'high', 'xhigh')):
             if meta.get(level): cmd.append('--' + level)
+        if resume_sol:
+            cmd.append('--sol')
         if wake_on_ask(meta): cmd.append('--wake-on-ask')
     else:
         cmd = command(meta)
@@ -2486,7 +2485,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
     candidates.sort(key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True)
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
-    fresh = any((new_session, to, tier, model, sol, luna, astra))
+    fresh = any((new_session, to, tier, model, sol, luna, astra, persistent and old_tier != 'astra'))
     if old_to == 'gemini-app' and not fresh and (candidates or Path(meta['report']).exists()):
         raise ValueError('桌面版任务结束后对话已关闭，重派请使用 --new-session。')
     previous = None if fresh else previous_run(candidates, meta, path, runs_root)
@@ -2618,11 +2617,15 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
         raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-helium、agy-neon、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走默认 agy。')
     if target == 'gpt':
+        if old_to == 'gpt' and old_tier == 'astra' and not (astra or persistent):
+            print('提示：旧单档位 Astra 改用 Sol。', file=sys.stderr)
+            if meta.get('persistent') and not any(effort_flags.values()):
+                effort_flags['medium'] = True
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             sol=sol, luna=luna, astra=astra,
             fast=fast, no_fast=no_fast, review=meta.get('review', False),
             **effort_flags,
-            base_tier=raw_gpt_tier(meta) if meta['to'] == 'gpt' else 'astra',
+            base_tier=old_tier if old_to == 'gpt' and old_tier in RETIRED_GPT_TIERS else 'sol',
             base_fast=bool(meta.get('fast')) if meta['to'] == 'gpt' else None,
             base_no_fast=bool(meta.get('no-fast')) if meta['to'] == 'gpt' else False,
         )
@@ -2630,9 +2633,6 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         selected, eff_fast, eff_no_fast = None, False, False
         if sum([low, high, xhigh, max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    carry_persistent = target == 'gpt' and old_to == 'gpt' and meta.get('persistent') and not any(effort_flags.values())
-    if carry_persistent and selected != 'astra':
-        raise ValueError('原单使用 --persistent，改用 Sol 时请显式选择 --medium、--low、--high 或 --xhigh。')
     text = ensure_principles(dispatch_lessons(text), name=name, report=meta.get('report'), location=on or meta.get('on') or 'mini')
     if on != 'local' and not mini.available():
         hint = fix_hint(
@@ -2747,7 +2747,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id) if resume_id else launch(meta), category='preflight')
+    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id, resume_sol=old_tier == 'astra' and selected == 'sol') if resume_id else launch(meta), category='preflight')
 
 
 def diagnostic_path(value):
@@ -3017,7 +3017,7 @@ def rework_command(name, message=None, extra=None):
 
 
 def apply_rework(args):
-    """--rework-of：给已结束的原单开一张全新 brief、全新会话的返修单。没另给的执行者、档位、授权、部署目标和项目沿用原单。"""
+    """--rework-of：给已结束的原单开一张全新 brief、全新会话的返修单。没另给的执行者、授权、部署目标和项目沿用原单。"""
     name = getattr(args, 'rework_of', None)
     if not name:
         return None
@@ -3031,15 +3031,9 @@ def apply_rework(args):
         raise ValueError(f'找不到原单 {name} 的 brief，开不了返修单：{error}')
     if task_active(name, path):
         print(f'提示：原单 {name} 仍在运行，按要求继续开返修新单。', file=sys.stderr)
-    gpt_flags = [k for k in ('sol', 'luna', 'astra') if getattr(args, k, False)]
     if args.to is None:
         args.to = meta['to']
-        if args.to == 'gpt' and not gpt_flags:
-            tier = gpt_tier(meta)
-            if tier in ('sol', 'astra'):
-                setattr(args, tier, True)
-                gpt_flags = [tier]
-        elif args.to == 'claude' and not args.tier:
+        if args.to == 'claude' and not args.tier:
             args.tier = meta.get('tier')
         if not args.model:
             args.model = meta.get('model')
@@ -3138,7 +3132,8 @@ def amend(args):
         print(f'提示：{args.name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(args.name, args.message)}）；按要求继续执行。', file=sys.stderr)
     def relaunch_amended(*a, **kw):
         try:
-            return relaunch(*a, new_session=args.restart or has_option_change, **kw)
+            return relaunch(*a, new_session=args.restart or has_option_change,
+                            astra=args.astra, persistent=args.persistent, **kw)
         except Exception:
             for p, content in originals.items():
                 p.write_bytes(content)
@@ -4249,16 +4244,10 @@ def new(args, prepare=False):
         notify=True,
     )
     require_deploy_target(auth, deploy_target, project)
-    scene_tier = None
-    if args.to == 'gpt' and not (args.sol or args.astra or args.luna or args.max):
+    if args.to == 'gpt' and not (args.sol or args.astra or args.luna or args.max or args.persistent):
         tier = scene_default(scenes, 'tier')
         if tier in RETIRED_GPT_TIERS:
             print(f'提示：场景默认档位 {RETIRED_GPT_TIERS[tier]} 已停派，改用 Sol。', file=sys.stderr)
-            scene_tier = 'sol'
-        elif tier in ('sol', 'astra'):
-            scene_tier = tier
-        elif tier:
-            scene_tier = 'sol'
     if args.to == 'claude' and args.tier is None:
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
@@ -4307,18 +4296,13 @@ def new(args, prepare=False):
         if args.to == 'gpt':
             if prev_to != 'gpt':
                 args.low = args.high = args.xhigh = False
-            scene_tier = None
         elif args.to == 'gemini':
             if cand.get('effort') == 'xhigh' and not (args.low or args.high or args.xhigh):
                 args.xhigh = True
         else:
             args.low = args.high = args.xhigh = False
     if args.to == 'gpt':
-        preview_tier = scene_tier or 'astra'
-        if args.astra:
-            preview_tier = 'astra'
-        elif args.sol or args.luna:
-            preview_tier = 'sol'
+        preview_tier = 'astra' if args.astra or args.persistent else 'sol'
         preview_fast = bool(args.fast) and not args.no_fast
     else:
         preview_tier, preview_fast = 'sol', False
@@ -4338,7 +4322,6 @@ def new(args, prepare=False):
             sol=args.sol, luna=args.luna, astra=args.astra,
             fast=args.fast, no_fast=args.no_fast, review=args.review,
             **{level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')},
-            base_tier=scene_tier or 'astra',
         )
         if args.persistent:
             print(PERSISTENT_HINT, file=sys.stderr)

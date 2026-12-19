@@ -170,11 +170,11 @@ try {
     const r=run(['new','--to','gpt','one','--goal','独有目标']);
     assert.equal(r.status,7,r.stderr);
     assert.notEqual(history().at(-1).pid,r.pid);
-    assert.deepEqual(history().at(-1).args,['code',path,'--name','one','--report',report,'--astra','--no-fast','--wake-on-ask']);
+    assert.deepEqual(history().at(-1).args,['code',path,'--name','one','--report',report,'--sol','--no-fast','--wake-on-ask']);
     assert.ok(existsSync(path));
     const metadata=JSON.parse(readFileSync(path.replace(/\.md$/,'.json'),'utf8'));
-    assert.equal(metadata.tier,'astra');
-    assert.equal(metadata.astra,true);
+    assert.equal(metadata.tier,'sol');
+    assert.equal(metadata.sol,true);
     assert.equal(metadata.fast,false);
     assert.equal(metadata['no-fast'],false);
     assert.deepEqual(metadata.auth,['local']);
@@ -230,7 +230,7 @@ try {
     r = preview();
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stderr, /已自动带场景 editor/);
-    assert.match(r.stderr, /模型：astra \/ .*/);
+    assert.match(r.stderr, /模型：sol \/ .*/);
     assert.match(r.stdout, /动作: 改代码/);
     r = preview('--goal', 'API TEST 发布');
     assert.equal(r.status, 0, r.stderr);
@@ -835,12 +835,12 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const old=run(['new','old','--kind','code']); assert.equal(old.status,1); assert.match(old.stderr,/--to/); assert.match(old.stderr,/修改后重跑：fleet-go new/);
     assert.equal(run(['new','bad','--to','gpt','--tier','opus','--goal','任务','--dry-run']).status,1);
   });
-  test('GPT 默认 Astra 普通模式、停派 Luna 自动升 Sol、--no-fast 及 relaunch/amend 兼容', () => {
+  test('GPT 默认 Sol 普通模式、停派 Luna 自动升 Sol、--no-fast 及 relaunch/amend 兼容', () => {
     const normal = run(['new','normal-mode','--to','gpt','--goal','x','--dry-run']);
     assert.equal(normal.status, 0, normal.stderr);
-    assert(normal.stderr.includes('--astra') && !normal.stderr.includes('--fast'));
-    assert.match(normal.stderr, /模型：astra \/ .* \/ effort medium/);
-    assert.match(normal.stderr, /（Astra）/);
+    assert(normal.stderr.includes('--sol') && !normal.stderr.includes('--fast'));
+    assert.match(normal.stderr, /模型：sol \/ .* \/ effort medium/);
+    assert.match(normal.stderr, /（Sol）/);
     const solPreview = run(['new','sol-preview','--to','gpt','--sol','--goal','x','--dry-run']);
     assert.equal(solPreview.status, 0, solPreview.stderr);
     assert(solPreview.stderr.includes('--sol') && !solPreview.stderr.includes('--fast') && !solPreview.stderr.includes('--astra'));
@@ -851,13 +851,13 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.match(unknownTier.stderr, /unrecognized arguments: --legacy-tier/);
     const patrolPreview = spawnSync(script, ['new','patrol-preview','--to','gpt','--on','local','--local-reason','test fixture','--scene','snapshot-patrol','--goal','巡检','--body','-','--dry-run'], { encoding: 'utf8', env, input: '## 入口\n仓库: /tmp\n时间窗: 10:00–10:15\n' });
     assert.equal(patrolPreview.status, 0, patrolPreview.stderr);
-    assert(patrolPreview.stderr.includes('--astra') && !patrolPreview.stderr.includes('--fast') && !patrolPreview.stderr.includes('--sol'));
-    assert.match(patrolPreview.stderr, /模型：astra \/ .* \/ effort medium/);
+    assert(patrolPreview.stderr.includes('--sol') && !patrolPreview.stderr.includes('--fast') && !patrolPreview.stderr.includes('--astra'));
+    assert.match(patrolPreview.stderr, /模型：sol \/ .* \/ effort medium/);
     assert.match(patrolPreview.stdout, /清点派单[\s\S]*先跑 `fleet ls`[\s\S]*待认领[\s\S]*留言[\s\S]*复盘对话[\s\S]*每条用户消息[\s\S]*缺一步或缺完整记录即未完成/);
     const noFastPreview = run(['new','no-fast-preview','--to','gpt','--no-fast','--goal','x','--dry-run']);
     assert.equal(noFastPreview.status, 0, noFastPreview.stderr);
-    assert(noFastPreview.stderr.includes('--astra') && noFastPreview.stderr.includes('--no-fast') && !noFastPreview.stderr.includes('--fast '));
-    assert.match(noFastPreview.stderr, /（Astra）/);
+    assert(noFastPreview.stderr.includes('--sol') && noFastPreview.stderr.includes('--no-fast') && !noFastPreview.stderr.includes('--fast '));
+    assert.match(noFastPreview.stderr, /（Sol）/);
     assert.equal(run(['new','fast-conflict','--to','gpt','--fast','--no-fast','--goal','x','--dry-run']).status, 1);
     const solLow = run(['new','sol-low-mode','--to','gpt','--sol','--low','--goal','x','--no-launch']);
     assert.equal(solLow.status, 0, solLow.stderr);
@@ -919,7 +919,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     const review = run(['new','review-default','--to','gpt','--review','--goal','x','--dry-run']);
     assert.equal(review.status, 0);
-    assert(review.stderr.includes('--astra') && review.stderr.includes('--review') && !review.stderr.includes('--fast'));
+    assert(review.stderr.includes('--sol') && review.stderr.includes('--review') && !review.stderr.includes('--fast'));
     const reviewSol = run(['new','review-sol','--to','gpt','--sol','--review','--goal','x','--dry-run']);
     assert.equal(reviewSol.status, 0);
     assert(reviewSol.stderr.includes('--sol') && reviewSol.stderr.includes('--review') && !reviewSol.stderr.includes('--fast') && !reviewSol.stderr.includes('--astra'));
@@ -928,11 +928,11 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert(!history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--astra') && !history().at(-1).args.includes('--fast') && !history().at(-1).args.includes('--no-fast'));
     reset();
     assert.equal(run(['relaunch','sol-low-mode','--to','gpt']).status, 7);
-    assert(history().at(-1).args.includes('--astra') && !history().at(-1).args.includes('--fast'));
+    assert(history().at(-1).args.includes('--sol') && !history().at(-1).args.includes('--fast'));
   });
-  test('默认 Astra、已停派 Luna 升 Sol、旧任务迁移及互斥', () => {
+  test('默认 Sol、已停派 Luna 升 Sol、旧任务迁移及互斥', () => {
     const dir=path.slice(0,path.lastIndexOf('/'));
-    for (const [name,flags,tier,wantFast] of [['default-tier',[],'astra',false],['sol-tier',['--sol'],'sol',false],['luna-tier',['--luna'],'sol',false],['astra-tier',['--astra'],'astra',false],['explicit-fast',['--fast'],'astra',true]]) {
+    for (const [name,flags,tier,wantFast] of [['default-tier',[],'sol',false],['sol-tier',['--sol'],'sol',false],['luna-tier',['--luna'],'sol',false],['astra-tier',['--astra'],'astra',false],['explicit-fast',['--fast'],'sol',true],['persistent-tier',['--persistent'],'astra',false]]) {
       const preview=run(['new',name,'--to','gpt',...flags,'--goal','x','--dry-run']);
       assert.equal(preview.status,0,preview.stderr);
       assert(preview.stderr.includes('--'+tier));
@@ -963,7 +963,11 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.equal(run([...cmd,'--astra','--sol']).status,1);
       reset(); assert.equal(run([...cmd,'--astra']).status, action === 'relaunch' ? 7 : 0);
     }
-    reset(); assert.equal(run(['relaunch','default-tier']).status,7); assert(history().at(-1).args.includes('--astra'));
+    reset();
+    const migrated = run(['relaunch','default-tier']);
+    assert.equal(migrated.status,7,migrated.stderr);
+    assert.match(migrated.stderr, /旧单档位 Astra 改用 Sol/);
+    assert(history().at(-1).args.includes('--sol'));
   });
   test('luna 停派：自动升 Sol 普通模式、允许 GPT --xhigh 并拒绝 --max、旧 Luna 记录重派清掉 max', () => {
     const lunaNew = run(['new','luna-mode','--to','gpt','--luna','--low','--goal','x','--no-launch']);
@@ -1103,7 +1107,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     assert.equal(invoke('跨服务同步',entry,[repos[0],repos[1]],true).status,0);
   });
-  test('relaunch 保留 Sol/Astra，旧未知档位与旧 Luna 升 Sol', () => {
+  test('relaunch 显式选 Astra，旧未知档位与旧 Luna 升 Sol', () => {
     writeFileSync(states,'[]');
     const entry=`## 入口\n仓库: ${temp}/repo-a\n可写路径: ${temp}/repo-a/src\n未知入口\n`;
     const created=spawnSync(script,['new','route-relaunch','--to','gpt','--on','local','--goal','修复按钮','--action','改代码','--sol','--no-launch'],{encoding:'utf8',env,input:entry});
@@ -1472,6 +1476,18 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const meta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
     assert.equal(meta.previous_stages_run_id, 'prev-stage-run');
     assert.equal(meta.previous_wait_run_id, 'prev-wait-run');
+    writeFileSync(path.replace(/\.md$/, '.json'), JSON.stringify({ ...meta, to: 'gpt', tier: 'astra', model: null, astra: true, sol: false }));
+    const migrated = run(['relaunch', 'one'], { AGENT_FLEET_RUNS_DIR: isolatedRuns });
+    assert.equal(migrated.status, 0, migrated.stderr);
+    assert.match(migrated.stderr, /旧单档位 Astra 改用 Sol/);
+    assert.deepEqual(history().at(-1).args.slice(0,2), ['resume','prev-wait-run']);
+    assert.ok(history().at(-1).args.includes('--sol'));
+    const persistent = run(['relaunch', 'one', '--persistent'], { AGENT_FLEET_RUNS_DIR: isolatedRuns });
+    assert.equal(persistent.status, 7, persistent.stderr);
+    assert.equal(history().at(-1).args[0], 'code');
+    assert.ok(history().at(-1).args.includes('--astra'));
+    assert.ok(history().at(-1).args.includes('--persistent'));
+    writeFileSync(path.replace(/\.md$/, '.json'), JSON.stringify(meta));
     writeFileSync(states, '[]');
   });
   test('worktree 统一根目录命名、run 登记、prune --all 与 migrate dry-run/apply', () => {
@@ -1804,8 +1820,12 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.match(saved.stderr, /可自动执行的 VERIFY/);
     reset();
     assert.equal(run(['relaunch', 'effort-policy', '--new-session']).status, 7);
+    assert.ok(history().at(-1).args.includes('--sol'));
+    assert.ok(history().at(-1).args.includes('--medium'));
+    assert.ok(!history().at(-1).args.includes('--persistent'));
+    assert.equal(run(['relaunch', 'effort-policy', '--persistent', '--new-session']).status, 7);
+    assert.ok(history().at(-1).args.includes('--astra'));
     assert.ok(history().at(-1).args.includes('--persistent'));
-    assert.equal(run(['relaunch', 'effort-policy', '--sol', '--new-session']).status, 1);
     reset();
     assert.equal(run(['relaunch', 'effort-policy', '--sol', '--medium', '--new-session']).status, 7);
     assert.ok(history().at(-1).args.includes('--medium'));

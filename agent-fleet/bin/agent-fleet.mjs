@@ -4,7 +4,7 @@ import { boardCli } from '../src/board-cli.mjs';
 import { asksCli } from '../src/asks-cli.mjs';
 import { duration } from '../src/duration.mjs';
 import { lineName } from '../src/run-line.mjs';
-import { HANDOFF_PROMPT } from '../src/failure-signal.mjs';
+import { extractFailureSignal, HANDOFF_PROMPT } from '../src/failure-signal.mjs';
 import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
@@ -112,7 +112,7 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等到终态；--wake-on-ask 改为终态或未答 ask 即返回（fleet-go 不带 --no-wait 时会加上）。--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
-code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；点名 Helium 固定 xhigh，其他 code 调用传 --sol/--astra/--medium/--persistent/--fast/--no-fast 或使用 fleet gpt 时走 Codex。
+code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；点名 Helium 固定 xhigh，其他 code 调用传 --sol/--astra/--medium/--persistent/--fast/--no-fast 或使用 fleet gpt 时走 Codex，默认 Sol。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
 copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
 `;
@@ -534,6 +534,7 @@ async function cmdResume(argv) {
   if (isAgyHeliumModel(flags.model) && !agySession && !recordedHelium) {
     throw new Error('原会话无法在 agy 中续跑。请用 Helium 新开任务。');
   }
+  if (flags.sol && !isCodexModel(rec.model)) throw new Error('--sol 仅用于 Codex 续跑。');
   const resumeHelium = isAgyHeliumModel(flags.model || recordedModel) && (agySession || recordedHelium);
   if ((flags.persistent || (flags.medium && !resumeHelium)) && !isCodexModel(rec.model)) {
     throw new Error('--medium 和 --persistent 仅用于 Codex。');
@@ -580,7 +581,10 @@ async function cmdResume(argv) {
       : rec.luna || familyOf(rec.model) === 'luna' ? 'luna'
       : 'sol';
     if (rawFamily === 'luna') console.error('提示：原任务使用 Luna，已停派，续跑改用 Sol。');
-    const resumeFamily = rawFamily === 'luna' ? 'sol' : rawFamily;
+    if (flags.sol && rawFamily === 'astra' && extractFailureSignal(rec)?.code === 'refusal') {
+      throw new Error('原会话因安全拒绝结束，保留原终态并交派单方处理。');
+    }
+    const resumeFamily = flags.sol || rawFamily === 'luna' ? 'sol' : rawFamily;
     args.push('--' + resumeFamily);
     // 续跑保持记录的实际服务档，不因模型升档改变。
     const resumeFast = rec.serviceTier === 'priority';
@@ -1039,7 +1043,7 @@ async function main() {
       if (!['code', 'gpt'].includes(command)) throw new Error('--luna 仅用于 fleet code（fleet-go --to gpt）。');
     }
     if (rest.includes('--astra') && (!['code', 'gpt'].includes(command) || ['--sol', '--luna'].some(flag => rest.includes(flag)))) throw new Error('--astra 仅用于 fleet code，且不能与 --sol 或 --luna 同用。');
-    if (rest.includes('--sol') && (!['code', 'gpt'].includes(command) || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code，且不能与 --luna 同用。');
+    if (rest.includes('--sol') && (!['code', 'gpt', 'resume'].includes(command) || rest.includes('--luna'))) throw new Error('--sol 仅用于 fleet code|gpt|resume，且不能与 --luna 同用。');
     if (command === '__supervise') { await supervise(fileURLToPath(import.meta.url)); return; }
     if (['code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
       && !process.env.FLEET_DETACHED_RUN_ID && !rest.includes('--help')) launchArchiveSweep();

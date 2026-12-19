@@ -11,8 +11,8 @@ export function latestModel(models, family) {
     .filter(m => new RegExp(`^gpt-[0-9]+(?:\\.[0-9]+)*-${family}$`).test(m))
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
 }
-export function codexFamily({ sol, luna }) {
-  return sol || luna ? 'sol' : 'astra';
+export function codexFamily({ sol, luna, astra, persistent } = {}) {
+  return astra || (persistent && !sol && !luna) ? 'astra' : 'sol';
 }
 export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'persistent'];
 export const CODEX_MAX_ERROR = '--max 仅用于原 Luna，Luna 已停派；GPT 默认 medium，可显式选择 --low/--medium/--high/--xhigh/--persistent。';

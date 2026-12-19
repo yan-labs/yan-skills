@@ -54,10 +54,13 @@ try {
 } finally { await mock.close(); }
 
 // Concrete old IDs below are compatibility fixtures, never dispatch defaults.
-const { familyOf, isCodexModel, latestModel, resolveCodexModel, resolveApiModel } = await import('../src/model-family.mjs');
+const { codexFamily, familyOf, isCodexModel, latestModel, resolveCodexModel, resolveApiModel } = await import('../src/model-family.mjs');
 assert.equal(latestModel(['gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.10-sol'], 'sol'), 'gpt-6.10-sol');
 assert.equal(latestModel(['gpt-6.1-sol', 'gpt-6.2-sol'], 'sol'), 'gpt-6.2-sol');
 assert.equal(familyOf('gpt-6.1-sol'), 'sol');
+assert.equal(codexFamily(), 'sol');
+assert.equal(codexFamily({ astra: true }), 'astra');
+assert.equal(codexFamily({ persistent: true }), 'astra');
 assert(isCodexModel('gpt-6.3-astra'));
 let fallbackLog = '';
 assert.equal(familyOf(resolveCodexModel('sol', { cachePath: '/nonexistent/model-cache', log: s => fallbackLog = s })), 'sol');

@@ -268,12 +268,12 @@ export function apilyNeonFallbackReason(orders) {
 const CANDIDATE_SPECS = Object.freeze({
   codex: {
     capKey: 'codex',
-    name: 'astra',
+    name: 'sol',
     label: 'Codex',
     to: 'gpt',
-    tier: 'astra',
+    tier: 'sol',
     channels: ['codex'],
-    model: () => resolveCodexModel('astra', { log: () => {} }),
+    model: () => resolveCodexModel('sol', { log: () => {} }),
   },
   neon: {
     capKey: 'neon',
@@ -590,10 +590,10 @@ export function rewriteArgsForCandidate(argv, candidate) {
     return out;
   };
 
-  if (candidate.name === 'astra' || candidate.capKey === 'codex') {
+  if (candidate.capKey === 'codex') {
     const allowed = new Set(['--prompt', '--cwd', '--report', '--review', '--expect-changes', '--quiet', '--json', '--verbose', '--models-config']);
     return {
-      args: ['code', ...positionals, ...keep(allowed), '--astra', '--no-fast'],
+      args: ['code', ...positionals, ...keep(allowed), '--sol', '--no-fast'],
       model: candidate.model,
       route: candidate.model,
       tier: 'high',
