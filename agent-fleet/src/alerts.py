@@ -95,6 +95,30 @@ def release_claims(number):
     except (subprocess.CalledProcessError,KeyError,TypeError,ValueError,OSError):
         pass
 
+def close_generation(number, generation, note):
+    """Close one verified hub generation without replacing its labels or body."""
+    from alerts_triage import State, parse_alert
+
+    endpoint = API + "/issues/" + str(number)
+    with State().locked(save=False):
+        before = parse_alert(api(endpoint), managed=True)
+        if not before or before["generation"] != generation:
+            raise ValueError("alert generation no longer matches verification")
+        if before["state"] == "closed":
+            return
+        api(endpoint, "PATCH", {"state": "closed", "state_reason": "completed"})
+        after = parse_alert(api(endpoint), managed=True)
+        if not after:
+            raise ValueError("could not verify alert state after close")
+        if after["generation"] != generation or after["sequence"] != before["sequence"]:
+            if after["state"] == "closed":
+                api(endpoint, "PATCH", {"state": "open"})
+            raise ValueError("alert changed during close")
+        if after["state"] != "closed":
+            raise ValueError("alert reopened during close")
+        api(endpoint + "/comments", "POST", {"body": "Verified generation " + generation + "\n\n" + note})
+
+
 def merged_pr(url):
     if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+",url):
         raise ValueError("invalid PR URL")
@@ -125,7 +149,7 @@ def main(argv=None):
     ls.add_argument("--product")
     ls.add_argument("--json",action="store_true")
     claim=sub.add_parser("claim");claim.add_argument("id",type=int);claim.add_argument("--run",required=True)
-    close=sub.add_parser("close");close.add_argument("id",type=int);close.add_argument("--pr");close.add_argument("--evidence",required=True)
+    close=sub.add_parser("close");close.add_argument("id",type=int);close.add_argument("--pr");close.add_argument("--generation");close.add_argument("--evidence",required=True)
     merge=sub.add_parser("merge");merge.add_argument("dup",type=int);merge.add_argument("--into",type=int,required=True)
     onboard=sub.add_parser("onboard");onboard.add_argument("product");onboard.add_argument("--repo");onboard.add_argument("--check",action="append",default=[])
     fixed=sub.add_parser("fixed");fixed.add_argument("id",type=int);fixed.add_argument("--pr",required=True)
@@ -186,17 +210,26 @@ def main(argv=None):
             if a.pr:
                 pr=merged_pr(a.pr)
                 note=(note+"\nMerged PR: "+pr["url"]).strip()
-            status(a.id,"closed")
-            release_claims(a.id)
-            args=["issue","close",str(a.id),"--repo",REPO]
-            if note: args += ["--comment",note]
-            gh(*args)
+            if a.generation is not None:
+                if not re.fullmatch(r"[1-9][0-9]*", a.generation, re.ASCII):
+                    raise ValueError("invalid expected alert generation")
+                close_generation(a.id, a.generation, note)
+            else:
+                if os.environ.get("FLEET_TRIAGE_DISPATCH") == "1":
+                    raise ValueError("automatic triage close requires --generation")
+                status(a.id,"closed")
+                release_claims(a.id)
+                args=["issue","close",str(a.id),"--repo",REPO]
+                if note: args += ["--comment",note]
+                gh(*args)
+
 
     except GitHubIssuesReadError as e:
         print(e, file=sys.stderr)
         return e.returncode
     except (OSError,ValueError,KeyError,StopIteration,RuntimeError,subprocess.SubprocessError) as e:
-        print("alerts command failed:",type(e).__name__,file=sys.stderr)
+        reason = str(e) if isinstance(e, ValueError) and a.action == "close" else type(e).__name__
+        print("alerts command failed:",reason,file=sys.stderr)
         return 1
     return 0
 

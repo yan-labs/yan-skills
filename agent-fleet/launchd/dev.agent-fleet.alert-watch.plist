@@ -8,7 +8,7 @@
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>while true; do /ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet alerts triage watch --once --fallback || true; sleep 300; done</string>
+    <string>exec /ABSOLUTE/PATH/TO/.agent-fleet/runtime/current/agent-fleet/bin/fleet alerts triage watch --once --fallback</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -19,10 +19,8 @@
   </dict>
   <key>RunAtLoad</key>
   <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>ThrottleInterval</key>
-  <integer>30</integer>
+  <key>StartInterval</key>
+  <integer>300</integer>
   <key>StandardOutPath</key>
   <string>/ABSOLUTE/PATH/TO/.agent-fleet/alerts/watch.log</string>
   <key>StandardErrorPath</key>

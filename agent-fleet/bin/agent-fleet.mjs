@@ -199,7 +199,7 @@ function resolveEffortFlag(flags) {
   return flags.max ? 'max' : flags.xhigh ? 'xhigh' : flags.high ? 'high' : flags.low ? 'low' : undefined;
 }
 
-async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
+async function cmdRun(argv, { copyVoice = false, reroute = null, triage = null } = {}) {
   const flags = parseFlags(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
   if (!flags.model || !flags.prompt) {
@@ -217,7 +217,7 @@ async function cmdRun(argv, { copyVoice = false, reroute = null } = {}) {
   const effort = resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: flags.model, config });
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
-  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
+  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], triage, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
     attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
@@ -498,6 +498,30 @@ async function cmdResume(argv) {
   if (!rec) {
     console.error(`找不到任务 ${runId} 的 pid.json`);
     process.exitCode = 1;
+    return;
+  }
+  if (rec.triageAuto) {
+    if (flags.handoff || flags.attach || flags.restart || flags.cwd || flags.model || flags['models-config'] ||
+        rec.resumeBlocked || rec.triageBlocker || extractFailureSignal(rec)?.code === 'refusal') {
+      throw new Error('自动分诊续接须保留已登记的工作区、路由和执行门禁。');
+    }
+    if (!rec.sessionId || !taskIdentity({ briefPath: rec.briefPath }).triageAuto) {
+      throw new Error('缺自动分诊续接会话或结构化授权。');
+    }
+    if (isRecordedProcessAlive(rec.pid, rec.command) || isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
+      throw new Error('分诊任务仍在运行，请用 fleet say。');
+    }
+    const model = rec.model?.replace(/^agy:/, '');
+    if (!['gemini-4-neon-xhigh', 'apily-neon'].includes(model)) throw new Error('旧会话不在 Gemini 自动分诊路由上。');
+    const prompt = flags.prompt || positionals.slice(1).join(' ').trim() || '按原授权继续完成尚未完成的告警处理。';
+    const args = ['code', rec.briefPath, '--prompt', prompt, '--model', model, '--resume-session', rec.sessionId,
+      '--resumed-from', runId, '--cwd', rec.cwd, '--report', rec.reportPath];
+    if (rec.review) args.push('--review');
+    const nextId = await launchDetached(fileURLToPath(import.meta.url), args, {
+      cwd: rec.cwd, model: rec.model, review: rec.review, taskId: rec.taskId, briefPath: rec.briefPath,
+      name: rec.name, reportPath: rec.reportPath, effort: 'xhigh', noWait: Boolean(flags['no-wait']), resumedFrom: runId,
+    });
+    if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet), wakeOnAsk: wakesOnAsk(true) });
     return;
   }
   if (!flags.handoff && (rec.handoffOnly || /^handoff-[a-f0-9]{20}$/.test(rec.taskId || ''))) {
@@ -847,7 +871,19 @@ function launchModelsConfig(flags) {
   }
 }
 
-function resolveCodeRoute(flags, { forceCodex = false } = {}) {
+function resolveCodeRoute(flags, { forceCodex = false, triage = null } = {}) {
+  if (triage) {
+    if (forceCodex || hasCodexCodeFlags({ ...flags, 'resume-session': undefined }) || flags['models-config'] ||
+        flags.judge || (flags.model && !['gemini-4-neon-xhigh', 'apily-neon'].includes(flags.model))) {
+      throw new Error('自动分诊只使用 Gemini 默认路由。');
+    }
+    const fallback = queryDefaultGeminiRoute();
+    if (flags.model === 'apily-neon' || (!flags.model && fallback.route === 'apily-neon')) {
+      if (fallback.route !== 'apily-neon') throw new Error('Apily Neon 兜底须有有效的 agy 停用调遣令。');
+      return { kind: 'gateway', model: 'apily-neon', effort: 'xhigh', reason: fallback.reason };
+    }
+    return { kind: 'agy', model: 'agy:gemini-4-neon-xhigh', agyModel: 'gemini-4-neon-xhigh', effort: 'xhigh' };
+  }
   if (forceCodex || hasCodexCodeFlags(flags)) {
     if (isAgyHeliumModel(flags.model)) throw new Error('Helium 使用 agy，不能与 Codex 专用选项同用。');
     const family = codexFamily(flags);
@@ -888,11 +924,20 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   const skipAmbition = Boolean(flags.handoff || flags['resume-session']) || originalPrompt.includes('references/operations.md');
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), skipAmbition);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
-  const route = resolveCodeRoute(flags, { forceCodex });
+  const run = process.env.FLEET_DETACHED_RUN_ID ? readState(process.env.FLEET_DETACHED_RUN_ID) : null;
+  const brief = run?.triageAuto ? run.briefPath : source;
+  const briefPath = brief && existsSync(brief) ? resolvePath(brief) : null;
+  const identity = taskIdentity({ briefPath, review: Boolean(flags.review) });
+  const triage = identity.triageAuto ? identity : null;
+  if ((run?.triageAuto || process.env.FLEET_TRIAGE_DISPATCH === '1') && !triage) throw new Error('缺自动分诊结构化派单授权。');
+  const route = resolveCodeRoute(flags, { forceCodex, triage });
   if (route.kind === 'agy') {
     const result = await runAgy({
       prompt,
       cwd: sourceCwd,
+      triage,
+      resume: flags['resume-session'],
+      resumedFrom: flags['resumed-from'],
       noVoice: true,
       effort: route.effort,
       model: route.agyModel,
@@ -916,7 +961,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
     }
     const passFlags = flagArgs(flags, ['model', 'prompt', 'no-ambition', 'no-continue', 'workspace', 'low', 'high', 'xhigh', 'max']);
     if (route.effort) passFlags.push(`--${route.effort}`);
-    await cmdRun(['--model', route.model, '--prompt', prompt, ...passFlags], { copyVoice: false });
+    await cmdRun(['--model', route.model, '--prompt', prompt, ...passFlags], { copyVoice: false, triage });
     return;
   }
   // Store only the operator's text, without the injected ambition block or a supervisor retry.
@@ -1063,7 +1108,9 @@ async function main() {
       const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'wake-on-ask', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
       const isCodeCmd = ['code', 'gpt'].includes(command);
-      const codeRoute = isCodeCmd ? resolveCodeRoute(flags, { forceCodex: command === 'gpt' }) : null;
+      const identity = isCodeCmd ? taskIdentity({ briefPath: brief && existsSync(brief) ? resolvePath(brief) : null }) : null;
+      const triage = identity?.triageAuto ? identity : null;
+      const codeRoute = isCodeCmd ? resolveCodeRoute(flags, { forceCodex: command === 'gpt', triage }) : null;
       if (codeRoute?.effort === 'persistent') console.error(PERSISTENT_HINT);
       const retiredCodexFlag = isCodeCmd && codeRoute?.kind === 'codex' && flags.luna;
       if (retiredCodexFlag && !flags.attach) {

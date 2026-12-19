@@ -16,7 +16,7 @@ NOW = dt.datetime(2026, 12, 13, 17, 0, tzinfo=dt.timezone.utc)
 
 
 def body(product="buildin", env="prod", check="BIN-1006", gen="100", first="2026-12-13T16:55:00Z", diag="failures=4", occurrences="1", last=None):
-    return ("<!-- alert-hub:abc -->\n- Product: %s\n- Environment: %s\n- Check: %s\n- Occurrences: %s\n- First seen: %s\n- Last seen: %s\n"
+    return ("<!-- alert-hub:" + "a" * 64 + " -->\n- Product: %s\n- Environment: %s\n- Check: %s\n- Occurrences: %s\n- First seen: %s\n- Last seen: %s\n"
             "- Event sequence: %s\n- Triage generation: %s\n- Diagnosis: %s" % (product, env, check, occurrences, first, last or first, gen, gen, diag))
 
 
@@ -30,7 +30,8 @@ class FakeHub:
         self.writes = []
 
     def add_issue(self, n, labels=(), assignees=(), state="open", comments=(), timeline=(), **kw):
-        self.issues[n] = {"number": n, "state": state, "title": "t", "body": body(**kw), "created_at": "2026-12-13T16:55:00Z",
+        labels = sorted(set(labels) | {"product:" + kw.get("product", "buildin"), "env:" + kw.get("env", "prod")})
+        self.issues[n] = {"number": n, "user": {"login": T.HUB_BOT}, "state": state, "title": "t", "body": body(**kw), "created_at": "2026-12-13T16:55:00Z",
                           "labels": [{"name": l} for l in labels], "assignees": [{"login": a} for a in assignees]}
         self.cmts[n] = list(comments)
         self.timelines[n] = list(timeline)
@@ -42,6 +43,9 @@ class FakeHub:
 
     def issue(self, n):
         return json.loads(json.dumps(self.issues[n]))
+
+    def list_open(self, etag=None):
+        return [self.issue(n) for n in self.issues if self.issues[n]["state"] == "open"], "etag-1", True
 
     def comments(self, n):
         return list(self.cmts[n])
@@ -98,8 +102,19 @@ class TriageTest(unittest.TestCase):
         patches.enter_context(patch.object(T, "live_claim_runs", side_effect=lambda: [
             run for run in T.read_runs() if run["status"] in {"running", "parked", "queued", "waiting"}
         ]))
+        self.projects = {}
+        for product, (_, targets) in T.DEPLOY_PROJECTS.items():
+            project = base / product
+            (project / ".agent-fleet").mkdir(parents=True)
+            (project / ".agent-fleet/project.json").write_text(json.dumps({
+                "deployTargets": {target: {"tier": env} for env, target in targets.items()}
+            }))
+            self.projects[product] = (project, targets)
+        patches.enter_context(patch.object(T, "DEPLOY_PROJECTS", self.projects))
         self.hub = FakeHub()
         self.state = T.State(self.statedir)
+        self.state.data["production_enabled"] = True
+        self.state.save()
         self.dispatched = []
         self.said = []
 
@@ -128,9 +143,9 @@ class TriageTest(unittest.TestCase):
         }))
         return job_id
 
-    def dispatch_fn(self, name, alert, brief, money, drill):
+    def dispatch_fn(self, name, alert, brief, money, drill, repair_round):
         run_id = self.write_run(name, brief="x")
-        self.dispatched.append({"name": name, "brief": brief, "money": money, "drill": drill, "runId": run_id})
+        self.dispatched.append({"name": name, "brief": brief, "money": money, "drill": drill, "runId": run_id, "repair_round": repair_round})
         return run_id
 
     def say_fn(self, run_id, msg):
@@ -164,7 +179,7 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(out["kind"], "dispatch")
         self.assertEqual(len(self.dispatched), 1)
         name = self.dispatched[0]["name"]
-        self.assertRegex(name, r"^alert10-bin-1006-\d{4}$")
+        self.assertRegex(name, r"^alert10-bin-1006-g100-t1$")
         self.assertLessEqual(len(("handling:" + name)), 50)
         self.assertEqual(self.hub.labels(10) & {"triage:claimed", "handling:" + name}, {"triage:claimed", "handling:" + name})
         self.assertTrue(any("<!-- alert-triage:taken:gen-100:t1 -->" in w[2] for w in self.hub.writes if w[0] == "comment"))
@@ -239,7 +254,7 @@ class TriageTest(unittest.TestCase):
         with patch.object(T, "live_claim_runs", side_effect=[[], [run]]):
             self.assertEqual(self.go(30)["kind"], "yield")
         self.assertEqual(self.dispatched, [])
-        self.assertEqual(self.hub.labels(30), {"handling:connected-during-write"})
+        self.assertEqual(self.hub.labels(30), {"handling:connected-during-write", "product:buildin", "env:prod"})
 
     def test_brief_carries_severity_and_the_two_layer_rule(self):
         self.hub.add_issue(80, check="BIN-1006", labels=["severity:info", "env:test"], env="test")
@@ -247,12 +262,11 @@ class TriageTest(unittest.TestCase):
         brief = self.dispatched[0]["brief"]
         self.assertIn("严重度：info", brief)
         self.assertIn("告警单是完整数据层", brief)
-        self.assertIn("低级别告警", brief)
+        self.assertIn("需要修复就在独立 worktree 改动", brief)
         self.hub.add_issue(81, check="BIN-1007", labels=["severity:critical"])
         self.go(81)
         brief = self.dispatched[-1]["brief"]
         self.assertIn("严重度：critical", brief)
-        self.assertNotIn("低级别告警（info", brief)
 
     def test_manual_retry_still_respects_live_claims(self):
         self.hub.add_issue(35, labels=["handling:someone", "triage:run"])
@@ -596,26 +610,55 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(len(self.dispatched), 1)
 
     # failure handling ------------------------------------------
-    def test_two_failed_runs_hand_over_to_owner(self):
-        self.hub.add_issue(70, check="BIN-1006")
-        self.go(70)
-        first = self.state.data["dispatches"][0]
-        (self.runs / (first["runId"] + ".json")).write_text(json.dumps({"runId": first["runId"], "name": first["name"], "status": "failed", "startedAt": "2026-12-13T16:00:00Z"}))
-        later = NOW + dt.timedelta(minutes=40)
-        out = T.triage_issue(70, hub=self.hub, state=self.state, now=later, dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None)
-        self.assertEqual(out["kind"], "dispatch")
-        self.assertEqual(len(self.dispatched), 2)
-        second = self.state.data["dispatches"][-1]
-        (self.runs / (second["runId"] + ".json")).write_text(json.dumps({"runId": second["runId"], "name": second["name"], "status": "failed", "startedAt": "2026-12-13T16:00:00Z"}))
-        much_later = NOW + dt.timedelta(hours=3)
-        out = T.triage_issue(70, hub=self.hub, state=self.state, now=much_later, dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None)
-        self.assertIn(T.L_OWNER, self.hub.labels(70))
-        self.assertEqual(len(self.dispatched), 2)
+    def test_open_alert_retries_even_after_done_and_stops_after_three(self):
+        self.hub.add_issue(70)
+        self.assertEqual(self.go(70)["kind"], "dispatch")
+        for index, status in enumerate(("done", "failed", "done"), start=1):
+            dispatch = self.state.data["dispatches"][-1]
+            (self.runs / (dispatch["runId"] + ".json")).write_text(json.dumps({
+                "runId": dispatch["runId"], "name": dispatch["name"], "status": status,
+                "startedAt": "2026-12-13T16:00:00Z",
+            }))
+            with self.state.locked():
+                T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=10 * index), T.live_claim_runs())
+            out = T.triage_issue(
+                70, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10 * index + 5),
+                event="retry", dispatch_fn=self.dispatch_fn,
+                rollouts_fn=lambda p, a: None,
+            )
+            self.assertEqual(out["kind"], "dispatch" if index < 3 else "exhausted")
+        self.assertNotIn(T.L_OWNER, self.hub.labels(70))
+        self.assertEqual([d["repair_round"] for d in self.dispatched], [1, 2, 3])
+        self.assertEqual(sum("stop:gen-100:unrecovered" in c["body"] for c in self.hub.comments(70)), 1)
+        self.hub.issues[70]["body"] = body(gen="101")
+        self.assertEqual(self.go(70, event="reopened")["kind"], "dispatch")
+        self.assertEqual(self.dispatched[-1]["repair_round"], 1)
 
-    def test_needs_owner_label_is_left_alone(self):
-        self.hub.add_issue(71, labels=["needs-owner"])
-        self.assertEqual(self.go(71)["kind"], "skip")
+    def test_legacy_needs_owner_does_not_block_recurrence(self):
+        self.hub.add_issue(71, labels=[T.L_OWNER], state="closed")
+        self.assertEqual(self.go(71)["reason"], "closed")
+        self.hub.issues[71].update(state="open", body=body(gen="101"))
+        self.assertEqual(self.go(71, event="reopened")["kind"], "dispatch")
+        self.assertNotIn(T.L_OWNER, self.hub.labels(71))
+
+    def test_payment_or_production_delete_block_recurrence_even_on_force(self):
+        for i, reason in enumerate((T.L_PAYMENT, T.L_DELETE), start=72):
+            self.hub.add_issue(i, labels=[T.L_OWNER, reason], gen="101")
+            self.assertEqual(self.go(i, event="reopened", force=True)["kind"], "needs-owner")
         self.assertEqual(self.dispatched, [])
+
+    def test_safety_refusal_blocks_further_execution(self):
+        self.hub.add_issue(74)
+        first = self.go(74)
+        (self.runs / (first["runId"] + ".json")).write_text(json.dumps({
+            "status": "failed", "failureSignal": {"code": "refusal"},
+        }))
+        self.assertEqual(self.go(74, force=True)["reason"], "previous execution hit a safety refusal")
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_held_money_alert_dispatches_for_verified_close(self):
+        self.hub.add_issue(75, check="FU-7002", product="flowus", labels=["status:recovering"])
+        self.assertEqual(self.go(75)["kind"], "dispatch")
 
     # other gates -----------------------------------------------
     def test_recovering_and_synthetic_and_closed(self):
@@ -644,75 +687,44 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(self.dispatched, [])
 
     # watcher ----------------------------------------------------
-    def test_watcher_baselines_then_triggers_only_new_and_reopened(self):
-        class WHub(FakeHub):
-            def list_open(self, etag=None):
-                return [x for x in self.issues.values() if x["state"] == "open"], "etag-1", True
-        hub = WHub()
-        hub.add_issue(100)
-        calls = []
-        triage = lambda n, ev: calls.append((n, ev)) or T.Outcome(kind="dispatch")
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls, [])  # first run only records a baseline
-        hub.add_issue(101)
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls, [(101, "opened")])
-        hub.issues[100]["body"] = body(gen="777")
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls[-1], (100, "reopened"))
-        hub.issues[101]["state"] = "closed"
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        hub.issues[101]["state"] = "open"
-        hub.issues[101]["body"] = body(gen="888")
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls[-1], (101, "reopened"))
+    def test_fallback_dispatches_first_seen_open_and_reopened_generations(self):
+        self.hub.add_issue(100)
+        def watch(at):
+            return T.watch_once(
+                hub=self.hub, state=self.state, now=at, only_if_runner_offline=True,
+                triage=lambda n, ev: T.triage_issue(n, event=ev, hub=self.hub, state=self.state,
+                    now=at, rollouts_fn=lambda *_: None, dispatch_fn=self.dispatch_fn),
+            )
+        self.assertEqual([(n, ev, out["kind"]) for n, ev, out in watch(NOW)], [(100, "opened", "dispatch")])
+        self.assertEqual(watch(NOW), [])
+        first = self.state.data["dispatches"][0]
+        (self.runs / (first["runId"] + ".json")).write_text(json.dumps({"status": "done"}))
+        self.hub.issues[100]["state"] = "closed"
+        self.assertEqual(watch(NOW), [])
+        self.hub.issues[100]["state"] = "open"
+        self.hub.issues[100]["body"] = body(gen="101")
+        self.assertEqual([(n, ev, out["kind"]) for n, ev, out in watch(NOW)], [(100, "reopened", "dispatch")])
 
-    def test_fallback_watch_stays_out_while_the_runner_is_online(self):
-        class WHub(FakeHub):
-            online = True
-            listed = 0
+    def test_fallback_retries_after_issue_candidate_processing_error(self):
+        self.hub.add_issue(100)
+        with patch.object(T, "triage_issue", side_effect=RuntimeError("fixture failure")):
+            results = T.watch_once(hub=self.hub, state=self.state, now=NOW)
+        self.assertEqual(results[0][2]["kind"], "error")
+        self.assertNotIn("100", self.state.data["tracked"])
+        results = T.watch_once(hub=self.hub, state=self.state, now=NOW, triage=lambda n, ev: self.go(n, event=ev))
+        self.assertEqual(results[0][2]["kind"], "dispatch")
 
-            def runner_online(self):
-                return self.online
-
-            def list_open(self, etag=None):
-                self.listed += 1
-                return [x for x in self.issues.values() if x["state"] == "open"], "etag-1", True
-        hub = WHub()
-        hub.add_issue(100)
-        calls = []
-        triage = lambda n, ev: calls.append((n, ev)) or T.Outcome(kind="dispatch")
-        # runner online: the cycle is skipped before any GitHub issue read and nothing is triaged
-        self.assertEqual(T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True), [])
-        self.assertEqual((hub.listed, calls), (0, []))
-        self.assertIn("fallback_skipped_at", self.state.data)
-        # runner offline: the fallback baselines, then picks up a new alert
-        hub.online = False
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True)
-        hub.add_issue(101)
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage, only_if_runner_offline=True)
-        self.assertEqual(calls, [(101, "opened")])
-        # without the flag the old behaviour is unchanged even when the runner is online
-        hub.online = True
-        hub.add_issue(102)
-        T.watch_once(hub=hub, state=self.state, now=NOW, triage=triage)
-        self.assertEqual(calls[-1], (102, "opened"))
-
-    def test_runner_online_retries_expired_claim_without_scanning_new_issues(self):
+    def test_runner_online_retries_expired_claim_and_lists_open(self):
         self.hub.add_issue(248, labels=["handling:seems-online"], product="flowus")
         self.write_run("seems-online")
         self.assertEqual(self.go(248)["kind"], "yield")
         later = NOW + dt.timedelta(minutes=5)
-        # The run still says running on disk. The process identity is no longer live.
-        with patch.object(self.hub, "runner_online", return_value=True, create=True), \
-             patch.object(self.hub, "list_open", create=True) as list_open, \
-             patch.object(T, "live_claim_runs", return_value=[]):
+        with patch.object(T, "live_claim_runs", return_value=[]):
             results = T.watch_once(hub=self.hub, state=self.state, now=later,
                                    triage=lambda n, ev: T.triage_issue(n, event=ev, hub=self.hub, state=self.state,
                                                                     now=later, rollouts_fn=lambda *_: None,
                                                                     dispatch_fn=self.dispatch_fn),
                                    only_if_runner_offline=True)
-        list_open.assert_not_called()
         self.assertEqual([(n, ev, outcome["kind"]) for n, ev, outcome in results], [(248, "retry", "dispatch")])
 
     def test_disconnected_forward_is_requeued_with_runner_online(self):
@@ -721,24 +733,52 @@ class TriageTest(unittest.TestCase):
                                              "runId": "missing-run", "ts": T.iso(NOW), "key": "buildin/prod/BIN-1006"})
         self.state.save()
         later = NOW + dt.timedelta(minutes=6)
-        with patch.object(self.hub, "runner_online", return_value=True, create=True):
-            results = T.watch_once(hub=self.hub, state=self.state, now=later,
-                                   triage=lambda *_: T.Outcome(kind="dispatch"), only_if_runner_offline=True)
+        results = T.watch_once(hub=self.hub, state=self.state, now=later,
+                               triage=lambda *_: T.Outcome(kind="dispatch"), only_if_runner_offline=True)
         self.assertEqual([(n, ev) for n, ev, _ in results], [(248, "retry")])
         self.assertEqual(self.state.data["dispatches"][0]["outcome"], "failed")
         self.assertNotIn("handling:deploy", self.hub.labels(248))
 
-    def test_runner_online_leaves_a_reopened_alert_to_actions(self):
+    def test_fallback_collects_missed_new_generation_with_runner_online(self):
         self.hub.add_issue(248, gen="200")
         T.track(self.state, 248, "100", "yielded", NOW, retry=0)
         self.state.save()
-        with patch.object(self.hub, "runner_online", return_value=True, create=True), \
-             patch.object(T, "fleet_dispatch") as dispatch:
-            results = T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True)
-            self.assertEqual(T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True), [])
-        self.assertEqual(results[0][2]["reason"], "Actions handles the new alert generation")
-        self.assertEqual(self.hub.writes, [])
-        dispatch.assert_not_called()
+        results = T.watch_once(hub=self.hub, state=self.state, now=NOW,
+                               triage=lambda n, ev: self.go(n, event=ev), only_if_runner_offline=True)
+        self.assertEqual([(n, ev, out["kind"]) for n, ev, out in results], [(248, "reopened", "dispatch")])
+        self.assertEqual(T.watch_once(hub=self.hub, state=self.state, now=NOW, only_if_runner_offline=True), [])
+
+    def test_managed_fields_reject_tail_overrides_and_label_mismatch(self):
+        self.hub.add_issue(248, product="flowus", env="test")
+        item = self.hub.issues[248]
+        saved = item["body"]
+        item["body"] += "\n\nSomeone's notes\n- Environment: prod"
+        self.assertEqual(self.go(248, force=True)["kind"], "readonly")
+        item["body"] = saved
+        self.hub.add_labels(248, ["env:prod"])
+        self.assertEqual(self.go(248, force=True)["kind"], "readonly")
+        self.assertFalse(self.dispatched)
+
+    def test_attempt_is_durable_even_when_github_comment_fails(self):
+        self.hub.add_issue(248)
+        with patch.object(self.hub, "comment", side_effect=RuntimeError("GitHub unavailable")):
+            with self.assertRaises(RuntimeError):
+                self.go(248)
+        recovered = T.State(self.statedir)
+        recovered.load()
+        first = recovered.data["dispatches"][0]
+        self.assertEqual(first["runId"], self.dispatched[0]["runId"])
+        self.assertEqual(self.go(248)["kind"], "skip")
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_three_missing_launch_receipts_exhaust_the_attempt_budget(self):
+        self.hub.add_issue(248)
+        launches = []
+        for index in range(4):
+            result = T.triage_issue(248, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10 * index),
+                                    dispatch_fn=lambda name, *_: launches.append(name), rollouts_fn=lambda *_: [])
+            self.assertEqual(result["kind"], "error" if index < 3 else "exhausted")
+        self.assertEqual(len(set(launches)), 3)
 
     def test_runner_online_reads_status_and_label_and_fails_open(self):
         real = T.gh_api
@@ -797,95 +837,25 @@ class TriageTest(unittest.TestCase):
             },
         }
 
-    def test_pr_open_with_open_timeline_pr_skips_and_comments_per_generation(self):
+    def test_pr_open_warning_continues_linked_fix_and_keeps_live_claim(self):
         pr_url = "https://github.com/next-space/nextspace/pull/592"
-        # Include an unrelated cross-referenced issue (not a PR) and a recent agent comment (<30m ago).
-        self.hub.add_issue(
-            348,
-            product="flowus",
-            check="queue-guard/ai_run_stalled",
-            labels=["severity:warning", "triage:pr-open"],
-            gen="1251",
-            occurrences="2",
-            first="2026-12-13T15:00:00Z",
-            last="2026-12-13T16:55:00Z",
-            comments=[{"user": {"login": "yan-labs"}, "body": "已开修复 PR " + pr_url, "created_at": "2026-12-13T16:50:00Z"}],
-            timeline=[
-                {"event": "cross-referenced", "source": {"issue": {"html_url": "https://github.com/next-space/alerts/issues/248", "state": "open"}}},
-                self.xref_pr(pr_url, state="open"),
-            ],
-        )
-        out = self.go(348, event="reopened")
-        self.assertEqual(out["kind"], "pr-open")
-        self.assertEqual(out["prs"], [pr_url])
-        self.assertEqual(self.dispatched, [])
-        self.assertIn("triage:pr-open", self.hub.labels(348))
-        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
-        self.assertEqual(len(comments), 1)
-        self.assertIn("<!-- alert-triage:skip:gen-1251:pr-open -->", comments[0])
-        self.assertIn(pr_url, comments[0])
-        self.assertIn("累计发生次数：2", comments[0])
-        self.assertIn("2026-12-13T16:55:00Z", comments[0])
+        self.hub.add_issue(348, product="flowus", labels=["severity:warning", "triage:pr-open"],
+                           timeline=[self.xref_pr(pr_url, state="open")])
+        self.assertEqual(self.go(348)["kind"], "dispatch")
+        self.assertIn(pr_url, self.dispatched[0]["brief"])
+        self.assertIn(T.L_PR_OPEN, self.hub.labels(348))
+        self.assertEqual(self.go(348)["reason"], "our own task is already live or starting")
+        self.assertEqual(len(self.dispatched), 1)
 
-        # Same generation called again: idempotent, no duplicate comment.
-        out_again = self.go(348, event="reopened")
-        self.assertEqual(out_again["kind"], "pr-open")
-        self.assertEqual(len([w for w in self.hub.writes if w[0] == "comment"]), 1)
-
-        # Reopened with a new generation & incremented occurrences: still skips, appends one short comment.
-        self.hub.issues[348]["body"] = body(
-            product="flowus", check="queue-guard/ai_run_stalled", gen="1260",
-            occurrences="3", first="2026-12-13T15:00:00Z", last="2026-12-13T17:30:00Z",
-        )
-        out_dry = T.triage_issue(
-            348, event="reopened", dry_run=True, hub=self.hub, state=self.state,
-            now=NOW + dt.timedelta(minutes=35), dispatch_fn=self.dispatch_fn, say_fn=self.say_fn,
-            runs=T.read_runs(), rollouts_fn=lambda p, a: None,
-        )
-        self.assertEqual(out_dry["kind"], "pr-open")
-        self.assertTrue(out_dry.get("dry_run"))
-        self.assertEqual(len([w for w in self.hub.writes if w[0] == "comment"]), 1)
-        self.assertEqual(self.state.data["tracked"]["348"]["gen"], "1251")
-
-        out_reopen = T.triage_issue(
-            348, event="reopened", hub=self.hub, state=self.state,
-            now=NOW + dt.timedelta(minutes=35), dispatch_fn=self.dispatch_fn, say_fn=self.say_fn,
-            runs=T.read_runs(), rollouts_fn=lambda p, a: None,
-        )
-        self.assertEqual(out_reopen["kind"], "pr-open")
-        self.assertEqual(self.dispatched, [])
-        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
-        self.assertEqual(len(comments), 2)
-        self.assertIn("<!-- alert-triage:skip:gen-1260:pr-open -->", comments[1])
-        self.assertIn("累计发生次数：3", comments[1])
-        self.assertIn("2026-12-13T17:30:00Z", comments[1])
-
-    def test_pr_open_with_comment_only_urls_skips_when_any_pr_is_open(self):
-        # Like alerts#350: no timeline cross-reference, PR URLs live only in comments (one merged + one open).
-        merged_url = "https://github.com/next-space/fe-api/pull/1951"
-        open_url = "https://github.com/next-space/nextspace/pull/594"
+    def test_pr_open_comment_links_pick_current_fix(self):
+        repo = "https://github.com/next-space/fe-api/pull/"
         self.hub.set_pr("next-space", "fe-api", 1951, state="closed", merged=True)
-        self.hub.set_pr("next-space", "nextspace", 594, state="open", merged=False)
-        self.hub.add_issue(
-            350,
-            product="flowus",
-            check="FU-1004/abc",
-            labels=["severity:warning", "triage:pr-open"],
-            occurrences="5",
-            comments=[{
-                "user": {"login": "yan-labs"},
-                "body": "关联 PR：%s 和 [next-space/nextspace#594](%s)" % (merged_url, open_url),
-                "created_at": "2026-12-13T14:00:00Z",
-            }],
-        )
-        out = self.go(350, event="reopened")
-        self.assertEqual(out["kind"], "pr-open")
-        self.assertEqual(out["prs"], [open_url])
-        self.assertEqual(self.dispatched, [])
-        comments = [w[2] for w in self.hub.writes if w[0] == "comment"]
-        self.assertEqual(len(comments), 1)
-        self.assertIn(open_url, comments[0])
-        self.assertNotIn(merged_url, comments[0])
+        self.hub.set_pr("next-space", "fe-api", 1952)
+        self.hub.add_issue(350, product="flowus", labels=["triage:pr-open"],
+                           comments=[{"body": f"关联 PR：{repo}1951 {repo}1952"}])
+        self.assertEqual(self.go(350)["kind"], "dispatch")
+        self.assertIn(repo + "1952", self.dispatched[-1]["brief"])
+        self.assertNotIn(repo + "1951", self.dispatched[-1]["brief"])
 
     def test_pr_open_dispatches_and_clears_stale_label_when_prs_merged_or_closed(self):
         # Merged PR via timeline
@@ -925,58 +895,6 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("triage:pr-open", self.hub.labels(361))
         self.assertIn(pr_closed + "（已关闭）", self.dispatched[1]["brief"])
 
-    def test_pr_open_dispatches_when_severity_is_critical_or_outage(self):
-        pr_url = "https://github.com/next-space/fe-api/pull/1955"
-        # First skipped as warning (posts our skip comment at T+0)
-        self.hub.add_issue(
-            370,
-            product="flowus",
-            check="queue-guard/rocketmq_consumer_lag",
-            labels=["severity:warning", "triage:pr-open"],
-            gen="100",
-            occurrences="2",
-            timeline=[self.xref_pr(pr_url, state="open")],
-        )
-        self.assertEqual(self.go(370, event="reopened")["kind"], "pr-open")
-        self.assertEqual(self.dispatched, [])
-
-        # 5 minutes later (inside QUIET_MIN=30m): escalates to severity:critical -> must dispatch immediately!
-        self.hub.issues[370]["labels"] = [{"name": "severity:critical"}, {"name": "triage:pr-open"}]
-        self.hub.issues[370]["body"] = body(
-            product="flowus", check="queue-guard/rocketmq_consumer_lag", gen="105",
-            occurrences="3", first="2026-12-13T16:55:00Z", last="2026-12-13T17:05:00Z",
-        )
-        out = T.triage_issue(
-            370, event="reopened", hub=self.hub, state=self.state,
-            now=NOW + dt.timedelta(minutes=5), dispatch_fn=self.dispatch_fn, say_fn=self.say_fn,
-            runs=T.read_runs(), rollouts_fn=lambda p, a: None,
-        )
-        self.assertEqual(out["kind"], "dispatch")
-        self.assertEqual(len(self.dispatched), 1)
-        self.assertIn("triage:pr-open", self.hub.labels(370))  # PR is still open, keep label
-        self.assertIn(pr_url, self.dispatched[0]["brief"])
-        self.assertIn("严重度已为 `critical`", self.dispatched[0]["brief"])
-
-        # severity:outage and dual-label race (severity:warning + severity:critical) also dispatch
-        self.hub.add_issue(
-            371,
-            product="buildin",
-            check="BIN-1001",
-            labels=["severity:outage", "triage:pr-open"],
-            timeline=[self.xref_pr(pr_url, state="open")],
-        )
-        self.assertEqual(self.go(371, event="reopened")["kind"], "dispatch")
-
-        self.hub.add_issue(
-            372,
-            product="buildin",
-            check="BIN-1002",
-            labels=["severity:warning", "severity:critical", "triage:pr-open"],
-            timeline=[self.xref_pr(pr_url, state="open")],
-        )
-        self.assertEqual(self.go(372, event="reopened")["kind"], "dispatch")
-        self.assertIn("严重度：critical", self.dispatched[-1]["brief"])
-
     def test_pr_open_edge_cases_missing_pr_api_error_force_and_explicit_claim(self):
         # 1. No PR link anywhere -> do not blackhole, dispatch normally and keep label for human/agent cleanup
         self.hub.add_issue(380, check="BIN-1006", labels=["severity:warning", "triage:pr-open"])
@@ -1003,8 +921,8 @@ class TriageTest(unittest.TestCase):
         )
         self.hub.timelines[384] = RuntimeError("timeline 502")
         out_fb = self.go(384, event="reopened")
-        self.assertEqual(out_fb["kind"], "pr-open")
-        self.assertEqual(out_fb["prs"], [pr_fallback])
+        self.assertEqual(out_fb["kind"], "dispatch")
+        self.assertIn(pr_fallback, self.dispatched[-1]["brief"])
 
         # 4. Explicit handling:* label still takes priority over triage:pr-open
         pr_url = "https://github.com/next-space/nextspace/pull/592"
@@ -1054,26 +972,25 @@ class TriageTest(unittest.TestCase):
     # auto-merge / deploy authorization upgrade ------------------
     def test_dispatch_plan_upgrades_auth_and_deploy_target_by_env_and_product(self):
         cases = [
-            ("flowus", "prod", "deploy-prod", "fu-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("flowus", "staging", "deploy-prod", "fu-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("flowus", "test", "deploy-test", "fu-test", "/Users/yan/PROJECT/fu/nextspace"),
-            ("buildin", "prod", "deploy-prod", "bin-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("buildin", "staging", "deploy-prod", "bin-prod", "/Users/yan/PROJECT/fu/nextspace"),
-            ("buildin", "test", "deploy-test", "bin-test", "/Users/yan/PROJECT/fu/nextspace"),
-            ("apily", "prod", "deploy-prod", "apily-prod", "/Users/yan/PROJECT/kcsx/macmini/api-platform"),
-            ("apily", "test", "deploy-test", "apily-test", "/Users/yan/PROJECT/kcsx/macmini/api-platform"),
-            ("kollab", "prod", "deploy-prod", "kollab-prod", "/Users/yan/PROJECT/fu/kollab"),
-            ("kollab", "test", "deploy-test", "kollab-test", "/Users/yan/PROJECT/fu/kollab"),
-            ("custom-app", "prod", "deploy-prod", "custom-app-prod", str(T.NEXTSPACE)),
-            ("custom-app", "test", "deploy-test", "custom-app-test", str(T.NEXTSPACE)),
+            ("flowus", "prod", "fu-prod"),
+            ("flowus", "test", "fu-test"),
+            ("buildin", "prod", "bin-prod"),
+            ("buildin", "test", "bin-test"),
+            ("apily", "prod", "apily-prod"),
+            ("apily", "test", "apily-test"),
+            ("kollab", "prod", "kollab-prod"),
+            ("kollab", "test", "kollab-test"),
         ]
-        for idx, (product, env, want_auth, want_target, want_project) in enumerate(cases, start=500):
+        for idx, (product, env, want_target) in enumerate(cases, start=500):
             self.hub.add_issue(idx, product=product, env=env, check="CHK-%d" % idx)
             alert = T.parse_alert(self.hub.issue(idx))
-            plan = T.dispatch_plan("alert%d-chk-1200" % idx, alert)
-            self.assertEqual(plan["auth"], want_auth, (product, env))
-            self.assertEqual(plan["deploy_target"], want_target, (product, env))
-            self.assertEqual(plan["project"], want_project, (product, env))
+            registration = T.registered_deploy_target(alert)
+            plan = T.dispatch_plan("alert%d-chk-1200" % idx, alert, registration)
+            want_auth = "deploy-" + env
+            want_project = str(self.projects[product][0])
+            self.assertEqual(plan["auth"], want_auth)
+            self.assertEqual(plan["deploy_target"], want_target)
+            self.assertEqual(plan["project"], want_project)
             cmd = plan["cmd"]
             self.assertEqual(cmd[cmd.index("--auth") + 1], want_auth)
             self.assertEqual(cmd[cmd.index("--deploy-target") + 1], want_target)
@@ -1081,6 +998,9 @@ class TriageTest(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--scene") + 1], "none")
             self.assertIn("部署", cmd[cmd.index("--action") + 1])
             self.assertNotIn("local-commit", cmd)
+
+        self.assertEqual(T.dispatch_plan("alert1-x", alert, registration)["cmd"][3:6],
+                         ["--to", "gemini", "--xhigh"])
 
         # Verify fleet_dispatch passes the upgraded command verbatim to run_cmd
         seen = {}
@@ -1091,14 +1011,43 @@ class TriageTest(unittest.TestCase):
         real_run = T.run_cmd
         try:
             T.run_cmd = fake_run
-            alert = T.parse_alert(self.hub.issue(506))  # apily/prod
+            alert = T.parse_alert(self.hub.issue(504))  # apily/prod
             rid = T.fleet_dispatch("alert506-chk-1200", alert, "brief-body", True, False)
         finally:
             T.run_cmd = real_run
         self.assertEqual(rid, "2026-12-16T03-30-52-249Z-detach-aabbccdd")
         self.assertEqual(seen["args"][seen["args"].index("--auth") + 1], "deploy-prod")
         self.assertEqual(seen["args"][seen["args"].index("--deploy-target") + 1], "apily-prod")
-        self.assertEqual(seen["args"][seen["args"].index("--project") + 1], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
+        self.assertEqual(seen["args"][seen["args"].index("--project") + 1], str(self.projects["apily"][0]))
+
+    def test_unregistered_targets_and_untrusted_issue_never_dispatch(self):
+        self.hub.add_issue(570, product="flowus", env="staging")
+        self.hub.add_issue(571, product="unknown", env="prod")
+        self.hub.add_issue(572, product="apily", env="prod")
+        self.hub.add_issue(573, product="flowus", env="prod")
+        self.hub.issues[573]["user"] = {"login": "contributor"}
+        (self.projects["apily"][0] / ".agent-fleet/project.json").write_text(
+            '{"deployTargets":{"apily-prod":{"tier":"test"}}}'
+        )
+        for issue in (570, 571, 572):
+            self.assertEqual(self.go(issue, force=True)["kind"], "readonly")
+            self.assertIn("精确匹配", self.hub.comments(issue)[-1]["body"])
+        self.assertEqual(self.go(573, force=True)["reason"], "not an alert-hub bot issue")
+        self.assertFalse(self.dispatched)
+        self.assertFalse(self.said)
+
+    def test_retry_uses_default_gemini_route_without_other_fallbacks(self):
+        self.hub.add_issue(580, env="test")
+        alert = T.parse_alert(self.hub.issue(580))
+        receipt = type("R", (), {"returncode": 0, "stdout": "2026-12-16T03-30-52-249Z-detach-aabbccdd", "stderr": ""})()
+        with patch.object(T, "run_cmd", return_value=receipt) as run:
+            self.assertTrue(T.fleet_dispatch("alert580-x", alert, "round two", False, False, 2))
+        self.assertEqual(run.call_count, 1)
+        launch = run.call_args
+        self.assertEqual(launch.args[0][3:6], ["--to", "gemini", "--xhigh"])
+        self.assertEqual(launch.args[1], "round two")
+        self.assertEqual(launch.kwargs["env"]["FLEET_REROUTE"], "0")
+        self.assertEqual(launch.kwargs["env"]["FLEET_TRIAGE_DISPATCH"], "1")
 
     def test_triage_runs_with_deploy_auth_do_not_self_block_or_hijack_other_alerts(self):
         # 1. Active triage run for apily/prod #393 holding deploy-prod (no deploy job yet) must NOT:
@@ -1170,7 +1119,7 @@ class TriageTest(unittest.TestCase):
         )
         self.assertEqual(T.fleet_deploy_runs("buildin", "staging", NOW, T.read_runs()), [])
 
-    def test_narrow_list_still_stops_and_money_probe_allows_auto_deploy(self):
+    def test_money_alert_brief_requires_tests_review_and_financial_readback(self):
         self.hub.add_issue(
             395, product="apily", env="prod",
             check="billing/reconcile/daily-probe-error/maas-sol-console",
@@ -1183,12 +1132,8 @@ class TriageTest(unittest.TestCase):
         self.assertEqual(out["deploy_target"], "apily-prod")
         brief = self.dispatched[-1]["brief"]
         self.assertTrue(self.dispatched[-1]["money"])
-        # Money probe/reconcile fixes may auto-merge and deploy, with zero-loss close gate
-        self.assertIn("只要修复不改计费、扣费、余额、退款的业务逻辑与业务数据", brief)
-        self.assertIn("零资金损失", brief)
-        # Narrow list items still strictly stop and tag needs-owner
-        for token in ("窄名单", "改用户被扣多少钱的逻辑", "删数据或生产库写行", "数据库结构迁移", "权限变更", "花钱操作", "needs-owner"):
-            self.assertIn(token, brief)
+        for clause in ("源侧与账务侧证据", "受影响交易的测试", "独立复核", T.L_PAYMENT, T.L_DELETE):
+            self.assertIn(clause, brief)
         # Takeover comment reflects the new auto-merge + deploy flow rather than stopping at PR
         taken_comments = [w[2] for w in self.hub.writes if w[0] == "comment" and "<!-- alert-triage:taken:" in w[2]]
         self.assertEqual(len(taken_comments), 1)
@@ -1197,7 +1142,7 @@ class TriageTest(unittest.TestCase):
         self.assertIn("squash 合入", taken_comments[0])
         self.assertNotIn("开 PR 后停下等人发布", taken_comments[0])
 
-    def test_pr_open_new_semantics_merged_not_pending_and_reconcile_respects_needs_owner(self):
+    def test_merged_pr_proceeds_and_reconcile_respects_payment_blocker(self):
         # 1. Merged (+ deployed) PR on an issue carrying stale triage:pr-open is NOT pending:
         #    label is removed and brief guides verify/close or re-investigate rather than skipping.
         pr_merged = "https://github.com/next-space/api-platform/pull/90"
@@ -1215,12 +1160,12 @@ class TriageTest(unittest.TestCase):
         self.assertIn(pr_merged + "（已合并）", brief)
         self.assertIn("直接带证据关单", brief)
 
-        # 2. If a triage task tagged needs-owner (e.g. review blocked / deploy failed) and exited failed,
+        # 2. If a triage task marked an explicit payment blocker and exited failed,
         #    reconcile releases claim labels without posting a misleading retry comment.
         self.hub.add_issue(397, product="apily", env="prod", check="ops/deploy-fail")
         self.go(397)
         disp = self.state.data["dispatches"][-1]
-        self.hub.add_labels(397, [T.L_OWNER])
+        self.hub.add_labels(397, [T.L_OWNER, T.L_PAYMENT])
         (self.runs / (disp["runId"] + ".json")).write_text(json.dumps({
             "runId": disp["runId"], "name": disp["name"], "status": "failed", "startedAt": "2026-12-13T16:00:00Z"
         }))
@@ -1231,7 +1176,7 @@ class TriageTest(unittest.TestCase):
         self.assertIn(T.L_OWNER, self.hub.labels(397))
         self.assertNotIn("triage:claimed", self.hub.labels(397))
         # Subsequent triage stays skipped because needs-owner is set
-        self.assertEqual(self.go(397)["kind"], "skip")
+        self.assertEqual(self.go(397)["kind"], "needs-owner")
 
     def test_issue_393_replay_dry_run_brief(self):
         # Exact replay of next-space/alerts#393 when it first fired at 2026-12-16 11:30 CST
@@ -1257,23 +1202,21 @@ class TriageTest(unittest.TestCase):
         self.assertTrue(out["dry_run"])
         self.assertEqual(out["auth"], "deploy-prod")
         self.assertEqual(out["deploy_target"], "apily-prod")
-        self.assertEqual(out["project"], "/Users/yan/PROJECT/kcsx/macmini/api-platform")
+        self.assertEqual(out["project"], str(self.projects["apily"][0]))
         brief = out["brief"]
         for must_have in (
             "next-space/alerts#393",
             "deploy-prod",
             "apily-prod",
-            "另起只读复核",
-            "CI 绿",
-            "squash 合入",
-            "AGENTS.md",
-            ".rankup",
-            "回读确认告警恢复",
-            "零资金损失",
+            "独立只读复核",
+            "测试回执",
+            "做 squash",
+            "回读告警原始信号",
+            "源侧与账务侧证据",
             "fleet alerts close 393",
-            "项目文档里没写发布方式，停在 PR",
-            "复核不放行或发布失败",
-            "回滚条件",
+            "从仓库脚本、CI 和历史成功发布交叉核实",
+            "最简方案仍须测试",
+            "止损规则",
         ):
             self.assertIn(must_have, brief, f"missing expected clause: {must_have}")
         self.assertNotIn("测试、预发、生产发布不在本单授权内", brief)
