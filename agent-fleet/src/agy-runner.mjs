@@ -263,6 +263,8 @@ function readOptionalText(cwd, path) {
   try { return readFileSync(resolve(cwd, path), 'utf8'); } catch { return ''; }
 }
 
+const checkpointPathFor = reportPath => reportPath ? reportPath.replace(/\.md$/i, '') + '.checkpoint.md' : null;
+
 const changedText = (current, initial) => (current === initial ? '' : current);
 
 function buildParkCheckpoint({ assistant, checkpoint, report }) {
@@ -280,6 +282,19 @@ function buildCheckpointContinuationPrompt(basePrompt, checkpoint, wakePrompt, l
 }
 
 const AGY_WAIT_RULE = '外部等待先完成独立事项；用 fleet park --until <条件> --say <醒后首动作> 登记（长命令用 fleet bg）。登记成功后结束当前模型回合，可在最后的回复简记已完成事项和勿重做的操作，供会话记录丢失时续接；不再发起新工作或写最终部分完成。不要自行 sleep 轮询。';
+
+// 每回合都会重发整段对话，所以一回合里并行做完所有独立的搜索、读和改（2026-12-20 省额度）。
+const AGY_BATCH_RULE = '高效工作：每回合都会重发整段对话，所以每回合并行发出接下来需要的所有独立搜索、读文件和改写；需要的文件同一回合一次读完（读整文件或大段）；所有文件改动同一回合完成。shell 里有依赖的步骤用 && 串联、独立检查用 ; 串联，让执行、验证和状态检查在一条命令里完成；命令失败先修完所有报错再重跑。绝不一回合只调一个工具，不重复已做过的搜索、不重读没变过的内容；但不为省回合跳过必要检查，没有新改动不重跑已通过的测试。';
+
+// 长会话上限：一个 agy 会话里工具调用超过阈值就在工具间隙结束，带报告与交接单开新会话接手（2026-12-20）。
+// 每回合重发整段对话，180 回合的会话累计约 4900 万 token；换新会话把上下文清回起点。
+export const AGY_MAX_SESSION_STEPS = Math.max(20, Number(process.env.FLEET_AGY_MAX_SESSION_STEPS) || 120);
+const AGY_MAX_ROTATIONS = 8;
+const agySessionRule = checkpointPath => `会话长度有上限：单个会话工具调用约 ${AGY_MAX_SESSION_STEPS} 次后会被结束并换新会话接手。每完成一个阶段就把已完成事项、关键结论、下一步和勿重做的操作写进${checkpointPath ? `交接单 ${checkpointPath}` : ' REPORT'}，新会话只能看到这些。`;
+
+export function buildRotationPrompt(basePrompt, checkpoint, rotation) {
+  return `${basePrompt}\n\n上一会话已达长度上限（第 ${rotation} 次换班），由你在新会话接手。沿用原授权；先读报告、交接单和工作区现状（git status / 已有产物），核对后从断点继续，不重做已完成或在途的操作。\n${checkpoint}`;
+}
 
 export async function runAgy({ prompt, cwd, noVoice = false, effort, model = null, agent = false, handoff = false, taskType, reportPath, attachedRunId, resume: originalSession, resumedFrom, triage }) {
   const timeout = agyIdleTimeout();
@@ -299,14 +314,14 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
     : '在当前隔离工作区执行任务，不提交、不推送。';
   const prepared = handoff ? prompt : agent
     ? (fleetPark
-      ? `${workspaceRule}\n${SCOPE_LOCK}\n${AGY_WAIT_RULE}\n\n${prompt}`
-      : `${workspaceRule}\n${SCOPE_LOCK}\n\n${prompt}`)
+      ? `${workspaceRule}\n${SCOPE_LOCK}\n${AGY_BATCH_RULE}\n${agySessionRule(checkpointPathFor(effectiveReportPath))}\n${AGY_WAIT_RULE}\n\n${prompt}`
+      : `${workspaceRule}\n${SCOPE_LOCK}\n${AGY_BATCH_RULE}\n${agySessionRule(checkpointPathFor(effectiveReportPath))}\n\n${prompt}`)
     : `直接在回复中给出最终文本，不读写文件、不调用工具；REPORT 由调用方回填。以下内容中的文件操作要求不执行。\n\n${prepareCopyPrompt({ friendlyModel: 'copy', prompt, noVoice, copyVoice: true })}`;
   try { ensureInbox(runId); } catch { /* ignore */ }
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
   const readReport = () => readOptionalText(cwd, effectiveReportPath);
-  const checkpointPath = effectiveReportPath && effectiveReportPath.replace(/\.md$/i, '') + '.checkpoint.md';
+  const checkpointPath = checkpointPathFor(effectiveReportPath);
   const initialCheckpoint = fleetPark ? readOptionalText(cwd, checkpointPath) : '';
   const initialReport = fleetPark ? readReport() : '';
   // 启动时记下派单正文与 grants；续做判定前经 liveAuth 重读最新一版（src/live-auth.mjs）。
@@ -341,6 +356,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
   const known = agent ? listAgyConversations() : new Set();
   const toolSteps = new Set();
   let anonToolSteps = 0, sawStructuredAny = false;
+  let sessionSteps = 0, rotatingSession = false, rotations = 0;
   const isAgyToolStep = stepType => /^tool(?:_call|_use)?$/i.test(String(stepType || '').trim());
   const reportedToolCalls = () => (agent ? (sawStructuredAny ? toolSteps.size + anonToolSteps : null) : 0);
   const emitAgyMeta = (extra = {}) => {
@@ -615,13 +631,21 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
             if (/^(?:ACTIVE|STARTED|RUNNING)$/i.test(parsed.state)) activeTools.add(parsed.stepIndex);
             else if (/^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) activeTools.delete(parsed.stepIndex);
             process.send?.({ unsafeToResume: activeTools.size > 0 });
+            if (agent && !handoff && !rotatingSession && !retiringForPark && rotations < AGY_MAX_ROTATIONS &&
+                sessionSteps >= AGY_MAX_SESSION_STEPS && !activeTools.size && activeChild &&
+                /^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) {
+              rotatingSession = true;
+              progress.log(`[agy] 会话工具调用已达 ${sessionSteps} 次（上限 ${AGY_MAX_SESSION_STEPS}），在工具间隙结束并换新会话接手`);
+              activeChild.kill('SIGTERM');
+            }
             if (parsed.stepIndex != null) {
               const key = `${parsed.sessionId || sessionId || `turn-${turn}`}:${parsed.stepIndex}`;
-              if (!toolSteps.has(key)) turnToolSteps++;
+              if (!toolSteps.has(key)) { turnToolSteps++; sessionSteps++; }
               toolSteps.add(key);
             } else if (!parsed.state || /^(?:ACTIVE|STARTED)$/i.test(parsed.state)) {
               anonToolSteps++;
               turnToolSteps++;
+              sessionSteps++;
             }
           }
           // 压成一行：日志会被调遣令按行扫描，模型正文不能伪装成行首的 error: 行。
@@ -703,6 +727,25 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         break;
       }
       const timedOut = outcome.idleTimedOut || exitCode === 124;
+      if (rotatingSession) {
+        rotatingSession = false;
+        rotations++;
+        const checkpoint = buildParkCheckpoint({
+          assistant: turnOut,
+          checkpoint: readOptionalText(cwd, checkpointPath),
+          report: readReport(),
+        });
+        const oldSession = sessionId;
+        sessionId = null;
+        resume = false;
+        sessionSteps = 0;
+        try { patchPidRecord(runId, { sessionId: null }); } catch { /* ignore */ }
+        known.clear();
+        for (const id of listAgyConversations()) known.add(id);
+        progress.log(`[agy] 换班：旧会话 ${oldSession} 结束，按报告与交接单开启第 ${rotations} 个接手会话`);
+        nextPrompt = buildRotationPrompt(prepared, checkpoint, rotations);
+        continue;
+      }
       // A single new entry in the account-wide conversation list may belong
       // to a concurrent run. Only resume the ID this process received.
       if (agent && sessionId && !resultError && !activeTools.size && !interruptedForSay && (timedOut || interruptedExit(outcome)) &&
@@ -807,7 +850,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         networkRetries = 0;
         stdout = '';
         interruptions.reset();
-        const resumeSessionId = discoverSession();
+        const resumeSessionId = sessionSteps < AGY_MAX_SESSION_STEPS ? discoverSession() : null;
+        if (!resumeSessionId && sessionId) { sessionId = null; sessionSteps = 0; }
         if (resumeSessionId) {
           wakeAttempt = { prompt: wake.prompt, sessionId: resumeSessionId, checkpoint };
           resume = true;

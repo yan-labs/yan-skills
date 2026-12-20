@@ -25,7 +25,7 @@ fleet team  # 查看通道及登录或配置状态
 
 按 `~/.agent-fleet/README.md`「派单分工」选执行者。查 [Skill 派单流程](skill/SKILL.md) 与 [执行与运维细则](skill/references/operations.md)。派单工具只提示，问题在执行中处理。
 
-GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 与自动兜底的 `apily-neon` 均默认 `xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
+GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 默认 `high`，深度调研显式 `--xhigh`；自动兜底的 `apily-neon` 默认 `xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
 
 `fleet copy` 默认走 `agy` 订阅，指定订阅 Gemini Neon 用 `--model agy-neon`。托管 Apily Neon 只在调遣令明确停用 agy 的 Gemini 通道时兜底，发请求前把原因写入日志；`fleet copy` 及带 `--type copy` 的文案任务自动前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block（纯机械改写用 `--no-voice` 跳过）。brief 仍须提供事实清单、禁止项与输出格式。
 

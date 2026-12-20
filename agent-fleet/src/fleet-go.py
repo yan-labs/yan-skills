@@ -2771,7 +2771,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         meta['verify_missing'] = inspect_preflow(meta.get('body_text', ''), require_verify=True)['verify_missing']
         print(PERSISTENT_HINT, file=sys.stderr)
     if target == 'gemini' and not via_gateway(target, eff_model) and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
-        meta['xhigh'] = True
+        # agy 默认 high，省周额度；深度调研显式 --xhigh（2026-12-20）。
+        meta['high'] = True
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
         Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n')

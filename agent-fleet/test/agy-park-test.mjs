@@ -14,7 +14,7 @@ import { registerAndAdmit, setSlotState } from '../src/queue.mjs';
 const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url));
 const call = promisify(execFile);
 
-function createFixture(t, scriptBody, { capacity = '1', idle = '1200' } = {}) {
+function createFixture(t, scriptBody, { capacity = '1', idle = '1200', extraEnv = {} } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'agy-park-'));
   const runs = join(cwd, 'runs');
   const home = join(cwd, 'home');
@@ -64,6 +64,7 @@ ${scriptBody}
     FLEET_NO_ARCHIVE_SWEEP: '1',
     FLEET_AGY_BIN: fakeAgy, FLEET_AGY_IDLE_TIMEOUT_S: idle,
     FLEET_AGY_MAX_PARALLEL: '4',
+    ...extraEnv,
   };
   const ids = [];
   const cliRun = (args, options = {}) => call(process.execPath, [cli, ...args], { cwd, env, timeout: 25000, ...options });
@@ -701,4 +702,36 @@ emit({ event: 'result', result: { status: 'SUCCESS', response: '## 结论\\n完�
   } finally {
     process.env = original;
   }
+});
+
+test('agy long session rotates to a fresh conversation at the tool-step limit', { timeout: 30000 }, async t => {
+  const f = createFixture(t, `
+if (step === 1) {
+  const sid = '33333333-3333-3333-3333-333333333333';
+  emit({ event: 'init', conversation_id: sid });
+  let i = 0;
+  const tick = setInterval(() => {
+    i++;
+    emit({ event: 'step_update', step_update: { conversation_id: sid, step_index: i, step_type: 'tool', state: 'DONE' } });
+    if (i > 60) { clearInterval(tick); emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: 'should have been rotated' } }); process.exit(0); }
+  }, 5);
+  process.on('SIGTERM', () => process.exit(143));
+  return;
+}
+if (step === 2) {
+  if (conv) throw new Error('expected fresh conversation, got ' + conv);
+  if (!/第 1 次换班/.test(prompt)) throw new Error('missing rotation prompt: ' + prompt.slice(-400));
+  const sid = '44444444-4444-4444-4444-444444444444';
+  emit({ event: 'init', conversation_id: sid });
+  emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '接手完成' } });
+  process.exit(0);
+}
+throw new Error('unexpected step ' + step);
+`, { extraEnv: { FLEET_AGY_MAX_SESSION_STEPS: '20' } });
+  const id = await f.start('测试长会话换班');
+  await f.terminal(id, 'done');
+  const turns = f.trace();
+  assert.equal(turns.length, 2);
+  assert.equal(turns[1].conv, null);
+  assert.match(readFileSync(join(f.runs, `${id}.log`), 'utf8'), /换班：旧会话 33333333/);
 });

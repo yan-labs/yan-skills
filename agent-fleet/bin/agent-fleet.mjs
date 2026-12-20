@@ -901,7 +901,7 @@ function resolveCodeRoute(flags, { forceCodex = false, triage = null } = {}) {
   }
   const explicitEffort = resolveEffortFlag(flags);
   if (flags.model) {
-    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'xhigh' };
+    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'high' };
     const agyModel = resolveAgyModel(flags.model, explicitEffort);
     if (agyModel) return { kind: 'agy', model: `agy:${agyModel}`, agyModel, effort: explicitEffort };
     // 其余显式 --model（apily-neon / bailian-* 及无效模型名）均交 gateway 路径，由 resolveModel 校验并报未知模型。
@@ -917,7 +917,8 @@ function resolveCodeRoute(flags, { forceCodex = false, triage = null } = {}) {
       autoFallback: true,
     };
   }
-  return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'xhigh' };
+  // agy 默认 high：xhigh 带约 20 万上下文、耗周额度快，深度调研再显式 --xhigh（2026-12-20）。
+  return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'high' };
 }
 
 async function cmdCode(argv, { forceCodex = false } = {}) {
