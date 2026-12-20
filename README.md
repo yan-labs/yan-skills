@@ -34,10 +34,6 @@ npx skills add $SKILLS_SOURCE -g --all
 | [`brainmaxxing`](brainmaxxing/) | Agent 的**学习循环** | 复盘、挖历史对话和派单报告、跨层查规则重复与矛盾；经验写进 rankup 和 agent-fleet 的记忆层，不另存一份。改编自 poteto/brainmaxxing（MIT） |
 | [`cf-cli`](cf-cli/) | Cloudflare **新版 CLI** | 查账号资源、zone、DNS、域名与 API 命令；现有 Worker 项目仍遵守自己的 Wrangler 构建和部署流程 |
 
-小游戏每日自动化由 [`game-opportunity`](game-opportunity/) 的 `collect-checklist` 和
-`decision-checklist` 两种模式分别执行 10 项采集与决策验收；
-详细规则统一维护在 [`game-opportunity`](game-opportunity/) 中。
-
 ---
 
 ## 我该用哪个 Skill
@@ -56,9 +52,8 @@ npx skills add $SKILLS_SOURCE -g --all
 | 「这些外链有没有毒」「要不要 disavow」「竞品的外链哪来的」 | [`backlink`](backlink/) |
 | 「上次发的到底生效没有」 | [`backlink`](backlink/) |
 | **「Semrush / Similarweb 能查什么」「这个报表在哪」「这个站没有 API，把数据给我」** | [`backlink`](backlink/) → 它会带你去 [`platforms/`](platforms/) 的 64 页平台手册 |
-| 「今天有什么新游戏词」「小游戏机会日报」 | [`game-opportunity`](game-opportunity/) |
 | 「复盘一下记下来」「翻翻以前的对话有什么反复踩的坑」「规则有没有重复打架」 | [`brainmaxxing`](brainmaxxing/) |
-| 「有没有现成的 skill 能做 X」「我想写个 skill，别人写过没」 | [`skillsmp`](skillsmp/) |
+| 「有没有现成的 skill 能做 X」「我想写个 skill，别人写过没」 | `find-skills`（第三方，`npx skills add vercel-labs/skills --skill find-skills -g -y`） |
 | 「用我的浏览器打开」「登录后台查一下」「标签页被抢了」「doctor 报错」 | [`opencli`](opencli/) |
 | 「用 cf CLI」「创建 Cloudflare zone」「管理 DNS / 绑定域名」 | [`cf-cli`](cf-cli/)；网站上线流程仍由 [`rankup`](rankup/) 总控 |
 | 「一句话，你自己拆解自己跑完」 | [`autopilot`](autopilot/) |
@@ -412,13 +407,6 @@ candidate → qualified → filled → submitted → public → indexed@<engine>
 
 无依赖。
 
-### [`game-opportunity`](game-opportunity/) — 小游戏机会日报
-
-每天把多语种游戏平台的 sitemap 新内页变成可挑选的候选：验活、合并多语言页面、查 Web.Cafe
-KD 与 SERP、用 Semrush 核对搜索量、检查可玩供给，结果统一写入项目 `.rankup/`。真实入口是
-`node game-opportunity/scripts/game-opportunity.mjs daily`，最终生成带候选链接和
-`develop / research / watch` 决策的 `latest.md` 与 `latest.json`。
-
 ### [`blog`](blog/) — 示例站点 文章类页面流程（非通用）
 
 流程覆盖取证、成文、复核和上线。按 `~/.agent-fleet/README.md`「派单分工」选执行者。文章只用有出处的资料，页面含视频、社区评价、参数或对比表、Prompt 集合与引导入口。评判用哥飞评分、AITDK 和 ChatGPT 匿名问答。
@@ -429,15 +417,11 @@ KD 与 SERP、用 Semrush 核对搜索量、检查可玩供给，结果统一写
 
 ### [`skill-link-check`](skill-link-check/) — Skill 目录审计
 
-检查 `.agents/skills` 和 `.claude/skills` 是否遵守「前者存真源、后者用符号链接镜像」的约定，输出孤儿目录、缺失链接、重复目录、断链和错误目标，给出需人工复核的修复命令。支持 JSON 证据输出。它只报告，不动你的目录。
+检查每个 Skill 是否只有一份源文件：`.agents/skills` 存真源，`.claude/skills` 和 `.codex/skills` 只放符号链接。报告孤儿目录、缺失链接、重复副本（含 Codex 侧副本和遮住全局版本的项目副本）、断链、错误目标、缺 `SKILL.md` 和名字不一致，并给出修复命令；`--scan` 可一次扫整个项目目录。默认只报告，明确要求修复时才动手。
 
 Skill 装多了以后，「为什么这个 Skill 没生效」十次里有八次是链接的问题。
 
 依赖 Python 3.10+。
-
-### [`skillsmp`](skillsmp/) — 在 160 万份 SKILL.md 里搜技能
-
-按关键词、分类、职业、语言过滤，专门挖那些写得好但没人知道的冷门 Skill。动手造轮子之前先搜一下。
 
 ### [`codex`](codex/) — 生图，以及把 Codex 当后台 sub-agent
 
@@ -565,8 +549,6 @@ TOOLS_SHARE_DASHBOARD_URL=      # 你自己的数据面板入口
 TOOLS_SHARE_APP_ORIGIN=         # 落地 origin，用来校验点开的是哪个产品
 TOOLS_SHARE_APP_ORIGIN_SEMRUSH= # 另一张卡的 origin
 
-# skillsmp/.env（见 skillsmp/.env.example）
-SKILLSMP_API_KEY=
 ```
 
 大部分都不配也能用：`rankup` 除 `kd` 与 `chat` 外的全部子命令匿名即可跑，`backlink` 的数据库、方法论和填表守卫完全不依赖任何面板。
