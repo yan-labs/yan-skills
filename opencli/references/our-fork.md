@@ -16,7 +16,7 @@
 
 | 日期 | 上游范围 | fork 版本 | 取舍 |
 |---|---|---|---|
-| 待合入 | fork main `8ad3b75e` 后的[任务组改动](https://github.com/yan-labs/OpenCLI/pull/7) | CLI 2.0.3-yan.1 / 扩展 1.7.3 | 按任务和 Chrome 身份管理专用窗口，关闭任务时回收空窗，保留 Stage Manager 铺放 |
+| 2026-12-21 | fork main `0fcf7825`（[任务组改动 #7](https://github.com/yan-labs/OpenCLI/pull/7)）+ `0d5d5766` / `b1625216` 版本号 | CLI 2.0.3-yan.2 / 扩展 1.7.4（MacBook 与 Mini 均已装并实测） | 按任务和 Chrome 身份管理专用窗口：先 `group open` 才能开页，`group close` 报剩余标签，清空后回收窗口；关闭自动处理弹窗。**升级坑**：换了扩展文件后，版本号会显示新值但 Service Worker 仍跑旧代码，重启 Chrome 也不换，必须在 `chrome://extensions` 点 OpenCLI 的重新加载（或重新「加载已解压」）；用 `opencli browser group open` 能否成功判断新代码是否生效。重新「加载已解压」会换 contextId，之后用 `opencli profile rename <新ID> <别名>` 把别名挪过去。关掉某身份最后一个窗口会让该身份下线，`group close` 可能报 `command_result_unknown`，属正常 |
 | 2026-12-01 | fork main `8ad3b75e` | CLI 2.0.3-custom.1 / 扩展 1.7.2 | 修复 `dedicated` 窗口在 macOS 台前调度（Stage Manager）下被误判遮挡的问题；扩展兼容范围 `>=1.7.0` |
 | 2026-11-22 | v2.0.3，合并提交 `b2d2903a` | CLI 2.0.3-custom.1 / 扩展 1.7.1 | 沿用上游 2.0 命令、JSON 信封输出与桥接协议，移植专用窗口（`--window dedicated`）、自动铺放、保活（`--keep-alive`）、租约列表（`browser sessions`）和会话名守卫；标准写法改为 `opencli browser --session <name> [--window dedicated] <command>`（裸 `opencli browser <session> <subcmd>` 暂留兼容改写，但带 `--window` 前置选项或重名时会报 `unknown command`）。随上游移除 1.x 的 `browser cleanup` / `batch` / `window` / `viewport` / `clipboard`、`daemon logs`、`--idle-timeout`、`--window isolated|active`、`--window-slot|bounds|display`、`frames --debug`、`eval --context` |
 | 2026-09-25 | v1.8.8 之后 50 个提交（到 `24136945`），合并提交 `931b0cb9`，已推 `fork/main` | CLI 1.11.0 / 扩展 1.3.0 | 保留专用窗口、窗口池、TTL 回收、关窗命令、`daemon logs`；随上游移除 `opencli external`（CLI hub）与站点 sitemap；新增 `OPENCLI_SITE_SESSION`、gmail/dribbble 等 adapter |
