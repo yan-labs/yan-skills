@@ -30,7 +30,7 @@ metadata:
 | 场景 | 后端 | 要点 |
 |---|---|---|
 | **ego 能做的一切**（默认优先）：本地/预览/线上页面验收、E2E、可信按键/粘贴/IME、CPU 降速与性能测量、读控制台、公开页抓取、已迁入 ego 的登录态站点、并行多任务 | **ego lite** | 每任务独立 TaskSpace，后台隐藏运行不抢前台、可并发；开跑前调 `scripts/ego/ensure-ego.sh`，报告记 ego 版本；用完 `task.finish({ keep: [] })` |
-| **ego 做不到的硬能力**：Chrome 扩展注入面板（如 AITDK 的 `frames` + `eval --frame`）、160+ `opencli <site> <cmd>` 站点 adapter、Chrome 原生窗口/扩展运维 | **opencli**（真实 Chrome） | 走本机 Chrome + fork 扩展（≥ 1.7.0）；`opencli browser` 须显式 `--session <name> --window dedicated`，用完 `close` |
+| **ego 做不到的硬能力**：Chrome 扩展注入面板（如 AITDK 的 `frames` + `eval --frame`）、160+ `opencli <site> <cmd>` 站点 adapter、Chrome 原生窗口/扩展运维 | **opencli**（真实 Chrome） | 走本机 Chrome + fork 任务组扩展；开页前先按身份建组，收工关页和组 |
 | **共享账号配额站**（Semrush / Similarweb / `*.proxy.example.com`）、**尚未迁入 ego 的 Chrome 登录态**、**同会话混用链**（同一任务链中途依赖 Chrome 扩展或未迁移步骤） | **opencli**（真实 Chrome） | 配额站严禁 Chrome 与 ego 双活顶号；代码层已对共享账号硬钉 `opencli`；开工前必跑 `scripts/pressure.mjs` |
 | **禁区** | 不用 Playwright、Firefox/Nightly、agent-browser 或 headless 沙箱浏览器 | 只有用户明确点名时才用 |
 
@@ -56,10 +56,12 @@ metadata:
 
 | # | 法律 | 要点 |
 |---|---|---|
-| 1 | **一任务一独立空间 / 会话名** | ego 用独立 TaskSpace（core 统一加 `oc:<session>` 前缀防撞用户空间）；opencli 用 `--session <name>`。同名即共用同一页；**唯一例外是配额站** |
-| 2 | **opencli 禁止会话内多标签页 API** | 禁止 `tab new` / `tab select` / `open --tab`（三者均静默失败并泄漏孤儿页） |
+| 1 | **一任务一独立空间 / 会话名** | ego 用独立 TaskSpace（core 统一加 `oc:<session>` 前缀防撞用户空间）；opencli 每任务、每个 Chrome 身份先建一个组，组内每页用不同 `--session <name>` |
+| 2 | **一个 opencli 会话只拥有一页** | 用新会话在原组内执行 `tab new`；`tab select` 只可选当前会话自己的页 |
 | 3 | **绝不硬编码会话名，且 Bash tool 禁止 `$$`** | JS 用 `defaultSession(base)`；Bash 用 `source scripts/session.sh && S=$(oc_session <base>)`。`$$` 在 Bash tool 每次调用都变，守卫会直接拒绝 3–6 位数字结尾的名字 |
-| 4 | **并发前先开齐句柄，用完必须归还** | 并发循环前先建齐空间/会话；ego 在 `finally` 调 `await task.finish({ keep: [] })`（不碰用户空间），opencli 在 `finally` 调 `opencli browser --session <name> close`；父级用 `snapshotSessions()` + `reconcileSessions(before, { prefix })` 按前缀差集回收 |
+| 4 | **并发前先开齐句柄，用完必须归还** | 并发循环前先建齐空间/会话；ego 在 `finally` 调 `await task.finish({ keep: [] })`（不碰用户空间），opencli 在 `finally` 关闭各会话和弹窗，再执行 `group close`；父级用 `snapshotSessions()` + `reconcileSessions(before, { prefix })` 按前缀差集回收 |
+
+**OpenCLI 开页硬规则**：先用 `opencli profile list` 确认身份，设置 `OPENCLI_PROFILE` 和带身份前缀的 `OPENCLI_GROUP`，执行 `group open` 后才开标签或运行浏览器型 adapter。跨身份操作分别建组、分别关闭。组提示剩余页面时，按返回的标签 ID 检查和关闭，再重试关组。
 
 **注意服务端会话状态**：所有会话共享同一 Profile 登录身份，若站点把「当前选中项目/国家」存在服务端（切换目标时 URL 不变），并行前必须先验证。
 
@@ -138,16 +140,21 @@ try {
 ### opencli 2.0 兜底范式
 
 - **先发现 adapter（不背命令表）**：`opencli list [query]` / `opencli list --site <x>` / `opencli <site> --help`。看 `strategy`：`PUBLIC`/`LOCAL` 纯本地不走浏览器；`COOKIE`/`INTERCEPT`/`UI` 走 Chrome。同站批量调 adapter 一律传 `--site-session persistent` 复用单标签页；常用标志 `-f json|table|csv`、`--trace retain-on-failure`、`-v`、`--keep-tab`。
-- **最小浏览器闭环（2.0 必须显式 `--session` 与 `--window dedicated`）**：
+- **最小浏览器闭环**：
 
 ```bash
-S="recon-pricing"            # 描述性常量，Bash tool 里不要用 $$
+opencli profile list
+export OPENCLI_PROFILE=company
+export OPENCLI_GROUP=company-pricing-$(uuidgen)
+S=recon-pricing
+opencli browser group open "$OPENCLI_GROUP"
 opencli browser --session "$S" --window dedicated open "https://example.com/pricing"
 opencli browser --session "$S" state             # 带 [N] ref 的预算感知快照
 opencli browser --session "$S" click 7
 opencli browser --session "$S" wait selector "[data-loaded]" --timeout 15000
 opencli browser --session "$S" state             # 页面变了必须重新 state
 opencli browser --session "$S" close
+opencli browser group close "$OPENCLI_GROUP"
 ```
 
 - **四条心智模型**：① `<target>` 接受数字 ref 或 CSS（多匹配配 `--nth`）；② 按信封 `match_level`（`exact`/`stable`/`reidentified`）判断可信度；③ 先要紧凑输出（`state`、`network` 预览后再 `--detail`）；④ 失败按 `error.code` 分支，不匹配报错文案。
@@ -174,7 +181,7 @@ opencli browser --session "$S" close
 | 症状 | 排障入口 |
 |---|---|
 | ego 未启动、抢前台、自动更新后异常 | 跑 `scripts/ego/ensure-ego.sh` 与 `scripts/ego/probe.sh`；用 `oc_ego_spaces` 查 `oc:` 空间残留 |
-| `opencli doctor` 红、`session_not_found`、守护/扩展异常 | [`references/troubleshooting.md`](references/troubleshooting.md)；刚 `daemon restart` 连不上是 SW 睡死，用 `open -g -a "Google Chrome" "https://example.com"` 唤醒或跑 `scripts/daemon-restart-safe.mjs` |
+| `opencli doctor` 红、`session_not_found`、守护/扩展异常 | [`references/troubleshooting.md`](references/troubleshooting.md)；用 `scripts/daemon-restart-safe.mjs` 等扩展定时重连并验证 `doctor` |
 | 读回的页面不是目标页 | 先查 TaskSpace / 会话撞名，见 [`references/session-laws.md`](references/session-laws.md) |
 | 同一会话连续超时（疑似原生 alert 锁死） | 看 `access-report.mjs --suspicious`，按 [`references/field-notes.md`](references/field-notes.md#原生对话框与观测记录) 先 `close` 脱困 |
 | `selector_not_found` / `stale_ref` / 跨源 iframe 读错 | [`references/browser-driving.md`](references/browser-driving.md#troubleshooting) |

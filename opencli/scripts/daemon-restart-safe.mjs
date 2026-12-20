@@ -2,19 +2,7 @@
 /**
  * daemon-restart-safe.mjs — 重启守护进程，并确保浏览器桥真的回来了。
  *
- * 为什么不能直接 `opencli daemon restart`：
- *
- *   1. **它会打断所有在飞的浏览器命令。** 配额站上打断一个跑了一小时的采集，
- *      等于白烧一小时配额。所以先看有没有活儿在跑。
- *   2. **扩展不会自动重连。** 它是 MV3 的 service worker，Chrome 闲置约 30 秒就把它
- *      杀掉，靠事件唤醒；而守护进程断开**本身不是一个能唤醒它的事件**。
- *      实测 2026-08-28：重启后连续两次 restart 都没让它回来，扩展日志整整
- *      16 分钟一个字都没有，doctor 一直是 [MISSING] Extension: not connected。
- *      唤醒方法是给 Chrome 一个导航事件，实测 8 秒重连。
- *
- * 少了第 2 步的后果不是脚本报错，是它后面所有浏览器操作都跑在一个没有桥的
- * 守护进程上，每一条都失败——而失败原因看起来跟当时在测的东西有关。
- * 那次踩到时，一个本来该验证会话锁的测试报了 FAIL，其实跟锁毫无关系。
+ * 重启会中断正在执行的命令。先查采集进程，再等扩展定时唤醒并用 doctor 验证连接。
  *
  * 用法：
  *   node daemon-restart-safe.mjs                  # 有活儿在跑就拒绝重启
@@ -38,8 +26,8 @@ const sh = (cmd, args, opts = {}) => {
   try { return execFileSync(cmd, args, { encoding: 'utf8', timeout: opts.timeoutMs ?? 60_000 }); }
   catch (error) { return String(error.stdout || '') + String(error.stderr || ''); }
 };
-const doctorOk = () => {
-  const out = sh('opencli', ['doctor']).trim();
+const doctorOk = (timeoutMs) => {
+  const out = sh('opencli', ['doctor'], { timeoutMs }).trim();
   try {
     const parsed = JSON.parse(out);
     if (parsed && typeof parsed === 'object' && typeof parsed.ok === 'boolean') {
@@ -48,7 +36,7 @@ const doctorOk = () => {
   } catch { /* fallback to 1.x text output */ }
   return /\[OK\]\s+Extension/.test(out);
 };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // 1) 有活儿在跑就别动
 const busyPattern = val('--busy-pattern', 'tm[0-9]|sweep|semrush|similarweb|harvest|backlink/scripts');
@@ -63,16 +51,15 @@ console.log('重启守护进程…');
 const restartOut = sh('opencli', ['daemon', 'restart']).trim();
 if (restartOut) console.log(restartOut);
 
-// 2) 等桥回来；不回来就唤醒 service worker
-for (let round = 0; round < 3; round += 1) {
-  for (let i = 0; i < 5; i += 1) {
-    await sleep(3000);
-    if (doctorOk()) { console.log('扩展已连接，doctor 绿。'); process.exit(0); }
+const deadline = Date.now() + 60_000;
+while (Date.now() < deadline) {
+  if (doctorOk(Math.min(5_000, deadline - Date.now()))) {
+    console.log('扩展已连接，doctor 绿。');
+    process.exit(0);
   }
-  // 再 restart 一次是没用的——重启的是守护进程，睡着的是扩展。
-  console.log(`扩展仍未连接，唤醒 service worker（第 ${round + 1} 次）…`);
-  sh('open', ['-g', '-a', 'Google Chrome', 'https://example.com']);  // -g 不抢焦点
+  const remaining = deadline - Date.now();
+  if (remaining > 0) await delay(Math.min(3_000, remaining));
 }
 
-console.error('扩展始终没连上。去 chrome://extensions 手动 reload 一次，或确认 Chrome 在跑。');
+console.error('重启后 60 秒内未连接扩展。请检查 Chrome 进程、扩展状态与守护进程日志。');
 process.exit(1);

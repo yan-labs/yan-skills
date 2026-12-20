@@ -7,7 +7,7 @@ SKILL.md 里只有法律本身，这里是支撑它们的实测数据、边界�
 ## 目录
 
 - [法律 1 —— 一个会话一个标签页](#law-1)
-- [法律 2 —— 会话内的多标签页 API 是坏的](#law-2)
+- [法律 2 —— 在同组开第二页时使用新会话](#law-2)
 - [法律 3 —— 绝不硬编码会话名](#law-3)
 - [法律 4 —— 开工前先把 handle 全部拿到](#law-4)
 - [后台模式不是无头模式](#background)
@@ -103,38 +103,9 @@ opencli browser --session recon-sem-rival --window dedicated open "https://..."
 ---
 
 <a id="law-2"></a>
-## 法律 2 —— 会话内的多标签页 API 是坏的
+## 法律 2 —— 在同组开第二页时使用新会话
 
-不要用 `tab new`、`tab select`、`open --tab` 在一个会话名下面攥住好几个页面。
-三个都会失败，而且每一个都是**静默**失败——命令报成功，下一次读回来的是错误的页面。
-
-2026-08-21 在 opencli 1.8.6 上实测：
-
-| 调用 | 文档里的意图 | 实际行为 |
-|---|---|---|
-| `tab new <url>` | 开一个标签页并返回 id | 确实开了也返回了 id，但会话之后**只跟踪它最新的那个标签页**，更早的 id 从 `tab list` 里消失 |
-| `tab select <id>` | 让后续调用都作用在那个标签页上 | 返回 `{"selected": ...}` 成功，**对读取没有任何影响** |
-| `open <url> --tab <id>` | 导航那个标签页 | 反而**新开一个标签页**，被指名的那个原封不动 |
-| `get url` | 读当前页面 | **`get` 根本不接受 `--tab`**，它总是读全局活动标签页 |
-
-`--tab` 被 `open`、`state`、`extract`、`find`、`click` 接受，被 `get` 和 `tab` 拒绝。
-一次运行如果在一个会话里攥着好几个页面、又用 `get url` 确认自己在哪，
-它没有任何办法是对的。
-
-**不要过度矫正。** 在法律 1 之下一个会话只有一个页面，没有什么需要消歧，
-**普通的 `get url` 是安全的**——它是最简单的确认读取。三个独立测试者都点名这一段
-最容易被误读，其中一个差点为了遵守一条根本不适用的规则，
-把 `--tab` id 一路穿过整个任务。
-
-只有当你**确实**在一个会话里有好几个页面时才用 `state --tab <id>`，
-而法律 1 说你不该走到那一步。
-
-一次三 agent 运行的可观测损害：用户的 Chrome 从 11 个标签页涨到 30 个，全是孤儿，
-CLI 一个都寻址不到。事后重建显示：`tab new` 创建的三个标签页从未被导航过，
-`open --tab` 又凭空变出三个，会话最后只认得其中一个。
-
-`state` 默认走 `--source ax`（无障碍树快照：紧凑的 `[N]role "name"` 格式，
-比完整 DOM 省很多 token）。需要完整 DOM 树时显式传 `--source dom`。
+一个会话名对应一张标签。新页使用另一个会话名，继续使用当前身份和任务组。`tab select` 只选当前会话拥有的页。页面自己打开的子页由原任务组跟踪，任务结束时一并检查。
 
 ---
 
@@ -194,22 +165,16 @@ CLAUDE_CODE_HOST_SESSION_ID=local_55a8...  整个应用共享
 `recon-pricing-<后缀>` 胜过 `s1`。会话名是唯一存在的标识符，
 一个唯一但无意义的名字仍然回答不了「这是谁的标签页」。
 
-**每个会话一个 Chrome 标签页组，组名就是会话名**（我们的 fork 扩展）：
-`opencli browser --session recon-pricing …` 的标签页在 `OpenCLI: recon-pricing` 组里。adapter 会话也分组，
-运行时起的 `site:<x>` / `site:<x>:<uuid>` 显示为 `OpenCLI: <x>`（`opencli reddit …` → `OpenCLI: reddit`）。
-同一会话 `tab new` 出来的标签页进同一个组，别的会话永远不会被并进来。
-
-**用法：一个任务 = 一个会话 = 一个组。** 人看标签栏就知道哪一组是哪件事的，
-收工 `close` 整组一起消失。2.0 的 `opencli browser sessions` 直接返回 JSON 信封 `{"ok":true,"data":[{"session","surface","windowId","dedicated","keepAlive"}]}`（不接受 `-f json`），不用去浏览器里数。
-跑 Chrome Web Store 的官方扩展则没有这些能力——需要我们的扩展。
+任务组绑定一个 Chrome 身份。开页前先用 `opencli profile list` 确认别名或 contextId，把身份写入组名，设置 `OPENCLI_PROFILE` 和 `OPENCLI_GROUP`，再运行 `group open`。同组的浏览器命令和 adapter 沿用这两个环境变量。跨身份任务分别建组。
 
 ### 收工要还租约
 
 ```bash
-opencli browser --session <name> close
+opencli browser --session "$S" close
+opencli browser group close "$OPENCLI_GROUP"
 ```
 
-留着不关的会话，在用户的 Chrome 里看起来和别人正在做的活儿一模一样。
+关组返回 `group_has_tabs` 时，用返回的会话名或 Chrome 标签 ID 关闭剩余页面，再重试关组。持久 adapter 会话用 `close --surface adapter`。用 `browser sessions` 核对各身份的租约。
 
 ---
 
