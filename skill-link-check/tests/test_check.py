@@ -72,7 +72,7 @@ class SkillLinkCheckTests(unittest.TestCase):
     def test_json_mode_is_machine_readable_and_nonzero_on_findings(self) -> None:
         with tempfile.TemporaryDirectory(prefix="skill link check ") as tmp:
             root = Path(tmp)
-            (root / ".agents" / "skills" / "demo").mkdir(parents=True)
+            self._skill(root / ".agents" / "skills" / "demo")
 
             completed = subprocess.run(
                 [sys.executable, str(SCRIPT), "--project-root", str(root), "--project-only", "--json"],
@@ -86,6 +86,73 @@ class SkillLinkCheckTests(unittest.TestCase):
             self.assertFalse(payload["ok"])
             self.assertEqual(1, payload["total_issues"])
             self.assertIn("'", payload["scopes"][0]["issues"][0]["fix"])
+
+
+    def _skill(self, path: Path, name: str | None = None) -> None:
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text(f"---\nname: {name or path.name}\ndescription: d\n---\n")
+
+    def test_content_checks_flag_codex_copies_shadowing_and_bad_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            global_agents = base / "home" / ".agents" / "skills"
+            self._skill(global_agents / "shared")
+            root = base / "proj"
+            agents = root / ".agents" / "skills"
+            self._skill(agents / "shared")
+            self._skill(agents / "local")
+            self._skill(agents / "renamed", name="other")
+            (agents / "refs-only").mkdir()
+            (root / ".claude").mkdir()
+            (root / ".claude" / "skills").symlink_to("../.agents/skills")
+            codex = root / ".codex" / "skills"
+            self._skill(codex / "local")
+            self._skill(codex / "codex-only")
+            (codex / "gone").symlink_to("../../nowhere")
+            (codex / ".system").mkdir()
+
+            result = MODULE.audit_scope("Project", root)
+            MODULE.content_checks(result, global_agents)
+            found = {(issue.kind, issue.name) for issue in result.issues}
+
+            self.assertEqual(
+                {
+                    ("shadows-global", "shared"),
+                    ("name-mismatch", "renamed"),
+                    ("no-skill-md", "refs-only"),
+                    ("codex-copy", "local"),
+                    ("codex-only", "codex-only"),
+                    ("broken-symlink", ".codex/gone"),
+                },
+                found,
+            )
+
+    def test_global_link_into_project_is_not_shadowing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "proj"
+            self._skill(root / ".agents" / "skills" / "tool")
+            (root / ".claude").mkdir()
+            (root / ".claude" / "skills").symlink_to("../.agents/skills")
+            global_agents = base / "home" / ".agents" / "skills"
+            global_agents.mkdir(parents=True)
+            (global_agents / "tool").symlink_to(root / ".agents" / "skills" / "tool")
+
+            result = MODULE.audit_scope("Project", root)
+            MODULE.content_checks(result, global_agents)
+
+            self.assertEqual([], result.issues)
+
+    def test_scan_finds_nested_projects_and_skips_node_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "a" / ".agents" / "skills").mkdir(parents=True)
+            (base / "group" / "b" / ".claude" / "skills").mkdir(parents=True)
+            (base / "a" / "node_modules" / "x" / ".agents" / "skills").mkdir(parents=True)
+
+            roots = MODULE.find_project_roots(base)
+
+            self.assertEqual([(base / "a").resolve(), (base / "group" / "b").resolve()], roots)
 
 
 if __name__ == "__main__":

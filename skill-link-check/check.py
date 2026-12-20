@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Audit .agents/skills vs .claude/skills consistency."""
+"""Audit skill layout: .agents/skills is the only source; .claude/skills and .codex/skills only link to it."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 from collections import Counter
@@ -68,7 +69,8 @@ def audit_scope(label: str, root: Path) -> ScopeResult | None:
     claude = root / ".claude" / "skills"
     agents_present = agents.is_symlink() or agents.exists()
     claude_present = claude.is_symlink() or claude.exists()
-    if not agents_present and not claude_present:
+    codex_present = (root / ".codex" / "skills").is_dir()
+    if not agents_present and not claude_present and not codex_present:
         return None
 
     result = ScopeResult(label=label, root=root, agents=agents, claude=claude)
@@ -248,9 +250,98 @@ def audit_scope(label: str, root: Path) -> ScopeResult | None:
     return result
 
 
+SKIP_DIRS = {"node_modules", ".git", "worktrees", ".worktrees", "Library", ".Trash", ".cache", "dist", "build", ".next"}
+
+
+def _frontmatter_name(skill_md: Path) -> str | None:
+    try:
+        text = skill_md.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    match = re.match(r"^---\r?\n(.*?)\r?\n---", text, re.S)
+    if not match:
+        return None
+    for line in match.group(1).splitlines():
+        if line.startswith("name:"):
+            return line[5:].strip().strip("'\"")
+    return None
+
+
+def content_checks(result: ScopeResult, global_agents: Path | None) -> None:
+    """Checks beyond the .claude mirror: SKILL.md validity, .codex/skills copies, project copies of global skills."""
+    agents, root = result.agents, result.root
+    agents_children = _children(agents)
+    for name, child in sorted(agents_children.items()):
+        if child.is_symlink() and not child.exists():
+            result.issues.append(Issue("broken-symlink", name, f"{child} -> {os.readlink(child)} (source missing)", f"rm {_q(child)}"))
+            continue
+        skill_md = child / "SKILL.md"
+        if not skill_md.is_file():
+            result.issues.append(Issue(
+                "no-skill-md", name,
+                f"{child} has no SKILL.md, so no agent loads it",
+                f"# Restore SKILL.md, or remove the leftover:\n  mv {_q(child)} ~/.Trash/",
+            ))
+            continue
+        declared = _frontmatter_name(skill_md)
+        if declared is None:
+            result.issues.append(Issue("bad-frontmatter", name, f"{skill_md} has no frontmatter name", "# Add ---\\nname: ...\\ndescription: ...\\n--- to SKILL.md"))
+        elif declared != name:
+            result.issues.append(Issue(
+                "name-mismatch", name,
+                f"{skill_md} declares name {declared!r}; agents list it under that name, not {name!r}",
+                f"# Rename the directory or the frontmatter name so they match:\n  mv {_q(child)} {_q(agents / declared)}",
+            ))
+        if (global_agents is not None and not child.is_symlink() and (global_agents / name).exists()
+                and not os.path.samefile(global_agents / name, child)):
+            result.issues.append(Issue(
+                "shadows-global", name,
+                f"{child} is a project copy of global {global_agents / name}; it shadows the global version and goes stale",
+                f"# If nothing project-specific is in it:\n  diff -rq {_q(child)} {_q(global_agents / name)}\n  git -C {_q(root)} rm -r .agents/skills/{shlex.quote(name)}",
+            ))
+
+    codex = root / ".codex" / "skills"
+    if codex.is_symlink():
+        if codex.resolve() != agents.resolve():
+            result.issues.append(Issue("wrong-target", "<.codex/skills>", f"{codex} -> {os.readlink(codex)}", f"rm {_q(codex)}"))
+        return
+    for name, child in sorted(_children(codex).items()):
+        if child.is_symlink():
+            if not child.exists():
+                result.issues.append(Issue("broken-symlink", f".codex/{name}", f"{child} -> {os.readlink(child)} (broken)", f"rm {_q(child)}"))
+            elif name in agents_children and child.resolve() != (agents / name).resolve():
+                result.issues.append(Issue("wrong-target", f".codex/{name}", f"{child} resolves to {child.resolve()}, not {agents / name}", f"rm {_q(child)}\n  ln -s {_q(agents / name)} {_q(child)}"))
+            continue
+        if name in agents_children:
+            result.issues.append(Issue(
+                "codex-copy", name,
+                f"{child} is a real copy beside {agents / name}; Codex loads both and one goes stale",
+                f"diff -rq {_q(child)} {_q(agents / name)}\n  mv {_q(child)} ~/.Trash/\n  ln -s {_q(agents / name)} {_q(child)}",
+            ))
+        else:
+            result.issues.append(Issue(
+                "codex-only", name,
+                f"{child} exists only under .codex/skills, so Claude never sees it",
+                f"mv {_q(child)} {_q(agents / name)}\n  ln -s {_q(agents / name)} {_q(child)}",
+            ))
+
+
+def find_project_roots(base: Path, max_depth: int = 5) -> list[Path]:
+    """Every directory under base that holds .agents/skills, .claude/skills or .codex/skills."""
+    roots: set[Path] = set()
+    base = base.expanduser().resolve()
+    for current, dirs, _files in os.walk(base):
+        depth = len(Path(current).relative_to(base).parts)
+        if any((Path(current) / sub / "skills").is_symlink() or (Path(current) / sub / "skills").exists() for sub in (".agents", ".claude", ".codex")):
+            roots.add(Path(current).resolve())
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and depth < max_depth and not (Path(current) / d).is_symlink()]
+    return sorted(roots)
+
+
 def _issue_summary(issues: list[Issue]) -> str:
     counts = Counter(issue.kind for issue in issues)
-    preferred = ["orphan-in-claude", "missing-link", "not-symlink", "broken-symlink", "wrong-target"]
+    preferred = ["orphan-in-claude", "codex-copy", "shadows-global", "codex-only", "missing-link", "not-symlink",
+                 "broken-symlink", "wrong-target", "no-skill-md", "name-mismatch", "bad-frontmatter"]
     ordered = [(kind, counts.pop(kind)) for kind in preferred if counts[kind]]
     ordered.extend(sorted(counts.items()))
     return ", ".join(f"{count} {kind}" for kind, count in ordered)
@@ -269,7 +360,7 @@ def print_report(results: list[ScopeResult]) -> int:
         print(f"  .agents/skills: {_describe(result.agents)} ({result.agents})")
         print(f"  .claude/skills: {_describe(result.claude)} ({result.claude})")
         print(f"  Mode: {result.mode}")
-        if result.mode == "parent-symlink":
+        if result.mode == "parent-symlink" and not result.issues:
             print(f"  OK: {result.n_agents_skills} skills consistent (parent-symlink layout).")
             continue
         if not result.issues:
@@ -308,6 +399,7 @@ def json_report(results: list[ScopeResult]) -> int:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, default=Path.cwd(), help="project root to audit")
+    parser.add_argument("--scan", type=Path, action="append", default=[], help="audit every project under this directory (repeatable)")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--project-only", action="store_true", help="skip the global home scope")
     scope.add_argument("--global-only", action="store_true", help="skip the project scope")
@@ -321,14 +413,24 @@ def main(argv: list[str]) -> int:
     home = Path.home().resolve()
     results: list[ScopeResult] = []
 
-    if not args.global_only:
-        project = audit_scope("Project", project_root)
+    global_agents = home / ".agents" / "skills"
+
+    if args.scan:
+        roots = sorted({r for base in args.scan for r in find_project_roots(base)} - {home})
+    elif not args.global_only:
+        roots = [project_root] if project_root != home else []
+    else:
+        roots = []
+    for root in roots:
+        project = audit_scope("Project", root)
         if project is not None:
+            content_checks(project, global_agents)
             results.append(project)
 
-    if not args.project_only and (args.global_only or project_root != home):
+    if not args.project_only and (args.global_only or args.scan or project_root != home):
         global_result = audit_scope("Global", home)
         if global_result is not None:
+            content_checks(global_result, None)
             results.append(global_result)
 
     total = json_report(results) if args.json else print_report(results)
