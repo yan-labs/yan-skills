@@ -174,32 +174,39 @@ node scripts/footprint-discover.mjs --keyword "browser games" --preset submit \
 ]]></cmd>
 </footprint>
 <recon>
-Domain overview is one page; `semrush-report.mjs` covers the other eight, which
-have no export button and are where competitor recon actually happens. Five of
-those eight (organic-overview/organic-positions/organic-pages/keyword-magic/
-keyword-overview) have no worldwide option and land on an unpredictable country
-without `--db` — pass it explicitly or the script exits with an error; the
-other three (backlinks-list/referring-domains/backlinks-overview) aren't
-country-scoped. **Pass the same
-`--session` across the whole recon** — the panel launch costs 20–40s and a
-login, the report itself ~15s, and `semrush-report.mjs` skips the launch when
-the session is already parked on the tool origin (`sessionReused: true` says
-which happened).
+Use `competitor-snapshot.mjs` to collect seven reports for one domain.
+It runs Similarweb performance, channels, audience geography and site keywords,
+then Semrush organic overview, top pages and backlinks overview. It checks
+browser and quota pressure for each provider and runs reports one at a time
+under the existing tool locks and fixed OpenCLI sessions. A failed report is
+listed in the snapshot and other admitted reports still run. The Semrush
+organic reports default to the Russian database in a snapshot (`--db ru`).
+Backlinks overview is domain-wide.
+
+Read the default JSON summary from `similarweb-query.mjs`, `semrush-report.mjs`
+or `competitor-snapshot.mjs`. It shows status, scope, key metrics, top rows,
+warnings and an `evidenceFile` path. Use `--out` to choose the full JSON path.
+Without it, the scripts save full JSON in a unique directory under
+`.backlink/evidence/`. Read raw text only when investigating evidence.
+The two single-report scripts support `--format full` for callers that need
+the complete stdout payload.
+
+Exit code 0 means `ok` or `complete`, or `partial` with usable data and
+warnings. Exit code 2 means confirmed empty (all seven reports for a snapshot).
+Exit code 1 means failure, including a confirmed scope mismatch for a single
+report or a snapshot with failures and no usable reports.
+
+For standalone Semrush organic-overview, organic-positions, organic-pages,
+keyword-magic and keyword-overview, pass `--db` explicitly. Semrush uses the
+fixed `semrush-nav` session and reuses it across sequential commands. Similarweb
+uses its own fixed session. Follow <law-ref id="one-session-one-tab"/> and
+close the session after the last report. Semrush accepts `--close` on that
+command to close while holding the tool lock.
 <cmd><![CDATA[
-# Semrush is a quota site: the script resolves the session to the fixed
-# `semrush-nav` itself, so do NOT pass --session. Passing one is ignored with a
-# warning; the fixed name is what serialises concurrent callers into one tab.
-node scripts/semrush-report.mjs --report keyword-overview --keyword 'grid maker' --db us
-node scripts/semrush-report.mjs --report backlinks-overview --domain rival.com
-node scripts/semrush-report.mjs --report organic-positions --domain rival.com --db us
-opencli browser semrush-nav close
+node scripts/competitor-snapshot.mjs --domain rival.com --db ru
+node scripts/similarweb-query.mjs --domain rival.com --report performance
+node scripts/semrush-report.mjs --report organic-pages --domain rival.com --db ru --close
 ]]></cmd>
-<note>
-This is the one place a session legitimately handles several *reports* — it is
-still one page at a time, navigated in sequence, which is what
-<law-ref id="one-session-one-tab"/> allows. Holding them open simultaneously
-would need N session names.
-</note>
 </recon>
 <caution>
 These metrics help discover and prioritize candidates. They never prove a

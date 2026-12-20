@@ -18,6 +18,8 @@
  *   --timeout <s>           整体超时
  *   --stable-interval <s>   两次读数之间的间隔（默认 2.5 秒）
  *   --wait / --settle       额外等待
+ *   --format summary|full  默认摘要 JSON，全文和取证写入 --out 或证据目录。
+ *   退出码 0 表示 ok 或 partial（有数据和告警），2 表示确认空，1 表示失败或确认口径错。
  *   --keep-open             跑完保留标签页
  *   --window <mode>         virtual-display（默认）/ foreground / active / background / isolated——
  *                           不传 = virtual-display：把自动化窗口放到虚拟屏幕上、选中标签页，
@@ -89,16 +91,14 @@
  * `<out>.evidence/` 或 `.backlink/evidence/similarweb-query/…`），错误输出带证据
  * 路径。截图链路已实盘验证。
  */
-import { writeFile } from 'node:fs/promises';
+import { emitPanelReport, panelFormat } from './lib-panel-output.mjs';
 import {
-  closeSession,
   firstJson,
   normalizeWindowMode,
   opencli,
   resolveSession,
   parseFlags,
   showHelpIfRequested,
-  printJson,
   required,
   validateSession,
 } from './opencli-core.mjs';
@@ -120,12 +120,14 @@ import {
   deriveMetrics,
   deriveOverviewSupplementalBlocks,
   deriveScopeEvidence,
+  deriveSimilarSitesRows,
   deriveSiteKeywordRows,
   deriveSiteKeywordStatCards,
   deriveTrendGraph,
   findTrendGraphNetworkEntry,
   findWindowLabel,
   parseNumber,
+  SW_COLUMN_MAJOR_TABLE_CELLS,
   SW_GEO_TABLE_CELLS,
   SW_OVERLAP_DETAIL_TABLE_CELLS,
   SW_ROW_MAJOR_TABLE_CELLS,
@@ -166,10 +168,9 @@ function boundToThisQuery(url, target) {
  *   - `blocked`：确认窗口不一致（`windowMatchesRequest === false`）且调用方没有
  *     传 `acceptWindowFallback`——**立即**（不是等到超时）判定为非成功，数据要
  *     被调用方降级放进 `unconfirmed*` 字段，不进正式字段。退出码非 0。
- *   - `status: 'ok-unverified'`：没有确认的不一致，但至少有一项没能独立验证
+ *   - `status: 'partial'`：没有确认的不一致，但至少有一项没能独立验证
  *     （窗口/国家/设备读不到，或表格类报表的行数完整性/加载占位没法确认）。
- *     数据正常放进正式字段，但状态词和退出码都跟"完全确认"区分开，逼调用方
- *     去看 warnings，而不是让它长得和 100% 确认过的结果一样。
+ *     数据正常放进正式字段，退出码为 0，调用方可查看 warnings 核对限制。
  *   - `status: 'ok'`：零 warnings，真的什么都确认过。
  *
  * 只接受已经算好的布尔判据，不在这里做任何 DOM/文本解析——判据的产生逻辑
@@ -310,9 +311,9 @@ function decideScopeStatus({
   }
   return {
     blocked: false,
-    status: warnings.length ? 'ok-unverified' : 'ok',
+    status: warnings.length ? 'partial' : 'ok',
     warnings,
-    exitCode: warnings.length ? 1 : 0,
+    exitCode: 0,
   };
 }
 
@@ -571,7 +572,7 @@ const SCROLL_AB_CONCLUSIONS = {
 
 /**
  * 2026-09-14：`page_hidden_during_capture` 这条 warning 要不要**独立于滚动之外**
- * 把状态拖去 ok-unverified——只在 SCROLL_AB_CONCLUSIONS 的证据里**真的含有一次
+ * 把状态拖去 partial——只在 SCROLL_AB_CONCLUSIONS 的证据里**真的含有一次
  * hidden 状态下的读数、且行数跟可见状态一致**时才放宽；四个报表都 concluded，
  * 但只有 `audience-interests` 的样本满足这个更严的条件：
  *   - audience-geo/channels/site-keywords：A/B 两组的证据都是 `hidden:false`
@@ -581,7 +582,7 @@ const SCROLL_AB_CONCLUSIONS = {
  *   - audience-interests：A/B **两组都是 `hidden:true`**（19 行、scrollHeight
  *     1581，完全一致），这恰好就是"hidden 下内容仍然完整"的直接证据，可以放宽。
  * 放宽之后 hidden 只作为信息字段记录（见下面 pageWasHiddenDuringCapture 的输出），
- * 不再单独触发 ok-unverified；行数/分页 footer/加载占位这些既有信号继续把关
+ * 不再单独触发 partial；行数/分页 footer/加载占位这些既有信号继续把关
  * "有没有读全"，跟 SCROLL_AB_CONCLUSIONS 已经确认过的"滚动是否必要"是同一套逻辑。
  * 没有 A/B 结论、或结论里含懒加载补充区块（performance 的 overviewSupplemental、
  * audience-overlap/audience-demographics）的报表本来就不在 SCROLL_GATED_REPORTS
@@ -593,7 +594,7 @@ const HIDDEN_CAPTURE_CONFIRMED_SAFE_REPORTS = new Set(['audience-interests']);
 /**
  * 纯函数，供 --self-test 覆盖。`wasHidden` 是这次跑是否真的抓到过
  * `document.hidden === true`（观测事实，原样记进输出，不受这里影响）；
- * 返回值只回答"这次观测该不该把状态拖成 ok-unverified"。
+ * 返回值只回答"这次观测该不该把状态拖成 partial"。
  */
 function hiddenCaptureRequiresDowngrade(report, wasHidden) {
   return Boolean(wasHidden) && !HIDDEN_CAPTURE_CONFIRMED_SAFE_REPORTS.has(report);
@@ -619,6 +620,7 @@ if (flags['self-test']) {
   runSelfTest();
   process.exit(0);
 }
+const format = panelFormat(flags);
 const domain = normalizeDomain(required(flags, 'domain'));
 const session = resolveSession(flags, 'similarweb-research', 'similarweb');
 // audience-interests/overlap/demographics 是 2026-09-13 第三轮离线新增的——
@@ -640,7 +642,7 @@ const demographicsFilter = report === 'audience-demographics'
   : resolveDemographicsFilter({});
 // 每个报表硬编码在请求 URL 里的窗口段——用来跟页面自己渲染出来的窗口文案比对
 // （见 lib-similarweb.mjs 的 deriveScopeEvidence/compareWindowToRequest）。
-// similar-sites 没有解析器、也不产出 windowLabel，这里不需要它。受众页三个
+// similar-sites 不要求读回 windowLabel。受众页三个
 // 新 tab 跟 geography 是同一个页面、同一个窗口段（6m），只是 selectedTab 不同。
 // site-keywords 的窗口段依赖子 tab，见 resolveTrafficTab。
 const REPORT_WINDOW_SEG = {
@@ -775,7 +777,7 @@ const windowMode = resolveWindowMode({ windowFlag: flags.window === VIRTUAL_DISP
 const windowStrategy = resolveWindowStrategy({ windowFlag: flags.window, fallbackWindowMode: windowMode });
 // **2026-09-13 第五轮新增判据**：关掉自动前台之后，如果这次读数偏偏真的
 // 遇上了标签页不可见（hidden），不能因为"用户自己关掉了前台"就当没这回事——
-// 仍然要如实降级成非成功状态（ok-unverified/看下面 scrollUnverified 的用法），
+// 仍然要如实标成 partial（见下面 scrollUnverified 的用法），
 // 不能因为少了抬前台就悄悄放行。这个标志只是记录"这次跑没有主动争取前台"，
 // 具体降级判据仍然是下面 scrollEvidence/scrollUnverified 那一套。
 const activateChromeSkipped = !activateChrome && FOREGROUND_FORCED_REPORTS.has(report) && flags.window !== 'foreground';
@@ -795,11 +797,6 @@ const evidenceDir = typeof flags['evidence-dir'] === 'string'
 // 面板点开之后跳转到的应用域名与入口面板不是同一个 host,推导不出来,只能写死或由环境变量给。
 // Similarweb 卡片落在 sim.proxy.example.com(Semrush 是 sem.proxy.example.com)。见 references/authorized-data-sources.md。
 const appOrigin = (process.env.TOOLS_SHARE_APP_ORIGIN || (process.env.TOOLS_SHARE_DOMAIN ? `https://sim.${process.env.TOOLS_SHARE_DOMAIN}` : '')).replace(/\/+$/, '');
-if (!appOrigin) {
-  throw new Error(
-    'TOOLS_SHARE_APP_ORIGIN is not set. Point it at the origin the dashboard launches into (e.g. https://app.example.com).',
-  );
-}
 
 function normalizeDomain(value) {
   const candidate = value.includes('://') ? new URL(value).hostname : value.split('/')[0];
@@ -822,6 +819,11 @@ const automationWindowSummary = (error) => launched?.automationWindow?.summary()
   ?? error?.automationWindow
   ?? plainAutomationSummary({ windowMode, reason: windowStrategy.strategy === VIRTUAL_DISPLAY_WINDOW ? 'launch-failed-before-prepare' : 'explicit-window-mode' });
 try {
+  if (!appOrigin) {
+    throw new Error(
+      'TOOLS_SHARE_APP_ORIGIN is not set. Point it at the origin the dashboard launches into (e.g. https://app.example.com).',
+    );
+  }
   // 启动一律走 lib-tools-share.mjs 的那一份。**之前这里自己写了一份简化版**：
   // 靠 logo 的 style 找卡片、直接点「打开」、不选节点。它漏掉了三个已知坑
   // （会话焊死、卡片无文字、节点会挂），于是稳定报 shared_proxy_blank_or_unavailable，
@@ -924,7 +926,7 @@ try {
   const READY_MARKERS = {
     performance: '总访问量',
     channels: '渠道流量',
-    'similar-sites': '相似度',
+    'similar-sites': /相似度|Similarity/i,
     'audience-geo': '受众群体份额',
     'site-keywords': '点击量',
     // 「相关性评分」是交叉访问网站表的表头文字，只有表渲染了才会出现。
@@ -944,6 +946,7 @@ try {
   // 同一个通用提取器（见 lib-similarweb.mjs deriveChannelDetailRows 顶部注释）。
   const CELL_EXTRACTORS = {
     'audience-geo': SW_GEO_TABLE_CELLS,
+    'similar-sites': `(${SW_COLUMN_MAJOR_TABLE_CELLS} || ${SW_ROW_MAJOR_TABLE_CELLS})`,
     channels: SW_GEO_TABLE_CELLS,
     'audience-interests': SW_GEO_TABLE_CELLS,
     'site-keywords': SW_ROW_MAJOR_TABLE_CELLS,
@@ -951,8 +954,7 @@ try {
     // `.swReactTable-column` 结构（见 SW_OVERLAP_DETAIL_TABLE_CELLS 顶部注释）。
     'audience-overlap': SW_OVERLAP_DETAIL_TABLE_CELLS,
   };
-  // 每张报表用**自己那份即将写进输出的数据**当指纹。similar-sites 没有解析器，
-  // 就用整页文本（去掉空白差异）——它是静态的，两次一致即可信。
+  // 每张报表用同一份结构化数据判定稳定并生成输出。
   const payloadOf = (cap) => {
     const bodyText = String(cap?.bodyText || '');
     if (report === 'performance') {
@@ -985,7 +987,7 @@ try {
       // 指纹——属性从 "true" 变成 "false" 时指纹跟着变，不会被误收。
       return { table: deriveSiteKeywordRows(cap?.cells), statCards: deriveSiteKeywordStatCards(cap?.statCards) };
     }
-    return { text: bodyText.replace(/\s+/g, ' ').trim() };
+    return deriveSimilarSitesRows(cap?.cells);
   };
   // **「一个字段都没解析出来」必须当成「还没渲染」，不能当成结论。**
   // compact() 把 null 去掉之后，空结果的形状就是 {}，而旧代码会把它照原样输出——
@@ -1005,7 +1007,7 @@ try {
     if (report === 'audience-overlap') return !payload.dataConfirmed && !payload.emptyStateObserved;
     if (report === 'audience-demographics') return !payload.sectionAnchorFound && !payload.emptyStateObserved;
     if (report === 'site-keywords') return !payload.table?.rows?.length;
-    return !payload.text;
+    return !payload.rows.length;
   };
 
   // audience-geo 是唯一一个「表头自己声明了总行数、且实测存在分批渲染」的报表
@@ -1145,7 +1147,8 @@ try {
       // 确认过的加载指示器——命中就是「还在加载」，多等一轮，不当成这次的结论。
       if (report === 'site-keywords' && cap?.loading) return null;
       if (SCROLL_GATED_REPORTS.has(report) && cap?.scroll) scrollTrace.push({ atMs: Date.now() - scrollTraceStart, ...cap.scroll });
-      if (!text.includes(READY_MARKERS[report])) {
+      const marker = READY_MARKERS[report];
+      if (!(marker instanceof RegExp ? marker.test(text) : text.includes(marker))) {
         // 数据源正面说了「没有此网站的数据」——这是结论，不是失败，但要多确认一次。
         return NO_DATA.test(text) ? 'no-data' : null;
       }
@@ -1211,6 +1214,7 @@ try {
   }
   const captured = settled.capture;
   const noDataTextObserved = settled.fingerprint === 'no-data';
+  const similarSites = report === 'similar-sites' && !noDataTextObserved ? deriveSimilarSitesRows(settled.capture?.cells) : null;
   const lines = captured.bodyText.split(/\n+/).map((line) => line.trim()).filter(Boolean);
   // audience-demographics：--gender/--age 请求了组合时，在这里点击切换——必须在
   // 下面 audienceDemographicsResult 计算之前做完，否则它会读到默认组合
@@ -1590,7 +1594,6 @@ try {
           `window as this query's authoritative scope, or start a fresh session/tab and retry.`,
       },
     };
-    process.exitCode = decision.exitCode;
   } else {
     output = {
       version: 1,
@@ -1638,7 +1641,11 @@ try {
         hiddenCaptureRelaxed: HIDDEN_CAPTURE_CONFIRMED_SAFE_REPORTS.has(report),
       } : {}),
       // 没能独立确认的维度，逐条说明原因；空数组就是真的什么都不缺。
-      warnings: decision.warnings,
+      warnings: [
+        ...decision.warnings,
+        ...(report === 'performance' && /AI 洞察\s*(?:[^\n]*\n){0,6}\s*发生错误/.test(captured.bodyText)
+          ? [{ code: 'ai_insights_error', message: 'Similarweb 的 AI 洞察卡片报错。' }] : []),
+      ],
       // 页面上肉眼可见、但当前脚本没有提取器覆盖的区块——静态清单，见 NOT_COVERED
       // 定义处的注释，不是运行时探测出来的。
       notCovered: NOT_COVERED[report] || [],
@@ -1647,6 +1654,7 @@ try {
       ...(report === 'performance' && !noDataTextObserved ? { metrics: compact(deriveMetrics(lines)) } : {}),
       ...(report === 'channels' && !noDataTextObserved ? { channels: deriveChannels(lines) } : {}),
       ...(channelDetailResult ? { channelDetail: channelDetailResult } : {}),
+      ...(similarSites ? { similarSites } : {}),
       ...(geoResult ? { geo: geoResult } : {}),
       ...(keywordsResult ? { keywords: keywordsResult } : {}),
       ...(statCardsResult ? { statCards: statCardsResult } : {}),
@@ -1671,13 +1679,8 @@ try {
       sparse: /没有足够的数据|Not enough data|N\/A/i.test(captured.bodyText),
       rawText: captured.bodyText,
     };
-    process.exitCode = decision.exitCode;
   }
   output.automationWindow = automationWindowSummary();
-  if (typeof flags.out === 'string') {
-    await writeFile(flags.out, `${JSON.stringify(output, null, 2)}\n`, 'utf8');
-  }
-  printJson(output);
 } catch (error) {
   // **先取证后关**：finally 里的 closeSession 会销毁唯一证人，所以现场必须在
   // 这里落。上面 never-settled 分支已经拍过一次的话，这里再拍一张 unavailable
@@ -1713,15 +1716,18 @@ try {
     },
     automationWindow: automationWindowSummary(error),
   };
-  if (typeof flags.out === 'string') {
-    await writeFile(flags.out, `${JSON.stringify(output, null, 2)}\n`, 'utf8');
-  }
-  printJson(output);
-  process.exitCode = 1;
 } finally {
-  await launched?.releaseBrowserLocks();
-  if (!keepOpen) await closeSession(session);
+  try {
+    if (launched && !keepOpen) await launched.closeBrowserSession();
+  } catch {
+    output.warnings = [...(output.warnings ?? []), { code: 'session_close_unverified' }];
+  } finally {
+    await launched?.releaseBrowserLocks?.();
+  }
 }
+process.exitCode = await emitPanelReport(output, 'similarweb', {
+  format, out: typeof flags.out === 'string' ? flags.out : null, evidenceDir,
+});
 
 /**
  * 离线自检：不连浏览器，不需要 --domain。只验证 lib-similarweb.mjs 里两张新表的
@@ -1811,7 +1817,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     scrollUnverified: false, pageWasHiddenDuringCapture: true,
   });
-  assertEqual('decideScopeStatus: pageWasHiddenDuringCapture=true → ok-unverified，即使 scrollUnverified 已经是 false', hiddenCaptureDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: pageWasHiddenDuringCapture=true → partial，即使 scrollUnverified 已经是 false', hiddenCaptureDecision.status, 'partial');
   assert('decideScopeStatus: page_hidden_during_capture 留痕', hiddenCaptureDecision.warnings.some((w) => w.code === 'page_hidden_during_capture'));
 
   // 2026-09-14：audience-interests 的放宽路径——真实观测到 hidden，但先经过
@@ -2399,31 +2405,31 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
   });
   assert('decideScopeStatus: 接受放宽后不再 blocked', mismatchAccepted.blocked === false);
-  assertEqual('decideScopeStatus: 接受放宽 → status 是 ok-unverified，不是纯 ok（口径毕竟被换过）', mismatchAccepted.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 接受放宽 → status 是 partial，不是纯 ok（口径毕竟被换过）', mismatchAccepted.status, 'partial');
   assert('decideScopeStatus: 接受放宽必须留痕在 warnings 里', mismatchAccepted.warnings.some((w) => w.code === 'window_fallback_accepted'));
-  assertEqual('decideScopeStatus: 接受放宽后退出码仍非 0（提醒调用方这不是无条件成功）', mismatchAccepted.exitCode, 1);
+  assertEqual('decideScopeStatus: 接受放宽后退出码 0，由 partial 提示口径变化', mismatchAccepted.exitCode, 0);
 
-  // 窗口读不到（unverified，不是 confirmed mismatch）→ 不 blocked，但要标 ok-unverified。
+  // 窗口读不到（unverified，不是 confirmed mismatch）→ 不 blocked，但要标 partial。
   const windowUnverifiedDecision = decideScopeStatus({
     windowMatchesRequest: null, windowRequested: '28d', windowActual: null,
     acceptWindowFallback: false, countryUnverified: false, deviceUnverified: false,
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
   });
   assert('decideScopeStatus: 窗口 unverified 不是 blocked（没有证据说它不一致，只是没证据）', windowUnverifiedDecision.blocked === false);
-  assertEqual('decideScopeStatus: 窗口 unverified → ok-unverified', windowUnverifiedDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 窗口 unverified → partial', windowUnverifiedDecision.status, 'partial');
   assert('decideScopeStatus: 窗口 unverified 原因要留痕', windowUnverifiedDecision.warnings.some((w) => w.code === 'window_unverified'));
 
   // audience-geo 表头总数读不到 → 不阻塞（不能把解析失败变成必然超时），
-  // 但绝不能是无条件成功——必须是 ok-unverified，且要看到 rows_completeness_unverified。
+  // 但绝不能是无条件成功——必须是 partial，且要看到 rows_completeness_unverified。
   const rowsUnverifiedDecision = decideScopeStatus({
     windowMatchesRequest: true, windowRequested: '6m', windowActual: 'Mar 2026 - Aug 2026 (6 月)',
     acceptWindowFallback: false, countryUnverified: false, deviceUnverified: false,
     rowsCompletenessUnverified: true, loadingIndicatorUnverified: true,
   });
-  assertEqual('decideScopeStatus: 行数完整性未确认 → ok-unverified，不是无条件成功', rowsUnverifiedDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 行数完整性未确认 → partial，不是无条件成功', rowsUnverifiedDecision.status, 'partial');
   assert('decideScopeStatus: rows_completeness_unverified 必须留痕', rowsUnverifiedDecision.warnings.some((w) => w.code === 'rows_completeness_unverified'));
   assert('decideScopeStatus: loading_indicator_unverified 必须留痕', rowsUnverifiedDecision.warnings.some((w) => w.code === 'loading_indicator_unverified'));
-  assertEqual('decideScopeStatus: 未完全确认时退出码非 0', rowsUnverifiedDecision.exitCode, 1);
+  assertEqual('decideScopeStatus: 读到数据但行数未确认时退出码 0', rowsUnverifiedDecision.exitCode, 0);
 
   // 国家/设备读不到同样要留痕，且不能因为"只是弱信号"就不算数。
   const weakSignalsDecision = decideScopeStatus({
@@ -2431,7 +2437,7 @@ function runSelfTest() {
     acceptWindowFallback: false, countryUnverified: true, deviceUnverified: true,
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
   });
-  assertEqual('decideScopeStatus: 国家/设备 unverified 也进 warnings、也不是纯 ok', weakSignalsDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 国家/设备 unverified 也进 warnings、也不是纯 ok', weakSignalsDecision.status, 'partial');
   assert('decideScopeStatus: country_unverified 留痕', weakSignalsDecision.warnings.some((w) => w.code === 'country_unverified'));
   assert('decideScopeStatus: device_unverified 留痕', weakSignalsDecision.warnings.some((w) => w.code === 'device_unverified'));
 
@@ -2444,7 +2450,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     audienceInterestsRowsCompletenessUnverified: true,
   });
-  assertEqual('decideScopeStatus: audience-interests 行数完整性未确认 → ok-unverified', interestsRowsDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: audience-interests 行数完整性未确认 → partial', interestsRowsDecision.status, 'partial');
   assert('decideScopeStatus: audience_interests_rows_completeness_unverified 留痕', interestsRowsDecision.warnings.some((w) => w.code === 'audience_interests_rows_completeness_unverified'));
 
   const overlapDecision = decideScopeStatus({
@@ -2453,7 +2459,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     audienceOverlapUnverified: true,
   });
-  assertEqual('decideScopeStatus: audience-overlap 既非确认有数据也非确认空 → ok-unverified', overlapDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: audience-overlap 既非确认有数据也非确认空 → partial', overlapDecision.status, 'partial');
   assert('decideScopeStatus: audience_overlap_unverified 留痕', overlapDecision.warnings.some((w) => w.code === 'audience_overlap_unverified'));
 
   const demographicsDecision = decideScopeStatus({
@@ -2462,7 +2468,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     audienceDemographicsUnverified: true,
   });
-  assertEqual('decideScopeStatus: audience-demographics 既非确认有数据也非确认空 → ok-unverified', demographicsDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: audience-demographics 既非确认有数据也非确认空 → partial', demographicsDecision.status, 'partial');
   assert('decideScopeStatus: audience_demographics_unverified 留痕', demographicsDecision.warnings.some((w) => w.code === 'audience_demographics_unverified'));
 
   // 核心用例：滚动到底选择器未经实测确认时，即便其它一切都确认了，也不能是
@@ -2473,11 +2479,11 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     scrollUnverified: true,
   });
-  assertEqual('decideScopeStatus: 滚动到底选择器未实测确认 → ok-unverified，不能是纯 ok', scrollDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 滚动到底选择器未实测确认 → partial，不能是纯 ok', scrollDecision.status, 'partial');
   assert('decideScopeStatus: scroll_to_bottom_unverified 留痕', scrollDecision.warnings.some((w) => w.code === 'scroll_to_bottom_unverified'));
 
   // 2026-09-13 第五轮：离线补抓的 notCovered 区块里，任何一个子区块落进
-  // unresolved（锚点找到了但形状不认识）都必须让整份报表保持 ok-unverified，
+  // unresolved（锚点找到了但形状不认识）都必须让整份报表保持 partial，
   // 不能因为"大部分区块都抓到了"就悄悄放行。
   const overviewSupplementalDecision = decideScopeStatus({
     windowMatchesRequest: true, windowRequested: '28d', windowActual: '最后 28 天数 (As of Sep 09)',
@@ -2485,7 +2491,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     overviewSupplementalUnresolved: true,
   });
-  assertEqual('decideScopeStatus: overviewSupplemental 里有区块 unresolved → ok-unverified', overviewSupplementalDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: overviewSupplemental 里有区块 unresolved → partial', overviewSupplementalDecision.status, 'partial');
   assert('decideScopeStatus: overview_supplemental_unresolved 留痕', overviewSupplementalDecision.warnings.some((w) => w.code === 'overview_supplemental_unresolved'));
 
   const interestsSupplementalDecision = decideScopeStatus({
@@ -2494,7 +2500,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     audienceInterestsSupplementalUnresolved: true,
   });
-  assertEqual('decideScopeStatus: 受众兴趣行业分布/话题词云 unresolved → ok-unverified', interestsSupplementalDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 受众兴趣行业分布/话题词云 unresolved → partial', interestsSupplementalDecision.status, 'partial');
   assert('decideScopeStatus: audience_interests_supplemental_unresolved 留痕', interestsSupplementalDecision.warnings.some((w) => w.code === 'audience_interests_supplemental_unresolved'));
 
   const overlapDetailDecision = decideScopeStatus({
@@ -2503,7 +2509,7 @@ function runSelfTest() {
     rowsCompletenessUnverified: false, loadingIndicatorUnverified: false,
     audienceOverlapDetailUnresolved: true,
   });
-  assertEqual('decideScopeStatus: 独占/重合明细表 unresolved → ok-unverified', overlapDetailDecision.status, 'ok-unverified');
+  assertEqual('decideScopeStatus: 独占/重合明细表 unresolved → partial', overlapDetailDecision.status, 'partial');
   assert('decideScopeStatus: audience_overlap_detail_unresolved 留痕', overlapDetailDecision.warnings.some((w) => w.code === 'audience_overlap_detail_unresolved'));
 
   console.log('similarweb-query self-test: PASS');

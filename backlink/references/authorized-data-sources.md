@@ -986,13 +986,11 @@ organic-positions us，organic-pages us，keyword-magic us，结束）**：域�
   `virtualScrollTruncated`——分页本身还没翻完时它跟 `pagination-incomplete` 说的是
   同一件事，不再重复计一条 blocker，只有分页已翻完（或报表本身不分页）时命中才算独立
   信号。
-- **区分"设计内只抓第一页"与"本该抓全却没抓全"**：`keyword-magic` 这类大表默认只抓
-  首页是正常用法——若唯一命中的 blocker 就是"没传 `--all-pages`"，标
-  `status:'partial-by-design'`（退出码 0，不算失败）而不是 `unverified`；其余任何情况
-  （包括同时命中别的问题，或因限额/渲染失败等其它原因中途停下）一律 `unverified`
-  （退出码 3）。`status:'complete'` 只在所有信号都干净时出现，三态都带
-  `pagesCaptured`/`pagesTotal`（不分页报表 `pagesTotal` 为 `null`），不用再翻
-  `pagination` 字段算比例。八张报表通用。
+- `assessCompleteness()` 内部区分主动只读首页与页数、行数或渲染未确认。
+  `semrush-report.mjs` 有可用数据时统一返回 `partial` 和退出码 0，调用方可用
+  `warnings` 和 `pagesCaptured`/`pagesTotal` 判断缺漏原因与范围。不分页的报表
+  `pagesTotal` 为 `null`。全部完整返回 `complete`。空态与失败的退出码见
+  [面板脚本用法](../SKILL.md)。
 
 （本条目全部改动均在离线状态下完成，未开浏览器实跑验证——按要求逐条补了脱敏离线测试，
 但"这些修法上线后遇到真实页面是否还有没预料到的情况"仍待下一轮实跑确认。）

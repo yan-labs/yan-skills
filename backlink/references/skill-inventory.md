@@ -174,6 +174,7 @@ backlink/
 │   │                               windowModeDowngraded, activations,
 │   │                               activationLog:[{at,reason}],
 │   │                               activationCapReached, hint, errors}
+│   ├── lib-panel-output.mjs       panel summaries, exit codes and full JSON evidence
 │   ├── lib-semrush-overview.mjs   ★ pure logic behind it — section specs,
 │   │                               RPC response-shape classifier, DOM
 │   │                               segmentation, completion gate, the

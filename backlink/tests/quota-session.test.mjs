@@ -43,11 +43,11 @@ const DRIVERS = {
   // keyword-magic has no worldwide selector and lands on an unpredictable country
   // without --db (2026-09-13), so it now hard-exits before ever reaching opencli —
   // --db must be passed here just to get far enough to observe the session name.
-  'backlink/scripts/semrush-report.mjs':       { args: ['--report', 'keyword-magic', '--keyword', 'test', '--db', 'us'], expect: 'semrush-nav' },
+  'backlink/scripts/semrush-report.mjs':       { args: ['--report', 'keyword-magic', '--keyword', 'test', '--db', 'us', '--out', '@OUT@'], expect: 'semrush-nav' },
   'backlink/scripts/semrush-traffic.mjs':      { args: ['--domain', 'example.com'], expect: 'semrush-nav' },
   'backlink/scripts/similarweb-batch.mjs':     { args: ['--domains', 'example.com', '--out', '@OUT@'], expect: 'similarweb-nav' },
   'backlink/scripts/similarweb-keywords.mjs':  { args: ['--domain', 'example.com', '--seed', 'test'], expect: 'similarweb-nav' },
-  'backlink/scripts/similarweb-query.mjs':     { args: ['--domain', 'example.com'], expect: 'similarweb-nav' },
+  'backlink/scripts/similarweb-query.mjs':     { args: ['--domain', 'example.com', '--out', '@OUT@'], expect: 'similarweb-nav' },
   'backlink/scripts/tools-share-open.mjs':     { args: ['--tool', 'semrush'], expect: 'semrush-nav' },
   'backlink/scripts/tools-share-evidence.mjs': { args: ['--tool', 'semrush', '--report', 'backlinks-overview', '--domain', 'example.com', '--out-dir', '@OUT@'], expect: 'semrush-nav' },
   'rankup/scripts/demand/payment-referrers.mjs': { args: ['similarweb', 'creem'], expect: 'similarweb-nav' },

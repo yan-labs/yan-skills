@@ -2353,3 +2353,19 @@ export function deriveKeywordRows(cells) {
 
   return { rows, missingColumns };
 }
+
+/** The similarity column identifies the table. Only accept domain-shaped site cells. */
+export function deriveSimilarSitesRows(cells) {
+  const headers = (cells?.headers ?? []).map(normalizeHeader);
+  const site = headers.findIndex((label) => /^(?:网站|域|域名|类似的网站|相似网站|Websites?|Sites?|Domain)$/i.test(label));
+  const similarity = headers.findIndex((label) => /^(?:相似度|Similarity(?: Score)?)$/i.test(label));
+  if (site < 0 || similarity < 0) return { rows: [] };
+
+  const rows = [];
+  for (const row of cells?.rows ?? []) {
+    const domain = swText(row[site])?.split(/\s+/)[0];
+    if (!domain || !/^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/i.test(domain)) continue;
+    rows.push({ domain, similarity: swCell(row[similarity], { percent: true }) });
+  }
+  return { rows };
+}

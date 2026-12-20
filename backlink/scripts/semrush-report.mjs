@@ -52,22 +52,23 @@
  * `<out>.evidence/` 或 `.backlink/evidence/semrush-report/…`）；
  * `status:'unavailable'` 的输出带 evidence 字段（现场路径）。截图链路已实盘验证。
  */
-import { resolveSession, opencli, firstJson, parseFlags, showHelpIfRequested, printJson, validateSession } from './opencli-core.mjs';
+import { resolveSession, opencli, firstJson, parseFlags, showHelpIfRequested, validateSession } from './opencli-core.mjs';
 import { captureStable, expiryWarning, launchTool, redactSecrets } from './lib-tools-share.mjs';
 import { DEEP_DOM_JS, scrollThroughSegments } from './lib-deep-dom.mjs';
 import { captureScene, defaultSceneDir, sceneSummaryLine } from './lib-evidence-scene.mjs';
 import { SCOPE_PROBE_JS, judgeScope } from './lib-semrush-overview.mjs';
 import { plainAutomationSummary, resolveWindowStrategy, VIRTUAL_DISPLAY_WINDOW } from './lib-automation-window.mjs';
-import { writeFile } from 'node:fs/promises';
+import { emitPanelReport, panelFormat } from './lib-panel-output.mjs';
 
 const flags = parseFlags(process.argv.slice(2));
 showHelpIfRequested(flags, import.meta.url);
+const format = panelFormat(flags);
 const session = resolveSession(flags, 'semrush-report', 'semrush');
 const APP_ORIGIN = (process.env.TOOLS_SHARE_APP_ORIGIN_SEMRUSH || (process.env.TOOLS_SHARE_DOMAIN ? `https://sem.${process.env.TOOLS_SHARE_DOMAIN}` : '')).replace(/\/+$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** 同一个关键词可以合法地出现在多个落地页上，去重键必须带 URL 与排名，
  *  只用关键词会把 100 行压成 67 行——实测踩过。 */
-const rowKey = (r) => `${r.keyword}||${r.url || ''}||${r.position ?? ''}`;
+const rowKey = (r) => r.keyword === undefined ? r.url : `${r.keyword}||${r.url || ''}||${r.position ?? ''}`;
 const escapeRe = (v) => String(v).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
@@ -252,7 +253,7 @@ const name = String(flags.report || '').trim();
 const spec = REPORTS[name];
 if (!spec && !flags['self-test']) {
   console.error(`--report must be one of: ${Object.keys(REPORTS).join(', ')}`);
-  process.exit(2);
+  process.exit(1);
 }
 // 关键词主体绝不能过 normalizeDomain——它会把空格后的部分当路径切掉，
 // 于是 "car wrap visualizer" 变成 "car"，查出来的是另一个词的数据且不报错。
@@ -261,7 +262,7 @@ const target = spec?.needs === 'keyword'
   : normalizeDomain(String(flags.domain || '').trim());
 if (!flags['self-test'] && !target) {
   console.error(`--report ${name} requires --${spec.needs}`);
-  process.exit(2);
+  process.exit(1);
 }
 const dbGiven = flags.db !== undefined && String(flags.db).trim() !== '';
 const db = String(flags.db || '').trim().toLowerCase();
@@ -281,7 +282,7 @@ if (!flags['self-test'] && needsCountryDb && !dbGiven) {
     `连续访问先落 us、再落 jp、再落 kr，账号状态是共享的，会被并发的其它操作悄悄改写，不是退回` +
     `某个固定默认库。必须显式传 --db，例如 --db us。`,
   );
-  process.exit(2);
+  process.exit(1);
 }
 
 // 窗口策略（见 lib-automation-window.mjs 与 semrush-overview.mjs 的同名用法）：不传
@@ -418,6 +419,7 @@ function auditColumns(index, wanted, rawRows, parsedRows) {
 const LABELS = [
   '引荐域名', '反向链接', '每月访问量', '自然流量', '付费流量', '出站域名',
   '总体有害性分数', 'Authority Score', '关键词', '流量', '流量成本',
+  'Keywords', 'Traffic', 'Traffic Cost', 'Referring Domains', 'Backlinks', 'Monthly Visits', 'Organic Traffic', '权威分数',
   '搜索量', '关键词难度', '全球搜索量', 'CPC', '竞争激烈程度', '意图',   // 词维度标签保留：概览页也会出现
 ];
 
@@ -1019,21 +1021,21 @@ function buildRollup(runs) {
 
 function parseOrganicOverview(lines) {
   return {
-    organicKeywords: parseCompact(pick(lines, '关键词', NUM)),
-    organicTraffic: parseCompact(pick(lines, '流量', NUM)),
-    trafficCost: pick(lines, '流量成本', /^US\$|^\$/),
+    organicKeywords: parseCompact(pick(lines, '关键词', NUM) ?? pick(lines, 'Keywords', NUM)),
+    organicTraffic: parseCompact(pick(lines, '流量', NUM) ?? pick(lines, 'Traffic', NUM)),
+    trafficCost: pick(lines, '流量成本', /^(?:US)?[$¥€£]\s*\d/) ?? pick(lines, 'Traffic Cost', /^(?:US)?[$¥€£]\s*\d/),
   };
 }
 
 function parseBacklinks(lines) {
   return {
-    referringDomains: parseCompact(pick(lines, '引荐域名', NUM)),
-    backlinks: parseCompact(pick(lines, '反向链接', NUM)),
-    monthlyVisits: parseCompact(pick(lines, '每月访问量', NUM)),
-    organicTraffic: parseCompact(pick(lines, '自然流量', NUM)),
+    referringDomains: parseCompact(pick(lines, '引荐域名', NUM) ?? pick(lines, 'Referring Domains', NUM)),
+    backlinks: parseCompact(pick(lines, '反向链接', NUM) ?? pick(lines, 'Backlinks', NUM)),
+    monthlyVisits: parseCompact(pick(lines, '每月访问量', NUM) ?? pick(lines, 'Monthly Visits', NUM)),
+    organicTraffic: parseCompact(pick(lines, '自然流量', NUM) ?? pick(lines, 'Organic Traffic', NUM)),
     // 不能写 `Number(x) || null`：**AS 为 0 是有意义的实测值**（本站 2026-08-21 就是 0），
     // 而 0 是 falsy，会被这个写法悄悄变成「没数据」。null 和 0 在这里含义相反。
-    authorityScore: toNum(pick(lines, 'Authority Score', /^\d+$/)),
+    authorityScore: toNum(pick(lines, 'Authority Score', /^\d+$/) ?? pick(lines, '权威分数', /^\d+$/)),
     // 这一句是实测出来的强信号：全站一条 follow 反链都没有时，Semrush 直接这么写。
     // 它比 AS=0 更明确——AS 0 也可能只是数据太新。
     noFollowBacklinks: lines.some((l) => /找不到\s*Follow\s*反向链接|No follow backlinks/i.test(l)),
@@ -1321,9 +1323,30 @@ function parseKeywordOverview(lines) {
 function parsePages(lines) {
   const rows = [];
   for (let i = 0; i < lines.length; i++) {
-    if (!/^https?:\/\//i.test(lines[i]) && !/^[a-z0-9-]+(\.[a-z0-9-]+)+\//i.test(lines[i])) continue;
-    const fields = lines.slice(i + 1, i + 10).filter((line) => line !== 'Generate SEO Brief').slice(0, 8);
-    if (fields.length === 8) rows.push({ url: lines[i], fields });
+    if (!DEFAULT_RECORD_LINE(lines[i])) continue;
+    const fields = [];
+    for (const cell of lines.slice(i + 1, i + 10)) {
+      if (DEFAULT_RECORD_LINE(cell)) break;
+      if (/^(?:Generate SEO Brief|生成 SEO 概要)$/i.test(cell)) continue;
+      fields.push(cell);
+      if (fields.length === 8) break;
+    }
+    if (fields.length < 7 || !fields.slice(0, 6).every((cell) =>
+      NUM.test(cell.replace(/^(?:[+−-]|<\s*)|%$/g, '')) || NO_VALUE.test(cell))) continue;
+    const [traffic, change, percent, keywords, prompts, domains, keyword, intent] = fields;
+    const changeMagnitude = parseCompact(change.replace(/^[+−-]/, ''));
+    rows.push({
+      url: lines[i],
+      traffic: parseCompact(traffic),
+      trafficChange: changeMagnitude === null ? null : (/^[-−]/.test(change) ? -changeMagnitude : changeMagnitude),
+      trafficPercent: NO_VALUE.test(percent) ? null : percent,
+      keywords: parseCompact(keywords),
+      llmPrompts: parseCompact(prompts),
+      referringDomains: parseCompact(domains),
+      topKeyword: NO_VALUE.test(keyword) ? null : keyword,
+      intent: /^[ICNT](?:[ ,/]+[ICNT])*$/i.test(intent ?? '') ? intent : null,
+      fields,
+    });
   }
   return { rows, rowsVisible: rows.length };
 }
@@ -1516,9 +1539,22 @@ if (flags['self-test']) {
   }
   const parsed = parsePages([
     'URL', '流量', '流量变化', '流量 (%)', '关键词', '大型语言模型提示', '引荐域名', '主要关键词', '意图', 'Sortable',
-    'example.com/page-a', 'Generate SEO Brief', '12', '+3', '40', '8', '0', '2', 'alpha', 'I',
+    'example.com/page-a', '生成 SEO 概要', '12', '+3', '40', '8', '0', '2', 'alpha', 'I',
     'example.com/page-b', 'Generate SEO Brief', '5', '-1', '20', '3', '0', '1', 'beta', 'C',
   ]);
+  const [pageA, pageB] = parsed.rows;
+  if (pageA?.traffic !== 12 || pageA.trafficChange !== 3 || pageA.trafficPercent !== '40'
+      || pageA.keywords !== 8 || pageA.topKeyword !== 'alpha' || pageA.intent !== 'I'
+      || pageB?.trafficChange !== -1 || pageB.topKeyword !== 'beta') {
+    throw new Error('organic-pages named columns regression');
+  }
+  const overview = parseOrganicOverview(['关键词', '23', '流量', '2', '流量成本', 'US$0.0']);
+  const backlinks = parseBacklinks(['引荐域名', '475', '反向链接', '2,650', '每月访问量', '3.2万', 'Authority Score', '0']);
+  if (overview.organicKeywords !== 23 || overview.organicTraffic !== 2 || overview.trafficCost !== 'US$0.0'
+      || backlinks.referringDomains !== 475 || backlinks.backlinks !== 2650
+      || backlinks.monthlyVisits !== 32000 || backlinks.authorityScore !== 0) {
+    throw new Error('overview rollup metrics regression');
+  }
   const coverage = reportCoverage('organic-pages', [
     '所有页面\n2\nexample.com/page-a\nGenerate SEO Brief\n12\n+3\n40\n8\n0\n2\nalpha\nI\nexample.com/page-b\nGenerate SEO Brief\n5\n-1\n20\n3\n0\n1\nbeta\nC',
   ], parsed.rows.length);
@@ -1989,8 +2025,10 @@ try {
   // 要跨域聚合，调用方把多份 JSON 输出的 { target, rows } 拼进同一个数组再调用它。
   // 对没有 referringDomain 字段的报告（比如 keyword-magic）这里安全地什么都不做，
   // 聚合结果是空数组。
-  const rollup = flags.rollup && Array.isArray(parsed.rows) && parsed.rows.length
-    ? buildRollup([{ target, rows: parsed.rows }]) : null;
+  const rollup = ['organic-overview', 'backlinks-overview'].includes(name)
+    ? parsed
+    : flags.rollup && Array.isArray(parsed.rows) && parsed.rows.length
+      ? buildRollup([{ target, rows: parsed.rows }]) : null;
 
   const coverage = spec.paginated ? reportCoverage(name, rawPages, (parsed.rows || []).length, spec) : null;
   if (coverage && !coverage.parserAligned) {
@@ -2022,6 +2060,7 @@ try {
   }
 
   const scopeEvidence = needsCountryDb ? await readScopeEvidence() : null;
+  const empty = looksEmpty(parsed) && EMPTY_STATE_RENDERED.test(cap.bodyText) && !QUOTA_BLOCKED.test(cap.bodyText);
   output = {
     version: 1,
     source: 'Semrush via authenticated Tools Share browser session',
@@ -2037,7 +2076,9 @@ try {
     db: db || null,
     scope,
     scopeEvidence,
-    status,
+    status: empty ? 'empty' : status,
+    dateRequested: dateSuffix ? flags.date : null,
+    dateActual: cap.bodyText.match(/(?:^|\n)\s*(?:日期|Date)\s*[:：]\s*\n([^\n]+)/i)?.[1]?.trim() ?? null,
     completenessBlockers: completenessBlockers.length ? completenessBlockers : null,
     // status:'complete' 时 pagesCaptured===pagesTotal（不分页的报表 pagesTotal 是 null）；
     // 'partial-by-design' 时明确是用户没传 --all-pages，不是抓漏；'unverified' 时随便哪个
@@ -2096,18 +2137,15 @@ try {
     automationWindow: automationWindowOutput(error?.automationWindow),
   };
 } finally {
-  await launched?.releaseBrowserLocks?.();
+  try {
+    if (launched && flags.close) await launched.closeBrowserSession();
+  } catch {
+    output.warnings = ['session_close_unverified'];
+  } finally {
+    await launched?.releaseBrowserLocks();
+  }
 }
 
-if (typeof flags.out === 'string') await writeFile(flags.out, `${JSON.stringify(output, null, 2)}\n`, 'utf8');
-printJson(output);
-// unavailable = never got the data at all → exit 1.
-// unverified = got data but a completeness signal (page-count-unverifiable/pagination/
-// parser-gap/virtual-scroll/total-unverified) says it may not be the full picture,
-// for reasons OTHER than the caller's own choice not to page through → exit 3, so a
-// script can tell "nothing" from "something, but don't trust it as complete" apart.
-// partial-by-design (no --all-pages, and nothing else looks wrong within what WAS
-// captured) is exactly what a caller who didn't ask for --all-pages gets by asking for
-// it — that is success, not a defect, so it exits 0 like 'complete' does.
-if (output.status === 'unavailable') process.exitCode = 1;
-else if (output.status === 'unverified') process.exitCode = 3;
+process.exitCode = await emitPanelReport(output, 'semrush', {
+  format, out: typeof flags.out === 'string' ? flags.out : null, evidenceDir,
+});

@@ -61,6 +61,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * 仍会共用同一张会话票，同时撞同一上游。用 mkdir 的原子性做跨进程单实例锁，避免
  * 两个脚本同时消耗同一个账号；锁文件只记 PID，不读取、更不落盘令牌。
  */
+function toolsShareLockPath(key, lockRoot) {
+  return join(lockRoot, `${userInfo().username}-tools-share-${key}.lock`);
+}
+
 export async function acquireToolsShareLock(toolKey, {
   timeoutMs = 10 * 60_000,
   pollMs = 500,
@@ -68,7 +72,7 @@ export async function acquireToolsShareLock(toolKey, {
 } = {}) {
   const key = String(toolKey || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
   if (!key) throw new Error('A tool key is required for the Tools Share lock.');
-  const path = join(lockRoot, `${userInfo().username}-tools-share-${key}.lock`);
+  const path = toolsShareLockPath(key, lockRoot);
   const deadline = Date.now() + timeoutMs;
   while (true) {
     try {
@@ -101,10 +105,24 @@ export async function acquireToolsShareLock(toolKey, {
   }
 }
 
+const toolsShareLockKeys = (session, tool) => ['opencli-session-' + session, tool];
+
+async function snapshotParentHoldsLocks(session, tool, lockRoot = tmpdir()) {
+  const parent = process.env.BACKLINK_SNAPSHOT_LOCK_PID;
+  if (!parent) return false;
+  if (Number(parent) !== process.ppid) throw new Error('Snapshot lock parent does not match the report process parent.');
+  for (const key of toolsShareLockKeys(session, tool)) {
+    const ownerFile = join(toolsShareLockPath(key, lockRoot), 'owner.json');
+    const owner = await readFile(ownerFile, 'utf8').then(JSON.parse).catch(() => null);
+    if (owner?.pid !== process.ppid) throw new Error('Snapshot parent does not hold the required Tools Share locks.');
+  }
+  return true;
+}
+
 export async function acquireToolsShareBrowserLocks(session, tool, options = {}) {
   const locks = [];
   try {
-    for (const key of ['opencli-session-' + session, tool]) {
+    for (const key of toolsShareLockKeys(session, tool)) {
       locks.push(await acquireToolsShareLock(key, { timeoutMs: options.timeoutMs ?? 10 * 60_000, lockRoot: options.lockRoot }));
     }
   } catch (error) {
@@ -127,7 +145,7 @@ export async function acquireToolsShareBrowserLocks(session, tool, options = {})
       process.removeListener('exit', onExit);
       await Promise.all(locks.reverse().map((lock) => lock.release()));
     },
-    keys: ['opencli-session-' + session, tool],
+    keys: toolsShareLockKeys(session, tool),
   };
 }
 
@@ -579,7 +597,8 @@ export async function launchTool(options, { browser = opencli, pause = sleep, no
   // 收敛放在这里而不是每个脚本里：这是 11 个调用方唯一都要经过的地方，
   // 逐个脚本改的话，第一个忘记的人就把 19 个标签页带回来了。
   const session = toolSession(toolKey, options);
-  const locks = await acquireToolsShareBrowserLocks(session, toolKey, { lockRoot });
+  const parentHoldsLocks = await snapshotParentHoldsLocks(session, toolKey, lockRoot);
+  const locks = parentHoldsLocks ? null : await acquireToolsShareBrowserLocks(session, toolKey, { lockRoot });
   let automationWindow = null;
   let env = buildToolLaunchEnv(options.window);
   const closeSession = async () => {
@@ -629,7 +648,7 @@ export async function launchTool(options, { browser = opencli, pause = sleep, no
     const launched = await launchToolInner({ ...options, window, session, opencliEnv }, { browser, closeSession, pause, now });
     // 启动流程可能 close + 重开标签页（会话焊死 / hidden 复用），新标签页在 isolated 窗口里默认不是活动标签。
     if (automationWindow) await automationWindow.ensureVisible('after-launch');
-    return { ...launched, session, automationWindow, releaseBrowserLocks: locks.release };
+    return { ...launched, session, automationWindow, closeBrowserSession: closeSession, releaseBrowserLocks: locks?.release };
   } catch (error) {
     try {
       if (automationWindow) env = buildToolLaunchEnv(automationWindow.windowMode, automationWindow.opencliEnv);
@@ -639,7 +658,7 @@ export async function launchTool(options, { browser = opencli, pause = sleep, no
       else console.error(cleanupError.message);
     } finally {
       try {
-        await locks.release();
+        await locks?.release();
       } catch {
         const message = 'Tools Share browser lock release failed.';
         if (error instanceof Error) error.message += ` ${message}`;

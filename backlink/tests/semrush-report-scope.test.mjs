@@ -85,7 +85,7 @@ test('scope + scopeEvidence are emitted on both the success and the failure outp
   assert.match(source, /report: name, target, db: db \|\| null, scope, scopeEvidence, session,/);
 });
 
-// --- Exercise the exit(2) guard offline, with process.exit stubbed to record
+// --- Exercise the exit(1) guard offline, with process.exit stubbed to record
 // instead of actually exiting the test runner. ---
 const guardStart = source.indexOf("if (!flags['self-test'] && needsCountryDb && !dbGiven) {");
 const guardEnd = source.indexOf('\n}\n', guardStart) + 2;
@@ -107,9 +107,9 @@ function runGuard({ selfTest, needsCountryDb, dbGiven, name }) {
   return calls;
 }
 
-test('missing --db on a country-scoped report exits 2 with an explanatory message', () => {
+test('missing --db on a country-scoped report exits 1 with an explanatory message', () => {
   const calls = runGuard({ selfTest: false, needsCountryDb: true, dbGiven: false, name: 'organic-overview' });
-  assert.deepEqual(calls.exits, [2]);
+  assert.deepEqual(calls.exits, [1]);
   assert.match(calls.errors[0], /organic-overview/);
   assert.match(calls.errors[0], /没有全球选项/);
   assert.match(calls.errors[0], /不可预测/);
@@ -293,12 +293,9 @@ test('reportCoverage: non-crossPageTotal report with no parseable headline IS fl
 test('production wires reportCoverage/pagination through assessCompleteness, not straight into output', () => {
   assert.match(source, /const \{ status, completenessBlockers, pagesCaptured, pagesTotal \} = assessCompleteness\(\{/);
   assert.match(source, /pageCountUnverifiable: Boolean\(spec\.paginated\) && Boolean\(pageInfo\.unverifiable\),/);
-  assert.match(source, /status,\s*\n\s*completenessBlockers: completenessBlockers\.length \? completenessBlockers : null,/);
+  assert.match(source, /completenessBlockers: completenessBlockers\.length \? completenessBlockers : null,/);
   assert.match(source, /pagesCaptured, pagesTotal,/);
-  assert.match(source, /else if \(output\.status === 'unverified'\) process\.exitCode = 3;/);
-  // partial-by-design must exit like complete (0), not join unavailable/unverified's
-  // non-zero exits — it is the caller's own choice (no --all-pages), not a defect.
-  assert.doesNotMatch(source, /'partial-by-design'\) process\.exitCode/);
+  assert.match(source, /process\.exitCode = await emitPanelReport\(output, 'semrush',/);
 });
 
 test('assessCompleteness: non-paginated report with clean coverage is complete', () => {
