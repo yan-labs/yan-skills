@@ -45,7 +45,8 @@ def main():
             ('password', 'password'), ('PASSWD', 'passwd'), ('SeCrEt', 'secret'),
             ('TOKEN', 'token'), ('apiKey', 'api-key'), ('aCCESSkEY', 'accesskey'),
             ('privateKey', 'private-key'), ('redis-password', 'password'),
-            ('cfg:dbPassword', 'password')):
+            ('cfg:dbPassword', 'password'), ('dbPaSSword', 'password'),
+            ('redis-pAsSwOrD', 'password'), ('auth:token', 'token')):
         prefix = f'<server><{key} label="before > after">'
         suffix = f'</{key}><id>visible</id></server>'
         expected = prefix + f'&lt;redacted:{kind}&gt;' + suffix
@@ -63,6 +64,25 @@ def main():
     both = '<password>' + secret + '</password><token>' + secret + '</token>'
     check(run(both).stdout == '<password>&lt;redacted:password&gt;</password>'
           '<token>&lt;redacted:token&gt;</token>', 'adjacent XML elements masked independently')
+    for ordinary in ('<doc><!-- <password> --><id>visible</id></doc>',
+                     '<doc><![CDATA[<token>]]><id>visible</id></doc>',
+                     '<doc><passwordPolicy>visible</passwordPolicy><tokenCount>3</tokenCount></doc>'):
+        check(run(ordinary).stdout == ordinary, 'XML non-elements and unrelated names preserved')
+    password_mask = '&lt;redacted:password&gt;'
+    token_mask = '&lt;redacted:token&gt;'
+    for body in ('<!-- </password> -->', '<?example </password> ?>', '<![CDATA[</password>]]>'):
+        xml = '<password>' + body + secret + '</password><id>visible</id>'
+        check(run(xml).stdout == '<password>' + password_mask + '</password><id>visible</id>',
+              'XML literal close tag cannot expose the remaining value')
+    xml = '<token><token>' + secret + '</token>' + secret + '</token><id>visible</id>'
+    check(run(xml).stdout == xml.replace(secret, token_mask), 'XML nested same-name tags remain balanced')
+    xml = '<password><value>' + secret + '</value></password\n  ><id>visible</id>'
+    check(run(xml).stdout == xml.replace(secret, password_mask), 'XML nested value and multiline close')
+    xml = '<credentials><username>visible</username><password>' + secret + '</password></credentials>'
+    check(run(xml).stdout == xml.replace(secret, password_mask), 'XML credential fields masked independently')
+    xml = '<auth:token>' + secret + '</auth:token> password=' + secret
+    check(run(xml).stdout == '<auth:token>' + token_mask + '</auth:token> password=<redacted:password>',
+          'XML namespace does not consume an adjacent assignment')
     with tempfile.TemporaryDirectory() as temp:
         settings = Path(temp) / 'settings.xml'
         settings.write_text('<password>\n  ' + secret + '\n</password>\n')
