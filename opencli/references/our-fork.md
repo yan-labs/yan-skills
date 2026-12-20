@@ -16,6 +16,7 @@
 
 | 日期 | 上游范围 | fork 版本 | 取舍 |
 |---|---|---|---|
+| 待合入 | fork main `8ad3b75e` 后的[任务组改动](https://github.com/yan-labs/OpenCLI/pull/7) | CLI 2.0.3-yan.1 / 扩展 1.7.3 | 按任务和 Chrome 身份管理专用窗口，关闭任务时回收空窗，保留 Stage Manager 铺放 |
 | 2026-12-01 | fork main `8ad3b75e` | CLI 2.0.3-custom.1 / 扩展 1.7.2 | 修复 `dedicated` 窗口在 macOS 台前调度（Stage Manager）下被误判遮挡的问题；扩展兼容范围 `>=1.7.0` |
 | 2026-11-22 | v2.0.3，合并提交 `b2d2903a` | CLI 2.0.3-custom.1 / 扩展 1.7.1 | 沿用上游 2.0 命令、JSON 信封输出与桥接协议，移植专用窗口（`--window dedicated`）、自动铺放、保活（`--keep-alive`）、租约列表（`browser sessions`）和会话名守卫；标准写法改为 `opencli browser --session <name> [--window dedicated] <command>`（裸 `opencli browser <session> <subcmd>` 暂留兼容改写，但带 `--window` 前置选项或重名时会报 `unknown command`）。随上游移除 1.x 的 `browser cleanup` / `batch` / `window` / `viewport` / `clipboard`、`daemon logs`、`--idle-timeout`、`--window isolated|active`、`--window-slot|bounds|display`、`frames --debug`、`eval --context` |
 | 2026-09-25 | v1.8.8 之后 50 个提交（到 `24136945`），合并提交 `931b0cb9`，已推 `fork/main` | CLI 1.11.0 / 扩展 1.3.0 | 保留专用窗口、窗口池、TTL 回收、关窗命令、`daemon logs`；随上游移除 `opencli external`（CLI hub）与站点 sitemap；新增 `OPENCLI_SITE_SESSION`、gmail/dribbble 等 adapter |

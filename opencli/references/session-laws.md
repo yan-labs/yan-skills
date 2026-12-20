@@ -7,7 +7,7 @@ SKILL.md 里只有法律本身，这里是支撑它们的实测数据、边界�
 ## 目录
 
 - [法律 1 —— 一个会话一个标签页](#law-1)
-- [法律 2 —— 会话内的多标签页 API 是坏的](#law-2)
+- [法律 2 —— 在同组开第二页时使用新会话](#law-2)
 - [法律 3 —— 绝不硬编码会话名](#law-3)
 - [法律 4 —— 开工前先把 handle 全部拿到](#law-4)
 - [后台模式不是无头模式](#background)
@@ -47,34 +47,23 @@ daemon 排成一队，站点那边永远只看到一个标签页在一页页地�
 法律 1 防的是「读到别人的页面」。共用名字之所以在这里仍然安全，是因为配额站上
 一次访问被要求打包成**一个 batch**（`openAndExtract`），而混合 batch 含写就整批
 按写处理——整包是原子的，中途没人插得进来。所以这不是违反法律 1，是用它的
-锁语义换串行。规则表在 SKILL.md 的「配额站：法律 1 的唯一例外」。
+锁语义换串行。操作要求见 SKILL.md 的「配额站例外」。
 
 反例（这就是它要防的事）：2026-08-28 一次扇出让 19 个 `tm-*` 会话同时压在
 同一个 Semrush 报表上，因为扇出的单位是 agent，而资源是页面。
 
-2026-08-19 实测（按 2.0 写法重写）：
+**每页使用独立会话名。** 用同一个任务组打开两页，再导航第一张页，第二张页的内容保持独立。
 
 ```bash
-opencli browser --session isoA --window dedicated open https://example.com/
-opencli browser --session isoB --window dedicated open https://example.org/
-opencli browser --session isoA --window dedicated open https://example.net/
-# isoA -> https://example.net/    isoB -> https://example.org/
-```
-
-`isoB` 完全没有被 `isoA` 的第二次导航影响，两边的 `tab list` 也互相看不见。
-
-2026-08-21 在三个并发 agent 下复测——这才是真正要紧的场景。
-三个 agent 各拿一个独立会话名，**跨 agent 抢占 0 次**（4 轮 × 3 个页面）。
-三个 agent 共用名字 `work`，抢占次数分别是 3、12、2，其中一个**每一次读都读错**。
-
-**所以 N 个页面需要 N 个会话名。** 这是本文件里最吃重的一条，
-而且它和大多数人带着的直觉是反的。
-
-```bash
-# 正确：三个页面，三个名字
-opencli browser --session recon-sw-notion --window dedicated open "https://..."
-opencli browser --session recon-sw-figma  --window dedicated open "https://..."
-opencli browser --session recon-sem-rival --window dedicated open "https://..."
+export OPENCLI_PROFILE=company
+export OPENCLI_GROUP=company-session-check-$(uuidgen)
+opencli browser group open "$OPENCLI_GROUP"
+opencli browser --session isoA open https://example.com/
+opencli browser --session isoB tab new https://example.org/
+opencli browser --session isoA open https://example.net/
+opencli browser --session isoB close
+opencli browser --session isoA close
+opencli browser group close "$OPENCLI_GROUP"
 ```
 
 ### 法律 1 保护的是标签页身份，不是站点的服务端状态
@@ -103,38 +92,9 @@ opencli browser --session recon-sem-rival --window dedicated open "https://..."
 ---
 
 <a id="law-2"></a>
-## 法律 2 —— 会话内的多标签页 API 是坏的
+## 法律 2 —— 在同组开第二页时使用新会话
 
-不要用 `tab new`、`tab select`、`open --tab` 在一个会话名下面攥住好几个页面。
-三个都会失败，而且每一个都是**静默**失败——命令报成功，下一次读回来的是错误的页面。
-
-2026-08-21 在 opencli 1.8.6 上实测：
-
-| 调用 | 文档里的意图 | 实际行为 |
-|---|---|---|
-| `tab new <url>` | 开一个标签页并返回 id | 确实开了也返回了 id，但会话之后**只跟踪它最新的那个标签页**，更早的 id 从 `tab list` 里消失 |
-| `tab select <id>` | 让后续调用都作用在那个标签页上 | 返回 `{"selected": ...}` 成功，**对读取没有任何影响** |
-| `open <url> --tab <id>` | 导航那个标签页 | 反而**新开一个标签页**，被指名的那个原封不动 |
-| `get url` | 读当前页面 | **`get` 根本不接受 `--tab`**，它总是读全局活动标签页 |
-
-`--tab` 被 `open`、`state`、`extract`、`find`、`click` 接受，被 `get` 和 `tab` 拒绝。
-一次运行如果在一个会话里攥着好几个页面、又用 `get url` 确认自己在哪，
-它没有任何办法是对的。
-
-**不要过度矫正。** 在法律 1 之下一个会话只有一个页面，没有什么需要消歧，
-**普通的 `get url` 是安全的**——它是最简单的确认读取。三个独立测试者都点名这一段
-最容易被误读，其中一个差点为了遵守一条根本不适用的规则，
-把 `--tab` id 一路穿过整个任务。
-
-只有当你**确实**在一个会话里有好几个页面时才用 `state --tab <id>`，
-而法律 1 说你不该走到那一步。
-
-一次三 agent 运行的可观测损害：用户的 Chrome 从 11 个标签页涨到 30 个，全是孤儿，
-CLI 一个都寻址不到。事后重建显示：`tab new` 创建的三个标签页从未被导航过，
-`open --tab` 又凭空变出三个，会话最后只认得其中一个。
-
-`state` 默认走 `--source ax`（无障碍树快照：紧凑的 `[N]role "name"` 格式，
-比完整 DOM 省很多 token）。需要完整 DOM 树时显式传 `--source dom`。
+一个会话名对应一张标签。新页使用另一个会话名，继续使用当前身份和任务组。`tab select` 只选当前会话拥有的页。页面自己打开的子页由原任务组跟踪，任务结束时一并检查。
 
 ---
 
@@ -194,22 +154,16 @@ CLAUDE_CODE_HOST_SESSION_ID=local_55a8...  整个应用共享
 `recon-pricing-<后缀>` 胜过 `s1`。会话名是唯一存在的标识符，
 一个唯一但无意义的名字仍然回答不了「这是谁的标签页」。
 
-**每个会话一个 Chrome 标签页组，组名就是会话名**（我们的 fork 扩展）：
-`opencli browser --session recon-pricing …` 的标签页在 `OpenCLI: recon-pricing` 组里。adapter 会话也分组，
-运行时起的 `site:<x>` / `site:<x>:<uuid>` 显示为 `OpenCLI: <x>`（`opencli reddit …` → `OpenCLI: reddit`）。
-同一会话 `tab new` 出来的标签页进同一个组，别的会话永远不会被并进来。
-
-**用法：一个任务 = 一个会话 = 一个组。** 人看标签栏就知道哪一组是哪件事的，
-收工 `close` 整组一起消失。2.0 的 `opencli browser sessions` 直接返回 JSON 信封 `{"ok":true,"data":[{"session","surface","windowId","dedicated","keepAlive"}]}`（不接受 `-f json`），不用去浏览器里数。
-跑 Chrome Web Store 的官方扩展则没有这些能力——需要我们的扩展。
+任务组绑定一个 Chrome 身份。开页前先用 `opencli profile list` 确认别名或 contextId，把身份写入组名，设置 `OPENCLI_PROFILE` 和 `OPENCLI_GROUP`，再运行 `group open`。同组的浏览器命令和 adapter 沿用这两个环境变量。跨身份任务分别建组。
 
 ### 收工要还租约
 
 ```bash
-opencli browser --session <name> close
+opencli browser --session "$S" close
+opencli browser group close "$OPENCLI_GROUP"
 ```
 
-留着不关的会话，在用户的 Chrome 里看起来和别人正在做的活儿一模一样。
+关组返回 `group_has_tabs` 时，用返回的会话名或 Chrome 标签 ID 关闭剩余页面，再重试关组。持久 adapter 会话用 `close --surface adapter`。用 `browser sessions` 核对各身份的租约。
 
 ---
 
@@ -305,13 +259,7 @@ adapter 命令（`opencli <site> <cmd>`）的会话名不是你起的，是运�
 | `ephemeral`（默认） | `site:<x>:<uuid>`，每次一个新的 | 新开一个标签页，按 COOKIE 策略**先导航到站点根**再跑命令，结束后关掉（`--keep-tab true` 则留到 30s idle） |
 | `persistent` | `site:<x>`，固定 | 复用同一个标签页；**已在该域内就跳过站点根的预导航**（命令自己指定的路径仍会去），直接跑 |
 
-对同一站点连着调十次默认模式，用户看到的是标签栏里一个接一个冒出来又消失、
-每个都先刷一遍首页的标签页——像「一直在刷新首页」。**批量调用同一站点一律加
-`--site-session persistent`**：一个标签页、一个 `OpenCLI: <x>` 组、不重复导航。
-
-持久标签页**按设计保留**，不随命令结束关闭。`opencli browser --session site:<x> close` 关不掉它——
-那条关的是 browser surface 下同名的租约，adapter surface 的 `site:<x>` 是另一把钥匙
-（租约键 = surface + 会话名）。它留到用户自己关标签页，或重启守护进程后失效。
+同站点批量调用可用 `--site-session persistent` 复用任务组内的一张标签。查看 `browser sessions` 获取 adapter 的会话名，任务结束用 `opencli browser --session <name> close --surface adapter` 归还租约，再关闭任务组。
 
 ---
 
@@ -351,7 +299,7 @@ opencli browser sessions
 `opencli browser sessions` 列出当前全部活跃租约。**排查时先跑它**——
 它会直接告诉你有没有别人的名字在里面。
 
-2.0 CLI 已移除 1.x 的全量清理命令 `opencli browser cleanup`。并行扇出时，每个 agent 必须在 `finally` 里 `opencli browser --session <name> close` 释放自己的会话；父级收尾用 `opencli-core.mjs` 的 `reconcileSessions(before, { prefix })` 做差集回收，只关自己这一批，绝不碰兄弟 agent 的会话。
+2.0 CLI 已移除 1.x 的全量清理命令 `opencli browser cleanup`。并行扇出时，每个 agent 必须在 `finally` 里释放自己各会话，再关闭任务组；父级收尾用 `opencli-core.mjs` 的 `reconcileSessions(before, { prefix })` 做差集回收，只关自己这一批，绝不碰兄弟 agent 的会话。
 
 **如果 `eval` 返回的是一个你没有导航过去的页面，几乎总是成因 1 或 2。**
 导航报成功、紧接着读到别人的 document，就是这个签名。
