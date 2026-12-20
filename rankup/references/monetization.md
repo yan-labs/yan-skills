@@ -2,7 +2,7 @@
 
 段 7 的入口。本文件只回答「这个站该怎么收钱、接哪条通道、什么时候回头开下一棵树」，
 只写路由与确认项，不写实现——实现分别在 [`integrations.md`](integrations.md)、
-`stripe-best-practices` Skill 和经验库里，本文只指过去。
+经验库里，本文只指过去。
 
 ## 目录
 
@@ -41,7 +41,7 @@
 
 ## 一、Stripe
 
-路由到 [`integrations.md`](integrations.md)「Stripe 路由」与 `stripe-best-practices` Skill，本文不复制。
+路由到 [`integrations.md`](integrations.md)「Stripe 路由」，本文不复制。
 只补一条定位：**Stripe 是默认主通道**，多产品用子账户隔离
 （[`experiences/webcafe-topics.md`](experiences/webcafe-topics.md) 八·一），本地币展示的决策树在
 [`seo-growth.md`](seo-growth.md) 五 2026-07-17 Stripe 那条。

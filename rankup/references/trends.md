@@ -97,7 +97,7 @@ python3 $GT hot --region JP --limit 10                  # 每日热搜（走 ope
 
 ### W2 · 模糊词 → 词簇测量表
 
-1. **多角度扩词**：按痛点/对比/场景/问句四方向扩词（可借 `marketing-psychology` / `marketing-ideas` / `ai-seo`，不可用则自己扩）。
+1. **多角度扩词**：按痛点/对比/场景/问句四方向扩词（可借 `marketing-ideas` / `ai-seo`，不可用则自己扩）。
 2. **Trends 测量**：`compare` 测相对量级与趋势、`related` 补变体、`region` 找市场，不按旧量档或衰退筛掉候选。
 3. **移交验证**：AI 问法见 [seo-geo.md](seo-geo.md#geo-反推测试ai-需求验证流程)，逐问法 Google 见 [seo-serp.md](seo-serp.md#逐问法-google-读法)，测量表（词簇 / 国家语言 / 窗口日期 / 趋势 / r 与相对量级 / 面板月量 / 校准区间 / 缺测说明 / GT 卡指针）移交 [entry.md](playbooks/entry.md#2--产出)。
 

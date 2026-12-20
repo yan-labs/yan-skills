@@ -290,7 +290,7 @@ E 组依赖 A/B/D 的事实，先完成这些取数再综合判读。开放 API 
 | F · 市场规模 | [`demand-sources/validation-chain.md`](../demand-sources/validation-chain.md) 十·五（能排上去 ≠ 能赚钱）与 [②·六·四](../demand-sources/validation-chain.md#②六四-semrush-的自然流量什么时候不能信先看它的词库分布再决定信不信总数)（模型流量什么时候高估 4–13 倍）；[`webcafe-experiences.md`](../experiences/webcafe-experiences.md) 十六·五「地理范围 / 面板页面 / 口径定义」三步 | 把 Semrush 的自然流量和 Similarweb 的总访问量相减或相除；把采集失败读成「这个市场没人」 |
 | G · 接入与记忆 | [`discipline.md`](../discipline.md) 十「接入看板与线上实测口径」的平台表 | 采信清单里已有的 ✅ 而没做线上实测 |
 
-**要不要加载某个兄弟 Skill**（`ai-seo` / `seo-geo` / `keyword-research` / `deep-research` …），
+**要不要加载某个兄弟 Skill**（`ai-seo` / `seo-geo` / `keyword-research` …），
 判据统一看 [`../skill-ecosystem.md`](../skill-ecosystem.md)——**加载有成本，默认答案是不加载**，
 本 playbook 的 C3 / C4 是已判过「值得接」的入口；D5 页面规划用本仓库唯一源。
 

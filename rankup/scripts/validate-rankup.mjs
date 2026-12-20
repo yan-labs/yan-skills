@@ -273,11 +273,9 @@ const requiredContent = {
     "pnpm dlx shadcn@latest init --preset b1D0eCA4 --template start --monorepo --rtl --pointer",
     "npm i -g cf",
     "npx skills add $SKILLS_SOURCE --skill cf-cli -g -y",
-    "npx skills add cloudflare/skills --skill wrangler -g -y",
     "wrangler types",
   ],
   "references/integrations.md": [
-    "npx skills add stripe/ai --skill stripe-best-practices -g -y",
     "npx skills add vercel-labs/skills --skill find-skills -g -y",
     "npx skills add $SKILLS_SOURCE -g --all",
     "npx skills add $SKILLS_SOURCE --skill backlink -g -y",

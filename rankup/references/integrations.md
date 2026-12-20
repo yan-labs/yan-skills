@@ -33,15 +33,6 @@ npx skills update rankup -g -y
 # 外链执行、外链分析，以及登录态后台批量取数（三者已合并为一个 Skill）
 npx skills add $SKILLS_SOURCE --skill backlink -g -y
 
-# Cloudflare 资源、绑定、迁移、密钥和部署
-npx skills add cloudflare/skills --skill wrangler -g -y
-
-# Cloudflare Workers 代码与运行时最佳实践
-npx skills add cloudflare/skills --skill workers-best-practices -g -y
-
-# Stripe 支付与计费集成规范
-npx skills add stripe/ai --skill stripe-best-practices -g -y
-
 # 搜索尚未覆盖的专项能力
 npx skills add vercel-labs/skills --skill find-skills -g -y
 ```
@@ -54,9 +45,8 @@ npx skills add vercel-labs/skills --skill find-skills -g -y
 
 | 需求 | 使用的 Skill | 使用时机 | 写回 `.rankup/` |
 |---|---|---|---|
-| Cloudflare 登录、资源查询、bindings、D1 migrations、R2、Worker Secrets、日志 tail、发布与回滚 | `wrangler` | 任何 Cloudflare 控制面或 CLI 操作 | `infrastructure.md`、`secrets.md` 元数据、`releases.md`、日志 |
-| Worker 代码、运行时 API、资源限制、性能、安全和代码审查 | `workers-best-practices` | 编写或审查 Worker、SSR 服务端和 bindings 使用方式 | `architecture.md`、`audit.md`、决策 |
-| 支付、订阅、Checkout、Billing、Webhook 或 Stripe 数据模型 | `stripe-best-practices` | 仅当支付或计费明确进入任务范围 | `integrations.md`、`secrets.md` 元数据、`releases.md` |
+| Cloudflare 登录、资源查询、bindings、D1 migrations、R2、Worker Secrets、日志 tail、发布与回滚 | `cf-cli`（现有项目照常用 `wrangler` 命令，流程见 [`cloudflare-stack.md`](cloudflare-stack.md)） | 任何 Cloudflare 控制面或 CLI 操作 | `infrastructure.md`、`secrets.md` 元数据、`releases.md`、日志 |
+| 支付、订阅、Checkout、Billing、Webhook 或 Stripe 数据模型 | 本文「Stripe 路由」+ [`monetization.md`](monetization.md) 一 | 仅当支付或计费明确进入任务范围 | `integrations.md`、`secrets.md` 元数据、`releases.md` |
 | PayPal Checkout / Subscriptions、与 Stripe 并存的对账 | 本文「PayPal 路由」+ [`monetization.md`](monetization.md) 二 | Stripe 主通道接通之后，作为关户备份 | `integrations.md`、`secrets.md` 元数据 |
 | 趋势方向、关键词热度、区域或时间变化证据 | 本 Skill 的 [`trends.md`](trends.md) 加 `scripts/gt.py` | 机会调研、内容选题和关键词复核 | `keywords.md`、`baseline.md`、实验 |
 | 外链盘点、质量评估、差距和风险 | `backlink`（`references/link-quality-rubric.md`） | 任何外链执行之前，以及周期性复查时 | `audit.md`、`baseline.md`、计划 |
@@ -118,11 +108,9 @@ node <rankup-skill-dir>/scripts/google-oauth-client.mjs \
 5. 部署后验证真实 SSR HTML、API、bindings、上传、认证和适用的回调路径。
 6. 将非敏感资源标识、验证结果和回滚点写回项目记忆。
 
-`workers-best-practices` 与 `wrangler` 可以同时使用：前者约束代码和运行时设计，后者负责 CLI、账户资源和部署操作。
-
 ## Stripe 路由
 
-只有用户的产品范围明确包含支付或计费时，才安装或调用 `stripe-best-practices`。执行前确认：
+只有用户的产品范围明确包含支付或计费时才接 Stripe。执行前确认：
 
 - 测试模式还是生产模式；
 - 一次性支付、订阅或其他计费模型；

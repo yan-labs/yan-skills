@@ -51,8 +51,6 @@
 ```bash
 npm i -g cf
 npx skills add $SKILLS_SOURCE --skill cf-cli -g -y
-npx skills add cloudflare/skills --skill wrangler -g -y
-npx skills add cloudflare/skills --skill workers-best-practices -g -y
 ```
 
 **Binding 变更顺序**：建/核目标环境资源 → 在对应环境声明 binding → 每次变更后跑 `wrangler types`（不手改生成类型）→ 类型检查与测试 → preview/staging 实测读写（防指错生产）→ 生产低风险验证。

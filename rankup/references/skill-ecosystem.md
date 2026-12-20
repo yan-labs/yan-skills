@@ -33,13 +33,13 @@
 | 「怎么被 AI 引用」→ 问的是**这篇文章要写成什么形状** | **`/ai-seo`**（逐平台来源选择机制 + 内容改写模式 + llms.txt/OKF 知识包） |
 | 「加个结构化数据」「JSON-LD 怎么写」 | **`/seo-geo`**，且只读它的 `references/schema-templates.md`。rankup 全仓没有模板库 |
 | 「帮我看看这站有什么 SEO 问题」 | **rankup 自己**（`seo-audit.mjs --sitemap` + `pagespeed.mjs collect`（`plan` 只出链接不采数，仅兜底）+ `ahrefs-site-audit.mjs`）。**不要加载 seo-audit Skill**，理由见第三节 |
-| 「查一下 X 是怎么回事」「这个 Google 更新到底改了什么」 | **`/deep-research`**（方法论）+ **`/anysearch`**（执行）。rankup 的 demand/ 只吃结构化源 |
+| 「查一下 X 是怎么回事」「这个 Google 更新到底改了什么」 | **`/anysearch`**。rankup 的 demand/ 只吃结构化源 |
 | 「大家怎么评价 X」「小红书/推特/B站上怎么说」 | **`/agent-reach`**。这正是 capability-map §二「用户的原话」那一行缺的取数通路 |
 | 「这个领域现在有哪些 skill」「别人写过没」 | **`find-skills`**（原 `/skillsmp` 已于 2026-09-28 移除）。要「最近 7 天新冒出来的」才用 `demand/github-skill-search.mjs --mode recent` |
 | 「写篇长文」「这稿子 AI 味太重」「写一下这页的文案」 | **`/write`**：所有语言的写作入口，起稿、改稿并过内置稿件体检；工具首页、长尾内页、FAQ、title、description 走它的站内页面卡 `write/references/cards/site-page.md` |
-| 「扩词想不出角度了」 | **`/marketing-psychology`**（痛点/对比/决策词）+ **`/marketing-ideas`**（场景/人群词）。用法已写在 [`trends.md`](trends.md) W2 第一步 |
+| 「扩词想不出角度了」 | **`/marketing-ideas`**（场景/人群词）；痛点/对比/决策角度自己扩。用法已写在 [`trends.md`](trends.md) W2 第一步 |
 | 「用 cf CLI」「管理 Cloudflare zone / DNS / 域名」 | **`/cf-cli`**（本仓库）；项目已有的构建与部署工作流见 [`cloudflare-stack.md`](cloudflare-stack.md) |
-| 「部署 Worker」「wrangler 报错」 | **`/wrangler`**（已在 [`cloudflare-stack.md`](cloudflare-stack.md) 接入）；要 D1/R2/Vectorize/Agents SDK 的深度用法才升到 `/cloudflare` |
+| 「部署 Worker」「wrangler 报错」 | **`/cf-cli`**；现有项目照常用 `wrangler` 命令，流程见 [`cloudflare-stack.md`](cloudflare-stack.md) |
 | 其他任务 | **rankup 自己**。先查 [`capability-map.md`](capability-map.md) |
 
 ---
@@ -78,17 +78,16 @@
 | **什么时候不要加载** | 任何取数、审计、关键词、外链场景——**用 rankup 自己的，别开它的脚本**，那会同时浪费上下文和 DataForSEO 额度 |
 | **取舍理由** | 有条件接。它是本表里唯一「大部分该拒、一小块该收」的 Skill，所以边界必须写死，否则 AI 会顺手把它的脚本也用上 |
 
-### `/deep-research` + `/anysearch` —— 非结构化调研通路
+### `/anysearch` —— 非结构化调研通路
 
 | | |
 |---|---|
-| **deep-research 能干什么** | 一个纯方法论文件（单 SKILL.md，零脚本）：先广后深的分层检索、从初检结果里识别维度、多角度交叉。它自称「用它替代 WebSearch」 |
 | **anysearch 能干什么** | 带 CLI 的实时检索：`search`、`batch_search`（并行多查询）、`extract`（URL 全文抽取）、`get_sub_domains`（垂直领域检索，finance/academic/security/gaming 等）。匿名可用，有 key 则限流更松 |
-| **与 rankup 的分工** | **补充。** rankup 的 `demand/` 全是**结构化源**——榜单接口、商店 API、sitemap、SERP JSON。一旦问题变成「这个赛道 2026 年发生了什么」「这次核心更新到底改了什么」「这个平台的政策变了没」，rankup 手上一件工具都没有，只剩裸 WebSearch。deep-research 给方法，anysearch 给执行 |
+| **与 rankup 的分工** | **补充。** rankup 的 `demand/` 全是**结构化源**——榜单接口、商店 API、sitemap、SERP JSON。一旦问题变成「这个赛道 2026 年发生了什么」「这次核心更新到底改了什么」「这个平台的政策变了没」，rankup 手上一件工具都没有，只剩裸 WebSearch，anysearch 补这条通路 |
 | **和 `demand/serp-query.mjs` 的区别** | 不是一回事。`serp-query.mjs` 要的是**「谁排在前面」**（organic 名次、首页/内页构成、域名命中计数——用来判竞争度），仅为 serper.dev 的可选兜底；默认采集见 [SERP 取数路线](seo-serp.md#serp-取数路线)。anysearch 要的是**「这件事的事实是什么」**（正文内容）。**判竞争度不要用 anysearch，查事实不要用 serp-query** |
 | **什么时候加载** | 对账与段 1 的赛道与市场调研；排障时要搞清某次算法更新的事实；写内容前的素材收集（为 `/write` 挖素材与起稿补充可靠来源） |
 | **什么时候不要加载** | 已知要查的是榜单/商店/sitemap/SERP（rankup 有专用脚本，更准更快） |
-| **取舍理由** | 接。deep-research 只有一个文件，成本近乎为零；anysearch 补的是 rankup 结构性缺失的一整类通路 |
+| **取舍理由** | 接。anysearch 补的是 rankup 结构性缺失的一整类通路 |
 
 ### `/agent-reach` —— 「用户的原话」那一行缺的取数通路
 
@@ -132,20 +131,19 @@
 | **与 write / gefei / opencli 并列** | 自有联动 Skill：文章类页面走 `/blog`，工具首页、长尾内页、FAQ、title、description 走 `/write` 的站内页面卡；评判阶段调用官方 `gefei-page`，浏览器取数落在 `opencli` |
 | **什么时候加载** | 写页面内容、写文章、model 页、模型对比、产品对比、补参考视频、封面图 |
 
-### `/marketing-psychology` + `/marketing-ideas` —— 扩词的角度，不是词
+### `/marketing-ideas` —— 扩词的角度，不是词
 
 | | |
 |---|---|
-| **它们能干什么** | marketing-psychology：心理原理与思维模型（锚定、社会认同、稀缺、损失厌恶、框架效应、JTBD）。marketing-ideas：139 条 SaaS 营销打法，按品类索引（内容与 SEO、竞品、免费工具、投放、社群、邮件、合作、发布、PLG、平台、国际化） |
+| **它能干什么** | 139 条 SaaS 营销打法，按品类索引（内容与 SEO、竞品、免费工具、投放、社群、邮件、合作、发布、PLG、平台、国际化） |
 | **与 rankup 的分工** | **补扩词角度。** rankup 的 `demand/word-roots.mjs` 只有 51 条词根 + 8 个模板，做的是**形态扩展**（`{seed} to {target} {root}`），补不出「痛点词 / 对比词 / 决策词」（心理角度）和「不同职业 / 不同平台 / 不同用例」（场景角度）。[`trends.md`](trends.md) W2 第一步已经把它们写进扩词流程，本条只是把它登记进能力底账 |
 | **什么时候加载** | 扩词卡住、只剩形态变体想不出新角度时；marketing-ideas 另可用于段 6/7 的增长手段盘点 |
 | **什么时候不要加载** | 已经有足够词表（去 `/keyword-research` 分层）；定价与转化问题（rankup 有 [`experiences/conversion.md`](experiences/conversion.md)，是带数字的实战裁定，比通用心理学更该先看） |
 | **取舍理由** | 接（维持现状并登记）。[`trends.md`](trends.md) 里已有的那句「这些 skill 不可用时自己顶上做扩词即可，角度不变」是对的，保留 |
 
-### `/cf-cli`、`/wrangler`、`/cloudflare` —— 已接入，本条只做登记
+### `/cf-cli`、`/cloudflare` —— 已接入，本条只做登记
 
-`/cf-cli` 是本仓库的新版 Cloudflare CLI 使用规范：先 `cf cli search` 再读命令帮助与 API schema；账号级资源、zone、DNS 和域名操作用它发现当前能力。`/wrangler` 已经写在 [`cloudflare-stack.md`](cloudflare-stack.md)（`npx skills add cloudflare/skills --skill wrangler -g -y`，
-且被 `validate-rankup.mjs` 的必需内容断言锁住）。分工：现有项目的 `wrangler deploy` / `wrangler types` / D1 迁移仍用 `/wrangler`；
+`/cf-cli` 是本仓库的新版 Cloudflare CLI 使用规范：先 `cf cli search` 再读命令帮助与 API schema；账号级资源、zone、DNS 和域名操作用它发现当前能力。现有项目的 `wrangler deploy` / `wrangler types` / D1 迁移照常用 `wrangler` 命令（流程见 [`cloudflare-stack.md`](cloudflare-stack.md)，不另装 Skill）；
 要 Workers AI、Vectorize、Agents SDK、WAF、Tunnel 这类平台深度用法才升到 `/cloudflare`。
 rankup 自己只保留 `cf-zone-setup.mjs`（zone onboarding，**Wrangler 没有 zone 命令**）、
 `cf-analytics-setup.mjs`、`cf-agent-baseline.mjs` 三个补缺口的脚本。
@@ -182,8 +180,8 @@ rankup 自己只保留 `cf-zone-setup.mjs`（zone onboarding，**Wrangler 没有
 
 ### 缺 Skill 的处置：一律 find-skills 安装，不跳过、不现写替代
 
-本 Skill 点名的任何兄弟 Skill（`agent-reach`、`anysearch`、`deep-research`、`tuner`、`write`、
-`ai-seo`、`seo-geo`、`marketing-psychology`、`marketing-ideas`、`imagegen`、`backlink`、
+本 Skill 点名的任何兄弟 Skill（`agent-reach`、`anysearch`、`tuner`、`write`、
+`ai-seo`、`seo-geo`、`marketing-ideas`、`imagegen`、`backlink`、
 `opencli`、`keyword-research`……）在当前机器上不存在时，处置只有一种：加载 `find-skills`，
 按名字搜索并安装（它会给出 `npx skills add <owner/repo> --skill <name> -g -y` 这类命令），装完再继续。
 为什么写死：每台机器、每个用户装的 Skill 集合都不一样，本文件只能保证「该用什么」，不能保证「已经装了」；

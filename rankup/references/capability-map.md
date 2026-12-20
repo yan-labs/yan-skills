@@ -298,15 +298,13 @@ rankup 只判「什么时候发、发多少」（[`playbooks/growth.md`](playboo
 | 词表分层与聚类 | 已有词表按意图/优先级/内容簇分组（**它自己不取数**，取数仍归 rankup） | `/keyword-research` | 「这一百个词先写哪几篇」「怎么分簇」 |
 | 被 LLM 引用的内容形状 | 逐平台来源选择机制、内容改写模式、llms.txt / OKF 知识包 | `/ai-seo` | 「这篇怎么改才会被 AI 引用」 |
 | JSON-LD schema 模板库 | 结构化数据模板与字段填法（**只取模板，它的脚本一律不用**；外部 Skill，不是本仓库的 `references/seo-geo.md`） | `/seo-geo` 的 `references/schema-templates.md` | 「加个结构化数据」 |
-| 联网调研方法论 | 先广后深的分层检索法，替代裸 WebSearch | `/deep-research` | 「查一下 X 是怎么回事」 |
 | 实时检索与正文抽取 | `search` / `batch_search` 并行 / `extract` 取网页全文 / 垂直领域检索 | `/anysearch` | 「这次更新到底改了什么」 |
 | 中文社媒用户原话 | 小红书 / 推特 / B 站 / V2EX / Reddit / YouTube 等 15 平台取数 | `/agent-reach` | 「大家怎么评价 X」「小红书上怎么说」 |
 | Agent Skill 供给盘点 | 按关键词检索公开 Skill（**要时间序信号用 `demand/github-skill-search.mjs --mode recent`**）；原 `/skillsmp` 已于 2026-09-28 移除 | `find-skills` | 「这个领域有人做过没」「别重复造轮子」 |
 | 长内容与站内文案起稿（所有语言） | 挖素材、定结构、起稿与诊断改稿；站内页面文案走站内页面卡；不编造事实与来源 | `/write` | 「写篇长文」「写一下这页的文案」 |
 | 去 AI 味 | 内置稿件体检（`scripts/check.py`，中英文都查），按文体改稿并保留事实与术语 | `/write` | 「这稿子 AI 味太重」 |
-| 扩词：心理角度 | 痛点词 / 对比词 / 决策词 | `/marketing-psychology` | 「扩词想不出角度了」 |
 | 扩词：场景角度 | 不同职业 / 平台 / 用例的搜法；另有 139 条增长打法 | `/marketing-ideas` | 「还能从哪些角度想词」 |
-| Workers 部署与资源 | `wrangler deploy` / `types` / D1 迁移（已在 [`cloudflare-stack.md`](cloudflare-stack.md) 接入） | `/wrangler`；平台深度用法升 `/cloudflare` | 「部署一下」「wrangler 报错」 |
+| Workers 部署与资源 | `wrangler deploy` / `types` / D1 迁移（已在 [`cloudflare-stack.md`](cloudflare-stack.md) 接入） | `wrangler` 命令（不另装 Skill）；平台深度用法升 `/cloudflare` | 「部署一下」「wrangler 报错」 |
 
 **两条必须记住的边界**（展开见 [`skill-ecosystem.md`](skill-ecosystem.md) 第三节）：
 

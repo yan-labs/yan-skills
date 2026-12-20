@@ -173,7 +173,7 @@ Autopilot 根据分类结果加载对应模板，用调查发现填充具体内�
     <goal>理解需求 + 检查可复用的库和现有模式</goal>
     <gate>需求清单列出 + 技术路径确认（有库可复用 / 需自建）</gate>
     <done-when>需求明确，技术可行性确认</done-when>
-    <on-fail>deep-research 扩大搜索</on-fail>
+    <on-fail>换角度扩大搜索</on-fail>
   </phase>
 
   <phase id="design" order="2" mandatory="true">
@@ -351,7 +351,7 @@ Autopilot 根据分类结果加载对应模板，用调查发现填充具体内�
     <goal>收集所有相关证据（代码、日志、配置、现象）</goal>
     <gate>至少 2 个独立证据源收集到相关数据</gate>
     <done-when>关键证据收集完毕</done-when>
-    <on-fail>deep-research 扩大信息源</on-fail>
+    <on-fail>换角度扩大信息源</on-fail>
   </phase>
 
   <phase id="analyze" order="2" mandatory="true">
