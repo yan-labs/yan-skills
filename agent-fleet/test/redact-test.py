@@ -41,6 +41,35 @@ def main():
     for scheme in ('redis', 'rediss', 'amqp', 'amqps', 'postgres', 'postgresql',
                    'mysql', 'mongodb', 'mongodb+srv', 'https'):
         lines.append(scheme + '://' + 'fake-user' + ':' + secret + '@localhost/db')
+    for key, kind in (
+            ('password', 'password'), ('PASSWD', 'passwd'), ('SeCrEt', 'secret'),
+            ('TOKEN', 'token'), ('apiKey', 'api-key'), ('aCCESSkEY', 'accesskey'),
+            ('privateKey', 'private-key'), ('redis-password', 'password'),
+            ('cfg:dbPassword', 'password')):
+        prefix = f'<server><{key} label="before > after">'
+        suffix = f'</{key}><id>visible</id></server>'
+        expected = prefix + f'&lt;redacted:{kind}&gt;' + suffix
+        check(run(prefix + secret + suffix).stdout == expected, 'XML scalar masked and tags preserved')
+        check(run(expected).stdout == expected, 'XML redaction idempotent')
+
+    xml = '<privateKey\r\n label="before\r\n > after">\r\n  <![CDATA[' + secret
+    xml += '</privateKey>\r\n  ' + secret + ']]>\r\n</privateKey>\r\n'
+    expected = '<privateKey\r\n label="before\r\n > after">\r\n  &lt;redacted:private-key&gt;\r\n'
+    expected += '  &lt;redacted:private-key&gt;\r\n</privateKey>\r\n'
+    got = subprocess.run(['redact'], input=xml.encode(), capture_output=True, env=env)
+    check(got.stdout == expected.encode(), 'XML multiline attributes and CDATA retain CRLF and indentation')
+    ordinary_xml = '<password/><token /> <password></password><tokenizer>visible</tokenizer>'
+    check(run(ordinary_xml).stdout == ordinary_xml, 'empty and unrelated XML elements preserved')
+    both = '<password>' + secret + '</password><token>' + secret + '</token>'
+    check(run(both).stdout == '<password>&lt;redacted:password&gt;</password>'
+          '<token>&lt;redacted:token&gt;</token>', 'adjacent XML elements masked independently')
+    with tempfile.TemporaryDirectory() as temp:
+        settings = Path(temp) / 'settings.xml'
+        settings.write_text('<password>\n  ' + secret + '\n</password>\n')
+        result = run('', '--grep', 'fake', str(settings))
+        check(result.returncode == 0 and result.stdout == f'{settings}:2:  &lt;redacted:password&gt;\n',
+              'safe-grep masks independently matched XML body line')
+
     database_schemes = ('redis', 'rediss', 'amqp', 'amqps', 'postgres', 'postgresql',
                         'mysql', 'mongodb', 'mongodb+srv')
     for scheme in database_schemes:

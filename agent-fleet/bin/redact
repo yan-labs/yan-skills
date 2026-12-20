@@ -55,6 +55,13 @@ RANDOM = re.compile(r'(?<![\w/+.-])[A-Za-z0-9_+/-]{32,}={0,2}(?![\w/+.=-])')
 PEM_BEGIN = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 PEM_END = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 
+XML_START = re.compile(r'<(?P<name>[\w.-]+(?::[\w.-]+)?)(?=[\s/>])')
+XML_SENSITIVE = re.compile(
+    r'(?:^|[._-])(?:password|passwd|pwd|secret|token|(?:api|access|private)[_-]?key(?:[_-]?id)?|credential)s?$',
+    re.I)
+XML_ATTRIBUTE_BOUNDARY = re.compile(r"""['"<>]""")
+XML_CAMEL_CASE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
+
 
 def sensitive_key(key):
     bare = key.strip(QUOTES)
@@ -168,6 +175,91 @@ def redact_yaml_env(lines):
         yield masked
 
 
+def redact_xml(lines):
+    opening = None
+    quote = None
+    closing = None
+    marker = None
+    in_cdata = False
+
+    for line in lines:
+        parts = []
+        offset = 0
+        while offset < len(line):
+            if closing:
+                cursor = offset
+                end = None
+                while cursor < len(line):
+                    if in_cdata:
+                        cdata_end = line.find(']]>', cursor)
+                        if cdata_end == -1:
+                            break
+                        cursor = cdata_end + 3
+                        in_cdata = False
+                    else:
+                        boundary = closing.search(line, cursor)
+                        if not boundary or boundary.group() != '<![CDATA[':
+                            end = boundary
+                            break
+                        cursor = boundary.end()
+                        in_cdata = True
+
+                body = line[offset:end.start() if end else len(line)]
+                if body.strip():
+                    first = len(body) - len(body.lstrip())
+                    parts.append(body[:first] + marker + body[len(body.rstrip()):])
+                else:
+                    parts.append(body)
+                if not end:
+                    break
+                parts.append(end.group())
+                offset = end.end()
+                closing = None
+            elif opening:
+                for boundary in XML_ATTRIBUTE_BOUNDARY.finditer(line, offset):
+                    char = boundary.group()
+                    if quote:
+                        if char == quote:
+                            quote = None
+                    elif char in QUOTES:
+                        quote = char
+                    elif char == '>':
+                        if line[boundary.start() - 1] != '/':
+                            name, kind = opening
+                            closing = re.compile(r'</' + re.escape(name) + r'\s*>|<!\[CDATA\[', re.I)
+                            marker = '&lt;redacted:' + kind + '&gt;'
+                        opening = None
+                        parts.append(line[offset:boundary.end()])
+                        offset = boundary.end()
+                        break
+                    else:
+                        # A fresh tag after a truncated opening tag starts a new match.
+                        opening = None
+                        parts.append(line[offset:boundary.start()])
+                        offset = boundary.start()
+                        break
+                else:
+                    parts.append(line[offset:])
+                    break
+            else:
+                for start in XML_START.finditer(line, offset):
+                    name = start['name']
+                    namespace, _, local = name.rpartition(':')
+                    if namespace.lower() == 'redacted':
+                        continue
+                    camel_split = XML_CAMEL_CASE.sub('-', local)
+                    sensitive = XML_SENSITIVE.search(camel_split) or XML_SENSITIVE.search(local)
+                    if sensitive:
+                        opening = (name, sensitive[0].lstrip('._-').lower())
+                        parts.append(line[offset:start.end()])
+                        offset = start.end()
+                        break
+                else:
+                    parts.append(line[offset:])
+                    break
+        yield ''.join(parts)
+
+
 def redact_patterns(lines):
     in_private_key = False
     for line in lines:
@@ -200,7 +292,7 @@ def redact_patterns(lines):
 
 
 def redact_lines(lines):
-    return redact_yaml_env(redact_patterns(lines))
+    return redact_yaml_env(redact_patterns(redact_xml(lines)))
 
 
 def main():
