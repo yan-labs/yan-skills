@@ -94,7 +94,7 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 **判据：这个页面如果用无痕窗口打开，还是不是同一个东西？**
 答案是「不是」，就必须走带登录态的 ego Profile 或 OpenCLI（真实 Chrome）。
 
-只读公开静态文本用 `pagesift` / `curl` / 公开 API；需要浏览器呈现或操作时按下面选表走。
+只读公开静态文本用 `curl` / 公开 API；需要浏览器呈现或操作时按下面选表走。
 
 ---
 
@@ -102,7 +102,7 @@ OpenCLI 通过**浏览器扩展 + 本地守护进程**够到用户自己的 Chro
 
 | 任务 | 用什么 |
 |---|---|
-| 只是读一段公开静态文本 / PDF / 批量爬站 | `pagesift` / `curl` / 公开 API，**不要开浏览器** |
+| 只是读一段公开静态文本 / PDF / 批量爬站 | `curl` / 公开 API，**不要开浏览器** |
 | 常规网页自动化、验收、E2E、IME、性能测量、读控制台、可信输入、已迁入 ego 的登录态站点 | **ego lite（默认优先）**，每任务独立 TaskSpace，用完 `finish({ keep: [] })` |
 | 依赖 Chrome 扩展注入面板（如 AITDK）或 `opencli <site> <cmd>` 站点 adapter | **OpenCLI（真实 Chrome 兜底）** |
 | 共享账号配额站（Semrush / Similarweb / `dash.proxy.example.com`）、尚未迁入 ego 的 Chrome 登录态、同会话混用链 | **OpenCLI（真实 Chrome 兜底）**，配额站固定会话名 + 工具锁，禁与 ego 双活 |

@@ -294,7 +294,7 @@ try {
   assert.equal(classifyTask({ type: 'copy' }).kind, 'copy');
   assert.equal(classifyTask({ skills: ['write'] }).kind, 'copy');
   assert.equal(classifyTask({ type: 'research' }).kind, 'research');
-  assert.equal(classifyTask({ skills: ['deep-research'] }).kind, 'research');
+  assert.equal(classifyTask({ skills: ['anysearch'] }).kind, 'research');
   assert.equal(classifyTask({ type: 'media' }).kind, 'media');
   assert.equal(classifyTask({ skills: ['imagegen'] }).kind, 'media');
   assert.equal(classifyTask({ type: 'ui' }).kind, 'ui');
@@ -433,7 +433,7 @@ try {
     ['code', { type: 'code' }],
     ['review', { type: 'review', stage: 'review', for: 'mk1', maker: 'neon' }],
     ['copy', { type: 'copy', skills: ['write'] }],
-    ['research', { type: 'research', skills: ['deep-research'] }],
+    ['research', { type: 'research', skills: ['anysearch'] }],
   ]) {
     const p = pickOverflowCandidate(allThreeFull, {
       sourceKey: 'neon',

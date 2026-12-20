@@ -18,13 +18,12 @@ AGY_CLAUDE_RE = re.compile(r'^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|
 AGY_GEMINI_RE = re.compile(r'^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$')
 INFLIGHT_STATES = frozenset(('queued', 'running'))
 
-UI_SKILLS = frozenset(('design', 'frontend-design', 'gemini-frontend-design', 'ui-sdk'))
+UI_SKILLS = frozenset(('design', 'frontend-design'))
 MEDIA_SKILLS = frozenset((
-    'imagegen', 'brandkit', 'anthropic-art', 'ip-as-logo', 'app-store-screenshots',
-    'sprite-stacking', 'card-xiaohongshu', 'write-xiaohongshu',
+    'imagegen', 'anthropic-art',
 ))
 COPY_SKILLS = frozenset(('write', 'blog', 'skill-link-check', 'agy-customizations'))
-RESEARCH_SKILLS = frozenset(('deep-research', 'pagesift', 'agent-reach', 'gefei'))
+RESEARCH_SKILLS = frozenset(('anysearch', 'agent-reach', 'gefei'))
 
 CAP_TO_CANDIDATE = {
     'codex': 'sol',

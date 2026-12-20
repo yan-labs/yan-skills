@@ -1,6 +1,6 @@
 ---
 name: opencli
-description: 唯一网页自动化与浏览器操作入口（Mac Mini & MacBook 通用）：默认 ego lite 优先（TaskSpace 隔离、后台可并发不抢前台、登录态站点、页面验收、E2E、可信按键/粘贴/IME、性能测量、读控制台、无 API 取数与填表），ego 做不到（Chrome 扩展注入面板、opencli 站点 adapter、未迁入 ego 的 Chrome 登录态）、共享账号配额站或同会话混用链才兜底走 opencli（真实 Chrome）。当用户提到网页自动化、浏览器操作、打开网页、登录后台、抓表取数、填表、页面验收、ego、opencli、标签页被抢、doctor 或 adapter 故障时使用。公开静态文本先用 pagesift 或 curl；话题调研交 agent-reach；SEO 与选词决策交 rankup；外链与 Semrush、Similarweb 报表判读交 backlink。
+description: 唯一网页自动化与浏览器操作入口（Mac Mini & MacBook 通用）：默认 ego lite 优先（TaskSpace 隔离、后台可并发不抢前台、登录态站点、页面验收、E2E、可信按键/粘贴/IME、性能测量、读控制台、无 API 取数与填表），ego 做不到（Chrome 扩展注入面板、opencli 站点 adapter、未迁入 ego 的 Chrome 登录态）、共享账号配额站或同会话混用链才兜底走 opencli（真实 Chrome）。当用户提到网页自动化、浏览器操作、打开网页、登录后台、抓表取数、填表、页面验收、ego、opencli、标签页被抢、doctor 或 adapter 故障时使用。公开静态文本先用 curl；话题调研交 agent-reach；SEO 与选词决策交 rankup；外链与 Semrush、Similarweb 报表判读交 backlink。
 metadata:
   version: "2.1.0"
 ---
@@ -17,7 +17,7 @@ metadata:
 
 ### 1. 先判要不要开浏览器
 
-- **公开静态文本 / PDF / 扫描件 / 批量爬站**：先用 `pagesift`、`curl`、公开 API 或 FxTwitter API（见第八节），不开浏览器。
+- **公开静态文本 / PDF / 扫描件 / 批量爬站**：先用 `curl`、公开 API 或 FxTwitter API（见第八节），不开浏览器。
 - **业务分流**：话题调研 → `agent-reach`；SEO 与选词决策 → `rankup`；外链选点、提交闸门与 Semrush/Similarweb 报表判读 → `backlink`。
 - **网页版 ChatGPT 问答**：opencli 自带 chatgpt adapter 在新版页面读不到回答，改用 [agent-fleet 执行与运维细则](../agent-fleet/skill/references/operations.md) 的 `fleet web start/say/close/list`（`chatgpt-web-ask.mjs`，用完显式 close）。
 

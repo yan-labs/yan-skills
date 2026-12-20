@@ -155,13 +155,12 @@ function toList(val) {
   return String(val).split(',').map(v => v.trim().toLowerCase()).filter(Boolean);
 }
 
-const UI_SKILLS = new Set(['design', 'frontend-design', 'gemini-frontend-design', 'ui-sdk']);
+const UI_SKILLS = new Set(['design', 'frontend-design']);
 const MEDIA_SKILLS = new Set([
-  'imagegen', 'brandkit', 'anthropic-art', 'ip-as-logo', 'app-store-screenshots',
-  'sprite-stacking', 'card-xiaohongshu', 'write-xiaohongshu',
+  'imagegen', 'anthropic-art',
 ]);
 const COPY_SKILLS = new Set(['write', 'blog', 'skill-link-check', 'agy-customizations']);
-const RESEARCH_SKILLS = new Set(['deep-research', 'pagesift', 'agent-reach', 'gefei']);
+const RESEARCH_SKILLS = new Set(['anysearch', 'agent-reach', 'gefei']);
 
 /** 从 --stage / --scene / --for / --skill / --type 提取任务类型，取不到按编码（code）。 */
 export function classifyTask(meta = null, fallback = {}) {

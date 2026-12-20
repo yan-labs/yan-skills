@@ -16,7 +16,7 @@
 | 「帮我登录后台查一下」「看我的 GSC / 数据面板」 | 已迁入 ego 的登录态用 **ego**；尚未迁入 ego 的 Chrome 登录态或共享配额面板用 **`opencli browser`** | 需要真实登录身份；沙箱浏览器会跳登录页或以匿名返回更少字段/更低配额 |
 | 「这个站没有 API，把表格给我」 | 先查 `opencli list` 有无 adapter；无 adapter 时 ego 优先，未迁移或共享账号站走 `opencli browser` | adapter 封装过的坑，现场驱动要重踩一遍 |
 | 「填一下这个表单」「帮我提交」 | **用本 Skill**，但提交动作归业务 Skill 管 | 本 Skill 只负责把浏览器开对；能不能按提交见 `backlink` 的三道闸 |
-| 「打开这个页面看看写了什么」（公开页） | **先不用浏览器** | 先用 `pagesift` / `curl` / 公开 API。只为读公开文本开浏览器是浪费 |
+| 「打开这个页面看看写了什么」（公开页） | **先不用浏览器** | 先用 `curl` / 公开 API。只为读公开文本开浏览器是浪费 |
 | 「帮我调研一下 X」「搜搜大家怎么说」 | **不用** → `agent-reach`（单帖/搜索用 FxTwitter API） | 它已经做好多平台路由。本 Skill 不做「找信息」，只做「把页面操作和数据取回来」 |
 | 「查这个词的搜索量 / 难度」「看看竞品外链」 | **不用直接开浏览器** → 先进 `rankup` / `backlink` | 那两个 Skill 里已经有现成脚本，直接跑；现写等价实现是明令禁止的 |
 | 「Semrush / Similarweb 上帮我看个数」 | **用 `opencli` 兜底，并先读配额纪律** | 共享账号配额站钉在 `opencli`（严禁 Chrome 与 ego 双活）：固定会话名 + 整轮持机器级工具锁。先跑 `node <opencli-skill-dir>/scripts/pressure.mjs --tool semrush` |
@@ -25,7 +25,7 @@
 | 「浏览器连不上 / doctor 报红 / 命令行为和文档不符」 | **用本 Skill 排障** | ego 跑 `scripts/ego/ensure-ego.sh` / `probe.sh`；opencli 跑 `opencli doctor` 先看扩展版本 |
 | 「过一下验证码」 | **半自动** | 把前面全部做完，只把最后一下留给本人（ego `handOff()` / opencli `--window foreground`），见 SKILL.md「五」 |
 
-**一句话判据**：*公开静态文本能否靠 `pagesift`/`curl`/API 直接拿到？* 能 → 不开浏览器；需要真实浏览器交互/渲染/登录态 → **ego 优先**，仅 ego 做不到、配额站或同会话混用链才兜底 `opencli`（真实 Chrome）。
+**一句话判据**：*公开静态文本能否靠 `curl`/API 直接拿到？* 能 → 不开浏览器；需要真实浏览器交互/渲染/登录态 → **ego 优先**，仅 ego 做不到、配额站或同会话混用链才兜底 `opencli`（真实 Chrome）。
 沙箱浏览器（Playwright / agent-browser / headless）在本机不作为选项，只有用户明确点名时才用。
 
 最小操作示例（登录态站点；`state` 返回的输入框引用也可替代 CSS 选择器）：
