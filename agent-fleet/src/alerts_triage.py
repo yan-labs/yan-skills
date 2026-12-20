@@ -1747,7 +1747,7 @@ def dispatch_plan(name, alert, registration):
     action = "只读/改代码/本地提交/推送/部署"
     goal = "分诊并处理告警 next-space/alerts#%d（%s %s %s）" % (alert["number"], alert["product"], alert["env"], alert["check"])
     cmd = [
-        "fleet-go", "new", name, "--to", "gemini", "--xhigh", "--no-wait", "--line", "alerts-triage",
+        "fleet-go", "new", name, "--to", "gemini", "--high", "--no-wait", "--line", "alerts-triage",
         "--scene", "none", "--project", project, "--worktree", "--auth", auth, "--deploy-target", deploy_target,
         "--action", action, "--type", "ops", "--goal", goal, "--body", "-",
     ]

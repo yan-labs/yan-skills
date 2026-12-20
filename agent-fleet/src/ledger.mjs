@@ -661,7 +661,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     date, startedAt: rec.startedAt, finishedAt: rec.finishedAt ?? null,
     durationSec: rec.finishedAt ? Math.round((Date.parse(rec.finishedAt) - Date.parse(rec.startedAt)) / 1000) : null,
     executor, family: rec.family ?? brief.family ?? executor, model: brief.resolvedModel ?? rec.resolvedModel ?? rec.model, route,
-    effort: rec.tier ?? brief.effort ?? (rec.max || meta.max ? 'max' : rec.xhigh || meta.xhigh ? 'xhigh' : rec.high || meta.high ? 'high' : rec.low || meta.low ? 'low' : executor === 'gemini' ? 'xhigh' : null),
+    effort: rec.tier ?? brief.effort ?? (rec.max || meta.max ? 'max' : rec.xhigh || meta.xhigh ? 'xhigh' : rec.high || meta.high ? 'high' : rec.low || meta.low ? 'low' : executor === 'gemini' ? 'high' : null),
     serviceTier: rec.serviceTier ?? brief.serviceTier ?? (meta.fast ? 'priority' : null),
     level: meta.level ?? null,
     ...(meta.scenes?.length ? { scenes: meta.scenes, project: tilde(meta.project) } : {}),
