@@ -32,7 +32,7 @@
 | Similarweb 流量与渠道拆分 | `node $BACKLINK/scripts/similarweb-query.mjs --domain <域> --report performance`（拆买量加 `--report channels`） | 共享账号配额站、固定会话 `similarweb-nav` 串行，走 `opencli` 真实 Chrome；先跑 `pressure.mjs` | [`discipline/panels.md`](discipline/panels.md) |
 | Semrush 竞品概览与排名词 | `node $BACKLINK/scripts/semrush-overview.mjs --domain <域> --db <cc>`；排名词 `semrush-report.mjs --report organic-positions` | 共享账号配额站、固定会话 `semrush-nav` 串行，走 `opencli` 真实 Chrome | [`capability-map.md` §四](capability-map.md#四竞品与数据面板判别人是怎么跑起来的) |
 | 域龄与首次快照 | `node $RANKUP/scripts/domain-age.mjs <域名>` | 免费纯 HTTP（WHOIS + Wayback 首次快照），核「弱站」是否过期老域重注 | [`demand-sources/validation-chain.md`](demand-sources/validation-chain.md#②五-盘面里有低-dr-站时先查它的域名年龄再查它的流量) |
-| 网页正文抽取与竞品走查 | 静态公开页/PDF：`~/bin/pagesift scrape <URL>`（完整内容加 `--full`）；JS/付费墙交互走查：`ego lite`（先 `bash $OPENCLI/scripts/ego/ensure-ego.sh`） | `pagesift` 本地免费零登录（须写全路径 `~/bin/pagesift`），遇 403/CF 质询转 `ego lite` | `pagesift` Skill、[`discipline/browser.md`](discipline/browser.md) |
+| 网页正文抽取与竞品走查 | 静态公开页/PDF：`~/bin/pagesift scrape <URL>`（完整内容加 `--full`）；JS/付费墙交互走查：`ego lite`（先 `bash $OPENCLI/scripts/ego/ensure-ego.sh`） | `pagesift` 本地免费零登录（须写全路径 `~/bin/pagesift`），遇 403/CF 质询转 `ego lite` | `~/bin/pagesift --help`、[`discipline/browser.md`](discipline/browser.md) |
 | 竞品词族、词缺口与广告 | `node $RANKUP/scripts/demand/sitemap-diff.mjs --domain <域> --slug-words --top-words 20`、`competitor-keyword-gap.mjs`、`ads-transparency.mjs advertisers "<词>"` | 免费纯 HTTP、零密钥，可并行 | [`capability-map.md` §二/四](capability-map.md#二需求挖掘与选题判做什么方向) |
 
 ## 四、查收入证据（收银台与公开收入库）

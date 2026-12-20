@@ -269,17 +269,17 @@ Stripe 前 20 名、单站与月度概要已迁官方 `stripe_checkout_referrals
 
 ## 附 · 兄弟 Skill 在这条链路里的位置
 
-全局装了一批 Skill，其中只有四个该进调研链路。**写死在这里，不要每次重新评估。** 这张表只定它们在调研链路里的位置；接与不接的取舍唯一源在 [`skill-ecosystem.md`](../skill-ecosystem.md)。
+全局装了一批 Skill，其中只有下表这几个该进调研链路。**写死在这里，不要每次重新评估。** 这张表只定它们在调研链路里的位置；接与不接的取舍唯一源在 [`skill-ecosystem.md`](../skill-ecosystem.md)。
 
 | Skill | 进不进 | 在哪一步用 | 硬约束 |
 |---|---|---|---|
 | **`/anysearch`** | **进** | P1 阶段 1f | 覆盖 capability-map「手工源」表里 turbo0 / IndieHackers / HuggingFace Trending / Arena.ai / StackOverflow / AppSumo / AlternativeTo 那几行——**它们没有脚本，此前只能靠人**。`batch_search` 一次并行多条；`extract` 取整页正文。**匿名可跑（已实测）**，零 rankup 配额 |
 | **`/agent-reach`** | **进** | **P2 阶段 5（用户原话补充，按需）**、P1 阶段 1 补位、P4 阶段 7 | 覆盖 X / YouTube / B 站 / TikTok / V2EX / 小红书——rankup 只有 `reddit-wishes` 一个社区脚本，其余平台一个都没有。**只取原话，不出数字**；原话带来源、日期与链接 |
-| **`/keyword-research`** | **半进** | P2 阶段 8，**只用第 4 相和第 7 相** | 它**没有任何数据源**（`Data Sources` 那节写明"Without tools, ask for seed keywords"）。它的第 5 相 Score 会凭空生成 volume 和 difficulty 1-100——那与 rankup「脚本只采集、数字必须有出处」的全部纪律直接冲突。**严禁跑它的 Score 相** |
 | **`/anysearch`** | **半进** | P4 阶段 7、P1 用户提到陌生领域时 | 实时检索与正文抽取。**只用于赛道背景的定性理解**，产出不许进 `.rankup/keywords.md` 或任何带数字的表 |
 | **`/opencli`** | **底座** | 所有需要真浏览器的阶段 | 会话纪律、`--window background` 默认、`close` 必须显式——`discipline.md`「浏览器与取数」一节已指向它，本文件不重复 |
 | **`/backlink`** | **底座** | P2 阶段 2/3/7、P4 阶段 5 | Semrush / Similarweb / Tools Share 脚本的宿主。未装：`npx skills add $SKILLS_SOURCE --skill backlink -g -y` |
-| `/ai-seo`、`/seo-geo`、`/seo-audit` | **不进** | — | 它们是**优化侧**（决定做了之后怎么做好），在调研阶段没有输入可给。立项之后才登场 |
+
+词表的意图分层与聚簇由 rankup 自己在已有数据上做（见 [`skill-ecosystem.md`](../skill-ecosystem.md)「词表分层与聚类」），不另找 Skill；`/write` 等优化侧 Skill 在调研阶段没有输入可给，立项之后才登场。
 
 ---
 

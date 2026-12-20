@@ -40,7 +40,7 @@
 ## 六～十五、专项纪律指针
 
 - **六、数据面板**：查能力先看 [`provider-capabilities.md`](provider-capabilities.md)，配额站不传 `--session`，详见 [`discipline/panels.md`](discipline/panels.md)。
-- **七、兄弟 Skill**：查找顺序 `capability-map.md` → [`skill-ecosystem.md`](skill-ecosystem.md) → `find-skills`（已点名缺失则先装不跳过）。`ai-seo`/`seo-geo` 只读参考不跑付费脚本；`keyword-research` 严禁跑 Score 相。
+- **七、兄弟 Skill**：查找顺序 `capability-map.md` → [`skill-ecosystem.md`](skill-ecosystem.md) → `find-skills`（已点名缺失则先装不跳过）；只点名已安装的 Skill，所有写作走 `/write`。
 - **八、高频操作坑**：见 [`experiences/ops-pitfalls.md`](experiences/ops-pitfalls.md)。
 - **九、静默收尾焊进命令**：漏掉不会让构建/测试变红的步骤（IndexNow 推送、清缓存、打标签等）必须焊进出荷命令，见 [`search-platforms.md`](search-platforms.md#挂进发布流程这一节是规则不是建议)。
 - **十、接入看板**：`.rankup/integrations.md` 逐项打 ✅ 附证据与日期，`rankup review` 线上实测核对，见 [`discipline/integrations-board.md`](discipline/integrations-board.md)。

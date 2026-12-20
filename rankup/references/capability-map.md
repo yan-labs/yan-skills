@@ -295,26 +295,18 @@ rankup 只判「什么时候发、发多少」（[`playbooks/growth.md`](playboo
 
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
-| 词表分层与聚类 | 已有词表按意图/优先级/内容簇分组（**它自己不取数**，取数仍归 rankup） | `/keyword-research` | 「这一百个词先写哪几篇」「怎么分簇」 |
-| 被 LLM 引用的内容形状 | 逐平台来源选择机制、内容改写模式、llms.txt / OKF 知识包 | `/ai-seo` | 「这篇怎么改才会被 AI 引用」 |
-| JSON-LD schema 模板库 | 结构化数据模板与字段填法（**只取模板，它的脚本一律不用**；外部 Skill，不是本仓库的 `references/seo-geo.md`） | `/seo-geo` 的 `references/schema-templates.md` | 「加个结构化数据」 |
 | 实时检索与正文抽取 | `search` / `batch_search` 并行 / `extract` 取网页全文 / 垂直领域检索 | `/anysearch` | 「这次更新到底改了什么」 |
 | 中文社媒用户原话 | 小红书 / 推特 / B 站 / V2EX / Reddit / YouTube 等 15 平台取数 | `/agent-reach` | 「大家怎么评价 X」「小红书上怎么说」 |
-| Agent Skill 供给盘点 | 按关键词检索公开 Skill（**要时间序信号用 `demand/github-skill-search.mjs --mode recent`**）；原 `/skillsmp` 已于 2026-09-28 移除 | `find-skills` | 「这个领域有人做过没」「别重复造轮子」 |
-| 长内容与站内文案起稿（所有语言） | 挖素材、定结构、起稿与诊断改稿；站内页面文案走站内页面卡；不编造事实与来源 | `/write` | 「写篇长文」「写一下这页的文案」 |
-| 去 AI 味 | 内置稿件体检（`scripts/check.py`，中英文都查），按文体改稿并保留事实与术语 | `/write` | 「这稿子 AI 味太重」 |
-| 扩词：场景角度 | 不同职业 / 平台 / 用例的搜法；另有 139 条增长打法 | `/marketing-ideas` | 「还能从哪些角度想词」 |
-| Workers 部署与资源 | `wrangler deploy` / `types` / D1 迁移（已在 [`cloudflare-stack.md`](cloudflare-stack.md) 接入） | `wrangler` 命令（不另装 Skill）；平台深度用法升 `/cloudflare` | 「部署一下」「wrangler 报错」 |
+| Agent Skill 供给盘点 | 按关键词检索公开 Skill（**要时间序信号用 `demand/github-skill-search.mjs --mode recent`**） | `find-skills` | 「这个领域有人做过没」「别重复造轮子」 |
+| 长内容与站内文案起稿（所有语言） | 挖素材、定结构、起稿与诊断改稿；工具页、内页、FAQ、title、description 走站内页面卡；要被 AI 引用的内容形状按 [`seo-ai-search.md`](seo-ai-search.md) 核对；不编造事实与来源 | `/write`（文章类页面的资料与上线走 `/blog`，正文仍归 `/write`） | 「写篇长文」「写一下这页的文案」「这篇怎么改才会被 AI 引用」 |
+| 去 AI 味与英文自查 | 内置稿件体检（`scripts/check.py`，中英文都查），按文体改稿并保留事实与术语 | `/write` | 「这稿子 AI 味太重」「英文地不地道」 |
+| Workers 部署与资源 | `wrangler deploy` / `types` / D1 迁移（已在 [`cloudflare-stack.md`](cloudflare-stack.md) 接入） | `wrangler` 命令；账号级资源、zone、DNS 用 `/cf-cli` | 「部署一下」「wrangler 报错」 |
 
-**两条必须记住的边界**（展开见 [`skill-ecosystem.md`](skill-ecosystem.md) 第三节）：
+**三条必须记住的边界**（展开见 [`skill-ecosystem.md`](skill-ecosystem.md)）：
 
-- **`seo-audit` Skill ≠ `rankup/scripts/seo-audit.mjs`。** 同名但完全不是一回事：脚本是全站
-  零配额取数，Skill 是一份**开场先问用户六个问题**的面谈式框架，与本 Skill「全权委托、直接做」
-  的执行纪律冲突。**不要加载 `seo-audit` Skill**，站点体检走 §八 的脚本链路。
-- **写作统一用 `/write`（所有语言）**：它自带起稿、改稿与去 AI 味体检，不依赖别的 Skill。
-
-明确判「与 rankup 无关，不要加载」的：`gh-cli`、`skill-creator`、
-`agent-browser`（会和 `opencli` 撞会话）、`tuner`/`tuner-ci`（付费通道，现有免费通路已覆盖）。
+- **词表分层聚类、扩词角度、JSON-LD 都由 rankup 自己做**：数据已在手，按意图分层聚簇（见 skill-ecosystem.md「词表分层与聚类」），扩词按 [`trends.md`](trends.md) W2 四方向，结构化数据直接按页面类型写。站点体检走 §八 的脚本链路。
+- **写作统一用 `/write`（所有语言）**：文案、内页、工具页、FAQ、title、description、长文、去 AI 味、英文自查都归它；文章类页面的资料采集与上线走 `/blog`。
+- **只路由到已安装的 Skill**；缺了用 `find-skills` 装。`tuner`（付费通道，现有免费通路已覆盖）暂不接。
 
 ---
 

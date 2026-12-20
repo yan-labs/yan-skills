@@ -14,7 +14,7 @@
 |---|---|---|
 | 外链 | Rankup 只判时机与数量，执行交 `backlink` Skill；提交前把候选清单给用户圈定，技术可提交不等于本轮已授权投递；发布平台见 [`product-launch.md`](../product-launch.md) | [`stage-6-backlinks.md`](../lifecycle/stage-6-backlinks.md#什么时候发)；[`webcafe-topics.md`](../experiences/webcafe-topics.md) 五 |
 | 推荐位 | 固定四问 → 建议甄别 → 整改发布 → 原聊天发链接复审 | [`seo-geo-recommendation-loop.md`](../seo-geo-recommendation-loop.md)；采样规则只按 [`seo-geo.md`](../seo-geo.md) |
-| 变现与定价 | 按分发方式选主通道与备份，目标环境端到端验证；角度可用 `/marketing-ideas` | [`monetization.md`](../monetization.md)、[`stage-7` 7.1](../lifecycle/stage-7-monetize.md#71-变现)、[`payments-anyway.md`](../payments-anyway.md)、[`conversion.md`](../experiences/conversion.md) |
+| 变现与定价 | 按分发方式选主通道与备份，目标环境端到端验证 | [`monetization.md`](../monetization.md)、[`stage-7` 7.1](../lifecycle/stage-7-monetize.md#71-变现)、[`payments-anyway.md`](../payments-anyway.md)、[`conversion.md`](../experiences/conversion.md) |
 | 流量涨跌 | 先读项目 `INDEX.md` 与 `decisions.md` 核对已下线功能与重定向，再按 GSC 日期 / 页面 / 查询拆 | [`stage-7` 流量涨跌怎么拆](../lifecycle/stage-7-monetize.md#流量涨跌怎么拆) |
 | 要不要开下一棵树 | 对照三类读数的触发条件 | [`stage-7` 回到段 1 的判据](../lifecycle/stage-7-monetize.md#回到段-1-的判据监控读数说了算) |
 
