@@ -11,7 +11,9 @@ SENSITIVE = re.compile(
 SHORT_KEY = re.compile(r'(?:^|[._-])(?:ks|keys|sk|ak)$', re.I)
 QUOTES = "\"'`"
 QUOTED_SCALAR = r'''"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`'''
-KEY = r'''(?<!\w)(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*'''
+# A colon in an XML tag name separates a namespace, not a key/value pair.
+XML_QNAME = r'(?:(?<=<)|(?<=</))[\w.-]+:[\w.-]+(?=[\s/>])'
+KEY = r'(?<!\w)(?!' + XML_QNAME + r''')(?P<key>"[^"\r\n]+"|'[^'\r\n]+'|[\w.-]+)[ \t]*[:=][ \t]*'''
 SCALAR = QUOTED_SCALAR + r'''|(?:Bearer|Basic)[ \t]+[^\s,;"'`}]+|(?![{\[])[^\s,;"'`}]+'''
 FALLBACK = re.compile(
     r'(?P<prefix>' + KEY + r'[^\r\n,;]+?[ \t]*(?:\?\?|\|\||\+)[ \t]*)(?P<value>' + QUOTED_SCALAR + ')',
@@ -54,6 +56,15 @@ JWT = re.compile(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b')
 RANDOM = re.compile(r'(?<![\w/+.-])[A-Za-z0-9_+/-]{32,}={0,2}(?![\w/+.=-])')
 PEM_BEGIN = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 PEM_END = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----')
+
+XML_BLOCKS = {'<!--': '-->', '<![CDATA[': ']]>', '<?': '?>'}
+XML_START = re.compile(r'<!--|<!\[CDATA\[|<\?|<(?P<end>/?)(?P<name>[\w.-]+(?::[\w.-]+)?)(?=[\s/>])')
+XML_SENSITIVE = re.compile(
+    r'(?:^|[._-]|(?-i:(?<=[a-z0-9])(?=[A-Z])))'
+    r'(?:password|passwd|pwd|secret|token|(?:api|access|private)[_-]?key(?:[_-]?id)?|credential)s?$',
+    re.I)
+XML_ATTRIBUTE_BOUNDARY = re.compile(r"""['"<>]""")
+XML_CAMEL_CASE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
 
 
 def sensitive_key(key):
@@ -168,6 +179,91 @@ def redact_yaml_env(lines):
         yield masked
 
 
+def xml_kind(name):
+    local = name.rpartition(':')[2]
+    # Preserve the original suffix too, since splitting dbPaSSword breaks the match.
+    match = XML_SENSITIVE.search(XML_CAMEL_CASE.sub('-', local)) or XML_SENSITIVE.search(local)
+    return match[0].lstrip('._-').lower() if match else None
+
+
+def xml_text(text, kind):
+    if not kind or not text.strip():
+        return text
+    first = len(text) - len(text.lstrip())
+    return text[:first] + '&lt;redacted:' + kind + '&gt;' + text[len(text.rstrip()):]
+
+
+def redact_xml(lines):
+    # Stream one line at a time so safe-grep retains the original line numbers.
+    stack = []
+    tag = quote = block_end = None
+    for line in lines:
+        parts = []
+        cursor = start = 0
+        while cursor < len(line):
+            if block_end:
+                # A tag-like string inside CDATA or a comment cannot end a value.
+                end = line.find(block_end, cursor)
+                if end < 0:
+                    break
+                cursor = end + len(block_end)
+                block_end = None
+            elif tag:
+                for boundary in XML_ATTRIBUTE_BOUNDARY.finditer(line, cursor):
+                    char = boundary.group()
+                    if quote:
+                        if char == quote:
+                            quote = None
+                    elif char in QUOTES:
+                        quote = char
+                    elif char == '>':
+                        name, closing, kind = tag
+                        if closing:
+                            if stack and stack[-1][0] == name:
+                                stack.pop()
+                        elif line[boundary.start() - 1] != '/' and (stack or kind):
+                            # Keep public metadata in a credentials container readable.
+                            if not kind:
+                                parent = stack[-1][1]
+                                if parent != 'credentials' or name.rpartition(':')[2] not in ('id', 'username'):
+                                    kind = parent
+                            stack.append((name, kind))
+                        tag = None
+                        cursor = boundary.end()
+                        break
+                    else:
+                        # Resume at a fresh tag after a truncated opening tag.
+                        tag = None
+                        cursor = boundary.start()
+                        break
+                else:
+                    parts.append(line[start:])
+                    start = len(line)
+                    break
+                parts.append(line[start:cursor])
+                start = cursor
+            else:
+                match = XML_START.search(line, cursor)
+                if not match:
+                    break
+                cursor = match.end()
+                if match.group() in XML_BLOCKS:
+                    block_end = XML_BLOCKS[match.group()]
+                    continue
+                name = match['name']
+                if name.lower().startswith('redacted:'):
+                    continue
+                kind = xml_kind(name)
+                if not stack and not kind:
+                    continue
+                parts.append(xml_text(line[start:match.start()], stack[-1][1] if stack else None))
+                start = match.start()
+                tag = (name.lower(), match['end'], kind)
+        if start < len(line):
+            parts.append(xml_text(line[start:], stack[-1][1] if stack and not tag else None))
+        yield ''.join(parts)
+
+
 def redact_patterns(lines):
     in_private_key = False
     for line in lines:
@@ -200,7 +296,7 @@ def redact_patterns(lines):
 
 
 def redact_lines(lines):
-    return redact_yaml_env(redact_patterns(lines))
+    return redact_yaml_env(redact_patterns(redact_xml(lines)))
 
 
 def main():
