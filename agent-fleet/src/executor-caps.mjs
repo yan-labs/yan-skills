@@ -69,7 +69,7 @@ export function capKeyOfModel(model) {
 export function normalizeMakerKey(maker) {
   const text = String(maker ?? '').trim().toLowerCase();
   if (!text) return null;
-  if (['codex', 'gpt', 'astra', 'sol', 'luna'].includes(text) || text.startsWith('gpt-')) return 'codex';
+  if (['codex', 'gpt', 'astra', 'terra', 'sol', 'luna'].includes(text) || text.startsWith('gpt-')) return 'codex';
   if (['neon', 'apily', 'apily-neon'].includes(text) || text.startsWith('apily-')) return 'neon';
   if (['agy', 'gemini', 'gemini-sub', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus'].includes(text)
     || text.startsWith('agy:') || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) return 'agy';

@@ -33,6 +33,7 @@ CANDIDATES = {
     'agy-neon': {'label': 'Gemini Neon（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-4-neon-high', 'channel': 'gemini-sub'},
     'agy-helium': {'label': 'Gemini Helium（agy）', 'vendor': 'google', 'to': 'gemini', 'model': 'gemini-helium-xhigh', 'channel': 'gemini-sub'},
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
+    'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
     'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
     'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
@@ -95,9 +96,11 @@ def identity(meta):
     to = (meta or {}).get('to')
     if to in ('gpt', 'openai'):
         tier = meta.get('tier')
-        if tier not in ('sol', 'astra'):
-            tier = 'astra' if meta.get('astra') else 'sol'
-        return tier
+        if tier in ('terra', 'sol', 'astra'):
+            return tier
+        if tier == 'luna' or meta.get('luna'):
+            return 'sol'
+        return next((name for name in ('terra', 'sol', 'astra') if meta.get(name)), 'sol')
     if to in ('claude', 'claude-api'):
         tier = str(meta.get('tier') or 'sonnet')
         if tier in ('fable', 'sonnet'):
@@ -147,15 +150,25 @@ def risk_of(meta, text='', explicit=None):
     return 'normal', '原单未涉及删除、生产、权限、计费、迁移或发布脚本'
 
 
+def codex_review(meta):
+    return bool(meta.get('review') or meta.get('for') or meta.get('stage') == 'review'
+                or str(meta.get('type') or '').lower() == 'review')
+
+
+def codex_complex(meta):
+    return (meta.get('level') in ('L3', 'L4')
+            or str(meta.get('type') or '').lower() in ('debug', 'incident', 'troubleshoot')
+            or bool({'db-gray', 'delete-archive', 'editor-parity', 'sync-reconnect'}.intersection(meta.get('scenes') or ())))
+
+
+def codex_default_tier(meta):
+    return 'sol' if codex_review(meta) or codex_complex(meta) else 'terra'
+
+
 def codex_default_effort(meta):
-    """只按工单元数据建议档位，避免把正文里的「审查」误当成独立复核。"""
-    kind = str(meta.get('type') or '').lower()
-    if meta.get('review') or meta.get('for') or meta.get('stage') == 'review' or kind == 'review':
-        return 'xhigh'
-    if (meta.get('level') in ('L3', 'L4') or kind in ('debug', 'incident', 'troubleshoot')
-            or {'db-gray', 'delete-archive', 'editor-parity', 'sync-reconnect'}.intersection(meta.get('scenes') or ())):
-        return 'high'
-    return 'medium'
+    if codex_review(meta):
+        return 'medium'
+    return 'high' if codex_complex(meta) or identity(meta) == 'terra' else 'medium'
 
 
 def review_chain(maker, risk='normal', failed_rounds=0, front=None):

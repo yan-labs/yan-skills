@@ -25,7 +25,7 @@ WEBSITE_REVIEW_RE = re.compile(
 )
 CONCLUSION_RE = re.compile(r'(?m)^##[ \t]*结论[ \t]*\n\s*(\S[^\n]*)')
 FAMILY_RE = re.compile(
-    r'^(?:openai-)?(?:claude-|gpt-[\d.]+-)?(opus|sonnet|haiku|fable|astra|sol|luna)(?:-[\d.]+)*(?:-subagent)?$'
+    r'^(?:openai-)?(?:claude-|gpt-[\d.]+-)?(opus|sonnet|haiku|fable|astra|terra|sol|luna)(?:-[\d.]+)*(?:-subagent)?$'
 )
 LIVE_MAKER_STATUSES = frozenset(('running', 'queued', 'parked', 'waiting'))
 ASK_OWNER_RE = re.compile(r'^[\w.-]+$')

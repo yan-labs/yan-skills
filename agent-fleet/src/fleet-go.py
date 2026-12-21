@@ -1389,8 +1389,8 @@ RETIRED_GPT_TIERS = {'luna': 'Luna'}
 def raw_gpt_tier(meta):
     return (
         meta.get('tier')
-        if meta.get('tier') in ('sol', 'luna', 'astra')
-        else ('luna' if meta.get('luna') else 'astra' if meta.get('astra') else 'sol')
+        if meta.get('tier') in ('terra', 'sol', 'luna', 'astra')
+        else next((tier for tier in ('luna', 'astra', 'terra') if meta.get(tier)), 'sol')
     )
 
 
@@ -1399,34 +1399,33 @@ def gpt_tier(meta):
     return 'sol' if tier in RETIRED_GPT_TIERS else tier
 
 
-def resolve_gpt_options(*, sol=False, luna=False, astra=False,
-                        fast=False, no_fast=False, review=False, low=False, high=False,
-                        xhigh=False, max=False, medium=False, persistent=False, base_tier='sol', base_fast=None,
+def resolve_gpt_options(*, terra=False, sol=False, luna=False, astra=False,
+                        fast=False, no_fast=False, low=False, high=False,
+                        xhigh=False, max=False, medium=False, persistent=False, base_tier='terra', base_fast=None,
                         base_no_fast=False, notify=True):
-    """集中校验并规范化 GPT 档位与 fast 开关；GPT 默认 Sol，仅显式 --fast 开启 fast。"""
+    """集中校验并规范化 GPT 档位与 fast 开关；仅显式 --fast 开启 fast。"""
     if fast and no_fast:
         raise ValueError('--fast 和 --no-fast 不能同用。')
-    if sum([bool(sol), bool(luna), bool(astra)]) > 1:
-        raise ValueError('--sol、--luna 和 --astra 不能同用。')
+    if sum(map(bool, (terra, sol, luna, astra))) > 1:
+        raise ValueError('--terra、--sol、--luna 和 --astra 不能同用。')
     if sum(map(bool, (low, medium, high, xhigh, persistent, max))) > 1:
         raise ValueError('推理档位参数不能同用。')
     if max:
-        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 默认 medium，可显式选择 --low/--medium/--high/--xhigh/--persistent。')
-    if astra or (persistent and not (sol or luna)):
+        raise ValueError('--max 仅用于原 Luna，Luna 已停派；GPT 可显式选择 --low/--medium/--high/--xhigh/--persistent。')
+    if astra or (persistent and not (terra or sol or luna)):
         tier = 'astra'
     elif luna:
         tier = 'sol'
         if notify:
             print('提示：已停派 Luna，改用 Sol。', file=sys.stderr)
-    elif sol:
+    elif sol or terra:
+        tier = 'terra' if terra else 'sol'
+    elif base_tier in RETIRED_GPT_TIERS:
         tier = 'sol'
-    elif base_tier == 'astra':
-        tier = base_tier
+        if notify:
+            print(f'提示：旧单档位 {RETIRED_GPT_TIERS[base_tier]} 已停派，自动升为 Sol。', file=sys.stderr)
     else:
-        tier = 'sol'
-        if base_tier in RETIRED_GPT_TIERS:
-            if notify:
-                print(f'提示：旧单档位 {RETIRED_GPT_TIERS[base_tier]} 已停派，自动升为 Sol。', file=sys.stderr)
+        tier = base_tier
     if persistent and tier != 'astra':
         raise ValueError('--persistent 仅支持 Astra。')
     if no_fast:
@@ -1598,10 +1597,7 @@ def command(meta):
     if meta.get('workspace') == 'gcp':
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
     if to == 'gpt':
-        args.append({'sol': '--sol', 'astra': '--astra'}[gpt_tier(meta)])
-        default_effort = routing.codex_default_effort(meta)
-        if default_effort != 'medium':
-            args.extend(['--codex-default-effort', default_effort])
+        args.extend(['--' + gpt_tier(meta), '--codex-default-effort', routing.codex_default_effort(meta)])
     options = ['review', *GPT_EFFORTS, 'fast', 'no-fast', 'subagents', 'expect-changes'] if to == 'gpt' else ['review', 'low', 'high', 'xhigh', 'max', 'fast', 'no-fast', 'subagents', 'expect-changes']
     for option in options:
         if meta.get(option):
@@ -1650,7 +1646,7 @@ def _should_exec_fleet(cmd):
         return False
 
 
-def launch(meta, resume_id=None, *, resume_sol=False):
+def launch(meta, resume_id=None):
     """由 new/relaunch 前台替换为 fleet，保留完成通知和退出码。"""
     if meta.get('workspace') == 'gcp':
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
@@ -1662,8 +1658,6 @@ def launch(meta, resume_id=None, *, resume_sol=False):
         if os.environ.get('FLEET_WAIT_QUIET') == '1': cmd.append('--quiet')
         for level in (GPT_EFFORTS if meta['to'] == 'gpt' else ('low', 'high', 'xhigh')):
             if meta.get(level): cmd.append('--' + level)
-        if resume_sol:
-            cmd.append('--sol')
         if wake_on_ask(meta): cmd.append('--wake-on-ask')
     else:
         cmd = command(meta)
@@ -2406,7 +2400,7 @@ def select_scenes(args, body, project):
 def scene_default(scenes, field):
     values = {data[field] for _, data, _ in scenes if data.get(field)}
     if len(values) > 1:
-        option = '档位（如 --sol、--astra、--tier）' if field == 'tier' else '--' + field
+        option = '档位（如 --terra、--sol、--astra、--tier）' if field == 'tier' else '--' + field
         message = f'场景默认值冲突，请显式指定 {option}。'
         print('提示：' + message + ' 本次使用命令默认值。', file=sys.stderr)
         return None
@@ -2502,7 +2496,7 @@ def previous_run(candidates, meta, path, root):
     return None
 
 
-def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, model=None, no_wait=False, new_session=False, *, medium=False, persistent=False):
+def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, high=False, xhigh=False, max=False, low=False, on=None, pull=False, sol=False, after=None, worktree_base=None, override_order=None, local_reason=None, astra=False, keep_brief=False, model=None, no_wait=False, new_session=False, *, terra=False, medium=False, persistent=False):
     """复用既有 brief 元信息启动；amend 重启与独立 relaunch 共用此入口。"""
     if mini.on_mini() and (on is None or (on == 'local' and not (local_reason or '').strip())):
         if on is None:
@@ -2522,7 +2516,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         raise ValueError('同名任务仍未结束；需要重启请用 amend --restart，未重复派发。')
     candidates.sort(key=lambda r: r.get('startedAt') or r.get('runId') or '', reverse=True)
     runs_root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', str(Path.home() / '.agent-fleet/runs')))
-    fresh = any((new_session, to, tier, model, sol, luna, astra, persistent and old_tier != 'astra'))
+    fresh = any((new_session, to, tier, model, terra, sol, luna, astra, persistent and old_tier != 'astra'))
     if old_to == 'gemini-app' and not fresh and (candidates or Path(meta['report']).exists()):
         raise ValueError('桌面版任务结束后对话已关闭，重派请使用 --new-session。')
     previous = None if fresh else previous_run(candidates, meta, path, runs_root)
@@ -2565,7 +2559,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
             target_to = to
             eff_model = cand.get('model')
             tier = cand.get('tier')
-            fast = no_fast = luna = max = sol = astra = False
+            fast = no_fast = luna = max = terra = sol = astra = False
             if cand.get('flag') == 'astra':
                 astra = True
                 low = high = xhigh = False
@@ -2576,13 +2570,13 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
                 xhigh = True
             elif to != 'gemini':
                 low = high = xhigh = False
-    original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
+    original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
     fallback = None if resume_id else dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
     if fallback:
         to = 'openai'
         eff_model = None
-        fast = no_fast = luna = high = xhigh = max = low = sol = astra = False
+        fast = no_fast = luna = high = xhigh = max = low = terra = sol = astra = False
         meta['fallback_deviation'] = fallback
     deviation = dispatch_gate(attempt, 'order', lambda: order.gate(order_key(to or meta['to'], eff_model), override, model=eff_model))
     text = path.read_text()
@@ -2639,8 +2633,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     target = to or meta['to']
     if tier and target not in ('claude', 'claude-api'):
         raise ValueError('--tier 仅用于 --to claude|claude-api。')
-    if (sol or luna or astra) and target != 'gpt':
-        raise ValueError('--sol、--luna 和 --astra 仅用于 --to gpt。')
+    if (terra or sol or luna or astra) and target != 'gpt':
+        raise ValueError('--terra、--sol、--luna 和 --astra 仅用于 --to gpt。')
     if fast and target != 'gpt':
         raise ValueError('--fast 仅用于 --to gpt。')
     if no_fast and target != 'gpt':
@@ -2659,18 +2653,16 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
         raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-helium、agy-neon、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走默认 agy。')
     if target == 'gpt':
-        if old_to == 'gpt' and old_tier == 'astra' and not (astra or persistent):
-            print('提示：旧单档位 Astra 改用 Sol。', file=sys.stderr)
-            if meta.get('persistent') and not any(effort_flags.values()):
-                effort_flags['medium'] = True
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
-            sol=sol, luna=luna, astra=astra,
-            fast=fast, no_fast=no_fast, review=meta.get('review', False),
+            terra=terra, sol=sol, luna=luna, astra=astra,
+            fast=fast, no_fast=no_fast,
             **effort_flags,
-            base_tier=old_tier if old_to == 'gpt' and old_tier in RETIRED_GPT_TIERS else 'sol',
+            base_tier=old_tier if old_to == 'gpt' else routing.codex_default_tier(meta),
             base_fast=bool(meta.get('fast')) if meta['to'] == 'gpt' else None,
             base_no_fast=bool(meta.get('no-fast')) if meta['to'] == 'gpt' else False,
         )
+        if selected != 'astra' and meta.get('persistent') and not any(effort_flags.values()):
+            effort_flags['medium'] = True
     else:
         selected, eff_fast, eff_no_fast = None, False, False
         if sum([low, high, xhigh, max]) > 1:
@@ -2723,7 +2715,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude', 'claude-api']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'claude-api', 'openai']),
-                                 ('medium', ['gpt']), ('persistent', ['gpt']), ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
+                                 ('medium', ['gpt']), ('persistent', ['gpt']), ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']), ('terra', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']), ('fast', ['gpt']), ('no-fast', ['gpt']), ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
                                  ('bulk', ['gemini'])]:
             if target not in products:
                 meta.pop(option, None)
@@ -2757,8 +2749,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         meta['tier'] = tier
     if target == 'gpt':
         meta['tier'] = selected
-        meta['sol'], meta['luna'], meta['astra'] = (
-            selected == 'sol', False, selected == 'astra'
+        meta['terra'], meta['sol'], meta['luna'], meta['astra'] = (
+            selected == 'terra', selected == 'sol', False, selected == 'astra'
         )
         meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
         meta['max'] = False
@@ -2791,7 +2783,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id, resume_sol=old_tier == 'astra' and selected == 'sol') if resume_id else launch(meta), category='preflight')
+    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id), category='preflight')
 
 
 def diagnostic_path(value):
@@ -3348,18 +3340,18 @@ def amend(args):
     def relaunch_amended(*a, **kw):
         try:
             return relaunch(*a, new_session=args.restart or has_option_change,
-                            astra=args.astra, persistent=args.persistent, **kw)
+                            persistent=args.persistent, **kw)
         except Exception:
             for p, content in originals.items():
                 p.write_bytes(content)
             print('重派前置失败，已恢复修订前的 brief 和元数据。', file=sys.stderr)
             raise
     effort_flags = {level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')}
-    has_option_change = any((args.sol, args.luna, args.astra, args.fast, args.no_fast, *effort_flags.values()))
+    has_option_change = any((args.terra, args.sol, args.luna, args.astra, args.fast, args.no_fast, *effort_flags.values()))
     needs_gpt_upgrade = meta['to'] == 'gpt' and raw_gpt_tier(meta) in RETIRED_GPT_TIERS
     if has_option_change or needs_gpt_upgrade:
-        if (args.sol or args.luna or args.astra or args.fast or args.no_fast or args.max) and meta['to'] != 'gpt':
-            raise ValueError('--sol、--luna、--astra、--fast、--no-fast 和 --max 仅用于 --to gpt。')
+        if (args.terra or args.sol or args.luna or args.astra or args.fast or args.no_fast or args.max) and meta['to'] != 'gpt':
+            raise ValueError('--terra、--sol、--luna、--astra、--fast、--no-fast 和 --max 仅用于 --to gpt。')
         helium = meta['to'] == 'gemini' and routing.is_agy_helium_model(meta.get('model'))
         if meta['to'] != 'gpt' and (args.persistent or (args.medium and not helium)):
             raise ValueError('--medium 和 --persistent 仅用于 --to gpt。')
@@ -3367,16 +3359,16 @@ def amend(args):
             raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
         if meta['to'] == 'gpt':
             selected, eff_fast, eff_no_fast = resolve_gpt_options(
-                sol=args.sol, luna=args.luna, astra=args.astra,
-                fast=args.fast, no_fast=args.no_fast, review=meta.get('review', False),
+                terra=args.terra, sol=args.sol, luna=args.luna, astra=args.astra,
+                fast=args.fast, no_fast=args.no_fast,
                 **effort_flags,
                 base_tier=raw_gpt_tier(meta), base_fast=bool(meta.get('fast')), base_no_fast=bool(meta.get('no-fast')),
             )
             if selected != 'astra' and meta.get('persistent') and not any(effort_flags.values()):
-                raise ValueError('原单使用 --persistent，改用 Sol 时请显式选择其他推理档。')
+                raise ValueError('原单使用 --persistent，改用其他模型档位时请显式选择其他推理档。')
             meta['tier'] = selected
-            meta['sol'], meta['luna'], meta['astra'] = (
-                selected == 'sol', False, selected == 'astra'
+            meta['terra'], meta['sol'], meta['luna'], meta['astra'] = (
+                selected == 'terra', selected == 'sol', False, selected == 'astra'
             )
             meta['fast'], meta['no-fast'] = eff_fast, eff_no_fast
             meta['max'] = False
@@ -3386,7 +3378,7 @@ def amend(args):
             meta.update(effort_flags)
     if args.on is not None:
         meta['on'] = args.on
-    if meta['to'] == 'gpt' and meta.get('tier') not in ('sol', 'astra'):
+    if meta['to'] == 'gpt' and meta.get('tier') not in ('terra', 'sol', 'astra'):
         meta['tier'] = gpt_tier(meta)
     original = path.read_text()
     new_is_stop = bool(find_stop_lines(args.message))
@@ -4310,7 +4302,7 @@ def resolve_stage(args):
     name, skipped = None, []
     if explicit:
         # 显式点名谁就派谁；仅在偏离默认推荐时打一行提示。
-        chosen = routing.identity({'to': args.to, 'tier': args.tier, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
+        chosen = routing.identity({'to': args.to, 'tier': args.tier, 'terra': args.terra, 'astra': args.astra, 'sol': args.sol, 'model': args.model})
         if stage == 'brief' and chosen not in routing.FRONT:
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
             print(f'提示：前端单通常推荐 {front_labels}，已按显式指定继续派发。', file=sys.stderr)
@@ -4427,8 +4419,11 @@ def new(args, prepare=False):
         if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M) and rework['meta'].get('actions'):
             args.task_action = ' / '.join(rework['meta']['actions'])
     if not args.goal and not body.strip():
-        hint = fix_hint(lambda argv: replace_option(argv, '--goal', '请填写任务目标'))
-        raise ValueError('请提供 --goal、--body 或 stdin 正文。' + hint)
+        if args.dry_run and args.to == 'gpt' and not args.body:
+            args.goal = '预览 Codex 派单档位'
+        else:
+            hint = fix_hint(lambda argv: replace_option(argv, '--goal', '请填写任务目标'))
+            raise ValueError('请提供 --goal、--body 或 stdin 正文。' + hint)
     redacted_count = 0
     if args.goal:
         args.goal, c = redact_secrets(args.goal)
@@ -4459,10 +4454,6 @@ def new(args, prepare=False):
         notify=True,
     )
     require_deploy_target(auth, deploy_target, project)
-    if args.to == 'gpt' and not (args.sol or args.astra or args.luna or args.max or args.persistent):
-        tier = scene_default(scenes, 'tier')
-        if tier in RETIRED_GPT_TIERS:
-            print(f'提示：场景默认档位 {RETIRED_GPT_TIERS[tier]} 已停派，改用 Sol。', file=sys.stderr)
     if args.to in ('claude', 'claude-api') and args.tier is None:
         tier = scene_default(scenes, 'tier')
         if tier in ('haiku', 'sonnet', 'opus'):
@@ -4472,7 +4463,7 @@ def new(args, prepare=False):
     for option, products in [('tier', ['claude', 'claude-api']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'claude-api', 'openai']),
                              ('medium', ['gpt']), ('persistent', ['gpt']),
                              ('low', ['gpt', 'gemini']), ('high', ['gpt', 'gemini']), ('xhigh', ['gpt', 'gemini']), ('max', ['gpt']),
-                             ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
+                             ('terra', ['gpt']), ('sol', ['gpt']), ('luna', ['gpt']), ('astra', ['gpt']),
                              ('fast', ['gpt']), ('no_fast', ['gpt']),
                              ('model', ['grok', 'gemini', 'gemini-app']), ('subagents', ['grok']),
                              ('bulk', ['gemini'])]:
@@ -4485,6 +4476,7 @@ def new(args, prepare=False):
     disabled_task_meta = {
         'stage': stage_info.get('stage'),
         'type': args.type,
+        'level': args.level,
         'review': bool(args.review or args.for_name),
         'for': args.for_name,
         'maker': stage_info.get('maker'),
@@ -4509,7 +4501,7 @@ def new(args, prepare=False):
         args.to = cand['to']
         args.model = cand.get('model')
         args.tier = cand.get('tier')
-        for key in ('sol', 'astra', 'luna', 'fast', 'no_fast', 'max', 'subagents', 'bulk'):
+        for key in ('terra', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'max', 'subagents', 'bulk'):
             setattr(args, key, False)
         if cand.get('flag'):
             setattr(args, cand['flag'], True)
@@ -4524,29 +4516,30 @@ def new(args, prepare=False):
         else:
             args.low = args.high = args.xhigh = False
     if args.to == 'gpt':
-        preview_tier = 'astra' if args.astra or args.persistent else 'sol'
-        preview_fast = bool(args.fast) and not args.no_fast
+        gpt_selected, eff_fast, eff_no_fast = resolve_gpt_options(
+            terra=args.terra, sol=args.sol, luna=args.luna, astra=args.astra,
+            fast=args.fast, no_fast=args.no_fast,
+            base_tier=routing.codex_default_tier(disabled_task_meta),
+            **{level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')},
+        )
+        preview_tier, preview_fast = gpt_selected, eff_fast
     else:
         preview_tier, preview_fast = 'sol', False
     original = ', '.join(
         [preview_tier]
-        + [f'--{k.replace("_", "-")}' for k in ('sol', 'astra', 'luna', 'fast', 'no_fast', *GPT_EFFORTS, 'max')
+        + [f'--{k.replace("_", "-")}' for k in ('terra', 'sol', 'astra', 'luna', 'fast', 'no_fast', *GPT_EFFORTS, 'max')
            if (preview_fast if k == 'fast' else getattr(args, k))]
     )
     fallback = dispatch_gate(args, 'order', lambda: quota_fallback(args.to, args.review, original))
     if fallback:
         args.to = 'openai'
-        for key in ('sol', 'astra', 'luna', 'fast', 'no_fast', *GPT_EFFORTS, 'max'):
+        for key in ('terra', 'sol', 'astra', 'luna', 'fast', 'no_fast', *GPT_EFFORTS, 'max'):
             setattr(args, key, False)
     deviation = dispatch_gate(args, 'order', lambda: order.gate(order_key(args.to, args.model), args.override_order, model=args.model))
     if args.to == 'gpt':
-        gpt_selected, eff_fast, eff_no_fast = resolve_gpt_options(
-            sol=args.sol, luna=args.luna, astra=args.astra,
-            fast=args.fast, no_fast=args.no_fast, review=args.review,
-            **{level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')},
-        )
         if args.persistent:
             print(PERSISTENT_HINT, file=sys.stderr)
+        args.terra = gpt_selected == 'terra'
         args.sol = gpt_selected == 'sol'
         args.luna = False
         args.astra = gpt_selected == 'astra'
@@ -4635,7 +4628,7 @@ def new(args, prepare=False):
     if args.to in ('claude', 'claude-api'):
         classification += ' ' + (args.tier or 'sonnet')
     responsibility = ('review' if is_review else 'orchestrator' if orchestrator else
-                      'astra' if args.astra else 'sol')
+                      gpt_selected)
     header_text = f'归类：{classification}' + (f'；理由：{args.why}' if args.why else '') + f'\nREPORT: {report}'
     auth_section, values, rule_line = render_auth_section(
         auth, name=args.name, report=report, checkpoint=checkpoint, project=project,
@@ -4764,7 +4757,7 @@ def new(args, prepare=False):
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': deploy_target, 'configured_auth': list(auth), 'configured_deploy_target': deploy_target,
             'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions), 'last_action': normalize_action_value(actions),
-            'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'medium': args.medium, 'high': args.high, 'persistent': args.persistent,
+            'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'terra': args.terra, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'medium': args.medium, 'high': args.high, 'persistent': args.persistent,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
@@ -5088,7 +5081,7 @@ def build_parser():
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--model')
     p.add_argument('--make', choices=['image', 'video'])
-    for option in ['review', *GPT_EFFORTS, 'max', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'subagents', 'bulk', 'expect-changes']:
+    for option in ['review', *GPT_EFFORTS, 'max', 'terra', 'sol', 'luna', 'astra', 'fast', 'no-fast', 'subagents', 'bulk', 'expect-changes']:
         p.add_argument('--' + option, action='store_true')
     for option in ['why', 'goal', 'body', 'budget', 'forbid', 'pitfalls', 'report', 'after', 'environment', 'question']:
         p.add_argument('--' + option)
@@ -5134,6 +5127,7 @@ def build_parser():
     p.add_argument('--auth', help='替换授权块，逗号分隔')
     p.add_argument('--deploy-target', help='替换部署目标（登记 id）')
     p.add_argument('--action', dest='task_action', help='替换动作行')
+    p.add_argument('--terra', action='store_true', help='GPT 任务改用 Terra')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='后续重派使用 Sol')
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
@@ -5178,6 +5172,7 @@ def build_parser():
     p.add_argument('--to', choices=PRODUCTS)
     p.add_argument('--tier', choices=['haiku', 'sonnet', 'opus', 'fable'])
     p.add_argument('--model')
+    p.add_argument('--terra', action='store_true', help='GPT 任务改用 Terra')
     p.add_argument('--astra', action='store_true', help='GPT 任务改用 Astra')
     p.add_argument('--sol', action='store_true', help='GPT 任务使用 Sol')
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
@@ -5222,7 +5217,9 @@ def build_parser():
     p.add_argument('--project', help='brief 所属项目根目录')
     p.add_argument('brief')
     p.add_argument('--no-lint', action='store_true', help='仅豁免样板 lint，仍检查入口与授权')
-    p.add_argument('--sol', action='store_true')
+    codex_tier = p.add_mutually_exclusive_group()
+    codex_tier.add_argument('--terra', action='store_true')
+    codex_tier.add_argument('--sol', action='store_true')
     p.add_argument('--on', choices=['mini', 'local'], default=None)
     p.add_argument('--to', choices=PRODUCTS, default='gemini')
     order.add_parser(sub)
@@ -5527,7 +5524,7 @@ def main():
     elif args.action == 'triage-pr':
         triage_pr(args)
     elif args.action == 'relaunch':
-        relaunch(args.name, args.to, args.tier, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, model=args.model, no_wait=getattr(args, 'no_wait', False), new_session=args.new_session, medium=args.medium, persistent=args.persistent)
+        relaunch(args.name, args.to, args.tier, args.fast, args.no_fast, args.luna, args.high, args.xhigh, args.max, args.low, args.on, args.pull, args.sol, args.after, args.worktree, args.override_order, args.local_reason, args.astra, args.keep_brief, model=args.model, no_wait=getattr(args, 'no_wait', False), new_session=args.new_session, terra=args.terra, medium=args.medium, persistent=args.persistent)
     elif args.action == 'order':
         order.main(args)
     elif args.action == 'review':

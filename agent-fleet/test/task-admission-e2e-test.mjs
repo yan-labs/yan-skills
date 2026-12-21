@@ -21,7 +21,7 @@ else if(mode==='execute') {
   if(kind==='402') {
     process.send({brief:{ok:false,verdict:'fail',firstRequest402:true,toolCalls:0,failureSignal:makeFailureSignal({code:'quota',source:'run-task',raw:'Payment Required',httpStatus:402})},resultText:'402'});
     process.disconnect();
-  } else if(kind.startsWith('sol-')) {
+  } else if(kind.startsWith('sol-') || kind.startsWith('terra-')) {
     if (process.env.TEST_DISABLE_CODEX_ON_FAILURE)
       writeFileSync(process.env.AGENT_FLEET_ORDER_FILE,'| codex | 停用 | 用户另说 | fixture |\\n',{flag:'a'});
     const fixture={
@@ -41,9 +41,9 @@ else if(mode==='execute') {
       'sol-policy-auth':{errorObject:{codexErrorInfo:'cyberPolicy'},httpStatus:401},
       'sol-business':{errorChannel:'test suite failed'},
       'sol-worked':{errorObject:{codexErrorInfo:'modelNotFound'}},
-    }[kind];
+    }[kind.replace(/^terra-/, 'sol-')];
     const failureSignal=classifyRunnerErrorChannel({source:'code-runner',...fixture});
-    process.send({codexMetadata:{family:'sol',failureSignal}});
+    process.send({codexMetadata:{family:kind.split('-')[0],failureSignal}});
     process.send({brief:{ok:false,verdict:'fail',toolCalls:kind==='sol-worked'?1:0,failureSignal},resultText:kind});
     process.disconnect();
   } else if(kind==='astra-refusal'||kind==='astra-bio-policy') {
@@ -62,9 +62,9 @@ else if(mode==='execute') {
 } else {
   const brief=process.argv[3];
   const kind=process.argv[4];
-  const model=process.env.TEST_PROVIDER_FAULT
+  const model=process.env.TEST_PROVIDER_MODEL || (process.env.TEST_PROVIDER_FAULT
     ? (kind.startsWith('sol-') ? 'gpt-6.2-sol' : 'gpt-6.3-astra')
-    : 'apily-neon';
+    : 'apily-neon');
   const id=await launchDetached(import.meta.filename,['execute',kind],{cwd:process.env.TEST_ROOT,model,briefPath:brief,name:process.argv[5],noWait:true,resumedFrom:process.env.TEST_RESUMED_FROM||null});
   if(mode==='wait') process.exitCode=await waitDetached(id,{quiet:true,timeout:25});
 }`);
@@ -208,7 +208,12 @@ case "$1" in
  status) printf '[]\\n';;
  copy|code)
   kind=ok
-  case " $* " in *" --model apily-neon "*) kind=402;; *" --sol "*) kind="$TEST_PROVIDER_FAULT";; esac
+  unset TEST_PROVIDER_MODEL
+  case " $* " in
+    *" --model apily-neon "*) kind=402;;
+    *" --terra "*) kind="$TEST_TERRA_FAULT"; export TEST_PROVIDER_MODEL=gpt-6.1-terra;;
+    *" --sol "*) kind="$TEST_PROVIDER_FAULT"; export TEST_PROVIDER_MODEL=gpt-6.2-sol;;
+  esac
   if [ "$kind" = ok ] && [ -n "$TEST_ASTRA_REFUSAL" ] && [ "$TEST_ASTRA_REFUSAL" != 0 ]; then kind="$TEST_ASTRA_REFUSAL"; fi
   exec "$TEST_NODE" "$TEST_CLI" wait "$2" "$kind" fixture;;
  *) exit 3;;
@@ -224,6 +229,65 @@ esac
   assert.equal(rows.length,2);assert.equal(rows[0].taskId,rows[1].taskId);
   assert.equal(rows.filter(r=>r.autoFallbackFrom).length,1);
   console.log('PASS real fleet-go new -> genuine relaunch -> successor worker with same taskId, new attemptId');
+
+  const terraCases = [
+    { name: 'model', fault: 'terra-model', reason: 'model', successor: 'ok', exitCode: 0 },
+    { name: 'quota', fault: 'terra-quota', reason: 'quota', successor: 'ok', exitCode: 0 },
+    { name: 'no-chain', fault: 'terra-rate', reason: 'capacity', successor: 'sol-rate', exitCode: 1 },
+    { name: 'refusal', fault: 'terra-refusal', failureCode: 'refusal', exitCode: 1 },
+    { name: 'codex-disabled', fault: 'terra-model', failureCode: 'channel-unavailable', disabled: true, exitCode: 1 },
+  ];
+  await Promise.all(terraCases.map(async ({ name, fault, reason, successor, failureCode, disabled, exitCode }) => {
+    const test = scenario('terra-' + name, {
+      TEST_TERRA_FAULT: fault,
+      TEST_PROVIDER_FAULT: successor || 'ok',
+      FLEET_DISPATCH_SESSION: 'e2e-owner',
+      ...(disabled ? { TEST_DISABLE_CODEX_ON_FAILURE: '1' } : {}),
+    });
+    const home = join(test.dir, 'home');
+    mkdirSync(join(home, '.agent-fleet', 'runs'), { recursive: true });
+    const p = spawn('python3', [join(src, 'fleet-go.py'), 'new', 'terra-first', '--to', 'gpt', '--goal', 'fixture',
+      '--on', 'local', '--local-reason', 'fixture', '--workspace', 'local', '--no-lint'],
+    { env: { ...test.env, HOME: home, PATH: bin + ':' + process.env.PATH, FLEET_DEFAULT_ON: 'local' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    p.stdout.on('data', data => out += data);
+    p.stderr.on('data', data => err += data);
+    const [code] = await once(p, 'close');
+    assert.equal(code, exitCode, JSON.stringify({ out, err }));
+    assert.deepEqual(test.workers(), successor ? [fault, successor] : [fault]);
+    const rows = test.states();
+    assert.equal(rows.length, successor ? 2 : 1);
+    const source = rows.find(row => row.family === 'terra');
+    assert.equal(source.status, 'failed');
+    assert.equal(source.model, 'gpt-6.1-terra');
+    const marker = join(test.dir, 'runs', source.runId + '.auto-fallback');
+    if (successor) {
+      const target = rows.find(row => row.autoFallbackFrom === source.runId);
+      assert.equal(target.model, 'gpt-6.2-sol');
+      assert.equal(target.taskId, source.taskId);
+      assert.notEqual(target.dispatchAttempt, source.dispatchAttempt);
+      const audit = JSON.parse(readFileSync(marker, 'utf8'));
+      assert.equal(audit.target, target.runId);
+      assert.equal(audit.reason, reason);
+      assert.equal(audit.targetTerminal.status, exitCode === 0 ? 'done' : 'failed');
+    } else {
+      assert.equal(source.failureSignal.code, failureCode);
+      if (disabled) {
+        assert.equal(JSON.parse(readFileSync(marker, 'utf8')).state, 'skipped');
+      } else {
+        assert.equal(existsSync(marker), false);
+        await until(() => {
+          const mail = spawnSync('python3', [join(src, 'watch-store.py'), 'dispatch-mail', '--owner', 'e2e-owner', '--once'],
+            { env: { ...test.env, HOME: home }, encoding: 'utf8' });
+          assert.equal(mail.status, 0, mail.stdout + mail.stderr);
+          const notices = mail.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+          return notices.some(row => row.summary.includes('Codex 拒绝（cyberPolicy）') &&
+            row.summary.includes(`运行编号 ${source.runId}`));
+        });
+      }
+    }
+    console.log('PASS Terra', name);
+  }));
 
   const cases = [
     ['model', 'modelNotFound', 'model'], ['rate', 'rateLimitExceeded', 'capacity'],
@@ -254,7 +318,7 @@ esac
       const [code]=await once(p,'close');
       return {code,out,err};
     };
-    const result = await runFleetGo(['new','sol-first','--to','gpt','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint']);
+    const result = await runFleetGo(['new','sol-first','--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint']);
     assert.equal(result.code, originalCode && !astraRefusal ? 0 : 1, JSON.stringify(result));
     const expectedWorkers=['sol-' + fault];
     if (originalCode) expectedWorkers.push(astraRefusal || 'ok');
@@ -294,8 +358,8 @@ esac
       }
       if (fault==='model') {
         // Earlier availability fallback already consumed the 1-per-task cap:
-        // a later Sol policy block on the same task must NOT reroute again.
-        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--new-session','--on','local','--local-reason','fixture'],
+        // explicitly retry Sol on the same task to confirm it cannot reroute again.
+        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--sol','--new-session','--on','local','--local-reason','fixture'],
           { TEST_PROVIDER_FAULT: 'sol-refusal' });
         assert.equal(repeat.code,1,JSON.stringify(repeat));
         assert.deepEqual(test.workers(),['sol-model','ok','sol-refusal']);
@@ -305,7 +369,7 @@ esac
         // Earlier policy fallback already consumed the 1-per-task cap, even if
         // the prior Astra run state file was archived out of runs/.
         rmSync(join(test.dir,'runs',successor.runId+'.json'));
-        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--new-session','--on','local','--local-reason','fixture'],
+        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--sol','--new-session','--on','local','--local-reason','fixture'],
           { TEST_PROVIDER_FAULT: 'sol-refusal' });
         assert.equal(repeat.code,1,JSON.stringify(repeat));
         assert.deepEqual(test.workers(),['sol-policy-clean','ok','sol-refusal']);
@@ -326,7 +390,7 @@ esac
     });
     const home = join(test.dir, 'home');
     mkdirSync(join(home, '.agent-fleet', 'runs'), { recursive: true });
-    const p = spawn('python3', [join(src,'fleet-go.py'),'new','sol-resumed','--to','gpt','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
+    const p = spawn('python3', [join(src,'fleet-go.py'),'new','sol-resumed','--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
       { env: { ...test.env, HOME: home, PATH: bin + ':' + process.env.PATH, FLEET_DEFAULT_ON: 'local' }, stdio: ['ignore','pipe','pipe'] });
     let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
     const [code] = await once(p, 'close');

@@ -2,19 +2,19 @@
 
 | 任务 | 参数 |
 |---|---|
-| 常规执行 | `--to gpt` 默认用 Sol、`medium` |
-| 单文件小改、短脚本、文档 | Sol，可用 `--low` |
-| 复杂执行 | L3/L4、`--type debug/incident/troubleshoot` 或数据库灰度、删档、编辑器对齐、断线重连场景默认用 `high` |
-| 正式 Codex 复核 | `--review`、`--for` 或 `--type review` 默认用 `xhigh` |
+| 常规执行 | `--to gpt` 默认用 Terra、`high`。可用 `--terra` 显式选档 |
+| 正式 Codex 复核 | `--review`、`--for` 或 `--type review` 默认用 Sol、`medium` |
+| 复杂执行 | L3/L4、`--type debug/incident/troubleshoot` 和数据库灰度、删档、编辑器对齐、断线重连场景默认用 Sol、`high` |
+| 架构与方案设计 | 手动用 `--astra` |
 | 有自动验收终点和时间预算的长单 | Astra `--persistent`，Fleet 最多追加一次收口检查 |
 
-手动选 Astra 用 `--astra`。旧 Astra 单用 `fleet-go relaunch` 重派时默认迁到 Sol，并显示提示。仍需持久推理时传 `--persistent`。
+`--terra`、`--sol` 和 `--astra` 互斥。`--low`、`--medium`、`--high` 和 `--xhigh` 可覆盖默认推理强度，`FLEET_CODEX_EFFORT` 可设全局默认。`fleet-go relaunch` 保留旧单模型档位。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
 
-调遣令见 `~/.agent-fleet/dispatch-order.md`。显式档位优先，`FLEET_CODEX_EFFORT=high` 可把默认档切回高档。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
+调遣令见 `~/.agent-fleet/dispatch-order.md`。Terra 与 Sol、Astra 共用 Codex 在途上限。Terra 与 Sol 共用 Codex 调遣令，Astra 仍受现有 Astra 条目约束。
 
-`fleet-go` 派发的 Sol 新会话仅在首个模型请求失败（尚未调用工具或给出答复）时，只根据 Codex 的 `codexErrorInfo` 白名单决定改派；执行中途出现的拦截与拒绝照常上报，不自动改派。白名单覆盖模型不可用、限流、服务过载、额度用尽及 `*Policy` 结构化安全拦截（`cyberPolicy`、`bioPolicy`、`policyCapacityUnavailable`、`misalignmentPolicyViolation`）。仅有 HTTP 429 或错误文本、错误码未知以及业务失败时，保留原终态并上报派单会话。结构化错误码与 HTTP 429 同时出现时，以结构化错误码为准。
+`fleet-go` 派发的新 Codex 会话在首个请求失败时，用 `codexErrorInfo` 白名单判断是否改派。模型不可用、限流、服务过载或额度用尽时，Terra 改派 Sol，Sol 改派 Astra。Terra 遇到结构化安全拦截时保留失败终态并上报。Sol 首请求的既有安全拦截处理仍沿用原规则。仅有 HTTP 429、只有错误文本、错误码未知、已有答复或工具调用时，保留原终态并上报。
 
-同一任务最多自动改派 Astra 一次，沿用原授权和任务说明。审计按容量（`capacity`）、模型（`model`）、额度（`quota`）或安全拦截（`policy`）记录原因，并保留 Sol 与 Astra 两边原错误码及两个运行编号。Codex、Astra 或全局停用时保留 Sol 的失败。Astra 接手后若再遭遇拒绝，以失败结束，不再换模型，并向派单会话信箱报告运行编号和服务端提供的拒绝码。
+同一任务最多自动改派一次，沿用原授权和任务说明。审计记录改派原因、原运行编号、接手运行编号及两端提供的结构化错误码。接手失败时向派单会话上报终态。
 
 Fleet 启动的 Codex 默认关闭个人记忆注入和回写。明确需要沿用个人记忆的单可设 `FLEET_CODEX_MEMORIES=1`，由 Codex 本机配置决定是否启用。
 

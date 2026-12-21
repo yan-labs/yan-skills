@@ -67,8 +67,8 @@ export async function admitTask(rec, register, { autoSource } = {}) {
     if (rec.dispatchAttempt && rec.briefPath) {
       const meta = read(rec.briefPath.replace(/\.md$/, '.json'));
       if (meta?.attemptId !== rec.dispatchAttempt || meta?.task_id !== rec.taskId) throw new Error('派单元数据已经变化');
-      if (meta.to === 'gpt' && meta.tier === 'sol' && !rec.resumedFrom) {
-        rec.solDispatch = true;
+      if (meta.to === 'gpt' && ['terra', 'sol'].includes(meta.tier) && !rec.resumedFrom) {
+        rec[meta.tier + 'Dispatch'] = true;
       }
       if (autoSource && meta.reroute_reason) rec.rerouteReason = meta.reroute_reason;
     }
@@ -82,9 +82,9 @@ export async function admitTask(rec, register, { autoSource } = {}) {
     if (autoSource) {
       const source = rows.find(r => r.runId === autoSource);
       // Earlier releases only allowed the first run to hand off. A later
-      // fresh Sol dispatch can hand off too, with one durable use per task.
+      // fresh Codex dispatch can hand off too, with one durable use per task.
       if (state.stopped || state.lastRun !== autoSource || state.autoFallbackRun ||
-          rows.some(r => r.autoFallbackFrom) || (!source?.solDispatch && state.count !== 1))
+          rows.some(r => r.autoFallbackFrom) || (!(source?.terraDispatch || source?.solDispatch) && state.count !== 1))
         throw new Error('自动换线已停止或历史不唯一');
       const check = spawnSync('python3', [fileURLToPath(new URL('./auto-fallback.py', import.meta.url)), '--check', autoSource, rec.briefPath],
         { stdio: ['ignore', 'ignore', 'ignore'] });

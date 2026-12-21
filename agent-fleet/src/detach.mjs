@@ -740,13 +740,14 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
     const firstGatewayFailure = rec.firstTaskAdmission && rec.firstAttemptId &&
       (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true);
-    const solUnavailable = rec.solDispatch && !rec.resumedFrom && rec.family === 'sol' && rec.brief?.toolCalls === 0 &&
+    const codexUnavailable = !rec.resumedFrom && rec.brief?.toolCalls === 0 &&
       rec.failureSignal?.source === 'code-runner' &&
-      Boolean(rec.failureSignal.codexAvailability ||
-        (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode));
+      ((rec.terraDispatch && rec.family === 'terra' && Boolean(rec.failureSignal.codexAvailability)) ||
+       (rec.solDispatch && rec.family === 'sol' && Boolean(rec.failureSignal.codexAvailability ||
+        (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode))));
     rec.autoFallbackPending = !rec.triageAuto && process.env.FLEET_TRIAGE_DISPATCH !== '1' &&
       (rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
-        (firstGatewayFailure || solUnavailable) && !stopping && !existsSync(stopPath(rec.runId))));
+        (firstGatewayFailure || codexUnavailable) && !stopping && !existsSync(stopPath(rec.runId))));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);

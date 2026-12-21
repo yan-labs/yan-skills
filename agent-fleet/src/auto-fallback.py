@@ -132,12 +132,13 @@ CODEX_POLICY_CODES = frozenset((
 ))
 
 
-def _sol_signal(rec):
+def _codex_signal(rec):
     signal = rec.get('failureSignal') or {}
-    if not (rec.get('solDispatch') and rec.get('family') == 'sol' and signal.get('source') == 'code-runner'
-            and signal.get('codexErrorCode')):
+    family = rec.get('family')
+    if not ((family == 'terra' and rec.get('terraDispatch') or family == 'sol' and rec.get('solDispatch'))
+            and signal.get('source') == 'code-runner' and signal.get('codexErrorCode')):
         return None
-    if (signal.get('code') == 'refusal' and signal.get('codexPolicy') is True
+    if (family == 'sol' and signal.get('code') == 'refusal' and signal.get('codexPolicy') is True
             and signal.get('codexErrorCode') in CODEX_POLICY_CODES):
         return 'policy'
     reason = signal.get('codexAvailability')
@@ -146,8 +147,8 @@ def _sol_signal(rec):
     return None
 
 
-def _sol_candidate(rec, rows, orders, now, codex_full, *, root=None, current_run=None):
-    reason = _sol_signal(rec)
+def _codex_candidate(rec, rows, orders, now, codex_full, *, root=None, current_run=None):
+    reason = _codex_signal(rec)
     if (codex_full or not reason or rec.get('status') != 'failed' or rec.get('stopped') or not rec.get('taskId') or
         not rec.get('dispatchAttempt') or rec.get('resumedFrom') or rec.get('autoFallbackFrom') or
         rec.get('brief', {}).get('toolCalls') != 0):
@@ -164,20 +165,22 @@ def _sol_candidate(rec, rows, orders, now, codex_full, *, root=None, current_run
         prior_target = admission.get('autoFallbackRun')
         if prior_target and (not current_run or prior_target != current_run or admission.get('autoFallbackSource') != rec.get('runId')):
             return None
-    for name in ('全局', 'codex', 'astra'):
+    source = rec['family']
+    target = 'sol' if source == 'terra' else 'astra'
+    for name in ('全局', 'codex', *(['astra'] if target == 'astra' else [])):
         item = orders.get(name)
         if item and (item.bad_until or item.effective_state(now) == '停用'):
             return None
     detail = {'capacity': '容量故障', 'quota': '额度不可用', 'channel-unavailable': '模型不可用', 'policy': '安全拦截'}[reason]
     code = rec['failureSignal']['codexErrorCode']
-    return {**routing.CANDIDATES['astra'], 'solFallback': True, 'codexErrorCode': code,
+    return {**routing.CANDIDATES[target], 'codexFallback': True, 'codexErrorCode': code,
             'reason': 'model' if reason == 'channel-unavailable' else reason,
-            'ledgerNote': f'Sol {detail}（{code}），自动改派 Astra（原运行编号 {rec["runId"]}）'}
+            'ledgerNote': f'{source.title()} {detail}（{code}），自动改派 {target.title()}（原运行编号 {rec["runId"]}）'}
 
 
 def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False, root=None, current_run=None):
-    if rec.get('solDispatch'):
-        return _sol_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
+    if rec.get('terraDispatch') or rec.get('solDispatch'):
+        return _codex_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
     if not _common_eligible(rec, meta, rows, orders, now):
         return None
     legacy = _legacy_gateway_402(rec, meta, orders, now)
@@ -206,8 +209,8 @@ def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False, ro
 
 
 def _eligible_candidates(rec, meta, rows, orders, now, *, codex_full=False, root=None, current_run=None):
-    if rec.get('solDispatch'):
-        candidate = _sol_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
+    if rec.get('terraDispatch') or rec.get('solDispatch'):
+        candidate = _codex_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
         return [candidate] if candidate else []
     if not _common_eligible(rec, meta, rows, orders, now):
         return []
@@ -330,7 +333,7 @@ def main(run_id):
         json.dump(state, stream)
     try:
         raw_rec = json.loads((root / (run_id + '.json')).read_text())
-        recorded = None if _sol_signal(raw_rec) else _record_unavailable_order(raw_rec, root)
+        recorded = None if _codex_signal(raw_rec) else _record_unavailable_order(raw_rec, root)
         if recorded:
             state['orderRecord'] = recorded
             save()
@@ -341,7 +344,7 @@ def main(run_id):
             state['state'] = 'skipped'
             save()
             return
-        if candidate.get('solFallback'):
+        if candidate.get('codexFallback'):
             admission_path = _admission_path(root, rec['taskId'])
             admission = json.loads(admission_path.read_text())
             if admission.get('autoFallbackRun') or admission.get('lastRun') != run_id or admission.get('stopped'):
@@ -349,14 +352,17 @@ def main(run_id):
                 save()
                 return
         state['candidate'] = candidate['label']
-        if candidate.get('solFallback'):
+        if candidate.get('codexFallback'):
             state.update(reason=candidate['reason'], codexErrorCode=candidate['codexErrorCode'])
         if candidate.get('ledgerNote'):
             state['rerouteReason'] = candidate['ledgerNote']
         save()
         reason_text = '通道不可用自动改派' if rec.get('brief', {}).get('channelUnavailable') and not rec.get('brief', {}).get('firstRequest402') else '402 自动换线'
-        if candidate.get('solFallback'):
-            reason_text = 'Sol 安全拦截自动改派 Astra' if candidate.get('reason') == 'policy' else 'Sol 通道故障自动改派 Astra'
+        if candidate.get('codexFallback'):
+            source = rec['family'].title()
+            target = candidate['flag'].title()
+            detail = '安全拦截' if candidate['reason'] == 'policy' else '通道故障'
+            reason_text = f'{source} {detail}自动改派 {target}'
         args = [sys.executable, str(Path(__file__).with_name('fleet-go.py')), 'relaunch', str(path), '--to', candidate['to'], '--on', 'local', '--local-reason', reason_text, '--keep-brief']
         if candidate.get('model'):
             args += ['--model', candidate['model']]
@@ -377,7 +383,7 @@ def main(run_id):
             env['FLEET_REROUTE_REASON'] = str(candidate['ledgerNote'])
         # The admission lock revalidates this source and target before any worker starts.
         result = subprocess.run(args, env=env, check=False)
-        if candidate.get('solFallback'):
+        if candidate.get('codexFallback'):
             admission = json.loads(admission_path.read_text())
             if admission.get('autoFallbackSource') == run_id:
                 state['target'] = admission['autoFallbackRun']

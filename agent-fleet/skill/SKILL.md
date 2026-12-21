@@ -30,9 +30,9 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
-渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max`) · `--to gpt`（默认 Sol，`--astra` 或 `--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|gemini-app|jev`。
+渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max`) · `--to gpt`（默认 Terra high，可用 `--terra` 点名，Sol 用于复核和复杂执行，`--astra` 用于设计，`--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|gemini-app|jev`。
 
-`fleet-go` 派发的 Sol 新会话在首个请求遇到 Codex 结构化错误确认的模型、容量、额度故障或 `*Policy` 安全拦截时，同一任务最多自动改派 Astra 一次；Astra 再拒绝或未知错误码保留原终态并上报派单会话。详见 [Codex 派单与复核](references/codex-coding.md)。
+`fleet-go` 派发的 Terra 新会话在首个请求遇到结构化模型、容量或额度故障时，最多改派 Sol 一次。安全拦截保留原终态并上报。Sol 原有的首请求改派规则见 [Codex 派单与复核](references/codex-coding.md)。
 
 agy 三段试行用 Neon（`--to gemini --model agy-neon`）调研和规划，Helium（`--to gemini --model agy-helium`）编码，Codex Sol（`--to gpt --sol`）复审。Helium 别名和原生档位名都固定使用 `gemini-helium-xhigh`。
 

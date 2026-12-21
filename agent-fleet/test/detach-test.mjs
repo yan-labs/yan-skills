@@ -131,7 +131,7 @@ async function awaitRelease(id, dir = runs) {
   }
 }
 async function launch(command='code', extra={}, prefix=[]) {
-  const hasCodexTier = prefix.some(a => ['--sol','--luna','--astra'].includes(a));
+  const hasCodexTier = prefix.some(a => ['--terra','--sol','--luna','--astra'].includes(a));
   const args=command==='code' ? ['code','stub brief',...(hasCodexTier ? [] : ['--sol']),'--cwd',scratch] : ['run','--model','stub','--prompt','stub brief','--models-config',cfg,'--cwd',scratch];
   // Report and resume fixtures only need a completed stub. Cases testing
   // live behaviour (steer, heartbeat, stop) supply their own duration.
@@ -234,8 +234,18 @@ const solFastArgs=readFileSync(solFastArgsPath,'utf8').trim().split('\n');
 assert(solFastArgs.some(arg => /^gpt-[\d.]+-sol$/.test(arg)) && solFastArgs.includes('service_tier="priority"') && solFastArgs.includes('model_reasoning_effort=low'));
 assert.equal((await cliRun(['code','x','--astra','--sol'])).code,1);
 assert.equal((await cliRun(['code','x','--fast','--no-fast'])).code,1);
-for (const removed of ['terra', 'simple']) {
-  for (const command of ['code', 'copy']) assert.match((await cliRun([command, 'x', `--${removed}`])).stderr, new RegExp(`未知参数: --${removed}`));
+for (const command of ['code', 'copy']) assert.match((await cliRun([command, 'x', '--simple'])).stderr, /未知参数: --simple/);
+assert.match((await cliRun(['copy', 'x', '--terra'])).stderr, /--terra 仅用于 Codex/);
+for (const tier of ['--sol', '--astra']) assert.match((await cliRun(['code', 'x', tier, '--terra'])).stderr, /不能同用/);
+const terraId = await launch('code', { FLEET_TEST_SESSION: 'terra-thread' }, ['--terra']);
+assert.equal((await waitForResult(terraId)).code, 0);
+assert.match(state(terraId).model, /^gpt-[\d.]+-terra$/);
+for (const tier of [[], ['--terra']]) {
+  const continuation = await cliRun(['resume', terraId, '继续', '--no-wait', ...tier], { FLEET_TEST_SESSION: 'terra-thread' });
+  assert.equal(continuation.code, 0, continuation.stderr);
+  const id = continuation.stdout.match(/runId: (.+)/)[1];
+  assert.equal((await waitForResult(id)).code, 0);
+  assert.match(state(id).model, /^gpt-[\d.]+-terra$/);
 }
 assert.match((await cliRun(['copy','x','--no-fast'])).stderr,/--no-fast.*fleet code/);
 // 旧未知 GPT 档位续跑回退为 Sol，旧 Luna 自动升为 Sol（并清除已停派的 Luna max 档位）
@@ -290,10 +300,10 @@ const previewGpt = await cliRun(['gpt', 'stub brief', '--cwd', scratch, '--no-co
 assert.equal(previewGpt.code, 0, previewGpt.stderr);
 const gptDefaultId = previewGpt.stdout.match(/runId: (.+)/)[1];
 assert.equal((await waitForResult(gptDefaultId)).code, 0);
-assert.equal(state(gptDefaultId).tier, 'medium');
-assert.match(state(gptDefaultId).model, /^gpt-[\d.]+-sol$/);
-assert.equal(state(gptDefaultId).sol, true);
-assert(readFileSync(gptDefaultArgs, 'utf8').includes('model_reasoning_effort=medium'));
+assert.equal(state(gptDefaultId).tier, 'high');
+assert.match(state(gptDefaultId).model, /^gpt-[\d.]+-terra$/);
+assert.equal(state(gptDefaultId).terra, true);
+assert(readFileSync(gptDefaultArgs, 'utf8').includes('model_reasoning_effort=high'));
 assert.equal((await cliRun(['code', 'x', '--luna', '--max'])).code, 1);
 assert.equal((await cliRun(['code', 'x', '--luna', '--astra'])).code, 1);
 const noFastId = await launch('code', { FLEET_TEST_SESSION:'no-fast-thread' }, ['--sol','--no-fast']);

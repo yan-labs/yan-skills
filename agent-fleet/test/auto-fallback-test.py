@@ -102,4 +102,32 @@ class Handoff(unittest.TestCase):
             self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now, root=runs))
             self.assertIsNotNone(fallback.select({**sol_rec, 'runId': 'sol-0'}, sol_meta, [], self.orders, self.now, root=runs, current_run='astra-0'))
 
+    def test_terra_availability_once_and_never_on_refusal(self):
+        rec = {
+            'runId': 'terra-1', 'status': 'failed', 'taskId': 'task-terra',
+            'dispatchAttempt': 'a1', 'terraDispatch': True, 'family': 'terra',
+            'admissionReleased': True, 'brief': {'toolCalls': 0},
+        }
+        meta = {'task_id': 'task-terra', 'attemptId': 'a1', 'to': 'gpt', 'tier': 'terra'}
+
+        def select(**changes):
+            return fallback.select({**rec, **changes}, meta, [rec], self.orders, self.now)
+
+        for reason, code in (('capacity', 'serverOverloaded'), ('channel-unavailable', 'modelNotFound'),
+                             ('quota', 'usageLimitExceeded')):
+            rec['failureSignal'] = {'code': reason, 'source': 'code-runner',
+                                    'codexAvailability': reason, 'codexErrorCode': code}
+            self.assertEqual(select()['flag'], 'sol')
+            self.assertIsNone(select(resumedFrom='older'))
+            self.assertIsNone(select(brief={'toolCalls': 1}))
+            self.assertIsNone(select(family='sol', solDispatch=True, autoFallbackFrom='terra-0'))
+        self.orders['codex'].state = '停用'
+        self.assertIsNone(select())
+        self.orders['codex'].state = '正常'
+        for code in ('cyberPolicy', 'bioPolicy', 'policyCapacityUnavailable', 'misalignmentPolicyViolation'):
+            rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner',
+                                    'codexPolicy': True, 'codexErrorCode': code}
+            self.assertIsNone(select())
+
+
 if __name__ == '__main__': unittest.main()

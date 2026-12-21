@@ -14,7 +14,7 @@ import executor_caps  # noqa: E402
 import order  # noqa: E402
 import routing  # noqa: E402
 
-MAKERS = ['sol', 'astra', 'gemini', 'neon', 'grok', 'fable', 'sonnet', None]
+MAKERS = ['terra', 'sol', 'astra', 'gemini', 'neon', 'grok', 'fable', 'sonnet', None]
 ROUTABLE = [name for name, c in routing.CANDIDATES.items() if c.get('to')]
 
 
@@ -25,7 +25,7 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(chain[0], 'gemini')
             self.assertEqual(chain[1], 'neon')
             self.assertEqual(len(chain), len(set(chain)))
-            for forbidden in ('fable', 'astra', 'sol', 'grok'):
+            for forbidden in ('fable', 'astra', 'terra', 'sol', 'grok'):
                 self.assertNotIn(forbidden, chain)
             for size in range(len(ROUTABLE) + 1):
                 for up in itertools.combinations(ROUTABLE, size):
@@ -81,7 +81,24 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(routing.CANDIDATES['agy-helium']['model'], 'gemini-helium-xhigh')
         self.assertEqual(routing.CANDIDATES['agy-helium']['channel'], 'gemini-sub')
 
+    def test_codex_tier_and_effort_defaults(self):
+        for meta, tier, effort in (
+            ({}, 'terra', 'high'),
+            ({'review': True, 'level': 'L4'}, 'sol', 'medium'),
+            ({'for': 'maker'}, 'sol', 'medium'),
+            ({'type': 'review'}, 'sol', 'medium'),
+            ({'type': 'incident'}, 'sol', 'high'),
+            ({'type': 'troubleshoot'}, 'sol', 'high'),
+            ({'level': 'L3'}, 'sol', 'high'),
+            ({'scenes': ['sync-reconnect']}, 'sol', 'high'),
+        ):
+            with self.subTest(meta=meta):
+                self.assertEqual(routing.codex_default_tier(meta), tier)
+                self.assertEqual(routing.codex_default_effort(dict(meta, to='gpt', tier=tier)), effort)
+
     def test_identity_and_risk(self):
+        self.assertEqual(routing.identity({'to': 'gpt', 'tier': 'terra'}), 'terra')
+        self.assertEqual(routing.identity({'to': 'gpt', 'terra': True}), 'terra')
         self.assertEqual(routing.identity({'to': 'gpt'}), 'sol')
         self.assertEqual(routing.identity({'to': 'gpt', 'tier': 'astra'}), 'astra')
         self.assertEqual(routing.identity({'to': 'claude', 'tier': 'fable'}), 'fable')

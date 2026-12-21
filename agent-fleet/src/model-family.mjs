@@ -3,19 +3,24 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 export function familyOf(model = '') {
-  return /^(?:gpt-[\d.]+-|claude-)?(sol|luna|astra|opus|sonnet|haiku|fable)(?:-[\d-]+)?$/.exec(model)?.[1] ?? null;
+  return /^(?:gpt-[\d.]+-|claude-)?(terra|sol|luna|astra|opus|sonnet|haiku|fable)(?:-[\d-]+)?$/.exec(model)?.[1] ?? null;
 }
-export const isCodexModel = model => ['sol', 'luna', 'astra'].includes(familyOf(model)) || /^gpt-[\d.]+-/i.test(String(model ?? ''));
+export const isCodexModel = model => ['terra', 'sol', 'luna', 'astra'].includes(familyOf(model)) || /^gpt-[\d.]+-/i.test(String(model ?? ''));
 export function latestModel(models, family) {
   return models.map(m => typeof m === 'string' ? m : m.slug ?? m.id)
     .filter(m => new RegExp(`^gpt-[0-9]+(?:\\.[0-9]+)*-${family}$`).test(m))
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
 }
-export function codexFamily({ sol, luna, astra, persistent } = {}) {
-  return astra || (persistent && !sol && !luna) ? 'astra' : 'sol';
+export function codexFamily({ terra, sol, luna, astra, persistent, review } = {}) {
+  if ([terra, sol, luna, astra].filter(Boolean).length > 1) {
+    throw new Error('--terra、--sol、--luna 和 --astra 不能同用。');
+  }
+  if (astra || (persistent && !(terra || sol || luna))) return 'astra';
+  if (sol || luna) return 'sol';
+  return terra || !review ? 'terra' : 'sol';
 }
 export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'persistent'];
-export const CODEX_MAX_ERROR = '--max 仅用于原 Luna，Luna 已停派；GPT 默认 medium，可显式选择 --low/--medium/--high/--xhigh/--persistent。';
+export const CODEX_MAX_ERROR = '--max 仅用于原 Luna，Luna 已停派；GPT 可显式选择 --low/--medium/--high/--xhigh/--persistent。';
 export const PERSISTENT_HINT = '提示：--persistent 请核对 brief 中可自动执行的 VERIFY 终点与时间预算。';
 
 export function codexEffort(family, flags = {}) {
@@ -30,10 +35,9 @@ export function codexEffort(family, flags = {}) {
   if (selected.length) return selected[0];
   const configured = process.env.FLEET_CODEX_EFFORT?.trim();
   if (!configured) {
-    if (flags.review) return 'xhigh';
     const taskDefault = flags['codex-default-effort'];
     if (['medium', 'high', 'xhigh'].includes(taskDefault)) return taskDefault;
-    return 'medium';
+    return family === 'terra' && !flags.review ? 'high' : 'medium';
   }
   if (!CODEX_EFFORTS.slice(0, -1).includes(configured)) {
     throw new Error('FLEET_CODEX_EFFORT 仅支持 low、medium、high、xhigh；persistent 须显式传参。');
@@ -54,7 +58,7 @@ export function resolveCodexModel(family, { cachePath = join(process.env.CODEX_H
 const catalogs = new Map();
 export async function resolveApiModel(resolved, { fetchModels = fetch, log = console.error } = {}) {
   const rawFamily = familyOf(resolved.model);
-  if (resolved.protocol !== 'openai-responses' || !['sol', 'luna', 'astra'].includes(rawFamily)) return resolved;
+  if (resolved.protocol !== 'openai-responses' || !['terra', 'sol', 'luna', 'astra'].includes(rawFamily)) return resolved;
   const family = rawFamily === 'luna' ? 'sol' : rawFamily;
   if (family !== rawFamily) log(`[model] ${rawFamily} retired; using sol`);
   const key = `${resolved.baseURL}:${resolved.apiKey}`;

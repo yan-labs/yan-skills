@@ -76,6 +76,7 @@
     "fallbackModel": "gpt-6.2-sol"
   },
   "$codexFallbacks": {
+    "terra": "gpt-6.1-terra",
     "sol": "gpt-6.2-sol",
     "luna": "gpt-6-luna",
     "astra": "gpt-6.3-astra"

@@ -176,13 +176,11 @@ export function isCompleteHandoff(text) {
   });
 }
 
-export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), defaultEffort, low = false, medium = false, high = false, xhigh = false, persistent = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
+export async function runCode({ handoff = false, prompt, briefPath, cwd = process.cwd(), defaultEffort, low = false, medium = false, high = false, xhigh = false, persistent = false, max = false, terra = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, review = false, noContinue = false, reportPath, resume, resumedFrom, resumeInstruction = prompt, continuationJudge = params => judgeTask({ ...params, friendlyModel: 'jev', config: loadModelsConfig(), signal: AbortSignal.timeout(15000) }),
   codexBin = process.env.FLEET_CODEX_BIN || 'codex' }) {
   if (fast && noFast) throw new Error('--fast 和 --no-fast 不能同用。');
-  if (astra && (sol || luna)) throw new Error('--astra 不能与 --sol 或 --luna 同用。');
-  if (sol && luna) throw new Error('--sol 不能与 --luna 同用。');
   if (luna) console.error('提示：已停派 Luna，改用 Sol。');
-  const family = codexFamily({ sol, luna, astra, persistent });
+  const family = codexFamily({ terra, sol, luna, astra, persistent, review });
   const effort = codexEffort(family, { low, medium, high, xhigh, persistent, max, review, 'codex-default-effort': defaultEffort });
   const resolutionLog = [];
   const model = resolveCodexModel(family, { log: line => resolutionLog.push(line) });
@@ -308,7 +306,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const metadata = { ...identity, yieldHandoffProtocol: 1, yieldHandoffClosed: false, briefPath, slotRunId: slot?.runId, backend: 'codex-exec', route: model, threadId: resume || null, sessionId: resume || null,
     steerCount: 0, wakeCount: 0, resumeCount: 0, continueCount: 0, continuation: [], continuationChecks: [], numTurns: 0, toolCalls: 0,
     externalWait: { waiting: false, reason: null }, promptTemplate: briefMetaInit?.prompt_template ?? (review ? 'codex/review' : 'codex/default'),
-    fallbacks: [], low, medium, high, xhigh, persistent, max: false, sol: family === 'sol', luna: false, astra: family === 'astra', noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
+    fallbacks: [], low, medium, high, xhigh, persistent, max: false, terra: family === 'terra', sol: family === 'sol', luna: false, astra: family === 'astra', noFast: Boolean(noFast), family, resolvedModel: model, model, tier: effort, serviceTier, review, resumedFrom };
   const countedToolIds = new Set();
   let anonToolCalls = 0;
   const countToolCall = (id, isStart) => {

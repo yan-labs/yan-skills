@@ -67,7 +67,9 @@ Claude 官方通道（`haiku`/`sonnet`/`opus`）使用用户级 `sk-ant-usr-…`
 
 状态保存在 `~/.agent-fleet/runs/<runId>.json`（旧 run/job 与已回执延迟信件自动归档至 `~/.agent-fleet/runs-archive-YYYY-MM-DD/`，见 [执行与运维细则](skill/references/operations.md)），原子更新监督/执行 PID、每 30 秒心跳、产物路径与简报。PID 死亡（或命令行已变）或心跳超 90 秒判 `abnormal`；监督与执行进程均已退出时，`status`/`wait`/`stop` 自动补写终态（`failed` + `abnormalExit: true`，stop 记 `stopped`）。监督进程忽略未带停止请求的 `SIGTERM`/`SIGINT`，停单须用 `fleet stop`。`wait` 采用单文件 `fs.watch` + 2s/5s 降频兜底。`wait`/`tail` 的 `latest` 取当前目录最近任务（含终态）；`stop`/`say`/`resume` 的 `latest` 取当前目录最近存活任务。
 
-Codex 后端优先独立 stdio `codex app-server`（支持同轮 `turn/steer`），失败退回 `codex exec` / `exec resume`；两者均以 `danger-full-access` 运行，review 只读靠 brief 约定；任务结束后自动归档 app-server 线程（后台补扫 `node bin/fleet-archive-sweep.mjs`，`FLEET_NO_ARCHIVE_SWEEP=1` 可关）。报告必需节或明确产物缺失时自动续做（连续两轮无实质提交/产物变化停手标 `needs-review`，review 与文档单不自动续做，`--no-continue` / `FLEET_NO_CONTINUE=1` 可关）。详见 [Codex 执行器与 review](skill/references/codex-coding.md)。macOS 沿用 `caffeinate` 防空闲睡眠；重启或合盖强制休眠不提供重启恢复。
+Codex 常规任务默认用 Terra high，复核用 Sol medium，复杂任务用 Sol high，设计可显式选 `--astra`。后端优先用 `codex app-server`，支持同轮 `turn/steer`，必要时退回 `codex exec` 或 `exec resume`。两种后端均以 `danger-full-access` 运行，复核的只读范围由 brief 约定。[Codex 档位与执行规则](skill/references/codex-coding.md)
+
+任务结束后自动归档 app-server 线程。后台补扫由 `node bin/fleet-archive-sweep.mjs` 执行，可用 `FLEET_NO_ARCHIVE_SWEEP=1` 关闭。报告必需节或明确产物缺失时自动续做，连续两轮无实质提交或产物变化则标为 `needs-review`。复核与文档单免自动续做，其他任务可用 `--no-continue` 或 `FLEET_NO_CONTINUE=1` 关闭。macOS 用 `caffeinate` 防空闲睡眠，重启或合盖进入休眠后需要手动恢复。
 
 ## 多模态与网关模型
 

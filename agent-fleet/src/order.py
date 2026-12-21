@@ -628,8 +628,8 @@ def detect_quota(route, failure_signal=None, codex_quota=None, now=None):
     code = failure_signal.get('code') if isinstance(failure_signal, dict) else None
     if code not in ('quota', 'channel-unavailable'):
         return None
-    # A Sol model failure does not prove account-wide unavailability.
-    if re.fullmatch(r'gpt-[\d.]+-sol', route or '') and failure_signal.get('codexAvailability'):
+    # A Terra or Sol model failure does not prove account-wide unavailability.
+    if re.fullmatch(r'gpt-[\d.]+-(?:terra|sol)', route or '') and failure_signal.get('codexAvailability'):
         return None
     now = now or now_local()
     raw = re.sub(r'\s+', ' ', str(failure_signal.get('raw') or '')).strip()

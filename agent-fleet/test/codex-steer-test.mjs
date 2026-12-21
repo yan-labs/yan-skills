@@ -214,6 +214,10 @@ let scenarioNumber = 0;
 async function scenario(mode, { backend, say, stop, resume, review = false, low = false, high = false, xhigh = false, max = false, sol = false, luna = false, astra = false, fast = undefined, noFast = false, grant = '', waitFor = 'turn/start' } = {}) {
   const runId = `codex-${++scenarioNumber}-${mode}-${review ? 'review' : 'code'}`;
   process.env.FLEET_DETACHED_RUN_ID = runId;
+  // runCode runs in-process here, so register the worker the supervisor would own.
+  writeFileSync(join(scratch, `${runId}.json`), JSON.stringify({
+    runId, detach: true, status: 'running', childPid: process.pid,
+  }));
   process.env.FLEET_STEER_TEST_MODE = mode;
   process.env.FLEET_STEER_TEST_TRACE = join(scratch, `${runId}.trace`);
   if (backend) process.env.FLEET_CODEX_BACKEND = backend;
@@ -308,7 +312,7 @@ try {
   assert.equal(normal.result.numTurns, 1);
   assert(readFileSync(normal.result.logPath, 'utf8').trim().split('\n').map(JSON.parse).length > 1, 'app 日志保持 JSONL 行边界');
   assert.equal(normal.result.usage.total.totalTokens, 17);
-  const expectedDefault = resolveCodexModel('sol');
+  const expectedDefault = resolveCodexModel('terra');
   const threadStart = normal.trace.find(entry => entry.method === 'thread/start');
   assert.deepEqual([threadStart.params.cwd, threadStart.params.model, threadStart.params.sandbox, threadStart.params.approvalPolicy], [scratch, expectedDefault, 'danger-full-access', 'never']);
   assert.equal(threadStart.params.serviceTier, undefined);
@@ -328,12 +332,12 @@ try {
     assert(args.includes('memories.use_memories=false'));
     assert(args.includes('memories.generate_memories=false'));
   }
-  assert(defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('model_reasoning_effort=medium'));
+  assert(defaultExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('model_reasoning_effort=high'));
   process.env.FLEET_CODEX_MEMORIES = '1';
   for (const backend of [undefined, 'exec']) {
     const optedIn = await scenario('normal', { backend });
     assert(!optedIn.trace.find(entry => entry.args).args.some(arg => arg.startsWith('memories.')));
-    assert.equal(optedIn.record.tier, 'medium');
+    assert.equal(optedIn.record.tier, 'high');
   }
   delete process.env.FLEET_CODEX_MEMORIES;
   const gui = await scenario('normal', { grant: '允许范围：可使用本机已登录 Chrome 验收页面。' });
@@ -399,7 +403,7 @@ try {
   const lunaResume = await scenario('normal', { luna: true, resume: 'thread-one' });
   assert.equal(familyOf(lunaResume.record.model), 'sol');
   assert.equal(lunaResume.record.serviceTier, null);
-  await assert.rejects(runCode({ prompt: 'x', luna: true, astra: true }), /--astra.*--luna/);
+  await assert.rejects(runCode({ prompt: 'x', luna: true, astra: true }), /不能同用/);
   const lunaHigh = await scenario('normal', { luna: true, high: true });
   assert.equal(lunaHigh.trace.find(entry => entry.method === 'turn/start').params.effort, 'high');
   assert.equal(lunaHigh.record.high, true);
@@ -409,8 +413,10 @@ try {
   for (const options of [{ low: true, high: true }, { luna: true, low: true, xhigh: true }, { luna: true, high: true, xhigh: true }, { luna: true, low: true, max: true }, { luna: true, high: true, max: true }, { luna: true, xhigh: true, max: true }]) await assert.rejects(runCode({ prompt: 'x', ...options }), /不能同用/);
   await assert.rejects(runCode({ prompt: 'x', max: true }), /Luna 已停派/);
   await assert.rejects(runCode({ prompt: 'x', luna: true, max: true }), /Luna 已停派/);
-  await assert.rejects(runCode({ prompt: 'x', sol: true, astra: true }), /--astra.*--sol/);
-  await assert.rejects(runCode({ prompt: 'x', sol: true, luna: true }), /--sol.*--luna/);
+  for (const tiers of [{ terra: true, sol: true }, { terra: true, astra: true },
+    { sol: true, astra: true }, { sol: true, luna: true }]) {
+    await assert.rejects(runCode({ prompt: 'x', ...tiers }), /不能同用/);
+  }
   await assert.rejects(runCode({ prompt: 'x', fast: true, noFast: true }), /--fast.*--no-fast/);
   const initial = normal.trace.find(entry => entry.method === 'turn/start');
   assert.equal(initial.params.effort, 'low');
@@ -570,7 +576,7 @@ try {
 
   const review = await scenario('normal', { review: true });
   assert.equal(review.result.ok, true);
-  assert.equal(review.result.model, expectedDefault);
+  assert.equal(review.result.model, resolveCodexModel('sol'));
   assert.equal(review.result.serviceTier, null);
   assert.equal(review.result.backend, 'codex-app-server');
   assert.equal(review.trace.find(entry => entry.method === 'thread/start').params.sandbox, 'danger-full-access');
@@ -579,8 +585,8 @@ try {
   const reviewSol = await scenario('normal', { review: true, sol: true });
   assert.equal(familyOf(reviewSol.result.model), 'sol');
   const reviewExec = await scenario('normal', { review: true, backend: 'exec' });
-  assert.equal(review.trace.find(entry => entry.method === 'turn/start').params.effort, 'xhigh');
-  assert(reviewExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('model_reasoning_effort=xhigh'));
+  assert.equal(review.trace.find(entry => entry.method === 'turn/start').params.effort, 'medium');
+  assert(reviewExec.trace.find(entry => entry.args?.[0] === 'exec').args.includes('model_reasoning_effort=medium'));
   const reviewFallback = await scenario('app-fail', { review: true });
   const reviewResume = await scenario('normal', { review: true, resume: 'thread-one' });
   for (const run of [review, reviewExec, reviewFallback, reviewResume]) {
