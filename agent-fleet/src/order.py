@@ -290,7 +290,7 @@ def pull_for_show(path):
     target = path.resolve()
     if path.absolute() != target and target.is_file():
         # Bound the entire Git operation, including repository and upstream discovery.
-        if not git_ok(target.parent, 'pull', '--ff-only', '--no-autostash', timeout=3):
+        if not git_ok(target.parent, 'pull', '--ff-only', '--no-autostash', timeout=10):
             print('警告：调遣令拉取失败，当前显示本地版本。', file=sys.stderr)
 
 
