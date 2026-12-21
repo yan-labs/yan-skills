@@ -28,6 +28,9 @@
  *   node semrush-report.mjs --report backlinks-overview --domain example.com
  *   node semrush-report.mjs --self-test
  *
+ * 默认输出摘要及完整 JSON 证据路径；--format full 输出完整 JSON。
+ * 退出码：0 有数据，2 确认空态，1 失败。
+ *
  * 2026-10-04：eval 遵守显式 --window；--date YYYYMMDD 传历史报表日期，日期须由页面回读核验。
  * --sort-change 按主要页面流量变化降序；--capture-scene 成功也保存截图与 census。
  * 可选：--scroll-segments[=N] 分段滚动（默认**关闭**，理由见主流程里 scrollSegments
@@ -58,7 +61,7 @@ import { DEEP_DOM_JS, scrollThroughSegments } from './lib-deep-dom.mjs';
 import { captureScene, defaultSceneDir, sceneSummaryLine } from './lib-evidence-scene.mjs';
 import { SCOPE_PROBE_JS, judgeScope } from './lib-semrush-overview.mjs';
 import { plainAutomationSummary, resolveWindowStrategy, VIRTUAL_DISPLAY_WINDOW } from './lib-automation-window.mjs';
-import { emitPanelReport, panelFormat } from './lib-panel-output.mjs';
+import { emitPanelReport, panelFormat, panelResult } from './lib-panel-output.mjs';
 
 const flags = parseFlags(process.argv.slice(2));
 showHelpIfRequested(flags, import.meta.url);
@@ -692,6 +695,13 @@ function looksEmpty(parsed) {
  * 「空结果可以下结论」的依据。
  */
 const EMPTY_STATE_RENDERED = /未找到结果|未找到匹配|未找到|没有找到|没有数据|暂无数据|No results|No backlinks|No data|Nothing found/i;
+
+function isConfirmedEmpty(name, parsed, bodyText) {
+  const noData = ['keyword-magic', 'referring-domains'].includes(name)
+    ? Array.isArray(parsed?.rows) && parsed.rows.length === 0
+    : looksEmpty(parsed);
+  return noData && EMPTY_STATE_RENDERED.test(bodyText) && !QUOTA_BLOCKED.test(bodyText);
+}
 
 /**
  * `loadReport` 的指纹。**空结果不靠「多读一次」确认，靠结构。**
@@ -1531,6 +1541,19 @@ function parseBacklinksList(lines) {
 }
 
 if (flags['self-test']) {
+  for (const [name, parse] of [['keyword-magic', parseKeywordMagic], ['referring-domains', parseReferringDomains]]) {
+    for (const cells of [null, { headers: ['Keyword'], rows: [] }]) {
+      const parsed = parse([], cells);
+      const empty = isConfirmedEmpty(name, parsed, '未找到结果');
+      if (!empty || panelResult({ report: name, parsed, status: empty ? 'empty' : 'complete' }, 'semrush').exitCode !== 2 ||
+          isConfirmedEmpty(name, parsed, '未找到结果 已达到每日报告限额') ||
+          isConfirmedEmpty(name, { ...parsed, rows: [{}] }, '未找到结果') ||
+          isConfirmedEmpty(name, parsed, '加载中')) {
+        throw new Error(`empty-state self-test failed: ${name}`);
+      }
+    }
+  }
+
   // Live crystals.com positions renders 5.3K; Number() silently turned it into NaN/null.
   const compactTraffic = parsePositions(['crystals', 'C', '1', '9', '5.3K', '9.54', '40.5K', '50', 'www.crystals.com/']);
   if (compactTraffic.rows[0]?.traffic !== 5300) throw new Error('compact organic traffic regression');
@@ -2060,7 +2083,7 @@ try {
   }
 
   const scopeEvidence = needsCountryDb ? await readScopeEvidence() : null;
-  const empty = looksEmpty(parsed) && EMPTY_STATE_RENDERED.test(cap.bodyText) && !QUOTA_BLOCKED.test(cap.bodyText);
+  const empty = isConfirmedEmpty(name, parsed, cap.bodyText);
   output = {
     version: 1,
     source: 'Semrush via authenticated Tools Share browser session',

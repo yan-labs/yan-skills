@@ -60,7 +60,7 @@ function readImplementedReports() {
     stderr = String(error.stderr ?? '');
     status = error.status;
   }
-  assert.equal(status, 2, `semrush-report.mjs 应当以退出码 2 拒绝未知 --report，实际 ${status}；` +
+  assert.equal(status, 1, `semrush-report.mjs 应当以退出码 1 拒绝未知 --report，实际 ${status}；` +
     '这个探针失效了，本文件的三条检查全部不可信，先修探针再说。');
   const line = stderr.split('\n').find((l) => l.startsWith('--report must be one of:'));
   assert.ok(line, '在 semrush-report.mjs 的 stderr 里找不到 `--report must be one of:` 那行。' +
