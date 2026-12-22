@@ -61,6 +61,8 @@ Google Trends 的 0–100 是组内归一化相对值，不是搜索次数。单
 
 主用 `scripts/gt.py`（OpenCLI 驱动浏览器页内 REST 接口，要求 `opencli doctor` 绿，不建 venv，不提供 `--via pytrends`）；限流或接口失效时的旧版兜底在 `scripts/archive/gt-v1/gt.py`（支持 `--via pytrends`，429 属常态需长退避）。付费备选可加载官方 `gefei` Skill 调用 `google_trends`（省浏览器会话，不含地区/热搜/短窗，保存 `credits.charged`）。
 
+需要地区分布、热搜或短窗，又不想占用浏览器会话时，可用 Apify 上的 [Google Trends Scraper](https://apify.com/orbots/google-trends-scraper)（第三方付费 Actor，需 Apify 账号；免费套餐价：每次运行 $0.01，默认内存下关键词每词最多 $0.005，热搜每条 $0.0005，2026-12-22 核对）。查关键词须把 `mode` 设为 `keywords`（默认是热搜），`geo` 不填即为 US；整份词表一次提交，`referenceTerm` 填 `gpts` 时同样按「4 候选 + gpts」分批，对比表 `COMPARISON.csv` 存在该次运行的键值存储里，其中 `times_reference` 就是上文的 r，计算时不含最后一个未统计完的点。关键词数据来自旧版 Explore，Google 已提示该服务即将停用；热搜不依赖它。
+
 ```bash
 GT=<rankup-skill-dir>/scripts/gt.py
 python3 $GT compare ChatGPT Claude Gemini               # 热度对比（默认带 gpts，>30 行自动按月聚合）
