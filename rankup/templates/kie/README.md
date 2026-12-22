@@ -1,6 +1,6 @@
 # Kie Worker 复制包
 
-复制这些文件到产品后端，按产品已有用户表、账本表、邮件通道对接。使用 Worker 原生 fetch/Web Crypto，D1 和 R2 类型来自项目的 Cloudflare 类型生成。每个文件只实现一个职责；架构和边界的唯一说明见 [分支入口](../../references/integrations/kie.md)。这不是可直接发布的完整站点。
+复制到产品后端，按产品已有用户表、账本表、邮件通道对接。用 Worker 原生 fetch/Web Crypto，D1 和 R2 类型来自项目的 Cloudflare 类型生成。架构和边界的唯一说明见 [分支入口](../../references/integrations/kie.md)；这不是可直接发布的完整站点。
 
 | 文件 | 用途 |
 |---|---|
@@ -25,7 +25,7 @@ node templates/kie/local-verify.mjs --deps-project /path/to/web --out /path/to/e
 
 ## CLI 假服务复刻
 
-环境需要 Node、curl、ffmpeg/ffprobe；在临时证据目录准备任意授权PNG、prompt.txt、params.json。先运行下面的本地服务（第二个终端运行CLI，结束Ctrl-C关闭）。假服务媒体可用 ffmpeg 的 color 生成，既不访问模型也不花费。
+需要 Node、curl、ffmpeg/ffprobe；在临时证据目录准备任意授权 PNG、prompt.txt、params.json。假服务在一个终端运行，CLI 在另一个终端运行，结束 Ctrl-C 关闭；假服务媒体用 ffmpeg 的 color 生成，不访问模型、不花费。
 
 ```sh
 ffmpeg -v error -y -f lavfi -i color=c=orange:s=320x180:d=2 -c:v libx264 -pix_fmt yuv420p /path/to/fixture.mp4

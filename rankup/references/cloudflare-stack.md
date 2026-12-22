@@ -1,17 +1,17 @@
 # Cloudflare-first 全栈架构
 
-默认运行平台与资源选型规范：公开内容页静态优先，Worker 只管 API 与必须动态的页面；资源按当前需求启用并实测，不预建用不上的产品。
+自建站（引擎站之外的回退路线）的默认运行平台与资源选型：公开内容页静态优先，Worker 只管 API 与必须动态的页面；资源按当前需求启用并实测，不预建用不上的产品。
 
 ## 1. 默认项目脚手架
 
 仅用于确认的空目录或绿地项目（已有网站从当前阶段接入）：
 
-- **用户指定模板**：从指定仓库/目录复制并按模板说明配置，在 journal 记模板来源、版本（SHA/标签）、复制命令与栈；不得替用户默认选模板。
-- **未指定模板**：运行精确命令并在 journal 记命令原文：
+- 用户指定模板：从指定仓库/目录复制并按模板说明配置，在 journal 记来源、版本（SHA/标签）、复制命令与栈；不替用户默认选模板。
+- 未指定模板：运行精确命令并在 journal 记命令原文：
   ```bash
   pnpm dlx shadcn@latest init --preset b1D0eCA4 --template start --monorepo --rtl --pointer
   ```
-- **验收**：核对目录、UI/TS 配置、类型检查与生产构建，确认站点身份无模板占位、建设中为零；禁另起 `create-next-app` / `create-vite`。
+- 验收：核对目录、UI/TS 配置、类型检查与生产构建，站点身份无模板占位、建设中为零；不另起 `create-next-app` / `create-vite`。
 
 ## 2. 页面渲染与 API：静态优先，Worker 只管动态
 
@@ -26,9 +26,9 @@
 
 ### 2.1 Worker 与运行时
 
-- 通过 `@cloudflare/vite-plugin` 串联 Worker 运行时与 bindings，用 `cloudflare:workers` 类型化访问 bindings；本地 Node 通过不等于 Workers 运行时可用。
-- 动态/SSR 页面须实测真实路由：状态码与响应头正确、原始 HTML 含服务端内容、水合无报错、错误路径不泄堆栈或密钥。
-- **可选 flag `new_module_registry`**：opt-in（非默认），仅在引入较重 CJS/`import.meta.url` 依赖撞旧 registry 墙或冷启动/体积逼近上限时在预览环境试开，不主动改现有项目。
+- 通过 `@cloudflare/vite-plugin` 串联 Worker 运行时与 bindings，用 `cloudflare:workers` 类型化访问；本地 Node 通过不等于 Workers 运行时可用。
+- 动态/SSR 页面实测真实路由：状态码与响应头正确、原始 HTML 含服务端内容、水合无报错、错误路径不泄堆栈或密钥。
+- 可选 flag `new_module_registry`（非默认）：仅在较重 CJS/`import.meta.url` 依赖撞旧 registry 墙，或冷启动/体积逼近上限时在预览环境试开，不主动改现有项目。
 
 ## 3. 按需求选择资源
 
@@ -53,7 +53,7 @@ npm i -g cf
 npx skills add $SKILLS_SOURCE --skill cf-cli -g -y
 ```
 
-**Binding 变更顺序**：建/核目标环境资源 → 在对应环境声明 binding → 每次变更后跑 `wrangler types`（不手改生成类型）→ 类型检查与测试 → preview/staging 实测读写（防指错生产）→ 生产低风险验证。
+Binding 变更顺序：建/核目标环境资源 → 在对应环境声明 binding → 每次变更后跑 `wrangler types`（不手改生成类型）→ 类型检查与测试 → preview/staging 实测读写（防指错生产）→ 生产低风险验证。
 
 ## 5. 环境隔离、域名与 AI 爬虫
 
@@ -82,7 +82,7 @@ npx skills add $SKILLS_SOURCE --skill cf-cli -g -y
 
 ## 8.9 循环消耗与账单熔断红线
 
-**建站当天、上线前、改触发链与现站 review 必查；判据唯一源在 [`checklists.md`](checklists.md)「Cloudflare 循环消耗红线」。不能证明会停止的付费后台链路不得上线。** 无人访问/测试项目照样会产生巨额账单（来源：DO alarm 死循环复盘）。
+**建站当天、上线前、改触发链与现站 review 必查；判据唯一源在 [`checklists.md`](checklists.md)「Cloudflare 循环消耗红线」。不能证明会停止的付费后台链路不得上线。** 无人访问/测试项目照样会产生巨额账单。
 
 ### 1. 先画触发图，逐边证明有界
 

@@ -1,6 +1,6 @@
 # 哥飞经验帖里的可执行裁定（new.web.cafe/experiences）
 
-> 经验层：提炼自 `new.web.cafe/experiences`（一～十六；十七～二十七见 [`webcafe-experiences-2.md`](webcafe-experiences-2.md)）。旧 KGR 选词判据已退出，现行流程只见 [`entry.md`](../playbooks/entry.md#选词判据只看两个)；外链执行判据以 `backlink/references/acquisition-doctrine.md` 为准。
+> 提炼自 `new.web.cafe/experiences`（一～十六；十七～二十七见 [`webcafe-experiences-2.md`](webcafe-experiences-2.md)）。KGR 选词判据已退出，现行流程只见 [`entry.md`](../playbooks/entry.md#选词判据只看两个)；外链执行判据以 `backlink/references/acquisition-doctrine.md` 为准。
 
 ## 一～五、建站与多语言铁律
 

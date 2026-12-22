@@ -1,8 +1,8 @@
 # Kie 模型与价格快照
 
-唯一选型表，日期 **2026-10-04**；旧证据只支持下列状态，不是今天继续有效的承诺。统一 Market 端点 `POST https://api.kie.ai/api/v1/jobs/createTask`、查询 `GET /api/v1/jobs/recordInfo?taskId=...`，体 `{model,input,callBackUrl?}`；部分音频/Veo/Runway 是专用协议，查官方索引，不套此表。
+唯一选型表，快照日期 2026-10-04，不是今天继续有效的承诺。统一 Market 端点 `POST https://api.kie.ai/api/v1/jobs/createTask`、查询 `GET /api/v1/jobs/recordInfo?taskId=...`，体 `{model,input,callBackUrl?}`；部分音频/Veo/Runway 是专用协议，查官方索引，不套此表。
 
-标准价格口径：**1 Kie 积分≈$0.005（200积分/$1）**；不含充值赠送、账户优惠。站内售卖积分是另一个单位。下表视频报价为无输入视频10秒，音频档明示；只用作预算估算，以实际终态 creditsConsumed 和账户兑换率结算。
+标准价格口径：1 Kie 积分≈$0.005（200 积分/$1）；不含充值赠送、账户优惠。站内售卖积分是另一个单位。下表视频报价为无输入视频10秒，音频档明示；只用作预算估算，以实际终态 creditsConsumed 和账户兑换率结算。
 
 | 模型 id | 关键 input / 能力 | 每条积分快照 | 证据与质量边界 |
 |---|---|---|---|

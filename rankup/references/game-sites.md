@@ -2,12 +2,11 @@
 
 用户提到「小游戏站」「游戏新词」「监控游戏站」「游戏 iframe」时按本文件执行；建站、上线、平台接入继续走 [`lifecycle/stage-5-launch.md`](lifecycle/stage-5-launch.md)。选词与立项裁决统一走 [`entry.md`](playbooks/entry.md)。
 
-> **现行脚本边界（2026-09-28 起原 `game-opportunity` 模块已下线）**：
-> 当前仅有 `game-newtitles.mjs`（平台发布源）、`game-platform-monitor.mjs`（多语种游戏平台 sitemap 新增页）、`sitemap-diff.mjs`（单站 sitemap 与 slug 词频）。旧的 `collect-checklist` / `plan` / `evaluate` / `render` / `decision-checklist` 均已删除；定时采集与决策任务必须如实标为「部分覆盖」，结果与观察池在 `.rankup/` 手工维护，绝不伪称全流程跑完。
+> **现行脚本边界**：只有 `game-newtitles.mjs`（平台发布源）、`game-platform-monitor.mjs`（多语种游戏平台 sitemap 新增页）、`sitemap-diff.mjs`（单站 sitemap 与 slug 词频）。没有全流程的评估/决策脚本；定时采集与决策任务如实标「部分覆盖」，结果与观察池在 `.rankup/` 手工维护，不伪称全流程跑完。
 
 ## 一、目标与原则
 
-小游戏站是流量生意：早发现上升游戏词 → 快接可玩供给 → 快速上线单游戏页 → 拿搜索/社媒流量 → 靠广告与扩页变现。广告流量型与付费工具分开记变现方式与成本背景，不另设选词门槛。
+早发现上升游戏词 → 快接可玩供给 → 快速上线单游戏页 → 搜索/社媒流量 → 广告与扩页变现。广告流量型与付费工具分开记变现方式与成本背景，不另设选词门槛。
 
 ## 二、每天发现游戏新词
 

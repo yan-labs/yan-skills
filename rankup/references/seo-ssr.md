@@ -6,43 +6,29 @@
 
 ### 目的
 
-密度、TDK、首屏文案这些检查都是对**一页一个目标词**做的。页面里与目标词无关的区块
-——价格表、其它产品的推荐位、全站通用的 UI 控件文案（position / px / size / shadow 这类标签）、
-每个卡片都重复一遍的免责声明——会把主题词从 top 榜里挤出去。段 4 的硬规则是：
-**SSR 输出里只有本页目标文案**，无关区块不进首屏 HTML。
+密度、TDK、首屏文案检查都对**一页一个目标词**做。页面里与目标词无关的区块——价格表、其它产品推荐位、全站通用 UI 控件文案（position / px / size / shadow 这类标签）、每个卡片重复的免责声明——会把主题词从 top 榜挤出去。段 4 硬规则：**SSR 输出里只有本页目标文案**，无关区块不进首屏 HTML。
 
-判据先于手法：先用 `scripts/seo-audit.mjs` 看 raw HTML 的 1/2/3-gram top15，
-主题词不在前列、榜上全是控件词或价格表词，才动手；主题词已经在前列就不要为了「更干净」去改结构。
+判据先于手法：先用 `scripts/seo-audit.mjs` 看 raw HTML 的 1/2/3-gram top15，主题词不在前列、榜上全是控件词或价格表词，才动手；主题词已在前列就不要为「更干净」改结构。
 
 ### 做法一：无关区块改客户端加载（最简单）
 
-价格表、推荐位改成 mount 后再渲染（或 `hidden` + 客户端展开）。SSR 产物里没有它们，
-密度工具立刻通过，实现只是把一个组件挪到客户端。
+价格表、推荐位改成 mount 后再渲染（或 `hidden` + 客户端展开），SSR 产物里没有它们，密度工具立刻通过。
 
-**边界**：它只对「密度工具读 raw HTML」这一件事成立。Googlebot 的 WRS 会渲染 JS，
-DOMContentLoaded 或 mount 时注入的内容**照样进渲染后 DOM**——所以密度工具通过，不代表 Google
-看到的一样。用这个做法要接受一个前提：那块内容 Google 看见也无妨（价格表通常如此，它本来就该被索引），
-你只是不想让它压主题词的**工具读数**。反过来，如果目的是让 Google 的渲染层也不看见，这个做法不够。
+**边界**：只对「密度工具读 raw HTML」成立。Googlebot 的 WRS 会渲染 JS，DOMContentLoaded 或 mount 时注入的内容照样进渲染后 DOM，所以密度工具通过不代表 Google 看到的一样。前提是那块内容 Google 看见无妨（价格表本来就该被索引），你只是不想让它压主题词的工具读数；目的若是让 Google 渲染层也看不见，这个做法不够。
 
-**想被 AI 引用的区块（价格表、推荐位、FAQ）不能用做法一**：Google 的 WRS 能渲染，不等于 ChatGPT 直接抓取能看到。OpenAI 的三个爬虫唯一的独立实测（2024-12）显示它们不执行 JS，mount 后才渲染的价格表对它们是空的，而价格表正是 AI 推荐常用的依据【实测，单一来源，见 [seo-ai-search.md](seo-ai-search.md)「三-D」】。这类区块保持 SSR，密度靠别的手段控（缩短、合并、把重复样板提到容器层只写一次）。
+**想被 AI 引用的区块（价格表、推荐位、FAQ）不能用做法一**：OpenAI 三个爬虫唯一的独立实测（2024-12）显示不执行 JS，mount 后才渲染的价格表对它们是空的，而价格表正是 AI 推荐常用的依据【实测，单一来源，见 [seo-ai-search.md](seo-ai-search.md)「三-D」】。这类区块保持 SSR，密度靠缩短、合并、把重复样板提到容器层只写一次来控。
 
 ### 做法二：首次真实交互后再注入（更稳）
 
-Googlebot 渲染 JS 但**从不交互**。所以唯一可靠的逐出是：等到第一次真实交互
-（pointerdown / pointermove / keydown / touchstart / wheel 五事件，`once` + `passive`）才注入。
-已实证的形态：
+Googlebot 渲染 JS 但**从不交互**，所以唯一可靠的逐出是等第一次真实交互（pointerdown / pointermove / keydown / touchstart / wheel 五事件，`once` + `passive`）才注入。已实证的形态：
 
-- 文案来源是 SSR 内嵌的 JSON blob，与 SSR 同一个 `t()` 调用生成——**单真源**，blob 属 script 内容不计入可见文本；
+- 文案来源是 SSR 内嵌的 JSON blob，与 SSR 同一个 `t()` 生成（单真源），blob 属 script 内容不计入可见文本；
 - 注入目标是空 span（`data-i18n-lazy`，并摘掉 `data-i18n` 防运行时包提前水合）；
 - `:empty::before` 占位防 CLS，px / ° / % 后缀走 `data-unit`。
 
-实证数字：64 个 label + 16 个单位转换后，raw top15 的 position（1.88%）/ px（1.78%）/ size / shadow
-全部出榜、主题词回正；无头零输入 3s 后全空、单击后双语全对、面板高度 Δ0。
+实证：64 个 label + 16 个单位转换后，raw top15 的 position（1.88%）/ px（1.78%）/ size / shadow 全部出榜、主题词回正；无头零输入 3s 后全空、单击后双语全对、面板高度 Δ0。
 
-**边界**：它只适用于**不该被索引的装饰性文案**——控件标签、单位、工具面板。
-把正文、FAQ、价格这类**你希望被索引**的内容放到交互后注入，等于亲手把它们从 Google 面前藏起来；
-「把结果预加载进 DOM 但首页不展示」已经吃过整域 shadow ban
-（[`experiences/webcafe-experiences-2.md`](experiences/webcafe-experiences-2.md) 十七·一），方向相反但同一条红线。
+**边界**：只适用于**不该被索引的装饰性文案**（控件标签、单位、工具面板）。把正文、FAQ、价格这类希望被索引的内容放到交互后注入，等于亲手把它们从 Google 面前藏起来；「把结果预加载进 DOM 但首页不展示」已吃过整域 shadow ban（[`experiences/webcafe-experiences-2.md`](experiences/webcafe-experiences-2.md) 十七·一），方向相反但同一条红线。
 
 ### 两种做法怎么选
 
@@ -52,14 +38,13 @@ Googlebot 渲染 JS 但**从不交互**。所以唯一可靠的逐出是：等�
 | 控件标签、单位、面板文案、每卡重复的免责声明 | 稀释主题、无索引价值 | 做法二：首次交互后注入；重复样板提到容器层只写一次 |
 | 分月 / 分类面板的长尾正文 | **必须**被看见 | 都不用：全量 SSR + `hidden` 切换（五 2026-07-26 那条） |
 
-改完必须两处都验：raw HTML 的密度（工具视角）和无头加载 + settle 后的 DOM（Google 视角），
-只测一处会漏掉另一侧（[seo-experiences.md](seo-experiences.md) 2026-07-18「双真源站的运行时包」那条讲的是同一件事）。
+改完两处都验：raw HTML 的密度（工具视角）和无头加载 + settle 后的 DOM（Google 视角），只测一处会漏另一侧（[seo-experiences.md](seo-experiences.md) 2026-07-18「双真源站的运行时包」讲的是同一件事）。
 
 ## 三-E、AI 爬虫读到什么：UA 与桌面/移动一致性检查
 
 ### 目的
 
-判 raw HTML 里有没有想让 AI 引用的正文、价格、表格与 FAQ，以及不同爬虫 UA 拿到的是不是同一份内容。[`ai-crawler-access.mjs`](../scripts/ai-crawler-access.mjs) 只验证各 UA 返回 200 与 robots，**不比较返回的正文**，UA 差异与 JS 空壳是它的盲区，本节补这一块。三个 OpenAI 爬虫的 UA 原文、用途与 JS 渲染证据见 [seo-ai-search.md](seo-ai-search.md)「三-D」，本节不重复。
+判 raw HTML 里有没有想让 AI 引用的正文、价格、表格与 FAQ，以及不同爬虫 UA 拿到的是不是同一份内容。[`ai-crawler-access.mjs`](../scripts/ai-crawler-access.mjs) 只验证各 UA 返回 200 与 robots，**不比较正文**，UA 差异与 JS 空壳是它的盲区，本节补这一块。三个 OpenAI 爬虫的 UA、用途与 JS 渲染证据见 [seo-ai-search.md](seo-ai-search.md)「三-D」。
 
 ### 做法
 

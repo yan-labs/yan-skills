@@ -1,6 +1,6 @@
 # 数据分析平台接入：GA4 · Clarity · Firebase · Ahrefs
 
-段 4 末到段 5 的子环节，与 [`search-platforms.md`](search-platforms.md) 平行。**各站实际 ID / Measurement ID / data-key 逐站不同，一律记到 `<project>/.rankup/integrations.md`，绝不写回本 Skill。**
+段 4 末到段 5 的子环节，与 [`search-platforms.md`](search-platforms.md) 平行。各站实际 ID / Measurement ID / data-key 逐站不同，记到 `<project>/.rankup/integrations.md`，不写回本 Skill。
 
 ## 先看这张顺序表
 
@@ -15,24 +15,24 @@
 | 3 | Ahrefs 建项目 + 所有权验证 | 批 B（正式域名） | `ahrefs-setup.mjs status/create/verify`（优先 GSC 关联，未连接用 `--dns`） |
 | 4 | Ahrefs Web Analytics | 批 B（正式域名） | `ahrefs-setup.mjs enable-wa` + 延迟埋码 + 设置页 Recheck |
 
-**双证人原则**：`clarity-setup.mjs` 与 `ahrefs-setup.mjs` 每步截图落 `.rankup/evidence/<script>-<ts>/`，不宣布「创建成功」，最终以 `create-final` / `enable-wa-final` 截图为准；空结果先看 manifest。
+双证人原则：`clarity-setup.mjs` 与 `ahrefs-setup.mjs` 每步截图落 `.rankup/evidence/<script>-<ts>/`，不宣布「创建成功」，最终以 `create-final` / `enable-wa-final` 截图为准；空结果先看 manifest。
 
 ## 0. GA4（批 A，预览域先接）
 
 换域名只需改数据流 URL，无需重建，不要等定稿域名才接。
 
-1. **建资源与数据流**：选 GA4，时区与币种按目标市场填；拿 `G-<Measurement-ID>` 记到 `.rankup/integrations.md`。
-2. **延迟注入（硬规则，禁同步加载）**：监听一次性 `pointerdown` / `keydown` / `scroll` 或 6s `setTimeout` 兜底后再插 `gtag.js`（单用 `requestIdleCallback` 会落进 TBT 观测窗）。保留 `function gtag(){dataLayer.push(arguments)}` 中的 `arguments`，别改成箭头函数（否则静默零上报）。若无站内同意门槛且接受边缘注入字节，可选 Cloudflare Zaraz。
-3. **验证两条都要过**：线上 HTML 含 `G-` ID（Zaraz 看资源列表），且清 cookie 重载后 GA 实时报告有本次会话。
-4. **先改隐私声明再注入**：隐私页点名 GA4，再上线代码。
+1. 建资源与数据流：时区与币种按目标市场填，`G-<Measurement-ID>` 记到 `.rankup/integrations.md`。
+2. 延迟注入（禁同步加载）：监听一次性 `pointerdown` / `keydown` / `scroll` 或 6s `setTimeout` 兜底后再插 `gtag.js`（单用 `requestIdleCallback` 会落进 TBT 观测窗）。保留 `function gtag(){dataLayer.push(arguments)}` 中的 `arguments`，别改成箭头函数（否则静默零上报）。若无站内同意门槛且接受边缘注入字节，可选 Cloudflare Zaraz。
+3. 验证两条都要过：线上 HTML 含 `G-` ID（Zaraz 看资源列表），且清 cookie 重载后 GA 实时报告有本次会话。
+4. 先改隐私声明再注入：隐私页点名 GA4，再上线代码。
 
-**脚本**：`scripts/ga4-setup.mjs status|create --domain --name [--country 英国] [--timezone ...]`（`--country 英国` 已自动设 GMT+00:00，不要再传 `--timezone UTC`；遇「正在加载...」卡住同参数重跑即可）。正式域名先建 GSC 再建 GA4，用 `scripts/ga4-gsc-link.mjs list|link --domain <域名>|status` 关联并回读。
+脚本：`scripts/ga4-setup.mjs status|create --domain --name [--country 英国] [--timezone ...]`（`--country 英国` 已自动设 GMT+00:00，不要再传 `--timezone UTC`；遇「正在加载...」卡住同参数重跑即可）。正式域名先建 GSC 再建 GA4，用 `scripts/ga4-gsc-link.mjs list|link --domain <域名>|status` 关联并回读。
 
 ## CF WA（批 A，预览域先接）
 
-- **`auto_install` 必须关闭，且停用边缘 ruleset**：边缘自动注入会绕过代码延迟加载，导致首屏阻塞或重复打点。`cf-analytics-setup.mjs enable <domain>` 会自动建站并调用 `disable-edge`（同时停用 `auto_install` 与 ruleset，约 15–30 秒生效）；已有站点跑 `disable-edge <domain>`。手动 `curl` 改已有站点 PUT `/rum/site_info/<site_tag>` 时 body 只传 `{"auto_install": false}`（勿带 `zone_tag`）。
-- **单路径 + 严禁手抄 token**：用 `export-id <domain> --json-file <路径>` 写入 `.rankup/analytics-ids.json`，禁止手抄（`site_tag` 与 `site_token` 同为 32 位十六进制，填错 200 但永远 0 数据）。仅在原生配置核实后仍无法消除边缘重复注入时，才按 Cloudflare 官方说明对相关 HTML 追加 `Cache-Control: no-transform` 并验证缓存命中/旁路。
-- **验证**：
+- `auto_install` 必须关闭，且停用边缘 ruleset：边缘自动注入会绕过代码延迟加载，导致首屏阻塞或重复打点。`cf-analytics-setup.mjs enable <domain>` 会自动建站并调用 `disable-edge`（同时停用 `auto_install` 与 ruleset，约 15–30 秒生效）；已有站点跑 `disable-edge <domain>`。手动 `curl` 改已有站点 PUT `/rum/site_info/<site_tag>` 时 body 只传 `{"auto_install": false}`（勿带 `zone_tag`）。
+- 单路径，严禁手抄 token：用 `export-id <domain> --json-file <路径>` 写入 `.rankup/analytics-ids.json`，禁止手抄（`site_tag` 与 `site_token` 同为 32 位十六进制，填错 200 但永远 0 数据）。仅在原生配置核实后仍无法消除边缘重复注入时，才按 Cloudflare 官方说明对相关 HTML 追加 `Cache-Control: no-transform` 并验证缓存命中/旁路。
+- 验证：
   ```bash
   node <rankup-skill-dir>/scripts/cf-analytics-setup.mjs verify <domain>   # 核对 API 与线上 HTML 声明，再查 GraphQL count > 0
   node <rankup-skill-dir>/scripts/analytics-beacon-check.mjs <url> --both \
@@ -67,7 +67,7 @@ firebase apps:sdkconfig web --project example-com
 
 ## 3. Ahrefs（批 B，正式域名）
 
-先跑 `status` 查域名与工作区冻结项目：**存在冻结项目时禁建新项目**，先清废弃预览域名项目；创建前后按域名回查防向导重复建项。
+先跑 `status` 查域名与工作区冻结项目：存在冻结项目时禁建新项目，先清废弃预览域名项目；创建前后按域名回查防向导重复建项。
 
 ```bash
 node <rankup-skill-dir>/scripts/ahrefs-setup.mjs status
@@ -76,9 +76,9 @@ node <rankup-skill-dir>/scripts/ahrefs-setup.mjs verify --site example.com [--dn
 node <rankup-skill-dir>/scripts/ahrefs-setup.mjs enable-wa --site example.com [--project-id <id>] [--json-file <路径>]
 ```
 
-- **所有权验证**：已关联 GSC 则优先 GSC 验证；未连接 Google OAuth 时用 `--dns`（自动读验证令牌并经 Cloudflare API 写 apex TXT，不授权 Google 账号）。
-- **Web Analytics 延迟埋码**：用 `requestIdleCallback` / 首次交互 + `setTimeout` 延迟插入 `https://analytics.ahrefs.com/analytics.js` 与 `data-key`（TanStack Start 的 `head().scripts` 不渲染 `data-*`，直接写在 `RootDocument` JSX `<head>` 里）。
-- **防错键与验收**：填错同账号别的项目的 `data-key` 全程不报错，必须打开该项目 Web Analytics 设置页逐字核对 `data-key` 并点「Recheck installation」见 `Script installed`。确认项目是否启用 WA 看账号总览，不看下拉切换器（下拉只列已有数据的项目）。
+- 所有权验证：已关联 GSC 则优先 GSC 验证；未连接 Google OAuth 时用 `--dns`（自动读验证令牌并经 Cloudflare API 写 apex TXT，不授权 Google 账号）。
+- Web Analytics 延迟埋码：用 `requestIdleCallback` / 首次交互 + `setTimeout` 延迟插入 `https://analytics.ahrefs.com/analytics.js` 与 `data-key`（TanStack Start 的 `head().scripts` 不渲染 `data-*`，直接写在 `RootDocument` JSX `<head>` 里）。
+- 防错键与验收：填错同账号别的项目的 `data-key` 全程不报错，必须打开该项目 Web Analytics 设置页逐字核对 `data-key` 并点「Recheck installation」见 `Script installed`。确认项目是否启用 WA 看账号总览，不看下拉切换器（下拉只列已有数据的项目）。
 
 ## 接入通用规则：隐私、同意、性能与向导防坑
 

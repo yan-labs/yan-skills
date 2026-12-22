@@ -1,24 +1,15 @@
 # 命令细则、安装与版本、跨项目登记表
 
 本文件是 `rankup check` 的触发、`rankup init`、`rankup review`、四个命令的分工、安装更新与跨项目资产登记表的全文。
-`rankup check` 的编排在 [`playbooks/site-review.md`](playbooks/site-review.md) 第二节，`rankup doctor` 的编排在 [`maintenance.md`「六」](maintenance.md#六rankup-doctor整理-rankup-的显式入口)，清理用法在 [`maintenance.md`「清理用法」](maintenance.md#清理用法)，这里不重复。
-
-## 目录
-
-- `rankup check`：现在该做什么
-- `rankup init`：给全新或没有 `.rankup/` 的老项目建档
-- `rankup review`：全站体检的分组与会话信号挖掘
-- 四个命令的分工
-- 安装与版本：安装、更新、版本检查的行为
-- 跨项目资产登记表：`registry.mjs` 与 `registry.md`
+`rankup doctor` 的编排和清理用法在 [`maintenance.md`「六」](maintenance.md#六rankup-doctor整理-rankup-的显式入口)、[「清理用法」](maintenance.md#清理用法)。
 
 ## `rankup check`
 
-「现在该做什么」「一步步来」「到哪一步了」「让流量涨一点」「优化一下我的网站」「今天弄下 SEO」时的唯一动作，编排在 [`playbooks/site-review.md`](playbooks/site-review.md) 第二节。读 [`checklists.md`](checklists.md) 与 `.rankup/checks.md`，跑一次 `scripts/review.mjs`，找到第一个没过闸的段，逐项去真实代码、线上响应、后台读数核对，直接照着做并在 `checks.md` 记证据。零配额、不派多组 agent；用户问的其实是站有什么问题就转 review（升级判据见下文「四个命令的分工」）。默认方向是打磨转化链路，见[段 7 段首](lifecycle/stage-7-monetize.md)。
+「现在该做什么」「一步步来」「到哪一步了」「让流量涨一点」「优化一下我的网站」「今天弄下 SEO」的唯一动作，编排在 [`playbooks/site-review.md`](playbooks/site-review.md) 第二节。读 [`checklists.md`](checklists.md) 与 `.rankup/checks.md`，跑一次 `scripts/review.mjs`，找到第一个没过闸的段，逐项去真实代码、线上响应、后台读数核对，直接做并在 `checks.md` 记证据。零配额、不派多组 agent；用户问的其实是站有什么问题就转 review（升级判据见「四个命令的分工」）。默认方向是打磨转化链路，见[段 7 段首](lifecycle/stage-7-monetize.md)。
 
 ## `rankup init`
 
-「把这个老项目接进来」。用于全新项目，或做了很久还没有 `.rankup/` 的项目。后者是常态，不得因为缺记忆就重建技术栈。
+「把这个老项目接进来」。用于全新项目，或做了很久还没有 `.rankup/` 的项目（后者是常态，不因缺记忆重建技术栈）。
 
 1. 摸清现状：`package.json`、路由、部署配置、`git log`；已上线的再取线上 `sitemap.xml`、`robots.txt`、首页。外部系统一律实时查询。
 2. 按 [`project-memory.md`](project-memory.md) 建 `.rankup/` 全套，取不到的写 `待确认`。
@@ -35,7 +26,7 @@ node "<rankup-skill-dir>/scripts/maintain/rankup-clean.mjs" --project-root . --i
 
 ## `rankup review`
 
-「review 一下我的站」「查漏补缺」「这项目脱轨了」。对站本身做全面体检，编排在 [`playbooks/site-review.md`](playbooks/site-review.md) 第一节。
+「review 一下我的站」「查漏补缺」「这项目脱轨了」：全站体检，编排在 [`playbooks/site-review.md`](playbooks/site-review.md) 第一节。
 
 - 每轮核 [Cloudflare 循环消耗红线](cloudflare-stack.md#89-循环消耗与账单熔断红线)，含后台 alarm、通知、重试及真实熔断。
 - 先摸前提，再把可独立运行的组按可用并发派出：技术 SEO / 速度 / GEO / 关键词长尾 SERP / 哥飞官方 Skill 数据复核 / 市场规模 / 接入与记忆；主 Agent 汇总回写。
@@ -56,7 +47,7 @@ check 命中下列任一条就明说「这已经不是 check，是 review」并�
 
 ## 安装与版本
 
-先装 `opencli`（`npx skills add $SKILLS_SOURCE --skill opencli -g -y`）。OpenCLI 本体装我们自己的构建，不是应用商店版：商店版默认前台抢标签页，失败不报错。`opencli doctor` 报扩展版本过低时照它说的做。浏览器通道及会话规则见 [`discipline.md`](discipline.md) 五。
+先装 `opencli`（`npx skills add $SKILLS_SOURCE --skill opencli -g -y`）。OpenCLI 本体装我们自己的构建，不是应用商店版：商店版默认前台抢标签页，失败不报错。`opencli doctor` 报扩展版本过低时照它说的做。浏览器规则见 [`discipline.md`](discipline.md) 五。
 
 Web 项目的 Cloudflare 工具链：`npm i -g cf`、`npx skills add $SKILLS_SOURCE --skill cf-cli -g -y`；现有项目继续用项目锁定的 Wrangler。
 

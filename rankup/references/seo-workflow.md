@@ -14,7 +14,7 @@
 
 ## 六、经验沉淀协议
 
-已并入 [`maintenance.md`](maintenance.md)（2026-09-30）：何时写项目日志、什么不写、双层分流（通用规则进 Skill，项目专属进 `.rankup/`）与「不用请示」都以那里为准。本篇只保留 SEO 经验库自己的格式约定：
+何时写项目日志、什么不写、双层分流（通用规则进 Skill，项目专属进 `.rankup/`）与「不用请示」以 [`maintenance.md`](maintenance.md) 为准。本篇只留 SEO 经验库自己的格式约定：
 
 - [`seo-experiences.md`](seo-experiences.md) 一条一行，`[日期] 结论:证据`；同一结论已有就更新旧条目的日期与内容，不另起一条；条目超过约 25 条时合并同类、删除过时。
 - 数据通道变化直接改 [`seo-data-channels.md`](seo-data-channels.md) 对应行。

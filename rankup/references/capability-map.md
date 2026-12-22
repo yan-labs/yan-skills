@@ -18,24 +18,13 @@
 - [十四、兄弟 Skill 提供的能力（rankup 做不到或做得差的那些）](#十四兄弟-skill-提供的能力rankup-做不到或做得差的那些)
 - [覆盖度自检](#覆盖度自检)
 
-**这份文件的用途只有一个**：用户只说了一句模糊的人话（「我想让我的站流量涨一点」
-「今天弄下 SEO」「帮我看看这个词能不能做」），你需要在**不猜**的前提下知道
-——rankup 有哪些能力、每个能力的入口在哪、判读依据在哪个文件。
+全量底账，不是路由：回答「rankup 有哪些能力、入口在哪、判读依据在哪个文件」，用于路由表里没有的意图和盘点覆盖度。人话反查入口先看 `SKILL.md` 的任务表与 [`INDEX.md`](INDEX.md)。**§四的数据面板脚本速查与 §十的外链表只存在于这里**，开工卡与取数纪律只一行指回，改脚本入口只改这一处。
 
-它是**全量底账**，不是路由。从人话反查入口请先看入口 `SKILL.md` 的任务表与 [`INDEX.md`](INDEX.md)；本文件是那张任务表背后的全部能力，用于
-「路由表里没有的意图」和「盘点覆盖度」。**§四的数据面板脚本速查与 §十的外链表只存在于这里**，
-开工卡与取数纪律只一行指回本文件，改脚本入口时只改这一处。
+1. 入口列写的是真实存在的路径（相对仓库根）。
+2. 工具结果是数据，市场裁决回唯一源：采集器保存原始值、manifest 与失败现场；计算器和页面评分的边界见 [seo-webcafe.md](seo-webcafe.md#本地命令数值判读指引)与 [seo-box.md](seo-box.md)，关键词顺序与裁决只见 [entry.md](playbooks/entry.md)。
+3. 采集失败 ≠ 结论为零：配额 429、CAPTCHA、卡加载、改版都会产出 0 条；空结果先读 manifest 与证据目录，再决定重试还是如实标「未测」。
 
-三条阅读约定：
-
-1. **入口列写的是真实存在的路径**，相对仓库根。跑之前不用再确认它在不在。
-2. **工具结果是数据，市场裁决回唯一源。** 采集器保存原始值、manifest 与失败现场；兼容计算器和页面评分的边界见 [seo-webcafe.md](seo-webcafe.md#本地命令数值判读指引)与 [seo-box.md](seo-box.md)。关键词顺序与裁决只见 [entry.md](playbooks/entry.md)。
-3. **采集失败 ≠ 结论为零。** 配额 429、CAPTCHA、卡加载、改版都会产出 0 条。
-   看到空结果先读 manifest 与证据目录，再决定是重试还是如实标「未测」。
-
----
-
-**App需求/市场入口**：macOS、iOS、iPad与Web/SaaS按任务选择，仅排除Android交付；`references/playbooks/research.md` App市场验证分支编排，`references/demand-sources.md` App证据表定义指标。榜单/评论脚本不提供商店完整下载或留存；官方后台与第三方估计分开，未覆盖能力不可宣称已配置。
+**App 需求/市场入口**：macOS、iOS、iPad 与 Web/SaaS 按任务选择，仅排除 Android 交付；编排见 [`playbooks/research.md`](playbooks/research.md) App 市场验证分支，指标见 [`demand-sources.md`](demand-sources.md) App 证据表。榜单/评论脚本不提供商店完整下载或留存；官方后台与第三方估计分开，未覆盖能力不可宣称已配置。
 
 ## 一、流程控制与项目记忆（判「现在该做什么」）
 
@@ -58,15 +47,10 @@
 
 ## 二、需求挖掘与选题（判「做什么方向」）
 
-**开跑的入口是 [`playbooks/research.md`](playbooks/research.md)**——4 条预制流水线
-（挖需求 / 这词能不能做 / 扩词 / 竞品反查）+ 1 个分流器，每条给到「哪一步跑什么命令、
-哪些能一条消息并行派 agent、配额多少、卡住了怎么办」。本表是**底账**，回答「有没有这个能力」，
-不回答「什么时候跑它」。
+开跑入口是 [`playbooks/research.md`](playbooks/research.md)（挖需求 / 这词能不能做 / 扩词 / 竞品反查四条流水线 + 分流器，给到每步命令、并行方式、配额与卡住怎么办）。本表只回答「有没有这个能力」，不回答「什么时候跑」。
+研究编排见 [P2](playbooks/research/p2-keyword-root.md)，顺序与裁决见 [entry.md](playbooks/entry.md)；[demand-sources.md](demand-sources.md) 只作来源分流，[research-checklist.md](research-checklist.md) 查证据覆盖，历史经验不作当前裁决入口。
 
-研究编排见 [P2](playbooks/research/p2-keyword-root.md)，顺序与裁决见 [entry.md](playbooks/entry.md)；[demand-sources.md](demand-sources.md)只作来源分流，[research-checklist.md](research-checklist.md)查证据覆盖，历史经验不作当前裁决入口。
-
-`rankup/scripts/demand/` 共 24 个可执行脚本 + 1 个公共库（`_lib.mjs`，不可单独运行），
-全部零依赖、统一支持 `--json` / `--out`，失败把 `{url,status,body}` 落证据目录。
+`rankup/scripts/demand/` 下的脚本零依赖、统一支持 `--json` / `--out`，失败把 `{url,status,body}` 落证据目录；`_` 开头的是公共库，不单独运行。
 
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
@@ -101,8 +85,7 @@
 ### 没有脚本、但一样是正式来源的手工源
 
 只看脚本表会漏掉整整一类信号（真人原话、新品冒头、平台自己泄露的动向）。
-取数方式是浏览器或搜索，配方写在 [`demand-sources.md`](demand-sources.md) 对应小节，
-验收条目在 [`research-checklist.md`](research-checklist.md)。
+取数方式是浏览器或搜索，配方在 [`demand-sources.md`](demand-sources.md) 对应小节，验收条目在 [`research-checklist.md`](research-checklist.md)。
 
 | 手工源 | 拿到什么信号 | 配方在 |
 |---|---|---|
@@ -114,9 +97,7 @@
 | Alphabet Soup + keywordtool.io | 搜索框补全的长尾扩展（自扩词表必漏的那一半） | §九·七 |
 | 品牌截流词策略 | 竞品品牌词周边的可截流位 | §九·六 之后的小节 |
 
-「用户的原话」那一行**现在有取数工具了**：`/agent-reach` 覆盖 V2EX / X / YouTube / Reddit /
-小红书 / B 站等 15 个平台（见 §十四）。rankup 自带的只有 `demand/reddit-wishes.mjs`（Reddit 许愿句式）
-和 `demand/hn-signals.mjs`（HN），**中文社媒一个都没有**——做中文市场的需求挖掘时这条通路是必需的。
+「用户的原话」一行的取数工具是 `/agent-reach`（V2EX / X / YouTube / Reddit / 小红书 / B 站等 15 个平台，见 §十四）；rankup 自带的只有 `demand/reddit-wishes.mjs` 与 `demand/hn-signals.mjs`，中文社媒一个都没有，做中文市场的需求挖掘必需它。
 
 ## 三、选词、趋势与竞争度（判「这个词能不能做」）
 
@@ -129,9 +110,9 @@
 | 批量搜索意图 | `search_intent` 补充意图标签；逐问法核验见 [seo-serp.md](seo-serp.md#逐问法-google-读法) | [seo-webcafe.md「官方研究工具口径」](seo-webcafe.md#官方研究工具口径) | 「这批词分别想找什么」 |
 | 本地零配额计算 | `kgr` / `string` / `money` / `email` 的兼容计算；字段与判读边界见 [seo-webcafe.md](seo-webcafe.md#本地命令数值判读指引) | `scripts/seo-webcafe.mjs kgr\|string\|money\|email` | 「算下 KGR」「TDK 超长没」 |
 | 需求翻译 / 拓词 / 起名核域名 | `translate_demand`、`keyword_ideas`、`brand_naming`、`domain_availability` | [seo-webcafe.md「官方研究工具口径」](seo-webcafe.md#官方研究工具口径) | 「帮我想个站名」「这词换成英文怎么搜」 |
-| Google Trends | `compare` 默认同框 gpts；完整测量口径见 [trends.md](trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)。热度对比、地区分布、相关飙升词、每日热搜；含 1h/4h/1d 短时窗口（小时级曲线，验证刚出现的新词）；2026-09-09 切到新版 Explore UI（`trends.google.com/explore`）路由，零 venv；旧版（`/trends/explore` + pytrends）归档在 `scripts/archive/gt-v1/`，不算独立能力入口 | `scripts/gt.py`（取数层 `scripts/gt-browser.mjs`） | 「XX 和 YY 哪个更火」「今天在搜什么」 |
+| Google Trends | `compare` 默认同框 gpts；完整测量口径见 [trends.md](trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)。热度对比、地区分布、相关飙升词、每日热搜；含 1h/4h/1d 短时窗口（验证刚出现的新词）；走新版 Explore UI（`trends.google.com/explore`）路由，零 venv；旧版归档在 `scripts/archive/gt-v1/`，不算独立入口 | `scripts/gt.py`（取数层 `scripts/gt-browser.mjs`） | 「XX 和 YY 哪个更火」「今天在搜什么」 |
 | 搜索量 / KD / CPC（Semrush） | 分国家量与 KD，**外加全球合计 `globalVolume`**；同国家最多 100 词 `--bulk --db <cc>`（**bulk 下 `globalVolume`/`byCountry` 恒 null**） | `backlink/scripts/semrush-keyword.mjs` | 「这词一个月多少量」 |
-| **词根批量扩词（Similarweb）** | 一个种子词扩出整页关键词，四个 tab：`phraseMatch` / `relatedKeywords`（量最大）/ `trending` / `questions`。这是 `demand-discovery.md` 那条「1,309 词根 → 97,681 词」流水线的**入口**（2026-08-28 落地） | `backlink/scripts/similarweb-keywords.mjs` | 「帮我扩词」「我只有一个词根」 |
+| **词根批量扩词（Similarweb）** | 一个种子词扩出整页关键词，四个 tab：`phraseMatch` / `relatedKeywords`（量最大）/ `trending` / `questions`。是 `demand-discovery.md` 那条「1,309 词根 → 97,681 词」流水线的入口 | `backlink/scripts/similarweb-keywords.mjs` | 「帮我扩词」「我只有一个词根」 |
 | **整包扩词 + 聚簇（Semrush）** | Keyword Magic 整包导出 + Topics 聚簇（实测种子 `nonogram` → 20.1K 词 / 201 页）。Similarweb 扩大覆盖面，Semrush 按主题分组 | `backlink/scripts/semrush-report.mjs --report keyword-magic` | 「这个主题一共有多少词」「帮我分组」 |
 | 判读：做不做 | 关键词与立项判读、KD 的处理只见 [`entry.md`「选词判据：只看两个」](playbooks/entry.md#选词判据只看两个) | [entry.md](playbooks/entry.md#选词判据只看两个)；[webcafe-topics.md](experiences/webcafe-topics.md) 一 ~ 二只作历史经验 | 「KD 才 12，能做吗」 |
 | 判读：趋势怎么读 | 窗口选择、毛刺与加速度、空曲线 ≠ 没需求 | [`references/trends.md`](trends.md) | 「这曲线是不是在涨」 |
@@ -145,8 +126,8 @@
 | 脚本覆盖缺口 | 能力 × 脚本覆盖矩阵、Top 10 优先级、10 个已知短板的兜/不兜判决 | [`references/provider-script-gaps.md`](provider-script-gaps.md) | 「要不要给这个报表写脚本」 |
 | 站点流量画像 | 总访问量、渠道构成、相似站、地理分布 | `backlink/scripts/similarweb-query.mjs` | 「这站多大、流量哪来的」 |
 | 批量流量筛选 | 几百个域名逐个追加写盘，可续跑 | `backlink/scripts/similarweb-batch.mjs` | 「这批域名筛一遍」 |
-| 域名自然流量与外链 | 域名概览整页：AS、自然/付费流量、引荐域数、自然/付费关键词数、AI 可见度、按国家分布、反向链接明细等 23 个区块；**不传 `--db` 默认全球库，传 `--db xx` 才是该国**（口径核对结果写进 `scopeEvidence`，读不出/不符会拦成 `incomplete`；自然搜索研究/广告研究两组有独立国家徽标，全球请求下需 `--organic-db xx` 钉住，区块口径汇总在 `sectionScopes`）；每个区块判到 data/empty/locked/absent 才算 `status: complete` | `backlink/scripts/semrush-overview.mjs` | 「他自然流量多少」「他的 AI 可见度怎么样」 |
-| **Semrush 总访问量口径（.Trends）** | 总访问 / 唯一访客 / 页数per访问 / 时长 / 跳出率。**跨面板并排时真正对得上 Similarweb 的是这个数，不是 organic**——2026-08-28 实测 canva.com 两家差 2.4%（`--window` 默认 foreground，全仓唯一例外：这张报表在后台标签页里不水合） | `backlink/scripts/semrush-traffic.mjs` | 「两家流量差三倍，到底信谁」 |
+| 域名自然流量与外链 | 域名概览整页 23 个区块（AS、自然/付费流量、引荐域数、关键词数、AI 可见度、按国家分布、反向链接明细等）；**不传 `--db` 默认全球库，传 `--db xx` 才是该国**（口径核对写进 `scopeEvidence`，读不出/不符拦成 `incomplete`；全球请求下自然搜索研究/广告研究需 `--organic-db xx` 钉住，区块口径见 `sectionScopes`）；每个区块判到 data/empty/locked/absent 才算 `status: complete` | `backlink/scripts/semrush-overview.mjs` | 「他自然流量多少」「他的 AI 可见度怎么样」 |
+| **Semrush 总访问量口径（.Trends）** | 总访问 / 唯一访客 / 页数per访问 / 时长 / 跳出率。**跨面板并排时真正对得上 Similarweb 的是这个数，不是 organic**（实测一个大站两家差 2.4%）；`--window` 默认 foreground，全仓唯一例外：这张报表在后台标签页里不水合 | `backlink/scripts/semrush-traffic.mjs` | 「两家流量差三倍，到底信谁」 |
 | 面板节点枚举与探测 | 共享账号每个节点是**不同账号**；`list` 只读下拉不消耗配额，`probe` 真启动逐个试 | `backlink/scripts/tools-share-node.mjs list\|probe --tool semrush\|similarweb` | 「配额满了怎么办」「换个节点」 |
 | 四张无导出报表 | 自然排名、主要页面、反链概览、关键词报表 | `backlink/scripts/semrush-report.mjs` | 「他排了哪些词」 |
 | 建站指纹 | 一次 `curl` + grep 看竞品用什么建站、挂了哪些分析/广告/支付 | [`references/seo-box.md`](seo-box.md) 三 | 「他靠什么赚钱」 |
@@ -175,7 +156,7 @@
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
 | 上线前闸门九行 | 段 4 的九行硬性判据（0–6 + 4b + 4c） | [`references/checklists.md`](checklists.md) 段 4 | 「能不能上线了」 |
-| 全站 SEO 审计 | 全页 TDK/canonical/robots/lang/h1/OGP/结构化数据/alt/hreflang + 关键词密度（1/2/3-gram，日文 `Intl.Segmenter`）；`--sitemap` 全站。**2026-08-30 起只出观察记录 `{code, observed}`，不带分级也不带修复建议**；`--fix-report` 现在只是把原始 `issues` dump 成机器可读格式，分级表在 [`seo-box.md`](seo-box.md)「seo-audit 判读指引」 | `scripts/seo-audit.mjs` | 「TDK 都对吗」「标题写好没」 |
+| 全站 SEO 审计 | 全页 TDK/canonical/robots/lang/h1/OGP/结构化数据/alt/hreflang + 关键词密度（1/2/3-gram，日文 `Intl.Segmenter`）；`--sitemap` 全站。只出观察记录 `{code, observed}`，不带分级与修复建议；`--fix-report` 只是把原始 `issues` dump 成机器可读格式，分级表在 [`seo-box.md`](seo-box.md)「seo-audit 判读指引」 | `scripts/seo-audit.mjs` | 「TDK 都对吗」「标题写好没」 |
 | 性能双读数 | 一屏同时拿实验室（Lighthouse）与现场（CrUX）；闸门 6 要的就是两套 | `scripts/pagespeed.mjs`（走网页版，**零 key 零配额**；`collect` 默认前台驱动，无人值守可跑通） | 「站慢不慢」「Core Web Vitals」 |
 | 托管方分析 | 开通 Cloudflare Web Analytics 并读回 beacon；应排在 GSC/GA 之前 | `scripts/cf-analytics-setup.mjs` | 「先接个统计」 |
 | 行为分析 | 在 Microsoft Clarity 建项目拿 project ID（会话录制 / 热图） | `scripts/clarity-setup.mjs` | 「想看用户怎么点的」 |
@@ -200,13 +181,13 @@
 | GSC 界面数据导出（浏览器兜底） | 无 API 凭据时的浏览器只读兜底：导出效果、国家、对比、切片、索引、sitemap、网址检查各表；按页面总行数核对，不把截断写成完整 | `scripts/gsc-export.mjs` | 「没有 API 凭据，开浏览器导一下 GSC」 |
 | GSC 按日趋势（浏览器兜底） | 无 API 凭据时的浏览器按日表与汇总卡兜底，可带上一周期对比 | `scripts/gsc-daily-readback.mjs` | 「没有 API 凭据，看界面按日趋势」 |
 | Bing 站长建议 | 只读读取 Bing Webmaster Recommendations；数字是错误数不是问题类型数，`-` 与加载中记未知 | `scripts/bing-recommendations.mjs <host>` | 「Bing 那边报了什么问题」 |
-| Bing 全量 URL 清单 | 只读列出 Site Explorer 里 Bing 已知的全部 URL（HTTP 码、收录状态、最近抓取日），用来定位 Bing 警告/排除到底是 404、重定向还是有意 noindex；整个账号共用限流，单站串行跑，被限流（token len 0）就停手等 30 分钟 | `scripts/bing-site-explorer.sh <host> [out.json]` | 「Bing 警告 / 排除具体是哪些 URL」 |
+| Bing 全量 URL 清单 | 只读列出 Site Explorer 里 Bing 已知的全部 URL（HTTP 码、收录状态、最近抓取日），定位 Bing 警告/排除是 404、重定向还是有意 noindex；账号共用限流，单站串行，被限流（token len 0）就停手等 30 分钟 | `scripts/bing-site-explorer.sh <host> [out.json]` | 「Bing 警告 / 排除具体是哪些 URL」 |
 | Bing Site Scan 发起 | 为一个站在 Bing 免费发起 Site Scan 技术体检；先读全账号合计 1000 页的配额，不够就不发起（退出 3），发起后回读列表确认（否则退出 4） | `scripts/bing-site-scan-start.sh <host> [pages=100]` | 「给这个站跑一次 Bing 技术体检」 |
 | 批量移除 URL | GSC「暂时移除网址」批量提交（GSC 没有公开移除 API） | `scripts/gsc-remove-urls.mjs` | 「把废弃页面从谷歌撤下来」 |
-| 批量请求编入索引（可选加速） | 默认流程之外的可选工具：额度是 Google 账号级滚动 24 小时硬配额，**全机只有一个队列**，任何任务线只往队列里放（站点、地址、优先级、来源），由一处按优先级和窗口消费，先 API inspect、已收录出队不占额度、撞限停到下个窗口。**不要让 agent 手工逐页点击或绕开队列，一条命令入队**；用法见 [`search-platforms.md`](search-platforms.md)「GSC 请求编入索引：全机统一队列」 | `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 参数照旧、自动走队列） | 「批量请求收录」「把 sitemap 里的页面都提交一下索引」「催一下收录」 |
+| 批量请求编入索引（可选加速） | 默认流程之外的可选工具：额度是 Google 账号级滚动 24 小时硬配额，全机只有一个队列，任务线只往队列放（站点、地址、优先级、来源），由一处按优先级和窗口消费，先 API inspect、已收录出队不占额度、撞限停到下个窗口。不要手工逐页点击或绕开队列；用法见 [`search-platforms.md`](search-platforms.md)「GSC 请求编入索引：全机统一队列」 | `scripts/gsc-queue.mjs`（老入口 `scripts/gsc-request-indexing.mjs` 参数照旧、自动走队列） | 「批量请求收录」「催一下收录」 |
 | 韩国市场 | Naver Search Advisor 注册、取验证 meta、提交 sitemap（CAPTCHA 需用户点一下） | `scripts/naver-setup.mjs` | 「做韩国市场」 |
 | 平台全景 | Bing / GSC / Naver / Yandex / IndexNow 的接入顺序与「挂进发布流程」 | [`references/search-platforms.md`](search-platforms.md) | 「站长工具都要接哪些」 |
-| 判读：不收录怎么排查 | 排名起不来、被 K 站、GSC 报索引异常、新站波动。默认排查看 sitemap 报告与覆盖率，不逐 URL 催；上一行的脚本是确认要催时才用的可选加速手段 | [`experiences/webcafe-experiences-2.md`](experiences/webcafe-experiences-2.md) 十七 ~ 十九 | 「一直不收录」 |
+| 判读：不收录怎么排查 | 排名起不来、被 K 站、GSC 报索引异常、新站波动。默认看 sitemap 报告与覆盖率，不逐 URL 催；上一行脚本是确认要催时才用的可选加速 | [`experiences/webcafe-experiences-2.md`](experiences/webcafe-experiences-2.md) 十七 ~ 十九 | 「一直不收录」 |
 
 ## 八、站点体检、性能与第二台爬虫
 
@@ -249,7 +230,7 @@ rankup 只判「什么时候发、发多少」（[`playbooks/growth.md`](playboo
 
 ## 十一、社群与经验（判「别人踩过什么坑」）
 
-官方哥飞知识库与 `webcafe-forum.mjs` 的能力边界（哪些只有本地脚本能取、各自的上限与记账）见 [`webcafe-forum.md`](webcafe-forum.md)「七、站内搜索」末尾的 2026-09-30 核对记录。
+官方哥飞知识库与 `webcafe-forum.mjs` 的能力边界（哪些只有本地脚本能取、各自的上限与记账）见 [`webcafe-forum.md`](webcafe-forum.md)「四、站内搜索、群聊归档与哥飞.ai」。
 
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
@@ -266,32 +247,26 @@ rankup 只判「什么时候发、发多少」（[`playbooks/growth.md`](playboo
 
 ## 十二、小游戏专项
 
-原子 Skill `game-opportunity`（每日 `collect` / `demand` / `evaluate` 与两份 checklist）已于 2026-09-28 从仓库移除，
-相关命令都不可用；需要时从 git 历史恢复或重写成 `scripts/demand/` 下的脚本，再更新本节。
+原子 Skill `game-opportunity` 已移除，其命令不可用；现行脚本边界见 [`game-sites.md`](game-sites.md) 顶部。
 
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
-| 链路与判断方法 | 发现 → 探索 → 研究 → 判断能不能做 → 观察复查的方法（不依赖已移除模块的部分仍可人工执行） | [`references/game-sites.md`](game-sites.md) | 「有什么游戏站能做」「这个游戏值不值得做」 |
+| 链路与判断方法、建站阶段规则 | 发现 → 探索 → 研究 → 判断能不能做 → 观察复查；游戏站的页面形态、iframe、变现 | [`references/game-sites.md`](game-sites.md) | 「有什么游戏站能做」「游戏站怎么搭」 |
 | 多语种游戏平台新内页 | 批量跑 sitemap-diff，汇成候选报告 | `scripts/demand/game-platform-monitor.mjs` | 「跑一下小游戏监测」 |
 | 持续涌现新词的游戏源 | 新游戏标题取数 | `scripts/demand/game-newtitles.mjs` | 「最近有什么新游戏」 |
-| 建站阶段规则 | 游戏站的页面形态、iframe、变现 | [`references/game-sites.md`](game-sites.md) | 「游戏站怎么搭」 |
 
 ## 十三、浏览器与取数底座
 
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
-| 数据获取优先级 | 现有脚本 → HTTP API → 用户浏览器 + 脚本 → 手动 OpenCLI；**跳级的唯一理由是上一级不存在**；公开 SERP 按 [专用路线](seo-serp.md#serp-取数路线) | [`references/discipline.md`](discipline.md)「取数优先级」 | 任何取数开工前 |
-| 会话纪律 | 一会话一标签页、不要硬编码会话名、Bash 里禁用 `$$`、Semrush/Similarweb 不传 `--session` | `opencli` Skill `references/session-laws.md` | 「标签页被抢了」 |
-| 落盘 SOP | 本地接收端优先，端口不能写死；退路才是下载目录 | `opencli` Skill `references/data-extraction.md` | 「数据落哪」 |
-| 网页版 AI 工具驱动 | 只有聊天网页形态、且**确认没有 HTTP API** 的工具 | `scripts/chatbot-drive.browser.js` | 罕用；先确认无 API |
-| 令牌存放 | 跨项目工具账号令牌只有一份，放 Skill 根 `.env`；项目 `secrets.md` 只记名称不记值 | [`references/discipline.md`](discipline.md)「令牌 `.env`」 | 「token 放哪」 |
+| 数据获取优先级 | 现有脚本 → HTTP API → 用户浏览器 + 脚本 → 手动 OpenCLI；跳级的唯一理由是上一级不存在；公开 SERP 按 [专用路线](seo-serp.md#serp-取数路线) | [`references/discipline.md`](discipline.md) 二 | 任何取数开工前 |
+| 会话纪律与落盘 SOP | 一会话一标签页、不硬编码会话名、Bash 里禁用 `$$`；落盘本地接收端优先、端口不写死 | `opencli` Skill `references/session-laws.md`、`references/data-extraction.md`；摘要见 [`discipline/browser.md`](discipline/browser.md) | 「标签页被抢了」「数据落哪」 |
+| 网页版 AI 工具驱动 | 只有聊天网页形态、且确认没有 HTTP API 的工具 | `scripts/chatbot-drive.browser.js` | 罕用；先确认无 API |
+| 令牌存放 | 跨项目工具账号令牌只放 Skill 根 `.env`，项目 `secrets.md` 只记名称不记值 | [`discipline/tokens.md`](discipline/tokens.md) | 「token 放哪」 |
 
 ## 十四、兄弟 Skill 提供的能力（rankup 做不到或做得差的那些）
 
-**入口列写的是全局 Skill 的加载命令**，不是脚本路径。加载有上下文成本，
-**默认答案是不加载**——只有下面这些经过取舍判定「值得接」，且要满足各自的触发条件。
-每条的完整分工（什么情况用它、什么情况用 rankup 自己的脚本）、以及**判定「不接」的清单
-与理由**，全部在 [`skill-ecosystem.md`](skill-ecosystem.md)。
+入口列写的是全局 Skill 的加载命令，不是脚本路径。默认不加载，只有下面判定「值得接」且满足触发条件的才加载；每条的完整分工和「不接」清单在 [`skill-ecosystem.md`](skill-ecosystem.md)。
 
 | 能力 | 一句话能干什么 | 入口 | 典型触发说法 |
 |---|---|---|---|
@@ -302,29 +277,16 @@ rankup 只判「什么时候发、发多少」（[`playbooks/growth.md`](playboo
 | 去 AI 味与英文自查 | 内置稿件体检（`scripts/check.py`，中英文都查），按文体改稿并保留事实与术语 | `/write` | 「这稿子 AI 味太重」「英文地不地道」 |
 | Workers 部署与资源 | `wrangler deploy` / `types` / D1 迁移（已在 [`cloudflare-stack.md`](cloudflare-stack.md) 接入） | `wrangler` 命令；账号级资源、zone、DNS 用 `/cf-cli` | 「部署一下」「wrangler 报错」 |
 
-**三条必须记住的边界**（展开见 [`skill-ecosystem.md`](skill-ecosystem.md)）：
-
-- **词表分层聚类、扩词角度、JSON-LD 都由 rankup 自己做**：数据已在手，按意图分层聚簇（见 skill-ecosystem.md「词表分层与聚类」），扩词按 [`trends.md`](trends.md) W2 四方向，结构化数据直接按页面类型写。站点体检走 §八 的脚本链路。
-- **写作统一用 `/write`（所有语言）**：文案、内页、工具页、FAQ、title、description、长文、去 AI 味、英文自查都归它；文章类页面的资料采集与上线走 `/blog`。
-- **只路由到已安装的 Skill**；缺了用 `find-skills` 装。`tuner`（付费通道，现有免费通路已覆盖）暂不接。
+三条边界（展开见 [`skill-ecosystem.md`](skill-ecosystem.md)）：词表分层聚类、扩词角度（[`trends.md`](trends.md) W2 四方向）、JSON-LD 都由 rankup 自己做，站点体检走 §八；所有语言的写作归 `/write`，文章类页面的资料采集与上线走 `/blog`；只路由到已安装的 Skill，缺了用 `find-skills` 装，`tuner` 暂不接。
 
 ---
 
 ## 覆盖度自检
 
-文件数会变，这里不写死数字；盘点时对照磁盘实际文件：
+盘点时对照磁盘实际文件，不写死数字：`ls scripts/*.mjs scripts/*.py scripts/*.sh scripts/demand/*.mjs`（可执行入口）、`find references -name '*.md' | wc -l`（参考文档）。每个可执行脚本的文件名都应能在本文件或某篇 reference 里搜到，搜不到的脚本等于对用户不存在。
 
-```bash
-ls scripts/*.mjs scripts/*.py scripts/*.sh scripts/demand/*.mjs   # 可执行入口
-find references -name '*.md' | wc -l                              # 参考文档
-```
+- 不单独作为入口：`lib-*.mjs`、`kie-lib.mjs`、`webcafe-transport.mjs`、`webcafe-rsc.mjs`、`scripts/demand/_*.mjs`、`scripts/anyway/lib/`（库）；`gt-browser.mjs` 是 `gt.py` 的取数层；`.browser.js` 是注入页面的载荷。
+- `scripts/archive/` 是归档（旧版 Google Trends 路由 `gt-v1/`、旧 `aitdk-report.mjs`），不算入口；`gt-v1` 只在新版接口失效时作对拍兜底，见 `trends.md`。
+- 生命周期七段与闸门表：`lifecycle.md` 与 `checklists.md` 段编号一一对应，旧的 0–10 与 7.5 编号见 `lifecycle.md` 映射表。
 
-- 不单独作为能力入口的文件：`lib-*.mjs`、`kie-lib.mjs`、`webcafe-transport.mjs`、`webcafe-rsc.mjs`、`scripts/demand/_*.mjs`、`scripts/anyway/lib/`（库）；`gt-browser.mjs` 是 `gt.py` 的取数层，一般由 `gt.py` 转发；`.browser.js` 是注入页面的载荷，不单独运行。
-- `scripts/archive/` 是归档（旧版 Google Trends 路由 `gt-v1/`、旧 `aitdk-report.mjs`），不算能力入口；`gt-v1` 只在新版接口失效时作对拍兜底，见 `trends.md`。
-- 生命周期七段（每段开头先对账）与闸门表：`lifecycle.md` 与 `checklists.md` 段编号一一对应，旧的 0–10 与 7.5 编号见 `lifecycle.md` 映射表。
-- 专项 / 底座 Skill：`backlink`（必要时加载）、`opencli`（浏览器底座）；兄弟 Skill 接与不接的判定见上方 §十四与 [`skill-ecosystem.md`](skill-ecosystem.md)。
-- 自检办法：每个可执行脚本的文件名都应能在本文件或某篇 reference 里搜到；搜不到的脚本等于对用户不存在。
-
-新增能力时**同时改三处**：本文件、对应的开工卡（若产生新意图簇，入口任务表只在新增任务类时才加一行）、
-以及 `SKILL.md` 的 frontmatter `description`（若用户会用新说法触发）。
-只改脚本不改这三处，等于这个能力对用户不存在。
+新增能力时同时改三处：本文件、对应开工卡（产生新意图簇时，入口任务表才加一行）、`SKILL.md` 的 frontmatter `description`（用户会用新说法触发时）；只改脚本不改这三处，等于这个能力对用户不存在。

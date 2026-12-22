@@ -1,6 +1,6 @@
 # 生命周期 · 段 2：立项与定位
 
-> 本文件是 [`lifecycle.md`](../lifecycle.md) 的段 2 全文（2026-09-30 从单文件拆出）。开工先做[对账](../lifecycle.md#每段开头的固定动作对账)；闸门判据在 [`checklists.md`](../checklists.md) 段 2，本文件只写怎么做。
+> 开工先做[对账](../lifecycle.md#每段开头的固定动作对账)；闸门判据在 [`checklists.md`](../checklists.md) 段 2，本文件只写怎么做。
 
 ## 目录
 
@@ -18,12 +18,9 @@
 
 ## 段 2：立项与定位
 
-页面与功能范围决策按[建设中红线](../discipline.md#二十一禁止建设中内容与功能区域)核对：未实现能力不进入本版本的页面与入口清单。
+页面与功能范围按[建设中红线](../discipline.md#二十一禁止建设中内容与功能区域)核对：未实现能力不进入本版本的页面与入口清单。
 
-> **动手之前先读** [`experiences/zero-to-one.md`](../experiences/zero-to-one.md)：
-> 「1」怎么定义、三道关的顺序（找对任务 → 跑通付费 → 跑通获客）、
-> 最小但**完整**的可售卖切片长什么样、止损线怎么写。
-> 段目标与放弃条件写进 `.rankup/roadmap.md` 时，判据取自那一章。
+> **动手之前先读** [`experiences/zero-to-one.md`](../experiences/zero-to-one.md)：「1」怎么定义、三道关的顺序（找对任务 → 跑通付费 → 跑通获客）、最小但**完整**的可售卖切片、止损线怎么写。段目标与放弃条件写进 `.rankup/roadmap.md` 时，判据取自那一章。
 
 ### 硬规则（全文，含「为什么」）
 
@@ -45,7 +42,7 @@
 
 ### 2.2 意图类型 → 产品形态 → 变现方式
 
-段 1 的网页、商店和原生使用证据共同决定形态：macOS、iOS、iPad、网站/SaaS 均可，唯独不做 Android App。离线/系统集成/触控绘制等任务优先评估原生；即时分享/跨平台协作可评估Web。按真实用户任务选择，不以低网页量强迫放弃App或改做网站：
+段 1 的网页、商店和原生使用证据共同决定形态：macOS、iOS、iPad、网站/SaaS 均可，唯独不做 Android App。离线/系统集成/触控绘制等任务优先评估原生；即时分享/跨平台协作可评估 Web。按真实用户任务选择，不以低网页量强迫放弃 App 或改做网站：
 
 | 意图类型（问法任务与 Google 卡） | 产品形态 | 变现方式 | 路由 |
 |---|---|---|---|
@@ -54,13 +51,13 @@
 | 持续使用型（每天/每周回来用：管理、追踪、协作） | SaaS / macOS、iOS、iPad App | 订阅或买断，按使用价值验证 | [`monetization.md`](../monetization.md) 订阅一节 |
 | 混合（工具型任务与内容解释并存） | 按 2.3 合并承接或拆页 | 工具收费，内容接广告 | 两节都读 |
 
-**支付按分发方式接入**：Web直销走段3.4；App按商店和市场当前规则验证IAP/买断/订阅，macOS直销另记授权与支付。见 `monetization.md` 五，不强制所有App接Stripe+PayPal。
+**支付按分发方式接入**：Web 直销走段 3.4；App 按商店和市场当前规则验证 IAP/买断/订阅，macOS 直销另记授权与支付。见 `monetization.md` 五，不强制所有 App 接 Stripe+PayPal。
 
-后续Web的shadcn、Cloudflare、SEO/URL检查只适用Web面。原生开发用对应平台工具与专项Skill（macOS可用build-macos-apps），App包/商店发布走 `monetization.md` 五；网页项不适用时记N/A与原因，不强建网站。
+后续 Web 的 shadcn、Cloudflare、SEO/URL 检查只适用 Web 面。原生开发用对应平台工具与专项 Skill（macOS 可用 build-macos-apps），App 包/商店发布走 `monetization.md` 五；网页项不适用时记 N/A 与原因，不强建网站。
 
 ### 2.3 问法簇 → 页面 → FAQ/description与站点结构
 
-本节是页面映射的唯一规则源；输入字段沿用 [`seo-geo.md` 三清单](../seo-geo.md#步骤-3推荐位竞争分析)，裁决沿用 [`entry.md`](../playbooks/entry.md#4--判读)，不在规划阶段重新采样或另设门禁。
+本节是页面映射的唯一规则源；输入字段沿用 [`seo-geo.md` 三清单](../seo-geo.md#步骤-3推荐位竞争分析)，裁决沿用 [`entry.md`](../playbooks/entry.md#4--判读)，规划阶段不重新采样、不另设门禁。
 
 | 规划动作 | 写法与依据 |
 |---|---|
@@ -91,14 +88,12 @@
 2. 按 2.2 从意图类型推出产品形态与变现方式，落 `.rankup/PROJECT.md`。
 3. 按 2.3 落页面映射与站点结构，定义产品范围、非目标、用户路径和验收标准。
 4. 设计 Monorepo 边界、TanStack Start SSR/API、数据模型、鉴权、支付、内容与分析方案。
-5. 按真实需求选择 Cloudflare 资源，不为猜测中的未来需求预建复杂设施。
-6. 区分 preview、staging、production 的资源、域名、数据和发布策略。**此时域名只是一个待定项**，写「待段 5 定稿」，不在本段选。
+5. 按真实需求选择 Cloudflare 资源，不为猜测中的未来需求预建设施。
+6. 区分 preview、staging、production 的资源、域名、数据和发布策略。**域名此时只是待定项**，写「待段 5 定稿」，不在本段选。
 7. 定义数据迁移、失败恢复、可观测性与回滚路径。
 8. 记录重要选项、依据、代价和被否决方案。
 
 ### 步骤 check
-
-**每步做完就核，不要攒到闸门再一起补。** 闸门（[`checklists.md`](../checklists.md)）判的是「这个环节能不能算完」，下表判的是「这一步做对了没有」——闸门过不了，一定是下面某一行没过。
 
 | 步 | 客观通过条件 | 证据 |
 |---|---|---|
@@ -106,8 +101,8 @@
 | 2 | 意图类型 → 产品形态 → 变现方式三项按 2.2 对上，且意图类型引用的是段 1 的 SERP 核验记录，不是重新猜的 | `.rankup/PROJECT.md` |
 | 3 | 范围、非目标、用户路径与验收标准齐全；页面映射按 2.3 可追溯 | `.rankup/PROJECT.md` + `.rankup/keywords.md` |
 | 4 | Monorepo 边界、SSR/API 划分、数据模型、鉴权、支付、内容、分析各有一段设计，不是只有技术栈清单 | `.rankup/architecture.md` |
-| 5 | 每个 Cloudflare 资源都能指出**当前**需求；**没有为猜测中的未来预建的设施** | `.rankup/architecture.md` |
-| 6 | preview / staging / production 三套的资源、数据、发布策略逐项写明，没有共用同一份数据；域名一栏写的是「待段 5 定稿」 | `.rankup/infrastructure.md` |
+| 5 | 每个 Cloudflare 资源都能指出**当前**需求；没有为猜测中的未来预建的设施 | `.rankup/architecture.md` |
+| 6 | preview / staging / production 三套的资源、数据、发布策略逐项写明，没有共用同一份数据；域名一栏写「待段 5 定稿」 | `.rankup/infrastructure.md` |
 | 7 | 迁移、失败恢复、可观测性、回滚四条路径各有一段，且回滚写到命令级 | `.rankup/architecture.md` |
 | 8 | 重要选项连**被否决的方案与否决理由**一起记了——只记选中的，下次会重开同一场争论 | `.rankup/decisions.md` |
 
@@ -115,11 +110,7 @@
 
 - `.rankup/PROJECT.md`（含 locale、产品形态、变现方式与站点结构）
 - `.rankup/keywords.md`（2.3 页面映射与 Brief 指针）
-- `.rankup/architecture.md`
-- `.rankup/infrastructure.md`
-- `.rankup/integrations.md`
-- `.rankup/decisions.md`
-- `.rankup/plan.md`
+- `.rankup/architecture.md`、`.rankup/infrastructure.md`、`.rankup/integrations.md`、`.rankup/decisions.md`、`.rankup/plan.md`
 
 ### 完成门禁
 
@@ -133,7 +124,6 @@
 |---|---|---|
 | `.rankup/keywords.md`：页面映射与 Brief | 段 3、4 据 2.3 实现任务、正文、FAQ、description 与内链 | 内页无法回溯需求，容易按词面造页 |
 | `.rankup/PROJECT.md`：语种裁定 | 段 3 的 `<html lang>`、TDK、404、首页文案全部对准这一个语种 | 站点身份用了模板语言或多语言半成品，搜索引擎识别不出目标市场 |
-| `.rankup/architecture.md`：Monorepo 边界、目标目录、包名 | 段 3 直接用它跑脚手架命令并核对生成结构 | 段 3 用临时拍板的目录/包名初始化，之后要么返工重建仓库，要么让实际结构长期偏离设计文档 |
-| `.rankup/infrastructure.md`：真实需要的 Cloudflare 资源清单（不是猜测中的未来需求） | 段 3.2 只为这份清单里的资源建 binding，不多建 | 没有依据判断哪些资源该建，要么漏建阻塞开发，要么照惯例多建出用不到的资源 |
+| `.rankup/architecture.md`：Monorepo 边界、目标目录、包名 | 段 3 直接用它跑脚手架命令并核对生成结构 | 段 3 用临时拍板的目录/包名初始化，之后返工重建或让实际结构偏离设计文档 |
+| `.rankup/infrastructure.md`：真实需要的 Cloudflare 资源清单 | 段 3.2 只为这份清单里的资源建 binding | 没有依据判断哪些资源该建，要么漏建阻塞开发，要么多建用不到的资源 |
 | `.rankup/decisions.md`：preview/staging/production 的资源与发布边界 | 段 3.2 按这条边界隔离环境资源 | 环境资源意外共享，production 数据或流量在开发段就被污染 |
-

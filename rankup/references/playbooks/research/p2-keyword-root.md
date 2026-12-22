@@ -9,20 +9,7 @@
 - **读哪里**：[判读](#判读)；关键词与立项裁决只在 `entry.md`。
 - **完成标志与收尾**：见 [收尾](#收尾)。
 
-> 本文件从 [`research.md`](../research.md) 拆出（2026-09-30）。开跑前先读主文件的[四条铁律](../research.md#四条贯穿全部流水线的铁律)、[五个取数动作](../research.md#五个取数动作与编排探索循环)与[阶段 0](../research.md#阶段-0-开工前-30-秒每条流水线都以它开头)；路径变量 `$RANKUP` / `$BACKLINK` 见主文件「怎么用」。
-
-## 目录
-
-- P2 · 词根调研：这个词能不能做、扩成树
-  - 触发
-  - 产出
-  - 为什么社区验证必做：数据平台的 28 天盲区
-  - 否决前必须反查：只看种子词判「不做」是禁止的
-  - 流水线
-  - 判读
-  - 省配额
-  - 词表分层与聚簇（rankup 自己做）
-  - 收尾
+> 开跑前先读主文件的[四条铁律](../research.md#四条贯穿全部流水线的铁律)、[五个取数动作](../research.md#五个取数动作与编排探索循环)与[阶段 0](../research.md#阶段-0-开工前-30-秒每条流水线都以它开头)；路径变量 `$RANKUP` / `$BACKLINK` 见主文件「怎么用」。
 
 ## P2 · 词根调研：这个词能不能做、扩成树
 
@@ -43,7 +30,7 @@
 
 ### 为什么社区验证必做：数据平台的 28 天盲区
 
-旧标题保留作兼容入口；新词、面板滞后、短时窗口及失败口径只见 [trends.md](../../trends.md#短时窗口用-trends-的过去-1-小时--4-小时--1-天--7-天验证刚出现的新词)，社区原话按 [demand-sources.md](../../demand-sources.md) 选源，不再设社区必测裁决线。
+标题为兼容入口：新词、面板滞后、短时窗口及失败口径只见 [trends.md](../../trends.md#短时窗口用-trends-的过去-1-小时--4-小时--1-天--7-天验证刚出现的新词)，社区原话按 [demand-sources.md](../../demand-sources.md) 选源，不再设社区必测裁决线。
 
 ### 否决前必须反查：只看种子词判「不做」是禁止的
 
@@ -55,9 +42,7 @@
 | 词找站 | 对汇出的长尾问法与新词逐条查 Google，按 [seo-serp.md](../../seo-serp.md#逐问法-google-读法)建卡；返回同类站补站找词 | 问法→Google 卡→竞对→词表的关系；已覆盖、未发现、不适用或采集失败分别记 |
 | 补漏回流 | 与已有问法池做差集，记录新说法、新任务和新竞对；新意图回主流水线补 GT 与问法链路，同意图复用有效证据 | 增量清单与补测状态；未找到新词不冒称不存在 |
 
-【实测】站找词/词找站对照实验：同一方向，种子词法与反查法估出的盘子可以相差一个数量级以上，差异全在具体平台 + 具体场景的长尾词；也有方向反查后仍然小，说明反查能同时防止误杀与误留。
-
-【实测】单次案例：某新兴方向候选在选品阶段被否决时，全程未反查该赛道已存在的站点真实措辞，否决判断建立在调研者自己临时猜测的 1–2 个候选词之上——单案例级别的流程缺口验证，非大规模统计结论。
+【实测】站找词/词找站对照：同一方向，种子词法与反查法估出的盘子可差一个数量级以上，差异全在具体平台 + 具体场景的长尾词；也有方向反查后仍然小，反查能同时防止误杀与误留。单案例：某新兴方向在选品阶段被否决时，没反查该赛道已有站点的真实措辞，否决建立在调研者临时猜的 1–2 个词上（单案例，非统计结论）。
 
 ### 流水线
 
@@ -89,29 +74,20 @@
 
 #### 阶段 0.5 · 词根从哪来（没给词根时必跑）
 
-「研究下长尾词」「我这站还能做什么词」这类话里没有词根。**没给词根不是回退到 P1 的理由，也不是反问的理由**——
-按下面的回退链把词根挖出来。**任何一档拿到 ≥3 个词根就停，进阶段 0。**前五档都不需要用户开口。
+「研究下长尾词」「我这站还能做什么词」这类话里没有词根。没给词根不是回退到 P1 或反问的理由：按下面的回退链挖。任何一档拿到 ≥3 个词根就停，进阶段 0；前五档都不需要用户开口。
 
 | 档 | 前提 | 跑什么 | 拿到什么 | 拿不到就下一档 |
 |---|---|---|---|---|
 | **a · 项目已有词表** | 在一个项目根里 | `test -f .rankup/keywords.md && head -80 .rankup/keywords.md` | 标「做」的那些词，直接就是词根；同时看到口径与日期 | 文件不存在 / 全是 ⬜ → b |
 | **b · 项目定位** | `.rankup/` 存在 | `head -60 .rankup/PROJECT.md`；再 `head -40 .rankup/INDEX.md` | 定位与目标用户里的名词短语就是第一版词根 | `.rankup/` 不存在 → c |
-| **c · 站点自己在打什么词**（**主力档**，和 [`site-review.md`](../site-review.md) D1 同一招） | 手上有站点地址；**没有就先去 [`site-review.md` 阶段 0.0](../site-review.md#阶段-00--站点地址从哪来先取址再体检)取址** | `node $RANKUP/scripts/seo-audit.mjs --sitemap <sitemap> --json > /tmp/k/audit.json`（**没有 `--out`**，用重定向）<br>`jq -r '.[].overview.title.text // empty' /tmp/k/audit.json \| sort \| uniq -c \| sort -rn \| head -30`<br>`jq -r '.[].headings[]? \| select(.level==1) \| .text' /tmp/k/audit.json \| sort \| uniq -c \| sort -rn \| head -30`<br>再 `node $RANKUP/scripts/seo-audit.mjs --sitemap <sitemap> --density-only`（全站聚合的 1/2/3-gram） | 全站 title/h1 里反复出现的名词短语 + 高频 2/3-gram = 站点**实际在打**的词 | 没有 sitemap 时改逐页：`node $RANKUP/scripts/seo-audit.mjs <url1> <url2> … --json`。全站抓不动 → d |
-| **d · 从域名反查**（只有一个域名时） | 手上有域名 | `node $RANKUP/scripts/demand/sitemap-diff.mjs --domain <域名> --all --slug-words --top-words 40`（零配额）<br>官方 `gefei-competitor` Skill 的 `site_keywords` / `search_known_sites`<br>还不够再 `node $RANKUP/scripts/demand/domain-profile.mjs <域名>`（**官方 domain_overview 当前每域 2 积分，以目录为准**，出「核心搜索词」） | slug 词频里的词族 + 域名画像给的核心搜索词 | 全部空 → 先按 [铁律二](../research.md#四条贯穿全部流水线的铁律)开 manifest 分辨「采集失败」还是「站真的没内容」，再 e |
-| **e · 转 P1 自造词根** | 什么都没有 | 直接跑 [P1 的第一小时子集](p1-discovery.md#第一小时最小可执行子集面对-24-个脚本不要发呆先跑这-6-个) 1a–1f，从榜单候选域名里挑 3–5 个同赛道站，再回本表 d 档对它们做 slug 词频 | 从真实需求信号里长出来的词根 | 这一档**不会失败**——1a/1e/1f 几乎不依赖任何前提 |
-| **f · 只剩这一档才问** | 词根来源 a–e 档全落空 | 发一句话，**同一条消息里阶段 0 和 e 档已经在跑**，不等回答：「给我一个词根或者一个网址就行；没有的话我按 `<从站点、域名或需求线索推断的首选方向>` 先跑一轮。」 | 一个词根，或者用户默认你的猜测 | 用户不回 → 按你自己反推出的方向跑下去，**不许停在这里等** |
+| **c · 站点自己在打什么词**（主力档，和 [`site-review.md`](../site-review.md) D1 同一招） | 手上有站点地址；**没有就先去 [`site-review.md` 阶段 0.0](../site-review.md#阶段-00--站点地址从哪来先取址再体检)取址** | `node $RANKUP/scripts/seo-audit.mjs --sitemap <sitemap> --json > /tmp/k/audit.json`（没有 `--out`，用重定向）<br>`jq -r '.[].overview.title.text // empty' /tmp/k/audit.json \| sort \| uniq -c \| sort -rn \| head -30`<br>`jq -r '.[].headings[]? \| select(.level==1) \| .text' /tmp/k/audit.json \| sort \| uniq -c \| sort -rn \| head -30`<br>再 `node $RANKUP/scripts/seo-audit.mjs --sitemap <sitemap> --density-only`（全站聚合的 1/2/3-gram） | 全站 title/h1 里反复出现的名词短语 + 高频 2/3-gram = 站点实际在打的词 | 没有 sitemap 时改逐页：`node $RANKUP/scripts/seo-audit.mjs <url1> <url2> … --json`。全站抓不动 → d |
+| **d · 从域名反查**（只有一个域名时） | 手上有域名 | `node $RANKUP/scripts/demand/sitemap-diff.mjs --domain <域名> --all --slug-words --top-words 40`（零配额）<br>官方 `gefei-competitor` Skill 的 `site_keywords` / `search_known_sites`<br>还不够再 `node $RANKUP/scripts/demand/domain-profile.mjs <域名>`（官方 domain_overview 当前每域 2 积分，以目录为准，出「核心搜索词」） | slug 词频里的词族 + 域名画像给的核心搜索词 | 全部空 → 先按 [铁律二](../research.md#四条贯穿全部流水线的铁律)开 manifest 分辨「采集失败」还是「站真的没内容」，再 e |
+| **e · 转 P1 自造词根** | 什么都没有 | 直接跑 [P1 的第一小时子集](p1-discovery.md#第一小时最小可执行子集面对-24-个脚本不要发呆先跑这-6-个) 1a–1f，从榜单候选域名里挑 3–5 个同赛道站，再回本表 d 档对它们做 slug 词频 | 从真实需求信号里长出来的词根 | 这一档不会失败：1a/1e/1f 几乎不依赖前提 |
+| **f · 只剩这一档才问** | 词根来源 a–e 档全落空 | 发一句话，同一条消息里阶段 0 和 e 档已在跑，不等回答：「给我一个词根或者一个网址就行；没有的话我按 `<从站点、域名或需求线索推断的首选方向>` 先跑一轮。」 | 一个词根，或者用户默认你的猜测 | 用户不回 → 按自己反推的方向跑下去，不停在这里等 |
 
-反推出来的词根是「这个站现在在打的词」，不是「应该打的词」。写进 `.rankup/keywords.md` 时标来源 `阶段 0.5-<档>`，
-本节的站找词差集用来检查这批词根漏了哪些真实说法。
+反推出的词根是「现在在打的词」，不是「应该打的词」。写进 `.rankup/keywords.md` 时标来源 `阶段 0.5-<档>`，用站找词差集检查漏了哪些真实说法。
 
-**【经验】词根按四类来源列全，再进阶段 2 扩树。** 词根来源 a–f 档回答的是「词根从哪挖」，这一条回答
-「挖到的这批词根齐不齐」——四类各列几个，一起进扩树：**产品词**（用户可能直接搜的工具/产品叫法）、
-**动作词**（他要完成的动作：转换、去除、生成、翻译……）、**场景词**（在什么场合下会用到）、
-**用户原话**（社区帖、差评区、问答站里出现过的自然表达，取法见
-[`demand-sources/users-and-launches.md`](../../demand-sources/users-and-launches.md) 八）。两条纪律：第一版**不要追求「最准确的词」**，
-四类各有几个就够开扩树，准不准交给主流水线的问法与 Google 证据核验；**场景词留到扩树时再组合**——
-一上来就把场景堆进词根，第一版词池会散掉，后面每一层扩的都是噪声。
-（独立开发者出海经验分享，外部经验帖，未经本库实测）
+【经验，独立开发者出海经验分享，外部经验帖，未经本库实测】词根按四类来源列全再进阶段 2 扩树：产品词（用户可能直接搜的工具/产品叫法）、动作词（转换、去除、生成、翻译……）、场景词（什么场合用）、用户原话（社区帖、差评区、问答站里的自然表达，取法见 [`demand-sources/users-and-launches.md`](../../demand-sources/users-and-launches.md) 八）。第一版不追求「最准确的词」，四类各有几个就开扩树，准不准交给主流水线的问法与 Google 证据核验；场景词留到扩树时再组合，一开始堆进词根会让词池发散、后面每层都是噪声。
 
 **候选来源是第三方词站的「找词还原现场」页时，来源证据补记下表**（选填，只记线索来源，不替代 GT 卡）。
 【实测，2026-11-12，免费样例页 [示例](https://new.web.cafe/keywords/arctic-char-meaning)】该页含发现词根、当时榜单是否留有记录、热度对比的词与基准、测量日期与倍数、首次有量时间、新旧趋势、SERP 查询与查得日期；GT 链接取自页面实际 href。
@@ -129,35 +105,25 @@
 
 #### 阶段 0.6 · 词根说法不确定时先站找词（新兴方向必跑）
 
-候选是自己临时拼出的猜测词、尚无共识叫法时，用该词与资讯原话定位同任务站点；按上文[反查操作](#否决前必须反查只看种子词判不做是禁止的)取真实词与页面，和猜测词一起进入主流水线。这里只补齐输入，不在 GT 后、采样前插入另一套市场测试。
-
-【实测】单次案例：某新兴方向候选调研中，全程只凭调研者临时拼的 1–2 个候选词直接扩树，未反查该赛道
-已存在的站点真实措辞——单案例级别的流程缺口验证，非大规模统计结论，仅作为本阶段存在的依据。
+候选是自己临时拼的猜测词、尚无共识叫法时，用该词与资讯原话定位同任务站点；按上文[反查操作](#否决前必须反查只看种子词判不做是禁止的)取真实词与页面，和猜测词一起进主流水线。这里只补齐输入，不在 GT 后、采样前插入另一套市场测试。
 
 #### 阶段 0.7 · 非英语市场开工卡（目标市场非英语时必填）
 
-**触发**：阶段 0 判定某国的搜索用户以本地语言为主（`hl` 非英语）。**先把这五件事逐条写清楚，
-再进主流水线**——顺序反了，扩出来的词和实际接的页面会对不上：
+触发：阶段 0 判定某国搜索用户以本地语言为主（`hl` 非英语）。先写清这五件事再进主流水线，顺序反了扩出的词和接的页面会对不上：
 
 | # | 写什么 | 要点 |
 |---|---|---|
 | 1 | 核心词 | 产品帮用户完成的动作，不是产品名 |
-| 2 | 目标语言 + 国家 | 精确到「语言-地区」（`es-MX`、`es-ES`、`pt-BR`、`pt-PT`、`de-DE`……）；**同语言不同地区的用户不是同一批人，不按语言合并**——延续阶段 0「逐国查，每国一组」的原则，只是把粒度说清楚：语言相同不等于可以共用同一组 `(gl,hl,db)` |
+| 2 | 目标语言 + 国家 | 精确到「语言-地区」（`es-MX`、`es-ES`、`pt-BR`、`pt-PT`、`de-DE`……）；同语言不同地区不是同一批人，不按语言合并，语言相同不等于共用同一组 `(gl,hl,db)` |
 | 3 | 产品卖点 | 页面准备突出的一两个优势 |
 | 4 | 目标用户与场景 | 谁在什么情况下用 |
-| 5 | 预设页面类型 | 产品页 / 工具页 / 博客页 / 对比页——**阶段 2 拿到 Google 卡后必须回头核对这一栏**：首页页面类型和这里预设的不一样，就改页面类型或换词，不能揣着错的预设往下扩树 |
+| 5 | 预设页面类型 | 产品页 / 工具页 / 博客页 / 对比页——阶段 2 拿到 Google 卡后回头核对这一栏：首页页面类型与预设不一样，就改页面类型或换词 |
 
-五件事写进调研报告第 1 节，不替代阶段 0 的 `gt.py` 取数命令，只是先把「查什么、给谁查、准备接成
-什么页面」定下来——首页全是教程却拿功能介绍页去打，从一开始就没接住意图。
-**【经验】（独立开发者出海经验分享，外部经验帖，未经本库实测）**
+五件事写进调研报告第 1 节，不替代阶段 0 的 `gt.py` 取数命令。【经验，外部经验帖，未经本库实测】
 
 #### AI / App 组合扩词（阶段 2 默认分支）
 
-每个词根在保留原词的同时，检查两组自然表达：**关键词 + AI** 与 **关键词 + App**。
-英文同时试 `AI <关键词>` / `<关键词> AI`、`<关键词> app` / `<关键词> apps`；按实际语序取词，
-不为凑数量强拼。例：`AI crochet pattern generator`、`crochet pattern app`、`conduit bending app`。
-有原生使用场景时，再从真实联想、竞品词或用户原话补 `for Mac` / `iPhone` / `iPad`；
-不是把所有平台后缀做笛卡尔积，也不把 Android 纳入产品交付。
+每个词根保留原词，同时检查「关键词 + AI」与「关键词 + App」两组自然表达。英文试 `AI <关键词>` / `<关键词> AI`、`<关键词> app` / `<关键词> apps`，按实际语序取词，不为凑数强拼（例：`AI crochet pattern generator`、`conduit bending app`）。有原生使用场景时，再从真实联想、竞品词或用户原话补 `for Mac` / `iPhone` / `iPad`；不做平台后缀笛卡尔积，不把 Android 纳入产品交付。
 
 - 组合词来源标实际发现或模板假设，合并去重后回问法池；新任务按主流水线补证据，原词的量不替代组合词读数，变体量不直接相加。
 - AI 词可能找生成工具、教程或资讯；App 词可能找下载、商店推荐或品牌。意图与页面承接只按 [seo-serp.md](../../seo-serp.md#逐问法-google-读法)核验。
@@ -193,18 +159,14 @@
 | **2 · Google 与探索补漏** | 依赖 1；独立采集可并行，面板独占 | 每条长尾问法按 [seo-serp.md](../../seo-serp.md#逐问法-google-读法)建卡；按上文五动作及反查表补漏 | 入口卡③、逐问法 Google 卡、差集与探索日志 | 新意图回 0–1；覆盖缺项按问法列出，不全批重跑 |
 | **3 · 背景读数补缺** | 按预算串行，按需 | `keyword_ideas` / `keyword_volume`、`domain_overview` / `site_keywords`；同市场批量复用，接口按官方 Skill | 量/CPC/渠道/竞品流量的来源、国家、窗口、日期与请求号；KD 可选 | 工具口径见 [seo-webcafe.md](../../seo-webcafe.md)，失败不替代两路证据 |
 | **4 · 两路结论** | 串行，主线 | 只按 [entry.md「判读」](../entry.md#4--判读)读已存证据 | 入口卡④、路线与缺项 | 待验证项如实列出 |
-| **4b · AI 侧验证（旧编号兼容）** | 无新增采样阶段 | 旧记录中的 4b 改查阶段 1 与入口卡② | 指针 | 采样全文只见 seo-geo.md |
+| **4b · AI 侧验证（旧编号）** | 无新增采样 | 旧记录中的 4b 改查阶段 1 与入口卡② | 指针 | 采样只见 seo-geo.md |
 | **5 · 用户原话补充** | 按需，与独立采集并行 | 按 [demand-sources.md](../../demand-sources.md)选来源 | 原话、日期、链接与采集状态，回问法池 | 原话是补漏素材，不另作社区裁决 |
-| **6 · 意图核验（旧编号兼容）** | 合入阶段 2 | 逐问法意图核验只见 [seo-serp.md](../../seo-serp.md#逐问法-google-读法) | Google 卡指针 | 撞词分簇保留证据；**历史撞词案例（用户原话，归档）**：以为「宠物诊断」是「测你内心是哪种动物」的娱乐测试，SERP 前十全是给宠物看病的兽医内容——两个意思共用一个串，面板月量全归了兽医意图，娱乐含义的真实搜索量极低；撞词时把两个意思拆开各自估量，估不出就写「撞词，娱乐意图量未验证」，不许把总量当目标意图的搜索量；医院案例见 lifecycle 6.2：量对、意图错，页面白建 |
+| **6 · 意图核验（旧编号）** | 合入阶段 2 | 逐问法意图核验只见 [seo-serp.md](../../seo-serp.md#逐问法-google-读法) | Google 卡指针 | 撞词分簇保留证据。例：「宠物诊断」想做娱乐测试，SERP 前十全是兽医内容，面板月量全归兽医意图。撞词时把两个意思拆开各自估量，估不出就写「撞词，娱乐意图量未验证」，不把总量当目标意图的搜索量；医院案例见 lifecycle 6.2（量对、意图错，页面白建） |
 | **7 · 经营观察** | 按需 | 复用同类站渠道、付费/收入来源、复杂度与成本资料 | 规划备注，来源与不确定性 | 不用 KD 推导 ROI 或外链预算，不新增关键词裁决 |
-| **7' · 趋势补缺（旧编号兼容）** | 按需 | 测量只见 [trends.md](../../trends.md) | 更新 GT 卡指针 | 不重复同窗口采集 |
+| **7' · 趋势补缺（旧编号）** | 按需 | 测量只见 [trends.md](../../trends.md) | 更新 GT 卡指针 | 不重复同窗口采集 |
 | **8 · 聚簇与移交** | 串行 | 按问法与任务归簇，页面结构只按 [stage-2-positioning.md](../../lifecycle/stage-2-positioning.md) | 页面项→问法→样本/Google 卡的关联 | 未核验页面保留规划状态 |
 
-【实测归档，不承担现行规则】2026-09-02 实盘：主线只写了「community demand signals」，子代理自己发挥，只跑了 Reddit 和 HN，X / YouTube / B 站一条没跑，报告里也没人发现。
-
-【实测归档，不承担现行规则】2026-09-03 实跑：openclaw 与 chatgpt 同框全程 0，单独查 60 上下；当前测量与例外只按 trends.md。
-
-【实测调用归档，2026-09-03；不是现行步骤】**X / YouTube / B 站 / 小红书**走 `/agent-reach` 的命令组（下面四条 2026-09-03 在本机实跑通过；先 `agent-reach doctor --json` 看每个平台的 `active_backend`，doctor 说的优先）：<br>X：`opencli twitter search "<词根>" --limit 50 -f yaml --site-session persistent`（doctor 报 OpenCLI 后端时；`twitter search` 需要 twitter-cli 配好 cookie，没配会报 `not_authenticated`）<br>Reddit 补位（`reddit-wishes` 只抓许愿句式）：`opencli reddit search "<词根>" --limit 50 -f yaml --site-session persistent`<br>YouTube：`yt-dlp --dateafter now-14days --no-download --print "%(upload_date)s | %(title)s | %(view_count)s | %(webpage_url)s" "ytsearch30:<词根>"`（**不要加 `--flat-playlist`**，flat 模式拿不到 upload_date 全是 NA；`ytsearchdate` 前缀本版 yt-dlp 不支持；30 条要 1–2 分钟，空输出 = 前 30 条相关结果里没有 14 天内的，不是命令坏了）<br>B 站：`bili search "<词根>" --type video -n 50`（无需登录；B 站不要用 yt-dlp）<br>小红书 / V2EX：`opencli xiaohongshu search "<词根>" -f yaml`、`curl -s https://www.v2ex.com/api/topics/hot.json`<br>
+【实测调用，2026-09-03；非现行步骤】X / YouTube / B 站 / 小红书走 `/agent-reach` 命令组（先 `agent-reach doctor --json` 看每个平台的 `active_backend`，以 doctor 为准）：<br>X：`opencli twitter search "<词根>" --limit 50 -f yaml --site-session persistent`（doctor 报 OpenCLI 后端时；需 twitter-cli 配好 cookie，否则 `not_authenticated`）<br>Reddit 补位（`reddit-wishes` 只抓许愿句式）：`opencli reddit search "<词根>" --limit 50 -f yaml --site-session persistent`<br>YouTube：`yt-dlp --dateafter now-14days --no-download --print "%(upload_date)s | %(title)s | %(view_count)s | %(webpage_url)s" "ytsearch30:<词根>"`（不加 `--flat-playlist`，flat 模式 upload_date 全是 NA；`ytsearchdate` 前缀不支持；30 条要 1–2 分钟，空输出 = 前 30 条里没有 14 天内的）<br>B 站：`bili search "<词根>" --type video -n 50`（无需登录；不用 yt-dlp）<br>小红书 / V2EX：`opencli xiaohongshu search "<词根>" -f yaml`、`curl -s https://www.v2ex.com/api/topics/hot.json`
 
 ### 判读
 
@@ -229,7 +191,7 @@
 
 ### 词表分层与聚簇（rankup 自己做）
 
-本 playbook 已拿到有来源的**数字**与原始证据：量、可选 KD、CPC、盘面计数、竞品词库、按需社区计数。在这份数据上直接按意图（informational / commercial / transactional）分层，把 SERP 高度重合的词聚成簇（一簇一页），排出 pillar / cluster 结构，方法见 [`skill-ecosystem.md`](../../skill-ecosystem.md)「词表分层与聚类」。**不许凭空补量、难度或机会分**，每个数字都要有出处。
+在已有的有来源数据（量、可选 KD、CPC、盘面计数、竞品词库、社区计数）上按意图（informational / commercial / transactional）分层，SERP 高度重合的词聚成簇（一簇一页），排出 pillar / cluster 结构，方法见 [`skill-ecosystem.md`](../../skill-ecosystem.md)「词表分层与聚类」。不凭空补量、难度或机会分，每个数字要有出处。
 
 ### 收尾
 
@@ -248,6 +210,4 @@
 
 同步 `.rankup/keywords.md` 的问法、来源、层级、口径与页面指针，`decisions.md` 留结论和入口卡指针，`checks.md` 按 [checklists.md](../../checklists.md)记完成证据；尚未迁移的旧检查阈值不在这里复写。
 
-
----
 

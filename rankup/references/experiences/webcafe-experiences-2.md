@@ -1,6 +1,6 @@
 # 哥飞经验帖裁定（二）：十七～二十七
 
-> 经验层：2026-08-24 全量补录与 2026-11 群聊核对项。旧 KD 波动选词判据已退出，现行流程与立项裁决只见 [`entry.md`](../playbooks/entry.md#选词判据只看两个)；外链执行判据以 `backlink/references/acquisition-doctrine.md` 为准。
+> 旧 KD 波动选词判据已退出，现行流程与立项裁决只见 [`entry.md`](../playbooks/entry.md#选词判据只看两个)；外链执行判据以 `backlink/references/acquisition-doctrine.md` 为准。
 
 ## 十七、索引与惩罚
 
@@ -63,7 +63,6 @@
 ## 二十五 & 二十六、GA Direct 排查与 AI 协作
 
 - **GA Direct 暴涨查刷量**：把 Direct 的停留时长、人均页数、跳出率和其他渠道对比，三项同时异常基本是被刷。
-- **AI 写自动化遇阻**：把业务边界、上下文和文档写完整再动手，比反复换说法重试更有效。
 
 ## 二十七、哥飞群聊补充：选词核对项
 

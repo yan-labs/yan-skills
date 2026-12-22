@@ -1,7 +1,6 @@
 # Rankup SEO 与增长参考
 
-> **渐进式加载入口**：本文件只是索引，按任务只读下面对应的子文档，不要一次全读。
-> 关键词任务从 [entry.md](playbooks/entry.md) 进入，方法按下表唯一源加载，立项后再进入推荐位整改闭环。项目特有的事实和结果写入项目 `.rankup/`，不要追加到参考文件。
+> 渐进式加载入口：本文件只是索引，按任务只读对应子文档。关键词任务从 [entry.md](playbooks/entry.md) 进入，方法按下表唯一源加载，立项后再进推荐位整改闭环。项目特有的事实和结果写入项目 `.rankup/`，不追加到参考文件。
 
 | 子文档 | 解决什么问题 | 什么时候读 |
 |---|---|---|
@@ -21,8 +20,6 @@
 | [`seo-experiences-2026-07.md`](seo-experiences-2026-07.md) | 经验库归档（2026-07 上半，07-17 ～ 07-21） | 查 7 月的旧条目时 |
 | [`seo-experiences-2026-07-late.md`](seo-experiences-2026-07-late.md) | 经验库归档（2026-07 下半，07-21 ～ 07-31） | 查 7 月下半月的历史记录时 |
 
-> **官方口径入口**（引用前核对当前日期与版本）：Google 对关键词密度、工具评分与 AI 搜索的口径见 [官方 SEO 问答](https://developers.google.com/search/help/office-hours/2023/january)、[页面体验指南](https://developers.google.com/search/docs/appearance/page-experience)、[生成式 AI 搜索指南](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide)（2026-09-30 从 `SKILL.md` 开头移到这里）。
+> **官方口径入口**（引用前核对当前日期与版本）：Google 对关键词密度、工具评分与 AI 搜索的口径见 [官方 SEO 问答](https://developers.google.com/search/help/office-hours/2023/january)、[页面体验指南](https://developers.google.com/search/docs/appearance/page-experience)、[生成式 AI 搜索指南](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide)。
 
-> **经验库原则**：凭数据说话，不凭直觉。只有跨项目成立、经过验证且剥离了站点敏感信息的结论，才允许回流参考文件。
-
-*2026-09-29：原单文件（1080 行 / 169KB）按主题拆分为 9 个子文档 + 本索引；新增 `seo-geo.md`（AI 需求验证与推荐位流程）。*
+> 经验库原则：只有跨项目成立、经过验证且剥离了站点敏感信息的结论，才回流参考文件。

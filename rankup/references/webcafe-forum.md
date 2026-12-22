@@ -9,7 +9,7 @@
 
 ## 一、匿名降级与正文为空的四类判据
 
-**匿名不会 401，会静默返回 200 + 完整条目列表但把正文置空、票数归零、`visible: false`。** 判断是否拿到正文绝不看状态码，看 `access_evidence`（`bounty.viewer` 原始字段）与 `suggested_access`：
+匿名不会 401，会静默返回 200 + 完整条目列表，但正文置空、票数归零、`visible: false`。判断是否拿到正文不看状态码，看 `access_evidence`（`bounty.viewer` 原始字段）与 `suggested_access`：
 
 | `suggested_access` | 判据 | 处置 |
 |---|---|---|

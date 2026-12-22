@@ -1,6 +1,6 @@
 # 趋势监控执行入口
 
-【实测·流程迁入，2026-10-01】种子 Rising、热榜 Spike、追踪复查与 sitemap 上游信号共用项目数据目录；不自带调度器。量级判据见 [trends.md](trends.md)，SEO / GEO 通道与采样见 [seo-geo.md](seo-geo.md)。
+种子 Rising、热榜 Spike、追踪复查与 sitemap 上游信号共用项目数据目录；不自带调度器。量级判据见 [trends.md](trends.md)，SEO / GEO 通道与采样见 [seo-geo.md](seo-geo.md)。
 
 ## 一条命令
 
@@ -54,7 +54,7 @@ US、JP、KR 分开去重和健康统计，顺序运行。tracker 缺 region 的
 
 ## 月量与终判
 
-r = 候选词与当地锚点在同一 30 天窗口的均值比；月量约为 r × 当地锚点月量，按 ±35% 报取整区间，r ≥10 仅报下界并注明特大体量。当前脚本的 US 历史锚为 gpts 5,400（Semrush，2026-09-09，未重取）；报告保留 r、日期、来源与未重取标记，不能冒充当轮校准。正式决策按 [锚点规则](trends.md#〇六锚点体量的选择用中等量词作锚细分词才能看清形状semrush-月量的交叉验证是硬规则不是可选步骤)重取与第二锚交叉验证。
+r = 候选词与当地锚点在同一 30 天窗口的均值比；月量约为 r × 当地锚点月量，按 ±35% 报取整区间，r ≥10 仅报下界并注明特大体量。当前脚本的 US 历史锚为 gpts 5,400（Semrush，2026-09-09，未重取）；报告保留 r、日期、来源与未重取标记，不能冒充当轮校准。正式决策按 [锚点规则](trends.md#〇六锚点体量的选择用中等量词作锚细分词才能看清形状semrush-月量的交叉验证是硬规则)重取与第二锚交叉验证。
 
 90 天用于形状，不能替代 30 天量级。JP/KR 缺当地锚点只报 r，不借 US 数折月量。区间跨线写「跨线，需复核」。候选全 0 写「未知（Trends 无法分辨）」，不累计追踪轮数；词簇机械相加只能作上限。
 
@@ -62,7 +62,7 @@ r = 候选词与当地锚点在同一 30 天窗口的均值比；月量约为 r 
 
 ## Spike 与其他信号
 
-热榜用 `gt-browser.mjs hot --region <区>` 或同一 OpenCLI 会话读取；记录词、量级、涨幅、开始时间，与上一轮证据比新增，首次只建基线。新上榜 ≥100K 为 hot，5K 至 <100K 为 watch，热榜量级不等于月量。Spike 只追加人工确认的候选，复查与升降级交种子轮次；原任务若引用未提供的脚本，不能声称已跑通。
+热榜用 `gt-browser.mjs hot --region <区>` 或同一 OpenCLI 会话读取；记录词、量级、涨幅、开始时间，与上一轮证据比新增，首次只建基线。新上榜 ≥100K 为 hot，5K 至 <100K 为 watch，热榜量级不等于月量。Spike 只追加人工确认的候选，复查与升降级交种子轮次；引用未提供的脚本不能声称已跑通。
 
 ```bash
 python3 "$RANKUP_SKILL/scripts/trends/sitemap_diff.py" --baseline
@@ -73,9 +73,7 @@ sitemap 首日建基线，后续输出新增 URL 的 slug 候选；codes/wiki/ti
 
 ## 上游信号（TikTok/YouTube/X）
 
-`node upstream-scan.mjs --data-dir <数据目录>`
-建议每天一次；定时由运营方自行设置，本脚本不自带调度。
-数据目录按 `--data-dir` → `RANKUP_TRENDS_DIR` → 当前目录 `.rankup/trends`，产物均在其下 `upstream/`。
+`node upstream-scan.mjs --data-dir <数据目录>`（建议每天一次，定时自行设置；数据目录解析同上，产物在其下 `upstream/`）。
 产物：`snapshots/YYYY-MM-DD/HHmmss-来源id.json`、`upstream_seen.json`、`reports/YYYY-MM-DD-HHmmss.md`、`candidates.json`；每次运行产生独立快照与报告（同名加序号），数据目录内有锁文件，另一轮在跑时本次退出。
 `--sources a,b,c` 选来源；`--dry-run` 真实抓取，只打印摘要，不写快照或 seen。
 来源：trends24-us / getdaytrends-us（X 美国）、kworb-yt-us（YouTube 美国）、yt-charts-shorts-us（美国音乐）、kym-newest（全球梗）、tokchart-audios（全球 TikTok 音乐免费页）、heyorca-tiktok（全球 TikTok 模板/梗/声音，人工整理博客，extra.source=editorial，rank 为页面顺序，简述与原帖/声音链接在 extra；非实时榜）。

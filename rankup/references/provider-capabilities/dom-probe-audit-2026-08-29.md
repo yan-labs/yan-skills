@@ -1,6 +1,6 @@
 # DOM 探针作废结论（2026-08-29）
 
-> 本页总结 2026-08-29 Semrush DOM 探针复核后的现行硬规则；详细逐路由原始观测归档在 [`../../data/provider-capabilities.json`](../../data/provider-capabilities.json)（`perRouteFindings.routes`）。
+> 2026-08-29 Semrush DOM 探针复核后的现行硬规则；逐路由原始观测在 [`../../data/provider-capabilities.json`](../../data/provider-capabilities.json)（`perRouteFindings.routes`）。
 
 ## 发生了什么
 

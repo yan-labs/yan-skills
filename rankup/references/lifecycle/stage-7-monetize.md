@@ -1,6 +1,6 @@
 # 生命周期 · 段 7：变现与监控
 
-> 本文件是 [`lifecycle.md`](../lifecycle.md) 的段 7 全文（2026-09-30 从单文件拆出）。开工先做[对账](../lifecycle.md#每段开头的固定动作对账)；闸门判据在 [`checklists.md`](../checklists.md) 段 7，本文件只写怎么做。
+> 开工先做[对账](../lifecycle.md#每段开头的固定动作对账)；闸门判据在 [`checklists.md`](../checklists.md) 段 7，本文件只写怎么做。
 
 ## 目录
 
@@ -17,33 +17,25 @@
 
 迭代新增入口按[建设中红线](../discipline.md#二十一禁止建设中内容与功能区域)执行：入口与实现同时交付，逐项跑通后再展示，并重扫本轮渲染内容。
 
-> **决定这一轮改什么之前先读** [`experiences/conversion.md`](../experiences/conversion.md)
-> （访客→注册、注册→付费、行为数据）与
-> [`experiences/zero-to-one.md`](../experiences/zero-to-one.md) 的「打磨 > 重构」与
-> 「虚荣指标 vs 验证信号」两节。
-> **接到「优化一下这个站」这类模糊指令时，默认动作是打磨转化链路，不是重构架构**——
-> 要动架构，先给出「架构是当前瓶颈」的证据。
+> **决定这一轮改什么之前先读** [`experiences/conversion.md`](../experiences/conversion.md)（访客→注册、注册→付费、行为数据）与 [`experiences/zero-to-one.md`](../experiences/zero-to-one.md) 的「打磨 > 重构」与「虚荣指标 vs 验证信号」两节。
+> **接到「优化一下这个站」这类模糊指令，默认动作是打磨转化链路，不是重构架构**——要动架构，先给出「架构是当前瓶颈」的证据。
 
 ### 硬规则（全文，含「为什么」）
 
 | 规则 | 为什么 |
 |---|---|
-| **Web/站外直销支付有备份**：Stripe 直连、Anyway 与 PayPal 按支付责任和目标市场选用；App商店按目标市场当前IAP/买断/订阅规则 | 按分发方式验证支付，不强制原生App接网页支付 |
+| **Web/站外直销支付有备份**：Stripe 直连、Anyway 与 PayPal 按支付责任和目标市场选用；App 商店按目标市场当前 IAP/买断/订阅规则 | 按分发方式验证支付，不强制原生 App 接网页支付 |
 | 广告（AdSense / Adsterra）、订阅、商店上架后续沉淀；AdSense 先传 `ads.txt` 再申请审核 | 每条通道各有过审与关户的坑，边做边写回 `monetization.md` |
 | 动页面之前先查上游流量意图 | 转化率低常常是词选错了，不是按钮颜色 |
 | 流量掉了先查 GSC 与 TDK / canonical 有没有被改坏；退款全退不部分退 | 被 K 与被拦是不同的死法，先分清再动手；部分退款制造争议 |
 | **监控读数触发回到段 1 开下一棵树** | 增长是循环不是终点，一棵树吃完就该扩下一棵 |
-| 每轮收尾：调研报告进 `research/`、pass 掉的进 `rejected.md`（带理由与复活条件）、做了什么进 `iterations.md`、功能与实现的调研也一样沉淀 | 项目记忆是下一轮的起点；写的是判据与理由不是禁令，条件变了后来者才有据翻案 |
-
-> 同一条规则只在这里写全文；入口与开工卡只给指针。
+| 每轮收尾：调研报告进 `research/`、pass 掉的进 `rejected.md`（带理由与复活条件）、做了什么进 `iterations.md`、功能与实现的调研也一样沉淀 | 项目记忆是下一轮的起点；写判据与理由不是禁令，条件变了后来者才有据翻案 |
 
 ### 7.1 变现
 
-支付在段 3.4 已接（按 `monetization.md` 选定的主通道与备份）；本段按段 2.2 定的变现方式沉淀后续：
-广告（AdSense / Adsterra）、订阅（宽限期事故）、商店上架（App Store / Mac App Store / Chrome Web Store）。
-路由与判据全在 [`monetization.md`](../monetization.md)，细节见 [`experiences/conversion.md`](../experiences/conversion.md) 二·13 与 [`payments-anyway.md`](../payments-anyway.md)：
+支付在段 3.4 已接（按 `monetization.md` 选定的主通道与备份）；本段按段 2.2 定的变现方式沉淀后续：广告（AdSense / Adsterra）、订阅（宽限期事故）、商店上架（App Store / Mac App Store / Chrome Web Store）。路由与判据全在 [`monetization.md`](../monetization.md)，细节见 [`experiences/conversion.md`](../experiences/conversion.md) 二·13 与 [`payments-anyway.md`](../payments-anyway.md)：
 
-- **付费页与内页的 EEAT 与用户画像组件**〔用户定〕：带积分计费的站，付费页与每个内页都写清两件事——①购买积分永不过期（会员权益随周期走，**落文案前必须先核代码和账本规则**）；②一份积分全站所有模板通用。同时挂载共享的用户画像组件，覆盖三类人群：**社媒运营与 IG/YouTube/TikTok 创作者、虚拟 AI 账号、家庭个人用户**——方便 ChatGPT 推荐时转述（同步列入 [段 4 新内页清单 P2](stage-4-prelaunch.md#新增内页--新模板的随手清单)）。
+- **付费页与内页的 EEAT 与用户画像组件**〔用户定〕：积分制站点的付费页与每个内页都带「积分永不过期、一份积分全站通用」两项事实（落文案前先核代码和账本规则）与共享用户画像组件；规格见 [`checklists.md`](../checklists.md) 段 4「P2」。
 - **视频模板片段长度、积分定价公式与标价规则**（2026-11-13）：同类竞品独立站视频模板片段大多 8–10 秒、单视频售价 $5–9（【实测，竞品调研】）；单次生成扣除积分数按 `ceil((主通道成本 + 兜底通道成本) / (每积分最低净收入 × 50%))` 核算，「每积分最低净收入」取所有付费档位（含历史/欢迎折扣年付档，通常是首次年付折扣档）中的最低值（【项目经验】）；价格尾数不用 9，改用不整齐的精确数字（如 6.83、19.87、189.46），新价不高于原价且不跨整数档；Anyway 后台不能改已有商品价格，改价需新建商品并保留旧商品给历史订单验单和订阅续费，改价后逐个校验结账页金额（【用户定+实测】）。
 
 ### 7.2 SEO 与内容增长
@@ -62,10 +54,8 @@
 #### 必做动作
 
 1. 读取 SEO 增长参考（含 section 三-B「2026 AI 搜索范式」），先核实数据渠道和时间窗口。
-2. 检查可抓取性、索引、canonical、robots、sitemap、结构化数据、性能和多语言信号。
-   **每轮页面改动或新页面上线后，回段 4 把九行闸门（0–6 + 4b + 4c）全套重跑**，不是只跑 `seo-audit.mjs`：
-   TDK、密度、AITDK、哥飞开放 API 数据复核、性能一个不少，不达标的当场修。
-3. **AI 搜索可见性检查**：优先运行 `scripts/gsc-api.mjs ai --property <siteUrl>`（2026-12-09 起 Search Console API 支持 `scope: generativeAi`，返回 AI 概览 / AI 模式 / Discover AI 的点击、展示与 CTR，数据自 2026-05-18 起，无查询词与排名维度；无 API 凭据时再看 GSC 界面 Generative AI 效果报告）；手动搜索核心关键词观察是否被 AI Overviews / AI Mode 引用（仅 Google 侧；ChatGPT 侧要重复采样，见 [`seo-geo.md`](../seo-geo.md)，手动查一次不算结论）；审计页面内容是否为「非大众化内容」（AI 自己能生成的泛泛之谈不会被引用）。
+2. 检查可抓取性、索引、canonical、robots、sitemap、结构化数据、性能和多语言信号。**每轮页面改动或新页面上线后，回段 4 把九行闸门（0–6 + 4b + 4c）全套重跑**，不是只跑 `seo-audit.mjs`；不达标的当场修。
+3. **AI 搜索可见性检查**：优先运行 `scripts/gsc-api.mjs ai --property <siteUrl>`（2026-12-09 起 Search Console API 支持 `scope: generativeAi`，返回 AI 概览 / AI 模式 / Discover AI 的点击、展示与 CTR，数据自 2026-05-18 起，无查询词与排名维度；无 API 凭据时看 GSC 界面 Generative AI 效果报告）；手动搜索核心关键词观察是否被 AI Overviews / AI Mode 引用（仅 Google 侧；ChatGPT 侧要重复采样，见 [`seo-geo.md`](../seo-geo.md)，手动查一次不算结论）；审计页面内容是否为「非大众化内容」（AI 自己能生成的泛泛之谈不会被引用）。
 4. **Back Button Hijacking 审计**：检查所有第三方脚本有无 `history.pushState` 滥用或后退拦截（2026-04 起为明确 spam 违规）。
 5. **Discover 适配检查**（内容站）：OG image ≥ 1200px、`max-image-preview:large` meta 标签、主题持续发布而非追热点。
 6. 用真实查询、页面和转化证据排序机会，每轮只实施少量高置信变更。
@@ -74,14 +64,12 @@
 
 #### 步骤 check
 
-**每步做完就核，不要攒到闸门再一起补。** 闸门（[`checklists.md`](../checklists.md)）判的是「这个环节能不能算完」，下表判的是「这一步做对了没有」——闸门过不了，一定是下面某一行没过。
-
 | 步 | 客观通过条件 | 证据 |
 |---|---|---|
 | 1 | 数据渠道与时间窗口先核实过（含三-B「2026 AI 搜索范式」），**没有拿跨口径的两个数字直接相减** | `.rankup/baseline.md` |
 | 2 | 本轮页面改动后段 4 九行闸门**全套**重跑过，TDK、密度、AITDK 全站报告、开放 API 数据复核、性能都有本轮记录；**不达标的当场修了**；没有「只重跑某两行」 | `.rankup/audit.md` + `.rankup/experiments.md` |
 | 3 | GSC Generative AI 报告（2026-08-31 起对所有网站开放）看过；核心词**手动搜过**看是否被 Google 的 AI 概览 / AI 模式引用（ChatGPT 侧见 [`seo-geo.md`](../seo-geo.md)）；页面做过「非大众化内容」审计 | `.rankup/audit.md` |
-| 4 | 第三方脚本查过 `history.pushState` 滥用与后退拦截（2026-04 起为明确 spam 违规） | `.rankup/audit.md` |
+| 4 | 第三方脚本查过 `history.pushState` 滥用与后退拦截 | `.rankup/audit.md` |
 | 5 | 内容站三项 Discover 适配到位：OG image ≥1200px、`max-image-preview:large`、主题持续发布而非追热点 | `.rankup/audit.md` |
 | 6 | 机会用真实查询、页面、转化证据排序；**本轮只实施了少量高置信变更**，不是一次改一大批 | `.rankup/plan.md` |
 | 7 | 从**线上 HTML 与搜索平台**验证生效，没有拿本地产物当边缘结果 | `.rankup/audit.md` |
@@ -105,7 +93,7 @@
 
 #### 回到段 1 的判据：监控读数说了算
 
-三类读数各自有触发条件，**任一命中就回段 1 用新词根扩树**；命中的是哪一条决定下一棵树怎么选：
+三类读数各有触发条件，**任一命中就回段 1 用新词根扩树**；命中的是哪一条决定下一棵树怎么选：
 
 | 读数 | 触发条件 | 回段 1 时的动作 |
 |---|---|---|
@@ -125,8 +113,6 @@
 
 #### 步骤 check
 
-**每步做完就核，不要攒到闸门再一起补。** 闸门（[`checklists.md`](../checklists.md)）判的是「这个环节能不能算完」，下表判的是「这一步做对了没有」——闸门过不了，一定是下面某一行没过。
-
 | 步 | 客观通过条件 | 证据 |
 |---|---|---|
 | 1 | 技术健康、索引、流量、转化、收入、成本、用户反馈七项按周期查过，缺的写明为什么这轮不看；流量数字标了同意门槛哪一侧 | `.rankup/baseline.md` |
@@ -138,16 +124,10 @@
 
 ### 输出
 
-- `.rankup/INDEX.md`
-- `.rankup/baseline.md`（含 AI 曝光基线）
-- `.rankup/keywords.md`
-- `.rankup/audit.md`
-- `.rankup/experiments.md`
-- `.rankup/iterations.md`
-- `.rankup/releases.md`
+- `.rankup/INDEX.md`、`.rankup/baseline.md`（含 AI 曝光基线）、`.rankup/keywords.md`、`.rankup/audit.md`
+- `.rankup/experiments.md`、`.rankup/iterations.md`、`.rankup/releases.md`
 - `.rankup/plan.md`、`.rankup/roadmap.md`（下一棵树的词根，或「继续打磨」的结论）
-- `.rankup/journal/<date>.md`
-- 必要时更新 `.rankup/topics/`
+- `.rankup/journal/<date>.md`；必要时更新 `.rankup/topics/`
 
 ### 完成门禁
 
@@ -156,10 +136,10 @@
 
 ### 交给下一段的
 
-本段的下一段是**下一轮的对账**，然后按「回段 1 判据」的结论进段 1（开下一棵树）或留在段 7（继续打磨）。链条在这里闭合而不是终止。
+下一段是**下一轮的对账**，然后按「回段 1 判据」的结论进段 1（开下一棵树）或留在段 7（继续打磨）。链条在这里闭合而不是终止。
 
 | 交给下一段的 | 下一段会怎么用它 | 如果这项缺失会怎样 |
 |---|---|---|
-| 更新后的 `.rankup/INDEX.md` 与下一轮最高优先级 | 下一轮对账据此判断从哪一段重新进入，而不是从头对账整个项目 | 下一轮要重新翻遍全部历史记录才能搞清楚当前进度，恢复上下文的成本回到和第一次一样高 |
-| 按版本/页面/渠道归因的异常记录 | 下一轮相关段（可能是 3 修复、4 体检、6 调整外链）直接定位到具体位置动手 | 下一轮把「有异常」当成新发现重新排查一遍，重复劳动，且可能查到和上次不同的错误结论 |
+| 更新后的 `.rankup/INDEX.md` 与下一轮最高优先级 | 下一轮对账据此判断从哪一段重新进入 | 要重新翻遍全部历史才能搞清当前进度 |
+| 按版本/页面/渠道归因的异常记录 | 下一轮相关段（3 修复、4 体检、6 调整外链）直接定位动手 | 把「有异常」当新发现重新排查，可能得出与上次不同的错误结论 |
 | 「回段 1 判据」的结论与下一棵树的词根 | 段 1 直接从这个词根开始扩树，带着本站已验证的意图与变现方式 | 下一个站又从空想需求开始，段 1 的反推优势全部丢掉 |

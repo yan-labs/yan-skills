@@ -1,16 +1,15 @@
 # 纪律、红线与执行规范
 
-本文件管「怎么干活」：全权执行、脚本优先、浏览器与配额、测试身份、占位/组件库/建设中/部署红线。入口 `SKILL.md` 留摘要，被派单的执行者读 [`executor.md`](executor.md)。
+「怎么干活」：全权执行、脚本优先、浏览器与配额、测试身份、占位/组件库/建设中/部署红线。被派单的执行者读 [`executor.md`](executor.md)。
 
 ## 一、执行纪律：全权委托
 
 **在用户当前任务范围内全权执行，沿用已有授权；调用技能不扩大范围。用户明确的先审批、只规划、不提交等限制始终有效。**
 
-- **全量执行，不问不等**：当前目标、必要依赖、本次引入的问题与阻碍验收的同根因问题一次做完；无关旧待办与新机会只记录。不重复索要已有授权，普通细节自主判断；必需信息无法获取/推断时才问。
-- **分工与派单按 `/agent-fleet`**：主/子 Agent 分工、模型档位、复核与换手统一按 `/agent-fleet` 与全局规则，本 Skill 不另立一套。只回「已启动」不算交付。
+- **全量执行，不问不等**：当前目标、必要依赖、本次引入的问题与阻碍验收的同根因问题一次做完；无关旧待办与新机会只记录。必需信息无法获取/推断时才问。分工与派单按 `/agent-fleet`，只回「已启动」不算交付。
 - **范围扩张须用户圈定**：调研/筛选出的「技术上可行」候选清单，凡会产生不可逆公开后果的批量对外投递/发布，先摆清单由用户圈定本轮子集再执行。
-- **收尾简报不留尾巴**：交付一段简报（做了什么 / 验证结果 / 真实阻塞及自动化到了哪一步），禁止以「还有 X 没做，要不要做？」结尾。
-- **人机验证（结合 `AGENTS.md §〇`）**：遇到 CAPTCHA / 短信验证码等真正不可自动化的节点，先把前面全部步骤自动化完成（表单填好、页面用 `opencli` 在用户 Chrome 打开），无法自动化时明确报告卡点与当前页面位置。
+- **收尾简报不留尾巴**：交付一段简报（做了什么 / 验证结果 / 真实阻塞及自动化到了哪一步），不以「还有 X 没做，要不要做？」结尾。
+- **人机验证**（结合 `AGENTS.md §〇`）：遇到 CAPTCHA / 短信验证码等真正不可自动化的节点，先把前面全部步骤自动化完成（表单填好、页面用 `opencli` 在用户 Chrome 打开），无法自动化时报告卡点与当前页面位置。
 
 ### 测试身份与登录通路
 
@@ -26,12 +25,12 @@
 - **取数优先级（公开 SERP 按 [`seo-serp.md`](seo-serp.md#serp-取数路线)）**：现有脚本 → HTTP/REST API → 用户浏览器 + 自动化脚本（OpenCLI）→ 手动 OpenCLI。禁止沙箱浏览器查需登录面板。
 - **先亲眼看 SERP**：动工具前先看 Google/Bing 目标市场真实第一页；抓后台数据先查 [`provider-capabilities.md`](provider-capabilities.md) 跑现成脚本，没有再读 `backlink/references/harvest.md`。
 - **`research-checklist.md` 是验收单，不是入口**；调研入口是 [`playbooks/research.md`](playbooks/research.md)。
-- **Cloudflare 提示**：配好 `CLOUDFLARE_EMAIL` + `CLOUDFLARE_API_KEY` 或 `CLOUDFLARE_API_TOKEN` 免 `wrangler login`；Dashboard 开关点不动直接走 API。
+- **Cloudflare**：配好 `CLOUDFLARE_EMAIL` + `CLOUDFLARE_API_KEY` 或 `CLOUDFLARE_API_TOKEN` 免 `wrangler login`；Dashboard 开关点不动直接走 API。
 
 ## 三、配额前置检查与浏览器登录态
 
 - **花配额前先查当前档位**：哥飞按 [`seo-webcafe.md`](seo-webcafe.md) 查实时目录与余额；Semrush/Similarweb 档位只在启动时打印一次（固定会话复用后不再刷），开工即定死规模。
-- **不要抠 cookie**：HttpOnly 会话把 `fetch(..., {credentials:"include"})` 放进已登录页面用 OpenCLI `eval` 执行（eval 体一律包 IIFE，Bash 会话名用常量不用 `$$`）。哥飞工具优先走官方 `gefei` Skill。
+- **不抠 cookie**：HttpOnly 会话把 `fetch(..., {credentials:"include"})` 放进已登录页面用 OpenCLI `eval` 执行（eval 体包 IIFE，Bash 会话名用常量不用 `$$`）。哥飞工具优先走官方 `gefei` Skill。
 
 ## 五、浏览器与取数：规则在 `opencli` Skill，这里只留判据
 
@@ -57,8 +56,8 @@
 ## 十七～二十、IndexNow、标识符抄录与省 Token
 
 - **十七、IndexNow**：操作见 [`search-platforms.md`](search-platforms.md#12-indexnow)，验收见 [`checklists.md`](checklists.md) 段 5。
-- **十八、严禁从截图或记忆抄录 ID/token/密钥**：Measurement ID、Project ID、CNAME/TXT 等必须从页面 DOM 文本或复制按钮直接取，拿到立刻写进代码/配置，上线后线上 HTML 反向 grep 核对。
-- **二十、省 token**：验收优先 `node scripts/verify-live.mjs` 读简表；阶段收尾及时开新会话靠 `.rankup/` 接力；重活按 `/agent-fleet` 派单；后台任务靠自动通知不轮询，外部等待用 `fleet park`。
+- **十八、严禁从截图或记忆抄录 ID/token/密钥**：Measurement ID、Project ID、CNAME/TXT 等从页面 DOM 文本或复制按钮直接取，立刻写进代码/配置，上线后用线上 HTML 反向 grep 核对。
+- **二十、省 token**：验收优先 `node scripts/verify-live.mjs` 读简表；阶段收尾开新会话靠 `.rankup/` 接力；重活按 `/agent-fleet` 派单。
 
 ## 二十一、禁止建设中内容与功能区域
 
@@ -67,7 +66,7 @@
 ## 二十二、部署红线：先合入对应环境分支并推送，再部署
 
 - **规则**：要部署哪个环境，先合并到该环境对应分支（测试进测试分支，生产进生产/默认分支）并推送远端，再由团队流水线构建部署；严禁用未推送提交、功能分支或叠加在跑镜像出包。
-- **线上值守**：发布或线上写入开始即按 `/agent-fleet` 挂低成本值守每 10 分钟查实例就绪、错误日志、冒烟与关键指标，异常立即通知派单方并按回滚路径处理，稳定后结束并记入发布报告。
+- **线上值守**：发布或线上写入开始即按 `/agent-fleet` 挂低成本值守，每 10 分钟查实例就绪、错误日志、冒烟与关键指标，异常立即通知派单方并按回滚路径处理，稳定后结束并记入发布报告。
 - **发布前必核**：`git fetch` 后候选含远端最新头；线上在跑提交是候选祖先；生产提交在测试分支有等价提交（`git cherry`/patch-id）；本机分支与远端同步。
 - **生产线改动再加三步**：**测试线通过不等于生产线通过**，分叉线搬运须在目标线真实启动验证；先做**预发验证**（只验启动与只读冒烟，无独立预发在报告写替代方案）；再做**发布后自测**（登录、核心读写、错误率），失败按流水线回退。
 - **判据**：发布报告须有「分支合规」节（含上述证据、合并链接、流水线记录；生产线另附预发验证与发布后自测命令/结果/时间），缺项不放量。

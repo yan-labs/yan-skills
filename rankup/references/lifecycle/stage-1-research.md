@@ -1,6 +1,6 @@
 # 生命周期 · 段 1：调研
 
-> 本文件是 [`lifecycle.md`](../lifecycle.md) 的段 1 全文（2026-09-30 从单文件拆出）。开工先做[对账](../lifecycle.md#每段开头的固定动作对账)；闸门判据在 [`checklists.md`](../checklists.md) 段 1，本文件只写怎么做。
+> 开工先做[对账](../lifecycle.md#每段开头的固定动作对账)；闸门判据在 [`checklists.md`](../checklists.md) 段 1，本文件只写怎么做。
 
 ## 段 1：调研
 
@@ -10,7 +10,7 @@
 
 ### 硬规则（全文，含「为什么」）
 
-兼容旧标题；现行规则与方法只见 [`entry.md`](../playbooks/entry.md)，工具编排见 [`research.md`](../playbooks/research.md)。
+现行规则与方法只见 [`entry.md`](../playbooks/entry.md)，工具编排见 [`research.md`](../playbooks/research.md)。
 
 ### 输入
 
@@ -21,42 +21,38 @@
 ### 必做动作
 
 1. 回读项目目标、约束与 `.rankup/research/` 旧证据，已否决候选查 `.rankup/rejected.md` 的理由与复测条件。
-2. 明确用户任务、市场与语言；无主词先走 [`selection.md`](../playbooks/selection.md)收集候选。
+2. 明确用户任务、市场与语言；无主词先走 [`selection.md`](../playbooks/selection.md) 收集候选。
 3. 按 [`entry.md`](../playbooks/entry.md#3--流水线)执行调研并登记入口卡。
 4. GT 读数与默认 gpts 参考按 [`trends.md`](../trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)记录。
 5. 问法链路与三清单按 [`seo-geo.md`](../seo-geo.md#geo-反推测试ai-需求验证流程)取得并留原始证据。
 6. 逐问法 Google 卡与意图核验按 [`seo-serp.md`](../seo-serp.md#逐问法-google-读法)记录。
 7. 竞品反查、扩词补漏与新意图回流按 [P2](../playbooks/research/p2-keyword-root.md)执行。
-8. 做 1.3 节的竞品变现分析，作为定位输入，不展开成商业计划。
+8. 做 1.3 节的竞品变现分析，作为定位输入。
 9. 按 1.4 的指针落两路结论，页面项移交段 2；未知与缺项保留在入口卡。
 
 ### 1.1 关键词证据的最低组成
 
-兼容旧入口；证据包字段只见 [`entry.md「产出」`](../playbooks/entry.md#2--产出)，不再使用旧六项必填表。
+证据包字段只见 [`entry.md`「产出」](../playbooks/entry.md#2--产出)。
 
 ### 1.2 意图核验：必须独立于搜索量做，不能用搜索量替代
 
 逐问法的意图、页面类型与任务缺口核验只见 [`seo-serp.md「逐问法 Google 读法」`](../seo-serp.md#逐问法-google-读法)。
 
-历史案例（归档）：某姊妹项目把一个高搜索量词当成「MBTI 性格测试」词开工建页，建完才发现真实搜索者要找的是**医院**——搜索量是真的，意图判断是错的，页面白建；教训是意图核验必须独立于搜索量核实，不能因为量看着可观就跳过去看 SERP 实际排的是什么。
+案例：一个高搜索量词被当成「MBTI 性格测试」词建页，建完才发现搜索者要找的是医院。量是真的，意图判错，页面白建；不能因量可观就跳过看 SERP 实际排的是什么。
 
 ### 1.3 竞品变现分析：作为定位输入，不是写商业计划
 
-对每个进入候选池的赛道，记录同类站点在用哪种变现方式——广告、订阅、单次付费、联盟、
-或不变现——目的是让段 2 的产品定位知道自己在对标什么，**不是**产出一份财务预测。
-保持轻量：一行结论 + 来源链接即可，不必逐个竞品拆解定价页。
+对每个进入候选池的赛道，记录同类站点用哪种变现方式（广告、订阅、单次付费、联盟、不变现），让段 2 知道自己在对标什么。一行结论 + 来源链接即可，不做财务预测、不逐个拆定价页。
 
-**这一行结论多数时候一次 `curl` 就能定**：对方页面里挂的是 Stripe/Paddle/Creem 还是
-AdSense/Ezoic，直接说明他赚谁的钱、怎么收。命令与信号清单见
-[`seo-box.md`](../seo-box.md) 三；要反查同一批人的站群用 `scripts/demand/site-network.mjs`。
+多数时候一次 `curl` 就能定：对方页面挂的是 Stripe/Paddle/Creem 还是 AdSense/Ezoic。命令与信号清单见 [`seo-box.md`](../seo-box.md) 三；反查同一批人的站群用 `scripts/demand/site-network.mjs`。
 
 ### 1.4 裁决格式：每个词必须是决定，不是数据堆
 
-结论字段、支持/反证/未知与复测条件只见 [`entry.md「产出与判读」`](../playbooks/entry.md#4--判读)，本段不另建裁决格式。
+结论字段、支持/反证/未知与复测条件只见 [`entry.md「产出与判读」`](../playbooks/entry.md#4--判读)。
 
 ### 步骤 check
 
-完成验收只见 [`checklists.md` 段 1](../checklists.md#段-1--调研)；回读入口卡、原始证据与移交指针，不重复一套必填判据。
+完成验收只见 [`checklists.md` 段 1](../checklists.md#段-1--调研)；回读入口卡、原始证据与移交指针。
 
 ### 输出
 
@@ -64,7 +60,7 @@ AdSense/Ezoic，直接说明他赚谁的钱、怎么收。命令与信号清单�
 - `.rankup/keywords.md`：关键词与问法簇对应的结论、目标页及入口卡指针；待规划页面标状态。
 - `.rankup/PROJECT.md`：目标用户、任务、约束与商业背景。
 - `.rankup/decisions.md` / `.rankup/plan.md`：结论指针与下一步；不复制原始证据。
-- 已有站点的 `.rankup/baseline.md`（如有）：保留流量、转化与收入的来源及日期。
+- 已有站点的 `.rankup/baseline.md`（如有）：流量、转化与收入的来源及日期。
 
 ### 完成门禁
 

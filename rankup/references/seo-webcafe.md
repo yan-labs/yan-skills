@@ -14,9 +14,9 @@ Rankup 只负责判断**什么时候需要哥飞数据、结果如何进入本�
 | 页面 SEO 体检和优化 | `gefei-page` |
 | 查经验规则、遇到不知道如何处理的问题、其他工具需求 | `gefei` 总入口 |
 
-官方包自带 CLI；若当前客户端已接入哥飞 MCP，按官方 Skill 的说明使用 MCP。**不要再调用站内哥飞 AI 来代做调研。** `gefei` 总入口会按问题选 `load_guide`、`knowledge_ask`、原始数据或组装接口；工具的实际名称与参数从官方 Skill 和实时目录读取，不以 Rankup 的旧清单为准。
+官方包自带 CLI；客户端已接入哥飞 MCP 时按官方 Skill 说明用 MCP。**不要调用站内哥飞 AI 代做调研。** `gefei` 总入口按问题选 `load_guide`、`knowledge_ask`、原始数据或组装接口；工具名称与参数从官方 Skill 和实时目录读取。
 
-官方 CLI 可用 `node <已安装的gefei目录>/scripts/webcafe.mjs tools` 查看实时接口与价格，`me` 查看可用积分，`usage --api` 对账。令牌按官方 Skill 的说明保存在本机受控配置或进程环境，绝不进入 Rankup 源码、项目报告、命令参数或对话。开放 API 只扣积分余额，网站每日赠送额度不适用；调用失败、余额不足或限速都不能记为「数据为零」。
+官方 CLI：`node <已安装的gefei目录>/scripts/webcafe.mjs tools` 查实时接口与价格，`me` 查可用积分，`usage --api` 对账。令牌按官方 Skill 说明存本机受控配置或进程环境，绝不进入源码、项目报告、命令参数或对话。开放 API 只扣积分余额，网站每日赠送额度不适用；调用失败、余额不足或限速都不能记为「数据为零」。
 
 ## 谁来调用
 
@@ -31,11 +31,11 @@ Rankup 只负责判断**什么时候需要哥飞数据、结果如何进入本�
 3. 数据口径分开记：哥飞版 KD 与 Semrush KD、整站访问与估算自然流量各标来源；`null`、未收录、429、上游失败都不等于 0。全球需求必须有全球口径，默认美国值不能冒充全球。
 4. 问法生成、ChatGPT 自然采样、追问与三清单只见 [seo-geo.md](seo-geo.md)；逐问法 Google 核验只见 [seo-serp.md](seo-serp.md#逐问法-google-读法)。工具意图标签与建议只作待核实材料，关键词裁决与 KD 的处理只见 [entry.md「选词判据：只看两个」](playbooks/entry.md#选词判据只看两个)。
 
-若官方 Skill 未安装或令牌无效，只标记该依赖步骤待完成；仍可推进不依赖它的本地与公开来源检查。不要改用旧网页登录端点或站内 AI 来伪装成同一份证据。
+官方 Skill 未安装或令牌无效时，只标记该依赖步骤待完成，不依赖它的检查照常推进；不改用旧网页登录端点或站内 AI 冒充同一份证据。
 
 ## 官方研究工具口径
 
-本表登记当前文档使用的工具身份；实际名称、参数与价格仍以官方 Skill 和实时目录为准。
+实际名称、参数与价格以官方 Skill 和实时目录为准。
 
 | 用途 | 工具与调用口径 | 产物去向 / 权威指针 |
 |---|---|---|
@@ -48,15 +48,15 @@ Rankup 只负责判断**什么时候需要哥飞数据、结果如何进入本�
 
 各调用保留原始结果、市场、日期、请求号与 `credits.charged`；不把工具缓存当当轮实时实测。
 
-## 本地脚本与保留的旧能力（2026-09-30）
+## 本地脚本与保留的旧能力
 
-`stripe-referring.mjs` 的前20名查询、月份汇总及单站历史已迁到官方 `stripe_checkout_referrals`，每业务调用 1 积分；超过20名或 `--new-only` 保留旧全榜，官方目录暂无等价能力（2026-09-30）。旧全榜原记录不计每日配额，本轮探测预算内未重验可用性；`payment-referrers.mjs serp` 改用官方 `serp`，每查询 2 积分，默认 gl=us/hl=en；`revenue-site-audit.mjs` 的 KD 直接调用官方 `keyword_difficulty`，国家取 `--db`。`domain-profile.mjs` 继续使用官方 `domain_overview`。这些脚本不读官方令牌或配置。
+`stripe-referring.mjs` 的前20名查询、月份汇总及单站历史已迁到官方 `stripe_checkout_referrals`，每业务调用 1 积分；超过20名或 `--new-only` 保留旧全榜，官方目录暂无等价能力（2026-09-30）。旧全榜不计每日配额，可用性未重验；`payment-referrers.mjs serp` 改用官方 `serp`，每查询 2 积分，默认 gl=us/hl=en；`revenue-site-audit.mjs` 的 KD 直接调用官方 `keyword_difficulty`，国家取 `--db`。`domain-profile.mjs` 继续使用官方 `domain_overview`。这些脚本不读官方令牌或配置。
 
 已知坑：设了 HTTP(S) 环境代理的机器上，官方 CLI 的 Node 需要 `NODE_USE_ENV_PROXY=1`，上述 Rankup 脚本已自动处理（保留显式设置）。手动直接运行官方 CLI 遇到 TLS 建连失败时，先检查这一点。
 
-旧站内 SEO Agent 入口已从 Rankup 移除。review 用官方 `gefei-page` 的数据和建议，由当前 Agent 判读；查哥飞说法用 `knowledge_ask`，不再委托站内 AI 代做审查。
+review 用官方 `gefei-page` 的数据和建议，由当前 Agent 判读；查哥飞说法用 `knowledge_ask`，不委托站内 AI 审查。
 
-`seo-webcafe.mjs` 不再是统一网络工具箱，不保留已迁命令的兼容壳。它只提供：
+`seo-webcafe.mjs` 只提供下列命令，已迁命令不留兼容壳：
 
 | 用途 | 保留命令 | 官方等价与旧口径 |
 |---|---|---|
@@ -67,13 +67,13 @@ Rankup 只负责判断**什么时候需要哥飞数据、结果如何进入本�
 | 起名意图/撞名/历史会话 | `domainIntent` / `domainCollision` / `domainSessions` | 官方 `brand_naming` / `domain_review` 没有承诺独立意图、单名撞名或旧会话读取的同一输出；暂无等价能力。Sessions 旧记录不计每日配额；其余实际扣费未显示 |
 | 旧网站额度读数 | `translateMe` | 只读网站每日配额，不是官方 API 余额，不用于规划官方调用 |
 
-依据是 2026-09-30 的官方实时目录与本轮试用，不是凭旧文档推测供应商完全没有该能力。保留脚本的 mineSeed 已验证可用；其他独有端点在本轮探测上限内没有逐项实跑，不能把共享脚本通过说成每个端点均已验证。失败时显示失败，不回退到已移除的旧取数命令。
+依据是 2026-09-30 的官方实时目录与试用。mineSeed 已验证可用；其他独有端点未逐项实跑，不能把共享脚本通过说成每个端点均已验证。失败就显示失败，不回退旧取数命令。
 
 论坛原文、悬赏投票榜与完整群聊搜索继续用 [`webcafe-forum.md`](webcafe-forum.md) 的保留入口；官方知识库只返回相关节选，不能冒充论坛全集或全部群友原文。
 
 ## 本地命令数值判读指引
 
-兼容旧入口；关键词裁决只见 [entry.md](playbooks/entry.md#选词判据只看两个)。当前 `kgr` 仍返回 KGR、EKGR、KDROI，`money` 仍按 KD 推导引荐域、投入与 ROI；这些兼容公式不提供当前研究的排序、通过或出局结论，也不是已验证的获客成本。脚本字段与文案调整归 B16，本批未改实现。
+关键词裁决只见 [entry.md](playbooks/entry.md#选词判据只看两个)。`kgr` 返回 KGR、EKGR、KDROI，`money` 按 KD 推导引荐域、投入与 ROI；这些兼容公式不给排序、通过或出局结论，也不是已验证的获客成本。
 
 ### `string` 的判读：三套 TDK 长度口径，别混着引
 

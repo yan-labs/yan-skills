@@ -42,7 +42,7 @@ metadata:
 | 常设授权、产品决策 | 配置仓 `decisions.md`（只写长期规则，原地改，不存原话，历史看 git） |
 | 所有 Agent 都该守的行为规则 | 全局 `AGENTS.md` |
 | 某个 Skill 的做法、步骤、坑 | 该 Skill 的 `SKILL.md` 或 `references/` |
-| 跨领域都成立的工程原则 | `~/.agents/brain/principles/`，同时更新 `principles.md` |
+| 跨领域都成立的工程原则 | `~/.agents/brain/principles.md`，一条一两句 |
 | 只对本机 Claude 主会话有用、又不该进仓库的个人事实 | Claude 自动记忆 `~/.claude/projects/<项目>/memory/`；和上面任何一层重复就删掉这里的 |
 
 用户纠正的原话不进任何规则层：留在项目 journal、任务报告或提交说明里。

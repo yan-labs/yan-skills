@@ -4,19 +4,19 @@
 
 Anyway 官方将 Business 定义为 Merchant of Record（MoR）：对其覆盖的交易计算、收取和申报适用的 sales tax / VAT / GST，并提供支付链接、托管结账、订单与净额结算。[Anyway Business](https://anyway.sh/)（2026-09-29 访问）。直接使用 Stripe Payments 时，商家仍是销售主体；税务处理须按自己的模式配置。[Anyway 的 MoR 与支付处理商对比](https://anyway.sh/blog/merchant-of-record-vs-payment-processor)（2026-09-29 访问）。
 
-- 需要服务商承担其覆盖交易的间接税处理、接受跳转式托管结账时，可评估 Anyway。商户审核、覆盖地区、付款方式及结算资格应按目标账户当前状态核验。
-- 需要自己管理销售主体与支付流程时，可评估 Stripe 直连；PayPal 仍是另一可选通道，见 [`monetization.md`](monetization.md)。
-- 【猜测】将 Anyway 作为独立备份，可能降低单一支付账户故障对收入的影响；两个通道是否真正独立，须用账户审核、目标地区付款及结算结果验证。
+- 需要服务商承担其覆盖交易的间接税处理、接受跳转式托管结账时评估 Anyway；商户审核、覆盖地区、付款方式及结算资格按目标账户当前状态核验。
+- 需要自己管理销售主体与支付流程时评估 Stripe 直连；PayPal 是另一可选通道，见 [`monetization.md`](monetization.md)。
+- 【猜测】Anyway 作独立备份可降低单一支付账户故障对收入的影响；两通道是否真独立，须用账户审核、目标地区付款及结算结果验证。
 
-[Merchant API 订单读取文档](https://docs.anyway.sh/fetch-order-361860806e0)列出 `GET /v1/orders/{orderId}`；同站 [Webhook 文档](https://docs.anyway.sh/webhooks-7536990m0)描述支付事件。下述后台 UI、JWT 和 webhook 签名形状来自 2026-09-07 的单次 stg 实测，接入时仍要对照当前后台和真实样本，不能把旧观察当所有环境的保证。该实测的支付链接跳往 Stripe 托管结账页。
+[Merchant API 订单读取文档](https://docs.anyway.sh/fetch-order-361860806e0)列出 `GET /v1/orders/{orderId}`；同站 [Webhook 文档](https://docs.anyway.sh/webhooks-7536990m0)描述支付事件。下述后台 UI、JWT 和 webhook 签名形状来自 2026-09-07 的单次 stg 实测（支付链接跳往 Stripe 托管结账页），接入时对照当前后台和真实样本，不当作所有环境的保证。
 
 ## 硬规则：支付链接域名与上线实测（2026-10-06 线上事故）
 
-- **支付页域名按环境不同**：stg 是 `https://stg.anyway.sh/pay/<linkId>`，**生产是 `https://app.anyway.sh/pay/<linkId>`**。`https://anyway.sh/pay/<linkId>`（以及 `www.anyway.sh` 跳过去的同一地址）在生产一律返回 404「Page not found」，哪怕商品和链接都存在。曾有站点因为把生产链接写成 `anyway.sh/pay/…`，用户点"支付"全部落到 404；stg 预览用 `stg.anyway.sh` 是对的，所以预览测试漏掉了它。
-- **不要凭记忆或照 stg 改域名拼链接**：Merchant API 的 `paymentLinkUrl` 恒为空，也没有现成完整 URL 字段。用 `node scripts/anyway/anyway.mjs --env prod products links <productId>`，它按环境拼出 `payUrl` 并实际请求，`check` 列必须是 `OK 200`，出现 `FAIL` 就不许写进项目。商品和链接 ID 以该命令输出为准，不手抄。
-- **生产切换前必须逐条实测每个生产链接**：对项目里写死的每一条生产支付链接，带上 `?merchant_reference=<任意值>` 请求，要求 HTTP 200 且页面标题不是 `Page not found`。不是只看商品 PUBLISHED / 链接 isActive。
-- **项目侧验收必须从用户视角点一次**：线上页面点"支付"按钮，确认跳到的是 Stripe 托管结账页，而不是 Anyway 的 404。只测 stg 预览、只看 API 里链接存在、只看构建通过，都不算支付可用。
-- **改价与标价规则〔用户定〕【实测】**：Anyway 后台不能改已有商品价格，改价必须建新商品，旧商品保留给历史订单验单和订阅续费（不删除/不切断兑现路径）；价格尾数不用 9，改成不整齐的精确数字（如 6.83、19.87、189.46），新价不高于原价且不跨整数档；改价后必须逐个打开结账页校验实际显示金额。
+- 支付页域名按环境不同：stg 是 `https://stg.anyway.sh/pay/<linkId>`，生产是 `https://app.anyway.sh/pay/<linkId>`。`https://anyway.sh/pay/<linkId>`（含 `www.anyway.sh` 跳过去的同一地址）在生产一律 404「Page not found」，哪怕商品和链接都存在；stg 预览用 `stg.anyway.sh` 是对的，所以预览测试发现不了它（2026-10-06 线上事故：用户点「支付」全部落 404）。
+- 不凭记忆或照 stg 改域名拼链接：Merchant API 的 `paymentLinkUrl` 恒为空，也没有现成完整 URL 字段。用 `node scripts/anyway/anyway.mjs --env prod products links <productId>`，它按环境拼出 `payUrl` 并实际请求，`check` 列必须是 `OK 200`，出现 `FAIL` 就不许写进项目。商品和链接 ID 以该命令输出为准，不手抄。
+- 生产切换前逐条实测每个生产链接：对项目里写死的每一条生产支付链接，带上 `?merchant_reference=<任意值>` 请求，要求 HTTP 200 且页面标题不是 `Page not found`。不是只看商品 PUBLISHED / 链接 isActive。
+- 项目侧验收从用户视角点一次：线上页面点"支付"按钮，确认跳到的是 Stripe 托管结账页，而不是 Anyway 的 404。只测 stg 预览、只看 API 里链接存在、只看构建通过，都不算支付可用。
+- 改价与标价规则〔用户定〕【实测】：Anyway 后台不能改已有商品价格，改价必须建新商品，旧商品保留给历史订单验单和订阅续费（不删除/不切断兑现路径）；价格尾数不用 9，改成不整齐的精确数字（如 6.83、19.87、189.46），新价不高于原价且不跨整数档；改价后必须逐个打开结账页校验实际显示金额。
 
 ## 接入顺序
 
@@ -27,7 +27,7 @@ Anyway 官方将 Business 定义为 Merchant of Record（MoR）：对其覆盖�
 5. 用 `pay-test.mjs` 跑一次 stg 支付测试（传支付链接和邮箱即可），脚本自动完成结账、回跳、Merchant API 订单复核。将证据留在项目侧。
 6. 生产环境使用独立 API key、后台商品、支付链接和 webhook；生产链接用 `--env prod products links <productId>` 取地址并确认 `check` 为 `OK 200`（域名是 `app.anyway.sh`，见上方硬规则）；完成真实目标流程后才切换用户入口。
 
-跳转式结账若页面有必须保留的本地数据（例如用户上传的照片），付款前暂存 IndexedDB；返回后根据已核实的订单恢复使用，并在完成后删除。该模式由项目决定具体存储期限和清理时机。
+跳转式结账若页面有必须保留的本地数据（如用户上传的照片），付款前暂存 IndexedDB，返回后按已核实的订单恢复使用并在完成后删除；存储期限和清理时机由项目定。
 
 ## 脚本
 

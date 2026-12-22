@@ -1,17 +1,17 @@
 # 选品复盘：旧七闸、防复发规则与历史读数
 
-> 本文件是经验层：总结六轮选品复盘的核心教训与证据强度分层，只解释踩过的坑，不承担现行裁决。现行验证与立项裁决只见 [`playbooks/entry.md`](../playbooks/entry.md#选词判据只看两个)；候选经营观察字段见 [`selection-gates.md`](selection-gates.md)；采集工具见 [`playbooks/selection/generator.md`](../playbooks/selection/generator.md#9--候选生成器闸门体系之外)。
+> 六轮选品复盘的教训与证据强度分层，只解释踩过的坑，不承担现行裁决。验证与立项裁决只见 [`entry.md`](../playbooks/entry.md#选词判据只看两个)；经营观察字段见 [`selection-gates.md`](selection-gates.md)；采集工具见 [`generator.md`](../playbooks/selection/generator.md#9--候选生成器闸门体系之外)。
 
 ## 四条核心教训（防复发）
 
-1. **先查约束与低成本信号，再花付费配额**：过去先拉昂贵词表、最后才看用户约束与付费逻辑，白烧几百次配额在「不适合独立开发者」或「几年用一次撑不起订阅」的方向上。
-2. **CPC 不是付费意愿**：CPC 反映的是广告主买量意愿，不是用户订阅意愿；付费意愿要看真实交易痕迹，不拿 CPC 顶替。
-3. **先验证，再下结论**：未跑完证据链不提前打高分或定档；缺项记「未知」，按 [`entry.md`](../playbooks/entry.md#4--判读) 判读。
-4. **说法不确定的新兴方向，否决前必须反查站找词**：别凭自己猜的 1–2 个种子词判死，先用 `sitemap-diff.mjs` 等零配额方式看赛道里已有站点的真实措辞（编排见 [`P2`](../playbooks/research/p2-keyword-root.md#否决前必须反查只看种子词判不做是禁止的)）。
+1. **先查约束与低成本信号，再花付费配额**：先拉昂贵词表、最后才看约束与付费逻辑，会把几百次配额烧在不适合独立开发者或几年用一次的方向上。
+2. **CPC 不是付费意愿**：CPC 是广告主买量意愿；付费意愿要看真实交易痕迹。
+3. **先验证，再下结论**：未跑完证据链不打高分或定档；缺项记「未知」，按 [`entry.md`](../playbooks/entry.md#4--判读) 判读。
+4. **说法不确定的新兴方向，否决前必须反查站找词**：别凭猜的 1–2 个种子词判死，先用 `sitemap-diff.mjs` 等零配额方式看赛道已有站点的真实措辞（编排见 [`P2`](../playbooks/research/p2-keyword-root.md#否决前必须反查只看种子词判不做是禁止的)）。
 
 ## 10 · 校准值速查表
 
-当前 Google Trends 测量（默认 `gpts` 参考与折量口径）只见 [`trends.md`](../trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)。以下两条历史单案例仅供提醒，不作普适系数：
+Google Trends 测量（默认 `gpts` 参考与折量口径）只见 [`trends.md`](../trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)。以下两条历史单案例仅供提醒，不作普适系数：
 
 - **Semrush 泛词易高估**：实测某泛词面板报 27,100/月，Trends 锚点折算上限约 8,960/月（约 3 倍偏差），每次须当轮核对。
 - **日语「AI」词序差异极大**：实测 `AI 履歴書` 320/月 vs `履歴書 作成 AI` 未收录，查小语种词须测不同词序。
@@ -40,4 +40,4 @@
 | 深查补漏 | [`P2`](../playbooks/research/p2-keyword-root.md) | 逐问法证据矩阵 |
 | 裁决移交 | [`entry.md`](../playbooks/entry.md#4--判读) / [`stage-2`](../lifecycle/stage-2-positioning.md) | 两路结论与页面清单 |
 
-注：旧 `gate-runner.mjs` 七闸模板已退出，本轮裁决直接按 `entry.md` 落盘。
+裁决直接按 `entry.md` 落盘，不再套 `gate-runner.mjs` 的七闸模板。

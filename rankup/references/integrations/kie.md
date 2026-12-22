@@ -6,29 +6,14 @@ Kie 是建站时视频、图片、音频需求的候选之一，不是必选供�
 
 - 多模型试选、原生多图参考视频、异步图片生成时，可用统一 Market jobs 接口减少客户端重复实现。Seedance、Wan、Kling、Grok、GPT Image、Nano 等家族字段不同，不能只替换 model 名。音乐/Suno、语音/TTS、音效及部分 Veo/Runway 使用专用端点：查 [官方索引](https://docs.kie.ai/llms.txt)，本分支未实测音频/专用协议，不能直接套 Market 客户端。
 - 对比 Google 直连：原厂身份、现成 Gemini 契约或组织要求优先时用 Google；Kie 可提供不同家族统一任务入口。对比 fal/其他通道：先核特定模型可用性、参数、单价、作品质量与已有数据链；某通道有 DreamActor 不等于 Kie Kling 等价。OpenRouter chat 图片的 message.images、视频 seed/provider 等字段不能照搬。
-- 对比 Replicate Pruna 视频换人（`prunaai/p-video-2-pro-replace`，2026-11-13 【实测】）：768p 每输出秒 $0.05（10 秒实测扣费 $0.50），单次最多传 2 张照片，参数 `save_audio=true`、`ignore_audio=false`；远景可换人，特写正脸换脸从本次实测无法确认；稳定性高于 Kie。**选型判据**：视频换人优先评估 Pruna；Kie 更便宜或非换人效果时继续用 Kie。模板型视频玩法页参考视频直接用网上热门原片，不靠提示词凭空编，用户上传 1–3 张照片 + 可选提示词（如「把视频里的 X 换成图 1」），声音等参数默认开（2026-11-13 【实测/用户定】）。
+- 视频换人：优先评估 Replicate Pruna（`prunaai/p-video-2-pro-replace`，价格与参数见 [模型目录](kie-models.md) 换人选型一段，稳定性高于 Kie）；Kie 更便宜或非换人效果时继续用 Kie。模板型视频玩法页的参考视频直接用网上热门原片，不靠提示词凭空编；用户上传 1–3 张照片 + 可选提示词（如「把视频里的 X 换成图 1」），声音等参数默认开（2026-11-13 【实测/用户定】）。
 - 已有受管网关的产品由产品→网关→Kie 调用；保留产品端 API、文件存储和费用解析。轻量 Worker 产品可直接使用下方方案。支付供应商与 Kie 无耦合，支付按 [支付路由](../monetization.md) 选择。
 
 ## 接入架构与职责
 
-```mermaid
-flowchart LR
-  U[上传照片 + 幂等 job id] --> D[D1 原子预留产品积分和每日/总预算]
-  D --> P[私有 R2 源图 + 最短有效期]
-  P --> F[Kie file-upload]
-  F --> C[createTask 仅一次]
-  C --> T[D1 保存 taskId]
-  T --> W[webhook HMAC 唤醒]
-  T --> Q[cron recordInfo 兜底]
-  W --> Q
-  Q --> R[成功: 临时结果下载到 R2]
-  R --> N[持久完成状态 + 幂等通知]
-  Q --> E[失败: 产品积分退一次]
-  N --> X[删除源图]
-  E --> X
-```
 
-这是通用上传方案；既有示例产品生产代码直接给 Kie 短时签名源图 URL，案例批量脚本才用 file-upload。两种方式皆可，不能把案例上传当成生产实测。
+
+流程：上传照片 + 幂等 job id → D1 原子预留产品积分与每日/总预算 → 私有 R2 源图 + 最短有效期 → Kie file-upload → createTask 仅一次 → D1 存 taskId → webhook HMAC 唤醒 + cron recordInfo 兜底 → 成功：临时结果下载到 R2、持久完成状态、幂等通知；失败：产品积分退一次 → 删除源图。通用方案走 file-upload；既有示例产品的生产代码直接给 Kie 短时签名源图 URL，案例批量脚本才用 file-upload，两种皆可，不能把案例上传当生产实测。
 
 1. 创建本地 job id，产品账本 `reserve:<id>`、退款 `refund:<id>` 唯一；`task_id` 唯一。D1 batch 同事务检查用户额度、每日上限、总上限和暂停标记，成功才调用供应商。成本用整数 USD micros，供应商积分与产品积分分别记录。退款只退产品积分，失败预算仍预留，避免迟到扣费穿透上限。旧数据库累计上限必须从历史 daily 预留回填，不从零开始。
 2. 源照片先私有存储，保存 photo_keys，再上传供应商或给签名链接。过期时间必须覆盖任务窗口与排队余量；终态立刻删，超时到保留上限也删，账号删除走同一对象清理入口，回收中断流程的孤儿对象。保留期是产品决定，不能复制示例的一小时作为全产品默认；Kie 上传暂存期不等于自有 R2 保留期。
@@ -40,7 +25,7 @@ flowchart LR
 
 ## 调试与踩坑（单一来源）
 
-下表来自 2026-10-04 直接报告/代码，标【实测】者为既有样本中的观测，本轮只复验假服务与只读余额；非通用结论仅作条件性经验。原始数字、任务 id、视频、账户差额留示例项目与报告，定位见交付报告的「来源索引」。
+下表来自 2026-10-04 的报告与代码；标【实测】者是既有样本中的观测（本轮只复验假服务与只读余额），非通用结论仅作条件性经验。
 
 | 问题 / 等级 | 根因或证据边界 | 规避办法 |
 |---|---|---|
@@ -78,12 +63,12 @@ node scripts/kie-fake-server.mjs --help
 node scripts/kie-docs-fetch.mjs --help
 ```
 
-最少真实验收按产品需求固定组合：先零花费，再经授权走产品 E2E 一次；**【实测】〔用户定〕模板型视频玩法页不做上线前付费测试，上线后看生成日志迭代；经授权跑付费测试时每个测试点最多跑一次，禁测长片（60s）**。案例批量预先固定输入/模型/参数，每组一次，保留全部输出，提交前余额预检+预约成本硬上限。示例曾采用一次 E2E 和八组案例，但它不是所有新站的固定次数，后续更小的费用上限优先。CLI 单次预算不能阻止供应商临时涨价或其他项目消费；报价先复核，发现超上限停止后续，部署用 D1 总上限隔离并发。
+最少真实验收按产品需求固定组合：先零花费，再经授权走产品 E2E 一次。【实测】〔用户定〕模板型视频玩法页不做上线前付费测试，上线后看生成日志迭代；经授权跑付费测试时每个测试点最多跑一次，禁测长片（60s）。案例批量预先固定输入/模型/参数，每组一次，保留全部输出，提交前余额预检 + 预约成本硬上限。CLI 单次预算挡不住供应商临时涨价或其他项目消费：报价先复核，超上限停止后续，部署用 D1 总上限隔离并发。
 
 抽六帧：起点、20%、40%、60%、80%、末帧前一小段；短片不能硬取10秒。ffprobe 记时长/尺寸/音轨，ffmpeg 抽帧人工对照源图，查左右身份、融合、消失、手爪、遮挡与运动模糊。有音轨不等于口型同步/原创歌词通过；没有经校准的自动身份判定，不宣称自动 Identity Check。
 
 ## 来源与复查
 
-官方契约： [余额](https://docs.kie.ai/common-api/get-account-credits.md)、[上传](https://docs.kie.ai/file-upload-api/upload-file-stream.md)、[任务查询](https://docs.kie.ai/market/common/get-task-detail.md)、[索引](https://docs.kie.ai/llms.txt)。本分支提炼自一次真实接入（2026-10）；原始项目文件与报告留在该项目的 `.rankup/`，不写进开源 Skill。Skill 模板为项目中立提炼版，不能替代原始记录。
+官方契约：[余额](https://docs.kie.ai/common-api/get-account-credits.md)、[上传](https://docs.kie.ai/file-upload-api/upload-file-stream.md)、[任务查询](https://docs.kie.ai/market/common/get-task-detail.md)、[索引](https://docs.kie.ai/llms.txt)。本分支提炼自一次真实接入（2026-10），原始记录留在该项目的 `.rankup/`，不进开源 Skill。
 
 模型、参数、价格、促销到期或供应商 schema 更新时复查 [模型目录](kie-models.md) 的口径。公开 Markdown 是 OpenAPI 围栏，按 schema enum/required/default 解析，保留来源和抓取日期；不要从搜索摘要推断参数。

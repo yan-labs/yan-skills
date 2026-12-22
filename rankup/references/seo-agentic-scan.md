@@ -69,63 +69,35 @@ node <rankup-skill-dir>/scripts/is-agentic.mjs history <domain>
 2. **每轮 SEO 优化收尾时**（段 7 · 7.2/7.3）：`diff` 对比改进。
 3. **接入新的 AI 代理表面（MCP、OpenAPI、Skills）后**：验证得分变化。
 
-**注意**：llms.txt 对 **Google Search 无用**（Google 官方已否定），对被 ChatGPT 引用也没有收益证据（见 [`seo-ai-search.md`](seo-ai-search.md)），对 AI 代理生态是否有用没有找到可靠来源。成本低，闸门仍按 checklists 执行。
-如果你的站点同时追求 Google 排名和 AI 代理可达性，llms.txt 只是一个 bonus 加分项，
-不要为了它牺牲 Essential 层级的修复优先级。
+**注意**：llms.txt 对 Google Search 无用（官方已否定），对被 ChatGPT 引用无收益证据（见 [`seo-ai-search.md`](seo-ai-search.md)），对 AI 代理生态是否有用也没有可靠来源。成本低，闸门仍按 checklists 执行；它只是 Bonus 项，不要为它牺牲 Essential 层级的修复优先级。
 
 #### 两条取分路径，以及一个会让「修完再 diff」失效的缓存
 
-**都实测过（2026-08-22），结论与直觉不同，动手前读完。**
+【实测，2026-08-22】
 
 | 路径 | 命令 | 它到底做了什么 |
 |---|---|---|
-| 原始 CLI | `npx is-agentic <域名>`（加 `--json` 出结构化） | 取**最新已存在的报告**；只有当该域名从未被扫过时才真去扫 |
-| 本 Skill 包装 | `is-agentic.mjs scan <域名> [--save]` | **先** `GET is-agentic.com/api/v1/report`，**404 才回退去 `npx is-agentic`**。多出 `--save` 存档、`diff` 对比、`history` 趋势 |
+| 原始 CLI | `npx is-agentic <域名>`（加 `--json` 出结构化） | 取**最新已存在的报告**；只有该域名从未被扫过才真去扫 |
+| 本 Skill 包装 | `is-agentic.mjs scan <域名> [--save]` | 先 `GET is-agentic.com/api/v1/report`，**404 才回退 `npx is-agentic`**。多出 `--save` 存档、`diff`、`history` |
 
-看一眼分数，`npx is-agentic <域名>` 最快，不必动本 Skill 的脚本。
-要纳入优化流程做前后对比，才用 `--save` + `diff`。
+只看分数用 `npx is-agentic <域名>` 最快；要前后对比才用 `--save` + `diff`。
 
-> **⚠️ 但「修完问题再 `diff` 看涨了几分」这个工作流，在报告已存在时是失效的。**
->
-> CLI 自己的帮助原文写着：*Retrieve the **latest** Is Agentic report, **scanning the
-> site when none exists**.* 它只有 `--json` 和 `--help` 两个选项，**没有任何强制重扫的开关**。
->
-> 实测证据（同一域名、同一天、三条路）：本地存档、报告 API、`npx` 直连
-> 三者返回的 `scanned_at` 完全相同（`2026-08-22T13:50:39.325Z`），分数同为 75。
-> **也就是说改完代码立刻重跑，拿回来的还是改之前那份报告。**
->
-> 后果很具体：你会 diff 出「零变化」，然后得出「我的修复没生效」——
-> 而真相是**根本没有重新测量**。这是典型的「测不到 ≠ 没发生」。
->
-> **规矩**：
-> 1. `diff` 之前先核对两份报告的 `scanned_at` **确实不同**。相同就说明没有新数据，
->    此时任何关于「涨了几分」的结论都不成立。
-> 2. 要拿新数据，得去有「重新扫描」控件的地方触发（is-agentic.com 的网页报告页、
->    或 Cloudflare 代理就绪面板的「重新扫描」），CLI 侧目前触发不了。
-> 3. 存档文件名按日期命名会掩盖这个问题——**同一天两次 `--save` 可能存的是同一份数据**。
->    判据永远是 `scanned_at`，不是文件名。
+**报告已存在时，「修完再 `diff` 看涨了几分」失效。** CLI 只有 `--json` 和 `--help`，**没有强制重扫开关**。同一域名同一天，本地存档、报告 API、`npx` 三条路返回的 `scanned_at` 完全相同（`2026-08-22T13:50:39.325Z`），分数同为 75：改完代码立刻重跑，拿到的还是改之前的报告，会误得出「修复没生效」，实际是根本没重新测量。
 
-**未确认**：is-agentic.com 的报告缓存多久过期、有没有自动重扫周期。只确认了
-CLI 侧无法强制刷新。若哪天 CLI 加了 `--force` 之类的开关，这一节要重测重写。
+规矩：
+1. `diff` 前先核对两份报告的 `scanned_at` **确实不同**；相同就没有新数据，任何「涨了几分」的结论都不成立。
+2. 要新数据，得去有「重新扫描」控件的地方触发（is-agentic.com 网页报告页，或 Cloudflare 代理就绪面板的「重新扫描」），CLI 触发不了。
+3. 同一天两次 `--save` 可能存的是同一份数据；判据永远是 `scanned_at`，不是文件名。
+
+未确认：报告缓存多久过期、有无自动重扫周期。若 CLI 加了 `--force` 之类开关，这一节要重测重写。
 
 #### 单站分数配一个全网分母：Cloudflare Radar Agent Readiness
 
-`is-agentic.mjs` 给单站打分，报告里会出现「高级集成 0/8」这种读起来像缺陷的行——
-但没有分母就看不出这是「你没做」还是「全网基本没人做」。Cloudflare Radar 的
-Agent Readiness 端点提供这个分母。
+`is-agentic.mjs` 报告里的「高级集成 0/8」没有分母就看不出是「你没做」还是「全网基本没人做」。Cloudflare Radar 的 Agent Readiness 端点提供分母。
 
-**这不是站点扫描器。** 端点是
-`GET https://api.cloudflare.com/client/v4/radar/agent_readiness/summary/CHECK`，
-`dimension` 是路径段，枚举只有 `CHECK` 一个值；可选查询参数 `date`、
-`domainCategory`、`name`、`format`（`JSON`/`CSV`）。**没有 `url` 参数**——它返回的是
-全网抽样域名的聚合通过率，不针对任何具体网站。以为它能审计单个站点是常见误读。
+**它不是站点扫描器。** 端点 `GET https://api.cloudflare.com/client/v4/radar/agent_readiness/summary/CHECK`，`dimension` 是路径段，枚举只有 `CHECK`；可选查询参数 `date`、`domainCategory`、`name`、`format`（`JSON`/`CSV`）。**没有 `url` 参数**，返回的是全网抽样域名的聚合通过率，不针对具体网站。
 
-**工具**：`scripts/cf-agent-baseline.mjs`。零配置可跑——按 `--token` 参数 →
-`CLOUDFLARE_API_TOKEN` 环境变量 → 本机 wrangler 的 OAuth token（
-`~/.wrangler` 或 macOS 的 `~/Library/Preferences/.wrangler` 下的
-`config/default.toml`，字段 `oauth_token`）顺序取认证，本机登录过 `wrangler`
-就有现成的。**必须显式带 `User-Agent`**，缺了会拿到 HTML 错误页而不是 JSON
-（同一个坑见 `seo-webcafe.md`）。
+工具：`scripts/cf-agent-baseline.mjs`。认证顺序：`--token` → `CLOUDFLARE_API_TOKEN` 环境变量 → 本机 wrangler 的 OAuth token（`~/.wrangler` 或 macOS 的 `~/Library/Preferences/.wrangler` 下 `config/default.toml` 的 `oauth_token`）。**必须显式带 `User-Agent`**，缺了拿到 HTML 错误页而不是 JSON（同一个坑见 `seo-webcafe.md`）。
 
 ```bash
 ## 拉全网基线，按通过率排序打印
@@ -141,8 +113,7 @@ node <rankup-skill-dir>/scripts/cf-agent-baseline.mjs fetch --category Technolog
 node <rankup-skill-dir>/scripts/cf-agent-baseline.mjs --compare <is-agentic-scan.json>
 ```
 
-**已验证的全网通过率**（2026-08-17 数据，107985/160188 个域名扫描成功——
-这份数字会漂移，不要凭记忆引用，`fetch` 重新拉一次）：
+**全网通过率**（2026-08-17 数据，107985/160188 个域名扫描成功；会漂移，引用前 `fetch` 重拉）：
 
 | 检查项 | 通过率 |
 |---|---|
@@ -162,23 +133,10 @@ node <rankup-skill-dir>/scripts/cf-agent-baseline.mjs --compare <is-agentic-scan
 | A2A Agent Card / ACP / MPP / x402 / AP2 | ~0.0% |
 | WebMCP | 0（107985 个里一个都没有） |
 
-**解读规则**：单站分数只有对着这份分母看才有意义。`webMcp` 全网通过率是
-0/107985——追一项没人做到的检查，价值几乎总是低于它挤占的工作，那不是
-站点的缺陷，是这个时间点互联网的常态。反过来，robots.txt / sitemap 这类
-80%+ 通过率的项如果单站没做到，才是真实差距，值得优先修。
+**解读规则**：单站分数对着这份分母看才有意义。`webMcp` 全网 0/107985，追一项没人做到的检查，价值几乎总低于它挤占的工作；robots.txt / sitemap 这类 80%+ 通过率的项单站没做到才是真实差距，优先修。
 
-**这条解读住在这里，不在脚本里。** `cf-agent-baseline.mjs --compare` 以前会
-逐项打印「`pct<15` → 这项该让位 / 否则值得修」，2026-08-30 删掉了：一个通过率
-推不出优先级——全网 8% 通过可能是这项难做（该让位），也可能是所有人都还没做
-（那是先发优势）；90% 通过的项若对你的站型不适用，修了也没有收益。脚本现在
-只并排给出「站点现状 + 全网通过率（分子/分母）」这两个事实，先修哪个由读的人定。
+`--compare` 只并排给出「站点现状 + 全网通过率（分子/分母）」，不给优先级：全网 8% 通过可能是这项难做，也可能是所有人都还没做（先发优势）；90% 通过的项若不适用你的站型，修了也没收益。先修哪个由读的人定。
 
-**`--compare` 的边界**：`is-agentic.mjs` 的检查项和这个端点的检查项**不是
-1:1 对应**——两边测的东西大多不同（前者查 404 语义、无 JS 内容、品牌可发现性、
-Organization schema 完整度、trust anchor 页面；后者是全网聚合的协议/格式
-采纳率）。脚本只在概念完全一致时才连线（目前唯一确认的一条：
-Markdown 内容协商），其余一律列进「未能对照」，不做凑数假映射——错的映射
-会给出自信但错误的建议。
+**`--compare` 的边界**：`is-agentic.mjs` 的检查项与这个端点的检查项**不是 1:1**（前者查 404 语义、无 JS 内容、品牌可发现性、Organization schema、trust anchor 页面；后者是全网协议/格式采纳率）。脚本只在概念完全一致时连线（目前唯一确认的一条：Markdown 内容协商），其余列进「未能对照」，不做假映射。
 
-**什么时候跑**：`is-agentic.mjs` 输出「高级集成」类低分时，先跑一次
-`--compare` 判断这是全网通病还是真实差距，再决定要不要动手修。
+**什么时候跑**：`is-agentic.mjs` 输出「高级集成」类低分时，先跑一次 `--compare` 判断是全网通病还是真实差距，再决定要不要修。
