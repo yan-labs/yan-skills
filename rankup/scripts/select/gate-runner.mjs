@@ -27,7 +27,7 @@
  *   表格化的闸门进度）。--auto 的原始子进程输出落在
  *   <dir>/<slug>/evidence/gate<N>-<script>-<时间戳>.std{out,err}.txt。
  *
- * 已知的设计偏离（相对任务给的 CLI 建议，在这里显式说明，不是随手改的）：
+ * 设计说明：
  *   - `gate <N>` 没有走"当前候选"隐藏状态，而是要求显式 `--candidate`。
  *     原因：这套流程本来就该多个候选并行跑（甚至可能被多个 subagent 并发调用），
  *     一个隐藏的"当前候选"指针会在并发下互相覆盖，比多打一个 --candidate 更危险。
@@ -35,8 +35,7 @@
  *     闸门 2/3/6 的建议脚本都不止一个，隐式选择会让人不知道证据到底来自哪条链路。
  *
  * 已验证：--help / --self-test 已跑通；init→gate 0/1/2(--auto --dry-run)→
- *   gate 2 --kill→report 的假候选全流程已用 --dry-run 实跑验证（不联网），
- *   见对话里贴的命令记录。未做任何真实联网调用。
+ *   gate 2 --kill→report 的假候选全流程已用 --dry-run 实跑验证（不联网）。
  */
 
 import fs from 'node:fs';

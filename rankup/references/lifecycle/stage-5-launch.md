@@ -143,7 +143,7 @@ export CLOUDFLARE_API_KEY="<Global API Key>"    # 37 位十六进制
 | 外链视角 | Ahrefs Webmaster Tools（免费站长版） | Ahrefs 账号 + 所有权验证 | 免费看自己的引荐域名与 rel 分布。**GSC 已接入时用 Dashboard「Import from GSC」一步完成创建+验证+Site Audit 启用（优先）**；否则 `ahrefs-setup.mjs create` → `verify`。详见 [`analytics-platforms.md`](../analytics-platforms.md)「两条路：GSC 导入（优先）与手动创建」 |
 | 站点体检 | Ahrefs Site Audit | Ahrefs 账号和站点所有权验证 | 全站抓取的第二双眼睛：重定向链、内链 404、孤儿页。`ahrefs-site-audit.mjs report <id> <section>`；边界见 [`seo-box.md`](../seo-box.md)「Ahrefs AWT 免费档」 |
 | 品牌邮箱 | Cloudflare Email Routing `hello@` | Cloudflare 账号 | 见第 26 条 |
-| 受众忠诚度 | Preferred Sources 引导按钮 | 无 | 引导用户标记站点为 Preferred Source，被标记站点 CTR 翻倍（2026-08 新增自定义按钮） |
+| 受众忠诚度 | Preferred Sources 引导按钮 | 无 | 引导用户标记站点为 Preferred Source，选中的用户点击该站约为原来的 2 倍（Google 自报）（2026-08 新增自定义按钮） |
 | **兜底** | **其他能带流量的平台——做哪个市场就接哪个市场的引擎** | 该平台账号 | 日本 Yahoo! JAPAN（走 Google 索引但有自己的站长入口）、韩国 Daum、捷克 Seznam、中国百度/搜狗、越南 Cốc Cốc……**段 2 裁定的语种/市场决定这一行填什么，不许空着** |
 
 **5.6 复核索引已放开，并提交 sitemap**

@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Bing Webmaster「Site Explorer」全量 URL 清单（含状态码、收录状态、最近抓取日）。
-# 用法：bing-site-explorer.sh <host> [out.json]   例：bing-site-explorer.sh sbti.support /tmp/bing-sbti.json
+# 用法：bing-site-explorer.sh <host> [out.json]   例：bing-site-explorer.sh example.com /tmp/bing-example.json
 # 前提：OpenCLI 真实 Chrome 已登录 Bing Webmaster（bing-ensure-login.mjs check 通过），host 已在该账号下验证。
 # 输出：{"0":[{p:URL, h:上次抓取 HTTP 码, s:Indexed|Warning|Excluded|Error, c:最近抓取日, d:发现日, i:展示数, k:点击数}]}
 # 做法：打开 Site Explorer，用页面自己的一次过滤切换截获 X-CSRF-Token，再在页内逐目录异步调用

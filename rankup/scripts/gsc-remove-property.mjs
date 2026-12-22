@@ -9,7 +9,7 @@
  * 登录态依赖：opencli 真实 Chrome 已登录目标 Google 账号（ego 默认空间未登录 GSC）；必须 --window foreground，
  *   dedicated/background 窗口下 click 会报 "Native input requires a visible browser page"。
  * 已知坑：界面是英文（hl=en 强制）；按钮文字为 VERIFY YOUR OWNERSHIP → REMOVE PROPERTY → REMOVE。
- * 验证日期：2026-12-16（jjjl.lol、bettercallsaul.store 两次真删成功；演练模式另测）。
+ * 验证日期：2026-12-16（两个测试站真删成功；演练模式另测）。
  * 退出码：0 成功（或演练走通）；1 流程失败；2 参数错误。
  */
 import { execFileSync } from 'node:child_process'

@@ -11,7 +11,7 @@
  *   - 同一账号被多个任务轮询时，页面会返回 {"Message":"...too many requests..."}（限流），需隔几分钟重试，这里直接报错退出。
  *   - 切换器里图标用私有区字符，读文本要先去掉 -；未验证站点显示为「example.com Not verified」。
  *   - 站点列表里每项有 .userSiteOptions button（More），菜单项文字为 Delete site / Verification code。
- * 验证日期：2026-12-16（bettercallsaul.store、jjjl.lol 两次真删成功；演练模式另测）。
+ * 验证日期：2026-12-16（两个测试站真删成功；演练模式另测）。
  * 退出码：0 成功（或演练走通）；1 流程失败或被限流；2 参数错误。
  */
 import { execFileSync } from 'node:child_process'

@@ -34,7 +34,7 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 
 `fleet-go` 派发的 Terra 新会话在首个请求遇到结构化模型、容量或额度故障时，最多改派 Sol 一次。安全拦截保留原终态并上报。Sol 原有的首请求改派规则见 [Codex 派单与复核](references/codex-coding.md)。
 
-agy 三段试行用 Neon（`--to gemini --model agy-neon`）调研和规划，Helium（`--to gemini --model agy-helium`）编码，Codex Sol（`--to gpt --sol`）复审。Helium 别名和原生档位名都固定使用 `gemini-helium-xhigh`。
+agy 只做施压调研，用 Neon（`--to gemini --model agy-neon`）；编码走 Codex Terra，复审走 Sol。点名 Helium 时，别名和原生档位名都固定使用 `gemini-helium-xhigh`。
 
 禁止长会话（所有执行者）：每回合都重发整段对话，会话越长每步越贵（实测 agy 一个 180 回合的会话累计约 4900 万 token）。大任务按阶段拆单，每单只交付一个阶段；brief 要求执行者每完成一个阶段就把进展、下一步和勿重做的操作写进报告或交接单。agy 单个会话工具调用到 120 次（`FLEET_AGY_MAX_SESSION_STEPS`）自动在工具间隙结束，带报告和交接单开新会话接手。其他执行者的单已跑很久或已续做多次时，不用 `fleet resume` 接着聊，改用 `fleet-go relaunch <名> --new-session` 或 `new <新名> --rework-of <原单>` 开新会话。agy 默认 `high`，深度调研才显式 `--xhigh`。
 

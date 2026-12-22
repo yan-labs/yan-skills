@@ -440,5 +440,5 @@ OpenCLI 直接复用用户本机已登录的 Chrome 会话（无需导出或注�
 ## 相关资源
 
 - [BetaList 主页](https://betalist.com)
-- [OpenCLI 浏览器自动化文档](./opencli-browser.md)
+- [浏览器驱动说明](./browser-driving.md)
 - [Rails ActiveStorage DirectUpload](https://guides.rubyonrails.org/active_storage_overview.html#direct-uploads)

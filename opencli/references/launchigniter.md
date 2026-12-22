@@ -298,4 +298,4 @@ solveCapcha();
 ## 相关资源
 
 - [LaunchIgniter 主页](https://www.launchingnext.com)
-- [OpenCLI 浏览器自动化文档](./opencli-browser.md)
+- [浏览器驱动说明](./browser-driving.md)

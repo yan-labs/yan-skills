@@ -48,7 +48,7 @@
 - **Google 不使用 `llms.txt`**，不需要为 AI 创建特殊文件，不影响可见性或排名（2026-06-15 文档更新明确注明）。robots.txt 里放 `LLMs-Txt:` 非标准指令会让 Lighthouse robots-txt 审计 0 分。对被 ChatGPT 引用也无收益证据（约 30 万域名检验，见 [seo-ai-search.md](seo-ai-search.md)）；成本低，闸门 1、4 仍按 [checklists.md](checklists.md) 要求它存在且与 sitemap 一致。【官方】
 - **FAQ 富结果已下架**：2026-05-07 起不再展示，06 月从 GSC 工具移除，08 月从 API 移除。FAQPage 仍是有效 Schema.org 类型但不再带来 Google 可见性。"schema 让 LLM 引用率更高"无出处，降为【猜测】，且有反证（匹配对照里 ChatGPT 与随机不可分），见 [seo-ai-search.md](seo-ai-search.md)「FAQ Rich Results 下架」。不删已有 FAQ schema，不再为富结果新增。【官方】
 - **Back Button Hijacking 是 spam 类型，2026-06-15 起执行**（Search Central Blog 2026-04 公告），可触发人工处罚，站主对第三方脚本注入的劫持同样负责。审计：从搜索结果进入→点后退→必须回到搜索结果；审计所有第三方脚本的 `history.pushState`。【官方】
-- **Preferred Sources**：用户标记为 Preferred 的站点 CTR 翻倍（Google 官方数据）；04-30 全球推出，05-27 扩展到 AI Overviews 与 AI Mode；08-20 增加自定义引导按钮。自有受众（订阅、注册、回头客）直接影响搜索可见性。【官方】
+- **Preferred Sources**：Google 自报用户选中某来源后点击该站约为原来的 2 倍（只限主动选中的用户，不是全站 CTR 翻倍）；04-30 全球推出，05-27 扩展到 AI Overviews 与 AI Mode；08-20 增加自定义引导按钮。自有受众（订阅、注册、回头客）直接影响搜索可见性。【官方】
 - **Google 官方定论：AEO/GEO 就是 SEO**（2026-05-15 AI 优化指南）：不需为 AI 改写内容、切块、刷品牌提及；结构化数据不是 AI 引用前提；唯一差异化要求是"非大众化内容"（一手评测、原创数据、亲历经验才有引用价值）。仅指 Google AI 功能（AI 概览与 AI 模式）；ChatGPT 侧靠检索名次与标题匹配，见 [seo-geo.md](seo-geo.md) 步骤 5，不矛盾。【官方】
 - **Discover 有独立算法**：2026-02 Discover Core Update 是首次独立核心更新；新信号 Topic Authority（持续发布优于追热点）、反 Clickbait（标题须兑现）、本地相关性；图片 1200px+ 宽并设 `max-image-preview:large`（实测 CTR 高 45%）。工具站受影响小，内容站须独立规划 Discover。【官方 + 实测】
 - **Search Console 新增 Generative AI 效果报告**：2026-06-03 上线，08-31 起向所有网站推出；含 AI 功能中的曝光、页面、国家、设备、日期，暂无点击/CTR/查询词；另有 opt-out 开关且不影响传统有机排名。监控清单加入 AI 曝光基线。【官方】
