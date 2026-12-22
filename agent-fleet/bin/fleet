@@ -11,7 +11,7 @@ done
 dir=$(CDPATH= cd -P "$(dirname "$script")" && pwd -P)
 export PATH="$dir/../shims/github:$PATH"
 case "${1:-}" in
-  asks|ls|close|claim|wake|heartbeat|listening)
+  asks|ls|overtime|close|claim|wake|heartbeat|listening)
     exec python3 "$dir/../src/mini.py" dispatch-board "$@"
     ;;
   github-reads)

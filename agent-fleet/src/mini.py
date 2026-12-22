@@ -1476,6 +1476,14 @@ def dispatch_board_command(args):
         os.execvp(argv[0], argv)
     if command == 'wait':
         sys.exit(wait_board_pair(root, options))
+    if command == 'overtime':
+        rows = []
+        for code, out, err in board_pair(root, command, ['--raw'], 30):
+            if code:
+                raise ValueError(err.strip() or '读取跨设备超时任务失败。')
+            rows.extend(json.loads(out))
+        argv = dispatch_local_command(root, '__overtime', ['--json'] if '--json' in options else [])
+        return subprocess.run(argv, input=json.dumps(rows, ensure_ascii=False), text=True).returncode
     if command == 'ls' or (command == 'asks' and 'close' not in options and '--backfill-lines' not in options):
         rows = []
         for code, out, err in board_pair(root, command, [*options, '--json'], 13):

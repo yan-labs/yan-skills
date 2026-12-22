@@ -76,6 +76,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet run --model name --prompt "任务" [--cwd dir] [--max-turns N]
   fleet run-many --config batch.json | status | tail [--follow]
   fleet ls [--owner 会话] [--line 业务线] [--disposition 状态] [--sort duration]
+  fleet overtime [--json]   列出实际工作满 45/60 分钟仍在运行的 fleet 单和本机 Claude 会话内子代理，有满 60 分钟的退出码为 3
   fleet close <编号> --accepted|--archived 原因|--superseded-by 新单
   fleet claim <编号...>|--unknown [--takeover 原因]  | fleet wake [--owner 会话]
   fleet timeline <runId|名字>

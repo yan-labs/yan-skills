@@ -130,7 +130,7 @@ function isArchivedSessionError(error) {
 /** 执行 Codex 任务；自动续做保留 thread，用户插话仍走现有 steer/resume 链路。 */
 const HANDOFF_SECTIONS = ['现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步'];
 const HANDOFF_RESUME_SCOPE = '【运行时接棒】这是会话生命周期交接，不是用户叫停，也不改变原 brief。交接时禁止新操作的限制仅限旧棒的交接回合，现已结束。保留真实停止指令、安全拒绝、授权缺口、外部等待和发布门禁；先只读核对已有操作及回执，不重复写入，再按原授权执行未完成事项。';
-const HANDOFF_CHECKPOINT_PROMPT = '已到安全换会话阈值（运行时交接，不是用户叫停）。仅本旧棒交接回合不要调用任何工具或执行操作，只在回复里输出交接（已写过本单 checkpoint 文件的，回复里也要完整给出），必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。逐项写明具体内容，保留原任务和授权边界。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”；否则写明未完成操作，不得声称安全。';
+const HANDOFF_CHECKPOINT_PROMPT = '已到安全换会话阈值（运行时交接，不是用户叫停）。仅本旧棒交接回合不要调用任何工具或执行操作，只在回复里输出交接（已写过本单 checkpoint 文件的，回复里也要完整给出），必须包含五个标题：现状与证据、已定决策、坑与勿重做、剩余目标、下一步。逐项写明具体内容，保留原任务和授权边界；「坑与勿重做」里写耗时复盘（时间花在哪、为什么慢、接手后怎么更快）。只有确认没有进行中的外部写入时才写“安全点：无进行中的外部写入”；否则写明未完成操作，不得声称安全。';
 const HANDOFF_PROMPT_ECHO = /(?:已到安全换会话阈值|必须包含五个标题|只有确认没有进行中的外部写入时才写|不得声称安全|逐项写明具体内容)/;
 
 /** 严格校验五项交接单：须有独立安全点声明行、五个真正标题/字段行且每项含实质内容，不接受提示词复述或顿号罗列。 */
@@ -404,7 +404,14 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       .catch(error => { restartPrompt = null; log(`[监督] 换班未执行：${error.message}`); })
       .finally(() => { intervention = null; });
   };
+  let timedThread;
   const record = (patch = {}) => {
+    // 每换一个会话重新计时，fleet overtime 据此算单个会话的实际工作时长。
+    if (metadata.threadId && metadata.threadId !== timedThread) {
+      timedThread = metadata.threadId;
+      metadata.sessionStartedAt = Date.now();
+      metadata.sessionWaitMs = metadata.waitMs || 0;
+    }
     process.send?.({ codexMetadata: metadata });
     return patchPidRecord(runId, { pid: process.pid, command: processCommand(process.pid),
     model, cwd: workdir, startedAt: new Date(startedAt).toISOString(), logPath,
@@ -1243,7 +1250,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           }
           const tokens = metadata.usage?.last?.totalTokens || metadata.usage?.total?.totalTokens || 0;
           const now = Date.now();
-          if (!handoff && !yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 9000000))) {
+          if (!handoff && !yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 45 * 60_000))) {
             thresholdSent = true; lastHandoffReminder = now; handoffReminders++;
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
               input: textInput('已到换会话阈值（运行时交接，不是用户叫停）。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；仅本旧棒交接期间不要开启新的外部写入，新棒按原授权继续，真实安全拒绝及阻断必须保留。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));

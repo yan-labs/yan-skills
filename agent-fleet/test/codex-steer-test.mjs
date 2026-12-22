@@ -259,6 +259,7 @@ try {
   assert.equal(rollover.trace.filter(x => x.method === 'thread/start').length, 2);
   assert.equal(rollover.trace.filter(x => x.method === 'turn/start').length, 3);
   assert.match(JSON.stringify(rollover.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);
+  assert.ok(rollover.result.sessionStartedAt > Date.parse(rollover.result.startedAt ?? 0) && rollover.result.sessionWaitMs === 0, '换会话后重新计时');
   const rolloverFile = await scenario('rollover-file');
   assert.equal(rolloverFile.trace.filter(x => x.method === 'thread/start').length, 2, '交接单写在本单 checkpoint 文件里也能换会话');
   assert.match(JSON.stringify(rolloverFile.trace.filter(x => x.method === 'turn/start')[2]), /剩余目标/);

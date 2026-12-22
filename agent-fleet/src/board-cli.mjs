@@ -7,6 +7,7 @@ import { redactEvidence } from './redact-evidence.mjs';
 import { lineName } from './run-line.mjs';
 import { deliverDispatchNotice } from './dispatch-notice.mjs';
 import { loadRuntimeEnv } from './env.mjs';
+import { fleetRows, renderOvertime, subagentRows } from './overtime.mjs';
 
 function shortDuration(ms) {
   if (ms === null) return '未知';
@@ -62,6 +63,7 @@ export async function boardCli(command, args) {
   const common = { line: { type: 'string' }, owner: { type: 'string' }, local: { type: 'boolean' }, help: { type: 'boolean' } };
   const extra = {
     ls: { all: { type: 'boolean' }, disposition: { type: 'string' }, sort: { type: 'string' }, json: { type: 'boolean' } },
+    overtime: { json: { type: 'boolean' }, raw: { type: 'boolean' } },
     close: { accepted: { type: 'boolean' }, archived: { type: 'string' }, 'superseded-by': { type: 'string' } },
     claim: { unknown: { type: 'boolean' }, takeover: { type: 'string' }, reason: { type: 'string' } },
     wake: { 'dry-run': { type: 'boolean' } },
@@ -70,7 +72,13 @@ export async function boardCli(command, args) {
   };
   const { values: opts, positionals: ids } = parseArgs({ args, options: { ...common, ...extra[command] }, allowPositionals: true });
   if (opts.help) {
-    console.log(`fleet ${command} [--line <业务线>] [--owner <会话>]\nfleet ls [--all] [--disposition <处置状态>] [--sort duration] [--json]\nfleet close <编号> --accepted|--archived <原因>|--superseded-by <编号>\nfleet claim <编号...>|--unknown [--line <业务线>] [--reason <原因>|--takeover <原因>]\nfleet wake [--owner <会话>] [--line <业务线>] [--dry-run]\nfleet heartbeat [--ended]`);
+    console.log(`fleet ${command} [--line <业务线>] [--owner <会话>]\nfleet ls [--all] [--disposition <处置状态>] [--sort duration] [--json]\nfleet overtime [--json]\nfleet close <编号> --accepted|--archived <原因>|--superseded-by <编号>\nfleet claim <编号...>|--unknown [--line <业务线>] [--reason <原因>|--takeover <原因>]\nfleet wake [--owner <会话>] [--line <业务线>] [--dry-run]\nfleet heartbeat [--ended]`);
+    return;
+  }
+  if (command === 'overtime') {
+    const rows = [...fleetRows(), ...await subagentRows()].map(row => ({ ...row, machine: process.env.FLEET_MACHINE || 'local' }));
+    if (opts.raw) console.log(JSON.stringify(rows));
+    else process.exitCode = renderOvertime(rows, opts.json);
     return;
   }
   const actor = taskOwner();
@@ -160,6 +168,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     loadRuntimeEnv(fileURLToPath(new URL('../', import.meta.url)), homedir());
     const [command, ...args] = process.argv.slice(2);
     if (command === '__render') printBoard(JSON.parse(readFileSync(0, 'utf8')), args[0], args.includes('--json'));
+    else if (command === '__overtime') process.exitCode = renderOvertime(JSON.parse(readFileSync(0, 'utf8')), args.includes('--json'));
     else await boardCli(command, args);
   }
   catch (error) { console.error(error.message); process.exitCode = 1; }
