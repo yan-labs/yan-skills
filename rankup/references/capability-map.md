@@ -112,6 +112,7 @@
 | 需求翻译 / 拓词 / 起名核域名 | `translate_demand`、`keyword_ideas`、`brand_naming`、`domain_availability` | [seo-webcafe.md「官方研究工具口径」](seo-webcafe.md#官方研究工具口径) | 「帮我想个站名」「这词换成英文怎么搜」 |
 | Google Trends | `compare` 默认同框 gpts；完整测量口径见 [trends.md](trends.md#gpts-基线判读到底怎么才算有搜索量唯一判据源)。热度对比、地区分布、相关飙升词、每日热搜；含 1h/4h/1d 短时窗口（验证刚出现的新词）；走新版 Explore UI（`trends.google.com/explore`）路由，零 venv；旧版归档在 `scripts/archive/gt-v1/`，不算独立入口 | `scripts/gt.py`（取数层 `scripts/gt-browser.mjs`） | 「XX 和 YY 哪个更火」「今天在搜什么」 |
 | 搜索量 / KD / CPC（Semrush） | 分国家量与 KD，**外加全球合计 `globalVolume`**；同国家最多 100 词 `--bulk --db <cc>`（**bulk 下 `globalVolume`/`byCountry` 恒 null**） | `backlink/scripts/semrush-keyword.mjs` | 「这词一个月多少量」 |
+| 搜索量（Yandex） | 近 30 天次数、相关词、两年月度走势、地区兴趣；批量、可续跑；「没人搜」「没加载」「验证码」分开记 | `scripts/demand/wordstat.mjs` | 「这词在俄罗斯多少量」 |
 | **词根批量扩词（Similarweb）** | 一个种子词扩出整页关键词，四个 tab：`phraseMatch` / `relatedKeywords`（量最大）/ `trending` / `questions`。是 `demand-discovery.md` 那条「1,309 词根 → 97,681 词」流水线的入口 | `backlink/scripts/similarweb-keywords.mjs` | 「帮我扩词」「我只有一个词根」 |
 | **整包扩词 + 聚簇（Semrush）** | Keyword Magic 整包导出 + Topics 聚簇（实测种子 `nonogram` → 20.1K 词 / 201 页）。Similarweb 扩大覆盖面，Semrush 按主题分组 | `backlink/scripts/semrush-report.mjs --report keyword-magic` | 「这个主题一共有多少词」「帮我分组」 |
 | 判读：做不做 | 关键词与立项判读、KD 的处理只见 [`entry.md`「选词判据：只看两个」](playbooks/entry.md#选词判据只看两个) | [entry.md](playbooks/entry.md#选词判据只看两个)；[webcafe-topics.md](experiences/webcafe-topics.md) 一 ~ 二只作历史经验 | 「KD 才 12，能做吗」 |
@@ -124,12 +125,13 @@
 | 面板能力目录 | Semrush **9 个工具箱共 102 页 + App Center 16 页**（覆盖率分母只按 102 算，见 `provider-capabilities.json` 的 `note`）、Similarweb 23 个模块的实测测绘 + 「没摸到的地方」 | [`references/provider-capabilities.md`](provider-capabilities.md)，`scripts/rankup-cli.mjs catalog` | 「Semrush 能不能查 X」「该用哪个」 |
 | 面板取证与续跑 | `capture`（别名 `run`）抓一个报告；`audit` 按 manifest 逐页保存原图/HTML/DOM/AX/解析/网络结构 + 哈希回执 | `scripts/rankup-cli.mjs capture\|run\|audit` | 「把这些页面全抓一遍」 |
 | 脚本覆盖缺口 | 能力 × 脚本覆盖矩阵、Top 10 优先级、10 个已知短板的兜/不兜判决 | [`references/provider-script-gaps.md`](provider-script-gaps.md) | 「要不要给这个报表写脚本」 |
-| 站点流量画像 | 总访问量、渠道构成、相似站、地理分布 | `backlink/scripts/similarweb-query.mjs` | 「这站多大、流量哪来的」 |
+| **整站流量画像** | 每站 9 份：总览、渠道、国家、落地页×3、关键词×3 全分页；一批网站一条命令，可续跑，自带审计 | `backlink/scripts/similarweb-suite.mjs` | 「把这几个竞品的数据全拿下来」 |
+| 站点流量单项 | 总访问量、渠道构成、相似站、地理分布，一次一张 | `backlink/scripts/similarweb-query.mjs` | 「这站多大、流量哪来的」 |
 | 批量流量筛选 | 几百个域名逐个追加写盘，可续跑 | `backlink/scripts/similarweb-batch.mjs` | 「这批域名筛一遍」 |
 | 域名自然流量与外链 | 域名概览整页 23 个区块（AS、自然/付费流量、引荐域数、关键词数、AI 可见度、按国家分布、反向链接明细等）；**不传 `--db` 默认全球库，传 `--db xx` 才是该国**（口径核对写进 `scopeEvidence`，读不出/不符拦成 `incomplete`；全球请求下自然搜索研究/广告研究需 `--organic-db xx` 钉住，区块口径见 `sectionScopes`）；每个区块判到 data/empty/locked/absent 才算 `status: complete` | `backlink/scripts/semrush-overview.mjs` | 「他自然流量多少」「他的 AI 可见度怎么样」 |
-| **Semrush 总访问量口径（.Trends）** | 总访问 / 唯一访客 / 页数per访问 / 时长 / 跳出率。**跨面板并排时真正对得上 Similarweb 的是这个数，不是 organic**（实测一个大站两家差 2.4%）；`--window` 默认 foreground，全仓唯一例外：这张报表在后台标签页里不水合 | `backlink/scripts/semrush-traffic.mjs` | 「两家流量差三倍，到底信谁」 |
-| 面板节点枚举与探测 | 共享账号每个节点是**不同账号**；`list` 只读下拉不消耗配额，`probe` 真启动逐个试 | `backlink/scripts/tools-share-node.mjs list\|probe --tool semrush\|similarweb` | 「配额满了怎么办」「换个节点」 |
-| 四张无导出报表 | 自然排名、主要页面、反链概览、关键词报表 | `backlink/scripts/semrush-report.mjs` | 「他排了哪些词」 |
+| **Semrush 总访问量口径（.Trends）** | 总访问 / 唯一访客 / 页数per访问 / 时长 / 跳出率。**跨面板并排时真正对得上 Similarweb 的是这个数，不是 organic**（实测一个大站两家差 2.4%）；`--window` 默认 foreground，全仓唯一例外：这张报表在后台标签页里不水合。子报表（国家、来源、主要页面、搜索词）和批量用 `semrush-trends.mjs` | `backlink/scripts/semrush-traffic.mjs`、`semrush-trends.mjs` | 「两家流量差三倍，到底信谁」 |
+| 面板节点枚举与探测 | 共享账号每个节点是**不同账号**；`list` 只读下拉、`quota` 只读今日已用百分比，都不消耗配额；`probe` 真启动逐个试 | `backlink/scripts/tools-share-node.mjs list\|quota\|probe --tool semrush\|similarweb` | 「配额满了怎么办」「换个节点」 |
+| 无导出报表 | 自然排名、主要页面、自然搜索竞争对手、反链、引荐域名、关键词报表 | `backlink/scripts/semrush-report.mjs` | 「他排了哪些词」 |
 | 建站指纹 | 一次 `curl` + grep 看竞品用什么建站、挂了哪些分析/广告/支付 | [`references/seo-box.md`](seo-box.md) 三 | 「他靠什么赚钱」 |
 | 竞品首页截图 | 用用户 Chrome 批量截取竞品营销官网首屏、整页与元信息，可断点续跑并生成对照图 | `scripts/homepage-shots.mjs --urls <…> --out <目录>` | 「把这些竞品首页截下来对比」 |
 | 竞品词缺口 | 竞品有、我们没有的词：零网络配额，只读已有取数文件（哥飞 `site_keywords`、Semrush `organic-positions`、可选 GSC 导出）加我方 sitemap，按量与难度排序；覆盖判定是粗判，结论前人眼过一遍 | `scripts/competitor-keyword-gap.mjs --ours <域名> --gefei <文件> --semrush <文件>` | 「竞品排了哪些词我们没做」「还能补哪些内页」 |

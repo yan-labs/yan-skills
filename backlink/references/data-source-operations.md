@@ -48,21 +48,15 @@ Semrush 报表返回「已达到每日报告限额」，换到 `节点2`（一�
 报表立刻跑通。**这张被限额的页面照样渲染完整的表头**——所有列名都在，只有表体被换成了那句
 限额提示——所以任何只认表头就判定"页面就绪"的检查都会通过，然后把一张空表当成真实数据。
 
-**目前只有 `semrush-report.mjs` 会自动识别这句提示**。⚠️ 一条更早的复核说这里「当前是死代码」，
-2026-08-28 重新核对源码后**撤回**：那条判断说的是更早的一个版本（`if (loaded.capture?.bodyText
-&& QUOTA_BLOCKED.test(...))`，而限额页上 `capture` 恒为 null，所以那个分支确实到不了）；
-现在的代码在 `!loaded.capture` 时走 `diagnoseUnrendered`，**当场重读一次页面**，翻页路径上
-也有同一条检查，两条都可达，`--self-test` 也真的驱动了它们。真正的缺陷是另一个：判据方向反了
-——它原来在**整页**里搜这句话，而限额页会照常渲染完整列头，供应商改文案 / A/B / 帮助气泡
-里出现同一句话都会两个方向都误判。现已改成绑**表体区**：`filledCells === 0` **且**这句提示
-出现在表体区自己的文字里；表体区定位不到时报 `quota-suspected`，不冒充确诊。
-即便如此也不要假设脚本会替你挡住限额。`similarweb-query.mjs`、`semrush-overview.mjs`、`semrush-batch.mjs`、
-`semrush-keyword.mjs` 等其余脚本完全没有这项检测。**在这条被自动化补上之前，读表前必须自己
-在表体文字里找一遍「已达到每日报告限额」**，出现了就是节点问题，换节点重跑，不是这个域名
-没数据——不要假设脚本会替你发现。
+**会自动识别额度用完的脚本**：`semrush-report.mjs`（表体没有数据、且表体区里出现限额提示才算；
+定位不到表体时报 `quota-suspected`）、`semrush-trends.mjs` 和 `similarweb-suite.mjs`（已有数据行就
+不看文案，因为真实搜索词里就有「quota exhausted」这类词；确认用完立即停，退出码 4）。
+`similarweb-query.mjs`、`semrush-overview.mjs`、`semrush-batch.mjs`、`semrush-keyword.mjs` 没有这项检测，
+读表前自己在表体里找「已达到每日报告限额」：出现了就换节点或等次日，不是这个域名没数据。
 
 <cmd><![CDATA[
 node scripts/tools-share-node.mjs list --tool semrush                    # 只读，不点「打开」，不耗配额
+node scripts/tools-share-node.mjs quota --tool similarweb                # 只读面板首页的今日已用百分比
 node scripts/tools-share-node.mjs probe --tool semrush --nodes 1,2,3     # 逐个真的启动，看哪个能用
 ]]></cmd>
 
@@ -204,3 +198,25 @@ try/catch —— opencli 的 `pressure.mjs` 配额探针就依赖这条读取，
 Everything else about cards, quota, and the traps is in
 <ref file="references/authorized-data-sources.md"/>.
 </panel-launch>
+
+<site-suite lang="zh">
+## 整站采集：三条命令共同的判据
+
+`similarweb-suite.mjs`、`semrush-trends.mjs`、`semrush-report.mjs --report organic-competitors`。
+参数和退出码看各自 `--help`；下面是读数时要知道的事。
+
+- **首次真实使用时留意**：前两条命令的解析和审计用近千份真实页面存档回放过，浏览器动作
+  （建分析列表、翻页、切标签）取自跑通过的临时脚本，但合并后的整条命令还没在真实面板上跑过。
+  第一次先跑一个站，看审计结果；没读稳的报表会在输出目录留 `_timeout-<报表>.json` 现场。
+- **空就是空，要有证据**：空态文案会在加载途中闪现，等够时间且连续三次一致才记
+  `noDataTextObserved`。落地页为空、同渠道关键词却有词时会自动复采一次。
+- **Similarweb 总览的访问量和渠道表的合计是两个分母**，差几个百分点到十倍都见过。两个数并列写，
+  渠道占比不能乘总览访问量；审计会对差 10% 以上的站给出提醒。
+- **国家分布的窗口可能不同**：小站 28 天没有国家数据时自动改取 6 个月，看 `windowActual`。
+- **子域名**：Semrush 默认按根域名统计，请求 `api.example.com` 会给 `example.com` 的数且页面不提示。
+  `semrush-report.mjs` 加 `--search-type subdomain`；`similarweb-suite.mjs` 的落地页和关键词同名参数。
+- **`.Trends` 的 `?q=` 深链时好时坏**，会落到别人的列表或空白页。`semrush-trends.mjs` 自己建列表拿
+  `lid`，并核对页头域名。`status: "no-table"` 只说明没有数据表，图里的数字在 `text`。
+- **额度**：面板约在 00:05（北京时间）重置。Similarweb 小站一套约用 2%，几千个词的站可到 10%。
+</site-suite>
+

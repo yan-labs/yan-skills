@@ -45,6 +45,9 @@ const DRIVERS = {
   // --db must be passed here just to get far enough to observe the session name.
   'backlink/scripts/semrush-report.mjs':       { args: ['--report', 'keyword-magic', '--keyword', 'test', '--db', 'us', '--out', '@OUT@'], expect: 'semrush-nav' },
   'backlink/scripts/semrush-traffic.mjs':      { args: ['--domain', 'example.com'], expect: 'semrush-nav' },
+  'backlink/scripts/semrush-trends.mjs':       { args: ['--domain', 'example.com', '--out-dir', '@OUT@'], expect: 'semrush-nav' },
+  // --skip-quota：查额度走 tools-share-node 的面板会话，这里只看采集用的会话名。
+  'backlink/scripts/similarweb-suite.mjs':     { args: ['--domain', 'example.com', '--out-dir', '@OUT@', '--skip-quota'], expect: 'similarweb-nav' },
   'backlink/scripts/similarweb-batch.mjs':     { args: ['--domains', 'example.com', '--out', '@OUT@'], expect: 'similarweb-nav' },
   'backlink/scripts/similarweb-keywords.mjs':  { args: ['--domain', 'example.com', '--seed', 'test'], expect: 'similarweb-nav' },
   'backlink/scripts/similarweb-query.mjs':     { args: ['--domain', 'example.com', '--out', '@OUT@'], expect: 'similarweb-nav' },

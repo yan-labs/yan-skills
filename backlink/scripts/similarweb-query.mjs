@@ -926,7 +926,7 @@ try {
   const READY_MARKERS = {
     performance: '总访问量',
     channels: '渠道流量',
-    'similar-sites': /相似度|Similarity/i,
+    'similar-sites': /相似度|关联性|Similarity/i,
     'audience-geo': '受众群体份额',
     'site-keywords': '点击量',
     // 「相关性评分」是交叉访问网站表的表头文字，只有表渲染了才会出现。

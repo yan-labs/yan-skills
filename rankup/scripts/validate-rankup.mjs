@@ -17,7 +17,7 @@ import { lint as lintDocs } from "./maintain/doc-lint.mjs";
 const execFileAsync = promisify(execFile);
 
 const skillRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const expectedVersion = "5.1.5";
+const expectedVersion = "5.2.0";
 const requiredReferences = [
   "commands.md",
   "integrations/kie.md",

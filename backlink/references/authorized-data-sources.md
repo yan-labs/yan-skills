@@ -639,7 +639,7 @@ Respect plan quotas and exports. Never capture or print session secrets.
 `rpcEvidence: [{id, kind, timestamp, msFromNavStart}]`（2026-09-14 起，只留参与判定的
 三类记录、不含响应正文，供多域批量场景事后审计"这条证据是不是这一域自己的"，见
 `readRpcWitness()` 的实现注释） |
-| 国家库报表（`semrush-report.mjs` 的 `organic-overview`/`organic-positions`/`organic-pages`/`keyword-magic`/`keyword-overview`） | 对应字段＝该国估算 | **必须显式传，省略直接报错退出**（2026-09-13 起）——这五张页面都没有全球选项，且省略时落地的国家不可预测 | **没有**——想要全球规模只能换独立信源（比如 Similarweb）按国家占比折算，或改用关键词维度的 `globalVolume`，不能靠不传 `--db` 拿到 |
+| 国家库报表（`semrush-report.mjs` 的 `organic-overview`/`organic-positions`/`organic-pages`/`organic-competitors`/`keyword-magic`/`keyword-overview`） | 对应字段＝该国估算 | **必须显式传，省略直接报错退出**——这六张页面都没有全球选项，且省略时落地的国家不可预测 | **没有**——想要全球规模只能换独立信源（比如 Similarweb）按国家占比折算，或改用关键词维度的 `globalVolume`，不能靠不传 `--db` 拿到 |
 | 反链报表（`semrush-report.mjs` 的 `backlinks-list`/`referring-domains`/`backlinks-overview`） | 反链条目/汇总，不分国家 | 不接受 `--db`，与国家口径无关 | 不适用——本身就不按国家拆分 |
 
 **域名概览页内的研究分组口径（仅 `semrush-overview.mjs`，2026-09-13 实测）**：页头选到「全世界」
@@ -819,7 +819,7 @@ user management, removals, or other mutations.
 **AS 恰好为 0 且没有等级徽标，现在被显式判成占位值，而不是收下**。
 
 **五个脚本走 `captureStable()` 这条路**：`semrush-batch.mjs`、
-`similarweb-batch.mjs`、`similarweb-query.mjs`，以及 `semrush-report.mjs` 的全部六张报告
+`similarweb-batch.mjs`、`similarweb-query.mjs`，以及 `semrush-report.mjs` 的全部报告
 （它拿 `parse()` 的完整输出当指纹——**指纹就是要写出去的那个对象**，
 不存在「盯着 A、写出去 B」的漏洞）。`spec.ready` 从此只是入场券，不是结论。
 
@@ -865,9 +865,9 @@ id 为 `hidden-tabs-do-not-hydrate` 的那条 law，要改就改在那儿。
   导致 `--all-pages` 翻 `organic-pages` 时 `parsed.rows` 是 undefined，
   push 抛 TypeError，整张报告变成 `report_failed`——看起来像数据源坏了。
 
-### Semrush 的八张「没有导出按钮」的报告，以及会话复用的经济账
+### Semrush 的九张「没有导出按钮」的报告，以及会话复用的经济账
 
-`semrush-overview.mjs` 只覆盖域名概览一张。真正做竞品勘测要的是其余八张，
+`semrush-overview.mjs` 只覆盖域名概览一张。真正做竞品勘测要的是其余九张，
 全部由 `semrush-report.mjs` 覆盖：
 
 | `--report` | 路由 | 拿得到什么 | 需要显式 `--db`？ |
@@ -875,15 +875,16 @@ id 为 `hidden-tabs-do-not-hydrate` 的那条 law，要改就改在那儿。
 | `organic-overview` | `/analytics/organic/overview/` | 关键词数、自然流量、流量成本、分国家 | **是**（2026-09-13 起省略直接报错退出） |
 | `organic-positions` | `/analytics/organic/positions/` | **全量排名词**（页面只显示 10 行，DOM 里是全部） | **是** |
 | `organic-pages` | `/analytics/organic/pages/` | 哪些页在带流量、各自几个词、引荐域名数 | **是** |
+| `organic-competitors` | `/analytics/organic/competitors/` | 自然搜索竞争对手：竞争程度、共同词数、对方词数与流量；一页 100 行，全量加 `--all-pages` | **是** |
 | `keyword-magic` | `/analytics/keywordmagic/` | 种子词批量扩词 + 侧栏聚簇（词表/聚簇，指标常「不可用」） | **是** |
 | `keyword-overview` | `/analytics/keywordoverview/` | 量、KD、**要多少引荐域名**、CPC、分国家 | **是** |
 | `backlinks-list` | `/analytics/backlinks/backlinks/` | 反链明细：follow/nofollow、锚文本、来源页类型 | 否——不分国家 |
 | `referring-domains` | `/analytics/refdomains/report/` | 按引荐域名分组聚合、排序 | 否——不分国家 |
 | `backlinks-overview` | `/analytics/backlinks/overview/` | 引荐域名、反链、AS、月访问、**有没有 follow 反链** | 否——不分国家 |
 
-前五张都没有全球选项，且省略 `--db` 时落地的国家不可预测——实测同一账号连续访问，
+前六张都没有全球选项，且省略 `--db` 时落地的国家不可预测——实测同一账号连续访问，
 域名类先落 `us`，关键词类落 `jp`，又在同一 session 里意外跳到 `kr`，账号状态是共享的，
-会被并发的其它操作悄悄改写。2026-09-13 起这五张改成省略 `--db` 直接报错退出（exit 2），
+会被并发的其它操作悄悄改写。这六张省略 `--db` 直接报错退出（exit 2），
 不再只是打印警告；输出里也带 `scope`/`scopeEvidence`，与请求口径不一致时能看出来。
 后三张反链报表不分国家，不受影响。
 

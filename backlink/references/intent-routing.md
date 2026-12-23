@@ -49,6 +49,8 @@ pointers. Rows are grouped; within a group the later row is the more specific.
 | 用户大概会这么说 | 从这里开始 |
 |---|---|
 | 「竞品的外链是从哪来的」 | <ref file="../platforms/semrush/backlink-analytics/OVERVIEW.md"/>（backlinks / refdomains / anchors / backlink-gap 各页能给什么、坑在哪），再决定跑哪个采集 |
+| 「把这个站（这批站）的流量、渠道、国家、关键词、落地页全拿下来」 | `scripts/similarweb-suite.mjs`，要 Semrush 总访问量口径再加 `scripts/semrush-trends.mjs`；都可续跑 |
+| 「他在搜索里和谁竞争」 | `scripts/semrush-report.mjs --report organic-competitors --db <cc>` |
 | 「谁在给他导流量」「他的推荐流量来源」 | <ref file="../platforms/similarweb/referrals/OVERVIEW.md"/>（incoming / outgoing） |
 | 「帮我找一批新机会」「顺着竞品往下挖」 | references/discovery-loop.md + `scripts/discovery-queue.mjs`（递归展开竞品与评论者），挖到的必须并回登记库 |
 | 「用 Google 搜索指令挖提交页」「inurl:submit」「write for us 挖投稿站」「搜索指令挖外链」 | references/discovery-loop.md 的「Footprint discovery」一节 → `node scripts/footprint-discover.mjs --keyword "<垂类词>" --preset submit`。`backlink/.env` 有 `SERPER_API_KEY` 时脚本优先走 Serper.dev API（免费层带运算符 query 顶 10 条）；无 key 才回落到 OpenCLI 打开机主已登录的真实 Chrome，这条路线约 4 条运算符 query 起就触发 CAPTCHA，出口 IP 一旦被标记，换独立 profile 也一样被拦（2026-09-12 agent-browser 实测）。anysearch/Tuner/Bing/DuckDuckGo 都不执行 `inurl:`/`intitle:` 运算符；命中 CAPTCHA 就停，不绕过 |
@@ -64,9 +66,9 @@ pointers. Rows are grouped; within a group the later row is the more specific.
 | 「我要查某个具体指标」（自然排名词、付费广告词、外链缺口、关键词聚类、行业榜单、受众画像…） | 先读平台 OVERVIEW 的板块索引 → 板块 OVERVIEW → 目标页的 `PAGE.md`（URL 模板、数据清单、就绪判据、已知坑、验证记录）。规约见 <ref file="../platforms/README.md"/> |
 | 「把这个后台的表格给我导出来」「这个 SaaS 没有 API」 | references/harvest.md（**这一节与外链无关也适用**：广告后台、电商后台、任何无 API 报表） |
 | 「这表有 1,430 页，只采到第 1 页」「怎么翻页 / 全量导出」 | <ref file="references/pagination-harvest.md"/> + `scripts/harvest-paginated.mjs`（判据全在纯函数层 <ref file="scripts/lib-pagination.mjs"/>：分页器解析、采页计划、断点续跑状态机、行数自检，离线可测）。**先判机制（`--probe`）、再试水 2 页、最后才加量**；`--max-pages` 默认 5，**绝不默认全量**——1,430 页按实测节奏是 4–8 小时且全程占着机器级配额锁 |
-| 「打开面板/授权账号在哪」「配额还剩多少」「换个节点」 | references/authorized-data-sources.md → `scripts/tools-share-open.mjs`（唯一的面板启动器）· `scripts/tools-share-node.mjs`（每个 node 是不同的共享账号：配额满了是换 node，不是重试） |
+| 「打开面板/授权账号在哪」「配额还剩多少」「换个节点」 | references/authorized-data-sources.md → `scripts/tools-share-open.mjs`（唯一的面板启动器）· `scripts/tools-share-node.mjs`（`quota` 只读今日已用百分比；每个 node 是不同的共享账号：配额满了是换 node，不是重试） |
 | 「这个页面我们没测过 / 手册里没有」「先勘测一下这页有没有数据」 | `node scripts/ground-truth.mjs --url <url> --out <evidence-dir>` —— 双证人采集：穿透 shadow DOM 的 census + 成对截图。**它只采集，不下结论**；「有数据/空/功能不存在」由你拿两个证人对质后判，见 <law-ref id="every-measurement-needs-two-witnesses"/>。判完把结论写回对应 `PAGE.md` 的验证记录 |
-| 「一个域名的总体盘面」「AS / 自然流量 / 引荐域名」 | `scripts/semrush-overview.mjs`；.Trends 的总访问量（唯一能和 Similarweb 对比的数字）走 `scripts/semrush-traffic.mjs`（**默认可见**：先走虚拟屏幕，检测不到才回退前台，见 <law-ref id="hidden-tabs-do-not-hydrate"/>） |
+| 「一个域名的总体盘面」「AS / 自然流量 / 引荐域名」 | `scripts/semrush-overview.mjs`；.Trends 的总访问量（唯一能和 Similarweb 对比的数字）走 `scripts/semrush-traffic.mjs`，要子报表或它报 query-dropped 时走 `scripts/semrush-trends.mjs`（**默认可见**：先走虚拟屏幕，检测不到才回退前台，见 <law-ref id="hidden-tabs-do-not-hydrate"/>） |
 ]]></group>
 
 <group name="收尾与自查"><![CDATA[

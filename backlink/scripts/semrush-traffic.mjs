@@ -13,6 +13,9 @@
  *
  * 2026-08-30 双证人化：失败路径退出前 captureScene 落现场，截图链路已实盘验证。
  *
+ * 要多个域名、子报表（国家、来源、主要页面…），或本命令报 query-dropped 时，用 semrush-trends.mjs：
+ * 它走分析列表的 lid，不靠 `?q=` 深链。
+ *
  * 用法：
  *   node semrush-traffic.mjs --domain canva.com
  *   node semrush-traffic.mjs --domain canva.com --out traffic.json --json

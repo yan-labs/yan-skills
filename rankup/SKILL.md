@@ -2,7 +2,7 @@
 name: rankup
 description: 独立开发：选词选品、建站、SEO/GEO、GSC/sitemap、变现、.rankup/接力；独立的 Google Trends 热度查询或对比（不建站也适用）。触发：/rankup、上线、继续。
 metadata:
-  version: "5.1.5"
+  version: "5.2.0"
 ---
 
 # Rankup
