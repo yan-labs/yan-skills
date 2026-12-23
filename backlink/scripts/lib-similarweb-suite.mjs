@@ -264,6 +264,9 @@ export function recordProblems(id, record) {
   return problems;
 }
 
+/** 落地页和关键词分根域名 / 子域名两种口径；同一目录换了口径，旧记录不能冒充新口径。 */
+export const scopeDiffers = (id, record, searchType) => Boolean(searchType && record && specOf(id).tab && (record.searchType ?? 'domain') !== searchType);
+
 /**
  * 付费/自然落地页是空的，但关键词表里同一渠道有词 —— 多半是加载途中的假空态。
  * 单独复采过一次仍为空才接受。
@@ -315,7 +318,7 @@ export async function collectDomain({
     let reloads = 0;
     let badSince = null;
     let scrolled = !scroll;
-    let emptySince = startedAt;
+    let emptySince = now();
     let last = null;
     while (now() - startedAt < timeoutMs) {
       const cap = await evalPage(js);
@@ -394,7 +397,7 @@ export async function collectDomain({
     const startedAt = now();
     await navigate(id, '28d');
     const saved = force ? null : readRecord(outDir, domain, id);
-    const resumable = saved && saved.ok !== true && saved.pagesCaptured?.length > 0 && saved.searchType === searchType;
+    const resumable = saved && saved.ok !== true && saved.pagesCaptured?.length > 0 && !scopeDiffers(id, saved, searchType);
     let got = await settle(id, { js, expectPage: resumable ? 'any' : 1, startedAt });
     const first = envelope(id, got, '28d');
     if (got.state === 'empty') {
@@ -452,7 +455,7 @@ export async function collectDomain({
 
   for (const id of reports) {
     const saved = readRecord(outDir, domain, id);
-    if (!force && saved && !recordProblems(id, saved).length && (saved.searchType ?? 'domain') === searchType) {
+    if (!force && saved && !recordProblems(id, saved).length && !scopeDiffers(id, saved, searchType)) {
       if (specOf(id).kind === 'landing' && saved.rows?.length) tables.landing = tablePrint(saved.rows);
       log(`${domain} ${id}: 已有完整结果，跳过`);
       continue;
@@ -469,13 +472,18 @@ export async function collectDomain({
 
 // ---------- 审计 ----------
 
-/** 只读磁盘，不开浏览器。`pass` 可直接当验收依据；warnings 是要写进结论的口径说明，不影响通过。 */
-export function auditSuite({ outDir, domains, reports = resolveReports() }) {
+/**
+ * 只读磁盘，不开浏览器。`pass` 可直接当验收依据；warnings 是要写进结论的口径说明，不影响通过。
+ * `runErrors` 是本次采集失败的报表：重采失败会留下旧文件，不标出来就会把旧数据当成新数据交出去。
+ */
+export function auditSuite({ outDir, domains, reports = resolveReports(), searchType = null, runErrors = {} }) {
   const sites = domains.map((domain) => {
     const records = Object.fromEntries(reports.map((id) => [id, readRecord(outDir, domain, id)]));
     const files = reports.map((id) => {
       const record = records[id];
       const problems = recordProblems(id, record);
+      if (scopeDiffers(id, record, searchType)) problems.push(`search-type-is-${record.searchType ?? 'domain'}`);
+      if (runErrors[domain]?.[id] && !problems.length) problems.push(`recollect-failed-old-file-kept: ${runErrors[domain][id]}`);
       return {
         report: id, pass: !problems.length, problems, empty: record?.noDataTextObserved === true, window: record?.windowActual ?? null,
         rows: record?.rows?.length ?? record?.geo?.rows?.length ?? record?.detail?.rows?.length ?? null,

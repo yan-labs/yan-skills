@@ -43,6 +43,9 @@ const log = (message) => console.error(`[suite ${new Date().toTimeString().slice
 if (typeof flags['out-dir'] !== 'string') fail(EXIT.usage, '缺 --out-dir。用法见 --help');
 const outDir = path.resolve(flags['out-dir']);
 const searchType = String(flags['search-type'] || 'domain');
+// 只审计且没指定口径时，不拿默认口径去否定已有文件。
+const auditScope = flags.audit && !flags['search-type'] ? null : searchType;
+const runErrors = {};
 if (!['domain', 'subdomain'].includes(searchType)) fail(EXIT.usage, '--search-type 只能是 domain 或 subdomain');
 let reports;
 try { reports = resolveReports(typeof flags.only === 'string' ? flags.only : null); } catch (error) { fail(EXIT.usage, error.message); }
@@ -60,7 +63,7 @@ const domains = [...new Set(entries.map(normalizeSuiteDomain))];
 if (!domains.length) fail(EXIT.usage, '没有域名。传 --domains、--domains-file，或对已有目录用 --audit');
 
 function finishWithAudit() {
-  const audit = auditSuite({ outDir, domains, reports });
+  const audit = auditSuite({ outDir, domains, reports, searchType: auditScope, runErrors });
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, 'audit.json'), `${JSON.stringify({ auditedAt: new Date().toISOString(), reports, ...audit }, null, 2)}\n`);
   console.log(flags.json ? JSON.stringify(audit, null, 2) : formatAudit(audit));
@@ -68,7 +71,7 @@ function finishWithAudit() {
 }
 
 if (flags.audit) process.exit(finishWithAudit());
-if (!flags.force && domains.every((domain) => hasRecords(outDir, domain)) && auditSuite({ outDir, domains, reports }).pass) {
+if (!flags.force && domains.every((domain) => hasRecords(outDir, domain)) && auditSuite({ outDir, domains, reports, searchType: auditScope, runErrors }).pass) {
   log('全部已有完整结果，没有要采的');
   process.exit(finishWithAudit());
 }
@@ -84,6 +87,8 @@ if (!flags['skip-quota']) {
   }
 }
 
+/** 登录过期与冻结/冷却是两个错误码，都不是重跑能解决的。 */
+const PANEL_LOCKED = new Set(['TOOLS_SHARE_BLOCKED', 'TOOLS_SHARE_DASHBOARD_AUTH_REQUIRED']);
 let exitCode = EXIT.ok;
 let launched;
 try {
@@ -95,16 +100,17 @@ try {
   const origin = `https://${TOOLS.similarweb.origin}`;
   for (const [index, domain] of domains.entries()) {
     log(`${index + 1}/${domains.length} ${domain}`);
-    await collectDomain({
+    const done = await collectDomain({
       domain, outDir, origin, reports, searchType, force: Boolean(flags.force), log, evalPage: launched.evalPage,
       goto: (url) => gotoInTool(launched.evalPage, url, 8, { allowRedirect: true }),
       ensureVisible: async () => { await launched.automationWindow?.ensureVisible('suite'); },
     });
+    runErrors[domain] = done.errors;
   }
 } catch (error) {
   const message = redactSecrets(error?.message || String(error));
   if (error instanceof PanelStop) exitCode = error.kind === 'quota' ? EXIT.quota : EXIT.blocked;
-  else if (error?.code === 'TOOLS_SHARE_BLOCKED') exitCode = EXIT.blocked;
+  else if (PANEL_LOCKED.has(error?.code)) exitCode = EXIT.blocked;
   else exitCode = /配额已经?耗尽|今日额度/.test(message) ? EXIT.quota : EXIT.incomplete;
   log(`已停：${message}`);
 } finally {

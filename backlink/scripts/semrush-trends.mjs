@@ -133,6 +133,9 @@ const CREATE_JS = (domain) => `(async () => {
   return JSON.stringify({ ok: false, error: '等不到新列表', lid: ${LID}, active: ${ACTIVE} });
 })()`;
 
+/** 登录过期与冻结/冷却是两个错误码，都不是重跑能解决的。 */
+const PANEL_LOCKED = new Set(['TOOLS_SHARE_BLOCKED', 'TOOLS_SHARE_DASHBOARD_AUTH_REQUIRED']);
+
 export class TrendsStop extends Error {
   constructor(kind, message) { super(message); this.kind = kind; }
 }
@@ -187,7 +190,8 @@ export async function collectTrends({
       await sleep(2_500);
     }
     write(`_timeout-${id}`, { domain, id, ...last });
-    throw new Error(`${Math.round(timeoutMs / 1000)} 秒内没读稳（现场 _timeout-${id}.json）`);
+    // 页头一直没有域名：多半是存下来的旧列表失效了，按目标不对处理，换新列表重试。
+    throw Object.assign(new Error(`${Math.round(timeoutMs / 1000)} 秒内没读稳（现场 _timeout-${id}.json）`), { wrongTarget: !last?.activeDomain });
   }
 
   async function collectOne(id) {
@@ -227,7 +231,7 @@ export async function collectTrends({
       }
       log(`${domain} ${id}: ${read(id).status === 'no-table' ? '没有数据表' : '完成'}`);
     } catch (error) {
-      if (error instanceof TrendsStop || error?.code === 'TOOLS_SHARE_BLOCKED') throw error;
+      if (error instanceof TrendsStop || PANEL_LOCKED.has(error?.code)) throw error;
       errors[id] = redactSecrets(error?.message || String(error));
       log(`${domain} ${id}: 失败 ${errors[id]}`);
     }
@@ -250,10 +254,12 @@ async function main() {
   const reports = typeof flags.reports === 'string' ? flags.reports.split(',').map((s) => s.trim()).filter(Boolean) : DEFAULT_TRENDS_REPORTS;
   if (reports.some((id) => !/^[a-z-]+$/.test(id))) fail(`报表名不对：${reports.join(',')}`);
 
+  // 重采失败会留下旧文件，要标出来，不能当成这次采到的。
+  const runErrors = {};
   const recordOf = (domain, id) => { try { return JSON.parse(readFileSync(path.join(outDir, domain, `${id}.json`), 'utf8')); } catch { return null; } };
   const results = () => domains.flatMap((domain) => reports.map((id) => {
     const record = recordOf(domain, id);
-    return { domain, report: id, status: record?.status ?? 'missing', rows: record?.tables?.[0]?.rows?.length ?? 0, visits: record?.summary?.visits, problems: trendsRecordProblems(id, record) };
+    return { domain, report: id, status: record?.status ?? 'missing', rows: record?.tables?.[0]?.rows?.length ?? 0, visits: record?.summary?.visits, problems: [...trendsRecordProblems(id, record), ...(runErrors[domain]?.[id] ? [`本次没采到：${runErrors[domain][id]}`] : [])] };
   }));
   let exitCode = EXIT.ok;
   let launched;
@@ -267,18 +273,20 @@ async function main() {
       for (const [index, domain] of domains.entries()) {
         log(`${index + 1}/${domains.length} ${domain}`);
         try {
-          await collectTrends({
+          const done = await collectTrends({
             domain, outDir, origin: `https://${TOOLS.semrush.origin}`, reports, log, force: Boolean(flags.force), topPagesMax: Number(flags['top-pages-max'] || 4),
             evalPage: launched.evalPage, goto: (url) => gotoInTool(launched.evalPage, url, 6, { allowRedirect: true }),
             ensureVisible: async () => { await launched.automationWindow?.ensureVisible('trends'); },
           });
+          runErrors[domain] = done.errors;
         } catch (error) {
-          if (error instanceof TrendsStop || error?.code === 'TOOLS_SHARE_BLOCKED') throw error;
+          if (error instanceof TrendsStop || PANEL_LOCKED.has(error?.code)) throw error;
+          runErrors[domain] = Object.fromEntries(reports.map((id) => [id, error.message]));
           log(`${domain}: 失败 ${error.message}`);
         }
       }
     } catch (error) {
-      exitCode = error?.kind === 'quota' ? EXIT.quota : error?.code === 'TOOLS_SHARE_BLOCKED' ? EXIT.blocked : EXIT.incomplete;
+      exitCode = error?.kind === 'quota' ? EXIT.quota : PANEL_LOCKED.has(error?.code) ? EXIT.blocked : EXIT.incomplete;
       log(`已停：${error?.message || error}`);
     } finally {
       try { await launched?.closeBrowserSession?.(); } catch (error) { log(`标签页没关成：${error.message}`); }

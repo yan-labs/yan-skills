@@ -24,9 +24,15 @@ test('三种表都能取数，千分位和小数逗号不混', () => {
 test('没人搜、没加载、停在上一个词、验证码，四种情况不混', () => {
   const parse = (c, query = 'слон') => parseWordstat(c, { query, mode: 'top' }).status;
   assert.equal(parse(cap('слон', 'top', { text: '«слон» 19.11.2026 – 18.12.2026: 0\nNo impression data. Please consider rephrasing the query.' })), 'no-data');
+  // 走势页没有历史数据时是另一句文案。
+  assert.equal(parseWordstat(cap('слон', 'dynamics', { text: 'No data for the selected period. Try changing the query or the period' }), { query: 'слон', mode: 'dynamics' }).status, 'no-data');
   assert.equal(parse(cap('слон', 'top', { text: 'Top queries' })), 'loading');
   assert.equal(parse({ ...cap('кот', 'top', { rows: [['5', 'кот']] }), url: buildWordstatUrl('слон', 'top', '225') }), 'loading');
   assert.equal(parse(cap('слон', 'top', { title: 'Are you not a robot?' })), 'blocked');
+  // 查的词里带 captcha 不是遇到了验证码。
+  assert.equal(parse(cap('solve captcha', 'top', { rows: [['5', 'recaptcha solver']] }), 'solve captcha'), 'ok');
+  assert.equal(parse(cap('solve captcha', 'top', { text: 'Top queries solve captcha' }), 'solve captcha'), 'loading');
+  assert.equal(parse({ ...cap('слон', 'top'), url: 'https://wordstat.yandex.ru/showcaptcha?x=1' }), 'blocked');
   assert.equal(parse({ ...cap('слон', 'top'), url: 'https://passport.yandex.ru/auth' }), 'blocked');
 });
 

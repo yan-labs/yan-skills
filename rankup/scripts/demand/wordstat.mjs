@@ -50,16 +50,19 @@ export const wordstatDecimal = (v) => { const s = String(v ?? '').replace(/[\s\u
  */
 export function parseWordstat(cap, { query, mode }) {
   const text = String(cap?.text || '');
-  if (/captcha|not a robot|не робот/i.test(`${cap?.url || ''} ${cap?.title || ''} ${text.slice(0, 1500)}`)) return { status: 'blocked', reason: 'captcha' };
-  if (/passport\.yandex\./i.test(cap?.url || '')) return { status: 'blocked', reason: 'login' };
+  let address;
+  try { address = new URL(cap.url); } catch { return { status: 'loading' }; }
+  // 查询词本身可能就是「solve captcha」：先把词从文字里去掉，并且有数据行就不是验证码页。
+  const words = query.replace(/["!+]/g, '').split(/\s+/).filter(Boolean);
+  const chrome = words.reduce((s, w) => s.replaceAll(w.toLowerCase(), ''), `${cap.title || ''} ${text.slice(0, 1500)}`.toLowerCase());
+  if (/captcha/i.test(address.pathname) || (!cap.rows?.length && /captcha|not a robot|не робот/.test(chrome))) return { status: 'blocked', reason: 'captcha' };
+  if (/^passport\.yandex\./i.test(address.hostname)) return { status: 'blocked', reason: 'login' };
   const norm = (s) => String(s).replace(/\s+/g, ' ').trim().toLowerCase();
-  let landed = null;
-  try { landed = new URL(cap.url).searchParams.get('query'); } catch { return { status: 'loading' }; }
-  if (norm(landed) !== norm(query)) return { status: 'loading' };
+  if (norm(address.searchParams.get('query')) !== norm(query)) return { status: 'loading' };
   const head = text.match(/«([^»]*)»[^:\n]*?(\d{2}\.\d{2}\.\d{4}\s*[–—-]\s*\d{2}\.\d{2}\.\d{4})[^:\n]*:\s*([\d,\s\u00a0\u202f]*\d)/);
   if (head && norm(head[1]) !== norm(query)) return { status: 'loading' };
   const base = { total: head ? wordstatInt(head[3]) : null, period: head ? head[2].replace(/\s*[–—-]\s*/, ' – ') : null, regionLabel: cap.region || null };
-  const emptyText = /No impression data|Нет данных о показах|ничего не найдено/i.test(text);
+  const emptyText = /No impression data|No data for the selected period|Нет данных|ничего не найдено/i.test(text);
   if (emptyText) return { status: 'no-data', ...base, total: 0, rows: [] };
   const cells = (cap.rows || []).filter((r) => r.length >= 2);
   let rows = [];

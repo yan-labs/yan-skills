@@ -105,6 +105,12 @@ test('整套跑完审计通过；再跑一遍不发一次请求；额度中断�
     assert.equal(audit.keywordPages, 6);
     assert.match(audit.detail[0].warnings.join(), /两个分母/);
 
+    // 换口径后旧的落地页和关键词不能算数；重采失败留下的旧文件也不能算这次采到的。
+    const other = auditSuite({ outDir: dir, domains: [D], searchType: 'subdomain' });
+    assert.equal(other.pass, false);
+    assert.equal(other.filesPassed, 3);
+    assert.equal(auditSuite({ outDir: dir, domains: [D], runErrors: { [D]: { channels: 'timeout' } } }).pass, false);
+
     const again = fakePanel();
     await run(dir, again);
     assert.equal(again.s.visits.length, 0);
