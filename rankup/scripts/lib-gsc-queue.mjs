@@ -674,7 +674,10 @@ export function verifyWorkerToken(env = process.env) {
 
 /** 异常收场（被杀、超时、崩溃）后兜底关掉 worker 开的浏览器会话；会话本来就不在也无所谓。 */
 function closeBrowserSession(name) {
-  try { execFileSync("opencli", ["browser", "--session", name, "--window", "dedicated", "close"], { stdio: "ignore", timeout: 20_000 }) } catch { /* 会话已关或没有 opencli */ }
+  const options = { stdio: "ignore", timeout: 20_000, env: { ...process.env, OPENCLI_GROUP: name } } // worker 用会话名当任务组名
+  for (const args of [["--session", name, "--window", "dedicated", "close"], ["group", "close", name]]) {
+    try { execFileSync("opencli", ["browser", ...args], options) } catch { /* 会话已关或没有 opencli */ }
+  }
 }
 
 /** 默认驱动：起一个子进程跑 `gsc-request-indexing.mjs`（worker 模式），读它写的状态文件当结果。 */

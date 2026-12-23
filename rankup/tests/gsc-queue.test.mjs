@@ -768,6 +768,32 @@ test("登录中断只记已成功的请求，连续失败仍留在待办，恢�
   assert.deepEqual((await drain({ ...opts, runDriver: fakeDriver({ calls: [] }) })).requested, [u(2)])
 })
 
+test("worker 先建任务组再开页并在结束时关组；窗口不可见时停下，不消耗 URL 的重试次数", async () => {
+  const dir = fresh()
+  const bin = join(dir, "bin"), calls = join(dir, "calls.jsonl")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "opencli"), `#!/usr/bin/env node
+const args = process.argv.slice(2)
+require("node:fs").appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, group: process.env.OPENCLI_GROUP }) + "\\n")
+if (args.includes("click")) {
+  console.log('{"ok":false,"error":{"message":"Native input requires a visible browser page; input was not dispatched."}}')
+  process.exit(1)
+}
+console.log('{"ok":true,"data":"OK"}')
+`, { mode: 0o755 })
+  await seed(dir, [{ url: u(1) }, { url: u(2) }], { now: Date.now() })
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GSC_QUEUE_DIR: dir, GSC_QUEUE_TMP: join(dir, "tmp"), GSC_QUEUE_NO_INSPECT: "1" }
+  delete env.OPENCLI_GROUP
+  spawnSync(process.execPath, [join(SCRIPTS, "gsc-queue.mjs"), "drain"], { env, cwd: dir, encoding: "utf8" })
+  const seen = readFileSync(calls, "utf8").trim().split("\n").map(l => JSON.parse(l))
+  const group = seen[0].args[3]
+  assert.deepEqual(seen[0].args, ["browser", "group", "open", group])
+  assert.deepEqual(seen.at(-1).args, ["browser", "group", "close", group])
+  assert.ok(seen.slice(1).every(c => c.group === group), "建组后的每条命令都要带任务组")
+  const st = loadState(dir)
+  assert.deepEqual([1, 2].map(i => [st.entries[u(i)].status, st.entries[u(i)].attempts]), [["pending", 0], ["pending", 0]])
+})
+
 test("launchd 每刻钟运行，日志路径独立，日常任务只输出汇总", async () => {
   const dir = fresh()
   const agent = launchAgent(["example.com"], dir)

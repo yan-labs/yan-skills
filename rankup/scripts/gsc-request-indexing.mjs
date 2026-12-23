@@ -433,6 +433,18 @@ function cli(action, { timeout = 60000 } = {}) {
 function evalJs(js) { return unwrapOpencliEval(cli(`eval ${shq(`(()=>{${js}})()`)}`)) }
 function open(url) { cli(`open ${shq(url)}`) }
 function typeInto(target, text) { cli(`type --nth 0 ${shq(target)} ${shq(text)}`) }
+/** 2026-12-23：OpenCLI 扩展 1.7.4 起，dedicated 窗口必须先建任务组，否则报 group_required。 */
+function openTaskGroup() {
+  try {
+    execSync(`opencli browser group open ${shq(session)}`, { timeout: 60000, stdio: "pipe" })
+    process.env.OPENCLI_GROUP = session
+  } catch { throw new SessionUnavailable("无法为 GSC 任务打开浏览器窗口") }
+}
+function closeTaskGroup() {
+  if (process.env.OPENCLI_GROUP !== session) return
+  try { cli("close") } catch { /* 会话已关 */ }
+  try { execSync(`opencli browser group close ${shq(session)}`, { timeout: 20000, stdio: "pipe" }) } catch { /* 组已关 */ }
+}
 function pressKey(k) { cli(`keys ${shq(k)}`) }
 function clickTarget(target) { cli(`click ${shq(target)}`) }
 function waitSelector(sel, timeoutMs) { cli(`wait selector ${shq(sel)} --timeout ${timeoutMs}`, { timeout: timeoutMs + 15000 }) }
@@ -831,6 +843,7 @@ async function main() {
     )
   }
 
+  openTaskGroup()
   const baseUrl = `https://search.google.com/search-console?resource_id=${encodeURIComponent(property)}&hl=${lang === "en" ? "en" : "zh-CN"}`
 
   for (let i = 0; i < todo.length; i++) {
@@ -948,6 +961,8 @@ async function main() {
       persist()
     } catch (e) {
       if (e instanceof SessionUnavailable || e instanceof ResourceMismatch) throw e
+      // 窗口被遮挡是整机状态，不是这条 URL 的错：保留待办，下次重试，不消耗它的重试次数。
+      if (e.message.includes("requires a visible browser page")) throw new SessionUnavailable("浏览器窗口不可见")
       if (e instanceof InspectionMismatch) {
         results.push({ url, status: "url-mismatch" })
         state.urls[url] = { status: "url-mismatch", checkedAt: new Date().toISOString() }
@@ -1007,6 +1022,6 @@ if (await invokedAsScript()) {
     console.error(e.message)
     process.exitCode = e instanceof ResourceMismatch ? 4 : 3
   } finally {
-    if (worker && !keepSession) { try { cli("close") } catch { /* 会话已关 */ } }
+    if (worker && !keepSession) closeTaskGroup()
   }
 }
