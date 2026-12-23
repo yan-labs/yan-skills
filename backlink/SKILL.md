@@ -5,7 +5,7 @@ description: Use for backlink work - finding, qualifying, submitting, analyzing 
 
 共享工具地址示例使用 `proxy.example.com` 占位；运行前在本机环境设置 `TOOLS_SHARE_DOMAIN` 为实际服务域名，backlink 脚本也可写入本机 `backlink/.env`。
 
-<skill name="backlink" version="3.3.1" body-format="xml">
+<skill name="backlink" version="3.4.0" body-format="xml">
 
 <why-xml>
 The frontmatter above stays YAML because the Skill loader reads it for
@@ -174,7 +174,20 @@ node scripts/footprint-discover.mjs --keyword "browser games" --preset submit \
 ]]></cmd>
 </footprint>
 <recon>
-Use `competitor-snapshot.mjs` to collect seven reports for one domain.
+**完整画像（一个或一批网站）用这三条，都能断点续跑，同一条命令重跑只补缺的。**
+不要再临时写采集脚本。判据、口径和首次使用注意见
+<ref file="references/data-source-operations.md"/> 的「整站采集」。
+<cmd><![CDATA[
+# Similarweb 每站 9 份：总览、渠道、国家、落地页×3、关键词×3（全部分页），跑完自动审计
+node scripts/similarweb-suite.mjs --domains rival.com,other.com --out-dir <dir>
+node scripts/similarweb-suite.mjs --audit --out-dir <dir>      # 只验收，不开浏览器
+# Semrush 总访问量口径的子报表：总览、来源与目标、国家、主要页面、自然词、付费词
+node scripts/semrush-trends.mjs --domains rival.com,other.com --out-dir <dir>
+# 自然搜索竞争对手
+node scripts/semrush-report.mjs --report organic-competitors --domain rival.com --db us --all-pages
+]]></cmd>
+
+For a quick summary instead, use `competitor-snapshot.mjs` to collect seven reports for one domain.
 It runs Similarweb performance, channels, audience geography and site keywords,
 then Semrush organic overview, top pages and backlinks overview. It checks
 browser and quota pressure for each provider and runs reports one at a time
@@ -197,6 +210,7 @@ Exit code 1 means failure, including a confirmed scope mismatch for a single
 report or a snapshot with failures and no usable reports.
 
 For standalone Semrush organic-overview, organic-positions, organic-pages,
+organic-competitors,
 keyword-magic and keyword-overview, pass `--db` explicitly. Semrush uses the
 fixed `semrush-nav` session and reuses it across sequential commands. Similarweb
 uses its own fixed session. Follow <law-ref id="one-session-one-tab"/> and

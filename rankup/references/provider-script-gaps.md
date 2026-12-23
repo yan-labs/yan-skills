@@ -8,9 +8,10 @@
 |---|---|---|
 | `semrush-overview.mjs` | 域名概览整页 23 区块（含 AI 可见度、国家分布、外链） | 不传 `--db` 默认全球，但自然搜索/广告区块跟账号国家走，全球请求须配 `--organic-db` 钉住 |
 | `semrush-batch.mjs` | 域名概览批量流量卡片 | 无全球选项，`organicTraffic` 恒为单国库 |
-| `semrush-report.mjs` | organic-overview / positions / pages / backlinks-list / backlinks-overview / keyword-overview / keyword-magic / referring-domains | `keyword-magic` 按 DOM 列名取值并靠 `captureStable()` 过渐进水合（约 201 页上限） |
+| `semrush-report.mjs` | organic-overview / positions / pages / competitors / backlinks-list / backlinks-overview / keyword-overview / keyword-magic / referring-domains | `keyword-magic` 按 DOM 列名取值并靠 `captureStable()` 过渐进水合（约 201 页上限） |
 | `semrush-keyword.mjs` | 关键词概览 | 唯一给 `globalVolume`；bulk 模式丢 `globalVolume`/`byCountry`；`byCountry` 仅 Top-N 不可求和 |
-| `semrush-traffic.mjs` | .Trends 流量分析总览 | 给总访问量（可与 Similarweb 互校） |
+| `semrush-traffic.mjs` / `semrush-trends.mjs` | .Trends 总览；后者加来源与目标、国家、主要页面、自然词、付费词等子报表，批量可续跑 | 给总访问量（可与 Similarweb 互校）；图表型路由没有数据表，数字在 `text` |
+| `similarweb-suite.mjs` | 每站 9 份：总览、渠道、国家、落地页×3、关键词×3 全分页 | 总览访问量与渠道合计是两个分母；国家分布可能是 6 个月窗口 |
 | `similarweb-query.mjs` / `similarweb-batch.mjs` | performance / channels / similar-sites / audience-geo / site-keywords | `audience-geo` 仅抓地理标签；`noDataTextObserved` 是页面原文事实，非判决 |
 | `similarweb-keywords.mjs` | Keyword Generator（phraseMatch / relatedKeywords / trending / questions） | 按 `.swReactTable-column` DOM 列读防空值错位，按列名映射，当前仅读首页 100 行并标 `[partial]` |
 | `payment-referrers.mjs similarweb` | 支付网关引荐域名 | 绑定支付场景，份额未配对时如实留空 |

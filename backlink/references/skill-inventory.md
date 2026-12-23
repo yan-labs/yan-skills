@@ -46,7 +46,7 @@ backlink/
 │   │                               window on the main screen. See references/authorized-data-sources.md
 │   ├── lib-tools-share.mjs         ★ the ONE panel launcher
 │   ├── tools-share-open.mjs        launch a tool by name; --goto for a deep link
-│   ├── tools-share-node.mjs        `list` a tool's nodes (read-only) or `probe` them one by
+│   ├── tools-share-node.mjs        `list` a tool's nodes, read today's `quota` (both read-only) or `probe` them one by
 │   │                               one — each node is a DIFFERENT shared account, so a node
 │   │                               capped on its daily report quota is fixed by switching node,
 │   │                               not by retrying
@@ -98,6 +98,12 @@ backlink/
 │   │                               Column-major DOM table; parsing lives in lib-similarweb.mjs.
 │   │                               Same scope-mismatch/ok-unverified/--accept-window-fallback
 │   │                               contract as similarweb-query.mjs, per seed
+│   ├── similarweb-suite.mjs        full site profile — 9 reports per domain (overview, channels,
+│   │                               countries, landing pages ×3, keywords ×3 with every page),
+│   │                               N domains, resumable, stops on quota (exit 4), audits itself;
+│   │                               `--audit` re-checks a directory without a browser
+│   ├── lib-similarweb-suite.mjs    the suite's done/empty/quota criteria, collection loop and
+│   │                               audit; browser actions are injected, so it is tested offline
 │   ├── similarweb-batch.mjs        bulk traffic screen — one login, N domains, resumable;
 │   │                               emits evidence rows (value+stopReason+screenshot), no verdicts;
 │   │                               a confirmed window mismatch marks only that row
@@ -242,6 +248,10 @@ backlink/
 │   │                               remedies — not hydrated vs never had a table — and
 │   │                               only the first is worth re-reading.
 │   │                               See <law-ref id="hidden-tabs-do-not-hydrate"/>
+│   ├── semrush-trends.mjs          .Trends sub-reports for N domains (overview, sources,
+│   │                               countries, top pages, organic, paid …), resumable. Creates an
+│   │                               analysis list and follows its `lid` instead of the `?q=` deep
+│   │                               link; refuses a page whose header shows another domain
 │   ├── traffic-crosscheck.mjs      offline: eats one semrush-traffic.mjs JSON and one
 │   │                               similarweb-query.mjs JSON and reports the DIFFERENCES
 │   │                               between them — never an agree/diverge/conflict verdict,

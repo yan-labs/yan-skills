@@ -90,6 +90,7 @@
           "organic-overview",
           "organic-positions",
           "organic-pages",
+          "organic-competitors",
           "backlinks-overview",
           "backlinks-list",
           "referring-domains",
@@ -2177,15 +2178,15 @@
         "reports": [
           "performance",
           "channels",
-          "similar-sites"
+          "similar-sites",
+          "audience-geo",
+          "landing-pages",
+          "site-keywords"
         ],
         "partial": [
           "referrals via payment-referrers.mjs, welded to the payment-gateway scenario and unable to pair share percentages"
         ],
         "gapsRanked": [
-          "Keyword Generator seed expansion, the entry point of the whole keyword pipeline",
-          "Audience country distribution, needed before any cross-panel comparison",
-          "Website Search keyword table with top-5 share",
           "Search Competitors keyword-level market share",
           "generalise the referrals scraper out of payment-referrers.mjs"
         ],
@@ -2194,7 +2195,7 @@
           "Rank Tracker (11 pages, needs a project and GSC already tracks rankings)",
           "the five separate products, which are outside this subscription"
         ],
-        "gapNote": "similar-sites returns body text only; performance is the sole report with structured metrics."
+        "gapNote": "similarweb-suite.mjs collects performance, channels, audience-geo, landing pages and keywords for a batch of domains; seed expansion is similarweb-keywords.mjs."
       },
       "modules": [
         {

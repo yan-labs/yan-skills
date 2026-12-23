@@ -2358,7 +2358,7 @@ export function deriveKeywordRows(cells) {
 export function deriveSimilarSitesRows(cells) {
   const headers = (cells?.headers ?? []).map(normalizeHeader);
   const site = headers.findIndex((label) => /^(?:网站|域|域名|类似的网站|相似网站|Websites?|Sites?|Domain)$/i.test(label));
-  const similarity = headers.findIndex((label) => /^(?:相似度|Similarity(?: Score)?)$/i.test(label));
+  const similarity = headers.findIndex((label) => /^(?:相似度|关联性|Similarity(?: Score)?)$/i.test(label));
   if (site < 0 || similarity < 0) return { rows: [] };
 
   const rows = [];

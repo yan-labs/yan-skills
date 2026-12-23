@@ -12,10 +12,10 @@
  * 特化版，输出字段更规整。域名那六个数字用它，其余四张用这个。
  *
  * **`--db` 决定的是一个国家库；organic-overview / organic-positions / organic-pages /
- * keyword-magic / keyword-overview 这五张报表都没有全球选项，且省略 `--db` 时落地的
+ * organic-competitors / keyword-magic / keyword-overview 这六张报表都没有全球选项，且省略 `--db` 时落地的
  * 国家不可预测**（2026-09-13 实测：同一账号连续访问，先落 us，再落 jp，再落 kr——
  * 账号状态是共享的，会被并发的其它操作悄悄改写，不是"退回某个固定默认库"）。
- * **所以这五张报表现在强制要求显式 `--db`，不传直接报错退出**，不再只是打印警告。
+ * **所以这六张报表现在强制要求显式 `--db`，不传直接报错退出**，不再只是打印警告。
  * backlinks-list / referring-domains / backlinks-overview 三张不分国家，不受此限制。
  * 输出里带 `scope`（等于请求的 `db`）与 `scopeEvidence`（读回页面地区选择器的实际选中项，
  * 复用 lib-semrush-overview.mjs 的 `judgeScope`/`SCOPE_PROBE_JS`）——读不出或和请求不一致
@@ -25,8 +25,12 @@
  *   node semrush-report.mjs --report organic-overview  --domain example.com --db us
  *   node semrush-report.mjs --report organic-positions --domain example.com --db us
  *   node semrush-report.mjs --report organic-pages     --domain example.com --db us
+ *   node semrush-report.mjs --report organic-competitors --domain example.com --db us [--all-pages]
  *   node semrush-report.mjs --report backlinks-overview --domain example.com
  *   node semrush-report.mjs --self-test
+ *
+ * 域名报表默认按根域名统计，`api.example.com` 会被面板并回 `example.com` 且页面不提示；
+ * 要子域名自己的数字加 `--search-type subdomain`。
  *
  * 默认输出摘要及完整 JSON 证据路径；--format full 输出完整 JSON。
  * 退出码：0 有数据，2 确认空态，1 失败。
@@ -116,6 +120,9 @@ const ARIA_GRID_CELLS = `(() => {
 /** 旧名字，保持向后兼容——不要删，可能还有外部脚本/笔记引用它。 */
 const KEYWORD_MAGIC_CELLS = ARIA_GRID_CELLS;
 
+/** 竞争对手表的数据行：域名一格，紧跟竞争程度百分比。 */
+const COMPETITOR_ROW = /(?<=\n)[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]+\n(?:<\s*)?[\d.]+%(?=\n)/iu;
+
 const REPORTS = {
   'organic-overview': {
     needs: 'domain',
@@ -148,6 +155,21 @@ const REPORTS = {
     ready: (t, target) => new RegExp(`${escapeRe(target)}/`).test(t) || /未找到结果|No results|没有数据/.test(t),
     parse: parsePages,
     paginated: true,
+  },
+  /**
+   * 自然搜索竞争对手。一页 100 行，表头合计是跨页总量。
+   * 记录行按「域名 → 竞争程度百分比」相邻两格认：同一页的竞争图谱图例也是一串裸域名，
+   * 只认域名会把图例算成漏解析的行。
+   */
+  'organic-competitors': {
+    needs: 'domain',
+    path: (t, db) => `/analytics/organic/competitors/?searchType=domain&q=${encodeURIComponent(t)}${db ? `&db=${db}` : ''}`,
+    ready: (t) => COMPETITOR_ROW.test(t) || /未找到结果|未找到任何数据|No results|没有数据/.test(t),
+    cells: ARIA_GRID_CELLS,
+    parse: parseCompetitors,
+    paginated: true,
+    countRecords: (text) => (text.match(new RegExp(COMPETITOR_ROW.source, 'giu')) || []).length,
+    crossPageTotal: true,
   },
   'backlinks-list': {
     needs: 'domain',
@@ -275,6 +297,13 @@ const db = String(flags.db || '').trim().toLowerCase();
 // REPORTS 表本身脱节。
 const needsCountryDb = Boolean(spec && spec.path.length >= 2);
 const scope = needsCountryDb ? db : null;
+// 默认按根域名取数：请求 api.example.com 会被面板并回 example.com，数字是根域名的，页面不提示。
+// 要子域名自己的数字必须传 --search-type subdomain。
+const searchType = String(flags['search-type'] || 'domain').trim().toLowerCase();
+if (!['domain', 'subdomain'].includes(searchType)) {
+  console.error('--search-type must be domain or subdomain');
+  process.exit(1);
+}
 // 失败现场的落点（census + 截图成对）。默认贴着 --out，没有 --out 进 .backlink/。
 const evidenceDir = typeof flags['evidence-dir'] === 'string'
   ? flags['evidence-dir']
@@ -574,7 +603,7 @@ const TRANSIENT = /出错了|我们已经发现了问题|请稍后重试|Somethi
  * `diagnoseUnrendered`——`!loaded.capture` 时必须现场再读一次 body，不能指望
  * `loaded.capture` 里已经有它。
  */
-const QUOTA_BLOCKED = /已达到每日报告限额|Daily report limit reached/i;
+const QUOTA_BLOCKED = /已达到每日报告限额|已达到每日\s*Semrush\s*限额|Daily report limit reached/i;
 
 /**
  * 表体区探针。**判据必须绑在「表体区」上，不是整页**——见
@@ -1330,14 +1359,43 @@ function parseKeywordOverview(lines) {
  * （整张报告变成 report_failed，看起来像数据源的问题）；下游读 `rowsVisible` 想拿个数，
  * 拿到的是数组。**字段名和内容必须对得上**，否则错在别处才被发现。
  */
+/**
+ * 竞争对手表。走 ARIA grid 单元格按列名取值；列名认不出时该字段为 null 并进 missingColumns。
+ * 没有 grid（cells 为 null）说明表还没挂出来，返回空行，由 makeReportFingerprint 决定继续等。
+ */
+function parseCompetitors(lines, cells) {
+  const at = lines.findIndex((line) => /^(?:自然搜索竞争对手|Organic Competitors)$/i.test(line));
+  const total = at >= 0 && /^[\d,]+$/.test(lines[at + 1] || '') ? Number(lines[at + 1].replace(/,/g, '')) : null;
+  if (!cells?.headers?.length) return { rows: [], totalCompetitors: total, missingColumns: [] };
+  const wanted = {
+    domain: /^(?:域名|Domain)$/i, competitionLevel: /^(?:竞争程度|Com\. Level|Competition Level)$/i,
+    commonKeywords: /^(?:通用关键词|Common Keywords)$/i, organicKeywords: /^(?:SE 关键词|SE Keywords)$/i,
+    traffic: /^(?:流量|Traffic)$/i, trafficCost: /^(?:成本|流量成本|Costs?(?: \(USD\))?)$/i,
+    paidKeywords: /^(?:付费关键词|Paid Keywords)$/i,
+  };
+  const headers = cells.headers.map((h) => h.replace(/\s+/g, ' ').trim());
+  const index = Object.fromEntries(Object.entries(wanted).map(([key, re]) => [key, headers.findIndex((h) => re.test(h))]));
+  const cell = (row, key) => (index[key] < 0 ? null : String(row[index[key]] ?? '').replace(/\s+/g, ' ').trim());
+  // 空表也有一行，内容是「未找到任何数据」；没有点号的不是域名。
+  const rows = cells.rows.filter((row) => cell(row, 'domain')?.includes('.')).map((row) => ({
+    domain: cell(row, 'domain').split(' ')[0].toLowerCase(),
+    competitionLevel: cell(row, 'competitionLevel'),
+    ...Object.fromEntries(['commonKeywords', 'organicKeywords', 'traffic', 'trafficCost', 'paidKeywords']
+      .map((key) => [key, index[key] < 0 ? null : parseCompact(cell(row, key).replace(/^(?:US)?\$/, ''))])),
+  }));
+  return { rows, totalCompetitors: total, missingColumns: Object.keys(index).filter((key) => index[key] < 0) };
+}
+
 function parsePages(lines) {
   const rows = [];
   for (let i = 0; i < lines.length; i++) {
     if (!DEFAULT_RECORD_LINE(lines[i])) continue;
     const fields = [];
-    for (const cell of lines.slice(i + 1, i + 10)) {
+    for (const cell of lines.slice(i + 1, i + 13)) {
       if (DEFAULT_RECORD_LINE(cell)) break;
       if (/^(?:Generate SEO Brief|生成 SEO 概要)$/i.test(cell)) continue;
+      if (fields.length === 0 && /^(?:New|Lost|新增|丢失|已丢失)$/i.test(cell)) continue;
+      if (fields.length === 2 && /^[↑↓]$/.test(cell)) continue;
       fields.push(cell);
       if (fields.length === 8) break;
     }
@@ -1372,8 +1430,10 @@ const DEFAULT_RECORD_LINE = (line) => /^https?:\/\//i.test(line) || /^[a-z0-9-]+
 
 function reportCoverage(report, bodyTexts, parsedRows, spec = {}) {
   const isRecordLine = spec.recordLine || DEFAULT_RECORD_LINE;
-  const rawRecordCount = bodyTexts.reduce((sum, text) => sum + String(text).split(/\n+/)
-    .map((line) => line.trim()).filter(isRecordLine).length, 0);
+  const rawRecordCount = bodyTexts.reduce((sum, text) => {
+    const lines = String(text).split(/\n+/).map((line) => line.trim());
+    return sum + (spec.countRecords ? spec.countRecords(`\n${lines.join('\n')}\n`) : lines.filter(isRecordLine).length);
+  }, 0);
   const first = String(bodyTexts[0] || '');
   // headline 始终尝试解析——即使是 crossPageTotal 报告也要把页面自报的数字亮出来，
   // 不然「零静默截断」的保证少了一个可比对的锚点。crossPageTotal 只管下面
@@ -1562,9 +1622,24 @@ if (flags['self-test']) {
   }
   const parsed = parsePages([
     'URL', '流量', '流量变化', '流量 (%)', '关键词', '大型语言模型提示', '引荐域名', '主要关键词', '意图', 'Sortable',
-    'example.com/page-a', '生成 SEO 概要', '12', '+3', '40', '8', '0', '2', 'alpha', 'I',
+    'example.com/page-a', '生成 SEO 概要', '新增', '12', '+3', '↑', '40', '8', '0', '2', 'alpha', 'I',
     'example.com/page-b', 'Generate SEO Brief', '5', '-1', '20', '3', '0', '1', 'beta', 'C',
   ]);
+  const rivalCells = {
+    headers: ['域名', '竞争程度', '通用关键词', 'SE 关键词', '流量', '成本', '付费关键词'],
+    // 第二行是西里尔字母域名：只认 a-z 会把它算成漏解析。
+    rows: [['rival-a.example.com', '15%', '4', '152', '1.4K', '0', '0'], ['пример.рф', '9%', '1', '3', '不可用', '10', '0']],
+  };
+  const rivalText = ['流量', '1.1K', '5.6%', '竞争排名图谱', 'rival-a.example.com', 'пример.рф', '0', '自然搜索竞争对手', '368',
+    ...rivalCells.headers, 'Sortable', ...rivalCells.rows.flat()];
+  const rivals = parseCompetitors(rivalText, rivalCells);
+  if (rivals.totalCompetitors !== 368 || rivals.rows.length !== 2 || rivals.rows[0].traffic !== 1400
+    || rivals.rows[1].traffic !== null || rivals.rows[0].paidKeywords !== 0 || rivals.missingColumns.length) {
+    throw new Error(`parseCompetitors self-test failed: ${JSON.stringify(rivals)}`);
+  }
+  if (parseCompetitors([], { headers: rivalCells.headers, rows: [['未找到任何数据']] }).rows.length !== 0) throw new Error('空表提示被当成了竞争对手');
+  const rivalCoverage = reportCoverage('organic-competitors', [rivalText.join('\n')], 2, REPORTS['organic-competitors']);
+  if (!rivalCoverage.parserAligned) throw new Error(`organic-competitors 把图例算进了数据行: ${JSON.stringify(rivalCoverage)}`);
   const [pageA, pageB] = parsed.rows;
   if (pageA?.traffic !== 12 || pageA.trafficChange !== 3 || pageA.trafficPercent !== '40'
       || pageA.keywords !== 8 || pageA.topKeyword !== 'alpha' || pageA.intent !== 'I'
@@ -1879,7 +1954,10 @@ try {
   const tool = launched = await ensureTool();
   const reportPath = name === 'organic-pages' ? `/analytics/toppages/?searchType=domain&q=${encodeURIComponent(target)}&db=${db}` : spec.path(target, db);
   const dateSuffix = typeof flags.date === 'string' && /^\d{6}(\d{2})?$/.test(flags.date) ? `&date=${flags.date.slice(0,6)}` : '';
-  const url = `${APP_ORIGIN}${reportPath}${dateSuffix}`;
+  const url = `${APP_ORIGIN}${reportPath}${dateSuffix}`.replace('searchType=domain', `searchType=${searchType}`);
+  if (spec.needs === 'domain' && searchType === 'domain' && target.split('.').length > 2) {
+    console.error(`[scope] ${target} 看起来是子域名，默认口径会并回根域名；要子域名自己的数字加 --search-type subdomain。`);
+  }
   // **分段滚动，默认关闭。**
   //
   // 为什么默认关：2026-08-29 实测这几条路由 `body.scrollHeight === window.innerHeight`
@@ -2099,6 +2177,7 @@ try {
     db: db || null,
     scope,
     scopeEvidence,
+    searchType: spec.needs === 'domain' ? searchType : null,
     status: empty ? 'empty' : status,
     dateRequested: dateSuffix ? flags.date : null,
     dateActual: cap.bodyText.match(/(?:^|\n)\s*(?:日期|Date)\s*[:：]\s*\n([^\n]+)/i)?.[1]?.trim() ?? null,
@@ -2165,7 +2244,7 @@ try {
   } catch {
     output.warnings = ['session_close_unverified'];
   } finally {
-    await launched?.releaseBrowserLocks();
+    await launched?.releaseBrowserLocks?.();
   }
 }
 

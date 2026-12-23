@@ -116,6 +116,7 @@ const GAP_PHRASES = {
   'organic-overview': [/organic overview/i, /自然(搜索)?概览/],
   'organic-positions': [/organic positions/i, /organic rankings/i, /自然排名/],
   'organic-pages': [/organic pages/i, /top pages/i, /主要页面/],
+  'organic-competitors': [/organic competitors/i],
   'backlinks-list': [/backlinks? list/i, /backlink analytics/i, /反链明细/],
   'backlinks-overview': [/backlinks? overview/i, /反链概览/],
   'referring-domains': [/referring domains?/i, /引荐域名/],

@@ -10,7 +10,10 @@
  * 用法：
  *   node scripts/tools-share-node.mjs list --tool semrush|similarweb [--session <名>] [--window bg|fg] [--wait N]
  *   node scripts/tools-share-node.mjs probe --tool semrush|similarweb [--nodes 1,2,3] [--all] [--session <名>] [--window bg|fg] [--wait N] [--timeout N]
+ *   node scripts/tools-share-node.mjs quota --tool semrush|similarweb
  *   node scripts/tools-share-node.mjs --self-test
+ *
+ * quota —— 只读面板首页上该工具卡片的「API 今日配额 N%」（已用百分比），不点「打开」、不耗配额。
  *
  * list  —— 只读节点下拉里有哪些节点、各自的「倍率」和标签文案，**不点「打开」**，
  *          不消耗任何节点的配额。probe 不传 --nodes 时会先内部跑一遍这个来发现节点号，
@@ -204,6 +207,30 @@ async function readNodeOptionTexts(evalPage, tool) {
   return opts.texts || [];
 }
 
+/**
+ * 面板首页文本 → 指定工具卡片的已用百分比；认不出返回 null。
+ * 每张卡片的顺序是「API 今日配额 N% → 选择节点 → 节点文案」，所以用节点文案认工具，不靠卡片先后。
+ */
+export function parsePanelQuota(text, label) {
+  for (const m of String(text || '').matchAll(/API\s*今日配额\s*(\d+)\s*%\s*选择节点\s*(节点\s*\d+.{0,60}?)(?=选择语言|打开|$)/gu)) {
+    if (label.test(m[2])) return Number(m[1]);
+  }
+  return null;
+}
+
+async function runQuota({ session, toolKey, window: windowMode, wait, dashboardUrl }) {
+  const env = { OPENCLI_WINDOW: windowMode };
+  const locks = await acquireToolsShareBrowserLocks(session, toolKey);
+  try {
+    const evalPage = await ensurePanelRendered({ session, env, dashboardUrl, wait });
+    const { text } = await evalPage(`(() => JSON.stringify({ text: document.body.innerText.replace(/\\s+/g, ' ') }))()`);
+    return { tool: TOOLS[toolKey].name, usedPercent: parsePanelQuota(text, TOOLS[toolKey].label), checkedAt: new Date().toISOString() };
+  } finally {
+    await closeSession(session);
+    await locks.release();
+  }
+}
+
 async function runList({ session, toolKey, window: windowMode, wait, dashboardUrl }) {
   const tool = TOOLS[toolKey];
   if (!tool) throw new Error(`tool must be one of: ${Object.keys(TOOLS).join(', ')}`);
@@ -333,8 +360,8 @@ const sub = argv[0] && !argv[0].startsWith('--') ? argv[0] : null;
 const flags = parseFlags(sub ? argv.slice(1) : argv);
 showHelpIfRequested(flags, import.meta.url);
 
-if (sub !== 'list' && sub !== 'probe') {
-  throw new Error('Usage: tools-share-node.mjs list|probe --tool semrush|similarweb [...]. See --help.');
+if (!['list', 'probe', 'quota'].includes(sub)) {
+  throw new Error('Usage: tools-share-node.mjs list|probe|quota --tool semrush|similarweb [...]. See --help.');
 }
 
 const toolKey = String(flags.tool || '').toLowerCase();
@@ -347,7 +374,11 @@ const wait = Number(flags.wait || 7);
 const dashboardUrl = process.env.TOOLS_SHARE_DASHBOARD_URL || DEFAULT_DASHBOARD;
 
 try {
-  if (sub === 'list') {
+  if (sub === 'quota') {
+    const result = await runQuota({ session, toolKey, window: windowMode, wait, dashboardUrl });
+    printJson(result);
+    if (result.usedPercent === null) process.exitCode = 1;
+  } else if (sub === 'list') {
     const result = await runList({ session, toolKey, window: windowMode, wait, dashboardUrl });
     printJson({
       tool: result.tool,
@@ -388,6 +419,12 @@ function runSelfTest() {
   assertEqual('parseNodeOption no bookmark', parseNodeOption('节点10 倍率 X 2 GURU'), { node: 10, multiplier: 2, label: 'GURU' });
   assertEqual('parseNodeOption unparseable', parseNodeOption('这不是节点文案'), null);
   assertEqual('parseNodeOption empty', parseNodeOption(''), null);
+
+  // 两张卡片的配额不能串：按节点文案认工具；读不出是 null，不是 0。
+  const panel = '剩余天数 59 天 API 今日配额 37% 选择节点 节点5 倍率 X 1 🔖 PRO 全球版 选择语言 简体中文 打开 API 今日配额 4% 选择节点 节点5 倍率 X 1 🔖 GURU 地区数据库 选择语言 中文 打开';
+  assertEqual('parsePanelQuota similarweb', parsePanelQuota(panel, TOOLS.similarweb.label), 37);
+  assertEqual('parsePanelQuota semrush', parsePanelQuota(panel, TOOLS.semrush.label), 4);
+  assertEqual('parsePanelQuota missing', parsePanelQuota('加载中', TOOLS.semrush.label), null);
 
   // 批量解析要保序、保数量：解析不出来的记 null 字段，不能整条丢弃。
   const batch = parseNodeOptions(['节点1 倍率 X 1 🔖 PRO 全球版', 'garbage', '节点2 倍率 X 1.5 🔖 PRO 全球版']);
