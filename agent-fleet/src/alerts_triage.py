@@ -1612,8 +1612,11 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         if len(failures) >= MAX_ATTEMPTS:
             pr_info = inspect_linked_prs(hub, alert, comments)
             # A merged fix starts a fresh count: only failures dispatched after it still matter.
+            # Any merged PR that merely mentions the alert is linked too, so it proves nothing
+            # while another linked PR is still open or could not be read.
+            unmerged = pr_info["open"] or pr_info["unknown"] or pr_info["timeline_error"]
             merges = [t for p in pr_info["closed"] if (t := parse_ts(p.get("merged_at")))]
-            if merges:
+            if merges and not unmerged:
                 failures = [d for d in failures if parse_ts(d["ts"]) > max(merges)]
             if len(failures) >= MAX_ATTEMPTS:
                 return pause_repeat_failures(hub, alert, comments, gen, failures, dry_run, state, now)
