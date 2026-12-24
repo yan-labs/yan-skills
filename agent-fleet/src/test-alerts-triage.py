@@ -685,6 +685,23 @@ class TriageTest(unittest.TestCase):
                 kinds += [out["kind"] for _, _, out in T.watch_once(self.hub, self.state, now, triage)]
         self.assertEqual(kinds, ["paused", "paused", "dispatch"])
 
+    def test_unrelated_merged_pr_does_not_resume_while_the_fix_is_open(self):
+        def mention(repo, num, state, merged_at=None):
+            url = "https://github.com/%s/pull/%d" % (repo, num)
+            return {"event": "cross-referenced", "source": {"issue": {
+                "html_url": url, "state": state, "pull_request": {"merged_at": merged_at}}}}
+        fix = mention("next-space/nextspace", 597, "open")
+        tooling = mention("yan-labs/yan-skills", 150, "closed", T.iso(NOW - dt.timedelta(minutes=5)))
+        self.hub.add_issue(76, timeline=[fix, tooling])
+        self.seed_failures(76, [4, 3, 2])
+        self.assertEqual(self.go(76)["kind"], "paused")
+        url = "https://github.com/next-space/nextspace/pull/597"
+        self.hub.timelines[76] = [tooling]
+        self.hub.cmts[76].append({"user": {"login": "yan-labs"}, "body": "修复 PR " + url})
+        self.hub.set_pr("next-space", "nextspace", 597, error=RuntimeError("HTTP 502"))
+        self.assertEqual(self.go(76)["kind"], "paused")
+        self.assertEqual(self.dispatched, [])
+
     def test_merged_fix_resumes_dispatch_and_counts_only_later_failures(self):
         pr = "https://github.com/next-space/nextspace/pull/597"
         self.hub.add_issue(75, comments=[{"user": {"login": "yan-labs"}, "body": "修复 PR " + pr}])
