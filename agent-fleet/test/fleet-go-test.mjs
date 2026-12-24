@@ -853,7 +853,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(patrolPreview.status, 0, patrolPreview.stderr);
     assert(patrolPreview.stderr.includes('--terra') && !patrolPreview.stderr.includes('--fast') && !patrolPreview.stderr.includes('--astra'));
     assert.match(patrolPreview.stderr, /模型：terra \/ .* \/ effort high/);
-    assert.match(patrolPreview.stdout, /清点派单[\s\S]*先跑 `fleet ls`[\s\S]*待认领[\s\S]*留言[\s\S]*复盘对话[\s\S]*每条用户消息[\s\S]*缺一步或缺完整记录即未完成/);
+    assert.match(patrolPreview.stdout, /对齐主要方向[\s\S]*清点后台[\s\S]*先跑 `fleet ls`[\s\S]*待认领[\s\S]*留言[\s\S]*复盘对话[\s\S]*每条用户消息[\s\S]*缺一步或缺完整记录即未完成/);
     const noFastPreview = run(['new','no-fast-preview','--to','gpt','--no-fast','--goal','x','--dry-run']);
     assert.equal(noFastPreview.status, 0, noFastPreview.stderr);
     assert(noFastPreview.stderr.includes('--terra') && noFastPreview.stderr.includes('--no-fast') && !noFastPreview.stderr.includes('--fast '));
@@ -2244,7 +2244,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     const reminded = JSON.parse(first.stdout).hookSpecificOutput.additionalContext;
     assert.match(reminded, /【15 分钟巡检】/);
     assert.match(reminded, /7,22,37,52/);
-    assert.match(reminded, /①清点派单.*先跑 fleet ls.*②复盘对话.*逐条核对.*少一步即未完成/);
+    assert.match(reminded, /①对齐主要方向.*②清点后台.*CronList.*ListAgents.*fleet ls.*③复盘对话.*逐条核对.*少一步即未完成/);
     assert.equal(JSON.parse(first.stdout).hookSpecificOutput.permissionDecision, undefined);
     assert.equal(existsSync(join(marker, 'sess-patrol')), true);
     const second = runHook('fleet-go new wake-hook-2 --to claude --goal x');
