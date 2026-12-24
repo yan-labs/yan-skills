@@ -1080,7 +1080,7 @@ class TriageTest(unittest.TestCase):
             self.assertNotIn("local-commit", cmd)
 
         self.assertEqual(T.dispatch_plan("alert1-x", alert, registration)["cmd"][3:6],
-                         ["--to", "gemini", "--xhigh"])
+                         ["--to", "gemini", "--high"])
 
         # Verify fleet_dispatch passes the upgraded command verbatim to run_cmd
         seen = {}
@@ -1198,7 +1198,7 @@ class TriageTest(unittest.TestCase):
             self.assertTrue(T.fleet_dispatch("alert580-x", alert, "round two", False, False, 2))
         self.assertEqual(run.call_count, 1)
         launch = run.call_args
-        self.assertEqual(launch.args[0][3:6], ["--to", "gemini", "--xhigh"])
+        self.assertEqual(launch.args[0][3:6], ["--to", "gemini", "--high"])
         self.assertEqual(launch.args[1], "round two")
         self.assertEqual(launch.kwargs["env"]["FLEET_REROUTE"], "0")
         self.assertEqual(launch.kwargs["env"]["FLEET_TRIAGE_DISPATCH"], "1")
