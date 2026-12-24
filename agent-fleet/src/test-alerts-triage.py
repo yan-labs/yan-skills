@@ -636,8 +636,69 @@ class TriageTest(unittest.TestCase):
         self.assertEqual([d["repair_round"] for d in self.dispatched], [1, 2, 3])
         self.assertEqual(sum("stop:gen-100:unrecovered" in c["body"] for c in self.hub.comments(70)), 1)
         self.hub.issues[70]["body"] = body(gen="101")
-        self.assertEqual(self.go(70, event="reopened")["kind"], "dispatch")
+        self.assertEqual(self.go(70, event="reopened")["kind"], "paused")
+        out = T.triage_issue(70, event="retry", hub=self.hub, state=self.state, now=NOW + dt.timedelta(hours=25),
+                             dispatch_fn=self.dispatch_fn, rollouts_fn=lambda p, a: None)
+        self.assertEqual(out["kind"], "dispatch")
         self.assertEqual(self.dispatched[-1]["repair_round"], 1)
+
+    def seed_failures(self, n, hours_ago, key="buildin/prod/BIN-1006"):
+        with self.state.locked():
+            for i, hours in enumerate(hours_ago):
+                gen = str(10 + i)
+                self.state.data["dispatches"].append({
+                    "issue": n, "gen": gen, "key": key, "kind": "task", "name": "alert%d-bin-1006-g%s-t1" % (n, gen),
+                    "runId": "r%d-%d" % (n, i), "ts": T.iso(NOW - dt.timedelta(hours=hours)), "attempt": 1,
+                    "settled": True, "outcome": "failed"})
+
+    def pause_comments(self, n):
+        return [c["body"] for c in self.hub.comments(n) if "repeat-failed" in c["body"]]
+
+    def test_flapping_alert_pauses_after_three_failures_across_generations(self):
+        self.hub.add_issue(72, gen="100")
+        self.seed_failures(72, [3, 2])
+        self.assertEqual(self.go(72, event="reopened")["kind"], "dispatch")  # two failures are still below the limit
+        run = self.state.data["dispatches"][-1]
+        (self.runs / (run["runId"] + ".json")).write_text(json.dumps({
+            "runId": run["runId"], "name": run["name"], "status": "failed", "startedAt": "2026-12-13T16:00:00Z"}))
+        for gen in ("200", "201"):  # each reopen is a new generation
+            self.hub.issues[72]["body"] = body(gen=gen)
+            out = self.go(72, event="reopened")
+            self.assertEqual(out["kind"], "paused")
+            self.assertEqual(out["run"], run["name"])
+        self.assertEqual(len(self.dispatched), 1)
+        self.assertEqual(len(self.pause_comments(72)), 1)
+        self.assertIn("修复 PR 未合并", self.pause_comments(72)[0])
+        # another alert is not affected
+        self.hub.add_issue(73, check="BIN-1007")
+        self.assertEqual(self.go(73)["kind"], "dispatch")
+
+    def test_paused_alert_resumes_by_itself_when_the_window_passes(self):
+        self.hub.add_issue(74)
+        self.seed_failures(74, [23.5, 2, 1])
+        with patch.object(T, "live_claim_runs", return_value=[]):
+            kinds = []
+            for minutes in (0, 10, 31):
+                now = NOW + dt.timedelta(minutes=minutes)
+                triage = lambda n, ev: T.triage_issue(n, event=ev, hub=self.hub, state=self.state, now=now,
+                                                     dispatch_fn=self.dispatch_fn, rollouts_fn=lambda p, a: None)
+                kinds += [out["kind"] for _, _, out in T.watch_once(self.hub, self.state, now, triage)]
+        self.assertEqual(kinds, ["paused", "paused", "dispatch"])
+
+    def test_merged_fix_resumes_dispatch_and_counts_only_later_failures(self):
+        pr = "https://github.com/next-space/nextspace/pull/597"
+        self.hub.add_issue(75, comments=[{"user": {"login": "yan-labs"}, "body": "修复 PR " + pr}])
+        self.hub.set_pr("next-space", "nextspace", 597)
+        self.seed_failures(75, [4, 3, 2])
+        self.assertEqual(self.go(75)["kind"], "paused")
+        self.hub.set_pr("next-space", "nextspace", 597, error=RuntimeError("HTTP 502"))
+        self.assertEqual(self.go(75)["kind"], "paused")
+        self.hub.set_pr("next-space", "nextspace", 597, state="closed")  # closed without merging
+        self.assertEqual(self.go(75)["kind"], "paused")
+        self.hub.set_pr("next-space", "nextspace", 597, state="closed", merged=True)  # merged one hour ago
+        self.assertEqual(self.go(75, dry_run=True)["kind"], "dispatch")
+        self.seed_failures(75, [0.5, 0.4, 0.3])
+        self.assertEqual(self.go(75)["kind"], "paused")
 
     def test_legacy_needs_owner_does_not_block_recurrence(self):
         self.hub.add_issue(71, labels=[T.L_OWNER], state="closed")
@@ -1019,7 +1080,7 @@ class TriageTest(unittest.TestCase):
             self.assertNotIn("local-commit", cmd)
 
         self.assertEqual(T.dispatch_plan("alert1-x", alert, registration)["cmd"][3:6],
-                         ["--to", "gemini", "--xhigh"])
+                         ["--to", "gemini", "--high"])
 
         # Verify fleet_dispatch passes the upgraded command verbatim to run_cmd
         seen = {}
@@ -1137,7 +1198,7 @@ class TriageTest(unittest.TestCase):
             self.assertTrue(T.fleet_dispatch("alert580-x", alert, "round two", False, False, 2))
         self.assertEqual(run.call_count, 1)
         launch = run.call_args
-        self.assertEqual(launch.args[0][3:6], ["--to", "gemini", "--xhigh"])
+        self.assertEqual(launch.args[0][3:6], ["--to", "gemini", "--high"])
         self.assertEqual(launch.args[1], "round two")
         self.assertEqual(launch.kwargs["env"]["FLEET_REROUTE"], "0")
         self.assertEqual(launch.kwargs["env"]["FLEET_TRIAGE_DISPATCH"], "1")

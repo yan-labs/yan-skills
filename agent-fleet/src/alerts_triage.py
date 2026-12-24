@@ -57,6 +57,7 @@ DEDUPE_MIN = 30         # one task per alert code in this window
 LAUNCH_GRACE_S = 300    # a newly dispatched task may still be starting
 DEPLOY_WINDOW_MIN = 60  # "just deployed" window before the alert
 MAX_ATTEMPTS = 3        # unrecovered repair runs per alert generation
+REPEAT_WINDOW_H = 24    # MAX_ATTEMPTS failures of one alert in this window, across generations, pause dispatch
 RETRY_YIELD_S = 300     # watcher re-evaluates yielded/pending issues this often
 TERMINAL = {"done", "failed", "stopped"}
 FAILED = {"failed", "stopped"}
@@ -516,13 +517,14 @@ def inspect_linked_prs(hub, alert, comments):
                 continue
             owner, repo, num = m.group(1), m.group(2), int(m.group(3))
             key = _pr_key(owner, repo, num)
-            merged = bool((src.get("pull_request") or {}).get("merged_at"))
+            merged_at = (src.get("pull_request") or {}).get("merged_at")
             if key not in by_key:
                 order.append(key)
             by_key[key] = {
                 "url": "https://github.com/%s/%s/pull/%d" % (owner, repo, num),
                 "state": state,
-                "merged": merged,
+                "merged": bool(merged_at),
+                "merged_at": merged_at,
             }
 
     unknown = []
@@ -552,7 +554,7 @@ def inspect_linked_prs(hub, alert, comments):
             continue
         merged = bool(pr.get("merged") or pr.get("merged_at"))
         order.append(key)
-        by_key[key] = {"url": url, "state": state, "merged": merged}
+        by_key[key] = {"url": url, "state": state, "merged": merged, "merged_at": pr.get("merged_at")}
 
     open_prs = [by_key[k] for k in order if by_key[k]["state"] == "open"]
     closed_prs = [by_key[k] for k in order if by_key[k]["state"] != "open"]
@@ -1305,10 +1307,17 @@ class State:
                 out.append(d)
         return out
 
-    def incomplete_tasks(self, number, generation):
-        return [d for d in self.data["dispatches"] if d["issue"] == number
-                and str(d.get("gen")) == str(generation) and d.get("kind") == "task"
+    def failed_tasks(self, number):
+        return [d for d in self.data["dispatches"] if d["issue"] == number and d.get("kind") == "task"
                 and (d.get("unrecovered") or d.get("outcome") in FAILED)]
+
+    def incomplete_tasks(self, number, generation):
+        return [d for d in self.failed_tasks(number) if str(d.get("gen")) == str(generation)]
+
+    def recent_failures(self, number, now):
+        """Failed repair runs of one alert in the repeat window, whatever its generation."""
+        cutoff = now - dt.timedelta(hours=REPEAT_WINDOW_H)
+        return [d for d in self.failed_tasks(number) if (t := parse_ts(d.get("ts"))) and t > cutoff]
 
     def attempt_for(self, number, generation):
         return sum(1 for d in self.data["dispatches"] if d["issue"] == number and str(d.get("gen")) == str(generation)) + 1
@@ -1598,9 +1607,20 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             track(state, number, gen, "pending", now, retry=RETRY_YIELD_S)
             return Outcome(kind="skip", reason="our own task is already live or starting")
 
+        pr_info = None
+        failures = state.recent_failures(number, now)
+        if len(failures) >= MAX_ATTEMPTS:
+            pr_info = inspect_linked_prs(hub, alert, comments)
+            # A merged fix starts a fresh count: only failures dispatched after it still matter.
+            merges = [t for p in pr_info["closed"] if (t := parse_ts(p.get("merged_at")))]
+            if merges:
+                failures = [d for d in failures if parse_ts(d["ts"]) > max(merges)]
+            if len(failures) >= MAX_ATTEMPTS:
+                return pause_repeat_failures(hub, alert, comments, gen, failures, dry_run, state, now)
+
         pr_context = None
         if L_PR_OPEN in alert["labels"] or incomplete:
-            pr_info = inspect_linked_prs(hub, alert, comments)
+            pr_info = pr_info or inspect_linked_prs(hub, alert, comments)
             open_prs = pr_info["open"]
             closed_prs = pr_info["closed"]
             if open_prs:
@@ -1701,6 +1721,19 @@ def stop_after_attempts(hub, alert, comments, gen, incomplete, dry_run, state, n
               "具体修复与卡点见分诊结论。告警复发进入新一轮分诊。" %
               (len(incomplete), last["name"], last["outcome"]), dry_run)
     return Outcome(kind="exhausted", run=last["name"])
+
+
+def pause_repeat_failures(hub, alert, comments, gen, failures, dry_run, state, now):
+    number, last = alert["number"], failures[-1]
+    resume = parse_ts(failures[-MAX_ATTEMPTS]["ts"]) + dt.timedelta(hours=REPEAT_WINDOW_H)
+    reason = "近 %d 小时已失败 %d 次，修复 PR 未合并" % (REPEAT_WINDOW_H, len(failures))
+    log("#%d paused: %s; resumes %s or when the fix PR merges" % (number, reason, iso(resume)))
+    # Keyed to the last failed run, so a flapping alert gets one comment per pause, not one per reopen.
+    post_once(hub, number, comments, marker("stop", last["gen"], extra="repeat-failed"),
+              "🤖 自动分诊暂停派单：%s（重开也累计）。最后一单 `%s`。北京时间 %s 后或修复 PR 合并后自动恢复。"
+              % (reason, last["name"], bj(resume)), dry_run)
+    track(state, number, gen, "pending", now, retry=RETRY_YIELD_S)
+    return Outcome(kind="paused", reason=reason, run=last["name"], resume=iso(resume))
 
 
 def forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run, state, now, say_fn, key):
