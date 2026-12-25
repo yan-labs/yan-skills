@@ -12,7 +12,7 @@ import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
 import { NO_PROGRESS_STOP, parkWaitReason } from './code-continue.mjs';
 import { COPY_VOICE_MODELS } from './copy-voice.mjs';
-import { isAgyHeliumModel } from './executor-caps.mjs';
+import { channelInfoOfModel, isAgyHeliumModel } from './executor-caps.mjs';
 import {
   FAILURE_CATEGORIES,
   VALID_FAILURE_CODES,
@@ -80,7 +80,8 @@ export function executorOf(model = '', resolved = '') {
   const legacyGpt = /\bgpt-[\d.]+-([a-z]+)\b/i.exec(m);
   if (legacyGpt) return legacyGpt[1].toLowerCase();
   if (/^gemini-app:/.test(m)) return 'gemini-app';
-  if (/^agy(?::|\s|$)/.test(m)) return 'gemini-sub';
+  if (/^agy(?::|\s|$|-)/.test(m)) return 'gemini-sub';
+  if (/^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$/i.test(String(model).trim())) return 'gemini-sub';
   if (/grok/.test(m)) return 'grok';
   if (isAgyHeliumModel(model)) return 'gemini-sub';
   if (/^apily-|gemini/.test(m)) return 'gemini';
@@ -407,7 +408,7 @@ function resolveReroute(rec, brief, meta, prev, executor) {
         : null))
     ?? brief.reroute
     ?? meta.reroute_reason;
-  if (rawReroute) return safeTag(rawReroute, 64);
+  if (rawReroute) return safeTag(rawReroute, 120);
   if (meta.fallback_deviation) return 'quota-fallback';
   if (rec.fallbackWarning) return 'env-fallback';
   if (prev && prev.executor && prev.executor !== executor) {
@@ -637,6 +638,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     || (!meta.type && hasReviewName);
   const executor = executorOf(rec.model, brief.resolvedModel);
   const route = rec.route ?? brief.route ?? rec.model ?? null;
+  const channelInfo = channelInfoOfModel(route || rec.model, brief.resolvedModel ?? rec.resolvedModel);
   const timeline = timelineFile(rec.logPath);
   const toolCalls = Number.isFinite(rec.toolCalls) ? rec.toolCalls
     : Number.isFinite(brief.toolCalls) ? brief.toolCalls
@@ -661,6 +663,8 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     date, startedAt: rec.startedAt, finishedAt: rec.finishedAt ?? null,
     durationSec: rec.finishedAt ? Math.round((Date.parse(rec.finishedAt) - Date.parse(rec.startedAt)) / 1000) : null,
     executor, family: rec.family ?? brief.family ?? executor, model: brief.resolvedModel ?? rec.resolvedModel ?? rec.model, route,
+    channel: channelInfo.channel, channelLabel: channelInfo.channelLabel,
+    requested: safeTag(meta.requested_route ?? rec.requestedRoute ?? null, 120),
     effort: rec.tier ?? brief.effort ?? (rec.max || meta.max ? 'max' : rec.xhigh || meta.xhigh ? 'xhigh' : rec.high || meta.high ? 'high' : rec.low || meta.low ? 'low' : executor === 'gemini' ? 'high' : null),
     serviceTier: rec.serviceTier ?? brief.serviceTier ?? (meta.fast ? 'priority' : null),
     level: meta.level ?? null,

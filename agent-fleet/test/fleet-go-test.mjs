@@ -117,14 +117,15 @@ try {
     assert.match(orchestrator.stdout,/可派子步骤/);
     assert.doesNotMatch(orchestrator.stdout,/禁转派；/);
   });
-  test('Codex 停用自动改派与额度耗尽提示：停用直接改派，仅额度满时提示不拦截', () => {
+  test('Codex 停用报错退出不改派与额度耗尽提示：停用拒派，--override-order 放行，仅额度满时提示不拦截', () => {
     const orderFile=join(temp,'fallback-order.md'), runs=join(temp,'fallback-runs'); mkdirSync(runs);
     const setOrder=(reason, api='正常')=>writeFileSync(orderFile, `| codex | 停用 | 用户另说 | ${reason} |\n| openai-api | ${api} | 用户另说 | |\n`);
     const extra={AGENT_FLEET_ORDER_FILE:orderFile, AGENT_FLEET_RUNS_DIR:runs};
     setOrder('自动：额度用尽');
     let r=run(['new','fallback','--to','gpt','--sol','--fast','--goal','x','--dry-run'],extra);
-    assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/提示：codex 已停用，改派到 (?:Neon|agy)/);
-    setOrder('手动停用'); r=run(['new','manual','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/提示：codex 已停用，改派到 (?:Neon|agy)/);
+    assert.equal(r.status,1,r.stderr); assert.match(r.stderr,/调遣令把 codex 设为「停用」/); assert.doesNotMatch(r.stderr,/改派到/);
+    setOrder('手动停用'); r=run(['new','manual','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,1,r.stderr); assert.match(r.stderr,/调遣令把 codex 设为「停用」/);
+    r=run(['new','manual-override','--to','gpt','--override-order','测试放行','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/将执行：fleet code /);
     writeFileSync(orderFile,'| codex | 正常 | 用户另说 | |\n| openai-api | 正常 | 用户另说 | |\n');
     writeFileSync(join(runs,'codex-quota.json'),JSON.stringify({usedPercent:100,resetsAt:Date.now()/1000+3600}));
     r=run(['new','quota','--to','gpt','--goal','x','--dry-run'],extra); assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/Codex 订阅额度显示已耗尽（等 Codex 额度到 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}）/);
@@ -830,8 +831,8 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     const autoDefault = run(['new','auto-default','--goal','任务','--dry-run']);
     assert.equal(autoDefault.status, 0, autoDefault.stderr);
-    assert.match(autoDefault.stderr, /选人：默认执行自动选 Gemini（agy）/);
-    assert.ok(autoDefault.stderr.includes('fleet copy '));
+    assert.match(autoDefault.stderr, /选人：默认执行自动选 Apily Neon（Apily 接口）/);
+    assert.ok(autoDefault.stderr.includes('fleet copy ') && autoDefault.stderr.includes('--model apily-neon'));
     const old=run(['new','old','--kind','code']); assert.equal(old.status,1); assert.match(old.stderr,/--to/); assert.match(old.stderr,/修改后重跑：fleet-go new/);
     assert.equal(run(['new','bad','--to','gpt','--tier','opus','--goal','任务','--dry-run']).status,1);
   });
@@ -1043,13 +1044,13 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
   });
   test('Carbon 只读与 brief 使用 agent，文案和 bulk 保持 copy', () => {
     for (const opts of [['--type','research'], ['--stage','brief']]) {
-      const r=run(['new','agy-read','--to','gemini','--auth','review','--action','只读','--goal','核对事实',...opts,'--dry-run']);
+      const r=run(['new','agy-read','--to','gemini','--model','agy','--auth','review','--action','只读','--goal','核对事实',...opts,'--dry-run']);
       assert.equal(r.status,0,r.stderr); assert.match(r.stderr,/--agent-mode/);
     }
-    const p = run(['new','agy-project','--to','gemini','--auth','review','--action','只读','--goal','核对事实','--project',temp,'--dry-run']);
+    const p = run(['new','agy-project','--to','gemini','--model','agy','--auth','review','--action','只读','--goal','核对事实','--project',temp,'--dry-run']);
     assert.equal(p.status,0,p.stderr); assert.match(p.stderr,/--agent-mode/); assert.ok(p.stderr.includes('--cwd'));
     for (const opts of [['--type','copy'], ['--type','translation'], ['--bulk']]) {
-      const r=run(['new','agy-copy','--to','gemini','--goal','文案',...opts,'--dry-run']);
+      const r=run(['new','agy-copy','--to','gemini','--model','agy','--goal','文案',...opts,'--dry-run']);
       assert.equal(r.status,0,r.stderr); assert.doesNotMatch(r.stderr,/--agent-mode/);
     }
   });
@@ -1059,7 +1060,9 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.equal(r.status,0,r.stderr); assert.equal(history().length,0);
     }
     assert.equal(run(['new','gemini-check','--to','gemini','--goal','运行小测试','--expect-changes','--dry-run']).status,0);
-    reset(); const r = run(['relaunch','one','--to','gemini']);
+    reset(); const rDef = run(['relaunch','one','--to','gemini']);
+    assert.equal(rDef.status,7,rDef.stderr); assert.ok(history().at(-1).args.includes('apily-neon'));
+    reset(); const r = run(['relaunch','one','--to','gemini','--model','agy']);
     assert.equal(r.status,7,r.stderr); assert.ok(history().at(-1).args.includes('--agent-mode'));
     const gemDef = run(['new', 'gemini-default-xhigh', '--to', 'gemini', '--type', 'copy', '--goal', '默认高思考档位', '--no-launch']);
     assert.equal(gemDef.status, 0, gemDef.stderr);

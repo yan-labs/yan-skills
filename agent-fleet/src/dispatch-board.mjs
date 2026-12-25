@@ -9,6 +9,7 @@ import { createPendingReader, records, repliedAskIds, requestLines } from './req
 import { listArchiveDirs } from './runs-archive.mjs';
 import { briefMetadata, json, runLine } from './run-line.mjs';
 import { createEvidenceRedactor } from './redact-evidence.mjs';
+import { channelInfoOfModel, formatModelWithChannel } from './executor-caps.mjs';
 
 const automaticFailures = new Set(['abnormal', 'blocked', 'failed', 'stopped', 'unreachable']);
 const openStates = new Set(['starting', 'running', 'queued', 'parked', 'waiting', 'abnormal', 'unreachable']);
@@ -194,9 +195,13 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
     const state = claimReason ? 'pending-claim' : phaseState;
     if (disposition !== undefined && state !== disposition) continue;
     const phaseAt = claimReason ? claimableSince ?? phase : phase;
+    const ch = channelInfoOfModel(run.route || run.model, run.resolvedModel);
+    const executorDisplay = ch.channel
+      ? formatModelWithChannel(clean(run.route || run.model || run.resolvedModel || 'unknown'), clean(run.resolvedModel || ''))
+      : clean(run.resolvedModel || run.model || 'unknown');
     rows.push({
       id, runId: run.runId, briefPath: run.briefPath || null, name: clean(run.name || basename(run.briefPath || id, '.brief.md')),
-      executor: clean(run.resolvedModel || run.model || 'unknown'), line: taskLine, owner: assigned, initialOwner, ownership, close, claimReason, attention,
+      executor: executorDisplay, channel: ch.channel, channelLabel: ch.channelLabel, line: taskLine, owner: assigned, initialOwner, ownership, close, claimReason, attention,
       executionStatus: executionStatus || 'unknown', executionFinished, disposition: state, historical,
       createdAt: iso(created), finishedAt: executionFinished ? iso(stamp(run.finishedAt) ?? activity) : null, endedAt: iso(ended), durationMs, phaseAt: iso(phaseAt), phaseMs: elapsed(ended ?? now, phaseAt),
       lastActivityAt: iso(activity), lastAsk: last ? { id: last.ask.id, runId: last.runId, at: last.ask.at, replied: last.replied, closed: last.closed } : null,

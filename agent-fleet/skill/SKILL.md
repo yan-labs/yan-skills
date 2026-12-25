@@ -31,11 +31,11 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 
 辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
-渠道（分工见`~/.agent-fleet/README.md`，省`--to`自动分）：`--to gemini`(agy/`--model agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max`) · `--to gpt`（默认 Terra high，可用 `--terra` 点名，Sol 用于复核和复杂执行，`--astra` 用于设计，`--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|gemini-app|jev`。
+渠道（分工见`~/.agent-fleet/README.md`，省`--to`默认 `apily-neon --xhigh` 优先，停用或无额度落 `agy`）：`--to gemini`（未点名 `--model` 时默认 `apily-neon --xhigh`，可用 `--model apily-neon|agy|agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max` 点名） · `--to gpt`（默认 Terra high，可用 `--terra`/`--sol`/`--astra` 点名，`--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|claude-api|gemini-app|jev`。
 
-`fleet-go` 派发的 Terra 新会话在首个请求遇到结构化模型、容量或额度故障时，最多改派 Sol 一次。安全拦截保留原终态并上报。Sol 原有的首请求改派规则见 [Codex 派单与复核](references/codex-coding.md)。
+**点名铁律**：显式点名执行者或模型（含 `--to`、`--model`、`--terra`/`--sol`/`--astra`）就严格只用它；停用直接报错退出（需强派原通道用 `--override-order`），超并发或额度受限只排队或报错，绝不悄悄换线。安全拦截保留原终态并上报。详情见 [Codex 派单与复核](references/codex-coding.md)。
 
-agy 只做施压调研，用 Neon（`--to gemini --model agy-neon`）；编码走 Codex Terra，复审走 Sol。点名 Helium 时，别名和原生档位名都固定使用 `gemini-helium-xhigh`。
+点名 Helium 时，别名和原生档位名都固定使用 `gemini-helium-xhigh`（agy 订阅）。台账和 `fleet ls` 均展示真实渠道（`Apily 接口` / `agy 订阅` 等），派单时打印「点名 X，实际 X」。
 
 禁止长会话（所有执行者）：单个会话最多实际工作 1 小时，换班做法见 [运维规则](references/operations.md)「换班、报告与复核」。每回合都重发整段对话，会话越长每步越贵（实测 agy 一个 180 回合的会话累计约 4900 万 token）。拆单见 [派单纪律](references/dispatch-discipline.md)。agy 单个会话工具调用到 120 次（`FLEET_AGY_MAX_SESSION_STEPS`）自动在工具间隙结束，带报告和交接单开新会话接手。其他执行者换班时不用 `fleet resume` 接着聊，改用 `fleet-go relaunch <名> --new-session` 或 `new <新名> --rework-of <原单>` 开新会话。agy 默认 `high`，深度调研才显式 `--xhigh`。
 

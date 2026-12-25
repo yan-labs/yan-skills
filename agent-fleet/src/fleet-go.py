@@ -1495,72 +1495,61 @@ def claude_dispatch_model(to, tier, location):
     return f'claude-sub:{tier}'
 
 
+def format_route_desc(to, model=None, tier=None, effort=None):
+    """格式化实际执行路由与真实渠道（用于「点名 X，实际 X」与元信息）。"""
+    if to == 'gemini':
+        text = str(model or '').strip()
+        if text.startswith('apily-'):
+            return f'{text}（Apily 接口）'
+        if text.startswith('bailian-'):
+            return f'{text}（百炼接口）'
+        resolved = routing.resolve_agy_model(text, effort) if text and text != 'agy' else None
+        if resolved:
+            return f'agy:{resolved}（agy 订阅）'
+        return 'agy（agy 订阅）'
+    if to == 'gpt':
+        return f'gpt/{tier or "terra"}（Codex）'
+    if to == 'claude':
+        return f'{model or ("claude-sub:" + (tier or "sonnet"))}（Claude 订阅）'
+    if to == 'claude-api':
+        return f'claude-{tier or "sonnet"}（Claude API）'
+    if to == 'openai':
+        return 'openai（OpenAI API）'
+    if to == 'grok':
+        return f'grok{":" + str(model) if model else ""}（Grok）'
+    if to == 'gemini-app':
+        return f'gemini-app:{model or "carbon"}（Gemini 桌面版）'
+    if to == 'jev':
+        return 'jev（JEV）'
+    return str(model or to or '未知')
+
+
+def format_requested_desc(explicit_to, explicit_model, raw_to=None, raw_model=None, raw_tier=None):
+    """格式化派单方点名的执行者/模型与真实渠道。"""
+    if not explicit_to and not explicit_model:
+        return '未点名（默认）'
+    if explicit_model and raw_model:
+        text = str(raw_model).strip()
+        if text.startswith('apily-'):
+            return f'{text}（Apily 接口）'
+        if text.startswith('bailian-'):
+            return f'{text}（百炼接口）'
+        if text == 'agy' or routing.resolve_agy_model(text):
+            return f'{text}（agy 订阅）'
+        return format_route_desc(raw_to or 'gemini', text, raw_tier)
+    if raw_to == 'gemini':
+        return 'gemini（未点名模型）'
+    return format_route_desc(raw_to, None, raw_tier)
+
+
+def print_route_line(requested_desc, actual_desc, switch_reason=None):
+    suffix = f'（原因：{switch_reason}）' if switch_reason else ''
+    print(f'路由：点名 {requested_desc}，实际 {actual_desc}{suffix}', file=sys.stderr)
+
+
 def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs_dir=None):
-    """点名通道在调遣令里是「停用」时，不拦截、不报错，按能做名单（executor-caps.json）直接改派。
-    复核单优先 Codex 且不派回写这单的执行者；返回改派结果字典，未改派返回 None。"""
-    if not to or override_order or to in ('gemini-app', 'jev'):
-        return None
-    channel = order.channel_of(to, model)
-    if not channel:
-        return None
-    now = order.now_local()
-    try:
-        orders, _ = order.load(order.order_path(), now)
-    except (OSError, order.OrderError, UnicodeDecodeError):
-        return None
-    global_order = orders.get('全局')
-    if global_order and global_order.active(now) and global_order.state == '停用':
-        return None
-    item = orders.get(channel)
-    if not (item and item.active(now) and item.state == '停用'):
-        return None
-    task_info = executor_caps.classify_task(task_meta)
-    if task_info.get('hintOnly'):
-        return None
-    root = Path(runs_dir) if runs_dir else Path(os.environ.get('AGENT_FLEET_RUNS_DIR') or Path.home() / '.agent-fleet/runs')
-    live_rows = executor_caps.live_queue_rows(root)
-    codex_full = _codex_quota_blocked(root)
-
-    def candidate_ok(cand_name):
-        cand = routing.CANDIDATES[cand_name]
-        cand_to = cand['to']
-        cand_channels = [cand.get('channel') or order.TO_EXECUTOR[cand_to], '全局']
-        if cand_name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
-            return False, 'agy 未停用，不启用 Apily Neon 兜底'
-        if channel in cand_channels:
-            return False, '与已停用通道相同'
-        if cand_to == 'gpt' and codex_full:
-            return False, 'Codex 用量已满'
-        for ch in cand_channels:
-            o = orders.get(ch)
-            if o and o.active(now) and o.state == '停用':
-                return False, f'调遣令停用 {o.executor}（有效至 {o.until_raw or order.NO_LIMIT}）'
-        return True, ''
-
-    cand_name, reason_tag, skipped = executor_caps.pick_disabled_candidate(
-        live_rows,
-        candidate_ok,
-        source_channel=channel,
-        task_info=task_info,
-    )
-    if not cand_name:
-        return None
-    cand = routing.CANDIDATES[cand_name]
-    target_key = executor_caps.candidate_cap_key(cand_name)
-    target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or cand['label']
-    reason_label = reason_tag or '负载'
-    ledger_note = f'{channel} 已停用，改派到 {target_label}（原因：{reason_label}）'
-    print(f'提示：{channel} 已停用，改派到 {target_label}（原因：{reason_label}，有效至 {item.until_raw or order.NO_LIMIT}）。', file=sys.stderr)
-    return {
-        'channel': channel,
-        'candidate_name': cand_name,
-        'candidate': cand,
-        'target_key': target_key,
-        'target_label': target_label,
-        'reason_tag': reason_label,
-        'ledger_note': ledger_note,
-        'skipped': skipped,
-    }
+    """点名通道已停用时不再自动改派；仅保留符号供兼容调用（始终返回 None）。"""
+    return None
 
 
 def command(meta):
@@ -1568,7 +1557,7 @@ def command(meta):
     entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'claude-api': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
              'gemini-app': 'gemini-app', 'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
     if meta.get('triage_auto'):
-        if to != 'gemini' or meta.get('model') or meta.get('bulk'):
+        if to != 'gemini' or meta.get('model') not in (None, 'agy', 'apily-neon') or meta.get('bulk'):
             raise ValueError('告警自动分诊只允许 Gemini 默认路由。')
         entry = 'code'
     args = ['fleet', entry, meta['brief']]
@@ -1611,8 +1600,14 @@ def command(meta):
     if meta.get('model'):
         # 网关单带标准路由名；agy 显式模型单把简写解析成完整 agy 模型 ID（如 gemini-4-carbon-medium / claude-sonnet-5-5-high）。
         effort = 'low' if meta.get('low') else 'high' if meta.get('high') else 'xhigh' if meta.get('xhigh') else None
-        resolved_model = routing.gateway_route(to, meta['model']) or (routing.resolve_agy_model(meta['model'], effort) if to == 'gemini' else None) or meta['model']
+        resolved_model = (
+            'agy' if to == 'gemini' and meta['model'] == 'agy'
+            else routing.gateway_route(to, meta['model']) or (routing.resolve_agy_model(meta['model'], effort) if to == 'gemini' else None) or meta['model']
+        )
         args.extend(['--model', resolved_model])
+    elif to == 'gemini' and meta.get('triage_auto'):
+        # 自动分诊走 fleet code，显式传入 --model agy 避免再按默认切回 apily-neon。
+        args.extend(['--model', 'agy'])
     # 放在最后：不带 --no-wait 时，launcher 等到终态或未答 ask 就返回。
     if wake_on_ask(meta): args.append('--wake-on-ask')
     return args
@@ -1680,6 +1675,10 @@ def launch(meta, resume_id=None):
             'FLEET_DISPATCH_ATTEMPT': meta.get('attemptId') or '',
             'FLEET_DISPATCH_TASK': meta.get('task_id') or '',
             'FLEET_LAUNCH_META_PATH': str(meta_path),
+            'FLEET_EXPLICIT_ROUTE': '0' if meta.get('explicit_route') is False else '1',
+            'FLEET_REQUESTED_ROUTE': meta.get('requested_route') or '',
+            'FLEET_REROUTE_REASON': meta.get('reroute_reason') or '',
+            'FLEET_ORDER_OVERRIDE': meta.get('order_override') or '',
         }
         if _should_exec_fleet(cmd):
             try:
@@ -2462,7 +2461,7 @@ def quota_fallback(target, review, original):
     if not resets_text and stopped and codex.until_raw and codex.until_raw != order.NO_LIMIT:
         resets_text = codex.until_raw
     until_hint = f'（等 Codex 额度到 {resets_text}）' if resets_text else ''
-    print(f'提示：Codex 订阅额度显示已耗尽{until_hint}，按点名继续派发（启动后将排队等额度或改道）。', file=sys.stderr)
+    print(f'提示：Codex 订阅额度显示已耗尽{until_hint}，按点名继续派发（将排队等待 Codex 额度恢复，不改派其他执行者）。', file=sys.stderr)
     return None
 
 
@@ -2539,38 +2538,39 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     eff_model = model if model is not None or os.environ.get('FLEET_AUTO_FALLBACK_SOURCE') else (meta.get('model') if target_to == old_to else None)
     if not resume_id and target_to == 'claude':
         eff_model = claude_dispatch_model(target_to, tier or (old_tier if old_to == 'claude' else None), on)
-    if not resume_id and target_to == 'gemini':
-        eff_model = order.prefer_agy_neon(eff_model)
     if target_to == 'gemini-app':
         eff_model = desktop_model(eff_model)
     override = override_order or meta.get('order_override')
-    disabled_reroute = None
     queue_reroute = os.environ.pop('FLEET_QUEUE_REROUTE', None) == '1'
-    if not resume_id and not queue_reroute and not os.environ.get('FLEET_AUTO_FALLBACK_SOURCE'):
-        disabled_reroute = disabled_channel_failover(
-            target_to,
-            eff_model,
-            task_meta=meta,
-            override_order=override,
-            runs_dir=runs_root,
-        )
-        if disabled_reroute:
-            cand = disabled_reroute['candidate']
-            to = cand['to']
-            target_to = to
-            eff_model = cand.get('model')
-            tier = cand.get('tier')
-            fast = no_fast = luna = max = terra = sol = astra = False
-            if cand.get('flag') == 'astra':
-                astra = True
-                low = high = xhigh = False
-            elif cand.get('flag') == 'sol':
-                sol = True
-                low = high = xhigh = False
-            elif cand.get('effort') == 'xhigh' and not (low or high or xhigh):
+    auto_fallback_src = os.environ.get('FLEET_AUTO_FALLBACK_SOURCE')
+    relaunch_explicit_to = bool(to or terra or sol or luna or astra or tier) and not queue_reroute and not auto_fallback_src
+    relaunch_explicit_model = bool(model) and not queue_reroute and not auto_fallback_src
+    if queue_reroute or auto_fallback_src:
+        explicit_to = False
+        explicit_model = False
+        explicit_route = False
+    elif relaunch_explicit_to or relaunch_explicit_model:
+        explicit_to = relaunch_explicit_to
+        explicit_model = relaunch_explicit_model
+        explicit_route = True
+    else:
+        explicit_to = meta.get('explicit_to', True)
+        explicit_model = meta.get('explicit_model', True)
+        explicit_route = meta.get('explicit_route', True)
+    gemini_fallback_reason = None
+    # 显式重派 --to gemini 且未点名 --model 时，按 Gemini 新默认（apily-neon 优先，停用落 agy）解析。
+    if not resume_id and target_to == 'gemini' and not eff_model and not queue_reroute and not auto_fallback_src and (to == 'gemini' or explicit_route is False):
+        gem_default = order.default_gemini_route()
+        if gem_default.get('route') == 'apily-neon':
+            eff_model = 'apily-neon'
+            if not (low or high or xhigh or max):
                 xhigh = True
-            elif to != 'gemini':
-                low = high = xhigh = False
+        elif gem_default.get('route') == 'agy':
+            eff_model = None
+            gemini_fallback_reason = f'默认 apily-neon（Apily 接口）不可用（{gem_default["reason"]}），改用 agy（agy 订阅）'
+            print(f'提示：{gemini_fallback_reason}。', file=sys.stderr)
+        elif not override:
+            raise ValueError(gem_default.get('unavailable') or '调遣令同时停用 apily 与 gemini-sub，无法派单。')
     original = ', '.join([gpt_tier(meta)] + [f'--{k}' for k, v in [('terra', terra), ('sol', sol), ('astra', astra), ('luna', luna), ('fast', fast), ('no-fast', no_fast), ('low', low), ('high', high), ('xhigh', xhigh), ('max', max)] if v])
     attempt = SimpleNamespace(attempt_id=str(uuid.uuid4()), name=name)
     fallback = None if resume_id else dispatch_gate(attempt, 'order', lambda: quota_fallback(to or meta['to'], meta.get('review'), original))
@@ -2651,8 +2651,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
     if model and target not in ('grok', 'gemini', 'gemini-app'):
         raise ValueError('--model 仅用于 --to grok|gemini|gemini-app。')
-    if target == 'gemini' and eff_model and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-helium、agy-neon、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走默认 agy。')
+    if target == 'gemini' and eff_model and eff_model != 'agy' and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon、bailian-qwen4-max）或 agy 模型名/简写（如 agy、agy-neon、agy-helium、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走 Gemini 默认（apily-neon 优先，停用落 agy）。')
     if target == 'gpt':
         selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=terra, sol=sol, luna=luna, astra=astra,
@@ -2769,18 +2769,33 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
         Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n')
-    meta['dispatch_rerouted'] = bool(queue_reroute or disabled_reroute or fallback)
+    meta['dispatch_rerouted'] = bool(queue_reroute or fallback)
+    meta['explicit_to'] = explicit_to
+    meta['explicit_model'] = explicit_model
+    meta['explicit_route'] = explicit_route
+    relaunch_effort = 'low' if meta.get('low') else 'high' if meta.get('high') else 'xhigh' if meta.get('xhigh') else None
+    requested_desc = (
+        format_requested_desc(relaunch_explicit_to, relaunch_explicit_model, target, model, selected if target == 'gpt' else tier)
+        if (relaunch_explicit_to or relaunch_explicit_model)
+        else (meta.get('requested_route') or format_route_desc(target, eff_model, selected if target == 'gpt' else meta.get('tier'), relaunch_effort))
+    )
+    actual_desc = format_route_desc(target, eff_model, selected if target == 'gpt' else meta.get('tier'), relaunch_effort)
+    meta['requested_route'] = requested_desc
+    meta['actual_route'] = actual_desc
+    meta['channel'] = order.channel_of(target, eff_model)
+    meta['channel_label'] = order.channel_label(meta['channel'])
     explicit_reroute = (os.environ.get('FLEET_REROUTE_REASON') or '').strip()
     if explicit_reroute:
         meta['reroute_reason'] = explicit_reroute
-    elif disabled_reroute:
-        meta['reroute_reason'] = disabled_reroute['ledger_note']
+    elif gemini_fallback_reason:
+        meta['reroute_reason'] = gemini_fallback_reason
     elif fallback:
         meta['reroute_reason'] = 'quota-fallback:codex->openai'
     elif target != old_to:
         meta['reroute_reason'] = f'relaunch:{old_to}->{target}'
     elif target == 'gpt' and selected != old_tier:
         meta['reroute_reason'] = f'relaunch:tier:{old_tier}->{selected}'
+    print_route_line(requested_desc, actual_desc, gemini_fallback_reason)
     if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
     path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
@@ -4210,8 +4225,6 @@ def executor_available(name):
         orders, _ = order.load(order.order_path(), now)
     except (OSError, order.OrderError, UnicodeDecodeError):
         orders = {}
-    if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
-        return False, 'agy 未停用，不启用 Apily Neon 兜底'
     channels = [candidate.get('channel') or order.TO_EXECUTOR[to], '全局']
     for channel in channels:
         o = orders.get(channel)
@@ -4274,7 +4287,9 @@ def resolve_stage(args):
         raise ValueError(f'--for 表示这是复审单，不能同时写 --stage {args.stage}。复审就去掉 --stage；要派前端单或巡检就去掉 --for。')
     if 'snapshot-patrol' in scene_names and stage != 'patrol':
         raise ValueError('快照巡检场景（--scene snapshot-patrol）不能和 --for 或 --stage ' + str(stage) + ' 同用：巡检单独派。')
-    info = {'stage': stage, 'lines': [], 'maker_path': None, 'maker_meta': None, 'prior': [], 'risk': None, 'risk_reason': '', 'escalated': False}
+    info = {'stage': stage, 'lines': [], 'maker_path': None, 'maker_meta': None, 'prior': [], 'risk': None, 'risk_reason': '', 'escalated': False,
+            'explicit_to': bool(args.to), 'explicit_model': bool(args.model), 'explicit_route': bool(args.to or args.model),
+            'raw_to': args.to, 'raw_model': args.model, 'auto_switch_reason': None}
     maker = front = None
     if args.for_name:
         try:
@@ -4300,6 +4315,7 @@ def resolve_stage(args):
     failed = sum(1 for _, verdict in info['prior'] if verdict.startswith('不可放行'))
     info['maker'] = maker
     explicit = bool(args.to)
+    explicit_model_only = False
     name, skipped = None, []
     if explicit:
         # 显式点名谁就派谁；仅在偏离默认推荐时打一行提示。
@@ -4308,11 +4324,12 @@ def resolve_stage(args):
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
             print(f'提示：前端单通常推荐 {front_labels}，已按显式指定继续派发。', file=sys.stderr)
         info['escalated'] = failed >= routing.ESCALATE_AFTER
+    elif args.model and (args.model == 'agy' or via_gateway('gemini', args.model) or routing.resolve_agy_model(args.model)):
+        args.to = 'gemini'
+        explicit_model_only = True
+        info['escalated'] = failed >= routing.ESCALATE_AFTER
     else:
         effective_stage = stage or 'default'
-        if not stage and args.model and (via_gateway('gemini', args.model) or routing.resolve_agy_model(args.model)):
-            args.to = 'gemini'
-            return info
         chain, info['escalated'] = routing.stage_chain(effective_stage, maker, info['risk'] or 'normal', failed, front)
         name, skipped = routing.pick(chain, executor_available)
         if not name:
@@ -4330,6 +4347,9 @@ def resolve_stage(args):
             args.model = candidate['model']
         if candidate.get('effort') == 'xhigh' and not (args.low or args.high or args.xhigh or args.max):
             args.xhigh = True
+        if skipped:
+            skipped_detail = '；'.join(f'{routing.CANDIDATES[n]["label"]}：{reason}' for n, reason in skipped)
+            info['auto_switch_reason'] = f'默认 {routing.CANDIDATES[chain[0]]["label"]} 不可用（{skipped_detail}），改用 {candidate["label"]}'
     if stage:
         label = {'review': '复审单', 'brief': '前端单', 'patrol': '巡检单'}[stage]
         writes = [a for a in str(args.auth or '').split(',') if a and a not in ('review', 'readonly-web')]
@@ -4344,7 +4364,7 @@ def resolve_stage(args):
         args.stage_action = '只读'
         if stage == 'review':
             args.review = True
-    if explicit:
+    if explicit or explicit_model_only:
         return info
     info['lines'] = routing.explain(stage or 'default', name, skipped, maker=maker, risk=info['risk'], risk_reason=info['risk_reason'], escalated=info['escalated'], front=front)
     for line in info['lines']:
@@ -4470,8 +4490,6 @@ def new(args, prepare=False):
                              ('bulk', ['gemini'])]:
         if getattr(args, option) and args.to not in products:
             raise ValueError('--' + option.replace('_', '-') + ' 仅用于 --to ' + '|'.join(products) + '。')
-    if args.to == 'gemini':
-        args.model = order.prefer_agy_neon(args.model)
     if args.to == 'claude':
         args.model = claude_dispatch_model(args.to, args.tier, args.on)
     disabled_task_meta = {
@@ -4486,36 +4504,31 @@ def new(args, prepare=False):
         'bulk': bool(args.bulk),
     }
     triage_dispatch = os.environ.get("FLEET_TRIAGE_DISPATCH") == "1"
-    if triage_dispatch and (args.to != 'gemini' or args.model or args.bulk):
+    if triage_dispatch and (args.to != 'gemini' or stage_info['explicit_model'] or args.bulk):
         raise ValueError('告警自动分诊只允许 Gemini 默认路由。')
-    if triage_dispatch and (unavailable := order.triage_agy_unavailable()):
-        raise ValueError(f'{unavailable}，等待免积分分诊路由。')
-    disabled_reroute = None if triage_dispatch else disabled_channel_failover(
-        args.to,
-        args.model,
-        task_meta=disabled_task_meta,
-        override_order=args.override_order,
-    )
-    if disabled_reroute:
-        cand = disabled_reroute['candidate']
-        prev_to = args.to
-        args.to = cand['to']
-        args.model = cand.get('model')
-        args.tier = cand.get('tier')
-        for key in ('terra', 'sol', 'astra', 'luna', 'fast', 'no_fast', 'max', 'subagents', 'bulk'):
-            setattr(args, key, False)
-        if cand.get('flag'):
-            setattr(args, cand['flag'], True)
-        if args.to != 'gpt':
-            args.medium = args.persistent = False
-        if args.to == 'gpt':
-            if prev_to != 'gpt':
-                args.low = args.high = args.xhigh = False
-        elif args.to == 'gemini':
-            if cand.get('effort') == 'xhigh' and not (args.low or args.high or args.xhigh):
+    gemini_fallback_reason = None
+    # 点名 --to gemini 但未点名 --model 时（含告警自动分诊），在 Gemini 内部按新默认解析：apily-neon 优先，停用落 agy。
+    if args.to == 'gemini' and stage_info['explicit_to'] and not stage_info['explicit_model']:
+        gem_default = order.default_gemini_route()
+        if gem_default.get('route') == 'apily-neon':
+            args.model = 'apily-neon'
+            if not (args.low or args.high or args.xhigh or args.max):
                 args.xhigh = True
+        elif gem_default.get('route') == 'agy':
+            if triage_dispatch and (unavailable := order.triage_agy_unavailable()):
+                raise ValueError(f'{unavailable}，等待免积分分诊路由。')
+            args.model = None
+            gemini_fallback_reason = f'默认 apily-neon（Apily 接口）不可用（{gem_default["reason"]}），改用 agy（agy 订阅）'
+            print(f'提示：{gemini_fallback_reason}。', file=sys.stderr)
         else:
-            args.low = args.high = args.xhigh = False
+            if triage_dispatch and (unavailable := order.triage_agy_unavailable()):
+                raise ValueError(f'{unavailable}，等待免积分分诊路由。')
+            if args.override_order:
+                args.model = 'apily-neon'
+            else:
+                def _raise_gemini_stopped():
+                    raise order.OrderError(gem_default.get('unavailable') or '调遣令同时停用 apily 与 gemini-sub，无法派单。')
+                dispatch_gate(args, 'order', _raise_gemini_stopped)
     if args.to == 'gpt':
         gpt_selected, eff_fast, eff_no_fast = resolve_gpt_options(
             terra=args.terra, sol=args.sol, luna=args.luna, astra=args.astra,
@@ -4550,8 +4563,8 @@ def new(args, prepare=False):
         gpt_selected = None
         if sum([args.low, args.high, args.xhigh, args.max]) > 1:
             raise ValueError('--low、--high、--xhigh 和 --max 不能同用。')
-    if args.to == 'gemini' and args.model and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model):
-        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon）或 agy 模型名/简写（如 agy-helium、agy-neon、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走默认 agy。')
+    if args.to == 'gemini' and args.model and args.model != 'agy' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model):
+        raise ValueError('--to gemini 的 --model 只接受网关路由名（如 apily-neon、bailian-qwen4-max）或 agy 模型名/简写（如 agy、agy-neon、agy-helium、agy-carbon、agy-sonnet、agy-opus、gemini-helium-xhigh）；不带 --model 走 Gemini 默认（apily-neon 优先，停用落 agy）。')
     if args.make == 'video' and args.to != 'grok':
         raise ValueError('--make video 仅用于 --to grok。')
     if args.for_name and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', args.for_name):
@@ -4755,12 +4768,23 @@ def new(args, prepare=False):
         except (ValueError, OSError):
             for_task_id = None
     configured_entry_writes = report_writes(entry_writes, report) if can_write else []
+    new_effort = 'low' if args.low else 'high' if args.high else 'xhigh' if args.xhigh else None
+    requested_desc = format_requested_desc(
+        stage_info['explicit_to'], stage_info['explicit_model'],
+        stage_info['raw_to'], stage_info['raw_model'],
+        gpt_selected if stage_info['raw_to'] == 'gpt' else args.tier,
+    )
+    actual_desc = format_route_desc(args.to, args.model, gpt_selected if args.to == 'gpt' else args.tier, new_effort)
+    switch_reason = stage_info.get('auto_switch_reason') or gemini_fallback_reason
     meta = {'workspace': workspace, 'temporary_cwd': temporary_cwd, 'explicit_project': explicit_agent_project, 'cwd_project': str(Path(args.project).expanduser().resolve()) if explicit_agent_project else None, 'attemptId': args.attempt_id, 'task_id': task_id, 'to': args.to, 'name': args.name, 'brief': str(path), 'report': report,
             'auth': auth, 'deploy_target': deploy_target, 'configured_auth': list(auth), 'configured_deploy_target': deploy_target,
             'tracked_worktrees': args.track_worktree, 'no_lint': args.no_lint, 'brief_check_force': args.force, 'actions': parse_actions(actions), 'last_action': normalize_action_value(actions),
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'terra': args.terra, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'medium': args.medium, 'high': args.high, 'persistent': args.persistent,
-            'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
+            'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and args.model != 'agy' and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
+            'explicit_to': stage_info['explicit_to'], 'explicit_model': stage_info['explicit_model'], 'explicit_route': stage_info['explicit_route'],
+            'requested_route': requested_desc, 'actual_route': actual_desc,
+            'channel': order.channel_of(args.to, args.model), 'channel_label': order.channel_label(order.channel_of(args.to, args.model)),
             'subagents': args.subagents, 'bulk': args.bulk, 'expect-changes': args.expect_changes,
             'preflow': preflow['label'], 'preflow_missing': preflow['missing'], 'verify_missing': preflow['verify_missing'],
             # 账本用：任务 ID、难度档、任务类型、被复核任务名及任务 ID、前置流程状态；relaunch/amend 沿用 meta，不另存。
@@ -4769,8 +4793,8 @@ def new(args, prepare=False):
             'writes': explicit_writes, 'configured_writes': list(explicit_writes), 'configured_entry_writes': configured_entry_writes,
             'body': body_file, 'body_text': normalize_actions(body.strip()), 'order_override': args.override_order if deviation else None, 'fallback_deviation': fallback,
             'prompt_template': f"v2/{'orchestrator' if orchestrator else 'executor'}/{responsibility if args.to == 'gpt' else ('review' if is_review else args.to)}",
-            'dispatch_rerouted': bool(disabled_reroute or fallback),
-            'reroute_reason': disabled_reroute['ledger_note'] if disabled_reroute else ('quota-fallback:codex->openai' if fallback else None),
+            'dispatch_rerouted': bool(fallback),
+            'reroute_reason': switch_reason or ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
@@ -4794,6 +4818,7 @@ def new(args, prepare=False):
     if not prepare:
         if args.dry_run:
             print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)
+        print_route_line(requested_desc, actual_desc, switch_reason)
         if preflow['missing']:
             print(format_preflow_hint(preflow), file=sys.stderr)
         if preflow['verify_missing']:
@@ -4867,19 +4892,22 @@ def new(args, prepare=False):
                 live_rows = executor_caps.live_queue_rows(runs_dir)
                 cnt = executor_caps.inflight_counts(live_rows).get(cap_key, {'running': 0, 'queued': 0, 'inflight': 0})
                 if cnt['inflight'] >= cap['maxInflight']:
-                    cand, reason_tag, _ = executor_caps.pick_overflow_candidate(
-                        live_rows,
-                        executor_available,
-                        source_key=cap_key,
-                        task_info=task_info,
-                    )
-                    if cand:
-                        target_key = next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == cand), '')
-                        target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or routing.CANDIDATES[cand]['label']
-                        next_step = f'自动改派到 {target_label}（原因：{reason_tag or "负载"}）'
+                    if meta.get('explicit_route', True):
+                        print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），点名通道不改派，实际派发时将留在原队列等空位。', file=sys.stderr)
                     else:
-                        next_step = '留在原队列等空位'
-                    print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将{next_step}。', file=sys.stderr)
+                        cand, reason_tag, _ = executor_caps.pick_overflow_candidate(
+                            live_rows,
+                            executor_available,
+                            source_key=cap_key,
+                            task_info=task_info,
+                        )
+                        if cand:
+                            target_key = next((k for k, v in executor_caps.CAP_TO_CANDIDATE.items() if v == cand), '')
+                            target_label = executor_caps.EXECUTOR_CAPS.get(target_key, {}).get('label') or routing.CANDIDATES[cand]['label']
+                            next_step = f'自动改派到 {target_label}（原因：{reason_tag or "负载"}）'
+                        else:
+                            next_step = '留在原队列等空位'
+                        print(f'提示：{cap["label"]} 超限（在途 {cnt["inflight"]}/{cap["maxInflight"]}：在跑 {cnt["running"]}、排队 {cnt["queued"]}），实际派发时将{next_step}。', file=sys.stderr)
         if 'deploy-prod' in auth and not re.search(r'^.*回滚(?:条件|出口|方案)', body, re.M):
             print('使用默认回滚：发布前版本或开关 0%。', file=sys.stderr)
         blocks = {'header': header_text, 'rule': rule_line,
@@ -5071,7 +5099,7 @@ def build_parser():
     p.add_argument('--no-ambition', action='store_true', help='保留兼容参数（已取消豁免，仍拼入许愿块并检查前置四步）')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')
-    p.add_argument('--to', choices=PRODUCTS, help='执行者；省略时按顺位与调遣令自动选（默认 agy 优先，没额度落到 apily-neon --xhigh）')
+    p.add_argument('--to', choices=PRODUCTS, help='执行者；省略时按顺位与调遣令自动选（默认 apily-neon --xhigh 优先，停用或无额度时落 agy）；点名则严格按点名执行，绝不改派')
     p.add_argument('--stage', choices=routing.STAGES, help='三段式里的角色：brief 前端提炼与写 brief、review 后端复审、patrol 巡检；省略 --to 时据此自动选人')
     p.add_argument('--risk', choices=['high', 'normal'], help='复审风险档；不传则按原单的授权、动作和正文判断')
     p.add_argument('--brief-from', dest='brief_from', help='本单 brief 出自哪张前端单；复审自动选人时会尽量避开它')
@@ -5086,7 +5114,7 @@ def build_parser():
         p.add_argument('--' + option, action='store_true')
     for option in ['why', 'goal', 'body', 'budget', 'forbid', 'pitfalls', 'report', 'after', 'environment', 'question']:
         p.add_argument('--' + option)
-    p.add_argument('--override-order', metavar='理由', help='保留兼容参数（调遣令不再拦截派单）')
+    p.add_argument('--override-order', metavar='理由', help='强派调遣令已停用的点名通道（必填理由，仍保持原通道不改派）')
     p.add_argument('--level', type=level_arg, help='难度档 L1–L4，记入账本')
     p.add_argument('--type', type=str.lower, help='任务类型，记入账本：work|review|research|copy|media|orchestrate|judge|ops 等')
     p.add_argument('--for', dest='for_name', help='本单复核的任务名，记入账本做 maker/checker 配对')
@@ -5136,7 +5164,7 @@ def build_parser():
     p.add_argument('--no-fast', action='store_true', help='后续重派关闭 fast')
     p.add_argument('--low', action='store_true', help='后续重派使用 low 推理')
     p.add_argument('--high', action='store_true', help='后续重派使用 high 推理')
-    p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（Gemini agy 默认 xhigh）')
+    p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（默认 apily-neon 用 xhigh；agy 默认 high，深度调研显式 --xhigh）')
     p.add_argument('--medium', action='store_true', help='GPT 使用 medium 推理')
     p.add_argument('--persistent', action='store_true', help='Astra 持久推理，仅用于有自动验收终点的任务')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')
@@ -5164,7 +5192,7 @@ def build_parser():
     p.add_argument('name')
     p.add_argument('--keep-brief', action='store_true', help='沿用已拼装 brief，跳过正文文件更新')
     p.add_argument('--worktree', nargs='?', const='')
-    p.add_argument('--override-order', metavar='理由', help='保留兼容参数（调遣令不再拦截派单）')
+    p.add_argument('--override-order', metavar='理由', help='强派调遣令已停用的点名通道（必填理由，仍保持原通道不改派）')
     p.add_argument('--after', help='在指定任务结束后运行')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--local-reason')
@@ -5179,7 +5207,7 @@ def build_parser():
     p.add_argument('--luna', action='store_true', help='已停派 Luna，传入将提示并改用 Sol')
     p.add_argument('--low', action='store_true', help='GPT/Gemini 任务使用 low 推理')
     p.add_argument('--high', action='store_true', help='GPT/Gemini 任务使用 high 推理')
-    p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（Gemini agy 默认 xhigh）')
+    p.add_argument('--xhigh', action='store_true', help='使用 xhigh 推理（默认 apily-neon 用 xhigh；agy 默认 high，深度调研显式 --xhigh）')
     p.add_argument('--medium', action='store_true', help='GPT 使用 medium 推理')
     p.add_argument('--persistent', action='store_true', help='Astra 持久推理，仅用于有自动验收终点的任务')
     p.add_argument('--max', action='store_true', help='原 Luna max 推理（Luna 已停派）')

@@ -23,11 +23,11 @@ fleet-go new fix --auth local --write /path/to/project --goal "修复问题" --b
 fleet team  # 查看通道及登录或配置状态
 ```
 
-按 `~/.agent-fleet/README.md`「派单分工」选执行者。查 [Skill 派单流程](skill/SKILL.md) 与 [执行与运维细则](skill/references/operations.md)。派单工具只提示，问题在执行中处理。
+按 `~/.agent-fleet/README.md`「派单分工」选执行者。查 [Skill 派单流程](skill/SKILL.md) 与 [执行与运维细则](skill/references/operations.md)。点名执行者或模型时严格按点名执行（通道停用即报错退出、超并发只排队、绝不悄悄改派）；派单时打印「点名 X，实际 X」，台账与 `fleet ls` 展示真实渠道（`Apily 接口` / `agy 订阅` 等）。
 
-GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（`agy` 默认 `high`，深度调研显式 `--xhigh`；自动兜底的 `apily-neon` 默认 `xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
+GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（未点名模型时默认 `apily-neon --xhigh`，`apily` 停用或无额度时落到 `agy` 订阅；`agy` 默认 `high`，深度调研显式 `--xhigh`）。`brief.md` 可直接写成任务文本，默认当前目录、不限轮数、安静模式（`--verbose` 显示进度）。
 
-`fleet copy` 默认走 `agy` 订阅，指定订阅 Gemini Neon 用 `--model agy-neon`。托管 Apily Neon 只在调遣令明确停用 agy 的 Gemini 通道时兜底，发请求前把原因写入日志；`fleet copy` 及带 `--type copy` 的文案任务自动前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block（纯机械改写用 `--no-voice` 跳过）。brief 仍须提供事实清单、禁止项与输出格式。
+`fleet copy` 默认走 `agy` 订阅；显式指定 `--model agy` 或 `--model agy-neon` 走 agy 订阅，显式指定 `--model apily-neon` 严格走 Apily 接口（停用直接报错，不落 agy）。`fleet-go new` 未点名 `--to`（及裸 `fleet code`）默认优先 `apily-neon --xhigh`（Apily 接口），`apily` 停用时落到 `agy` 订阅并说明原因。`fleet copy` 及带 `--type copy` 的文案任务自动前置 [文案语气规范](skill/references/copy-voice.md) 的 Paste-ready block（纯机械改写用 `--no-voice` 跳过）。brief 仍须提供事实清单、禁止项与输出格式。
 
 ## 失败上报
 

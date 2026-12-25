@@ -59,7 +59,7 @@ import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState, waitDispatches, formatDispatchWake } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
 import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
-import { isAgyHeliumModel } from '../src/executor-caps.mjs';
+import { channelStopReason, formatModelWithChannel, isAgyHeliumModel, orderChannelOfModel, readOrderStates } from '../src/executor-caps.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -114,9 +114,9 @@ run 默认不限轮数、安静、当前目录；--verbose 显示进度。--quie
 --system-prompt、--json、--full、--brief-lines、--expect-changes、--judge 可选。
 code/grok-cli/copy/grok/bulk/gpt/run/run-many 默认独立运行并等到终态；--wake-on-ask 改为终态或未答 ask 即返回（fleet-go 不带 --no-wait 时会加上）。--no-wait 立即返回，--attach 前台，--detach 兼容默认。
 --name 短名、--report 路径；status [--running] [--json] [--full]；wait/tail 支持短名或 runId 前缀。
-code 默认 agy（agent 模式，默认 xhigh；agy 额度用尽自动落到 apily-neon --xhigh）；点名 Helium 固定 xhigh，其他 code 调用传 --terra/--sol/--astra/--medium/--persistent/--fast/--no-fast 或使用 fleet gpt 时走 Codex，常规默认 Terra high，复核默认 Sol medium。
+code 未点名模型时默认 apily-neon --xhigh（Apily 接口），apily 停用或无额度时自动落到 agy 订阅；点名了执行者或模型就严格按点名执行（停用即报错退出），绝不悄悄换；点名 Helium 固定 xhigh；传 --terra/--sol/--astra/--medium/--persistent/--fast/--no-fast 或使用 fleet gpt 时走 Codex，常规默认 Terra high，复核默认 Sol medium。
 code 的 --review 使用全权限沙箱与内置只读审查提示词；旧 agent-fleet 长命令继续可用。
-copy/bulk 使用 agy，默认 xhigh；--no-voice 用于纯机械改写。
+copy/bulk 默认走 agy 订阅；显式 --model apily-neon 严格走 Apily 接口（停用报错，绝不改写）；--no-voice 用于纯机械改写。
 `;
 
 /** 去掉 `--flag value` / `--flag` 后剩下的位置参数。 */
@@ -512,16 +512,17 @@ async function cmdResume(argv) {
     if (isRecordedProcessAlive(rec.pid, rec.command) || isRecordedProcessAlive(rec.childPid, rec.childCommand)) {
       throw new Error('分诊任务仍在运行，请用 fleet say。');
     }
-    const model = 'gemini-4-neon-xhigh';
-    if (rec.model !== `agy:${model}`) throw new Error('自动分诊只可续接 agy 订阅会话。');
-    requireTriageAgy();
+    const isApilyTriage = rec.model === 'apily-neon';
+    const agyTriageModel = rec.model === 'agy' ? 'agy' : rec.model?.startsWith('agy:') ? rec.model.slice(4) : null;
+    if (!isApilyTriage && !agyTriageModel) throw new Error('自动分诊只可续接 Gemini 默认路由会话。');
+    if (agyTriageModel) requireTriageAgy();
     const prompt = flags.prompt || positionals.slice(1).join(' ').trim() || '按原授权继续完成尚未完成的告警处理。';
-    const args = ['code', rec.briefPath, '--prompt', prompt, '--model', model, '--resume-session', rec.sessionId,
+    const args = ['code', rec.briefPath, '--prompt', prompt, '--model', isApilyTriage ? 'apily-neon' : agyTriageModel, '--resume-session', rec.sessionId,
       '--resumed-from', runId, '--cwd', rec.cwd, '--report', rec.reportPath];
     if (rec.review) args.push('--review');
     const nextId = await launchDetached(fileURLToPath(import.meta.url), args, {
       cwd: rec.cwd, model: rec.model, review: rec.review, taskId: rec.taskId, briefPath: rec.briefPath,
-      name: rec.name, reportPath: rec.reportPath, effort: 'xhigh', noWait: Boolean(flags['no-wait']), resumedFrom: runId,
+      name: rec.name, reportPath: rec.reportPath, effort: rec.tier || 'xhigh', noWait: Boolean(flags['no-wait']), resumedFrom: runId, explicitRoute: true,
     });
     if (!flags['no-wait']) process.exitCode = await finishLaunchWait(nextId, { quiet: Boolean(flags.quiet), wakeOnAsk: wakesOnAsk(true) });
     return;
@@ -763,7 +764,7 @@ async function cmdTeam() {
     ? '可用/已登录' : r.error?.code === 'ETIMEDOUT' ? '检查超时（未确认）' : '登录检查失败（未确认）';
   const key = name => process.env[name] ? '已配置' : '未配置';
   console.log('产品  | 擅长 | 派用者重派顺位 | 当前可用性');
-  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | agy 订阅 CLI（默认在途上限 6，含 agy-carbon / agy-neon / agy-helium（固定 xhigh） / agy-sonnet / agy-opus）；没额度自动落到 apily-neon --xhigh');
+  console.log('gemini| 默认主力（编码、文案、复核、巡检、决策） | 未点名默认 apily-neon --xhigh（Apily 接口），停用或无额度时落 agy 订阅（含 agy-neon / agy-carbon / agy-helium / agy-sonnet / agy-opus）；点名则绝不互换');
   console.log(`gpt   | Codex（仅显式点名使用，不再自动选） | 失败由派单方改派 | Codex ${available(codex)}`);
   console.log(`openai| ChatGPT API组织额度，默认 Sol | 官方 Responses API + 原 Agent SDK | OPENAI_CREDIT_API_KEY ${key('OPENAI_CREDIT_API_KEY')}`);
   console.log(`claude| 官方端点，每月 API 赠送额度 | ANTHROPIC_CREDIT_API_KEY ${key('ANTHROPIC_CREDIT_API_KEY')}`);
@@ -790,7 +791,7 @@ async function cmdShortRun(command, argv) {
   if (command === 'gpt') return cmdCode(argv, { forceCodex: true });
   if (['copy', 'bulk'].includes(command)) {
     const effort = resolveEffortFlag(options.flags);
-    const agyModel = resolveAgyModel(options.flags.model, effort);
+    const agyModel = options.flags.model === 'agy' ? null : resolveAgyModel(options.flags.model, effort);
     if (options.flags.model && options.flags.model !== 'agy' && !agyModel) {
       await cmdRun(['--model', options.model, '--prompt', options.prompt, ...flagArgs(options.flags, ['model', 'prompt'])], { copyVoice: !options.flags.review && ['copy', 'translation'].includes(options.flags.type) });
       return;
@@ -858,8 +859,19 @@ function queryDefaultGeminiRoute() {
       timeout: 5000,
     });
     if (res.status === 0 && res.stdout.trim()) return JSON.parse(res.stdout.trim());
-  } catch { /* fall back to agy */ }
-  return { route: 'agy', model: null, effort: null, reason: null };
+  } catch { /* fall back to apily-neon */ }
+  return { route: 'apily-neon', model: 'apily-neon', effort: 'xhigh', reason: null, fallback: false };
+}
+
+function assertExplicitChannelAvailable(model, flags = {}) {
+  if (process.env.FLEET_ORDER_OVERRIDE || flags['override-order']) return;
+  const channel = orderChannelOfModel(model);
+  if (!channel) return;
+  if (!process.env.AGENT_FLEET_ORDER_FILE && flags['models-config']) return;
+  const stopped = channelStopReason(channel, readOrderStates());
+  if (stopped) {
+    throw new ConfigError(`调遣令把 ${stopped.executor} 设为「停用」（有效至 ${stopped.untilRaw}）。点名通道已停用，未改派。`);
+  }
 }
 
 // 启动行（队列/台账）要显示 defaultEffort，所以这里读一次模型配置；读不到时只是不显示默认档，真正的配置错误由执行时的 loadModelsConfig 报出。
@@ -881,13 +893,26 @@ function requireTriageAgy() {
 }
 
 function resolveCodeRoute(flags, { forceCodex = false, triage = null } = {}) {
+  const explicitEffort = resolveEffortFlag(flags);
   if (triage) {
     if (forceCodex || hasCodexCodeFlags({ ...flags, 'resume-session': undefined }) || flags['models-config'] ||
-        flags.judge || (flags.model && flags.model !== 'gemini-4-neon-xhigh')) {
+        flags.judge || (flags.model && !['apily-neon', 'agy', 'gemini-4-neon-xhigh', 'gemini-4-neon-high'].includes(flags.model))) {
       throw new Error('自动分诊只使用 Gemini 默认路由。');
     }
+    if (flags.model === 'apily-neon') {
+      return { kind: 'gateway', model: 'apily-neon', effort: explicitEffort || 'xhigh', explicit: false };
+    }
+    if (flags.model === 'agy' || flags.model === 'gemini-4-neon-xhigh' || flags.model === 'gemini-4-neon-high') {
+      requireTriageAgy();
+      const agyModel = flags.model === 'agy' ? null : flags.model;
+      return { kind: 'agy', model: agyModel ? `agy:${agyModel}` : 'agy', agyModel, effort: explicitEffort || 'xhigh', explicit: false };
+    }
+    const auto = queryDefaultGeminiRoute();
+    if (auto.route === 'apily-neon') {
+      return { kind: 'gateway', model: 'apily-neon', effort: explicitEffort || auto.effort || 'xhigh', explicit: false };
+    }
     requireTriageAgy();
-    return { kind: 'agy', model: 'agy:gemini-4-neon-xhigh', agyModel: 'gemini-4-neon-xhigh', effort: 'xhigh' };
+    return { kind: 'agy', model: 'agy:gemini-4-neon-xhigh', agyModel: 'gemini-4-neon-xhigh', effort: explicitEffort || 'xhigh', reason: auto.reason, autoFallback: Boolean(auto.fallback), explicit: false };
   }
   if (forceCodex || hasCodexCodeFlags(flags)) {
     if (isAgyHeliumModel(flags.model)) throw new Error('Helium 使用 agy，不能与 Codex 专用选项同用。');
@@ -896,28 +921,40 @@ function resolveCodeRoute(flags, { forceCodex = false, triage = null } = {}) {
       kind: 'codex',
       model: resolveCodexModel(family, { log: () => {} }),
       effort: codexEffort(family, flags),
+      explicit: true,
     };
   }
-  const explicitEffort = resolveEffortFlag(flags);
   if (flags.model) {
-    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'high' };
+    if (flags.model === 'agy') return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'high', explicit: true };
     const agyModel = resolveAgyModel(flags.model, explicitEffort);
-    if (agyModel) return { kind: 'agy', model: `agy:${agyModel}`, agyModel, effort: explicitEffort };
+    if (agyModel) return { kind: 'agy', model: `agy:${agyModel}`, agyModel, effort: explicitEffort, explicit: true };
     // 其余显式 --model（apily-neon / bailian-* 及无效模型名）均交 gateway 路径，由 resolveModel 校验并报未知模型。
-    return { kind: 'gateway', model: flags.model, effort: explicitEffort };
+    return { kind: 'gateway', model: flags.model, effort: explicitEffort, explicit: true };
   }
   const auto = queryDefaultGeminiRoute();
-  if (auto.route && auto.route !== 'agy') {
+  if (!auto.route) {
+    throw new ConfigError(`${auto.unavailable || auto.reason || '默认 Gemini 通道均已停用'}，无法派单。`);
+  }
+  if (auto.route !== 'agy') {
     return {
       kind: 'gateway',
       model: auto.model || auto.route,
       effort: explicitEffort || auto.effort || 'xhigh',
       reason: auto.reason,
-      autoFallback: true,
+      autoFallback: Boolean(auto.fallback),
+      explicit: false,
     };
   }
   // agy 默认 high：xhigh 带约 20 万上下文、耗周额度快，深度调研再显式 --xhigh（2026-12-20）。
-  return { kind: 'agy', model: 'agy', agyModel: null, effort: explicitEffort || 'high' };
+  return {
+    kind: 'agy',
+    model: 'agy',
+    agyModel: null,
+    effort: explicitEffort || auto.effort || 'high',
+    reason: auto.reason,
+    autoFallback: Boolean(auto.fallback),
+    explicit: false,
+  };
 }
 
 async function cmdCode(argv, { forceCodex = false } = {}) {
@@ -938,6 +975,9 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   if ((run?.triageAuto || process.env.FLEET_TRIAGE_DISPATCH === '1') && !triage) throw new Error('缺自动分诊结构化派单授权。');
   const route = resolveCodeRoute(flags, { forceCodex, triage });
   if (route.kind === 'agy') {
+    if (route.autoFallback && !process.env.FLEET_DETACHED_RUN_ID) {
+      console.error(`提示：${route.reason || '调遣令停用 apily'}，fleet code 自动改走 agy（agy 订阅）。`);
+    }
     const result = await runAgy({
       prompt,
       cwd: sourceCwd,
@@ -1049,20 +1089,6 @@ async function main() {
     return;
   }
 
-  if (['code', 'copy', 'bulk', 'run'].includes(command) && !process.env.FLEET_DETACHED_RUN_ID) {
-    const { flags } = splitShortArgs(rest);
-    if (flags.model === 'apily-neon' && !flags['models-config'] && !flags['resume-session']
-        && queryDefaultGeminiRoute().route === 'agy') {
-      const modelIndex = rest.lastIndexOf('--model');
-      if (modelIndex !== -1 && modelIndex + 1 < rest.length) {
-        rest[modelIndex + 1] = 'agy-neon';
-        const needsTools = command === 'run'
-          || (command === 'copy' && (flags.review || !['copy', 'translation'].includes(flags.type)));
-        if (needsTools && !flags['agent-mode']) rest.push('--agent-mode');
-      }
-    }
-  }
-
   let finishAttached;
   let resumeParent = async () => {};
   let launchAdmitted = false;
@@ -1121,7 +1147,7 @@ async function main() {
         if (flags.luna) console.error('提示：已停派 Luna，改用 Sol。');
       }
       if (codeRoute?.autoFallback && !flags.attach) {
-        console.error(`提示：${codeRoute.reason || '调遣令停用 gemini-sub'}，fleet code 自动改走 ${codeRoute.model}${codeRoute.effort ? `（${codeRoute.effort}）` : ''}。`);
+        console.error(`提示：${codeRoute.reason || '默认通道不可用'}，fleet code 自动改走 ${formatModelWithChannel(codeRoute.model)}${codeRoute.effort ? `（${codeRoute.effort}）` : ''}。`);
       }
       let launchArgs = retiredCodexFlag
         ? [...args.filter(a => a !== '--luna'), '--sol']
@@ -1132,7 +1158,25 @@ async function main() {
       }
       const explicitCopyAgy = ['copy', 'bulk', 'run'].includes(command) ? resolveAgyModel(flags.model, resolveEffortFlag(flags)) : null;
       if (command === 'gemini-app') checkDesktopFlags(flags);
-      const selectedModel = command === 'gemini-app' ? 'gemini-app:carbon' : isCodeCmd ? codeRoute.model : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}` : command === 'run-many' ? 'run-many' : command === 'judge' ? 'jev' : explicitCopyAgy ? `agy:${explicitCopyAgy}` : flags.model ?? shortRunOptions(command, rest).model;
+      const selectedModel = command === 'gemini-app' ? 'gemini-app:carbon'
+        : isCodeCmd ? codeRoute.model
+        : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}`
+        : command === 'run-many' ? 'run-many'
+        : command === 'judge' ? 'jev'
+        : explicitCopyAgy ? `agy:${explicitCopyAgy}`
+        : flags.model ?? shortRunOptions(command, rest).model;
+      const isExplicitDirect = isCodeCmd ? Boolean(codeRoute.explicit) : true;
+      const envExplicit = process.env.FLEET_EXPLICIT_ROUTE === '0' ? false : process.env.FLEET_EXPLICIT_ROUTE === '1' ? true : undefined;
+      const effectiveExplicit = typeof envExplicit === 'boolean' ? envExplicit : isExplicitDirect;
+      if (effectiveExplicit && command !== 'run-many' && command !== 'judge') {
+        assertExplicitChannelAvailable(selectedModel, flags);
+      }
+      const autoFallbackReason = codeRoute?.autoFallback
+        ? `默认 apily-neon（Apily 接口）不可用（${codeRoute.reason}），改用 ${formatModelWithChannel(codeRoute.model)}`
+        : null;
+      const requestedRoute = process.env.FLEET_REQUESTED_ROUTE || (
+        effectiveExplicit ? formatModelWithChannel(flags.model || selectedModel) : '未点名（默认）'
+      );
       const launchOptions = {
         cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(),
         model: selectedModel,
@@ -1142,6 +1186,9 @@ async function main() {
         reportPath: flags.report || text.match(/^REPORT:\s*(.+)$/m)?.[1]?.trim(),
         effort: resolveTaskEffort({ effort: resolveEffortFlag(flags) ?? codeRoute?.effort, friendlyModel: selectedModel, config: launchModelsConfig(flags) }),
         noWait: Boolean(flags['no-wait']),
+        explicitRoute: effectiveExplicit,
+        requestedRoute,
+        rerouteReason: process.env.FLEET_REROUTE_REASON || autoFallbackReason,
       };
       if (flags.attach) {
         finishAttached = await enterAttachedSlot(launchOptions);

@@ -169,6 +169,8 @@ async function runStressBatch(label, specs, { orderRows, prefill = [] } = {}) {
       maker: s.maker || null,
       skills: s.skills || [],
       scenes: s.scenes || [],
+      explicit_route: s.explicitRoute ?? false,
+      explicit_model: s.explicitModel ?? false,
     }));
     const model = s.model || 'apily-neon';
     const argv = model === 'apily-neon'
@@ -186,6 +188,7 @@ async function runStressBatch(label, specs, { orderRows, prefill = [] } = {}) {
       actions: s.review ? ['只读'] : ['改代码'],
       noWait: true,
       taskId: `task-${label}-${s.name}`,
+      explicitRoute: s.explicitRoute ?? false,
     }).then(runId => ({ runId, spec: s, briefPath, reportPath, briefBody }));
   };
 
@@ -448,16 +451,16 @@ try {
     taskInfo: classifyTask({ type: 'research' }),
     env: { AGENT_FLEET_ORDER_FILE: orderFile },
   });
-  assert.equal(resPick.candidate?.capKey, 'agy', 'agy 可用时，调研探索从 Codex 改派到 agy');
-  const agyStoppedOrder = join(scratch, 'agy-stopped-order.md');
-  writeOrder(agyStoppedOrder, [['apily', '正常'], ['codex', '正常'], ['gemini-sub', '停用']]);
+  assert.equal(resPick.candidate?.capKey, 'neon', 'apily 可用时，调研探索从 Codex 改派到 Apily Neon（擅长）');
+  assert.equal(resPick.reasonTag, '擅长');
+  const apilyStoppedOrder = join(scratch, 'apily-stopped-order.md');
+  writeOrder(apilyStoppedOrder, [['apily', '停用'], ['codex', '正常'], ['gemini-sub', '正常']]);
   const stoppedPick = pickOverflowCandidate(sixCodex, {
     sourceKey: 'codex',
     taskInfo: classifyTask({ type: 'research' }),
-    env: { AGENT_FLEET_ORDER_FILE: agyStoppedOrder },
+    env: { AGENT_FLEET_ORDER_FILE: apilyStoppedOrder },
   });
-  assert.equal(stoppedPick.candidate?.capKey, 'neon', 'agy 确认停用时可以兜底到 Apily Neon');
-  assert.equal(stoppedPick.reasonTag, '擅长');
+  assert.equal(stoppedPick.candidate?.capKey, 'agy', 'apily 停用时调研探索从 Codex 改派到 agy');
   const resNeonFull = pickOverflowCandidate(sixNeon, {
     sourceKey: 'neon',
     taskInfo: classifyTask({ type: 'research' }),
@@ -494,7 +497,7 @@ try {
   for (let i = 0; i < 6; i++) {
     writeFileSync(join(dryRuns, `nr${i}.queue.json`), JSON.stringify({ runId: `nr${i}`, model: 'apily-neon', state: 'running', createdAt: 1000 + i }));
   }
-  const dryRev = spawnSync('python3', [
+  const dryRevExplicit = spawnSync('python3', [
     join(root, 'src/fleet-go.py'), 'new', 'dry-rev-full',
     '--to', 'gemini', '--model', 'apily-neon', '--xhigh',
     '--stage', 'review', '--for', 'nonexistent-maker',
@@ -505,8 +508,21 @@ try {
     encoding: 'utf8',
     timeout: 15000,
   });
-  assert.equal(dryRev.status, 0, dryRev.stderr);
-  assert.match(dryRev.stderr, /提示：Neon 超限（在途 6\/6：在跑 6、排队 0），实际派发时将自动改派到 Codex（原因：擅长）/, dryRev.stderr);
+  assert.equal(dryRevExplicit.status, 0, dryRevExplicit.stderr);
+  assert.match(dryRevExplicit.stderr, /提示：Neon 超限（在途 6\/6：在跑 6、排队 0），点名通道不改派，实际派发时将留在原队列等空位/, dryRevExplicit.stderr);
+
+  const dryRevAuto = spawnSync('python3', [
+    join(root, 'src/fleet-go.py'), 'new', 'dry-rev-auto',
+    '--stage', 'review', '--for', 'nonexistent-maker',
+    '--auth', 'review', '--action', '只读', '--goal', '测试自动选人复核预览',
+    '--on', 'local', '--local-reason', '测试', '--no-lint', '--dry-run',
+  ], {
+    env: { ...process.env, HOME: scratch, AGENT_FLEET_RUNS_DIR: dryRuns, AGENT_FLEET_ORDER_FILE: orderFile },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(dryRevAuto.status, 0, dryRevAuto.stderr);
+  assert.match(dryRevAuto.stderr, /提示：Neon 超限（在途 6\/6：在跑 6、排队 0），实际派发时将自动改派到 Codex（原因：擅长）/, dryRevAuto.stderr);
 
   const dryUi = spawnSync('python3', [
     join(root, 'src/fleet-go.py'), 'new', 'dry-ui-hint',

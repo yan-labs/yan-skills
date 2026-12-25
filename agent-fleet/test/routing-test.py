@@ -1,8 +1,8 @@
-"""角色选人顺位属性检查（2026-12-10 定稿）：
-- 默认执行（不点名）：agy 优先，没额度落到 Apily Neon（xhigh），不再自动选 Codex/GPT；
-- 独立复核一律新会话：agy 优先，没额度落到 Apily Neon（xhigh），不用 GPT/Fable/Astra/Opus，允许同模型新会话；
-- 前端单：agy 优先，没额度落到 Apily Neon，不派 GPT；
-- 巡检（含 snapshot-patrol）：agy 优先，没额度落到 Apily Neon，再 Claude Sonnet，不派 GPT。
+"""角色选人顺位属性检查（2026-12-26 定稿）：
+- 默认执行（不点名）：Apily Neon（xhigh）优先，停用/没额度落到 agy，不再自动选 Codex/GPT；
+- 独立复核一律新会话：Apily Neon（xhigh）优先，停用/没额度落到 agy，不用 GPT/Fable/Astra/Opus，允许同模型新会话；
+- 前端单：Apily Neon（xhigh）优先，停用/没额度落到 agy，不派 GPT；
+- 巡检（含 snapshot-patrol）：Apily Neon（xhigh）优先，停用/没额度落到 agy，再 Claude Sonnet，不派 GPT。
 """
 import itertools
 import sys
@@ -22,8 +22,8 @@ class RoutingTest(unittest.TestCase):
     def test_review_chain_never_uses_expensive_or_gpt_models_and_always_explains(self):
         for maker, risk, rounds in itertools.product(MAKERS, ['high', 'normal'], [0, 1, 2, 3]):
             chain, escalated = routing.review_chain(maker, risk, rounds)
-            self.assertEqual(chain[0], 'gemini')
-            self.assertEqual(chain[1], 'neon')
+            self.assertEqual(chain[0], 'neon')
+            self.assertEqual(chain[1], 'gemini')
             self.assertEqual(len(chain), len(set(chain)))
             for forbidden in ('fable', 'astra', 'terra', 'sol', 'grok'):
                 self.assertNotIn(forbidden, chain)
@@ -41,24 +41,25 @@ class RoutingTest(unittest.TestCase):
     def test_stage_chains_match_final_rules(self):
         for stage in ('default', None, 'brief', 'review', 'patrol'):
             chain, _ = routing.stage_chain(stage, 'gemini', 'normal')
-            self.assertEqual(chain[0], 'gemini', f'{stage} 应优先选 agy')
-            self.assertEqual(chain[1], 'neon', f'{stage} 次选应为 Apily Neon')
+            self.assertEqual(chain[0], 'neon', f'{stage} 应优先选 Apily Neon')
+            self.assertEqual(chain[1], 'gemini', f'{stage} 次选应为 agy')
             self.assertFalse([n for n in chain if routing.vendor(n) == 'openai'], f'{stage} 不得出现 GPT/Codex 档')
-        self.assertEqual(routing.stage_chain('default')[0], ['gemini', 'neon'])
-        self.assertEqual(routing.review_chain('astra', 'high')[0], ['gemini', 'neon'])
-        self.assertEqual(routing.review_chain('sol', 'high')[0], ['gemini', 'neon'])
-        self.assertEqual(routing.review_chain('neon', 'normal')[0], ['gemini', 'neon'])
-        self.assertEqual(routing.stage_chain('brief')[0], ['gemini', 'neon'])
-        self.assertEqual(routing.stage_chain('patrol')[0], ['gemini', 'neon', 'sonnet'])
+        self.assertEqual(routing.stage_chain('default')[0], ['neon', 'gemini'])
+        self.assertEqual(routing.review_chain('astra', 'high')[0], ['neon', 'gemini'])
+        self.assertEqual(routing.review_chain('sol', 'high')[0], ['neon', 'gemini'])
+        self.assertEqual(routing.review_chain('neon', 'normal')[0], ['neon', 'gemini'])
+        self.assertEqual(routing.stage_chain('brief')[0], ['neon', 'gemini'])
+        self.assertEqual(routing.stage_chain('patrol')[0], ['neon', 'gemini', 'sonnet'])
 
     def test_review_falls_back_to_neon_never_gpt(self):
         chain, _ = routing.review_chain('sol')
         selected, _ = routing.pick(chain, lambda n: (True, ''))
-        self.assertEqual(selected, 'gemini')
-        selected, _ = routing.pick(chain, lambda n: (n != 'gemini', '停用'))
         self.assertEqual(selected, 'neon')
         self.assertEqual(routing.CANDIDATES[selected]['model'], 'apily-neon')
         self.assertEqual(routing.CANDIDATES[selected]['effort'], 'xhigh')
+        selected, _ = routing.pick(chain, lambda n: (n != 'neon', '停用'))
+        self.assertEqual(selected, 'gemini')
+        self.assertEqual(routing.CANDIDATES[selected]['channel'], 'gemini-sub')
         selected, _ = routing.pick(chain, lambda n: (n in ('sol', 'astra'), '停用'))
         self.assertIsNone(selected)
 
@@ -148,7 +149,7 @@ class RoutingTest(unittest.TestCase):
         self.assertTrue(all('未上线' in s[1] for s in skipped))
         front, _ = routing.pick(routing.stage_chain('brief')[0], lambda n: (True, ''))
         self.assertNotEqual(routing.vendor(front), 'openai')
-        self.assertEqual(front, 'gemini')
+        self.assertEqual(front, 'neon')
 
     def test_bailian_routes_are_named_only_and_never_candidates(self):
         for route in ('bailian-qwen4-max', 'bailian-deepseek-flash'):

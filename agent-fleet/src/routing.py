@@ -1,8 +1,9 @@
-"""角色选人顺位（2026-12-10 定稿）：
-- 默认执行（不点名）：agy（--to gemini）优先，agy 没额度自动落到 Apily Neon（--model apily-neon --xhigh），不再自动选 Codex/GPT；
-- 前端（理解意图，或外援写 brief）：agy 优先，没额度落到 Apily Neon，不派 GPT；
-- 独立复核（--for）：一律新会话，agy 优先，没额度落到 Apily Neon，不用 GPT/Fable/Astra/Opus；
-- 巡检（含 snapshot-patrol）：agy 优先，没额度落到 Apily Neon，其次 Claude Sonnet，不派 GPT。
+"""角色选人顺位（2026-12-26 更新）：
+- 仅在未点名执行者和模型时自动选人；点名了谁就严格用谁，绝不改写；
+- 默认执行（不点名）：Apily Neon（--model apily-neon --xhigh，Apily 接口）优先，停用或无额度时落到 agy（--to gemini，agy 订阅），不再自动选 Codex/GPT；
+- 前端（理解意图，或外援写 brief）：Apily Neon 优先，不可用落到 agy，不派 GPT；
+- 独立复核（--for，未点名时）：一律新会话，Apily Neon 优先，不可用落到 agy，不用 GPT/Fable/Astra/Opus；
+- 巡检（含 snapshot-patrol）：Apily Neon 优先，不可用落到 agy，其次 Claude Sonnet，不派 GPT。
 
 这里只放顺位和判定规则；谁此刻可用由调遣令决定（调用方传入 available），
 模型接入参数以 models.config.json 为准。新增或调整候选只改 CANDIDATES。
@@ -35,20 +36,20 @@ CANDIDATES = {
     'astra': {'label': 'GPT Astra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'astra'},
     'terra': {'label': 'GPT Terra', 'vendor': 'openai', 'to': 'gpt', 'flag': 'terra'},
     'sol': {'label': 'GPT Sol', 'vendor': 'openai', 'to': 'gpt', 'flag': 'sol'},
-    'neon': {'label': 'Gemini Neon', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
-    'gemini': {'label': 'Gemini（agy）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
+    'neon': {'label': 'Apily Neon（Apily 接口）', 'vendor': 'google', 'to': 'gemini', 'model': 'apily-neon', 'channel': 'apily', 'effort': 'xhigh'},
+    'gemini': {'label': 'Gemini（agy 订阅）', 'vendor': 'google', 'to': 'gemini', 'channel': 'gemini-sub'},
     'grok': {'label': 'Grok', 'vendor': 'xai', 'to': 'grok'},
 }
-# 默认执行（不点名）：agy 优先，没额度落到 Apily Neon（xhigh），不再自动选 Codex/GPT。
-DEFAULT = ('gemini', 'neon')
-# 独立复核主力：一律新会话，agy 优先，没额度落到 Apily Neon，不用 GPT/Fable/Astra/Opus。
-REVIEW_PRIMARY = ('gemini', 'neon')
+# 默认执行（不点名）：Apily Neon（xhigh）优先，不可用落到 agy 订阅，不再自动选 Codex/GPT。
+DEFAULT = ('neon', 'gemini')
+# 独立复核主力：一律新会话，Apily Neon（xhigh）优先，不可用落到 agy 订阅，不用 GPT/Fable/Astra/Opus。
+REVIEW_PRIMARY = ('neon', 'gemini')
 REVIEW_FALLBACK = ()
-# 理解意图与外援写 brief：agy 优先，没额度落到 Apily Neon；都不可用由主会话自己做，不派 GPT。
-FRONT = ('gemini', 'neon')
+# 理解意图与外援写 brief：Apily Neon 优先，不可用落到 agy；都不可用由主会话自己做，不派 GPT。
+FRONT = ('neon', 'gemini')
 FRONT_VENDORS_EXCLUDED = ('openai',)
-# 巡检：agy 优先，没额度落到 Apily Neon，再 Claude Sonnet，不派 GPT。
-PATROL = ('gemini', 'neon', 'sonnet')
+# 巡检：Apily Neon 优先，不可用落到 agy，再 Claude Sonnet，不派 GPT。
+PATROL = ('neon', 'gemini', 'sonnet')
 STAGES = ('brief', 'review', 'patrol')
 HIGH_RISK = re.compile(r'删除|清空|清除|清理线|(?:生产|线上)(?:库|数据|环境|发布|写入|变更|开关)|权限|鉴权|计费|扣费|迁移|发布脚本|\bDROP\b|\bDELETE\b|\bTRUNCATE\b', re.I)
 ESCALATE_AFTER = 2
@@ -172,7 +173,7 @@ def codex_default_effort(meta):
 
 
 def review_chain(maker, risk='normal', failed_rounds=0, front=None):
-    """复核顺位：一律新会话；agy 优先，没额度落到 Apily Neon（xhigh），不用 GPT/Fable/Astra/Opus。
+    """复核顺位：一律新会话；Apily Neon（xhigh）优先，不可用落到 agy 订阅，不用 GPT/Fable/Astra/Opus。
     复核者与 maker 只需不同会话，同模型另开会话也允许。"""
     escalated = failed_rounds >= ESCALATE_AFTER
     chain = [*REVIEW_PRIMARY, *REVIEW_FALLBACK]
@@ -226,5 +227,5 @@ def explain(stage, name, skipped, *, maker=None, risk=None, risk_reason='', esca
     for skipped_name, reason in skipped:
         lines.append(f'跳过 {CANDIDATES[skipped_name]["label"]}：{reason}')
     if downgraded(name, stage, risk or 'normal', escalated):
-        lines.append(f'降级：agy 与 Apily Neon 当前都不可用，改由 {label} 承担。报告里注明这次是降级。')
+        lines.append(f'降级：Apily Neon 与 agy 当前都不可用，改由 {label} 承担。报告里注明这次是降级。')
     return lines

@@ -2,8 +2,8 @@
 
 文件默认 ~/.agent-fleet/dispatch-order.md（AGENT_FLEET_ORDER_FILE 可改），主体是一张表：
 执行者 | 状态 | 有效至 | 原因。fleet-go order / new / relaunch 与 run 结束钩子都走这里。
-停用、省着用只用于自动选人和打一行提示；显式点名谁就派谁，不再拦截派单。
-排队中的单排在停用执行者上会自动改道（reroute.py，规则见 operations.md）。
+点名通道被设为「停用」时明确报错退出（可用 --override-order 强派原通道），绝不悄悄换其他执行者或模型；
+仅在未点名自动选人时按顺位跳过停用通道。排队改道（reroute.py）仅作用于未点名的自动选人单。
 Codex 积分开关（order credits on|off|show）也在这里：订阅额度显示满但账户有积分时，让 Codex 单照常开跑。
 """
 import argparse
@@ -30,6 +30,20 @@ STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
 # gemini 是 agy 订阅通道；apily / bailian 是独立网关通道，独立于 gemini / gemini-sub 停用状态。
 TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'claude-api': 'claude-api', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-app': 'gemini-app', 'gemini-api': 'gemini', 'apily': 'apily', 'bailian': 'bailian', 'jev': 'jev'}
+CHANNEL_LABELS = {
+    'apily': 'Apily 接口',
+    'gemini-sub': 'agy 订阅',
+    'agy-claude': 'agy 订阅',
+    'bailian': '百炼接口',
+    'codex': 'Codex',
+    'openai-api': 'OpenAI API',
+    'claude-sub': 'Claude 订阅',
+    'claude-api': 'Claude API',
+    'grok': 'Grok',
+    'gemini-app': 'Gemini 桌面版',
+    'gemini': 'Gemini API',
+    'jev': 'JEV',
+}
 NO_LIMIT = '用户另说'
 HEADER = ('执行者', '状态', '有效至', '原因')
 # 解析出的重置时间距现在不足这么久，视为瞬时限流，不记账。
@@ -221,6 +235,10 @@ def show_text(path=None, now=None, compact=False):
     return '\n'.join(out)
 
 
+def channel_label(channel):
+    return CHANNEL_LABELS.get(channel, channel or '未知')
+
+
 def channel_of(to, model=None):
     """把 fleet-go 的 (--to, --model) 归到调遣令的实际通道名。"""
     text = str(model or '').strip()
@@ -230,14 +248,17 @@ def channel_of(to, model=None):
         return 'bailian'
     if to == 'gemini' and is_agy_claude_model(text):
         return 'agy-claude'
+    if to == 'gemini' and (text == 'agy' or text.startswith('agy:') or is_agy_helium_model(text)
+                           or text in ('agy-neon', 'agy-carbon', 'agy-helium')):
+        return 'gemini-sub'
     if to == 'claude':
         return 'claude-sub'
     return TO_EXECUTOR.get(to)
 
 
 def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), model=None):
-    """调遣令检查（仅提示，不拦截）：显式指定 apily-* / bailian-* 走对应独立通道，
-    停用或省着用只打一行提示，始终放行（不再要求 --override-order）。"""
+    """调遣令闸门：点名通道或全局设为「停用」时明确报错退出（绝不悄悄改派）；
+    传入 --override-order 时保留原通道并写偏差记录；「省着用」仅提示不拦截。"""
     now = now or now_local()
     executor = channel_of(to, model)
     try:
@@ -249,14 +270,22 @@ def gate(to, override=None, now=None, warn=lambda m: print(m, file=sys.stderr), 
         warn(f'警告：调遣令读取失败（{error}），未检查调遣令，照常派单。')
         return None
     hit = [o for o in (orders.get(executor), orders.get('全局')) if o and o.active(now)]
+    deviation = None
     for o in hit:
         if to == 'gemini-app' and o.state == '停用':
             raise OrderError(f'调遣令停用 {o.executor}，未向 Gemini 桌面版投递。')
         if o.state == '省着用':
             warn(f'提示：调遣令把 {o.executor} 设为「省着用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}。')
         elif o.state == '停用':
-            warn(f'提示：调遣令把 {o.executor} 设为「停用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}；已按点名继续派发，如需排队会自动改道。')
-    return None
+            if not override:
+                reason_tail = f'：{o.reason}' if o.reason else ''
+                raise OrderError(
+                    f'调遣令把 {o.executor} 设为「停用」（有效至 {o.until_raw or NO_LIMIT}）{reason_tail}。'
+                    f'点名通道已停用，未改派；如确需强派原通道请加 --override-order "<理由>"。'
+                )
+            warn(f'提示：调遣令把 {o.executor} 设为「停用」（有效至 {o.until_raw or NO_LIMIT}）：{o.reason}；已按 --override-order 强派原通道（理由：{override}）。')
+            deviation = f'调遣令偏差：强派停用通道 {o.executor}（理由：{override}）'
+    return deviation
 
 
 @contextlib.contextmanager
@@ -717,26 +746,54 @@ def auto_record(info, now=None, warn=lambda m: print(m, file=sys.stderr)):
 
 
 def apily_neon_fallback_reason(orders, now):
-    """Only an active, valid agy stop order can authorize paid Neon fallback."""
-    sub = orders.get('gemini-sub')
-    if not (sub and not sub.bad_until and sub.effective_state(now) == '停用'):
-        return None
+    """兼容旧调用签名；现行规则默认优先 Apily Neon，无需等待 agy 停用。"""
     for channel in ('apily', '全局'):
         blocked = orders.get(channel)
         if blocked and blocked.effective_state(now) == '停用':
             return None
-    return f'调遣令停用 gemini-sub（有效至 {sub.until_raw or NO_LIMIT}）'
+    return '默认优先 Apily 接口（apily-neon）'
 
 
 def default_gemini_route(now=None):
+    """未点名模型时的 Gemini 默认路由：优先 apily-neon --xhigh（Apily 接口），
+    仅当 apily 在调遣令中处于有效停用时才落到 agy（agy 订阅），并写明原因。"""
     now = now or now_local()
     try:
         orders, _ = load(order_path(), now)
     except (OSError, OrderError, UnicodeDecodeError):
         orders = {}
-    reason = apily_neon_fallback_reason(orders, now)
-    return ({'route': 'apily-neon', 'model': 'apily-neon', 'effort': 'xhigh', 'reason': reason}
-            if reason else {'route': 'agy', 'model': None, 'effort': None, 'reason': None})
+    global_order = orders.get('全局')
+    if global_order and global_order.effective_state(now) == '停用':
+        reason_tail = f'：{global_order.reason}' if global_order.reason else ''
+        why = f'调遣令把 全局 设为「停用」（有效至 {global_order.until_raw or NO_LIMIT}）{reason_tail}'
+        return {'route': None, 'model': None, 'effort': None, 'reason': why, 'unavailable': why, 'fallback': False}
+    apily = orders.get('apily')
+    apily_stopped = bool(apily and apily.effective_state(now) == '停用')
+    if not apily_stopped:
+        return {
+            'route': 'apily-neon',
+            'model': 'apily-neon',
+            'effort': 'xhigh',
+            'reason': None,
+            'fallback': False,
+            'channel': 'apily',
+            'channelLabel': 'Apily 接口',
+        }
+    apily_reason = f'调遣令停用 apily（有效至 {apily.until_raw or NO_LIMIT}）'
+    sub = orders.get('gemini-sub')
+    if sub and sub.effective_state(now) == '停用':
+        both = f'{apily_reason}；调遣令停用 gemini-sub（有效至 {sub.until_raw or NO_LIMIT}）'
+        return {'route': None, 'model': None, 'effort': None, 'reason': both, 'unavailable': both, 'fallback': False}
+    return {
+        'route': 'agy',
+        'model': None,
+        'effort': 'high',
+        'reason': apily_reason,
+        'fallback': True,
+        'fallbackFrom': 'apily-neon',
+        'channel': 'gemini-sub',
+        'channelLabel': 'agy 订阅',
+    }
 
 
 def triage_agy_unavailable(now=None):
@@ -759,17 +816,7 @@ def triage_agy_unavailable(now=None):
 
 
 def prefer_agy_neon(model):
-    """Honor the team's limited-use order for older explicit dispatch commands."""
-    if model != 'apily-neon':
-        return model
-    now = now_local()
-    try:
-        orders, _ = load(order_path(), now)
-    except (OSError, OrderError, UnicodeDecodeError):
-        return model
-    apily = orders.get('apily')
-    if apily and apily.effective_state(now) == '省着用' and not apily_neon_fallback_reason(orders, now):
-        return 'agy-neon'
+    """保留兼容符号：点名模型绝不悄悄改写，原样返回。"""
     return model
 
 

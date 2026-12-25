@@ -31,7 +31,7 @@ class QueueReroute(unittest.TestCase):
         self.brief = base / 'job.brief.md'
         self.brief.write_text('归类：编码\nREPORT: x\n## 目标\n修\n')
         self.report = base / 'job.md'
-        self.meta = {'to': 'gpt', 'name': 'job', 'report': str(self.report), 'sol': True, 'tier': 'sol'}
+        self.meta = {'to': 'gpt', 'name': 'job', 'report': str(self.report), 'sol': True, 'tier': 'sol', 'explicit_route': False}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
         self.env = patch.dict(os.environ, {'AGENT_FLEET_RUNS_DIR': str(self.runs), 'AGENT_FLEET_ORDER_FILE': str(self.order), 'CODEX_HOME': str(base / 'codex')})
         self.env.start()
@@ -48,12 +48,31 @@ class QueueReroute(unittest.TestCase):
                                                                       'briefPath': str(self.brief), 'createdAt': created or time.time() * 1000}))
         (self.runs / f'{run_id}.json').write_text(json.dumps({'runId': run_id, 'briefPath': str(self.brief), 'reportPath': str(self.report), 'status': 'running'}))
 
-    def test_stopped_executor_reroutes_explicit_gpt_to_agy(self):
+    def test_explicit_route_never_reroutes(self):
+        # 点名执行者/模型（explicit_route=True 或未标记，fail-closed）绝不排队改道
+        for meta_patch in ({'explicit_route': True}, {}):
+            meta = {'to': 'gpt', 'name': 'job', 'report': str(self.report), 'sol': True, 'tier': 'sol', **meta_patch}
+            self.brief.with_suffix('.json').write_text(json.dumps(meta))
+            self.assertIsNone(reroute.decide('run1'))
+        # 超并发也不改派点名的 Neon
+        self.set_order(apily='正常', codex='正常', grok='正常', **{'全局': '正常', 'gemini-sub': '正常'})
+        self.brief.with_suffix('.json').write_text(json.dumps({
+            'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'explicit_route': True,
+        }))
+        for i in range(6):
+            self.queue(f'enr{i}', 'apily-neon', state='running', created=1000 + i)
+        self.queue('enq0', 'apily-neon', state='queued', created=2000)
+        self.assertIsNone(reroute.decide('enq0'))
+
+    def test_stopped_executor_reroutes_auto_gpt_to_neon_then_agy(self):
         d = reroute.decide('run1')
         self.assertEqual(d['source'], 'codex')
         self.assertIn('调遣令停用 codex', d['reason'])
-        self.assertEqual(d['candidate']['name'], 'gemini')
+        self.assertEqual(d['candidate']['name'], 'neon')
         self.assertEqual(reroute.relaunch_args(self.brief, d['candidate'])[2:5], ['relaunch', str(self.brief), '--to'])
+        self.set_order(codex='停用', apily='停用', **{'全局': '正常', 'gemini-sub': '正常'})
+        d2 = reroute.decide('run1')
+        self.assertEqual(d2['candidate']['name'], 'gemini')
 
     def test_available_executor_and_non_queued_stay(self):
         self.set_order(codex='正常', **{'全局': '正常'})
@@ -63,13 +82,14 @@ class QueueReroute(unittest.TestCase):
         self.assertIsNone(reroute.decide('run1'))
 
     def test_codex_quota_file_blocks(self):
-        self.set_order(codex='正常', **{'全局': '正常'})
+        self.set_order(codex='正常', **{'全局': '正常', 'gemini-sub': '正常', 'apily': '正常'})
         (self.runs / 'codex-quota.json').write_text(json.dumps({'usedPercent': 100, 'resetsAt': time.time() + 86400}))
         d = reroute.decide('run1')
         self.assertIn('Codex 用量已满', d['reason'])
-        self.assertEqual(d['candidate']['name'], 'gemini')
+        self.assertEqual(d['candidate']['name'], 'neon')
 
     def test_unavailable_source_waits_when_alternative_is_full(self):
+        self.set_order(codex='停用', apily='停用', **{'全局': '正常', 'gemini-sub': '正常'})
         self.queue('agy-running', 'agy', state='running')
         with patch.dict(os.environ, {'FLEET_AGY_MAX_INFLIGHT': '1', 'FLEET_AGY_MAX_PARALLEL': '1'}):
             decision = reroute.decide('run1')
@@ -77,6 +97,7 @@ class QueueReroute(unittest.TestCase):
         self.assertTrue(any('达到在途上限（1/1）' in reason for reason in decision['skipped']))
 
     def test_target_filled_between_selection_and_stop(self):
+        self.set_order(codex='停用', apily='停用', **{'全局': '正常', 'gemini-sub': '正常'})
         with patch.dict(os.environ, {'FLEET_AGY_MAX_INFLIGHT': '1'}):
             selected = reroute.decide('run1')
             self.assertEqual(selected['candidate']['name'], 'gemini')
@@ -88,6 +109,7 @@ class QueueReroute(unittest.TestCase):
             self.assertEqual(reroute.read(self.runs / 'run1.queue.json')['state'], 'queued')
 
     def test_old_supervisor_entrypoint_uses_guard_before_and_after_cutover(self):
+        self.set_order(codex='停用', apily='停用', **{'全局': '正常', 'gemini-sub': '正常'})
         deploy = runpy.run_path(str(root.parent / 'bin/fleet-deploy'))['bridge_queued_supervisors']
         runtime = Path(self.temp.name) / 'runtime'
         old, new = '1' * 12, '2' * 12
@@ -236,7 +258,7 @@ class QueueReroute(unittest.TestCase):
         self.assertEqual(env['FLEET_DEFAULT_NO_WAIT'], '0')
         self.assertEqual(env['FLEET_QUEUE_REROUTE'], '1')
         self.assertIn('排队改道：原执行者 codex', self.brief.read_text())
-        self.assertIn('新执行者 Gemini（agy）', self.report.read_text())
+        self.assertIn('新执行者 Apily Neon（Apily 接口）', self.report.read_text())
         reroute.append_report(self.report, reroute.record_line(d, 'run1'), ' 新 runId x。')
         self.assertEqual(self.report.read_text().count('排队改道：'), 1)
         marker = json.loads((self.runs / 'run1.auto-fallback').read_text())
@@ -244,7 +266,7 @@ class QueueReroute(unittest.TestCase):
 
     def test_neon_queue_overflow_reroutes_by_specialty_and_load(self):
         self.set_order(apily='正常', codex='正常', grok='正常', **{'全局': '正常', 'gemini-sub': '正常'})
-        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report)}
+        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'explicit_route': False}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
         # Unified cap=6: 6 running + 1 queued on Neon (inflight=7 > 6) triggers overflow reroute
         for i in range(6):
@@ -260,7 +282,7 @@ class QueueReroute(unittest.TestCase):
         self.assertEqual(d2['candidate']['name'], 'sol')
         self.assertEqual(d2['ledgerNote'], 'Neon 超限改派到 Codex（原因：负载）')
         # Specialty: review prefers Codex
-        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon'}
+        self.meta = {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon', 'explicit_route': False}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
         d3 = reroute.decide('nq0')
         self.assertEqual(d3['candidate']['name'], 'sol')
@@ -270,22 +292,22 @@ class QueueReroute(unittest.TestCase):
             self.queue(f'cx{i}', 'gpt-6.3-astra', state='running', created=4000 + i)
             self.queue(f'ag{i}', 'agy', state='running', created=5000 + i)
         for kind_meta in (
-            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'code'},
-            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'copy'},
-            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'research'},
-            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon'},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'code', 'explicit_route': False},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'copy', 'explicit_route': False},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'research', 'explicit_route': False},
+            {'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'stage': 'review', 'for': 'mk', 'maker': 'neon', 'explicit_route': False},
         ):
             self.brief.with_suffix('.json').write_text(json.dumps(kind_meta))
             self.assertIsNone(reroute.decide('nq0'))
         # Media still routes to Grok when Neon is full
-        self.brief.with_suffix('.json').write_text(json.dumps({'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'media'}))
+        self.brief.with_suffix('.json').write_text(json.dumps({'to': 'gemini', 'model': 'apily-neon', 'name': 'job', 'report': str(self.report), 'type': 'media', 'explicit_route': False}))
         d_media = reroute.decide('nq0')
         self.assertIsNotNone(d_media)
         self.assertEqual(d_media['candidate']['name'], 'grok')
         self.assertEqual(d_media['ledgerNote'], 'Neon 超限改派到 Grok（原因：擅长）')
 
     def test_agy_overflow_leaves_full_codex_alone_and_reroutes_only_once(self):
-        self.set_order(codex='正常', **{'gemini-sub': '正常', '全局': '正常'})
+        self.set_order(codex='正常', apily='停用', **{'gemini-sub': '正常', '全局': '正常'})
         self.meta['to'] = 'gemini'
         meta_path = self.brief.with_suffix('.json')
         meta_path.write_text(json.dumps(self.meta))
@@ -314,16 +336,16 @@ class QueueReroute(unittest.TestCase):
     def test_agy_claude_third_party_pool_isolated_from_gemini_sub(self):
         self.set_order(**{'agy-claude': '停用', 'gemini-sub': '正常', 'apily': '正常', '全局': '正常'})
         self.queue('run1', 'agy:gemini-4-carbon-medium')
-        self.meta = {'to': 'gemini', 'model': 'agy-carbon', 'name': 'job', 'report': str(self.report)}
+        self.meta = {'to': 'gemini', 'model': 'agy-carbon', 'name': 'job', 'report': str(self.report), 'explicit_route': False}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
         self.assertIsNone(reroute.decide('run1'))
         self.queue('run1', 'agy:claude-sonnet-5-5-high')
-        self.meta = {'to': 'gemini', 'model': 'agy-sonnet', 'name': 'job', 'report': str(self.report)}
+        self.meta = {'to': 'gemini', 'model': 'agy-sonnet', 'name': 'job', 'report': str(self.report), 'explicit_route': False}
         self.brief.with_suffix('.json').write_text(json.dumps(self.meta))
         d = reroute.decide('run1')
         self.assertIsNotNone(d)
         self.assertEqual(d['source'], 'agy-claude')
-        self.assertEqual(d['candidate']['name'], 'gemini')
+        self.assertEqual(d['candidate']['name'], 'neon')
 
     def test_scan_lists_stale_and_blocked(self):
         self.queue('old', 'agy', created=time.time() * 1000 - 20 * 60_000)

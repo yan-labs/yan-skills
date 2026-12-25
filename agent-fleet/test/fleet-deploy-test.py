@@ -69,12 +69,12 @@ class DeployTest(unittest.TestCase):
                    '--scene', 'none', '--to', 'gpt', '--goal', '核对闸门。', '--action', '只读',
                    '--on', 'local', '--local-reason', 'test fixture']
         cases = [
-            ('quota only', '| codex | 正常 | — | |\n', 100, 'Codex 订阅额度显示已耗尽'),
-            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 'codex 已停用，改派到'),
-            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, 'codex 已停用，改派到'),
-            ('global stop', '| 全局 | 停用 | — | 测试 |\n', 0, '调遣令把 全局 设为「停用」'),
+            ('quota only', '| codex | 正常 | — | |\n', 100, 0, 'Codex 订阅额度显示已耗尽'),
+            ('automatic stop', '| codex | 停用 | — | 自动：测试 |\n', 0, 1, '调遣令把 codex 设为「停用」'),
+            ('manual stop', '| codex | 停用 | — | 测试 |\n', 0, 1, '调遣令把 codex 设为「停用」'),
+            ('global stop', '| 全局 | 停用 | — | 测试 |\n', 0, 1, '调遣令把 全局 设为「停用」'),
         ]
-        for case, order, percent, reason in cases:
+        for case, order, percent, expected_rc, reason in cases:
             with self.subTest(case=case):
                 self.order.write_text(order, encoding='utf-8')
                 quota.write_text(json.dumps({'usedPercent': percent, 'resetsAt': time.time() + 3600}))
@@ -84,10 +84,14 @@ class DeployTest(unittest.TestCase):
                 self.assertIn('fleet-go new --dry-run OK', shell.getvalue())
                 self.assertFalse(self.rejects.exists(), 'smoke wrote to the live rejection log')
                 self.assertEqual(list(self.runtime.iterdir()), [], 'smoke fixture not cleaned up')
-                # 派单不设拦截：显式点名时给出提示并正常返回 0。
+                # 点名停用通道必须报错退出不悄悄改派；仅额度快照满时给出提示并正常返回 0。
                 result = subprocess.run(command + ['--dry-run'], capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.returncode, expected_rc, result.stderr)
                 self.assertIn(reason, result.stderr)
+                if expected_rc != 0:
+                    override = subprocess.run(command + ['--override-order', 'test', '--dry-run'], capture_output=True, text=True, timeout=15)
+                    self.assertEqual(override.returncode, 0, override.stderr)
+                    self.assertIn(reason, override.stderr)
                 self.assertEqual(self.order.read_text(encoding='utf-8'), order)
                 self.assertEqual(set(self.runs.iterdir()), {quota})
                 self.assertFalse((self.root / '.agent-fleet/reports').exists())

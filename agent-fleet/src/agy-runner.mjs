@@ -88,8 +88,8 @@ const SEAT_PREFIX = '__FLEET_AGY_SEAT__ ';
 const wrapper = `import fcntl,os,re,signal,subprocess,sys,tempfile,time
 sys.path.insert(0,sys.argv[1])
 import order
-try: order.gate('gemini-sub',warn=lambda x:None)
-except order.OrderError as e: sys.stderr.write('agy gate: '+str(e)); sys.exit(75)
+try: order.gate('gemini',override=(os.environ.get('FLEET_ORDER_OVERRIDE') or None),warn=lambda x:None,model=(os.environ.get('FLEET_AGY_GATE_MODEL') or None))
+except order.OrderError as e: sys.stderr.write('agy gate: '+str(e)+'\\n'); sys.exit(75)
 raw_inflight=(os.environ.get('FLEET_AGY_MAX_INFLIGHT') or '').strip()
 try: limit=max(1,int(raw_inflight)) if raw_inflight else ${DEFAULT_AGY_MAX_PARALLEL}
 except ValueError: limit=${DEFAULT_AGY_MAX_PARALLEL}
@@ -660,7 +660,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           }
         }
       };
-      const agyEnv = { ...process.env, FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0' };
+      const agyEnv = { ...process.env, FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0', FLEET_AGY_GATE_MODEL: effectiveModel || '' };
       if (triage) {
         delete agyEnv.AGY_ADC_AUTH;
         delete agyEnv.GEMINI_API_KEY;
@@ -976,6 +976,11 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         : `(agy 未输出错误信息；退出码 ${exitCode ?? '无'}${tailOut ? `；最终输出末尾：${tailOut}` : '；无输出'})`;
       progress.log(`agy 失败摘要: ${summary}`);
       if (!process.env.FLEET_DETACHED_RUN_ID) console.error(`agy 失败摘要: ${summary}`);
+      if (exitCode === 75 && /agy gate:/i.test(errChannel)) {
+        const err = new Error(errChannel.replace(/^agy gate:\s*/i, '').trim() || 'agy 通道已停用，未改派。');
+        err.failureSignal = makeFailureSignal({ code: 'env-tool', raw: err.message, source: 'agy-runner' });
+        throw err;
+      }
       if (failureSignal.code === 'env-location') {
         const fatal = failureSignal.raw.slice(0, 200);
         progress.log(`agy 环境类失败（出口地区不受支持）：${fatal}`);

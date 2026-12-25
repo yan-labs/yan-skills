@@ -34,6 +34,21 @@ function parseCapInt(raw, fallback, min = 1) {
   return Number.isInteger(n) && n >= min ? n : fallback;
 }
 
+export const CHANNEL_LABELS = Object.freeze({
+  apily: 'Apily 接口',
+  'gemini-sub': 'agy 订阅',
+  'agy-claude': 'agy 订阅',
+  bailian: '百炼接口',
+  codex: 'Codex',
+  'openai-api': 'OpenAI API',
+  'claude-sub': 'Claude 订阅',
+  'claude-api': 'Claude API',
+  grok: 'Grok',
+  'gemini-app': 'Gemini 桌面版',
+  gemini: 'Gemini API',
+  jev: 'JEV',
+});
+
 export function orderChannelOfModel(model) {
   const text = String(model ?? '').trim();
   if (!text) return null;
@@ -49,6 +64,33 @@ export function orderChannelOfModel(model) {
   if (/^gemini-app(?:$|:)/i.test(text)) return 'gemini-app';
   if (/gemini/i.test(text)) return 'gemini';
   if (/^jev/i.test(text)) return 'jev';
+  return null;
+}
+
+export function channelInfoOfModel(model, resolved = '') {
+  const channel = orderChannelOfModel(model) || orderChannelOfModel(resolved) || null;
+  return {
+    channel,
+    channelLabel: channel ? (CHANNEL_LABELS[channel] ?? channel) : null,
+  };
+}
+
+export function formatModelWithChannel(model, resolved = '') {
+  const base = String(model || resolved || 'unknown').trim() || 'unknown';
+  const { channelLabel } = channelInfoOfModel(model, resolved);
+  if (!channelLabel) return base;
+  if (base.includes(`（${channelLabel}）`)) return base;
+  return `${base}（${channelLabel}）`;
+}
+
+export function channelStopReason(channel, orders) {
+  if (!channel || !orders) return null;
+  for (const key of [channel, '全局']) {
+    const row = orders.get(key);
+    if (row?.active && row.state === '停用') {
+      return { executor: key, untilRaw: row.untilRaw || '用户另说' };
+    }
+  }
   return null;
 }
 
@@ -253,16 +295,11 @@ export function readOrderStates(env = process.env, nowMs = Date.now()) {
 }
 
 export function apilyNeonFallbackReason(orders) {
-  const agy = orders.get('gemini-sub');
-  if (!agy?.active || agy.state !== '停用') return null;
-  const until = agy.untilRaw;
-  if (until && !['用户另说', '-', '—', '无'].includes(until)
-      && !Number.isFinite(Date.parse(until.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T')))) return null;
   if (['apily', '全局'].some(channel => {
     const row = orders.get(channel);
     return row?.active && row.state === '停用';
   })) return null;
-  return `调遣令停用 gemini-sub（有效至 ${until || '用户另说'}）`;
+  return '默认优先 Apily 接口（apily-neon）';
 }
 
 const CANDIDATE_SPECS = Object.freeze({
@@ -338,10 +375,6 @@ export function pickDisabledCandidate(rows, {
   const checkAvailable = key => {
     const spec = CANDIDATE_SPECS[key];
     if (!spec) return { ok: false };
-    if (key === 'neon' && !apilyNeonFallbackReason(orders)) {
-      skipped.push([spec.label, 'agy 未停用，不启用 Apily Neon 兜底']);
-      return { ok: false };
-    }
     if (sourceChannel && spec.channels.includes(sourceChannel)) {
       skipped.push([spec.label, '与已停用通道相同']);
       return { ok: false };
@@ -452,10 +485,6 @@ export function pickOverflowCandidate(rows, {
   const checkAvailable = key => {
     const spec = CANDIDATE_SPECS[key];
     if (!spec) return { ok: false };
-    if (key === 'neon' && !apilyNeonFallbackReason(orders)) {
-      skipped.push([spec.label, 'agy 未停用，不启用 Apily Neon 兜底']);
-      return { ok: false };
-    }
     if (key === sourceKey) return { ok: false };
     if (info.excludeMaker && info.makerKey && key === info.makerKey) {
       skipped.push([spec.label, '与写这单的执行者相同']);

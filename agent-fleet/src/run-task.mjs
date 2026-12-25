@@ -11,8 +11,9 @@ import { resolveApiModel, familyOf } from './model-family.mjs';
 // 交给调用方(Promise.allSettled 或者操作系统层面的多进程)。
 
 import { startOpenAIBridge } from './openai-bridge.mjs';
-import { resolveModel, ConfigError, isManagedApilyNeon } from './config.mjs';
-import { apilyNeonFallbackReason, readOrderStates } from './executor-caps.mjs';
+import { resolveModel, ConfigError } from './config.mjs';
+import { channelStopReason, orderChannelOfModel, readOrderStates } from './executor-caps.mjs';
+import { triageCommandBlock } from './triage-command.mjs';
 import { buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
 import { assertProjectSettingsTrusted, ProjectTrustError } from './project-trust.mjs';
 import { createProgress, runsDir } from './progress.mjs';
@@ -305,21 +306,21 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   const subscriptionTier = claudeSubTier(friendlyModel);
   let subscriptionSeat;
   try {
-    if (triage || process.env.FLEET_TRIAGE_DISPATCH === '1') {
-      throw new ConfigError('自动分诊须经 agy 订阅入口执行。');
+    if ((triage || process.env.FLEET_TRIAGE_DISPATCH === '1') && friendlyModel !== 'apily-neon') {
+      throw new ConfigError('自动分诊只允许 Gemini 默认路由。');
     }
     // 先决定项目配置来源,再 resolveModel 读取密钥。默认不读取目录配置内容,
     // 安全保证由不加载来满足,无需为每个仓库维护白名单;白名单仅加载过滤后的配置。
     projectSettings = assertProjectSettingsTrusted(cwd);
     if (projectSettings !== undefined) process.stderr.write('cwd 在受信白名单内，已跳过项目配置越权检查（项目凭据、地址和请求头设置仍被忽略）\n');
-    if (isManagedApilyNeon(config[friendlyModel])) {
-      const reason = apilyNeonFallbackReason(readOrderStates());
-      if (!reason) {
-        throw new ConfigError('Apily Neon 仅在调遣令确认 agy 停用时兜底。已有 Apily 会话可用 fleet-go relaunch --new-session --to gemini --model agy-neon 接手。');
+    const channel = orderChannelOfModel(friendlyModel);
+    const configuredBase = String(config?.[friendlyModel]?.baseURL ?? '');
+    const isMockLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(configuredBase);
+    if (!queryImpl && channel && !process.env.FLEET_ORDER_OVERRIDE && (Boolean(process.env.AGENT_FLEET_ORDER_FILE) || !isMockLoopback)) {
+      const stopped = channelStopReason(channel, readOrderStates());
+      if (stopped) {
+        throw new ConfigError(`调遣令把 ${stopped.executor} 设为「停用」（有效至 ${stopped.untilRaw}）。点名通道已停用，未改派。`);
       }
-      const warning = `警告：Apily Neon 计费用量兜底，${reason}。`;
-      log(warning);
-      console.error(warning);
     }
     if (subscriptionTier) {
       subscriptionSeat = subscriptionClaude();
@@ -377,7 +378,41 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   }
 
   let preToolObserved = false;
-  options.hooks.PreToolUse = [{ hooks: [async () => {
+  let triageBlocker = null;
+  options.hooks.PreToolUse = [{ hooks: [async (input) => {
+    if (triage) {
+      const toolName = String(input?.tool_name ?? '');
+      if (['Agent', 'Task', 'WebFetch'].includes(toolName) || toolName.startsWith('mcp__')) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            permissionDecision: 'deny',
+            permissionDecisionReason: `自动分诊禁止工具 ${toolName}`,
+          },
+        };
+      }
+      if (toolName === 'Bash') {
+        const blocker = triageCommandBlock(input?.tool_input?.command, triage);
+        if (blocker) {
+          if (blocker.startsWith('triage:block-') && !triageBlocker) {
+            triageBlocker = blocker;
+            if (runId) {
+              try { patchPidRecord(runId, { triageBlocker }); } catch { /* ignore */ }
+              if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) {
+                process.send?.({ sdkMetadata: { triageBlocker } });
+              }
+            }
+          }
+          return {
+            hookSpecificOutput: {
+              hookEventName: 'PreToolUse',
+              permissionDecision: 'deny',
+              permissionDecisionReason: `自动分诊拦截：${blocker}`,
+            },
+          };
+        }
+      }
+    }
     preToolObserved = true;
     return {};
   }] }];
@@ -898,6 +933,27 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       durationMs: wallClockDurationMs(startedAt),
       stopped,
       signal: signalName,
+      ...(resumedFrom ? { resumedFrom } : {}),
+    };
+  }
+
+  if (triageBlocker) {
+    const errMsg = `执行入口拦住生产数据操作：${triageBlocker}`;
+    log(`done error cost=${fmtCost(bridge || subscriptionSeat ? null : finalResult.total_cost_usd)} ${errMsg}`);
+    return {
+      ok: false,
+      model: friendlyModel,
+      resolvedModel: resolved.actualModel ?? resolved.model,
+      family: familyOf(resolved.model),
+      baseURL: resolved.baseURL,
+      prompt,
+      cwd,
+      error: errMsg,
+      triageBlocker,
+      failureSignal: makeFailureSignal({ code: 'refusal', raw: errMsg, source: 'run-task' }),
+      toolCalls,
+      durationMs: wallClockDurationMs(startedAt),
+      sessionId: finalResult.session_id,
       ...(resumedFrom ? { resumedFrom } : {}),
     };
   }

@@ -26,7 +26,7 @@ import { assertSafeToSignal, isPidAlive, isRecordedProcessAlive, isRunStateFile,
 import { buildBrief, formatBriefHuman, redactEvidence, snapshotGit, inspectGit, fillReport } from './brief.mjs';
 import { recordRun } from './ledger.mjs';
 import { registerAndAdmit, acquireSlot, queueRecord, setSlotState, queueEvent, taskIdentity, releaseParentSlot, slotRetryDelay } from './queue.mjs';
-import { rewriteArgsForCandidate } from './executor-caps.mjs';
+import { formatModelWithChannel, rewriteArgsForCandidate } from './executor-caps.mjs';
 import { queueChildEnv } from './env.mjs';
 import { confirmReroute, decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
@@ -151,7 +151,7 @@ export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = fa
   return rec.runId;
 }
 
-export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null }) {
+export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null, explicitRoute = undefined, requestedRoute = null, rerouteReason = null }) {
   const launcherParent = process.ppid;
   const claudeTool = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
   mkdirSync(runsDir(), { recursive: true });
@@ -159,13 +159,19 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   if (timerRun && !/^timer-[a-f0-9]{64}$/.test(timerRun)) throw new Error('无效的定时 runId');
   const runId = timerRun || `${new Date().toISOString().replace(/[:.]/g, '-')}-detach-${randomUUID().slice(0, 8)}`;
   const base = join(runsDir(), runId);
-  const identity = taskIdentity({ briefPath, review, auth, actions, taskId });
+  const identity = taskIdentity({ briefPath, review, auth, actions, taskId, explicitRoute, requestedRoute, rerouteReason });
   if (process.env.FLEET_DISPATCH_TASK && identity.taskId !== process.env.FLEET_DISPATCH_TASK) throw new Error('派单 taskId 与 brief 元数据不一致');
   if (process.env.FLEET_DISPATCH_ATTEMPT && briefPath) {
     const meta = JSON.parse(readFileSync(briefPath.replace(/\.md$/, '.json'), 'utf8'));
     if (meta.attemptId !== process.env.FLEET_DISPATCH_ATTEMPT) throw new Error('派单 attemptId 已变更，拒绝过期启动');
   }
-  const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, dispatchAttempt: process.env.FLEET_DISPATCH_ATTEMPT || null, detach: true, runId, status: 'running', pid: null, childPid: null,
+  const envExplicit = process.env.FLEET_EXPLICIT_ROUTE === '0' ? false : process.env.FLEET_EXPLICIT_ROUTE === '1' ? true : undefined;
+  const resolvedExplicit = typeof explicitRoute === 'boolean'
+    ? explicitRoute
+    : (typeof identity.explicitRoute === 'boolean' ? identity.explicitRoute : (typeof envExplicit === 'boolean' ? envExplicit : true));
+  const resolvedRequested = identity.requestedRoute || requestedRoute || process.env.FLEET_REQUESTED_ROUTE || null;
+  const resolvedRerouteReason = identity.rerouteReason || rerouteReason || process.env.FLEET_REROUTE_REASON || null;
+  const rec = { parentRunId: process.env.FLEET_SLOT_RUN_ID || process.env.FLEET_DETACHED_RUN_ID || process.env.FLEET_PARENT_RUN_ID || null, ...identity, explicitRoute: resolvedExplicit, ...(resolvedRequested ? { requestedRoute: resolvedRequested } : {}), ...(resolvedRerouteReason ? { rerouteReason: resolvedRerouteReason } : {}), dispatchAttempt: process.env.FLEET_DISPATCH_ATTEMPT || null, detach: true, runId, status: 'running', pid: null, childPid: null,
     startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), finishedAt: null,
     exitCode: null, verdict: null, briefPath: briefPath ?? null, cwd, model, route: model ?? null, name: name ?? null, reportPath: reportPath ?? null, fallbackWarning: process.env.FLEET_FALLBACK_WARNING || null,
     ...(resumedFrom ? { resumedFrom } : {}),
@@ -508,7 +514,9 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       beat();
     }
     const acknowledge = () => {
-      warnings.push(`${child ? '执行者' : '排队执行者'}：${rec.route || rec.model || '未知'}`);
+      const actualLabel = formatModelWithChannel(rec.route || rec.model || '未知', rec.resolvedModel);
+      const routeSummary = rec.requestedRoute ? `点名 ${rec.requestedRoute}，实际 ${actualLabel}` : actualLabel;
+      appendFileSync(rec.logPath, `[agent-fleet] ${child ? '路由' : '排队路由'}：${routeSummary}\n`);
       rec.readyAt = new Date().toISOString();
       beat();
       if (process.connected) process.send({ ready: true, warnings });
@@ -516,9 +524,9 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
     if (!admitted) {
       appendFileSync(rec.logPath, queueEvent('queued'));
       acknowledge();
-      // 排在不可用执行者上（调遣令停用、额度满、连续额度/鉴权失败）就改道，不等它恢复。
+      // 仅对未点名（自动选人）的排队单检查改道；点名执行者或模型的单留在原队列等待，绝不改派。
       for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
-        if (!rec.triageAuto && !rec.resumedFrom && !rec.autoFallbackFrom && !rec.overflowFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
+        if (rec.explicitRoute === false && !rec.triageAuto && !rec.resumedFrom && !rec.autoFallbackFrom && !rec.overflowFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
           nextCheck = Date.now() + REROUTE_CHECK_MS;
           const decision = decideReroute(rec.runId);
           if (decision && !existsSync(stopPath(rec.runId))) {
@@ -739,15 +747,12 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
     if (detachIfRetired()) return;
     const rerouting = Boolean(rec.reroute && rec.status === 'stopped' && !existsSync(stopPath(rec.runId)));
     const firstGatewayFailure = rec.firstTaskAdmission && rec.firstAttemptId &&
-      (rec.brief?.firstRequest402 === true || rec.brief?.channelUnavailable === true);
-    const codexUnavailable = !rec.resumedFrom && rec.brief?.toolCalls === 0 &&
-      rec.failureSignal?.source === 'code-runner' &&
-      ((rec.terraDispatch && rec.family === 'terra' && Boolean(rec.failureSignal.codexAvailability)) ||
-       (rec.solDispatch && rec.family === 'sol' && Boolean(rec.failureSignal.codexAvailability ||
-        (rec.failureSignal.code === 'refusal' && rec.failureSignal.codexPolicy === true && rec.failureSignal.codexErrorCode))));
+      rec.firstRoute?.explicit_model === false &&
+      (rec.brief?.firstRequest402 === true || (rec.firstRoute?.explicit_route === false && rec.brief?.channelUnavailable === true));
+    // 点名执行者/模型（含全部 Codex 任务）绝不触发自动换线，安全拦截与失败原样上报。
     rec.autoFallbackPending = !rec.triageAuto && process.env.FLEET_TRIAGE_DISPATCH !== '1' &&
       (rerouting || Boolean(rec.status === 'failed' && !rec.autoFallbackFrom &&
-        (firstGatewayFailure || codexUnavailable) && !stopping && !existsSync(stopPath(rec.runId))));
+        firstGatewayFailure && !stopping && !existsSync(stopPath(rec.runId))));
     if (!existsSync(rec.resultPath)) writeFileSync(rec.resultPath, rec.error ?? '任务被停止，未生成结果。\n');
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
