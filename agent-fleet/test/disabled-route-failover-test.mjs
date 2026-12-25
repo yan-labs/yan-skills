@@ -262,7 +262,7 @@ process.exit(0);
     }
     assert.equal(go(['new', 'mk-neon-maker', '--to', 'gemini', '--model', 'apily-neon', '--auth', 'local-commit', '--action', '改代码', '--goal', 'neon', '--no-launch', '--no-lint']).status, 0);
 
-    // 三张原失败复核单回放：全部 <1s 落到 Neon/agy（不派 claude，也不派回写它们的 Codex）
+    // 三张显式点名停用 claude-api 的复核单：必须直接报错退出、0 改派、0 调用 fleet
     for (const [rvName, forName] of [
       ['rv-v2search-gray', 'rel-v2search-503'],
       ['rv-agent-config-sync', 'agent-config-sync'],
@@ -271,29 +271,35 @@ process.exit(0);
       const t0 = performance.now();
       const r = go(['new', rvName, '--to', 'claude-api', '--tier', 'sonnet', '--for', forName, '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
       const ms = performance.now() - t0;
-      assert.equal(r.status, 0, `${rvName}: ${r.stderr}`);
-      assert.ok(ms < 1000, `${rvName} 改派耗时 ${ms.toFixed(0)}ms 应 <1000ms`);
-      assert.match(r.stderr, /提示：claude-api 已停用，改派到 (?:Neon|agy)/, r.stderr);
+      assert.equal(r.status, 1, `${rvName} 点名停用通道应报错退出: ${r.stderr}`);
+      assert.ok(ms < 1000, `${rvName} 报错耗时 ${ms.toFixed(0)}ms 应 <1000ms`);
+      assert.match(r.stderr, /调遣令把 claude-api 设为「停用」/, r.stderr);
+      assert.doesNotMatch(r.stderr, /改派到/, r.stderr);
     }
+    assert.equal(existsSync(callsFile), false, '点名停用 claude-api 时不得调用 fleet');
 
-    // 非 Codex 原单的复核单：点名停用的 claude-api → 优先 Codex
-    const rvCodex = go(['new', 'rv-prefer-codex', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'mk-neon-maker', '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
-    assert.equal(rvCodex.status, 0, rvCodex.stderr);
-    assert.match(rvCodex.stderr, /提示：claude-api 已停用，改派到 Codex（原因：擅长/, rvCodex.stderr);
+    // 未点名的自动选人复核单：自动走 Apily Neon（Apily 接口），0 张派到 claude
+    for (const [rvName, forName] of [
+      ['rv-auto-1', 'rel-v2search-503'],
+      ['rv-auto-2', 'agent-config-sync'],
+    ]) {
+      const r = go(['new', rvName, '--for', forName, '--auth', 'review', '--action', '只读', '--goal', '复核', '--no-wait', '--no-lint']);
+      assert.equal(r.status, 0, `${rvName}: ${r.stderr}`);
+      assert.match(r.stderr, /选人：独立复核自动选 Apily Neon（Apily 接口）/, r.stderr);
+    }
 
     const calls = readFileSync(callsFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 2);
     assert.equal(calls.filter(c => c.cmd === 'sonnet' || c.route.startsWith('claude')).length, 0, '0 张派到 claude');
-    for (const c of calls.slice(0, 3)) {
-      assert.ok(['apily-neon', 'agy'].includes(c.route), `Codex 原单复核不得回派 Codex: ${JSON.stringify(c)}`);
+    for (const c of calls) {
+      assert.equal(c.route, 'apily-neon');
     }
-    assert.equal(calls[3].route, 'gpt-6.3-astra', 'Neon 原单复核应优先 Codex');
 
     const ledgerRows = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.equal(ledgerRows.length, 4);
+    assert.equal(ledgerRows.length, 2);
     for (const row of ledgerRows) {
       assert.equal(row.outcome, 'complete');
-      assert.match(row.reroute || '', /^claude-api 已停用，改派到 (?:Codex|Neon|agy)/, JSON.stringify(row));
+      assert.equal(row.channel, 'apily');
     }
     writeFileSync(join(binDir, 'claude'), `#!/bin/sh
 [ "$1 $2" = "auth status" ] || exit 99
@@ -406,6 +412,8 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
       auth: ['review'],
       actions: ['只读'],
       report: reportPath,
+      explicit_route: false,
+      explicit_model: false,
     }));
 
     const prevEnv = {
@@ -428,10 +436,20 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
     console.log = () => {};
     try {
       const { launchDetached, readState, waitDetached } = await import(join(root, 'src/detach.mjs'));
+      // 3a. 显式点名任务（explicitRoute=true）停用时绝不在准入锁层改派
+      const explicitRunId = await launchDetached(
+        fileURLToPath(import.meta.url),
+        ['sonnet', briefPath, '--report', reportPath, '--review'],
+        { cwd: dir, model: 'claude-sonnet', briefPath, name: 'rv-direct-explicit', reportPath, review: true, auth: ['review'], actions: ['只读'], noWait: true, taskId: 'task-direct-explicit', explicitRoute: true },
+      );
+      await waitDetached(explicitRunId, { quiet: true, timeout: 15 });
+      for (let i = 0; i < 60 && !readState(explicitRunId)?.admissionReleased; i++) await delay(25);
+      assert.equal(readState(explicitRunId).route, 'claude-sonnet', '点名任务在准入锁层不得被改派');
+      // 3b. 未点名任务（explicitRoute=false）在准入锁层原子改派并记台账
       const runId = await launchDetached(
         fileURLToPath(import.meta.url),
         ['sonnet', briefPath, '--report', reportPath, '--review'],
-        { cwd: dir, model: 'claude-sonnet', briefPath, name: 'rv-direct', reportPath, review: true, auth: ['review'], actions: ['只读'], noWait: true, taskId: 'task-direct-disabled' },
+        { cwd: dir, model: 'claude-sonnet', briefPath, name: 'rv-direct', reportPath, review: true, auth: ['review'], actions: ['只读'], noWait: true, taskId: 'task-direct-disabled', explicitRoute: false },
       );
       const code = await waitDetached(runId, { quiet: true, timeout: 15 });
       assert.equal(code, 0);
@@ -442,8 +460,8 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
       assert.match(st.rerouteReason || '', /^claude-api 已停用，改派到 (?:Neon|agy)/);
       assert.ok(warnings.some(w => /claude-api 已停用，改派到 (?:Neon|agy)/.test(w)), JSON.stringify(warnings));
       const rows = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-      assert.equal(rows.length, 1);
-      assert.match(rows[0].reroute || '', /^claude-api 已停用，改派到 (?:Neon|agy)/);
+      const reroutedRow = rows.find(r => r.runId === runId);
+      assert.match(reroutedRow?.reroute || '', /^claude-api 已停用，改派到 (?:Neon|agy)/);
     } finally {
       console.error = origErr;
       console.log = origLog;
@@ -486,6 +504,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
 
     // Fake fleet wrapper that delegates to real launchDetached + waitDetached using our test worker.
     writeFileSync(join(binDir, 'fleet'), `#!${process.execPath}
+import { readFileSync, writeFileSync } from 'node:fs';
 import { launchDetached, waitDetached } from ${JSON.stringify(join(root, 'src/detach.mjs'))};
 const a = process.argv.slice(2);
 if (a[0] === 'status') { console.log('[]'); process.exit(0); }
@@ -497,8 +516,17 @@ const modelFlag = flag('--model');
 const review = a.includes('--review');
 const model = cmd === 'sonnet' ? 'claude-sonnet' : cmd === 'code' ? 'gpt-6.3-astra' : (modelFlag || 'agy');
 const workerArgs = [cmd, briefPath, ...(reportPath ? ['--report', reportPath] : []), ...(modelFlag ? ['--model', modelFlag] : []), ...(review ? ['--review'] : [])];
+const forceAuto = process.env.FAILOVER_FORCE_AUTO === '1';
+if (forceAuto && briefPath) {
+  const metaPath = briefPath.replace(/\\.md$/, '.json');
+  const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
+  meta.explicit_route = false;
+  meta.explicit_model = false;
+  writeFileSync(metaPath, JSON.stringify(meta));
+}
 const runId = await launchDetached(${JSON.stringify(fileURLToPath(import.meta.url))}, workerArgs, {
   cwd: ${JSON.stringify(dir)}, model, briefPath, name, reportPath, review, auth: ['review'], actions: ['只读'], noWait: true,
+  ...(forceAuto ? { explicitRoute: false } : {}),
 });
 process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
 `, { mode: 0o755 });
@@ -521,10 +549,36 @@ process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
     const mk = spawnSync(join(root, 'bin/fleet-go'), makerArgs, { encoding: 'utf8', env });
     assert.equal(mk.status, 0, mk.stderr);
 
+    // 4a. 点名 --to claude-api 运行中失败：原样报错退出，绝不自动改派
+    const pExplicit = spawn(join(root, 'bin/fleet-go'), [
+      'new', 'rv-runtime-explicit', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'maker-task',
+      '--auth', 'review', '--action', '只读', '--goal', '点名通道失败不改派', '--on', 'local', '--local-reason', 'test', '--no-lint',
+    ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let eOut = '', eErr = '';
+    pExplicit.stdout.on('data', b => { eOut += b; });
+    pExplicit.stderr.on('data', b => { eErr += b; });
+    const [eCode] = await once(pExplicit, 'close');
+    assert.equal(eCode, 1, `${scenarioName} explicit should fail without auto-failover: out=${eOut}\nerr=${eErr}`);
+    const explicitStates = readdirSync(runsDir)
+      .filter(n => n.endsWith('.json') && n.indexOf('.') === n.length - 5)
+      .map(n => JSON.parse(readFileSync(join(runsDir, n), 'utf8')))
+      .filter(r => r.detach && r.name === 'rv-runtime-explicit');
+    assert.equal(explicitStates.length, 1, `${scenarioName} explicit must NOT auto-failover`);
+    assert.equal(explicitStates[0].route, 'claude-sonnet');
+    assert.equal(explicitStates[0].status, 'failed');
+    // 等待显式失败单的终态自动记账落盘后再重置 orderFile，避免和 4b 竞争写 dispatch-order.md
+    for (let i = 0; i < 80; i++) {
+      const curOrder = readFileSync(orderFile, 'utf8');
+      if (/^\| claude-api \| 停用 \| [^|]+ \| 自动：/m.test(curOrder)) break;
+      await delay(25);
+    }
+
+    // 4b. 未点名（自动选人）任务运行中通道不可用：自动记停用并无缝改派
+    writeFileSync(orderFile, readFileSync(orderFile, 'utf8').replace(/^\| claude-api \|[^\n]+$/m, '| claude-api | 正常 | 用户另说 | |'));
     const p = spawn(join(root, 'bin/fleet-go'), [
       'new', 'rv-runtime', '--to', 'claude-api', '--tier', 'sonnet', '--for', 'maker-task',
       '--auth', 'review', '--action', '只读', '--goal', '运行中通道不可用自动改派', '--on', 'local', '--local-reason', 'test', '--no-lint',
-    ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    ], { env: { ...env, FAILOVER_FORCE_AUTO: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     p.stdout.on('data', b => { out += b; });
     p.stderr.on('data', b => { err += b; });
@@ -540,7 +594,7 @@ process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
     const states = readdirSync(runsDir)
       .filter(n => n.endsWith('.json') && n.indexOf('.') === n.length - 5)
       .map(n => JSON.parse(readFileSync(join(runsDir, n), 'utf8')))
-      .filter(r => r.detach)
+      .filter(r => r.detach && r.name === 'rv-runtime')
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
     assert.equal(states.length, 2, `${scenarioName} states: ${JSON.stringify(states.map(s => [s.runId, s.route, s.status]))}`);
     assert.equal(states[0].route, 'claude-sonnet');
@@ -551,14 +605,13 @@ process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
     assert.equal(states[1].taskId, states[0].taskId);
     assert.ok(expectedRoutes.includes(states[1].route), `${scenarioName}: expected ${expectedRoutes}, got ${states[1].route}`);
 
-    // 3) 台账记录两次运行，最终为 complete 且 switched=true、reroute 非空
+    // 3) 台账记录最终为 complete 且 switched=true、reroute 非空
     const ledgerRows = readFileSync(ledgerFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    assert.equal(ledgerRows.length, 2, `${scenarioName} ledger rows`);
     const lastRow = ledgerRows.find(r => r.runId === states[1].runId);
     assert.equal(lastRow.outcome, 'complete');
     assert.equal(lastRow.task?.switched, true);
     assert.match(lastRow.reroute || '', /claude-api 不可用，自动改派到 (?:Codex|Neon|agy)/, JSON.stringify(lastRow));
-    console.log(`PASS 4 (${scenarioName}) - 运行中通道不可用自动记停用并无缝改派到 ${states[1].route}`);
+    console.log(`PASS 4 (${scenarioName}) - 点名失败不改派；未点名运行中通道不可用自动记停用并无缝改派到 ${states[1].route}`);
   }
 
   console.log('ALL disabled-route-failover tests passed');

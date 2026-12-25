@@ -20,10 +20,18 @@ class Handoff(unittest.TestCase):
         self.now = datetime.datetime.now().astimezone()
         self.orders = {name: order.Order(name, '正常', order.NO_LIMIT, '', self.now) for name in ['全局', 'apily', 'gemini-sub', 'codex']}
         self.rec = {'runId':'first','status':'failed','taskId':'new','briefPath':'/fixture/brief.md','firstAttemptId':'attempt','firstTaskAdmission':True,'admissionReleased':True,'brief':{'firstRequest402':True,'toolCalls':0},'failureSignal':{'code':'quota','httpStatus':402,'source':'run-task'}}
-        self.meta = {'task_id':'new','attemptId':'attempt','first_attempt_id':'attempt','to':'gemini','model':'apily-neon'}
+        self.meta = {'task_id':'new','attemptId':'attempt','first_attempt_id':'attempt','to':'gemini','model':'apily-neon','explicit_route':False,'explicit_model':False}
         self.rec['firstRoute'] = self.meta.copy()
     def pick(self):
         return fallback.select(self.rec, self.meta, [self.rec], self.orders, self.now)
+    def test_explicit_model_or_route_never_falls_back(self):
+        # 显式点名模型（explicit_model=True）或未标记（fail-closed）的 402 绝不自动换线
+        for patch_meta in ({'explicit_route': True, 'explicit_model': True}, {}):
+            meta = {'task_id':'new','attemptId':'attempt','first_attempt_id':'attempt','to':'gemini','model':'apily-neon', **patch_meta}
+            self.assertIsNone(fallback.select(self.rec, meta, [self.rec], self.orders, self.now))
+        # 点名 --to gemini 但未点名 --model（explicit_route=True, explicit_model=False）允许在 Gemini 内部从 apily-neon 落到 agy
+        gem_default = {'task_id':'new','attemptId':'attempt','first_attempt_id':'attempt','to':'gemini','model':'apily-neon','explicit_route':True,'explicit_model':False}
+        self.assertEqual(fallback.select(self.rec, gem_default, [self.rec], self.orders, self.now)['channel'], 'gemini-sub')
     def test_success_and_order(self):
         self.assertEqual(self.pick()['channel'], 'gemini-sub')
         self.orders['gemini-sub'].state = '停用'
@@ -32,6 +40,7 @@ class Handoff(unittest.TestCase):
         self.assertIsNone(self.pick())
     def test_patrol_claude_api_order(self):
         self.meta.update(review=False, stage='patrol')
+        self.orders['gemini-sub'].state = '停用'
         for channel in ('claude-sub', 'claude-api'):
             self.orders[channel] = order.Order(channel, '正常', order.NO_LIMIT, '', self.now)
         self.assertEqual(self.pick()['tier'], 'sonnet')
@@ -74,7 +83,7 @@ class Handoff(unittest.TestCase):
         self.meta['attemptId'] = 'different'
         self.assertIsNone(self.pick())
 
-    def test_sol_policy_selection_and_single_cap(self):
+    def test_sol_policy_never_auto_falls_back(self):
         sol_rec = {
             'runId': 'sol-1', 'status': 'failed', 'taskId': 'task-sol', 'briefPath': '/fixture/sol.brief.md',
             'dispatchAttempt': 'a1', 'solDispatch': True, 'family': 'sol', 'admissionReleased': True,
@@ -82,27 +91,11 @@ class Handoff(unittest.TestCase):
             'failureSignal': {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': 'cyberPolicy'},
         }
         sol_meta = {'task_id': 'task-sol', 'attemptId': 'a1', 'to': 'gpt', 'tier': 'sol'}
-        for code in ('cyberPolicy', 'bioPolicy', 'policyCapacityUnavailable', 'misalignmentPolicyViolation', 'cyber_policy'):
+        for code in ('cyberPolicy', 'bioPolicy', 'policyCapacityUnavailable', 'misalignmentPolicyViolation', 'cyber_policy', 'modelNotFound', 'serverOverloaded'):
             sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': code}
-            cand = fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now)
-            self.assertEqual(cand['flag'], 'astra')
-            self.assertEqual(cand['reason'], 'policy')
-            self.assertEqual(cand['codexErrorCode'], code)
-        for bad_code in ('futurePolicyError', 'futureProviderError', 'tooManyDenials', 'inferenceHookDenied', ''):
-            sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': bad_code}
             self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now))
-        sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexErrorCode': 'cyberPolicy'}
-        self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now))
-        sol_rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner', 'codexPolicy': True, 'codexErrorCode': 'cyberPolicy'}
-        with tempfile.TemporaryDirectory() as temp:
-            runs = Path(temp)
-            admission = fallback._admission_path(runs, 'task-sol')
-            admission.parent.mkdir(parents=True, exist_ok=True)
-            admission.write_text(json.dumps({'autoFallbackSource': 'sol-0', 'autoFallbackRun': 'astra-0', 'lastRun': 'sol-1'}))
-            self.assertIsNone(fallback.select(sol_rec, sol_meta, [sol_rec], self.orders, self.now, root=runs))
-            self.assertIsNotNone(fallback.select({**sol_rec, 'runId': 'sol-0'}, sol_meta, [], self.orders, self.now, root=runs, current_run='astra-0'))
 
-    def test_terra_availability_once_and_never_on_refusal(self):
+    def test_terra_never_auto_falls_back(self):
         rec = {
             'runId': 'terra-1', 'status': 'failed', 'taskId': 'task-terra',
             'dispatchAttempt': 'a1', 'terraDispatch': True, 'family': 'terra',
@@ -117,13 +110,7 @@ class Handoff(unittest.TestCase):
                              ('quota', 'usageLimitExceeded')):
             rec['failureSignal'] = {'code': reason, 'source': 'code-runner',
                                     'codexAvailability': reason, 'codexErrorCode': code}
-            self.assertEqual(select()['flag'], 'sol')
-            self.assertIsNone(select(resumedFrom='older'))
-            self.assertIsNone(select(brief={'toolCalls': 1}))
-            self.assertIsNone(select(family='sol', solDispatch=True, autoFallbackFrom='terra-0'))
-        self.orders['codex'].state = '停用'
-        self.assertIsNone(select())
-        self.orders['codex'].state = '正常'
+            self.assertIsNone(select())
         for code in ('cyberPolicy', 'bioPolicy', 'policyCapacityUnavailable', 'misalignmentPolicyViolation'):
             rec['failureSignal'] = {'code': 'refusal', 'source': 'code-runner',
                                     'codexPolicy': True, 'codexErrorCode': code}

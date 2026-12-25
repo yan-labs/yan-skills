@@ -200,7 +200,7 @@ exit 1
   const mk = go(['new', 'mk-agy-base', '--auth', 'review', '--action', '只读', '--goal', '基础改动', '--no-launch']);
   assert.equal(mk.status, 0, mk.stderr);
 
-  // 3a. agy 正常时：不点名 / --for / --scene snapshot-patrol 全部自动选 agy，不选 GPT
+  // 3a. apily 正常时：不点名 / --for / --scene snapshot-patrol 全部自动选 Apily Neon（xhigh），不选 GPT
   for (const [label, args, input] of [
     ['不点名', ['new', 'auto-plain', '--goal', '实现功能', '--dry-run'], ''],
     ['--for 复核', ['new', 'auto-rev', '--for', 'mk-agy-base', '--goal', '复核', '--dry-run'], ''],
@@ -208,8 +208,8 @@ exit 1
   ]) {
     const r = go(args, input);
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
-    assert.match(r.stderr, /自动选 Gemini（agy）/, `${label}: ${r.stderr}`);
-    assert.match(r.stderr, /^将执行：fleet copy /m, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /自动选 Apily Neon（Apily 接口）/, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /将执行：fleet copy [^\n]*--xhigh[^\n]*--model apily-neon/, `${label}: ${r.stderr}`);
   }
 
   // 3b. 模拟 agy 报 429 额度用尽 -> 自动写入调遣令停用 gemini-sub（约 5 小时）
@@ -224,20 +224,21 @@ exit 1
   const orderAfter = readFileSync(orderFile, 'utf8');
   assert.match(orderAfter, /\| gemini-sub \| 停用 \|.*RESOURCE_EXHAUSTED/, orderAfter);
 
-  // 3c. 额度用尽后：不点名 / --for / --scene snapshot-patrol 全部自动落到 apily-neon --xhigh，绝不选 codex/gpt
+  // 3c. apily 停用且 gemini-sub 正常时：不点名 / --for / --scene snapshot-patrol 全部自动落到 agy，绝不选 codex/gpt
+  writeOrder([['apily', '停用', '2099-12-10T22:00+08:00', '自动：402 额度用尽'], ['gemini-sub', '正常'], ['codex', '正常']]);
   for (const [label, args, input] of [
-    ['不点名（额度用尽）', ['new', 'auto-plain-fb', '--goal', '实现功能', '--dry-run'], ''],
-    ['--for 复核（额度用尽）', ['new', 'auto-rev-fb', '--for', 'mk-agy-base', '--goal', '复核', '--dry-run'], ''],
-    ['--scene snapshot-patrol（额度用尽）', ['new', 'auto-patrol-fb', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n'],
+    ['不点名（apily 停用）', ['new', 'auto-plain-fb', '--goal', '实现功能', '--dry-run'], ''],
+    ['--for 复核（apily 停用）', ['new', 'auto-rev-fb', '--for', 'mk-agy-base', '--goal', '复核', '--dry-run'], ''],
+    ['--scene snapshot-patrol（apily 停用）', ['new', 'auto-patrol-fb', '--scene', 'snapshot-patrol', '--goal', '巡检', '--body', '-', '--dry-run'], '时间窗: 00:00–00:15\n'],
   ]) {
     const r = go(args, input);
     assert.equal(r.status, 0, `${label}: ${r.stderr}`);
-    assert.match(r.stderr, /自动选 Gemini Neon/, `${label}: ${r.stderr}`);
-    assert.match(r.stderr, /跳过 Gemini（agy）：调遣令停用 gemini-sub/, `${label}: ${r.stderr}`);
-    assert.match(r.stderr, /将执行：fleet copy [^\n]*--xhigh[^\n]*--model apily-neon/, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /自动选 Gemini（agy 订阅）/, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /跳过 Apily Neon（Apily 接口）：调遣令停用 apily/, `${label}: ${r.stderr}`);
+    assert.match(r.stderr, /^将执行：fleet copy [^\n]*--agent-mode/m, `${label}: ${r.stderr}`);
   }
 
-  // 3d. 裸 fleet code：agy 正常时走 agy（agent 模式 + 许愿块），绝不调用 codex；agy 停用时自动切 apily-neon --xhigh
+  // 3d. 裸 fleet code：apily 正常时走 apily-neon（xhigh），绝不调用 codex 或 agy；apily 停用时自动切 agy（agent 模式 + 许愿块）
   const codexTrap = join(scratch, 'codex-trap');
   const trapHit = join(scratch, 'codex-trap-hit');
   writeFileSync(codexTrap, `#!/bin/sh\necho hit > "${trapHit}"\nexit 99\n`);
@@ -252,27 +253,10 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
 `);
   chmodSync(agyCodeMock, 0o755);
 
-  writeOrder([['gemini-sub', '正常'], ['apily', '正常'], ['codex', '正常']]);
-  const codeAgy = spawnSync(process.execPath, [cli, 'code', '修复登录逻辑', '--attach', '--cwd', scratch], {
-    env: cleanEnv({ FLEET_AGY_BIN: agyCodeMock, FLEET_CODEX_BIN: codexTrap }),
-    encoding: 'utf8',
-    timeout: 20000,
-  });
-  assert.equal(codeAgy.status, 0, codeAgy.stderr);
-  assert.equal(existsSync(trapHit), false, '裸 fleet code 不得调用 codex');
-  const capturedArgs = readFileSync(agyCapture, 'utf8');
-  assert.match(capturedArgs, /--output-format\nstream-json/);
-  assert.match(capturedArgs, /--dangerously-skip-permissions/);
-  assert.match(capturedArgs, /修复登录逻辑/);
-  assert.match(capturedArgs, /## 许愿式高目标/);
-
-  // 裸 fleet code 在 gemini-sub 停用时：自动改走 apily-neon（xhigh），不调用 codex 也不调用 agy
-  writeOrder([['gemini-sub', '停用', '2099-12-10T22:00+08:00', '自动：额度用尽'], ['apily', '正常'], ['codex', '正常']]);
   const agyTrap = join(scratch, 'agy-trap');
   const agyTrapHit = join(scratch, 'agy-trap-hit');
   writeFileSync(agyTrap, `#!/bin/sh\necho hit > "${agyTrapHit}"\nexit 98\n`);
   chmodSync(agyTrap, 0o755);
-  // 用自定义 models-config（指向无效本地端口或缺少凭据），只要验证确实路由到了 apily-neon（--xhigh）且未碰 agy/codex
   const mockModels = join(scratch, 'models.json');
   writeFileSync(mockModels, JSON.stringify({
     'apily-neon': {
@@ -282,17 +266,34 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
       authHeader: 'x-api-key',
     },
   }));
-  const codeFallback = spawnSync(process.execPath, [cli, 'code', '修复登录逻辑', '--attach', '--cwd', scratch, '--models-config', mockModels], {
+
+  writeOrder([['gemini-sub', '正常'], ['apily', '正常'], ['codex', '正常']]);
+  const codeDefault = spawnSync(process.execPath, [cli, 'code', '修复登录逻辑', '--attach', '--cwd', scratch, '--models-config', mockModels], {
     env: cleanEnv({ FLEET_AGY_BIN: agyTrap, FLEET_CODEX_BIN: codexTrap }),
     encoding: 'utf8',
     timeout: 20000,
   });
-  assert.match(codeFallback.stderr, /提示：调遣令停用 gemini-sub.*fleet code 自动改走 apily-neon（xhigh）/, codeFallback.stderr);
-  assert.match(codeFallback.stdout + codeFallback.stderr, /TEST_MOCK_APILY_KEY/, '确实进入了 apily-neon 模型解析路径');
-  assert.equal(existsSync(trapHit), false, 'agy 停用时 fleet code 也不得回退到 codex');
-  assert.equal(existsSync(agyTrapHit), false, 'agy 停用时 fleet code 应直接落到 apily-neon');
+  assert.match(codeDefault.stdout + codeDefault.stderr, /TEST_MOCK_APILY_KEY/, '裸 fleet code 默认优先走 apily-neon');
+  assert.equal(existsSync(trapHit), false, '裸 fleet code 不得调用 codex');
+  assert.equal(existsSync(agyTrapHit), false, 'apily 正常时裸 fleet code 不得调用 agy');
 
-  console.log('PASS - 自动选人与额度用尽模拟（不点名 / --for / --scene snapshot-patrol / fleet code 全部 agy 优先 → apily-neon --xhigh，不选 GPT）');
+  // 裸 fleet code 在 apily 停用时：自动改走 agy（agent 模式 + 许愿块），绝不调用 codex
+  writeOrder([['apily', '停用', '2099-12-10T22:00+08:00', '自动：402 额度用尽'], ['gemini-sub', '正常'], ['codex', '正常']]);
+  const codeFallback = spawnSync(process.execPath, [cli, 'code', '修复登录逻辑', '--attach', '--cwd', scratch], {
+    env: cleanEnv({ FLEET_AGY_BIN: agyCodeMock, FLEET_CODEX_BIN: codexTrap }),
+    encoding: 'utf8',
+    timeout: 20000,
+  });
+  assert.equal(codeFallback.status, 0, codeFallback.stderr);
+  assert.match(codeFallback.stderr, /提示：.*apily.*fleet code 自动改走 agy/, codeFallback.stderr);
+  assert.equal(existsSync(trapHit), false, 'apily 停用时 fleet code 也不得回退到 codex');
+  const capturedArgs = readFileSync(agyCapture, 'utf8');
+  assert.match(capturedArgs, /--output-format\nstream-json/);
+  assert.match(capturedArgs, /--dangerously-skip-permissions/);
+  assert.match(capturedArgs, /修复登录逻辑/);
+  assert.match(capturedArgs, /## 许愿式高目标/);
+
+  console.log('PASS - 自动选人与额度用尽模拟（不点名 / --for / --scene snapshot-patrol / fleet code 全部 Apily Neon xhigh 优先 → agy，不选 GPT）');
 
   // 4. 空闲无输出超时：持续有输出的长单不超时，静默无输出才触发空闲超时，排队期间不计空闲超时
   assert.equal(DEFAULT_AGY_IDLE_TIMEOUT_S, '1200');
@@ -502,59 +503,72 @@ printf '{"event":"result","result":{"conversation_id":"00000000-0000-0000-0000-0
   assert.equal(existsSync(claudeCap), false, '普通 code --medium 不得走 agy');
   rmSync(trapHit, { force: true });
 
-  // Legacy fleet invocations keep their tool and copy-voice behavior after the subscription cutover.
+  // Explicit --model agy-neon preserves tool and copy-voice behavior on agy; explicit --model apily-neon NEVER rewrites to agy-neon!
   for (const [args, needsTools] of [
-    [['run', '--model', 'bailian-qwen4-max', '--model', 'apily-neon', '--prompt', '检查文件'], true],
-    [['copy', '检查文件', '--model', 'apily-neon', '--type', 'work'], true],
-    [['copy', '复核文案', '--model', 'apily-neon', '--type', 'copy', '--review'], true],
-    [['copy', '起草文案', '--model', 'apily-neon', '--type', 'copy'], false],
+    [['run', '--model', 'bailian-qwen4-max', '--model', 'agy-neon', '--agent-mode', '--prompt', '检查文件'], true],
+    [['copy', '检查文件', '--model', 'agy-neon', '--type', 'work', '--agent-mode'], true],
+    [['copy', '复核文案', '--model', 'agy-neon', '--type', 'copy', '--review', '--agent-mode'], true],
+    [['copy', '起草文案', '--model', 'agy-neon', '--type', 'copy'], false],
   ]) {
-    const migrated = spawnSync(process.execPath, [cli, ...args, '--attach', '--cwd', scratch], {
+    const agyExplicit = spawnSync(process.execPath, [cli, ...args, '--attach', '--cwd', scratch], {
       env: cleanEnv({ FLEET_AGY_BIN: agyClaudeMock }),
       encoding: 'utf8',
       timeout: 20000,
     });
-    assert.equal(migrated.status, 0, migrated.stderr);
+    assert.equal(agyExplicit.status, 0, agyExplicit.stderr);
     const argv = readFileSync(claudeCap, 'utf8');
     assert.match(argv, /--model\ngemini-4-neon-high/);
     assert.equal(argv.includes('--dangerously-skip-permissions'), needsTools, args.join(' '));
     assert.equal(argv.includes('COPY VOICE'), !needsTools, args.join(' '));
   }
 
-  const batch = join(scratch, 'legacy-neon-batch.json');
+  // Explicit --model apily-neon in run, copy, and run-many strictly stays on Apily and never calls agy.
+  rmSync(agyTrapHit, { force: true });
+  for (const args of [
+    ['run', '--model', 'apily-neon', '--prompt', '检查文件', '--models-config', mockModels],
+    ['copy', '检查文件', '--model', 'apily-neon', '--type', 'work', '--models-config', mockModels],
+  ]) {
+    const r = spawnSync(process.execPath, [cli, ...args, '--attach', '--cwd', scratch], {
+      env: cleanEnv({ FLEET_AGY_BIN: agyTrap }),
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(existsSync(agyTrapHit), false, `${args.join(' ')} 点名 apily-neon 绝不得改走 agy`);
+    assert.match(r.stdout + r.stderr, /TEST_MOCK_APILY_KEY/, `${args.join(' ')} 应直接走 Apily 路径`);
+  }
+
+  const batch = join(scratch, 'explicit-neon-batch.json');
   writeFileSync(batch, JSON.stringify([{ model: 'apily-neon', prompt: '检查文件', type: 'work' }]));
-  const migratedBatch = spawnSync(process.execPath, [cli, 'run-many', '--config', batch, '--attach', '--cwd', scratch], {
-    env: cleanEnv({ FLEET_AGY_BIN: agyClaudeMock }),
+  const explicitBatch = spawnSync(process.execPath, [cli, 'run-many', '--config', batch, '--models-config', mockModels, '--attach', '--cwd', scratch], {
+    env: cleanEnv({ FLEET_AGY_BIN: agyTrap }),
     encoding: 'utf8',
     timeout: 20000,
   });
-  assert.equal(migratedBatch.status, 0, migratedBatch.stderr);
-  const batchArgv = readFileSync(claudeCap, 'utf8');
-  assert.match(batchArgv, /--model\ngemini-4-neon-high/);
-  assert.match(batchArgv, /--dangerously-skip-permissions/);
-  assert.doesNotMatch(batchArgv, /COPY VOICE/);
+  assert.equal(existsSync(agyTrapHit), false, 'run-many 点名 apily-neon 绝不得改走 agy');
+  assert.match(explicitBatch.stdout + explicitBatch.stderr, /TEST_MOCK_APILY_KEY/);
 
-  for (const [state, until, fallbackAllowed] of [
+  // Explicit --model apily-neon honors its own channel stop-order (apily), never blocked by gemini-sub normal.
+  for (const [apilyState, until, expectStopped] of [
     ['正常', '用户另说', false],
-    ['停用', 'bad_until', false],
+    ['省着用', '用户另说', false],
     ['停用', '2020-01-01', false],
     ['停用', '2099-01-01', true],
   ]) {
-    writeOrder([['gemini-sub', state, until], ['apily', '省着用']]);
-    // The real config exercises the SDK boundary, but this fixture HOME has no managed credential.
-    const managed = spawnSync(process.execPath, [cli, 'run', '--model', 'apily-neon', '--prompt', '测试付费兜底',
+    writeOrder([['gemini-sub', '正常', '用户另说'], ['apily', apilyState, until]]);
+    const managed = spawnSync(process.execPath, [cli, 'run', '--model', 'apily-neon', '--prompt', '测试 apily 门禁',
       '--models-config', join(root, 'models.config.json'), '--attach', '--cwd', scratch, '--json'], {
-      env: cleanEnv(), encoding: 'utf8', timeout: 20000,
+      env: cleanEnv({ FLEET_AGY_BIN: agyTrap }), encoding: 'utf8', timeout: 20000,
     });
     assert.equal(managed.status, 1, managed.stderr);
-    const warning = '警告：Apily Neon 计费用量兜底';
-    assert.equal(managed.stderr.includes(warning), fallbackAllowed, until);
-    assert.match(managed.stdout, fallbackAllowed ? /未找到 Apily 托管凭据/ : /仅在调遣令确认 agy 停用时兜底/);
-    const configAttempt = JSON.parse(managed.stdout);
-    assert.equal(readFileSync(configAttempt.logPath, 'utf8').includes(warning), fallbackAllowed, until);
+    assert.equal(existsSync(agyTrapHit), false, 'apily 门禁绝不得改走 agy');
+    if (expectStopped) {
+      assert.match(managed.stdout + managed.stderr, /调遣令把 apily 设为「停用」/, `${apilyState} ${until}`);
+    } else {
+      assert.match(managed.stdout, /未找到 Apily 托管凭据/, `${apilyState} ${until}`);
+    }
   }
   writeOrder([['gemini-sub', '正常'], ['apily', '正常']]);
-  console.log('PASS - 旧 Apily Neon 命令与批处理保留工具模式，实发门禁只认有效的 agy 停用令并记告警');
+  console.log('PASS - 点名 agy-neon 走订阅，点名 apily-neon 走 Apily 接口绝不改走 agy 且独立校验 apily 停用令');
 
   // 6. 回归：--to claude --tier opus / sonnet 必须走 Anthropic SDK（带完整工具），绝不误路由到 agy 纯文本模式
   const goClaudeOpus = go(['new', 'claude-api-opus', '--to', 'claude-api', '--tier', 'opus', '--auth', 'review', '--action', '只读', '--goal', '验证官方 Claude Opus 路由与工具', '--dry-run']);
@@ -622,17 +636,18 @@ exit 1
   assert.match(orderAfterTp, /\| agy-claude \| 停用 \|.*Third-party quota reached/, orderAfterTp);
   assert.match(orderAfterTp, /\| gemini-sub \| 正常 \|/, `Third-party 429 绝不得停用 gemini-sub:\n${orderAfterTp}`);
 
-  // 此时不点名派单仍自动选中 agy（Gemini 池），且 --model agy-carbon 照常无停用警告，--model agy-sonnet 提示 agy-claude 停用
-  const autoAfterTp = go(['new', 'auto-after-tp429', '--goal', '验证第三方池 429 不影响默认 Gemini 路由', '--dry-run']);
+  // 此时不点名派单仍优先选中 Apily Neon（apily 停用时落到 agy Gemini 池），--model agy-carbon 照常无停用警告，--model agy-sonnet 报错拒绝且不改派
+  const autoAfterTp = go(['new', 'auto-after-tp429', '--goal', '验证第三方池 429 不影响默认路由', '--dry-run']);
   assert.equal(autoAfterTp.status, 0, autoAfterTp.stderr);
-  assert.match(autoAfterTp.stderr, /自动选 Gemini（agy）/, autoAfterTp.stderr);
+  assert.match(autoAfterTp.stderr, /自动选 Apily Neon（Apily 接口）/, autoAfterTp.stderr);
   const carbonAfterTp = go(['new', 'carbon-after-tp429', '--model', 'agy-carbon', '--auth', 'review', '--action', '只读', '--goal', 'Carbon 照常', '--dry-run']);
   assert.equal(carbonAfterTp.status, 0, carbonAfterTp.stderr);
   assert.doesNotMatch(carbonAfterTp.stderr, /停用/, carbonAfterTp.stderr);
-  const sonnetAfterTp = go(['new', 'sonnet-after-tp429', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', 'Sonnet 自动改派', '--dry-run']);
-  assert.equal(sonnetAfterTp.status, 0, sonnetAfterTp.stderr);
-  assert.match(sonnetAfterTp.stderr, /提示：agy-claude 已停用，改派到 (?:Codex|Neon|agy)/, sonnetAfterTp.stderr);
-  console.log('PASS - agy 双额度池隔离（Third-party 429 只停用 agy-claude，默认 agy Gemini 与 agy-carbon 照常选中）');
+  const sonnetAfterTp = go(['new', 'sonnet-after-tp429', '--model', 'agy-sonnet', '--auth', 'review', '--action', '只读', '--goal', 'Sonnet 报错拒绝', '--dry-run']);
+  assert.equal(sonnetAfterTp.status, 1, sonnetAfterTp.stderr);
+  assert.match(sonnetAfterTp.stderr, /调遣令把 agy-claude 设为「停用」/, sonnetAfterTp.stderr);
+  assert.doesNotMatch(sonnetAfterTp.stderr, /改派到/, sonnetAfterTp.stderr);
+  console.log('PASS - agy 双额度池隔离（Third-party 429 只停用 agy-claude，默认路由与 agy-carbon 照常，点名 agy-sonnet 报错不改派）');
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

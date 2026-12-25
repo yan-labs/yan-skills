@@ -11,6 +11,7 @@ export const suites = {
     'park-job-wake-test.mjs', 'job-inherited-pipe-test.mjs', 'orphan-jobs-test.mjs', 'status-index-test.mjs',
     'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',
     'gemini-app-test.mjs', 'gemini-dual-test.mjs', 'agy-default-parallel-test.mjs', 'agy-helium-resume-test.mjs',
+    'honor-explicit-model-test.mjs',
     'neon-concurrency-cap-test.mjs', 'disabled-route-failover-test.mjs', 'gemini-fallback-e2e-test.mjs',
     'child-park-test.mjs', 'objective-wait-test.mjs', 'actions-relay-runtime-test.mjs', 'github-guard-test.py',
     'park-async-reply-test.mjs', 'manager-guard-test.mjs', 'code-continue-test.mjs',

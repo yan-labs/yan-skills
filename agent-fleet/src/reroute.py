@@ -5,7 +5,7 @@
 - handoff <runId>：监督器把原单记为 stopped 后后台调用；在 brief 写一行改道记录，用 fleet-go relaunch 改派，
   跟到新单结束后把同一行补进报告（执行者覆盖报告时不丢）。
 - scan：巡检用，列出全机 queued 单的排队时长、执行者是否不可用及候选。
-只改 queued 等待阶段，不拦启动；显式点名的单同样改道。
+只改未点名（自动选人）单的 queued 等待阶段；点名执行者或模型的单绝不自动改道。
 """
 import datetime
 import json
@@ -148,8 +148,6 @@ class Availability:
         return bool(item and item.active(self.now) and item.state == '停用')
 
     def candidate_ok(self, name, source):
-        if name == 'neon' and not order.apily_neon_fallback_reason(self.orders, self.now):
-            return False, 'agy 未停用，不启用 Apily Neon 兜底'
         candidate = routing.CANDIDATES[name]
         to = candidate['to']
         channels = [candidate.get('channel') or order.TO_EXECUTOR[to]]
@@ -185,6 +183,13 @@ def decide(run_id, avail=None):
     if (row.get('overflowFrom') or rec.get('overflowFrom') or rec.get('autoFallbackFrom')
             or (meta or {}).get('dispatch_rerouted') or (meta or {}).get('order_override')):
         return None
+    explicit = row.get('explicitRoute')
+    if explicit is None:
+        explicit = rec.get('explicitRoute')
+    if explicit is None and isinstance(meta, dict) and 'explicit_route' in meta:
+        explicit = meta.get('explicit_route')
+    if explicit is not False:
+        return None  # 点名执行者或模型的单绝不排队改道
     to = (meta or {}).get('to')
     model = row.get('model') or rec.get('model')
     source = executor_of(model, to)

@@ -657,7 +657,7 @@ emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-1111111111
   };
   const body = join(f.cwd, 'task.md');
   writeFileSync(body, '## 入口\n仓库: ' + f.cwd + '\n');
-  const first = await launched(['new', 'resume-test', '--body', body, '--to', 'gemini', '--auth', 'review', '--action', '只读', '--goal', 'fixture', '--no-lint']);
+  const first = await launched(['new', 'resume-test', '--body', body, '--to', 'gemini', '--model', 'agy', '--auth', 'review', '--action', '只读', '--goal', 'fixture', '--no-lint']);
   const next = await launched(['relaunch', 'resume-test']);
   assert.equal(next.resumedFrom, first.runId);
   assert.equal(next.taskId, first.taskId);

@@ -46,10 +46,27 @@ def _common_eligible(rec, meta, rows, orders, now):
     return True
 
 
+def _is_explicit_route(rec, meta):
+    """Fail-closed: 只有明确标记为未点名（explicit_route is False）才允许自动换线。"""
+    if isinstance(meta, dict) and 'explicit_route' in meta:
+        return meta.get('explicit_route') is not False
+    if 'explicitRoute' in rec:
+        return rec.get('explicitRoute') is not False
+    return True
+
+
+def _is_explicit_model(rec, meta):
+    if isinstance(meta, dict) and 'explicit_model' in meta:
+        return meta.get('explicit_model') is not False
+    return _is_explicit_route(rec, meta)
+
+
 def _legacy_gateway_402(rec, meta, orders, now):
     if (rec.get('brief', {}).get('firstRequest402') is not True or
         rec.get('failureSignal', {}).get('code') != 'quota' or
         rec.get('failureSignal', {}).get('httpStatus') != 402):
+        return None
+    if _is_explicit_model(rec, meta):
         return None
     global_order = orders.get('全局')
     if not global_order or global_order.bad_until or not global_order.active(now) or global_order.state not in ('正常', '优先'):
@@ -58,7 +75,10 @@ def _legacy_gateway_402(rec, meta, orders, now):
     # Only routes with SDK-produced first-request proof are supported.
     if not routing.gateway_route(meta.get('to'), meta.get('model')):
         return None
-    if meta.get('review'):
+    gemini_only = _is_explicit_route(rec, meta) and meta.get('to') == 'gemini'
+    if gemini_only:
+        chain = ['neon', 'gemini'] if source == 'neon' else ['gemini', 'neon']
+    elif meta.get('review'):
         chain = list(routing.REVIEW_PRIMARY) + list(routing.REVIEW_FALLBACK)
     elif meta.get('type') in ('copy', 'translation'):
         chain = ['neon', 'gemini'] if source == 'neon' else ['gemini', 'neon']
@@ -74,9 +94,7 @@ def _legacy_gateway_402(rec, meta, orders, now):
                       'bailian' if str(meta.get('model') or '').startswith('bailian-') else
                       order.TO_EXECUTOR.get(meta.get('to')))
     for name in chain[chain.index(source) + 1:]:
-        if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
-            continue
-        candidate = routing.CANDIDATES[name]
+        candidate = dict(routing.CANDIDATES[name])
         channel = candidate.get('channel') or order.TO_EXECUTOR.get(candidate['to'])
         # Sonnet patrol uses the paid Claude API, not the subscription.
         # Match the dispatch restrictions on both channels; unknown API order
@@ -86,6 +104,7 @@ def _legacy_gateway_402(rec, meta, orders, now):
             (item := orders.get(c)) and not item.bad_until and item.active(now) and item.state in ('正常', '优先')
             for c in channels
         ):
+            candidate['ledgerNote'] = f'{source_channel} 402/额度不足，自动落到 {candidate["label"]}'
             return candidate
     return None
 
@@ -99,8 +118,6 @@ def _source_channel(rec, meta):
 
 def _channel_candidate_ok(orders, now, source_channel, codex_full=False):
     def check(name):
-        if name == 'neon' and not order.apily_neon_fallback_reason(orders, now):
-            return False, 'agy 未停用，不启用 Apily Neon 兜底'
         cand = routing.CANDIDATES[name]
         to = cand['to']
         channels = [cand.get('channel') or order.TO_EXECUTOR[to], *({'claude': ['claude-api']}.get(to, [])), '全局']
@@ -179,13 +196,16 @@ def _codex_candidate(rec, rows, orders, now, codex_full, *, root=None, current_r
 
 
 def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False, root=None, current_run=None):
+    # Codex（Terra/Sol/Astra）均属于点名执行者，绝不自动改派（安全拦截与失败原样上报）。
     if rec.get('terraDispatch') or rec.get('solDispatch'):
-        return _codex_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
+        return None
     if not _common_eligible(rec, meta, rows, orders, now):
         return None
     legacy = _legacy_gateway_402(rec, meta, orders, now)
     if legacy:
         return legacy
+    if _is_explicit_route(rec, meta):
+        return None
     if not _channel_unavailable_eligible(rec, meta, rows, orders, now):
         return None
     source_channel = _source_channel(rec, meta)
@@ -210,15 +230,14 @@ def select(rec, meta, rows, orders, now, *, live_rows=None, codex_full=False, ro
 
 def _eligible_candidates(rec, meta, rows, orders, now, *, codex_full=False, root=None, current_run=None):
     if rec.get('terraDispatch') or rec.get('solDispatch'):
-        candidate = _codex_candidate(rec, rows, orders, now, codex_full, root=root, current_run=current_run)
-        return [candidate] if candidate else []
+        return []
     if not _common_eligible(rec, meta, rows, orders, now):
         return []
     out = []
     legacy = _legacy_gateway_402(rec, meta, orders, now)
     if legacy:
         out.append(legacy)
-    if _channel_unavailable_eligible(rec, meta, rows, orders, now):
+    if not _is_explicit_route(rec, meta) and _channel_unavailable_eligible(rec, meta, rows, orders, now):
         source_channel = _source_channel(rec, meta)
         if source_channel and source_channel not in ('gemini-app', 'jev'):
             task_info = executor_caps.classify_task(meta)

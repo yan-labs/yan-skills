@@ -10,9 +10,7 @@
 
 import { runTask } from './run-task.mjs';
 import { createProgress } from './progress.mjs';
-import { runAgy } from './agy-runner.mjs';
-import { isManagedApilyNeon } from './config.mjs';
-import { apilyNeonFallbackReason, isAgyHeliumModel, readOrderStates } from './executor-caps.mjs';
+import { resolveAgyModel, runAgy } from './agy-runner.mjs';
 
 /**
  * 校验一份 batch 任务数组的形状,提前把明显错误的条目挡在真正发起 SDK 调用之前。
@@ -48,20 +46,18 @@ function validateBatch(tasks) {
 export async function runMany(tasks, { config, defaultCwd, quiet = false }) {
   validateBatch(tasks);
 
-  const useAgy = !apilyNeonFallbackReason(readOrderStates());
   const settled = await Promise.allSettled(
     tasks.map(async (task, index) => {
-      const migrateNeon = useAgy && isManagedApilyNeon(config[task.model]);
-      const helium = isAgyHeliumModel(task.model);
-      if (helium || migrateNeon || ['gemini', 'copy', 'bulk', 'agy'].includes(task.model)) {
+      const explicitAgyModel = resolveAgyModel(task.model);
+      if (explicitAgyModel || ['gemini', 'copy', 'bulk', 'agy'].includes(task.model)) {
         const result = await runAgy({
           prompt: task.prompt,
           cwd: task.cwd ?? defaultCwd,
           agent: !['copy', 'bulk'].includes(task.model) && !['copy', 'translation'].includes(task.type),
           taskType: task.type,
-          model: helium ? task.model : migrateNeon ? 'agy-neon' : null,
+          model: explicitAgyModel,
         });
-        return result ?? { ok: false, model: 'agy', error: 'agy 不可用，请由派单方改派' };
+        return result ?? { ok: false, model: explicitAgyModel ? `agy:${explicitAgyModel}` : 'agy', error: 'agy 不可用，请由派单方改派' };
       }
       return runTask({
         friendlyModel: task.model,

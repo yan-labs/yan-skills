@@ -65,7 +65,7 @@ else if(mode==='execute') {
   const model=process.env.TEST_PROVIDER_MODEL || (process.env.TEST_PROVIDER_FAULT
     ? (kind.startsWith('sol-') ? 'gpt-6.2-sol' : 'gpt-6.3-astra')
     : 'apily-neon');
-  const id=await launchDetached(import.meta.filename,['execute',kind],{cwd:process.env.TEST_ROOT,model,briefPath:brief,name:process.argv[5],noWait:true,resumedFrom:process.env.TEST_RESUMED_FROM||null});
+  const id=await launchDetached(import.meta.filename,['execute',kind],{cwd:process.env.TEST_ROOT,model,briefPath:brief,name:process.argv[5],noWait:true,resumedFrom:process.env.TEST_RESUMED_FROM||null,explicitRoute:process.env.TEST_EXPLICIT_ROUTE==='1'?true:process.env.TEST_EXPLICIT_ROUTE==='0'?false:undefined});
   if(mode==='wait') process.exitCode=await waitDetached(id,{quiet:true,timeout:25});
 }`);
 // Mock only the provider-specific relaunch invocation. The real Python selection,
@@ -94,9 +94,9 @@ function scenario(name, extra={}) {
   const baseEnv={...process.env};
   for(const k of ['FLEET_SLOT_RUN_ID','FLEET_DETACHED_RUN_ID','FLEET_PARENT_RUN_ID','FLEET_OWNER','FLEET_DISPATCH_SESSION','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID']) delete baseEnv[k];
   const env={...baseEnv,AGENT_FLEET_RUNS_DIR:join(dir,'runs'),FLEET_WATCH_DIR:join(dir,'watch'),AGENT_FLEET_ORDER_FILE:orders,TEST_ROOT:dir,TEST_CLI:cli,TEST_NODE:process.execPath,...extra};
-  const make=(name,attempt='first')=>{
+  const make=(name,attempt='first',extraMeta={})=>{
     const brief=join(dir,name+'.brief.md');writeFileSync(brief,'fixture');
-    writeFileSync(brief.replace(/\.md$/,'.json'),JSON.stringify({task_id:'task-'+dir.split('/').at(-1),attemptId:attempt,first_attempt_id:attempt,to:'gemini',model:'apily-neon'}));
+    writeFileSync(brief.replace(/\.md$/,'.json'),JSON.stringify({task_id:'task-'+dir.split('/').at(-1),attemptId:attempt,first_attempt_id:attempt,to:'gemini',model:'apily-neon',explicit_route:false,explicit_model:false,...extraMeta}));
     return brief;
   };
   const launch=(brief,kind,name,mode='launch',attempt='first')=> run([mode,brief,kind,name],{...env,FLEET_DISPATCH_ATTEMPT:attempt,FLEET_DISPATCH_TASK:'task-'+dir.split('/').at(-1)});
@@ -220,7 +220,8 @@ case "$1" in
 esac
 `,{mode:0o755});
   const env={...s.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'};
-  const p=spawn('python3',[join(src,'fleet-go.py'),'new','real-first','--to','gemini','--model','apily-neon','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env,stdio:['ignore','pipe','pipe']});
+  // 未点名模型/执行者（默认选 apily-neon）首请求 402 时自动落到 agy
+  const p=spawn('python3',[join(src,'fleet-go.py'),'new','real-first','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env,stdio:['ignore','pipe','pipe']});
   let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
   const [code]=await once(p,'close');
   assert.equal(code,0,JSON.stringify({out,err}));
@@ -228,19 +229,31 @@ esac
   const rows=s.states();
   assert.equal(rows.length,2);assert.equal(rows[0].taskId,rows[1].taskId);
   assert.equal(rows.filter(r=>r.autoFallbackFrom).length,1);
-  console.log('PASS real fleet-go new -> genuine relaunch -> successor worker with same taskId, new attemptId');
+  console.log('PASS real fleet-go new (auto) -> genuine relaunch -> successor worker with same taskId, new attemptId');
 
+  // 点名 --to gemini --model apily-neon 首请求 402 时绝不自动落到 agy
+  const sExp=scenario('explicit-402-no-fallback');
+  const expHome=join(sExp.dir,'home');
+  mkdirSync(join(expHome,'.agent-fleet','runs'),{recursive:true});
+  const pExp=spawn('python3',[join(src,'fleet-go.py'),'new','explicit-first','--to','gemini','--model','apily-neon','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env:{...sExp.env,HOME:expHome,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
+  let eo='',ee='';pExp.stdout.on('data',b=>eo+=b);pExp.stderr.on('data',b=>ee+=b);
+  const [eCode]=await once(pExp,'close');
+  assert.equal(eCode,1,JSON.stringify({eo,ee}));
+  assert.deepEqual(sExp.workers(),['402']);
+  assert.equal(sExp.states().length,1);
+  console.log('PASS explicit --model apily-neon 402 does NOT auto-fallback to agy');
+
+  // Codex Terra 点名首请求失败绝不自动改派到 Sol，安全拦截仍正常上报 dispatch-mail
   const terraCases = [
-    { name: 'model', fault: 'terra-model', reason: 'model', successor: 'ok', exitCode: 0 },
-    { name: 'quota', fault: 'terra-quota', reason: 'quota', successor: 'ok', exitCode: 0 },
-    { name: 'no-chain', fault: 'terra-rate', reason: 'capacity', successor: 'sol-rate', exitCode: 1 },
-    { name: 'refusal', fault: 'terra-refusal', failureCode: 'refusal', exitCode: 1 },
-    { name: 'codex-disabled', fault: 'terra-model', failureCode: 'channel-unavailable', disabled: true, exitCode: 1 },
+    { name: 'model', fault: 'terra-model', failureCode: 'channel-unavailable' },
+    { name: 'quota', fault: 'terra-quota', failureCode: 'quota' },
+    { name: 'rate', fault: 'terra-rate', failureCode: 'capacity' },
+    { name: 'refusal', fault: 'terra-refusal', failureCode: 'refusal', refusalCode: 'cyberPolicy' },
+    { name: 'codex-disabled', fault: 'terra-model', failureCode: 'channel-unavailable', disabled: true },
   ];
-  await Promise.all(terraCases.map(async ({ name, fault, reason, successor, failureCode, disabled, exitCode }) => {
+  await Promise.all(terraCases.map(async ({ name, fault, failureCode, refusalCode, disabled }) => {
     const test = scenario('terra-' + name, {
       TEST_TERRA_FAULT: fault,
-      TEST_PROVIDER_FAULT: successor || 'ok',
       FLEET_DISPATCH_SESSION: 'e2e-owner',
       ...(disabled ? { TEST_DISABLE_CODEX_ON_FAILURE: '1' } : {}),
     });
@@ -253,133 +266,71 @@ esac
     p.stdout.on('data', data => out += data);
     p.stderr.on('data', data => err += data);
     const [code] = await once(p, 'close');
-    assert.equal(code, exitCode, JSON.stringify({ out, err }));
-    assert.deepEqual(test.workers(), successor ? [fault, successor] : [fault]);
+    assert.equal(code, 1, JSON.stringify({ out, err }));
+    assert.deepEqual(test.workers(), [fault]);
     const rows = test.states();
-    assert.equal(rows.length, successor ? 2 : 1);
+    assert.equal(rows.length, 1);
     const source = rows.find(row => row.family === 'terra');
     assert.equal(source.status, 'failed');
     assert.equal(source.model, 'gpt-6.1-terra');
-    const marker = join(test.dir, 'runs', source.runId + '.auto-fallback');
-    if (successor) {
-      const target = rows.find(row => row.autoFallbackFrom === source.runId);
-      assert.equal(target.model, 'gpt-6.2-sol');
-      assert.equal(target.taskId, source.taskId);
-      assert.notEqual(target.dispatchAttempt, source.dispatchAttempt);
-      const audit = JSON.parse(readFileSync(marker, 'utf8'));
-      assert.equal(audit.target, target.runId);
-      assert.equal(audit.reason, reason);
-      assert.equal(audit.targetTerminal.status, exitCode === 0 ? 'done' : 'failed');
-    } else {
-      assert.equal(source.failureSignal.code, failureCode);
-      if (disabled) {
-        assert.equal(JSON.parse(readFileSync(marker, 'utf8')).state, 'skipped');
-      } else {
-        assert.equal(existsSync(marker), false);
-        await until(() => {
-          const mail = spawnSync('python3', [join(src, 'watch-store.py'), 'dispatch-mail', '--owner', 'e2e-owner', '--once'],
-            { env: { ...test.env, HOME: home }, encoding: 'utf8' });
-          assert.equal(mail.status, 0, mail.stdout + mail.stderr);
-          const notices = mail.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-          return notices.some(row => row.summary.includes('Codex 拒绝（cyberPolicy）') &&
-            row.summary.includes(`运行编号 ${source.runId}`));
-        });
-      }
+    assert.equal(source.failureSignal.code, failureCode);
+    assert.equal(existsSync(join(test.dir, 'runs', source.runId + '.auto-fallback')), false);
+    if (refusalCode) {
+      await until(() => {
+        const mail = spawnSync('python3', [join(src, 'watch-store.py'), 'dispatch-mail', '--owner', 'e2e-owner', '--once'],
+          { env: { ...test.env, HOME: home }, encoding: 'utf8' });
+        assert.equal(mail.status, 0, mail.stdout + mail.stderr);
+        const notices = mail.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+        return notices.some(row => row.summary.includes(`Codex 拒绝（${refusalCode}）`) &&
+          row.summary.includes(`运行编号 ${source.runId}`));
+      });
     }
-    console.log('PASS Terra', name);
+    console.log('PASS Terra', name, '(no auto-fallback; refusal reporting intact)');
   }));
 
+  // Codex Sol 点名首请求失败（含安全拦截/容量/模型不可用）绝不自动改派到 Astra，安全拦截原样上报 dispatch-mail
   const cases = [
-    ['model', 'modelNotFound', 'model'], ['rate', 'rateLimitExceeded', 'capacity'],
-    ['quota', 'usageLimitExceeded', 'quota'], ['overload', 'serverOverloaded', 'capacity', null, 'astra-refusal'],
-    ['policy-clean', 'cyberPolicy', 'policy'],
-    ['refusal', 'cyberPolicy', 'policy'],
-    ['policy-capacity', 'policyCapacityUnavailable', 'policy'],
-    ['misalignment', 'misalignmentPolicyViolation', 'policy'],
-    ['refusal', 'cyberPolicy', 'policy', null, 'astra-bio-policy', 'policy-both-refuse'],
-    ['policy'], ['unknown'], ['unknown-policy'], ['bare429'], ['auth'], ['policy-auth'], ['business'], ['worked'],
-    ['model', null, null, 'astra'], ['rate', null, null, 'codex'], ['refusal', null, null, 'astra', null, 'policy-astra-disabled'],
+    ['model', 'modelNotFound', null], ['rate', 'rateLimitExceeded', null],
+    ['quota', 'usageLimitExceeded', null], ['overload', 'serverOverloaded', null],
+    ['policy-clean', 'cyberPolicy', 'cyberPolicy'],
+    ['refusal', 'cyberPolicy', 'cyberPolicy'],
+    ['policy-capacity', 'policyCapacityUnavailable', 'policyCapacityUnavailable'],
+    ['misalignment', 'misalignmentPolicyViolation', 'misalignmentPolicyViolation'],
+    ['policy', null, null], ['unknown', null, null], ['unknown-policy', null, null],
+    ['bare429', null, null], ['auth', null, null], ['policy-auth', null, null],
+    ['business', null, null], ['worked', null, null],
   ];
-  await Promise.all(cases.map(async ([fault, originalCode, reason, disabled, astraRefusal, label]) => {
-    const test = scenario('sol-' + (label || disabled || fault), {
+  await Promise.all(cases.map(async ([fault, expectedCode, expectedRefusalNotice]) => {
+    const test = scenario('sol-' + fault, {
       TEST_PROVIDER_FAULT: 'sol-' + fault,
-      TEST_ASTRA_REFUSAL: astraRefusal || '0',
       FLEET_DISPATCH_SESSION: 'e2e-owner',
-      ...(disabled === 'codex' ? { TEST_DISABLE_CODEX_ON_FAILURE: '1' } : {}),
     });
     const home = join(test.dir,'home');
     mkdirSync(join(home,'.agent-fleet','runs'),{recursive:true});
-    if (disabled === 'astra') writeFileSync(test.orders, readFileSync(test.orders,'utf8') +
-      '| ' + disabled + ' | 停用 | 用户另说 | fixture |\n');
-    const runFleetGo = async (args, extraEnv = {}) => {
-      const p = spawn('python3',[join(src,'fleet-go.py'),...args],
-        {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local',...extraEnv},stdio:['ignore','pipe','pipe']});
-      let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
-      const [code]=await once(p,'close');
-      return {code,out,err};
-    };
-    const result = await runFleetGo(['new','sol-first','--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint']);
-    assert.equal(result.code, originalCode && !astraRefusal ? 0 : 1, JSON.stringify(result));
-    const expectedWorkers=['sol-' + fault];
-    if (originalCode) expectedWorkers.push(astraRefusal || 'ok');
-    assert.deepEqual(test.workers(), expectedWorkers, JSON.stringify(result));
+    const p = spawn('python3',[join(src,'fleet-go.py'),'new','sol-first','--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
+      {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
+    let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
+    const [code]=await once(p,'close');
+    assert.equal(code, 1, JSON.stringify({out,err}));
+    assert.deepEqual(test.workers(), ['sol-' + fault]);
     const rows=test.states();
-    if (originalCode) {
-      assert.equal(rows.length,2);
-      const source=rows.find(row=>row.family==='sol');
-      const successor=rows.find(row=>row.autoFallbackFrom);
-      assert.equal(source.failureSignal.codexErrorCode,originalCode);
-      assert.equal(successor.autoFallbackFrom,source.runId);
-      assert.equal(successor.taskId,source.taskId);
-      assert.equal(successor.model,'gpt-6.3-astra');
-      const audit=JSON.parse(readFileSync(join(test.dir,'runs',source.runId+'.auto-fallback'),'utf8'));
-      assert.equal(audit.source,source.runId);
-      assert.equal(audit.target,successor.runId);
-      assert.equal(audit.reason,reason);
-      assert.equal(audit.codexErrorCode,originalCode);
-      assert.match(audit.rerouteReason,/Sol .+自动改派 Astra/);
-      assert.equal(successor.rerouteReason,audit.rerouteReason);
-      if (astraRefusal) {
-        const expectedAstraCode = astraRefusal === 'astra-bio-policy' ? 'bioPolicy' : 'cyberPolicy';
-        assert.equal(successor.status,'failed');
-        assert.equal(successor.failureSignal.code,'refusal');
-        assert.equal(successor.failureSignal.raw,'Server blocked the request');
-        assert.equal(successor.failureSignal.codexErrorCode,expectedAstraCode);
-        assert.equal(successor.failureSignal.codexAvailability,undefined);
-        assert.deepEqual(audit.targetTerminal,{status:'failed',failureCode:'refusal',codexErrorCode:expectedAstraCode});
-        assert.ok(result.out.includes(`runId=${successor.runId} status=failed failure=refusal codexErrorCode=${expectedAstraCode}`),
-          JSON.stringify(result));
+    assert.equal(rows.length, 1);
+    if (expectedCode) assert.equal(rows[0].failureSignal.codexErrorCode, expectedCode);
+    if (['policy-clean','refusal','policy-capacity','misalignment','policy','unknown-policy','policy-auth'].includes(fault)) {
+      assert.equal(rows[0].failureSignal.code, 'refusal');
+    }
+    assert.equal(existsSync(join(test.dir, 'runs', rows[0].runId + '.auto-fallback')), false);
+    if (expectedRefusalNotice) {
+      await until(() => {
         const mail = spawnSync('python3', [join(src,'watch-store.py'), 'dispatch-mail', '--owner', 'e2e-owner', '--once'],
           { env: { ...test.env, HOME: home }, encoding: 'utf8' });
         assert.equal(mail.status, 0, mail.stdout + mail.stderr);
         const notices = mail.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-        assert.ok(notices.some(row => row.summary.includes(`Codex 拒绝（${expectedAstraCode}）`) &&
-          row.summary.includes(`运行编号 ${successor.runId}`)), JSON.stringify(notices));
-      }
-      if (fault==='model') {
-        // Earlier availability fallback already consumed the 1-per-task cap:
-        // explicitly retry Sol on the same task to confirm it cannot reroute again.
-        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--sol','--new-session','--on','local','--local-reason','fixture'],
-          { TEST_PROVIDER_FAULT: 'sol-refusal' });
-        assert.equal(repeat.code,1,JSON.stringify(repeat));
-        assert.deepEqual(test.workers(),['sol-model','ok','sol-refusal']);
-        assert.equal(test.states().filter(r=>r.autoFallbackFrom).length,1);
-      }
-      if (fault==='policy-clean') {
-        // Earlier policy fallback already consumed the 1-per-task cap, even if
-        // the prior Astra run state file was archived out of runs/.
-        rmSync(join(test.dir,'runs',successor.runId+'.json'));
-        const repeat=await runFleetGo(['relaunch','sol-first','--to','gpt','--sol','--new-session','--on','local','--local-reason','fixture'],
-          { TEST_PROVIDER_FAULT: 'sol-refusal' });
-        assert.equal(repeat.code,1,JSON.stringify(repeat));
-        assert.deepEqual(test.workers(),['sol-policy-clean','ok','sol-refusal']);
-      }
-    } else {
-      assert.equal(rows.length,1);
-      if (['refusal','policy-capacity','policy','unknown-policy','policy-auth'].includes(fault))
-        assert.equal(rows[0].failureSignal.code,'refusal');
+        return notices.some(row => row.summary.includes(`Codex 拒绝（${expectedRefusalNotice}）`) &&
+          row.summary.includes(`运行编号 ${rows[0].runId}`));
+      });
     }
-    console.log('PASS Sol', label || fault, disabled ? disabled + ' disabled' : '', originalCode ? 'routes once to Astra with audit' : 'preserves source failure');
+    console.log('PASS Sol', fault, 'preserves source failure without auto-fallback');
   }));
 
   // Resumed Sol session hitting policy must never trigger automatic fallback.
