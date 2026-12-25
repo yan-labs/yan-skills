@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -9,7 +9,7 @@ import { buildRow, LedgerIndex } from '../src/ledger.mjs';
 import { dispatchBoard } from '../src/dispatch-board.mjs';
 import { publishDispatchEvent } from '../src/dispatch-notice.mjs';
 import { runTask } from '../src/run-task.mjs';
-import { registerAndAdmit } from '../src/queue.mjs';
+import { acquireSlot, registerAndAdmit } from '../src/queue.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cli = join(root, 'bin/agent-fleet.mjs');
@@ -469,6 +469,99 @@ print('PY_OK')
     }
   }
   console.log('PASS 7 - 告警自动分诊保持 triage_agy_unavailable、未点名按新默认走且门禁生效');
+
+  // ---------------------------------------------------------------------------
+  // 8. 复核补测：未带 --to 的无效/非 Gemini --model 不得静默改写成 apily-neon；
+  //    旧单（无 explicit_route/explicitRoute/channel）不卡死不报错；brief meta 兜底透传 explicit_route=false
+  // ---------------------------------------------------------------------------
+  {
+    writeOrder([['gemini-sub', '正常'], ['apily', '正常'], ['codex', '正常']]);
+    for (const badModel of ['grok-4', 'agy-neom', 'carbon', 'claude-sonnet']) {
+      const r = go(['new', `bad-model-${badModel}`, '--model', badModel, '--auth', 'review', '--action', '只读', '--goal', '验证未知模型不改写', '--dry-run']);
+      assert.notEqual(r.status, 0, `未带 --to 的 --model ${badModel} 必须报错拒绝，实际 0:\n${r.stderr}`);
+      assert.match(r.stderr, /无法识别的 --model/, `${badModel}: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /将执行：fleet copy [^\n]*--model apily-neon/, `${badModel} 不得静默改写成 apily-neon:\n${r.stderr}`);
+    }
+
+    // 旧版（升级前）已在排队/运行的单没有 explicit_route / explicitRoute / channel / requestedRoute 字段：不报错、不卡死，空位后正常准入
+    const legacyRuns = join(scratch, 'legacy-runs');
+    mkdirSync(legacyRuns, { recursive: true });
+    const legacyBrief = join(scratch, 'legacy-queued.brief.md');
+    writeFileSync(legacyBrief, '归类：编码\nREPORT: /tmp/legacy.md\n动作: 只读\n## 目标\n旧排队单兼容\n');
+    writeFileSync(legacyBrief.replace(/\.md$/, '.json'), JSON.stringify({
+      task_id: 'task-legacy-1', attemptId: 'att-legacy-1', to: 'gemini', model: null,
+      auth: ['review'], actions: ['只读'],
+    }));
+    writeFileSync(join(legacyRuns, 'legacy-run-1.queue.json'), JSON.stringify({
+      runId: 'legacy-run-1', name: 'legacy-queued', model: 'agy:gemini-4-neon-xhigh', route: 'agy:gemini-4-neon-xhigh',
+      briefPath: legacyBrief, state: 'queued', pid: process.pid, command: '', createdAt: 1000,
+    }));
+    writeFileSync(join(legacyRuns, 'legacy-run-1.json'), JSON.stringify({
+      runId: 'legacy-run-1', name: 'legacy-queued', detach: true, status: 'running',
+      model: 'agy:gemini-4-neon-xhigh', route: 'agy:gemini-4-neon-xhigh', briefPath: legacyBrief,
+      startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString(), dispatchOwner: 'test-owner',
+    }));
+    const prevRuns = process.env.AGENT_FLEET_RUNS_DIR;
+    const prevOrder = process.env.AGENT_FLEET_ORDER_FILE;
+    const prevWatch = process.env.FLEET_WATCH_DIR;
+    process.env.AGENT_FLEET_RUNS_DIR = legacyRuns;
+    process.env.AGENT_FLEET_ORDER_FILE = orderFile;
+    process.env.FLEET_WATCH_DIR = watchDir;
+    try {
+      const legacyCheck = spawnSync('python3', ['-c', `
+import importlib.util, os, sys
+sys.path.insert(0, ${JSON.stringify(join(root, 'src'))})
+spec = importlib.util.spec_from_file_location('reroute', ${JSON.stringify(join(root, 'src/reroute.py'))})
+rr = importlib.util.module_from_spec(spec); spec.loader.exec_module(rr)
+assert rr.decide('legacy-run-1') is None, 'legacy queued run without explicit_route must not crash or reroute'
+print('LEGACY_RR_OK')
+`], { env: baseEnv({ AGENT_FLEET_RUNS_DIR: legacyRuns, AGENT_FLEET_ORDER_FILE: orderFile }), encoding: 'utf8' });
+      assert.equal(legacyCheck.status, 0, legacyCheck.stderr + legacyCheck.stdout);
+      assert.match(legacyCheck.stdout, /LEGACY_RR_OK/);
+
+      const admitted = await acquireSlot('legacy-run-1');
+      assert.equal(admitted, true, '升级前无 explicitRoute 字段的旧排队单在有空位时必须正常准入不卡死');
+      const legacyBoard = dispatchBoard({ owner: 'test-owner' });
+      const legacyEntry = legacyBoard.find(r => r.runId === 'legacy-run-1');
+      assert.ok(legacyEntry, '旧运行单必须正常出现在 fleet ls');
+      assert.equal(legacyEntry.channel, 'gemini-sub');
+      assert.match(legacyEntry.executor, /agy 订阅/);
+
+      const legacyLedger = buildRow({
+        runId: 'legacy-run-1', name: 'legacy-queued', detach: true, status: 'done', verdict: 'ok',
+        model: 'agy:gemini-4-neon-xhigh', route: 'agy:gemini-4-neon-xhigh', briefPath: legacyBrief,
+        startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(),
+      }, new LedgerIndex([]));
+      assert.equal(legacyLedger.channel, 'gemini-sub');
+      assert.equal(legacyLedger.requested, null);
+    } finally {
+      if (prevRuns === undefined) delete process.env.AGENT_FLEET_RUNS_DIR; else process.env.AGENT_FLEET_RUNS_DIR = prevRuns;
+      if (prevOrder === undefined) delete process.env.AGENT_FLEET_ORDER_FILE; else process.env.AGENT_FLEET_ORDER_FILE = prevOrder;
+      if (prevWatch === undefined) delete process.env.FLEET_WATCH_DIR; else process.env.FLEET_WATCH_DIR = prevWatch;
+    }
+
+    // brief meta 中的 explicit_route=false 即使未传 FLEET_EXPLICIT_ROUTE 也由 CLI 保留（防跨机或直接调 fleet 丢标记）
+    const metaFallbackRuns = join(scratch, 'meta-fallback-runs');
+    mkdirSync(metaFallbackRuns, { recursive: true });
+    const autoBrief = join(scratch, 'auto-meta.brief.md');
+    writeFileSync(autoBrief, '归类：Gemini\nREPORT: ' + join(scratch, 'auto-meta.md') + '\n动作: 只读\n## 目标\n测试\n');
+    writeFileSync(autoBrief.replace(/\.md$/, '.json'), JSON.stringify({
+      task_id: 'task-auto-meta', attemptId: 'att-auto-meta', to: 'gemini', model: 'apily-neon',
+      explicit_route: false, explicit_model: false, requested_route: '未点名（默认）',
+      auth: ['review'], actions: ['只读'],
+    }));
+    const detachedRes = await runNode(
+      ['copy', autoBrief, '--name', 'auto-meta', '--report', join(scratch, 'auto-meta.md'), '--model', 'apily-neon', '--models-config', modelsCfg, '--cwd', scratch],
+      baseEnv({ AGENT_FLEET_RUNS_DIR: metaFallbackRuns, FLEET_AGY_BIN: agyMock, TEST_APILY_KEY: 'fixture-apily-key' }),
+    );
+    assert.equal(detachedRes.status, 0, detachedRes.stderr + detachedRes.stdout);
+    const stateFile = readdirSync(metaFallbackRuns).find(n => n.endsWith('.json') && n.indexOf('.') === n.length - 5);
+    assert.ok(stateFile, `missing detached state json in ${metaFallbackRuns}`);
+    const savedRec = JSON.parse(readFileSync(join(metaFallbackRuns, stateFile), 'utf8'));
+    assert.equal(savedRec.explicitRoute, false, '未传 FLEET_EXPLICIT_ROUTE 时应从 brief meta 继承 explicit_route=false');
+    assert.equal(savedRec.requestedRoute, '未点名（默认）');
+  }
+  console.log('PASS 8 - 无效 --model 不改写、旧排队/运行单兼容不卡死、brief meta 路由标记透传');
   console.log('ALL honor-explicit-model tests passed');
 } finally {
   await server.close();

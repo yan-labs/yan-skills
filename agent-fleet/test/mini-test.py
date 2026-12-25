@@ -275,6 +275,20 @@ echo "runId: directory-run"
                 assert mini.launch({**meta, 'report': str(tmp/'report.md')}, ['fleet', 'code', str(brief), '--report', str(tmp/'report.md')]) == 0
                 assert line_record.read_text().splitlines() == ['nextspace-main', *expected]
                 assert mini.forward(['status']) == 0
+    # 远端派发必须透传 explicit_route / requested_route / reroute_reason / order_override 环境变量
+    route_env_record = tmp / 'route-env'
+    launch_fleet.write_text(f'''#!/bin/sh
+if [ "$1" = status ]; then echo "[]"; exit 0; fi
+printf '%s\n' "${{FLEET_EXPLICIT_ROUTE-unset}}" "${{FLEET_REQUESTED_ROUTE-unset}}" "${{FLEET_REROUTE_REASON-unset}}" "${{FLEET_ORDER_OVERRIDE-unset}}" > {route_env_record}
+echo "runId: route-env-run"
+''')
+    with patch.object(mini, 'REMOTE_BIN', str(launch_fleet)), patch.object(mini, 'call', local_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)):
+        auto_meta = {**meta, 'report': str(tmp/'report.md'), 'explicit_route': False, 'requested_route': '未点名（默认）', 'reroute_reason': 'apily 停用改走 agy'}
+        assert mini.launch(auto_meta, ['fleet', 'copy', str(brief), '--report', str(tmp/'report.md')]) == 0
+        assert route_env_record.read_text().splitlines() == ['0', '未点名（默认）', 'apily 停用改走 agy', 'unset']
+        override_meta = {**meta, 'report': str(tmp/'report.md'), 'explicit_route': True, 'requested_route': 'apily-neon（Apily 接口）', 'order_override': '紧急验证'}
+        assert mini.launch(override_meta, ['fleet', 'copy', str(brief), '--report', str(tmp/'report.md'), '--model', 'apily-neon']) == 0
+        assert route_env_record.read_text().splitlines() == ['1', 'apily-neon（Apily 接口）', 'unset', '紧急验证']
     cwd_record = tmp / 'readonly-cwd'
     launch_fleet.write_text(f'#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; exit 0; fi\npwd > {cwd_record}\necho "runId: readonly-run"\n')
     with patch.object(mini, 'REMOTE_HOME', str(tmp)), patch.object(mini, 'REMOTE_BIN', str(launch_fleet)), patch.object(mini, 'call', local_call), patch.object(mini, 'wait', return_value=0), patch.object(mini.os, 'getcwd', return_value=str(tmp)), patch.dict(os.environ, {'TMPDIR': str(tmp)}):

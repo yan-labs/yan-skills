@@ -1138,7 +1138,10 @@ async function main() {
       const args = flagArgs(flags, ['detach', 'attach', 'no-wait', 'wake-on-ask', 'name', 'prompt']);
       if (flags.prompt !== undefined) args.push('--prompt', flags.prompt);
       const isCodeCmd = ['code', 'gpt'].includes(command);
-      const identity = isCodeCmd ? taskIdentity({ briefPath: brief && existsSync(brief) ? resolvePath(brief) : null }) : null;
+      const briefIdentity = command !== 'run-many' && brief && existsSync(brief)
+        ? taskIdentity({ briefPath: resolvePath(brief) })
+        : null;
+      const identity = isCodeCmd ? briefIdentity : null;
       const triage = identity?.triageAuto ? identity : null;
       const codeRoute = isCodeCmd ? resolveCodeRoute(flags, { forceCodex: command === 'gpt', triage }) : null;
       if (codeRoute?.effort === 'persistent') console.error(PERSISTENT_HINT);
@@ -1167,14 +1170,16 @@ async function main() {
         : flags.model ?? shortRunOptions(command, rest).model;
       const isExplicitDirect = isCodeCmd ? Boolean(codeRoute.explicit) : true;
       const envExplicit = process.env.FLEET_EXPLICIT_ROUTE === '0' ? false : process.env.FLEET_EXPLICIT_ROUTE === '1' ? true : undefined;
-      const effectiveExplicit = typeof envExplicit === 'boolean' ? envExplicit : isExplicitDirect;
+      const effectiveExplicit = typeof envExplicit === 'boolean'
+        ? envExplicit
+        : (typeof briefIdentity?.explicitRoute === 'boolean' ? briefIdentity.explicitRoute : isExplicitDirect);
       if (effectiveExplicit && command !== 'run-many' && command !== 'judge') {
         assertExplicitChannelAvailable(selectedModel, flags);
       }
       const autoFallbackReason = codeRoute?.autoFallback
         ? `默认 apily-neon（Apily 接口）不可用（${codeRoute.reason}），改用 ${formatModelWithChannel(codeRoute.model)}`
         : null;
-      const requestedRoute = process.env.FLEET_REQUESTED_ROUTE || (
+      const requestedRoute = process.env.FLEET_REQUESTED_ROUTE || briefIdentity?.requestedRoute || (
         effectiveExplicit ? formatModelWithChannel(flags.model || selectedModel) : '未点名（默认）'
       );
       const launchOptions = {
@@ -1188,7 +1193,7 @@ async function main() {
         noWait: Boolean(flags['no-wait']),
         explicitRoute: effectiveExplicit,
         requestedRoute,
-        rerouteReason: process.env.FLEET_REROUTE_REASON || autoFallbackReason,
+        rerouteReason: process.env.FLEET_REROUTE_REASON || briefIdentity?.rerouteReason || autoFallbackReason,
       };
       if (flags.attach) {
         finishAttached = await enterAttachedSlot(launchOptions);

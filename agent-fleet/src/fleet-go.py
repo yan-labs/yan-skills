@@ -1506,7 +1506,9 @@ def format_route_desc(to, model=None, tier=None, effort=None):
         resolved = routing.resolve_agy_model(text, effort) if text and text != 'agy' else None
         if resolved:
             return f'agy:{resolved}（agy 订阅）'
-        return 'agy（agy 订阅）'
+        if not text or text == 'agy':
+            return 'agy（agy 订阅）'
+        return text
     if to == 'gpt':
         return f'gpt/{tier or "terra"}（Codex）'
     if to == 'claude':
@@ -4324,10 +4326,16 @@ def resolve_stage(args):
             front_labels = '、'.join(routing.CANDIDATES[n]['label'] for n in routing.FRONT)
             print(f'提示：前端单通常推荐 {front_labels}，已按显式指定继续派发。', file=sys.stderr)
         info['escalated'] = failed >= routing.ESCALATE_AFTER
-    elif args.model and (args.model == 'agy' or via_gateway('gemini', args.model) or routing.resolve_agy_model(args.model)):
-        args.to = 'gemini'
-        explicit_model_only = True
-        info['escalated'] = failed >= routing.ESCALATE_AFTER
+    elif args.model:
+        if args.model == 'agy' or via_gateway('gemini', args.model) or routing.resolve_agy_model(args.model):
+            args.to = 'gemini'
+            explicit_model_only = True
+            info['escalated'] = failed >= routing.ESCALATE_AFTER
+        else:
+            raise ValueError(
+                f'无法识别的 --model {args.model}（未指定 --to）；'
+                '请检查模型名或显式指定 --to <gemini|grok|gemini-app>（不会自动改派到默认模型）。'
+            )
     else:
         effective_stage = stage or 'default'
         chain, info['escalated'] = routing.stage_chain(effective_stage, maker, info['risk'] or 'normal', failed, front)

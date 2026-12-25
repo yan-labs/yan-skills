@@ -503,6 +503,11 @@ def launch(meta, argv):
     payload['owner'] = meta.get('dispatch_owner') or ''
     payload['parent'] = (os.environ.get('FLEET_SLOT_RUN_ID') or os.environ.get('FLEET_DETACHED_RUN_ID')
                          or os.environ.get('FLEET_PARENT_RUN_ID') or '')
+    payload['explicit_route'] = ('0' if meta.get('explicit_route') is False
+                                 else ('1' if meta.get('explicit_route') is True else ''))
+    payload['requested_route'] = meta.get('requested_route') or ''
+    payload['reroute_reason'] = meta.get('reroute_reason') or ''
+    payload['order_override'] = meta.get('order_override') or ''
     script = PATH_FIX + REMOTE_FLEET + '''import base64,fcntl,json,os,pathlib,subprocess,sys,tempfile
 p=json.loads(base64.b64decode(sys.argv[1]));
 ''' + CANONICAL_SCRIPT + '''
@@ -528,7 +533,7 @@ if any(pathlib.Path(name).exists() for name in p['files']):
 for name,text in p['files'].items():
  f=pathlib.Path(name); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(text)
 pathlib.Path(p['report']).parent.mkdir(parents=True,exist_ok=True)
-r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,**p['codex_env'],'FLEET_MACHINE':'mini','FLEET_STRICT':p['strict'],'FLEET_SEAT':p['seat'],'FLEET_LINE':p['line'],'FLEET_DISPATCH_SESSION':p['session'],'FLEET_OWNER':p['owner'],'FLEET_PARENT_RUN_ID':p['parent'],'FLEET_DISPATCH_ATTEMPT':p['attempt'],'FLEET_DISPATCH_TASK':p['task_id']},capture_output=True,text=True); print(r.stdout,end=''); print(r.stderr,end='',file=sys.stderr); sys.exit(r.returncode)
+r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,**p['codex_env'],'FLEET_MACHINE':'mini','FLEET_STRICT':p['strict'],'FLEET_SEAT':p['seat'],'FLEET_LINE':p['line'],'FLEET_DISPATCH_SESSION':p['session'],'FLEET_OWNER':p['owner'],'FLEET_PARENT_RUN_ID':p['parent'],'FLEET_DISPATCH_ATTEMPT':p['attempt'],'FLEET_DISPATCH_TASK':p['task_id'],**({'FLEET_EXPLICIT_ROUTE':p['explicit_route']} if p.get('explicit_route') else {}),**({'FLEET_REQUESTED_ROUTE':p['requested_route']} if p.get('requested_route') else {}),**({'FLEET_REROUTE_REASON':p['reroute_reason']} if p.get('reroute_reason') else {}),**({'FLEET_ORDER_OVERRIDE':p['order_override']} if p.get('order_override') else {})},capture_output=True,text=True); print(r.stdout,end=''); print(r.stderr,end='',file=sys.stderr); sys.exit(r.returncode)
 '''
     p = call(script, payload)
     if p.returncode and '[fleet-queue-rejected]' in (p.stderr or ''):
