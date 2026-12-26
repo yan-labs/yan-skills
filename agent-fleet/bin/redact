@@ -487,8 +487,13 @@ def redact_config_blocks(lines):
 
 # rg -n and grep -n prepend a location. Remove it while interpreting
 # configuration, then restore it on the same line.
-LOCATION = re.compile(r'^(?:(?P<file>[^\s:]*[./][^\s:]+):)?[0-9]+:(?=[ \t]|["\x27\w.-]+[ \t]*[:=])')
+LOCATION = re.compile(
+    r'^(?:(?P<file>[^\s:]*[./][^\s:]+):)?[0-9]+:'
+    r'(?=[ \t]|[{}\[\]"]|["\x27\w.-]+[ \t]*[:=])'
+    r'|^(?P<json_file>[^\s:]+):[0-9]+:(?=[ \t]*[{}\[\]"])'
+)
 JSON_STRING = re.compile(r'"(?:\\.|[^"\\\r\n])*"')
+JSON_STRUCTURE = re.compile(JSON_STRING.pattern + r'|[{}\[\]]')
 JSON_SPACE = re.compile(r'[ \t\r\n]*')
 JSON_DECODER = json.JSONDecoder()
 RESOURCE_START = re.compile(r'^apiVersion:[ \t]+["\x27]?v1["\x27]?[ \t]*(?:#.*)?$')
@@ -584,6 +589,7 @@ def redact_yaml_secret(lines):
 def redact_manifest(lines):
     yaml_lines = []
     json_lines = []
+    json_depth = 0
     for line in lines:
         body = line.rstrip('\r\n')
         if yaml_lines:
@@ -592,15 +598,20 @@ def redact_manifest(lines):
                 continue
             yield from redact_yaml_secret(yaml_lines)
             yaml_lines.clear()
-        if json_lines:
+        if json_lines or body.strip() == '{':
             json_lines.append(line)
-            if body.rstrip() == '}':
+            # Ignore brackets inside strings, including escaped quotes.
+            for token in JSON_STRUCTURE.finditer(body):
+                if token[0] in ('{', '['):
+                    json_depth += 1
+                elif token[0] in ('}', ']'):
+                    json_depth -= 1
+            if json_depth <= 0:
                 yield from redact_json_document(''.join(json_lines)).splitlines(keepends=True)
                 json_lines.clear()
+                json_depth = 0
         elif RESOURCE_START.match(body) or SECRET_KIND.fullmatch(body):
             yaml_lines.append(line)
-        elif body == '{':
-            json_lines.append(line)
         else:
             yield redact_json_document(line) if body.lstrip().startswith('{') else line
     if yaml_lines:
@@ -630,7 +641,7 @@ def redact_serialized(line, depth):
 def redact_lines(lines, depth=0):
     def location(line):
         match = LOCATION.match(line)
-        return (True, match['file']) if match else (False, None)
+        return (True, match['file'] or match['json_file']) if match else (False, None)
 
     for (numbered, _), group in groupby(lines, location):
         prefixes = deque()

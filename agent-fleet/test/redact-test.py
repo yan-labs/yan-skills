@@ -97,6 +97,48 @@ def check_numbered_and_serialized_config():
               'safe-grep masks a Secret value selected by itself')
 
 
+
+def check_multiline_json_secret():
+    data_value = base64.b64encode(b'fixture bytes').decode()
+    string_value = 'fixture } with "quotes" and [brackets]'
+    manifest = {
+        'kind': 'Secret',
+        'data': {'opaque': data_value},
+        'stringData': {'message': string_value},
+        'metadata': {'name': 'ordinary fixture'},
+    }
+    source = json.dumps(manifest, indent=2) + '\n'
+    expected = source.replace(json.dumps(data_value), '"<redacted:secret>"')
+    expected = expected.replace(json.dumps(string_value), '"<redacted:secret>"')
+
+    for indentation in ('', '  ', None):
+        def indent(text):
+            return [line.lstrip() if indentation is None else indentation + line
+                    for line in text.splitlines(keepends=True)]
+
+        for prefix in (None, '', 'fixtures/config.json:', 'fixture:'):
+            def render(text):
+                lines = indent(text)
+                if prefix is not None:
+                    lines = [f'{prefix}{number}:{line}' for number, line in enumerate(lines, 21)]
+                return 'ordinary start\n' + ''.join(lines) + 'ordinary end\n'
+
+            result = run(render(source))
+            check(result.returncode == 0 and result.stdout == render(expected),
+                  f'multiline Secret fields, line count and neighboring text ({indentation!r}, {prefix!r})')
+
+    with tempfile.TemporaryDirectory(prefix='redact-json-') as folder:
+        path = Path(folder) / 'fixture.json'
+        path.write_text(''.join('  ' + line for line in source.splitlines(keepends=True)))
+        result = subprocess.run(['safe-grep', 'opaque|message', path],
+                                capture_output=True, text=True, env=env)
+        selected = ''.join(f'{path}:{number}:  {line}'
+                           for number, line in enumerate(expected.splitlines(keepends=True), 1)
+                           if '"opaque"' in line or '"message"' in line)
+        check(result.returncode == 0 and result.stdout == selected,
+              'safe-grep preserves locations for both fields of an indented JSON Secret')
+
+
 def check_credentials(secret):
     marker = 'tail-only-' + 'fake918'
     value = secret + ' ' + marker + ',}'
@@ -159,6 +201,7 @@ def main():
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)
     check_numbered_and_serialized_config()
+    check_multiline_json_secret()
     for text in ('accessKeyId: "' + secret + '",',
                  'password: process.env.PASSWORD ?? "' + secret + '",',
                  'password: process.env.PASSWORD || "' + secret + '",'):
