@@ -48,6 +48,27 @@ def check_numbered_and_serialized_config():
     result = run(wrapped)
     check(result.returncode == 0 and json.loads(json.loads(result.stdout)['output'])['stdout'] == expected,
           'JSON log with escaped quotes and line breaks uses the same configuration masking')
+
+    # FlowUs search configuration puts authentication in an HTTP URL under a plain url key.
+    search_password = 'fixture' + '-url-pass'
+    search_source = f"src/config/config.default.ts:148:    url: 'http://fixture:{search_password}@search.invalid:9200',\n"
+    search_expected = search_source.replace(search_password, '<redacted:password>')
+    for source in (search_source, search_source + ordinary):
+        result = run(source)
+        check(result.returncode == 0 and result.stdout == source.replace(search_password, '<redacted:password>'),
+              'numbered search URL masks its password and preserves location, endpoint and neighboring text')
+    search_log = json.dumps({'stdout': search_source}) + '\n'
+    result = run(search_log)
+    check(result.returncode == 0 and json.loads(result.stdout)['stdout'] == search_expected,
+          'numbered search URL is also masked in a captured command log')
+    with tempfile.TemporaryDirectory(prefix='redact-search-url-') as folder:
+        path = Path(folder) / 'config.default.ts'
+        search_line = search_source.split(':', 2)[2]
+        path.write_text('\n' * 147 + search_line)
+        result = subprocess.run(['safe-grep', r'url:', path], capture_output=True, text=True, env=env)
+        check(result.returncode == 0 and result.stdout == f'{path}:148:' + search_expected.split(':', 2)[2],
+              'safe-grep preserves the position and masks the authenticated search URL')
+
     manifest = {
         'apiVersion': 'v1',
         'data': {'opaque': encoded},
