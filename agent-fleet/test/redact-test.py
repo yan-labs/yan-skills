@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Only synthetic, runtime-assembled fixtures; never print unfiltered failures."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,78 @@ def check(condition, label):
 def run(text, *args):
     return subprocess.run(['redact', *args], input=text, text=True,
                           capture_output=True, env=env)
+
+
+def check_numbered_and_serialized_config():
+    password = 'fake%' + 'dev919'
+    escaped = 'quoted' + '\\" fragment, suffix'
+    encoded = base64.b64encode(b'test marker').decode()
+    numbered = f"25:      password: '{password}',\n"
+    numbered_redis = f"config.test.ts:49:          password: '{password}',\n"
+    connection = f'27: DATABASE_URL=postgresql://test:{password}@db.invalid/fixture\n'
+    env_assignment = f'32: export DB_PASS={json.dumps(escaped)}\n'
+    ordinary = '27:00 timer\n28:   public ready\n'
+    source = numbered + numbered_redis + connection + env_assignment + ordinary
+    expected = (
+        "25:      password: '<redacted:password>',\n"
+        "config.test.ts:49:          password: '<redacted:password>',\n"
+        "27: DATABASE_URL=postgresql://test:<redacted:password>@db.invalid/fixture\n"
+        '32: export DB_PASS="<redacted:pass>"\n'
+        + ordinary
+    )
+    result = run(source)
+    check(result.returncode == 0 and result.stdout == expected, 'numbered configuration preserves location and neighbors')
+    wrapped = json.dumps({'type': 'output', 'output': json.dumps({'stdout': source})}) + '\n'
+    result = run(wrapped)
+    check(result.returncode == 0 and json.loads(json.loads(result.stdout)['output'])['stdout'] == expected,
+          'JSON log with escaped quotes and line breaks uses the same configuration masking')
+    manifest = {
+        'apiVersion': 'v1',
+        'data': {'opaque': encoded},
+        'kind': 'Secret',
+        'metadata': {'name': 'synthetic', 'annotations': {'description': encoded}},
+    }
+    for indent in (None, 2):
+        manifest_source = json.dumps(manifest, indent=indent) + '\n'
+        result = run(manifest_source)
+        expected = {**manifest, 'data': {'opaque': '<redacted:secret>'}}
+        check(result.returncode == 0 and json.loads(result.stdout) == expected,
+              'JSON Secret redacts only its data field')
+        check(len(result.stdout.splitlines()) == len(manifest_source.splitlines()),
+              'JSON Secret preserves line count')
+        check(run(result.stdout).stdout == result.stdout, 'JSON Secret masking is idempotent')
+    listed = json.dumps({'kind': 'List', 'items': [manifest, {'kind': 'ConfigMap', 'data': {'opaque': encoded}}]})
+    result = json.loads(run(listed).stdout)
+    check(result['items'][0]['data']['opaque'] == '<redacted:secret>'
+          and result['items'][1]['data']['opaque'] == encoded,
+          'JSON list preserves ConfigMap data while masking Secret data')
+    yaml = (
+        'apiVersion: v1\n'
+        'data:\n'
+        f'  opaque: {encoded}\n'
+        'kind: Secret\n'
+        'stringData:\n'
+        '  fixture: | # preserve the block header\n'
+        f'    {escaped}\n'
+        'metadata:\n'
+        '  name: synthetic\n'
+        '---\n'
+        'apiVersion: v1\n'
+        'kind: ConfigMap\n'
+        f'data:\n  opaque: {encoded}\n'
+    )
+    result = run(yaml)
+    check(result.returncode == 0 and result.stdout == yaml.replace(encoded, '<redacted:secret>', 1)
+          .replace(escaped, '<redacted:secret>'), 'YAML Secret base64 and stringData are masked')
+    flow = f'kind: Secret\napiVersion: v1\ndata: {{opaque: {encoded}}} # maintain note\n'
+    check(run(flow).stdout == flow.replace(encoded, '<redacted:secret>'),
+          'YAML Secret with kind first and a flow mapping masks data')
+    with tempfile.TemporaryDirectory(prefix='redact-numbered-') as folder:
+        path = Path(folder) / 'secret.yaml'
+        path.write_text(yaml)
+        result = subprocess.run(['safe-grep', '^    quoted', path], capture_output=True, text=True, env=env)
+        check(result.returncode == 0 and result.stdout == f'{path}:7:    <redacted:secret>\n',
+              'safe-grep masks a Secret value selected by itself')
 
 
 def check_credentials(secret):
@@ -85,6 +158,7 @@ def check_credentials(secret):
 def main():
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)
+    check_numbered_and_serialized_config()
     for text in ('accessKeyId: "' + secret + '",',
                  'password: process.env.PASSWORD ?? "' + secret + '",',
                  'password: process.env.PASSWORD || "' + secret + '",'):

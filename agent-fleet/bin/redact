@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Pattern-based output redaction; see docs/redact.md for limits."""
+from collections import deque
+from itertools import groupby
 import json
 import re
 import subprocess
@@ -483,8 +485,166 @@ def redact_config_blocks(lines):
         yield line
 
 
-def redact_lines(lines):
-    return redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(lines))))
+# rg -n and grep -n prepend a location. Remove it while interpreting
+# configuration, then restore it on the same line.
+LOCATION = re.compile(r'^(?:(?P<file>[^\s:]*[./][^\s:]+):)?[0-9]+:(?=[ \t]|["\x27\w.-]+[ \t]*[:=])')
+JSON_STRING = re.compile(r'"(?:\\.|[^"\\\r\n])*"')
+JSON_SPACE = re.compile(r'[ \t\r\n]*')
+JSON_DECODER = json.JSONDecoder()
+RESOURCE_START = re.compile(r'^apiVersion:[ \t]+["\x27]?v1["\x27]?[ \t]*(?:#.*)?$')
+SECRET_KIND = re.compile(r'^kind:[ \t]+["\x27]?Secret["\x27]?[ \t]*(?:#.*)?$')
+SECRET_SECTION = re.compile(r'^(?:data|stringData):[ \t]*(?:#.*)?$')
+SECRET_FLOW = re.compile(r'^(?P<prefix>(?:data|stringData):[ \t]*\{)(?P<body>.*)(?P<tail>}[ \t]*(?:#.*)?)$')
+SECRET_ENTRY = re.compile(
+    r'^(?P<indent>[ \t]+)(?P<key>' + QUOTED_SCALAR + r'|[\w.-]+):[ \t]*(?P<value>[^\r\n]*)')
+YAML_BOUNDARY = re.compile(r'^(?:---|\.\.\.)(?:[ \t]|$)')
+
+
+def json_children(text, start):
+    # Yield a validated object's or array's immediate value spans.
+    opening = text[start]
+    end = '}' if opening == '{' else ']'
+    pos = JSON_SPACE.match(text, start + 1).end()
+    while text[pos] != end:
+        key = None
+        if opening == '{':
+            key, colon = JSON_DECODER.raw_decode(text, pos)
+            colon = JSON_SPACE.match(text, colon).end()
+            pos = JSON_SPACE.match(text, colon + 1).end()
+        value, stop = JSON_DECODER.raw_decode(text, pos)
+        yield key, value, pos, stop
+        pos = JSON_SPACE.match(text, stop).end()
+        if text[pos] == ',':
+            pos = JSON_SPACE.match(text, pos + 1).end()
+
+
+def secret_json_spans(text, obj, start):
+    if not isinstance(obj, dict):
+        return
+    if obj.get('kind') == 'Secret':
+        for key, value, pos, _ in json_children(text, start):
+            if key in ('data', 'stringData') and isinstance(value, dict):
+                for _, entry, begin, end in json_children(text, pos):
+                    if isinstance(entry, str):
+                        yield begin, end
+    elif obj.get('kind') in ('List', 'SecretList'):
+        for key, value, pos, _ in json_children(text, start):
+            if key == 'items' and isinstance(value, list):
+                for _, item, begin, _ in json_children(text, pos):
+                    yield from secret_json_spans(text, item, begin)
+
+
+def redact_json_document(text):
+    try:
+        obj = json.loads(text)
+    except (ValueError, RecursionError):
+        return text
+    chunks = []
+    cursor = 0
+    start = JSON_SPACE.match(text).end()
+    for begin, end in secret_json_spans(text, obj, start):
+        chunks.extend((text[cursor:begin], '"<redacted:secret>"'))
+        cursor = end
+    return ''.join(chunks) + text[cursor:] if chunks else text
+
+
+def redact_yaml_secret(lines):
+    if not any(SECRET_KIND.fullmatch(line.rstrip('\r\n')) for line in lines):
+        yield from lines
+        return
+    active = False
+    block_indent = None
+    for line in lines:
+        body = line.rstrip('\r\n')
+        flow = SECRET_FLOW.fullmatch(body)
+        if flow:
+            yield flow['prefix'] + ASSIGNMENT.sub(
+                lambda m: contextual_value(m, 'secret'), flow['body']
+            ) + flow['tail'] + line[len(body):]
+            active = False
+            block_indent = None
+            continue
+        if body and not body[0].isspace() and not body.startswith('#'):
+            active = bool(SECRET_SECTION.fullmatch(body))
+            block_indent = None
+        if active:
+            indent = len(body) - len(body.lstrip(' \t'))
+            if block_indent is not None and body.strip() and indent > block_indent:
+                yield body[:indent] + '<redacted:secret>' + line[len(body):]
+                continue
+            entry = SECRET_ENTRY.fullmatch(body)
+            if entry:
+                value = entry['value']
+                block_indent = indent if not value or re.fullmatch(r'[|>][1-9+-]*(?:[ \t]+#.*)?', value) else None
+                if block_indent is None:
+                    line = body[:entry.start('value')] + masked_value(value, 'secret') + line[len(body):]
+        yield line
+
+
+def redact_manifest(lines):
+    yaml_lines = []
+    json_lines = []
+    for line in lines:
+        body = line.rstrip('\r\n')
+        if yaml_lines:
+            if not YAML_BOUNDARY.match(body):
+                yaml_lines.append(line)
+                continue
+            yield from redact_yaml_secret(yaml_lines)
+            yaml_lines.clear()
+        if json_lines:
+            json_lines.append(line)
+            if body.rstrip() == '}':
+                yield from redact_json_document(''.join(json_lines)).splitlines(keepends=True)
+                json_lines.clear()
+        elif RESOURCE_START.match(body) or SECRET_KIND.fullmatch(body):
+            yaml_lines.append(line)
+        elif body == '{':
+            json_lines.append(line)
+        else:
+            yield redact_json_document(line) if body.lstrip().startswith('{') else line
+    if yaml_lines:
+        yield from redact_yaml_secret(yaml_lines)
+    if json_lines:
+        yield from redact_json_document(''.join(json_lines)).splitlines(keepends=True)
+
+
+def redact_serialized(line, depth):
+    if depth >= 4 or '\\' not in line or not line.lstrip().startswith(('{', '[', '"')):
+        return line
+
+    def redact_string(match):
+        token = match[0]
+        if '\\n' not in token and '\\"' not in token:
+            return token
+        try:
+            value = json.loads(token)
+        except ValueError:
+            return token
+        masked = ''.join(redact_lines(value.splitlines(keepends=True), depth + 1))
+        return json.dumps(masked, ensure_ascii=False) if masked != value else token
+
+    return JSON_STRING.sub(redact_string, line)
+
+
+def redact_lines(lines, depth=0):
+    def location(line):
+        match = LOCATION.match(line)
+        return (True, match['file']) if match else (False, None)
+
+    for (numbered, _), group in groupby(lines, location):
+        prefixes = deque()
+
+        def content():
+            for line in group:
+                prefix = LOCATION.match(line)[0] if numbered else ''
+                prefixes.append(prefix)
+                yield line[len(prefix):]
+
+        manifests = redact_manifest(content())
+        decoded = (redact_serialized(line, depth) for line in manifests)
+        for line in redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(decoded)))):
+            yield prefixes.popleft() + line
 
 
 def main():
