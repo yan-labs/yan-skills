@@ -1,5 +1,7 @@
 # Codex 派单与复核
 
+先按[派单入口](../SKILL.md#codex-app-原生派单)选择渠道。下表、档位、调遣令与启动配置仅适用于 Fleet CLI 启动的 Codex。App 原生复核可直接使用文末提示词。
+
 | 任务 | 参数 |
 |---|---|
 | 常规执行 | `--to gpt` 默认用 Terra、`high`。可用 `--terra` 显式选档 |

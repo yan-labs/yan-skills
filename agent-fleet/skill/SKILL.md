@@ -1,12 +1,26 @@
 ---
 name: agent-fleet
-description: 用fleet/fleet-go多模型派单、状态、插话、续做与清理。
+description: 管理派单、监听、追问、复核与验收。Codex App 默认用原生子智能体，跨模型或独立工单可用 Fleet CLI。
 allowed-tools: Bash(fleet-go context*)
 ---
 # agent-fleet
 !`fleet-go context`
 
-## 命令（配`run_in_background:true`，禁`&`/`nohup`）
+开工先读上方上下文（未展开时运行 `fleet-go context`）和项目 `.agent-fleet/README.md`（如有）。已受派的执行者按 brief 和授权执行，不递归派单。
+
+## Codex App 原生派单
+
+仅在 Codex App 主会话中，默认用宿主原生子智能体（subagent）。主会话负责澄清需求、拆单、调度、跟踪、验收与汇报。调研、分析、创作、修改、测试和记忆写回均交执行者。Codex CLI、Claude 和其他宿主沿用原有流程。
+
+用户点名渠道或模型时严格遵守。App 内仅在用户明确要求 CLI，或原生能力无法满足跨模型或独立工单需求（如远端执行、用 runId 跨会话追踪）时，才按授权走下方 Fleet CLI 流程。原生工具缺失或执行失败时，在原渠道重试或报告阻塞，禁止静默换线或由主会话接手。
+
+1. 按[派单纪律](references/dispatch-discipline.md)写 brief，交代目标、范围、授权、期限、验收与交付物。用宿主工具（如 `spawn_agent`）派发并记录实际返回的标识。
+2. 通过宿主消息和等待（如 `wait_agent`）监听。逐条处理追问、异议与进度，用 `send_message` 答复或补充约束。超时先查状态（如 `list_agents`），对未结束的单继续监听至终态。
+3. 核对交付物与验证证据。需独立复核时另开只读子智能体，缺项交执行者补齐。按[运维规则](references/operations.md)巡检、换班，逐单记录验收结果或阻塞原因。
+
+原生单不启动 Codex CLI，不用 `fleet-go new` 或项目的 CLI 备用流程重复派单，不生成 Fleet runId，也不用 `fleet wait`、`fleet close` 或 Bash 后台监听。
+
+## Fleet CLI 命令（配`run_in_background:true`，禁`&`/`nohup`）
 ```sh
 fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --body task.md --dry-run
 # 派单最后一步必挂监听（没挂＝没派完）：单张去掉 --dry-run、不带 --no-wait，Bash 用 run_in_background:true，命令本身就是监听，等到终态或未答 ask 返回并打印重挂命令。
@@ -37,7 +51,7 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 
 点名 Helium 时，别名和原生档位名都固定使用 `gemini-helium-xhigh`（agy 订阅）。台账和 `fleet ls` 均展示真实渠道（`Apily 接口` / `agy 订阅` 等），派单时打印「点名 X，实际 X」。
 
-禁止长会话（所有执行者）：单个会话最多实际工作 1 小时，换班做法见 [运维规则](references/operations.md)「换班、报告与复核」。每回合都重发整段对话，会话越长每步越贵（实测 agy 一个 180 回合的会话累计约 4900 万 token）。拆单见 [派单纪律](references/dispatch-discipline.md)。agy 单个会话工具调用到 120 次（`FLEET_AGY_MAX_SESSION_STEPS`）自动在工具间隙结束，带报告和交接单开新会话接手。其他执行者换班时不用 `fleet resume` 接着聊，改用 `fleet-go relaunch <名> --new-session` 或 `new <新名> --rework-of <原单>` 开新会话。agy 默认 `high`，深度调研才显式 `--xhigh`。
+禁止长会话（所有执行者）：单个会话最多实际工作 1 小时，换班做法见 [运维规则](references/operations.md)「换班、报告与复核」。每回合都重发整段对话，会话越长每步越贵（实测 agy 一个 180 回合的会话累计约 4900 万 token）。拆单见 [派单纪律](references/dispatch-discipline.md)。agy 单个会话工具调用到 120 次（`FLEET_AGY_MAX_SESSION_STEPS`）自动在工具间隙结束，带报告和交接单开新会话接手。其他 Fleet CLI 执行者换班时不用 `fleet resume` 接着聊，改用 `fleet-go relaunch <名> --new-session` 或 `new <新名> --rework-of <原单>` 开新会话。agy 默认 `high`，深度调研才显式 `--xhigh`。
 
 brief 派前思考与正文写法见 [派单纪律](references/dispatch-discipline.md)。授权、执行和报告格式见 [运维规则](references/operations.md)。
 [Codex](references/codex-coding.md) [文案](references/copy-voice.md) [告警分诊（含复核后自动合入发布）](references/alerts-triage.md) [GPU](references/colab-gpu.md)
