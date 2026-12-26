@@ -3,6 +3,18 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(process.env.TRENDS_TEST_SOURCE || new URL('../scripts/semrush-trends.mjs', import.meta.url), 'utf8');
+const activeExpression = source.match(/const ACTIVE = `([\s\S]*?)`;/)[1];
+const selectors = ['[data-testid="edit-area"] [data-testid="text"]', '[data-testid="target-tag-list"] [data-testid="target-tag-main"]'];
+for (const [oldText, newText, expected] of [
+  [[' Example.COM '], ['other.com'], ['example.com']],
+  [[], [' Example.ORG '], ['example.org']],
+  [['  '], [' Example.ORG '], ['example.org']],
+  [[], [], []],
+]) {
+  const document = { querySelectorAll: (selector) => (selector === selectors[0] ? oldText : selector === selectors[1] ? newText : []).map((innerText) => ({ innerText })) };
+  assert.deepEqual(Array.from(vm.runInNewContext(activeExpression, { document })), expected);
+}
+console.log('PASS active headers');
 const fragment = source.match(/const CREATE_JS = \(domain\) => `([\s\S]*?)`;\n/)[1];
 const create = new Function('domain', 'LID', 'ACTIVE', `return \`${fragment}\`;`);
 async function run({ delayed = false, controlled = true, reused = true, active = ['example.com'], listVisible = false } = {}) {
