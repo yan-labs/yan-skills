@@ -104,23 +104,30 @@ const NEXT_JS = `(() => { ${DEEP_DOM_JS}
   }
   return JSON.stringify({ clicked: false });
 })()`;
-/** 新建分析列表：菜单「未命名列表 → 开始新分析」，填域名，保存，等到新 lid 且页头只有这个域名。 */
+/** 新建分析列表：菜单「未命名列表 → 开始新分析」，填域名，保存，等到有 lid 且页头只有这个域名。 */
 const CREATE_JS = (domain) => `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const byText = (sel, re) => [...document.querySelectorAll(sel)].find((e) => re.test((e.innerText || '').trim()) && !e.disabled);
-  const oldLid = ${LID};
-  const list = byText('button', /^(?:Untitled list|未命名列表)$/i);
-  if (list) {
+  const inputSelector = 'input[placeholder="输入域名、子域名或子文件夹"], input[aria-label="Input target"]';
+  let input, list;
+  for (let i = 0; i <= 40; i += 1) {
+    input = document.querySelector(inputSelector);
+    list = byText('button', /^(?:Untitled list|未命名列表)$/i);
+    if (input || list) break;
+    if (i < 40) await wait(500);
+  }
+  if (!input && list) {
     list.click(); await wait(1400);
     const fresh = byText('button, a, [role=menuitem]', /^(?:开始新分析|Start new analysis)$/i);
     if (!fresh) return JSON.stringify({ ok: false, error: '找不到「开始新分析」' });
     fresh.click(); await wait(2500);
   }
-  const input = document.querySelector('input[placeholder="输入域名、子域名或子文件夹"], input[aria-label="Input target"]');
+  input = document.querySelector(inputSelector);
   if (!input) return JSON.stringify({ ok: false, error: '找不到域名输入框' });
   input.focus();
-  document.execCommand('selectAll', false, null); document.execCommand('delete', false, null); await wait(200);
-  document.execCommand('insertText', false, ${JSON.stringify(domain)}); await wait(800);
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(domain)});
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true })); await wait(800);
   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })); await wait(1000);
   const save = byText('button', /^(?:保存更改|分析|创建|Save changes|Analyze|Create)$/i);
   if (!save) return JSON.stringify({ ok: false, error: '找不到可点的保存或分析按钮' });
@@ -128,7 +135,7 @@ const CREATE_JS = (domain) => `(async () => {
   for (let i = 0; i < 10; i += 1) {
     await wait(2000);
     const lid = ${LID}; const active = ${ACTIVE};
-    if (lid && lid !== oldLid && active.length === 1 && active[0] === ${JSON.stringify(domain)}) return JSON.stringify({ ok: true, lid });
+    if (lid && active.length === 1 && active[0] === ${JSON.stringify(domain)}) return JSON.stringify({ ok: true, lid });
   }
   return JSON.stringify({ ok: false, error: '等不到新列表', lid: ${LID}, active: ${ACTIVE} });
 })()`;
