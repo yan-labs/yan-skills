@@ -1394,6 +1394,201 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("请独立复核，然后停在 PR", brief)
         self.assertEqual(self.hub.writes, [])
 
+    # 2a: auto-archive done triage + review runs on closed issue & prune zero-commit clean worktree
+    def _make_git_worktree(self, name, commit=False, dirty=False):
+        import subprocess
+        root = Path(self.tmp.name) / ("git-" + name)
+        origin = root / "origin.git"
+        repo = root / "repo"
+        wt = root / "wt"
+        root.mkdir(parents=True)
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "clone", str(origin), str(repo)], check=True, capture_output=True)
+        for k, v in (("user.name", "test"), ("user.email", "test@example.com")):
+            subprocess.run(["git", "-C", str(repo), "config", k, v], check=True, capture_output=True)
+        (repo / "README.md").write_text("base\n")
+        subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True)
+        branch = "fleet/" + name
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(wt), "origin/main"],
+                       check=True, capture_output=True)
+        if commit:
+            (wt / "change.txt").write_text("v1\n")
+            subprocess.run(["git", "-C", str(wt), "add", "change.txt"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(wt), "commit", "-m", "local work"], check=True, capture_output=True)
+        if dirty:
+            (wt / "untracked.txt").write_text("dirty\n")
+        return {"repo": str(repo), "path": str(wt), "branch": branch, "base": "origin/main"}
+
+    def test_auto_archive_done_triage_and_review_prunes_zero_commit_worktree(self):
+        self.hub.add_issue(601, state="open")
+        out = self.go(601)
+        self.assertEqual(out["kind"], "dispatch")
+        wt = self._make_git_worktree("alert601-clean", commit=False, dirty=False)
+        parent_id = out["runId"]
+        parent_name = out["name"]
+        parent_task = "task-20261213-alert601-parent"
+        review_id = "2026-12-13T17-05-00-000Z-detach-a1b2c3d4"
+        review_task = "task-20261213-alert601-review"
+        (self.runs / (parent_id + ".json")).write_text(json.dumps({
+            "runId": parent_id, "taskId": parent_task, "name": parent_name,
+            "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+            "worktree": wt,
+        }))
+        (self.runs / (review_id + ".json")).write_text(json.dumps({
+            "runId": review_id, "taskId": review_task, "name": parent_name + "-check-12345678-abcdef01",
+            "parentRunId": parent_id, "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        self.hub.issues[601]["state"] = "closed"
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        book = T.watch_store_request("board-read", {})
+        self.assertIn(parent_task, book["closed"])
+        self.assertIn(review_task, book["closed"])
+        self.assertEqual(book["closed"][parent_task]["disposition"], "archived")
+        self.assertEqual(book["closed"][review_task]["disposition"], "archived")
+        self.assertFalse(Path(wt["path"]).exists())
+        self.assertTrue(self.state.data["dispatches"][-1].get("auto_archived"))
+
+    def test_auto_archive_skips_failed_open_or_open_pr_and_keeps_dirty_or_committed_worktree(self):
+        # 1) failed run on closed issue: never archived, worktree kept
+        self.hub.add_issue(602, state="open")
+        out_fail = self.go(602)
+        wt_fail = self._make_git_worktree("alert602-fail", commit=False, dirty=False)
+        (self.runs / (out_fail["runId"] + ".json")).write_text(json.dumps({
+            "runId": out_fail["runId"], "taskId": "task-602-fail", "name": out_fail["name"],
+            "status": "failed", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
+            "worktree": wt_fail,
+        }))
+        self.hub.issues[602]["state"] = "closed"
+
+        # 2) done run on closed issue WITH an open linked PR (like #385): never archived
+        self.hub.add_issue(603, state="open", check="BIN-2203", timeline=[{
+            "event": "cross-referenced",
+            "source": {"issue": {"html_url": "https://github.com/next-space/qa/pull/284", "state": "open", "pull_request": {}}},
+        }])
+        out_open_pr = self.go(603)
+        wt_open_pr = self._make_git_worktree("alert603-openpr", commit=False, dirty=False)
+        (self.runs / (out_open_pr["runId"] + ".json")).write_text(json.dumps({
+            "runId": out_open_pr["runId"], "taskId": "task-603-openpr", "name": out_open_pr["name"],
+            "status": "done", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
+            "worktree": wt_open_pr,
+        }))
+        self.hub.issues[603]["state"] = "closed"
+
+        # 3) done run on closed issue with a local commit in worktree: archived, but worktree MUST NOT be removed
+        self.hub.add_issue(604, state="open", check="BIN-1007")
+        out_commit = self.go(604)
+        wt_commit = self._make_git_worktree("alert604-commit", commit=True, dirty=False)
+        (self.runs / (out_commit["runId"] + ".json")).write_text(json.dumps({
+            "runId": out_commit["runId"], "taskId": "task-604-commit", "name": out_commit["name"],
+            "status": "done", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
+            "worktree": wt_commit,
+        }))
+        self.hub.issues[604]["state"] = "closed"
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        book = T.watch_store_request("board-read", {})
+        self.assertNotIn("task-602-fail", book["closed"])
+        self.assertTrue(Path(wt_fail["path"]).exists())
+        self.assertNotIn("task-603-openpr", book["closed"])
+        self.assertTrue(Path(wt_open_pr["path"]).exists())
+        self.assertIn("task-604-commit", book["closed"])
+        self.assertTrue(Path(wt_commit["path"]).exists())
+
+    # 2b: triage:hold records without dispatching and preserves critical alerts
+    def test_triage_hold_skips_dispatch_without_affecting_critical_alert_and_resumes_when_removed(self):
+        self.hub.add_issue(610, labels=["severity:critical", T.L_HOLD], check="BIN-1003")
+        out = self.go(610, event="reopened", force=True)
+        self.assertEqual(out["kind"], "held")
+        self.assertEqual(out["reason"], T.L_HOLD)
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.hub.issues[610]["state"], "open")
+        self.assertIn("severity:critical", self.hub.labels(610))
+        self.assertEqual(self.state.data["tracked"]["610"]["status"], "held")
+
+        # Watcher does not re-dispatch while triage:hold remains
+        watched = T.watch_once(
+            hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10),
+            triage=lambda n, ev: T.triage_issue(
+                n, event=ev, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10),
+                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+            ),
+        )
+        self.assertEqual(watched, [])
+        self.assertEqual(self.dispatched, [])
+
+        # Removing triage:hold resumes normal triage on the next watch cycle
+        self.hub.remove_label(610, T.L_HOLD)
+        watched2 = T.watch_once(
+            hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=15),
+            triage=lambda n, ev: T.triage_issue(
+                n, event=ev, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=15),
+                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+            ),
+        )
+        self.assertEqual(len(watched2), 1)
+        self.assertEqual(watched2[0][2]["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+
+    # 2c: unregistered repo + open PR stops at needs-owner instead of burning t2/t3
+    def test_unregistered_repo_with_open_pr_stops_at_needs_owner_no_t2_t3(self):
+        self.hub.add_issue(620, product="flowus", env="prod", check="image-gc/tcr", gen="3346")
+        out1 = self.go(620)
+        self.assertEqual(out1["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+
+        # t1 opens root-repo PR #826 and fails on unregistered target repo registration gate
+        self.hub.add_labels(620, [T.L_PR_OPEN])
+        self.hub.timelines[620].append({
+            "event": "cross-referenced",
+            "source": {"issue": {"html_url": "https://github.com/next-space/nextspace/pull/826", "state": "open", "pull_request": {}}},
+        })
+        (self.runs / (out1["runId"] + ".json")).write_text(json.dumps({
+            "runId": out1["runId"], "name": out1["name"], "status": "failed",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:15:00Z",
+            "failureSignal": {
+                "category": "executor-capability", "code": "acceptance-gap",
+                "raw": "受阻：项目发布目标 fu-prod 缺少仓库 next-space/nextspace 的有效 prod 发布分支登记。",
+            },
+        }))
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=20), T.live_claim_runs())
+        self.assertIn(T.L_OWNER, self.hub.labels(620))
+        self.assertEqual(self.state.data["tracked"]["620"]["status"], "needs-owner")
+        self.assertNotIn("next_check", self.state.data["tracked"]["620"])
+        self.assertTrue(self.state.data["dispatches"][-1].get("unregistered_repo_pr"))
+
+        # Next watch cycle and direct triage call MUST NOT dispatch t2 or t3 while PR #826 is open
+        watched = T.watch_once(
+            hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=30),
+            triage=lambda n, ev: T.triage_issue(
+                n, event=ev, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=30),
+                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+            ),
+        )
+        self.assertEqual(watched, [])
+        out2 = T.triage_issue(
+            620, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=35),
+            dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out2["kind"], "needs-owner")
+        self.assertEqual(out2["reason"], "unregistered-repo-pr")
+        self.assertEqual(len(self.dispatched), 1)
+
+        # Once the PR is merged, explicit triage:run can proceed
+        self.hub.timelines[620][0]["source"]["issue"]["state"] = "closed"
+        self.hub.timelines[620][0]["source"]["issue"]["pull_request"]["merged_at"] = "2026-12-13T17:40:00Z"
+        out3 = T.triage_issue(
+            620, event="labeled", hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=45),
+            dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out3["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

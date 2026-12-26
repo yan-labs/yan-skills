@@ -368,6 +368,25 @@ def board_update(db, actor, tasks, mode, reason=None, successor=None):
     return {'updated': updated, 'at': at}
 
 
+def board_auto_archive(db, tasks, reason, actor='alert-triage'):
+    if not reason or not str(reason).strip():
+        raise ValueError('自动归档须填写原因。')
+    at = millis()
+    archived = []
+    for task in tasks:
+        key = task['id']
+        initial = task.get('initialOwner') or 'auto'
+        owner = dispatcher_owner(db, key, initial)
+        if owner != 'auto':
+            continue
+        if db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (key,)).fetchone():
+            continue
+        db.execute('INSERT INTO dispatch_closed VALUES (?,?,?,?,?,?)',
+                   (key, actor, at, 'archived', str(reason).strip(), None))
+        archived.append(key)
+    return {'archived': archived, 'at': at}
+
+
 def board_listening(db, owner, pid=None, stop=False):
     at = millis()
     db.execute('DELETE FROM dispatch_listeners WHERE expiry <= ?', (at,))
@@ -508,6 +527,8 @@ def request_once(action, data, remote=False):
             return board_snapshot(db, **data)
         if action == 'board-update':
             return board_update(db, **data)
+        if action == 'board-auto-archive':
+            return board_auto_archive(db, **data)
         if action == 'board-close-ask':
             return close_dispatch_ask(db, **data)
         if action == 'board-wait-cursor':
