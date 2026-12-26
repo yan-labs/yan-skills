@@ -7,7 +7,7 @@ import sys
 
 SENSITIVE = re.compile(
     r'password|passwd|pwd|secret|token|(?:api|access|private|encoding|app|serper|bo[_-]?cha)[_-]?key|'
-    r'credential|auth|requirepass|redis[_.-]?pass$', re.I)
+    r'credential|auth|requirepass|redis[_.-]?pass$|(?:^|[_.-]|db|database|pg|mysql|sql)pass(?:$|[_.-])', re.I)
 SHORT_KEY = re.compile(r'(?:^|[._-])(?:ks|keys|sk|ak)$', re.I)
 QUOTES = "\"'`"
 QUOTED_SCALAR = r'''"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`'''
@@ -23,8 +23,56 @@ QUERY_PASSWORD = re.compile(
     r'''(?P<prefix>[?&](?P<key>[\w.-]+)=)(?P<value>[^\s&#"'`<>]+)''', re.I)
 # Use the final @ in the authority for an unescaped @ in a password.
 URL_AUTH = re.compile(
-    r'''(\b(?:rediss?|amqps?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|https?)://[^\s/@:"'<>`]*:)'''
+    r'''(\b(?:rediss?|amqps?|postgres(?:ql)?(?:\+[\w.-]+)?|mysql(?:\+[\w.-]+)?|mariadb|sqlserver|mssql|mongodb(?:\+srv)?|https?)://[^\s/@:"'<>`]*:)'''
     r'''[^\s/@"'<>`]*(?:@[^\s/@"'<>`]*)*@''', re.I)
+# A .pgpass record has four colon-delimited fields before the password.
+# Require a port or wildcard so colon-separated prose does not match.
+PGPASS = re.compile(
+    r'^(?P<prefix>[ \t]*(?!#)[\w.*-]+:(?:[0-9]{1,5}|\*):'
+    r'(?:\\.|[^:\s\\])+:(?:\\.|[^:\s\\])+:)(?P<value>[^\r\n]+)')
+JDBC_PASSWORD = re.compile(
+    r'(?P<prefix>;[ \t]*(?:password|pwd)[ \t]*=[ \t]*)'
+    r'(?P<value>\{(?:}}|[^}\r\n])*}|[^;\r\n"\'`]+)', re.I)
+SHELL_SCALAR = QUOTED_SCALAR + r'|(?:\\.|[^\s"\'`;|&<>])+|<redacted:[\w-]+>'
+CLI_SECRET = re.compile(
+    r'(?P<prefix>(?<!\S)--(?:password|passwd|pass|pwd|secret|token|api[-_]key)(?:=|[ \t]+))'
+    r'(?P<value>' + SHELL_SCALAR + ')', re.I)
+SSH_PASS = re.compile(r'(?P<prefix>\bsshpass[ \t]+-p[ \t]+)(?P<value>' + SHELL_SCALAR + ')')
+MYSQL_PASS = re.compile(
+    r'(?P<prefix>\b(?:mysql|mariadb)(?:dump)?\b[^|;&\r\n]*?[ \t]-p)'
+    r'(?P<value>' + SHELL_SCALAR + ')')
+CLI_ARRAY_SECRET = re.compile(
+    r'(?P<prefix>["\'](?:-a|--password|--pass|--requirepass|--secret|--token)["\'][ \t]*,[ \t]*)'
+    r'(?P<value>' + QUOTED_SCALAR + ')', re.I)
+YAML_SCALAR = re.compile(r'^(?P<indent>[ \t]*(?:-[ \t]+)?)(?P<prefix>' + KEY + r')'
+                         r'(?P<value>[^\r\n]+)')
+SCRIPT_LITERAL = re.compile(
+    r'(?P<prefix>\b(?:set(?:Db|Redis)?Password|setToken|setSecret|jedis\.auth)\([ \t]*|'
+    r'\b(?:put|set)\([ \t]*["\'](?P<key>[\w.-]+)["\'][ \t]*,[ \t]*|'
+    r'\b(?P<variable>[\w.-]+)(?:\.equals(?:IgnoreCase)?\([ \t]*|[ \t]*'
+    r'(?:===?|!==?|\|\||\?\?)[ \t]*))(?P<value>' + QUOTED_SCALAR + ')', re.I)
+# Some legacy scripts use sign/salt/pkey for credentials. Require both a
+# credential-shaped name and a literal that resembles a generated value.
+LEGACY_KEY = re.compile(r'(?:^|[._-])(?:sign|salt|pkey)$|(?<=[a-z])(?:Sign|Salt|PKey)$')
+LEGACY_LITERAL = re.compile(r'(?=.*[a-zA-Z])(?=.*[0-9])[a-zA-Z0-9!@#$%^&*_+=,.-]{8,}')
+PROPERTY_VALUE = re.compile(
+    r'(?P<prefix>\b(?:name|key)=[\x22\x27](?P<key>[\w.-]+)[\x22\x27][ \t]+value=)'
+    r'(?P<value>' + QUOTED_SCALAR + ')')
+SCRIPT_POSITIONAL = re.compile(
+    r'(?P<prefix>\b(?:new[ \t]+RedisClient\([^,\r\n]+,[ \t]*[0-9]+|'
+    r'createSign\([^,\r\n]+),[ \t]*)(?P<value>' + QUOTED_SCALAR + ')', re.I)
+SCRIPT_ARRAY = re.compile(
+    r'(?P<prefix>' + KEY + r'(?:\[|\{))(?P<values>[ \t]*(?:' + QUOTED_SCALAR + ')'
+    + r'(?:[ \t]*,[ \t]*(?:' + QUOTED_SCALAR + r'))*)(?=[ \t]*[]}])')
+COMMENT_SECRET = re.compile(
+    r'^(?P<prefix>[ \t]*(?:#|//)[ \t]+(?:redis[ \t]+password|cdn[ \t]+sign[ \t]+key:)[ \t]+)'
+    r'(?P<value>\S+)', re.I)
+BASE64_INPUT = re.compile(
+    r'(?P<quote>[\x22\x27])(?P<prefix>' + KEY
+    + r')(?P<value>(?:\\.|(?!(?P=quote))[^\\\r\n])+)(?P=quote)(?=[ \t]*\|[ \t]*base64\b)')
+PROVIDER_TOKEN = re.compile(
+    r'\b(?:(?:sk|pk|rk)[-_][A-Za-z0-9_-]{16,}|(?:gh[posu]|github_pat)_[A-Za-z0-9_]{16,}|'
+    r'xox[abpr]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,})(?![\w-])')
 ENV_NAME = r'''(?P<quote>["']?)(?P<name>[A-Z0-9_.-]+)(?P=quote)'''
 YAML_NAME = re.compile(
     r'^(?P<indent> *- +)name:[ \t]*' + ENV_NAME + r'[ \t]*(?:#.*)?$', re.I)
@@ -56,7 +104,18 @@ JWT = re.compile(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b')
 RANDOM = re.compile(r'(?<![\w/+.-])[A-Za-z0-9_+/-]{32,}={0,2}(?![\w/+.=-])')
 PEM_BEGIN = re.compile(r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----')
 PEM_END = re.compile(r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----')
+PEM_TAIL = re.compile(r'''(?:\\[rn]|["'\`+,;|\\ \t])*(?:[A-Za-z0-9+/=]{16,})?[\r\n]*$''')
+GREP_PREFIX = re.compile(r'^([^\s:]+):[0-9]+:')
+SHELL_REFERENCE = re.compile(r'\$(?:[A-Za-z_]\w*|\{[A-Za-z_][\w.-]*\})$')
 
+CONFIG_HEADER = re.compile(
+    r'^(?P<indent>[ \t]*)(?:-[ \t]+)?(?P<key>"[\w.-]+"|\'[\w.-]+\'|[\w.-]+)'
+    r'[ \t]*:[ \t]*(?P<block>[|>](?:[1-9][+-]?|[+-][1-9]?)?)?(?:[ \t]+#.*)?[ \t]*$')
+CONNECTION_KEY = re.compile(
+    r'(?:^|[._-])(?:dsn|(?:db|database|postgres|mysql|redis)[_-]?url|'
+    r'connection[_-]?string)(?:$|[._-])', re.I)
+YAML_MAPPING = re.compile(r'^(?:-[ \t]+)?(?:[\w.-]+|"[\w.-]+"|\'[\w.-]+\'):(?:[ \t]|$)')
+JSON_NEXT_VALUE = re.compile(r'(?P<value>' + SCALAR + r')(?P<tail>[ \t]*,?[ \t]*)$')
 XML_BLOCKS = {'<!--': '-->', '<![CDATA[': ']]>', '<?': '?>'}
 XML_START = re.compile(r'<!--|<!\[CDATA\[|<\?|<(?P<end>/?)(?P<name>[\w.-]+(?::[\w.-]+)?)(?=[\s/>])')
 XML_SENSITIVE = re.compile(
@@ -78,6 +137,63 @@ def masked_value(value, kind):
     return quote + '<redacted:' + kind + '>' + quote
 
 
+def contextual_value(match, kind='password'):
+    value = match['value']
+    bare = value.strip(QUOTES)
+    if bare.startswith('<redacted:'):
+        return match[0]
+    return match['prefix'] + masked_value(value, kind)
+
+
+def cli_value(match):
+    value = match['value']
+    if value.startswith('--') or (match['prefix'].lstrip().startswith('--secret')
+                                  and value.startswith('id=')):
+        return match[0]
+    if value[0] != "'" and SHELL_REFERENCE.fullmatch(value.strip('"')):
+        return match[0]
+    return contextual_value(match)
+
+
+def named_literal(match):
+    kind = sensitive_key(match['key'])
+    return contextual_value(match, kind) if kind else match[0]
+
+
+def base64_input(match):
+    kind = sensitive_key(match['key'])
+    if not kind:
+        return match[0]
+    return match['quote'] + match['prefix'] + '<redacted:' + kind + '>' + match['quote']
+
+
+def script_array(match):
+    kind = sensitive_key(match['key'])
+    if not kind:
+        return match[0]
+    return match['prefix'] + re.sub(QUOTED_SCALAR, lambda m: masked_value(m[0], kind), match['values'])
+
+
+def script_literal(match):
+    key = match['key'] or match['variable']
+    kind = sensitive_key(key) if key else 'secret'
+    return contextual_value(match, kind) if kind else match[0]
+
+
+def yaml_scalar(match):
+    # A YAML plain scalar can contain spaces, commas and equals signs. Keep
+    # shell snippets, quoted values and flow collections on the existing path.
+    kind = sensitive_key(match['key'])
+    if not kind or not re.search(r':[ \t]+$', match['prefix']):
+        return match[0]
+    value = match['value']
+    if value[0] in QUOTES + '[{>|<' or re.search(r' [\t ]*(?:\?\?|\|\||&&|\+)', value):
+        return match[0]
+    content, comment, tail = value.partition(' #')
+    return match['indent'] + match['prefix'] + masked_value(content, kind) + comment + tail
+
+
+
 def assignment(match, depth=0):
     key, value = match['key'], match['value']
     kind = sensitive_key(key)
@@ -85,6 +201,8 @@ def assignment(match, depth=0):
         if value.lstrip(QUOTES).startswith('<redacted:'):
             return match[0]
         return match['prefix'] + masked_value(value, kind)
+    if LEGACY_KEY.search(key.strip(QUOTES)) and LEGACY_LITERAL.fullmatch(value.strip(QUOTES)):
+        return match['prefix'] + masked_value(value, 'secret')
     # Descend through ordinary wrappers like text="password=..." without
     # treating escaped serialization as literal assignment syntax.
     if depth < 4 and (':' in value or '=' in value) and not any(
@@ -116,7 +234,7 @@ def inline_env_value(match):
 
 def redis_value(match, kind='password'):
     value = match['value']
-    if value.startswith('<redacted:'):
+    if value.startswith('<redacted:') or SHELL_REFERENCE.fullmatch(value):
         return match[0]
     quote = value[0] if value[0] in "\"'" else ''
     return match['prefix'] + quote + '<redacted:' + kind + '>' + quote
@@ -187,7 +305,7 @@ def xml_kind(name):
 
 
 def xml_text(text, kind):
-    if not kind or not text.strip():
+    if not kind or not text.strip() or SHELL_REFERENCE.fullmatch(text.strip()):
         return text
     first = len(text) - len(text.lstrip())
     return text[:first] + '&lt;redacted:' + kind + '&gt;' + text[len(text.rstrip()):]
@@ -266,12 +384,18 @@ def redact_xml(lines):
 
 def redact_patterns(lines):
     in_private_key = False
+    pem_source = None
     for line in lines:
-        if in_private_key or PEM_BEGIN.search(line):
-            start = PEM_BEGIN.search(line) if not in_private_key else None
-            end = PEM_END.search(line)
-            prefix = line[:start.start()] if start else ''
-            suffix = line[end.end():] if end else ('\r\n' if line.endswith('\r\n') else '\n' if line.endswith('\n') else '')
+        grep = GREP_PREFIX.match(line)
+        if in_private_key and pem_source is not None and (not grep or grep[1] != pem_source):
+            in_private_key = False
+        start = PEM_BEGIN.search(line)
+        end = PEM_END.search(line, start.end() if start else 0)
+        if in_private_key or (start and (end or PEM_TAIL.fullmatch(line, start.end()))):
+            prefix = (grep[0] if grep else '') if in_private_key else line[:start.start()]
+            suffix = line[end.end():] if end else line[len(line.rstrip('\r\n')):]
+            if not in_private_key:
+                pem_source = grep[1] if grep else None
             in_private_key = end is None
             line = prefix + '<redacted:private_key>' + suffix
         line = CLOUD_KEY.sub(lambda m: '<redacted:' + {'aws': 'aws_access_key',
@@ -282,7 +406,35 @@ def redact_patterns(lines):
             line = QUERY_PASSWORD.sub(query_value, line)
         if '{' in line and 'name' in line.lower():
             line = INLINE_ENV.sub(inline_env_value, line)
+        header = CONFIG_HEADER.fullmatch(line.rstrip('\r\n'))
+        if header and header['block']:
+            yield line
+            continue
+        if ';' in line and ('sqlserver://' in line.lower() or 'jdbc:' in line.lower()
+                            or 'server=' in line.lower() or 'data source=' in line.lower()):
+            line = JDBC_PASSWORD.sub(contextual_value, line)
+        line = PGPASS.sub(contextual_value, line)
+        if '--' in line:
+            line = CLI_SECRET.sub(cli_value, line)
+        if 'sshpass' in line:
+            line = SSH_PASS.sub(cli_value, line)
+        if '-p' in line and ('mysql' in line or 'mariadb' in line):
+            line = MYSQL_PASS.sub(cli_value, line)
+        if '|' in line and 'base64' in line:
+            line = BASE64_INPUT.sub(base64_input, line)
+        if line.lstrip().startswith(('#', '//')):
+            line = COMMENT_SECRET.sub(contextual_value, line)
+        if '"' in line or "'" in line or chr(96) in line:
+            line = CLI_ARRAY_SECRET.sub(contextual_value, line)
+            line = SCRIPT_LITERAL.sub(script_literal, line)
+            line = SCRIPT_POSITIONAL.sub(contextual_value, line)
+            if 'value=' in line and '<' in line:
+                line = PROPERTY_VALUE.sub(named_literal, line)
+            if '[' in line or '{' in line:
+                line = SCRIPT_ARRAY.sub(script_array, line)
         line = FALLBACK.sub(fallback, line)
+        body = line.rstrip('\r\n')
+        line = YAML_SCALAR.sub(yaml_scalar, body) + line[len(body):]
         line = ASSIGNMENT.sub(assignment, line)
         line = REDIS_DIRECTIVE.sub(redis_value, line)
         if REDIS_ACL_LINE.search(line):
@@ -291,19 +443,57 @@ def redact_patterns(lines):
         if REDIS_CLI_LINE.search(line):
             line = REDIS_CLI_PASS.sub(redis_value, line)
         line = BEARER.sub(r'\1<redacted:bearer>', line)
+        line = PROVIDER_TOKEN.sub('<redacted:token>', line)
         line = JWT.sub('<redacted:jwt>', line)
         yield RANDOM.sub(random_secret, line)
 
 
+def redact_config_blocks(lines):
+    pending = None
+    for line in lines:
+        body = line.rstrip('\r\n')
+        content = body.lstrip(' \t')
+        indent = len(body) - len(content)
+        if pending:
+            parent_indent, kind, block, json_key = pending
+            if not content or (not block and content.startswith('#')):
+                yield line
+                continue
+            value = JSON_NEXT_VALUE.fullmatch(content) if json_key and not block else None
+            if value and content[0] not in '}]':
+                pending = None
+                yield body[:indent] + masked_value(value['value'], kind) + value['tail'] + line[len(body):]
+                continue
+            if indent > parent_indent and (block or not YAML_MAPPING.match(content) and content[0] not in '[]{}'):
+                if not block and content[0] in QUOTES:
+                    pending = None
+                yield body[:indent] + '<redacted:' + kind + '>' + line[len(body):]
+                continue
+            pending = None
+        header = CONFIG_HEADER.fullmatch(body)
+        if header:
+            key = header['key']
+            kind = sensitive_key(key)
+            if not kind and CONNECTION_KEY.search(key.strip(QUOTES)):
+                kind = 'connection'
+            if kind:
+                # A sequence item's continuation sits deeper than its key.
+                key_indent = header.start('key')
+                pending = (key_indent, kind, bool(header['block']), key.startswith('"'))
+        yield line
+
+
 def redact_lines(lines):
-    return redact_yaml_env(redact_patterns(redact_xml(lines)))
+    return redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(lines))))
 
 
 def main():
     args = sys.argv[1:]
     if not args:
         sys.stdin.reconfigure(errors='replace', newline='')
-        sys.stdout.writelines(redact_lines(sys.stdin))
+        for line in redact_lines(sys.stdin):
+            sys.stdout.write(line)
+            sys.stdout.flush()
         return 0
     if args[0] != '--grep' or len(args) < 3:
         print('Usage: redact < input | redact --grep PATTERN PATH [PATH ...]', file=sys.stderr)
