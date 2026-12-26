@@ -1982,73 +1982,19 @@ def _has_open_pr_for_unregistered_repo(pr_info, labels, unreg_repo):
     return L_PR_OPEN in labels and bool((pr_info or {}).get("unknown") or (pr_info or {}).get("timeline_error"))
 
 
-def prune_zero_commit_worktree(run, runs=()):
-    """Safely remove a triage run's worktree only when it is clean, idle, and strictly 0 commits ahead of its base."""
-    wt = (run or {}).get("worktree")
-    if not isinstance(wt, dict):
+def _is_auto_triage_run(item):
+    if not isinstance(item, dict) or item.get("dispatchOwner") != "auto":
         return False
-    repo_str, path_str, branch, base = wt.get("repo"), wt.get("path"), wt.get("branch"), wt.get("base")
-    if not (repo_str and path_str and branch and base):
-        return False
-    repo, target = Path(repo_str), Path(path_str)
-    if not (repo.is_dir() and target.exists()):
-        return False
-    import worktree as wt_mod
-    if branch in wt_mod.PROTECTED_BRANCHES:
-        return False
-    entry = wt_mod.find_worktree_entry(repo, target)
-    if (not entry or entry.get("is_main") or entry.get("bare") or entry.get("locked")
-            or entry.get("detached") or entry.get("branch") != branch):
-        return False
-    target_real = wt_mod.canonical_path(target)
-    for other in runs or ():
-        if other.get("runId") == run.get("runId") or not run_active(other):
-            continue
-        for ref in (other.get("cwd"), (other.get("worktree") or {}).get("path")):
-            if ref and wt_mod.active_ref_overlaps(target_real, ref):
-                return False
-    try:
-        if wt_mod.processes_using(target_real):
-            return False
-    except RuntimeError:
-        return False
-    broad = set(wt_mod.BROAD_FACILITY_ROOTS) | {wt_mod.canonical_path(HOME)}
-    for _, fac_path in wt_mod.collect_facility_refs():
-        if not fac_path:
-            continue
-        fac_real = wt_mod.canonical_path(fac_path)
-        if wt_mod.path_within(target_real, fac_real) or (
-            fac_real not in broad and wt_mod.path_within(fac_real, target_real)
-        ):
-            return False
-    dirty, subs = wt_mod.dirty_reasons(target)
-    if dirty or subs:
-        return False
-    if wt_mod.git_try(repo, "rev-parse", "--verify", "--quiet", base).returncode != 0:
-        return False
-    ahead = wt_mod.git_try(target, "rev-list", "--count", f"{base}..HEAD")
-    if ahead.returncode != 0 or ahead.stdout.strip() != "0":
-        return False
-    head_res = wt_mod.git_try(target, "rev-parse", "HEAD")
-    head_sha = head_res.stdout.strip() if head_res.returncode == 0 else ""
-    if not head_sha or not wt_mod.remote_containing_refs(repo, head_sha):
-        return False
-    res = run_cmd(["git", "-C", str(repo), "worktree", "remove", str(target)], timeout=30)
-    if res.returncode != 0:
-        log("auto-prune worktree kept (%s): %s" % (target, (res.stderr or res.stdout).strip()[:160]))
-        return False
-    wt_mod.git_try(repo, "branch", "-D", branch)
-    log("auto-pruned zero-commit worktree: %s (%s)" % (target, branch))
-    return True
+    return item.get("dispatchSession") in (None, "", "auto")
 
 
-def maybe_auto_archive_dispatch(d, r, issue, hub, runs, dry_run=False, archive_fn=None, prune_fn=None):
-    """Archive a completed triage run + its completed review children when the alert issue is closed with no open PRs."""
+def maybe_auto_archive_dispatch(d, r, issue, hub, runs, dry_run=False, archive_fn=None):
+    """Archive a completed auto-triage run + its completed review children when the alert issue is closed with no open PRs."""
     if d.get("kind") != "task" or d.get("auto_archived"):
         return False
-    if not isinstance(r, dict) or r.get("status") != "done":
+    if not isinstance(r, dict) or r.get("status") != "done" or not r.get("runId"):
         return False
-    if (r.get("dispatchOwner") or "auto") != "auto":
+    if not _is_auto_triage_run(r):
         return False
     if not isinstance(issue, dict) or issue.get("state") != "closed":
         return False
@@ -2057,7 +2003,7 @@ def maybe_auto_archive_dispatch(d, r, issue, hub, runs, dry_run=False, archive_f
         return False
     children = triage_review_children(r.get("runId"), runs)
     for child in children:
-        if child.get("status") != "done" or (child.get("dispatchOwner") or "auto") != "auto":
+        if child.get("status") != "done" or not child.get("runId") or not _is_auto_triage_run(child):
             return False
     alert = parse_alert(issue, managed=False)
     if alert is None:
@@ -2067,24 +2013,29 @@ def maybe_auto_archive_dispatch(d, r, issue, hub, runs, dry_run=False, archive_f
         return False
     if dry_run:
         return True
-    tasks = [{"id": item.get("taskId") or item["runId"], "initialOwner": item.get("dispatchOwner") or "auto"}
-             for item in [r, *children] if item.get("runId")]
-    (archive_fn or auto_archive_tasks)(tasks, "自动分诊执行成功且告警 #%d 已关闭" % d["issue"])
-    try:
-        (prune_fn or prune_zero_commit_worktree)(r, runs)
-    except Exception as e:
-        log("auto-prune worktree error for %s: %s" % (d.get("name"), e))
+    tasks = [{"id": item.get("taskId") or item["runId"], "initialOwner": item.get("dispatchOwner")}
+             for item in [r, *children]]
+    res = (archive_fn or auto_archive_tasks)(tasks, "自动分诊执行成功且告警 #%d 已关闭" % d["issue"])
+    if isinstance(res, dict):
+        if res.get("skipped"):
+            return False
+        archived = set(res.get("archived") or ())
+        already_closed = set(res.get("alreadyClosed") or ())
+        if any(t["id"] not in archived and t["id"] not in already_closed for t in tasks):
+            return False
+    elif res is not None:
+        return False
     d["auto_archived"] = True
     log("auto-archived #%d: %s (+%d review)" % (d["issue"], d.get("name"), len(children)))
     return True
 
 
-def auto_archive_closed_runs(state, hub, now, open_now, runs=None, dry_run=False, archive_fn=None, prune_fn=None):
+def auto_archive_closed_runs(state, hub, now, open_now, runs=None, dry_run=False, archive_fn=None):
     """Sweep recent settled done triage runs whose issues are no longer open."""
     runs = read_runs() if runs is None else runs
     by_run_id = {r["runId"]: r for r in runs if r.get("runId")}
     cutoff = now - dt.timedelta(hours=72)
-    closed_ids = None
+    board = None
     for d in state.data["dispatches"]:
         if (d.get("kind") != "task" or not d.get("settled") or d.get("outcome") != "done"
                 or d.get("auto_archived") or str(d["issue"]) in open_now):
@@ -2096,32 +2047,37 @@ def auto_archive_closed_runs(state, hub, now, open_now, runs=None, dry_run=False
         if last_check and (now - last_check).total_seconds() < AUTO_ARCHIVE_RECHECK_S:
             continue
         r = by_run_id.get(d.get("runId"))
-        if not r or r.get("status") != "done":
+        if not r or r.get("status") != "done" or not _is_auto_triage_run(r):
             continue
         children = triage_review_children(r.get("runId"), runs)
-        if any(c.get("status") != "done" for c in children):
+        if any(c.get("status") != "done" or not _is_auto_triage_run(c) for c in children):
             continue
-        if closed_ids is None and not dry_run:
+        if board is None and not dry_run:
             try:
-                closed_ids = set((watch_store_request("board-read", {}) or {}).get("closed", {}).keys())
+                board = watch_store_request("board-read", {}) or {}
             except Exception:
-                closed_ids = set()
+                board = {}
         task_keys = [item.get("taskId") or item["runId"] for item in [r, *children] if item.get("runId")]
-        if closed_ids is not None and task_keys and all(k in closed_ids for k in task_keys):
-            d["auto_archived"] = True
-            continue
+        if board is not None and task_keys:
+            ownership = board.get("ownership") or {}
+            if any((ownership.get(k) or {}).get("owner", "auto") != "auto" for k in task_keys):
+                continue
+            closed_ids = board.get("closed") or {}
+            if all(k in closed_ids for k in task_keys):
+                d["auto_archived"] = True
+                continue
         d["auto_archive_checked"] = iso(now)
         try:
             issue = hub.issue(d["issue"])
             maybe_auto_archive_dispatch(
-                d, r, issue, hub, runs, dry_run=dry_run, archive_fn=archive_fn, prune_fn=prune_fn,
+                d, r, issue, hub, runs, dry_run=dry_run, archive_fn=archive_fn,
             )
         except Exception as e:
             log("auto-archive sweep error for #%d: %s" % (d["issue"], e))
 
 
 # ---------------------------------------------------------------- reconcile
-def reconcile(state, hub, now, live_runs, dry_run=False, archive_fn=None, prune_fn=None):
+def reconcile(state, hub, now, live_runs, dry_run=False, archive_fn=None):
     """Release ended claims and retry any alert that remains open in the same generation."""
     live_ids = {run["runId"] for run in live_runs}
     active = state.open_dispatches()
@@ -2159,7 +2115,7 @@ def reconcile(state, hub, now, live_runs, dry_run=False, archive_fn=None, prune_
                 if d.get("kind") == "task" and status == "done":
                     try:
                         maybe_auto_archive_dispatch(
-                            d, r, issue, hub, all_runs, dry_run=False, archive_fn=archive_fn, prune_fn=prune_fn,
+                            d, r, issue, hub, all_runs, dry_run=False, archive_fn=archive_fn,
                         )
                     except Exception as e:
                         log("auto-archive error for #%d: %s" % (number, e))

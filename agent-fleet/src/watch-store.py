@@ -372,19 +372,28 @@ def board_auto_archive(db, tasks, reason, actor='alert-triage'):
     if not reason or not str(reason).strip():
         raise ValueError('自动归档须填写原因。')
     at = millis()
-    archived = []
+    if not tasks:
+        return {'archived': [], 'skipped': 'empty', 'at': at}
+    resolved = []
     for task in tasks:
         key = task['id']
-        initial = task.get('initialOwner') or 'auto'
+        initial = task.get('initialOwner')
+        if initial != 'auto':
+            return {'archived': [], 'skipped': 'not-auto', 'at': at}
         owner = dispatcher_owner(db, key, initial)
         if owner != 'auto':
-            continue
+            return {'archived': [], 'skipped': 'owned', 'at': at}
+        resolved.append(key)
+    archived = []
+    already_closed = []
+    for key in resolved:
         if db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (key,)).fetchone():
+            already_closed.append(key)
             continue
         db.execute('INSERT INTO dispatch_closed VALUES (?,?,?,?,?,?)',
                    (key, actor, at, 'archived', str(reason).strip(), None))
         archived.append(key)
-    return {'archived': archived, 'at': at}
+    return {'archived': archived, 'alreadyClosed': already_closed, 'at': at}
 
 
 def board_listening(db, owner, pid=None, stop=False):

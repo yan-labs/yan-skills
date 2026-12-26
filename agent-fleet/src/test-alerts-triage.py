@@ -1394,38 +1394,11 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("请独立复核，然后停在 PR", brief)
         self.assertEqual(self.hub.writes, [])
 
-    # 2a: auto-archive done triage + review runs on closed issue & prune zero-commit clean worktree
-    def _make_git_worktree(self, name, commit=False, dirty=False):
-        import subprocess
-        root = Path(self.tmp.name) / ("git-" + name)
-        origin = root / "origin.git"
-        repo = root / "repo"
-        wt = root / "wt"
-        root.mkdir(parents=True)
-        subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
-        subprocess.run(["git", "clone", str(origin), str(repo)], check=True, capture_output=True)
-        for k, v in (("user.name", "test"), ("user.email", "test@example.com")):
-            subprocess.run(["git", "-C", str(repo), "config", k, v], check=True, capture_output=True)
-        (repo / "README.md").write_text("base\n")
-        subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True)
-        branch = "fleet/" + name
-        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(wt), "origin/main"],
-                       check=True, capture_output=True)
-        if commit:
-            (wt / "change.txt").write_text("v1\n")
-            subprocess.run(["git", "-C", str(wt), "add", "change.txt"], check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(wt), "commit", "-m", "local work"], check=True, capture_output=True)
-        if dirty:
-            (wt / "untracked.txt").write_text("dirty\n")
-        return {"repo": str(repo), "path": str(wt), "branch": branch, "base": "origin/main"}
-
-    def test_auto_archive_done_triage_and_review_prunes_zero_commit_worktree(self):
+    # 2a: auto-archive done auto-triage + review runs on closed issue (no worktree deletion)
+    def test_auto_archive_done_triage_and_review_on_closed_issue(self):
         self.hub.add_issue(601, state="open")
         out = self.go(601)
         self.assertEqual(out["kind"], "dispatch")
-        wt = self._make_git_worktree("alert601-clean", commit=False, dirty=False)
         parent_id = out["runId"]
         parent_name = out["name"]
         parent_task = "task-20261213-alert601-parent"
@@ -1435,7 +1408,6 @@ class TriageTest(unittest.TestCase):
             "runId": parent_id, "taskId": parent_task, "name": parent_name,
             "status": "done", "dispatchOwner": "auto", "triageAuto": True,
             "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
-            "worktree": wt,
         }))
         (self.runs / (review_id + ".json")).write_text(json.dumps({
             "runId": review_id, "taskId": review_task, "name": parent_name + "-check-12345678-abcdef01",
@@ -1450,54 +1422,160 @@ class TriageTest(unittest.TestCase):
         self.assertIn(review_task, book["closed"])
         self.assertEqual(book["closed"][parent_task]["disposition"], "archived")
         self.assertEqual(book["closed"][review_task]["disposition"], "archived")
-        self.assertFalse(Path(wt["path"]).exists())
         self.assertTrue(self.state.data["dispatches"][-1].get("auto_archived"))
 
-    def test_auto_archive_skips_failed_open_or_open_pr_and_keeps_dirty_or_committed_worktree(self):
-        # 1) failed run on closed issue: never archived, worktree kept
+    def test_auto_archive_skips_failed_or_open_pr(self):
+        # 1) failed run on closed issue: never archived
         self.hub.add_issue(602, state="open")
         out_fail = self.go(602)
-        wt_fail = self._make_git_worktree("alert602-fail", commit=False, dirty=False)
-        (self.runs / (out_fail["runId"] + ".json")).write_text(json.dumps({
-            "runId": out_fail["runId"], "taskId": "task-602-fail", "name": out_fail["name"],
-            "status": "failed", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
-            "worktree": wt_fail,
-        }))
-        self.hub.issues[602]["state"] = "closed"
-
         # 2) done run on closed issue WITH an open linked PR (like #385): never archived
         self.hub.add_issue(603, state="open", check="BIN-2203", timeline=[{
             "event": "cross-referenced",
             "source": {"issue": {"html_url": "https://github.com/next-space/qa/pull/284", "state": "open", "pull_request": {}}},
         }])
         out_open_pr = self.go(603)
-        wt_open_pr = self._make_git_worktree("alert603-openpr", commit=False, dirty=False)
+
+        (self.runs / (out_fail["runId"] + ".json")).write_text(json.dumps({
+            "runId": out_fail["runId"], "taskId": "task-602-fail", "name": out_fail["name"],
+            "status": "failed", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
+        }))
         (self.runs / (out_open_pr["runId"] + ".json")).write_text(json.dumps({
             "runId": out_open_pr["runId"], "taskId": "task-603-openpr", "name": out_open_pr["name"],
             "status": "done", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
-            "worktree": wt_open_pr,
         }))
+        self.hub.issues[602]["state"] = "closed"
         self.hub.issues[603]["state"] = "closed"
-
-        # 3) done run on closed issue with a local commit in worktree: archived, but worktree MUST NOT be removed
-        self.hub.add_issue(604, state="open", check="BIN-1007")
-        out_commit = self.go(604)
-        wt_commit = self._make_git_worktree("alert604-commit", commit=True, dirty=False)
-        (self.runs / (out_commit["runId"] + ".json")).write_text(json.dumps({
-            "runId": out_commit["runId"], "taskId": "task-604-commit", "name": out_commit["name"],
-            "status": "done", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
-            "worktree": wt_commit,
-        }))
-        self.hub.issues[604]["state"] = "closed"
 
         T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
         book = T.watch_store_request("board-read", {})
         self.assertNotIn("task-602-fail", book["closed"])
-        self.assertTrue(Path(wt_fail["path"]).exists())
         self.assertNotIn("task-603-openpr", book["closed"])
-        self.assertTrue(Path(wt_open_pr["path"]).exists())
-        self.assertIn("task-604-commit", book["closed"])
-        self.assertTrue(Path(wt_commit["path"]).exists())
+
+    def test_auto_archive_skips_claimed_parent_or_review_child(self):
+        # Dispatch both before settling so neither is reconciled prematurely
+        self.hub.add_issue(605, state="open", check="BIN-1008")
+        out1 = self.go(605)
+        self.hub.add_issue(606, state="open", check="BIN-1009")
+        out2 = self.go(606)
+
+        # 1) Parent claimed in SQLite board-update: neither parent nor review child is archived, nor auto_archived set
+        p1_id, p1_name, p1_task = out1["runId"], out1["name"], "task-605-parent"
+        c1_id, c1_task = "2026-12-13T17-05-00-000Z-detach-605c1111", "task-605-review"
+        (self.runs / (p1_id + ".json")).write_text(json.dumps({
+            "runId": p1_id, "taskId": p1_task, "name": p1_name,
+            "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (c1_id + ".json")).write_text(json.dumps({
+            "runId": c1_id, "taskId": c1_task, "name": p1_name + "-check-11111111-22222222",
+            "parentRunId": p1_id, "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        T.watch_store_request("board-update", {
+            "actor": "main-session",
+            "mode": "claim",
+            "tasks": [{"id": p1_task, "initialOwner": "auto", "owner": "auto", "claimReason": "人工接手排查"}],
+            "reason": "人工接手排查",
+        })
+        self.hub.issues[605]["state"] = "closed"
+
+        # 2) Review child claimed in SQLite board-update: whole group skipped too
+        p2_id, p2_name, p2_task = out2["runId"], out2["name"], "task-606-parent"
+        c2_id, c2_task = "2026-12-13T17-05-00-000Z-detach-606c2222", "task-606-review"
+        (self.runs / (p2_id + ".json")).write_text(json.dumps({
+            "runId": p2_id, "taskId": p2_task, "name": p2_name,
+            "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (c2_id + ".json")).write_text(json.dumps({
+            "runId": c2_id, "taskId": c2_task, "name": p2_name + "-check-33333333-44444444",
+            "parentRunId": p2_id, "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        T.watch_store_request("board-update", {
+            "actor": "main-session",
+            "mode": "claim",
+            "tasks": [{"id": c2_task, "initialOwner": "auto", "owner": "auto", "claimReason": "复核子单人工跟进"}],
+            "reason": "复核子单人工跟进",
+        })
+        self.hub.issues[606]["state"] = "closed"
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        T.auto_archive_closed_runs(self.state, self.hub, NOW + dt.timedelta(minutes=45), set())
+        book = T.watch_store_request("board-read", {})
+        for task_id in (p1_task, c1_task, p2_task, c2_task):
+            self.assertNotIn(task_id, book["closed"])
+        dispatches = {d["issue"]: d for d in self.state.data["dispatches"]}
+        self.assertFalse(dispatches[605].get("auto_archived"))
+        self.assertFalse(dispatches[606].get("auto_archived"))
+
+    def test_auto_archive_skips_missing_or_non_auto_owner(self):
+        # Dispatch all three before settling so none is reconciled prematurely
+        self.hub.add_issue(607, state="open", check="BIN-1010")
+        out1 = self.go(607)
+        self.hub.add_issue(608, state="open", check="BIN-1011")
+        out2 = self.go(608)
+        self.hub.add_issue(609, state="open", check="BIN-1012")
+        out3 = self.go(609)
+
+        # 1) Parent missing dispatchOwner (with human dispatchSession): never archived
+        p1_id, p1_name, p1_task = out1["runId"], out1["name"], "task-607-missing-owner"
+        (self.runs / (p1_id + ".json")).write_text(json.dumps({
+            "runId": p1_id, "taskId": p1_task, "name": p1_name,
+            "status": "done", "dispatchSession": "claude-session-123",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        self.hub.issues[607]["state"] = "closed"
+
+        # 2) Parent is auto, review child missing dispatchOwner: whole group skipped
+        p2_id, p2_name, p2_task = out2["runId"], out2["name"], "task-608-parent"
+        c2_id, c2_task = "2026-12-13T17-05-00-000Z-detach-608c1111", "task-608-child-no-owner"
+        (self.runs / (p2_id + ".json")).write_text(json.dumps({
+            "runId": p2_id, "taskId": p2_task, "name": p2_name,
+            "status": "done", "dispatchOwner": "auto",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (c2_id + ".json")).write_text(json.dumps({
+            "runId": c2_id, "taskId": c2_task, "name": p2_name + "-check-55555555-66666666",
+            "parentRunId": p2_id, "status": "done",
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        self.hub.issues[608]["state"] = "closed"
+
+        # 3) Parent has dispatchOwner=auto but non-auto dispatchSession: skipped
+        p3_id, p3_name, p3_task = out3["runId"], out3["name"], "task-609-human-session"
+        (self.runs / (p3_id + ".json")).write_text(json.dumps({
+            "runId": p3_id, "taskId": p3_task, "name": p3_name,
+            "status": "done", "dispatchOwner": "auto", "dispatchSession": "claude-session-456",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        self.hub.issues[609]["state"] = "closed"
+
+        # dry_run rejects all three before reconcile
+        runs = T.read_runs()
+        dispatches = {d["issue"]: d for d in self.state.data["dispatches"]}
+        self.assertFalse(T.maybe_auto_archive_dispatch(dispatches[607], T.read_run(p1_id), self.hub.issues[607], self.hub, runs, dry_run=True))
+        self.assertFalse(T.maybe_auto_archive_dispatch(dispatches[608], T.read_run(p2_id), self.hub.issues[608], self.hub, runs, dry_run=True))
+        self.assertFalse(T.maybe_auto_archive_dispatch(dispatches[609], T.read_run(p3_id), self.hub.issues[609], self.hub, runs, dry_run=True))
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        T.auto_archive_closed_runs(self.state, self.hub, NOW + dt.timedelta(minutes=45), set())
+        book = T.watch_store_request("board-read", {})
+        for task_id in (p1_task, p2_task, c2_task, p3_task):
+            self.assertNotIn(task_id, book["closed"])
+        for n in (607, 608, 609):
+            self.assertFalse(dispatches[n].get("auto_archived"))
+
+        # Direct board-auto-archive fails closed when any task lacks initialOwner=='auto'
+        res = T.watch_store_request("board-auto-archive", {
+            "tasks": [{"id": "task-auto-a", "initialOwner": "auto"}, {"id": "task-missing-b"}],
+            "reason": "test missing initialOwner",
+        })
+        self.assertEqual(res.get("archived"), [])
+        self.assertEqual(res.get("skipped"), "not-auto")
+        book2 = T.watch_store_request("board-read", {})
+        self.assertNotIn("task-auto-a", book2["closed"])
+        self.assertNotIn("task-missing-b", book2["closed"])
 
     # 2b: triage:hold records without dispatching and preserves critical alerts
     def test_triage_hold_skips_dispatch_without_affecting_critical_alert_and_resumes_when_removed(self):
