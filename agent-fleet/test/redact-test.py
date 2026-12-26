@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Only synthetic, runtime-assembled fixtures; never print unfiltered failures."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -23,8 +24,67 @@ def run(text, *args):
                           capture_output=True, env=env)
 
 
+def check_credentials(secret):
+    marker = 'tail-only-' + 'fake918'
+    value = secret + ' ' + marker + ',}'
+    jdbc_value = value.replace('}', '}}')
+    fixtures = {
+        'scheme driver URL': f'postgresql+psycopg://fake:{secret}@db.invalid/db',
+        'connection properties': f'jdbc:sqlserver://db;user=fake;password={{{jdbc_value}}};encrypt=true',
+        'libpq keywords': f"host=db user=fake password='{value}' port=5432",
+        'pgpass record': f'localhost:5432:db:fake:{value}',
+        'CLI with equals': f'client --password="{value}" --host db',
+        'CLI with space': f"client --password '{value}' --host db",
+        'CLI with escaped space': f'client --password {secret}\\ {marker} --host db',
+        'CLI SSH': f"sshpass -p '{value}' ssh db",
+        'CLI MySQL': f'mysql -p"{value}" -u fake',
+        'CLI argument array': f'["--password", "{value}", "--read-only"]',
+        'environment': f'export DB_PASS="{value}"',
+        'YAML quoted': f'db_pass: "{value}"',
+        'YAML plain': f'db_pass: {value} # synthetic note',
+        'JSON': json.dumps({'db_pass': value, 'port': 5432}),
+        'script assignment': f'const dbPass = "{value}";',
+        'script setter': f'config.setPassword("{value}");',
+        'before base64': f"printf '%s' 'password={value}' | base64",
+        'credential containing a hexadecimal SHA': f'password={"0a12bc34" * 5}',
+        'multiline DSN': f'database_url: >-\n  postgres://fake:\n  {value}@db.invalid/db\nport: 5432',
+        'indented multiline scalar': f'database:\n  password:\n    {secret}\n    {marker}\n  port: 5432',
+        'multiline password': f'database:\n  password: |\n    {secret}\n    {marker}\n  port: 5432',
+        'JSON value on next line': json.dumps({'db_pass': value, 'port': 5432}, indent=2)
+        .replace('"db_pass": ', '"db_pass":\n    '),
+    }
+    for label, source in fixtures.items():
+        result = run(source)
+        check(result.returncode == 0 and secret not in result.stdout and marker not in result.stdout
+              and '<redacted:' in result.stdout, label + ' masks whole credential')
+        check(len(result.stdout.splitlines()) == len(source.splitlines()), label + ' preserves line count')
+        check(run(result.stdout).stdout == result.stdout, label + ' is idempotent')
+    check('0a12bc34' * 5 not in run(fixtures['credential containing a hexadecimal SHA']).stdout,
+          'known credential masks a hex value')
+    ordinary = ('commit ' + '0a12bc34' * 5 + '\n'
+                'task alert562-fu-4001-g3242-t1\n'
+                '普通说明：数据库配置已经更新。\n'
+                'SELECT id FROM database\n'
+                'psql --password --host db\n'
+                'docker build --secret id=npmrc,src=/tmp/n .\n'
+                'printf "%s" "release notes" | base64\n'
+                'description: >\n  ordinary text\n')
+    check(run(ordinary).stdout == ordinary, 'commit, task ID, prose and ordinary commands preserved')
+    check(run(fixtures['multiline password']).stdout.endswith('  port: 5432'),
+          'YAML block ends at sibling field')
+    check(run(fixtures['multiline DSN']).stdout.startswith('database_url: >-\n'),
+          'multiline connection retains YAML block syntax')
+    with tempfile.TemporaryDirectory(prefix='redact-multiline-') as directory:
+        path = Path(directory) / 'database.yml'
+        path.write_text(fixtures['multiline password'] + '\n', encoding='utf-8')
+        result = subprocess.run(['safe-grep', 'tail-only', str(path)], capture_output=True, text=True, env=env)
+        check(result.returncode == 0 and result.stdout == f'{path}:4:    <redacted:password>\n',
+              'safe-grep masks a body-only match in multiline database config')
+
+
 def main():
     secret = 'fake' + '-value-for-redaction'
+    check_credentials(secret)
     for text in ('accessKeyId: "' + secret + '",',
                  'password: process.env.PASSWORD ?? "' + secret + '",',
                  'password: process.env.PASSWORD || "' + secret + '",'):
