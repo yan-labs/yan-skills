@@ -80,7 +80,11 @@ export function trendsRecordProblems(report, record) {
   return problems;
 }
 
-const ACTIVE = `[...document.querySelectorAll('[data-testid="edit-area"] [data-testid="text"]')].map((e) => (e.innerText || '').trim().toLowerCase())`;
+const ACTIVE = `(() => {
+  const a = [...document.querySelectorAll('[data-testid="edit-area"] [data-testid="text"]')].map((e) => (e.innerText || '').trim().toLowerCase()).filter(Boolean);
+  if (a.length) return a;
+  return [...document.querySelectorAll('[data-testid="target-tag-list"] [data-testid="target-tag-main"]')].map((e) => (e.innerText || '').trim().toLowerCase()).filter(Boolean);
+})()`;
 const LID = `((location.href.match(/[?&]lid=(\\d+)/) || [])[1] || '')`;
 const READ_JS = `(() => {
   ${DEEP_DOM_JS}
