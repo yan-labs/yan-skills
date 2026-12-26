@@ -1394,6 +1394,279 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("请独立复核，然后停在 PR", brief)
         self.assertEqual(self.hub.writes, [])
 
+    # 2a: auto-archive done auto-triage + review runs on closed issue (no worktree deletion)
+    def test_auto_archive_done_triage_and_review_on_closed_issue(self):
+        self.hub.add_issue(601, state="open")
+        out = self.go(601)
+        self.assertEqual(out["kind"], "dispatch")
+        parent_id = out["runId"]
+        parent_name = out["name"]
+        parent_task = "task-20261213-alert601-parent"
+        review_id = "2026-12-13T17-05-00-000Z-detach-a1b2c3d4"
+        review_task = "task-20261213-alert601-review"
+        (self.runs / (parent_id + ".json")).write_text(json.dumps({
+            "runId": parent_id, "taskId": parent_task, "name": parent_name,
+            "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (review_id + ".json")).write_text(json.dumps({
+            "runId": review_id, "taskId": review_task, "name": parent_name + "-check-12345678-abcdef01",
+            "parentRunId": parent_id, "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        self.hub.issues[601]["state"] = "closed"
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        book = T.watch_store_request("board-read", {})
+        self.assertIn(parent_task, book["closed"])
+        self.assertIn(review_task, book["closed"])
+        self.assertEqual(book["closed"][parent_task]["disposition"], "archived")
+        self.assertEqual(book["closed"][review_task]["disposition"], "archived")
+        self.assertTrue(self.state.data["dispatches"][-1].get("auto_archived"))
+
+    def test_auto_archive_skips_failed_or_open_pr(self):
+        # 1) failed run on closed issue: never archived
+        self.hub.add_issue(602, state="open")
+        out_fail = self.go(602)
+        # 2) done run on closed issue WITH an open linked PR (like #385): never archived
+        self.hub.add_issue(603, state="open", check="BIN-2203", timeline=[{
+            "event": "cross-referenced",
+            "source": {"issue": {"html_url": "https://github.com/next-space/qa/pull/284", "state": "open", "pull_request": {}}},
+        }])
+        out_open_pr = self.go(603)
+
+        (self.runs / (out_fail["runId"] + ".json")).write_text(json.dumps({
+            "runId": out_fail["runId"], "taskId": "task-602-fail", "name": out_fail["name"],
+            "status": "failed", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
+        }))
+        (self.runs / (out_open_pr["runId"] + ".json")).write_text(json.dumps({
+            "runId": out_open_pr["runId"], "taskId": "task-603-openpr", "name": out_open_pr["name"],
+            "status": "done", "dispatchOwner": "auto", "startedAt": "2026-12-13T17:00:00Z",
+        }))
+        self.hub.issues[602]["state"] = "closed"
+        self.hub.issues[603]["state"] = "closed"
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        book = T.watch_store_request("board-read", {})
+        self.assertNotIn("task-602-fail", book["closed"])
+        self.assertNotIn("task-603-openpr", book["closed"])
+
+    def test_auto_archive_skips_claimed_parent_or_review_child(self):
+        # Dispatch both before settling so neither is reconciled prematurely
+        self.hub.add_issue(605, state="open", check="BIN-1008")
+        out1 = self.go(605)
+        self.hub.add_issue(606, state="open", check="BIN-1009")
+        out2 = self.go(606)
+
+        # 1) Parent claimed in SQLite board-update: neither parent nor review child is archived, nor auto_archived set
+        p1_id, p1_name, p1_task = out1["runId"], out1["name"], "task-605-parent"
+        c1_id, c1_task = "2026-12-13T17-05-00-000Z-detach-605c1111", "task-605-review"
+        (self.runs / (p1_id + ".json")).write_text(json.dumps({
+            "runId": p1_id, "taskId": p1_task, "name": p1_name,
+            "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (c1_id + ".json")).write_text(json.dumps({
+            "runId": c1_id, "taskId": c1_task, "name": p1_name + "-check-11111111-22222222",
+            "parentRunId": p1_id, "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        T.watch_store_request("board-update", {
+            "actor": "main-session",
+            "mode": "claim",
+            "tasks": [{"id": p1_task, "initialOwner": "auto", "owner": "auto", "claimReason": "人工接手排查"}],
+            "reason": "人工接手排查",
+        })
+        self.hub.issues[605]["state"] = "closed"
+
+        # 2) Review child claimed in SQLite board-update: whole group skipped too
+        p2_id, p2_name, p2_task = out2["runId"], out2["name"], "task-606-parent"
+        c2_id, c2_task = "2026-12-13T17-05-00-000Z-detach-606c2222", "task-606-review"
+        (self.runs / (p2_id + ".json")).write_text(json.dumps({
+            "runId": p2_id, "taskId": p2_task, "name": p2_name,
+            "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (c2_id + ".json")).write_text(json.dumps({
+            "runId": c2_id, "taskId": c2_task, "name": p2_name + "-check-33333333-44444444",
+            "parentRunId": p2_id, "status": "done", "dispatchOwner": "auto", "triageAuto": True,
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        T.watch_store_request("board-update", {
+            "actor": "main-session",
+            "mode": "claim",
+            "tasks": [{"id": c2_task, "initialOwner": "auto", "owner": "auto", "claimReason": "复核子单人工跟进"}],
+            "reason": "复核子单人工跟进",
+        })
+        self.hub.issues[606]["state"] = "closed"
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        T.auto_archive_closed_runs(self.state, self.hub, NOW + dt.timedelta(minutes=45), set())
+        book = T.watch_store_request("board-read", {})
+        for task_id in (p1_task, c1_task, p2_task, c2_task):
+            self.assertNotIn(task_id, book["closed"])
+        dispatches = {d["issue"]: d for d in self.state.data["dispatches"]}
+        self.assertFalse(dispatches[605].get("auto_archived"))
+        self.assertFalse(dispatches[606].get("auto_archived"))
+
+    def test_auto_archive_skips_missing_or_non_auto_owner(self):
+        # Dispatch all three before settling so none is reconciled prematurely
+        self.hub.add_issue(607, state="open", check="BIN-1010")
+        out1 = self.go(607)
+        self.hub.add_issue(608, state="open", check="BIN-1011")
+        out2 = self.go(608)
+        self.hub.add_issue(609, state="open", check="BIN-1012")
+        out3 = self.go(609)
+
+        # 1) Parent missing dispatchOwner (with human dispatchSession): never archived
+        p1_id, p1_name, p1_task = out1["runId"], out1["name"], "task-607-missing-owner"
+        (self.runs / (p1_id + ".json")).write_text(json.dumps({
+            "runId": p1_id, "taskId": p1_task, "name": p1_name,
+            "status": "done", "dispatchSession": "claude-session-123",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        self.hub.issues[607]["state"] = "closed"
+
+        # 2) Parent is auto, review child missing dispatchOwner: whole group skipped
+        p2_id, p2_name, p2_task = out2["runId"], out2["name"], "task-608-parent"
+        c2_id, c2_task = "2026-12-13T17-05-00-000Z-detach-608c1111", "task-608-child-no-owner"
+        (self.runs / (p2_id + ".json")).write_text(json.dumps({
+            "runId": p2_id, "taskId": p2_task, "name": p2_name,
+            "status": "done", "dispatchOwner": "auto",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        (self.runs / (c2_id + ".json")).write_text(json.dumps({
+            "runId": c2_id, "taskId": c2_task, "name": p2_name + "-check-55555555-66666666",
+            "parentRunId": p2_id, "status": "done",
+            "startedAt": "2026-12-13T17:05:00Z", "finishedAt": "2026-12-13T17:08:00Z",
+        }))
+        self.hub.issues[608]["state"] = "closed"
+
+        # 3) Parent has dispatchOwner=auto but non-auto dispatchSession: skipped
+        p3_id, p3_name, p3_task = out3["runId"], out3["name"], "task-609-human-session"
+        (self.runs / (p3_id + ".json")).write_text(json.dumps({
+            "runId": p3_id, "taskId": p3_task, "name": p3_name,
+            "status": "done", "dispatchOwner": "auto", "dispatchSession": "claude-session-456",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:10:00Z",
+        }))
+        self.hub.issues[609]["state"] = "closed"
+
+        # dry_run rejects all three before reconcile
+        runs = T.read_runs()
+        dispatches = {d["issue"]: d for d in self.state.data["dispatches"]}
+        self.assertFalse(T.maybe_auto_archive_dispatch(dispatches[607], T.read_run(p1_id), self.hub.issues[607], self.hub, runs, dry_run=True))
+        self.assertFalse(T.maybe_auto_archive_dispatch(dispatches[608], T.read_run(p2_id), self.hub.issues[608], self.hub, runs, dry_run=True))
+        self.assertFalse(T.maybe_auto_archive_dispatch(dispatches[609], T.read_run(p3_id), self.hub.issues[609], self.hub, runs, dry_run=True))
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=12), T.live_claim_runs())
+        T.auto_archive_closed_runs(self.state, self.hub, NOW + dt.timedelta(minutes=45), set())
+        book = T.watch_store_request("board-read", {})
+        for task_id in (p1_task, p2_task, c2_task, p3_task):
+            self.assertNotIn(task_id, book["closed"])
+        for n in (607, 608, 609):
+            self.assertFalse(dispatches[n].get("auto_archived"))
+
+        # Direct board-auto-archive fails closed when any task lacks initialOwner=='auto'
+        res = T.watch_store_request("board-auto-archive", {
+            "tasks": [{"id": "task-auto-a", "initialOwner": "auto"}, {"id": "task-missing-b"}],
+            "reason": "test missing initialOwner",
+        })
+        self.assertEqual(res.get("archived"), [])
+        self.assertEqual(res.get("skipped"), "not-auto")
+        book2 = T.watch_store_request("board-read", {})
+        self.assertNotIn("task-auto-a", book2["closed"])
+        self.assertNotIn("task-missing-b", book2["closed"])
+
+    # 2b: triage:hold records without dispatching and preserves critical alerts
+    def test_triage_hold_skips_dispatch_without_affecting_critical_alert_and_resumes_when_removed(self):
+        self.hub.add_issue(610, labels=["severity:critical", T.L_HOLD], check="BIN-1003")
+        out = self.go(610, event="reopened", force=True)
+        self.assertEqual(out["kind"], "held")
+        self.assertEqual(out["reason"], T.L_HOLD)
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(self.hub.issues[610]["state"], "open")
+        self.assertIn("severity:critical", self.hub.labels(610))
+        self.assertEqual(self.state.data["tracked"]["610"]["status"], "held")
+
+        # Watcher does not re-dispatch while triage:hold remains
+        watched = T.watch_once(
+            hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10),
+            triage=lambda n, ev: T.triage_issue(
+                n, event=ev, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=10),
+                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+            ),
+        )
+        self.assertEqual(watched, [])
+        self.assertEqual(self.dispatched, [])
+
+        # Removing triage:hold resumes normal triage on the next watch cycle
+        self.hub.remove_label(610, T.L_HOLD)
+        watched2 = T.watch_once(
+            hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=15),
+            triage=lambda n, ev: T.triage_issue(
+                n, event=ev, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=15),
+                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+            ),
+        )
+        self.assertEqual(len(watched2), 1)
+        self.assertEqual(watched2[0][2]["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+
+    # 2c: unregistered repo + open PR stops at needs-owner instead of burning t2/t3
+    def test_unregistered_repo_with_open_pr_stops_at_needs_owner_no_t2_t3(self):
+        self.hub.add_issue(620, product="flowus", env="prod", check="image-gc/tcr", gen="3346")
+        out1 = self.go(620)
+        self.assertEqual(out1["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+
+        # t1 opens root-repo PR #826 and fails on unregistered target repo registration gate
+        self.hub.add_labels(620, [T.L_PR_OPEN])
+        self.hub.timelines[620].append({
+            "event": "cross-referenced",
+            "source": {"issue": {"html_url": "https://github.com/next-space/nextspace/pull/826", "state": "open", "pull_request": {}}},
+        })
+        (self.runs / (out1["runId"] + ".json")).write_text(json.dumps({
+            "runId": out1["runId"], "name": out1["name"], "status": "failed",
+            "startedAt": "2026-12-13T17:00:00Z", "finishedAt": "2026-12-13T17:15:00Z",
+            "failureSignal": {
+                "category": "executor-capability", "code": "acceptance-gap",
+                "raw": "受阻：项目发布目标 fu-prod 缺少仓库 next-space/nextspace 的有效 prod 发布分支登记。",
+            },
+        }))
+
+        T.reconcile(self.state, self.hub, NOW + dt.timedelta(minutes=20), T.live_claim_runs())
+        self.assertIn(T.L_OWNER, self.hub.labels(620))
+        self.assertEqual(self.state.data["tracked"]["620"]["status"], "needs-owner")
+        self.assertNotIn("next_check", self.state.data["tracked"]["620"])
+        self.assertTrue(self.state.data["dispatches"][-1].get("unregistered_repo_pr"))
+
+        # Next watch cycle and direct triage call MUST NOT dispatch t2 or t3 while PR #826 is open
+        watched = T.watch_once(
+            hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=30),
+            triage=lambda n, ev: T.triage_issue(
+                n, event=ev, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=30),
+                dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+            ),
+        )
+        self.assertEqual(watched, [])
+        out2 = T.triage_issue(
+            620, hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=35),
+            dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out2["kind"], "needs-owner")
+        self.assertEqual(out2["reason"], "unregistered-repo-pr")
+        self.assertEqual(len(self.dispatched), 1)
+
+        # Once the PR is merged, explicit triage:run can proceed
+        self.hub.timelines[620][0]["source"]["issue"]["state"] = "closed"
+        self.hub.timelines[620][0]["source"]["issue"]["pull_request"]["merged_at"] = "2026-12-13T17:40:00Z"
+        out3 = T.triage_issue(
+            620, event="labeled", hub=self.hub, state=self.state, now=NOW + dt.timedelta(minutes=45),
+            dispatch_fn=self.dispatch_fn, say_fn=self.say_fn, runs=T.read_runs(), rollouts_fn=lambda p, a: None,
+        )
+        self.assertEqual(out3["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,11 +69,18 @@ L_QUEUED = "triage:queued"
 L_RUN = "triage:run"
 L_PR_OPEN = "triage:pr-open"
 L_OWNER = "needs-owner"
+L_HOLD = "triage:hold"
 L_PAYMENT = "triage:block-payment"
 L_DELETE = "triage:block-prod-delete"
 L_MIGRATION = "triage:block-prod-migration"
 L_DATA_WRITE = "triage:block-prod-data-write"
 OWNER_BLOCKERS = frozenset({L_PAYMENT, L_DELETE, L_MIGRATION, L_DATA_WRITE})
+AUTO_ARCHIVE_BLOCKERS = OWNER_BLOCKERS | frozenset({L_HOLD, L_PR_OPEN, L_OWNER})
+AUTO_ARCHIVE_RECHECK_S = 1800
+UNREGISTERED_REPO_RE = re.compile(
+    r"项目发布目标\s+\S+\s+缺少仓库\s+([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s+的有效\s+\S+\s+发布分支登记"
+    r"|PR 仓库超出已登记项目"
+)
 LABELS = {
     L_CLAIMED: ("1d76db", "自动分诊已接手，有 handling:<单名> 标明谁在做"),
     L_DEPLOY: ("fbca04", "疑似刚部署引起，已转给部署单"),
@@ -81,6 +88,7 @@ LABELS = {
     L_QUEUED: ("ededed", "自动分诊排队中（并发已满）"),
     L_RUN: ("0e8a16", "给单子打上它，立刻触发一次自动分诊"),
     L_OWNER: ("b60205", "修复依赖明确的花费或生产数据处置"),
+    L_HOLD: ("cfd3d7", "已裁定暂不处理，只记录不自动派单"),
     L_PAYMENT: ("b60205", "修复需要花钱，等待单独授权"),
     L_DELETE: ("b60205", "修复需要删除生产数据，等待单独授权"),
     L_MIGRATION: ("b60205", "修复需要生产库迁移，等待项目处置"),
@@ -1322,6 +1330,13 @@ class State:
     def attempt_for(self, number, generation):
         return sum(1 for d in self.data["dispatches"] if d["issue"] == number and str(d.get("gen")) == str(generation)) + 1
 
+    def unregistered_repo_pr_stop(self, number, generation):
+        for d in reversed(self.data["dispatches"]):
+            if (d["issue"] == number and str(d.get("gen")) == str(generation)
+                    and d.get("kind") == "task" and d.get("unregistered_repo_pr")):
+                return d
+        return None
+
 
 def read_run(run_id):
     if not run_id:
@@ -1577,6 +1592,10 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         if is_synthetic(alert):
             track(state, number, gen, "synthetic", now)
             return Outcome(kind="skip", reason="synthetic drill owned by alert-hub")
+        if L_HOLD in alert["labels"]:
+            track(state, number, gen, "held", now)
+            log("#%d held by %s (severity=%s): skip dispatch" % (number, L_HOLD, alert["severity"]))
+            return Outcome(kind="held", reason=L_HOLD)
         blockers = OWNER_BLOCKERS.intersection(alert["labels"])
         if blockers:
             track(state, number, gen, "needs-owner", now)
@@ -1589,6 +1608,13 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         incomplete = state.incomplete_tasks(number, gen)
         if len(incomplete) >= MAX_ATTEMPTS:
             return stop_after_attempts(hub, alert, comments, gen, incomplete, dry_run, state, now)
+        pr_info = None
+        stopped_unreg = state.unregistered_repo_pr_stop(number, gen)
+        if stopped_unreg:
+            pr_info = inspect_linked_prs(hub, alert, comments)
+            if pr_info["open"] or pr_info["unknown"] or pr_info["timeline_error"]:
+                track(state, number, gen, "needs-owner", now)
+                return Outcome(kind="needs-owner", reason="unregistered-repo-pr", run=stopped_unreg["name"])
         registration = registered_deploy_target(alert)
         if registration is None:
             track(state, number, gen, "no-target", now)
@@ -1607,10 +1633,9 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
             track(state, number, gen, "pending", now, retry=RETRY_YIELD_S)
             return Outcome(kind="skip", reason="our own task is already live or starting")
 
-        pr_info = None
         failures = state.recent_failures(number, now)
         if len(failures) >= MAX_ATTEMPTS:
-            pr_info = inspect_linked_prs(hub, alert, comments)
+            pr_info = pr_info or inspect_linked_prs(hub, alert, comments)
             # A merged fix starts a fresh count: only failures dispatched after it still matter.
             # Any merged PR that merely mentions the alert is linked too, so it proves nothing
             # while another linked PR is still open or could not be read.
@@ -1821,6 +1846,7 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
     before = parse_alert(hub.issue(alert["number"]), managed=True)
     if (not before or before["state"] != "open" or before["generation"] != gen
             or (before["product"], before["env"]) != (alert["product"], alert["env"])
+            or L_HOLD in before["labels"]
             or OWNER_BLOCKERS.intersection(before["labels"])):
         return Outcome(kind="skip", reason="alert changed before dispatch")
     hub.add_labels(alert["number"], [L_CLAIMED, label_run])
@@ -1835,6 +1861,7 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
         raise
     if (others or not after or after["state"] != "open" or after["generation"] != gen
             or (after["product"], after["env"]) != (alert["product"], alert["env"])
+            or L_HOLD in after["labels"]
             or OWNER_BLOCKERS.intersection(after["labels"])):
         hub.remove_label(alert["number"], label_run)
         hub.remove_label(alert["number"], L_CLAIMED)
@@ -1892,13 +1919,171 @@ def fleet_say(run_id, message):
     return r.returncode == 0
 
 
+# ---------------------------------------------------------------- auto-archive & unregistered-repo helpers
+def _watch_env():
+    env = dict(os.environ)
+    default_runs = Path(os.environ.get("AGENT_FLEET_RUNS_DIR") or HOME / ".agent-fleet/runs")
+    if RUNS_DIR != default_runs:
+        env["AGENT_FLEET_RUNS_DIR"] = str(RUNS_DIR)
+        env["FLEET_WATCH_DIR"] = str(RUNS_DIR / ".watch")
+    return env
+
+
+def watch_store_request(action, data):
+    script = Path(__file__).with_name("watch-store.py")
+    r = run_cmd(["python3", "-B", str(script), "--serve"], json.dumps([action, data]), timeout=20, env=_watch_env())
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "watch-store failed").strip()[:200])
+    return json.loads(r.stdout)
+
+
+def auto_archive_tasks(tasks, reason):
+    return watch_store_request("board-auto-archive", {"tasks": tasks, "reason": reason})
+
+
+def triage_review_children(run_id, runs):
+    if not run_id:
+        return []
+    return [c for c in runs if c.get("parentRunId") == run_id and "-check-" in (c.get("name") or "")]
+
+
+def unregistered_repo_failure(run):
+    """Return the unregistered repo slug (or 'unregistered') when a failed triage run hit the target registration gate."""
+    if not isinstance(run, dict):
+        return None
+    direct = run.get("triageUnregisteredRepo")
+    if isinstance(direct, dict) and direct.get("repo"):
+        return str(direct["repo"]).lower()
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip().lower()
+    parts = [
+        str((run.get("failureSignal") or {}).get("raw") or ""),
+        str(run.get("error") or ""),
+        str(run.get("stderr") or ""),
+        read_text(run.get("reportPath")),
+    ]
+    m = UNREGISTERED_REPO_RE.search("\n".join(parts))
+    if not m:
+        return None
+    return (m.group(1) or "unregistered").lower()
+
+
+def _pr_url_repo(url):
+    m = PR_URL_RE.search(url or "")
+    return ("%s/%s" % (m.group(1), m.group(2))).lower() if m else ""
+
+
+def _has_open_pr_for_unregistered_repo(pr_info, labels, unreg_repo):
+    open_prs = (pr_info or {}).get("open") or []
+    if open_prs:
+        if "/" in (unreg_repo or ""):
+            return any(_pr_url_repo(p.get("url")) == unreg_repo for p in open_prs)
+        return True
+    return L_PR_OPEN in labels and bool((pr_info or {}).get("unknown") or (pr_info or {}).get("timeline_error"))
+
+
+def _is_auto_triage_run(item):
+    if not isinstance(item, dict) or item.get("dispatchOwner") != "auto":
+        return False
+    return item.get("dispatchSession") in (None, "", "auto")
+
+
+def maybe_auto_archive_dispatch(d, r, issue, hub, runs, dry_run=False, archive_fn=None):
+    """Archive a completed auto-triage run + its completed review children when the alert issue is closed with no open PRs."""
+    if d.get("kind") != "task" or d.get("auto_archived"):
+        return False
+    if not isinstance(r, dict) or r.get("status") != "done" or not r.get("runId"):
+        return False
+    if not _is_auto_triage_run(r):
+        return False
+    if not isinstance(issue, dict) or issue.get("state") != "closed":
+        return False
+    labels = {x["name"] for x in issue.get("labels", [])}
+    if AUTO_ARCHIVE_BLOCKERS.intersection(labels):
+        return False
+    children = triage_review_children(r.get("runId"), runs)
+    for child in children:
+        if child.get("status") != "done" or not child.get("runId") or not _is_auto_triage_run(child):
+            return False
+    alert = parse_alert(issue, managed=False)
+    if alert is None:
+        return False
+    pr_info = inspect_linked_prs(hub, alert, hub.comments(d["issue"]))
+    if pr_info["open"] or pr_info["unknown"] or pr_info["timeline_error"]:
+        return False
+    if dry_run:
+        return True
+    tasks = [{"id": item.get("taskId") or item["runId"], "initialOwner": item.get("dispatchOwner")}
+             for item in [r, *children]]
+    res = (archive_fn or auto_archive_tasks)(tasks, "自动分诊执行成功且告警 #%d 已关闭" % d["issue"])
+    if isinstance(res, dict):
+        if res.get("skipped"):
+            return False
+        archived = set(res.get("archived") or ())
+        already_closed = set(res.get("alreadyClosed") or ())
+        if any(t["id"] not in archived and t["id"] not in already_closed for t in tasks):
+            return False
+    elif res is not None:
+        return False
+    d["auto_archived"] = True
+    log("auto-archived #%d: %s (+%d review)" % (d["issue"], d.get("name"), len(children)))
+    return True
+
+
+def auto_archive_closed_runs(state, hub, now, open_now, runs=None, dry_run=False, archive_fn=None):
+    """Sweep recent settled done triage runs whose issues are no longer open."""
+    runs = read_runs() if runs is None else runs
+    by_run_id = {r["runId"]: r for r in runs if r.get("runId")}
+    cutoff = now - dt.timedelta(hours=72)
+    board = None
+    for d in state.data["dispatches"]:
+        if (d.get("kind") != "task" or not d.get("settled") or d.get("outcome") != "done"
+                or d.get("auto_archived") or str(d["issue"]) in open_now):
+            continue
+        ts = parse_ts(d.get("ts"))
+        if ts and ts < cutoff:
+            continue
+        last_check = parse_ts(d.get("auto_archive_checked"))
+        if last_check and (now - last_check).total_seconds() < AUTO_ARCHIVE_RECHECK_S:
+            continue
+        r = by_run_id.get(d.get("runId"))
+        if not r or r.get("status") != "done" or not _is_auto_triage_run(r):
+            continue
+        children = triage_review_children(r.get("runId"), runs)
+        if any(c.get("status") != "done" or not _is_auto_triage_run(c) for c in children):
+            continue
+        if board is None and not dry_run:
+            try:
+                board = watch_store_request("board-read", {}) or {}
+            except Exception:
+                board = {}
+        task_keys = [item.get("taskId") or item["runId"] for item in [r, *children] if item.get("runId")]
+        if board is not None and task_keys:
+            ownership = board.get("ownership") or {}
+            if any((ownership.get(k) or {}).get("owner", "auto") != "auto" for k in task_keys):
+                continue
+            closed_ids = board.get("closed") or {}
+            if all(k in closed_ids for k in task_keys):
+                d["auto_archived"] = True
+                continue
+        d["auto_archive_checked"] = iso(now)
+        try:
+            issue = hub.issue(d["issue"])
+            maybe_auto_archive_dispatch(
+                d, r, issue, hub, runs, dry_run=dry_run, archive_fn=archive_fn,
+            )
+        except Exception as e:
+            log("auto-archive sweep error for #%d: %s" % (d["issue"], e))
+
+
 # ---------------------------------------------------------------- reconcile
-def reconcile(state, hub, now, live_runs, dry_run=False):
+def reconcile(state, hub, now, live_runs, dry_run=False, archive_fn=None):
     """Release ended claims and retry any alert that remains open in the same generation."""
     live_ids = {run["runId"] for run in live_runs}
     active = state.open_dispatches()
+    all_runs = read_runs() if active else []
     reserved_names = {d["name"] for d in active if not d.get("runId")}
-    recovered = {r["name"]: r for r in read_runs() if r.get("name") in reserved_names} if reserved_names else {}
+    recovered = {r["name"]: r for r in all_runs if r.get("name") in reserved_names} if reserved_names else {}
     for d in active:
         if not d.get("runId") and d["name"] in recovered:
             d["runId"] = recovered[d["name"]]["runId"]
@@ -1927,6 +2112,13 @@ def reconcile(state, hub, now, live_runs, dry_run=False):
                 if l and l in labels:
                     hub.remove_label(number, l)
             if issue.get("state") != "open":
+                if d.get("kind") == "task" and status == "done":
+                    try:
+                        maybe_auto_archive_dispatch(
+                            d, r, issue, hub, all_runs, dry_run=False, archive_fn=archive_fn,
+                        )
+                    except Exception as e:
+                        log("auto-archive error for #%d: %s" % (number, e))
                 continue
             blocker = r.get("triageBlocker")
             if alert and alert["generation"] == str(d.get("gen")) and blocker in OWNER_BLOCKERS:
@@ -1950,9 +2142,29 @@ def reconcile(state, hub, now, live_runs, dry_run=False):
             if d.get("kind") == "forward":
                 hub.comment(number, "🤖 自动分诊：部署单 `%s` 已结束（状态 %s），告警仍开着，改走正常分诊。" % (d["name"], d["outcome"]))
                 track(state, number, d.get("gen"), "pending", now, retry=0)
+            elif L_HOLD in labels:
+                track(state, number, d.get("gen"), "held", now)
             elif OWNER_BLOCKERS.intersection(labels):
                 track(state, number, d.get("gen"), "needs-owner", now)
             elif alert:
+                if d.get("kind") == "task" and status in FAILED:
+                    unreg_repo = unregistered_repo_failure(r)
+                    if unreg_repo:
+                        comments = hub.comments(number)
+                        pr_info = inspect_linked_prs(hub, alert, comments)
+                        if _has_open_pr_for_unregistered_repo(pr_info, labels, unreg_repo):
+                            d["unregistered_repo_pr"] = True
+                            if L_OWNER not in labels:
+                                hub.add_labels(number, [L_OWNER])
+                            track(state, number, d.get("gen"), "needs-owner", now)
+                            state.save()
+                            post_once(
+                                hub, number, comments, marker("stop", d["gen"], extra="unregistered-repo-pr"),
+                                "🤖 自动分诊停在待负责人：分诊单 `%s` 已开修复 PR，但仓库 `%s` 未登记在当前发布目标的自动合入分支中，"
+                                "不再续派第 2、3 轮。请由负责人审核合入并发布。" % (d["name"], unreg_repo),
+                                False,
+                            )
+                            continue
                 d["unrecovered"] = True
                 incomplete = state.incomplete_tasks(number, d.get("gen"))
                 if len(incomplete) >= MAX_ATTEMPTS:
@@ -2002,11 +2214,14 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
                 )
             ):
                 todo.append((number, "opened"))
-            elif previous.get("status") in ("untrusted", "no-target", "needs-owner"):
+            elif previous.get("status") in ("untrusted", "no-target", "needs-owner", "held"):
                 labels = {label["name"] for label in issue.get("labels", [])}
                 if previous["status"] == "no-target" and alert and registered_deploy_target(alert):
                     todo.append((number, "retry"))
-                elif previous["status"] == "needs-owner" and not OWNER_BLOCKERS.intersection(labels):
+                elif (previous["status"] == "needs-owner" and not OWNER_BLOCKERS.intersection(labels)
+                      and not state.unregistered_repo_pr_stop(number, generation)):
+                    todo.append((number, "retry"))
+                elif previous["status"] == "held" and L_HOLD not in labels:
                     todo.append((number, "retry"))
             elif due and due <= now:
                 todo.append((number, "retry"))
@@ -2014,6 +2229,7 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
             if number not in open_now:
                 previous["open"] = False
                 previous.pop("next_check", None)
+        auto_archive_closed_runs(state, hub, now, open_now)
     results = []
     for n, ev in todo:
         try:
