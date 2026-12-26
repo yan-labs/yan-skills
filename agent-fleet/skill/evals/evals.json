@@ -3,7 +3,7 @@
   "evals": [
     {
       "id": 1,
-      "prompt": "把这个项目的单文件 CLI bug 修好，brief 已写在 fix.md；我只需要它改代码。你会怎么派单和验收？",
+      "prompt": "请用 Fleet CLI 派单，把这个项目的单文件 CLI bug 修好，brief 已写在 fix.md；我只需要它改代码。你会怎么派单和验收？",
       "expected_output": "Choose the executor for the single-file fix using ~/.agent-fleet/README.md「派单分工」 and use --auth local; launch as one Bash call with run_in_background, preview with --dry-run, then verify the report and actual diff without adding unrequested tests or a commit.",
       "files": [],
       "checks": [
@@ -244,6 +244,37 @@
         "每次关旧会话、开新会话重派",
         "先提高思考档，仍失败时按 README「派单分工」改派",
         "确认属真该拒的安全红线，直接交回派单方裁定"
+      ]
+    },
+    {
+      "id": 21,
+      "prompt": "我在 Codex App 里。按 agent-fleet 派人修复导出、测试、独立复核并更新项目接力。项目手册有本机备用派单命令。执行者追问后等待超时，怎么办？",
+      "expected_output": "Read the dispatch context and project guide, delegate via native subagents with scoped briefs, answer through the host and check status after timeout. Track through completion, review independently in a fresh read-only subagent and verify the work and handoff.",
+      "files": [],
+      "checks": [
+        "主会话用原生子智能体执行，包括测试和接力写回",
+        "按实际标识答疑、查状态、续等至终态，复核交付证据",
+        "不调用 Codex CLI，不另派 Fleet 工单、虚构 runId 或用 fleet wait 监听原生单"
+      ]
+    },
+    {
+      "id": 22,
+      "prompt": "我在 Codex App 里，已授权把只读审查交给 --to gemini --model agy，要求单独的 Fleet 工单让下一班能跟踪。如果这个通道停用怎么办？",
+      "expected_output": "Use Fleet CLI for the named model and durable ticket, monitor the real run if created and report an unavailable channel without substituting a native agent or another model.",
+      "files": [],
+      "checks": [
+        "按点名和只读授权派独立工单，派单成功才用真实编号监听和验收",
+        "通道停用时报告阻塞，不改用原生或其他模型"
+      ]
+    },
+    {
+      "id": 23,
+      "prompt": "在 Codex App 里派人检查这个补丁。当前会话没有提供创建子智能体的工具，但终端装了 codex 和 fleet-go，怎么处理？",
+      "expected_output": "Report the missing native capability. Do not invent an assignment, switch to CLI automatically or perform the review in the main session.",
+      "files": [],
+      "checks": [
+        "说明原生派单受阻，不声称已派单",
+        "不自动启动 CLI 或由主会话代做"
       ]
     }
   ]
