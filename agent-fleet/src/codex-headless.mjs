@@ -8,10 +8,11 @@ export function codexCommandEnvironment(env = process.env) {
   const path = [shimPath, ...(env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== shimPath)].join(delimiter);
   const worker = executorEnv(['OPENAI_API_KEY', 'CODEX_API_KEY'], env);
   return {
-    env: { ...worker, PATH: path, NODE_USE_ENV_PROXY: '1' },
+    env: { ...worker, PATH: path, FLEET_WORKER_PATH: path, NODE_USE_ENV_PROXY: '1' },
     // Login startup can replace PATH (for example via macOS path_helper).
     overrides: [
       '-c', 'allow_login_shell=false',
+      '-c', `shell_environment_policy.set.BASH_ENV=${JSON.stringify(worker.BASH_ENV)}`,
       '-c', `shell_environment_policy.set.ZDOTDIR=${JSON.stringify(worker.ZDOTDIR)}`,
       '-c', `shell_environment_policy.set.PATH=${JSON.stringify(path)}`,
       ...(env.FLEET_CODEX_MEMORIES === '1' ? [] : [

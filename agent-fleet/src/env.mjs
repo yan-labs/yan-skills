@@ -70,6 +70,8 @@ export function executorEnv(allow = [], source = process.env) {
   }
   // Even non-login zsh commands would reload user credentials from ~/.zshenv.
   env.ZDOTDIR = workerZdotdir;
+  env.BASH_ENV = fileURLToPath(new URL('../shims/bash-env', import.meta.url));
+  env.FLEET_WORKER_PATH = env.PATH ?? '';
   return env;
 }
 

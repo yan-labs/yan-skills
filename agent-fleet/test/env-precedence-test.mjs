@@ -56,7 +56,9 @@ process.env.PULSE_KEY = 'fixture';
 process.env.ZDOTDIR = home;
 process.env.UV_CACHE_DIR = join(home, '.cache/uv');
 mkdirSync(join(home, 'bin/wt-shims'), {recursive: true});
-writeFileSync(join(home, 'bin/wt-shims/gh'), '#!/bin/sh\nexit 0\n', {mode: 0o755});
+for (const tool of ['gh', 'git', 'pnpm']) {
+  writeFileSync(join(home, 'bin/wt-shims', tool), '#!/bin/sh\nexit 0\n', {mode: 0o755});
+}
 writeFileSync(join(home, '.zshenv'), 'export GEMINI_API_KEY=fixture PULSE_KEY=fixture\n');
 const probe = join(root, 'codex.cjs');
 writeFileSync(probe, `#!${process.execPath}
@@ -71,9 +73,9 @@ assert.ok(process.argv.includes('shell_environment_policy.set.ZDOTDIR=' + JSON.s
 const shells = [['bash', '-lc']];
 if (require('node:fs').existsSync('/bin/zsh')) shells.push(['zsh', '-c'], ['zsh', '-lc']);
 for (const [shell, mode] of shells) {
-  const command = shell === 'zsh'
-    ? 'test "$(command -v gh)" = "$HOME/bin/wt-shims/gh" && node'
-    : JSON.stringify(process.execPath);
+  const command = 'set -e; command -v node; command -v pnpm; ' +
+    'test "$(command -v gh)" = "$HOME/bin/wt-shims/gh"; ' +
+    'test "$(command -v git)" = "$HOME/bin/wt-shims/git"; node';
   execFileSync(shell, [mode, command + ' ' + JSON.stringify(__dirname + '/shell.cjs')]);
 }
 require('node:fs').writeFileSync(__dirname + '/presence.json', JSON.stringify([check(), JSON.parse(child)]));
