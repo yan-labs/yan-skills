@@ -692,6 +692,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         ].filter(Boolean).join('\n\n'),
       };
     }
+    if (!yielding) activeElapsed += Date.now() - activeSince;
     yielding = true;
     metadata.yield = entry;
     metadata.continueRequired = false;
@@ -1084,7 +1085,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     do {
     if (!stopping && process.env.FLEET_CODEX_BACKEND !== 'exec') {
       metadata.backend = 'codex-app-server';
-      let finishTurn, turnSubmitted = false;
+      let finishTurn, turnSubmitted = false, wakeThreshold = () => {};
       const connect = async threadId => {
         const child = start(['app-server', '--stdio']);
         const pending = new Map();
@@ -1122,7 +1123,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           if (params.threadId && params.threadId !== metadata.threadId) return;
           if ((event.method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.text) ||
               (event.method === 'item/commandExecution/outputDelta' && params.delta)) observeStep('执行者输出');
-          if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); }
+          if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); wakeThreshold(); }
           if (event.method === 'error') {
             const errObj = params.error && typeof params.error === 'object' ? params.error : undefined;
             const msg = params.error?.message || params.message || '';
@@ -1138,6 +1139,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             writeRunResult(resultPath, params.item.text || '');
           if (event.method === 'thread/tokenUsage/updated') {
             metadata.usage = params.tokenUsage;
+            wakeThreshold();
             const total = params.tokenUsage?.total;
             // Codex outputTokens already includes reasoningOutputTokens.
             supervision.token(Date.now(), total?.outputTokens);
@@ -1267,21 +1269,46 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           archived = false; record();
         }
         if (recovered?.prompt) nextPrompt = wakePrompt = recovered.prompt;
-        threshold = setInterval(() => {
-          const elapsed = Date.now() - activeSince; activeSince = Date.now();
-          if (!yielding) activeElapsed += elapsed;
-          if (turnId && !completed && Date.now() - lastSample >= 15_000) {
-            sample(Date.now());
-            record();
-          }
+        const activeLimit = Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 45 * 60_000);
+        const tokenLimit = Number(process.env.FLEET_HANDOFF_TOKENS || 160000);
+        const remindMs = Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000);
+        let scheduledAt = Infinity;
+        const handoffAt = now => {
+          if (handoff || yielding || checkpointPending) return Infinity;
           const tokens = metadata.usage?.last?.totalTokens || metadata.usage?.total?.totalTokens || 0;
+          const due = tokens >= tokenLimit ? now : activeSince + activeLimit - activeElapsed;
+          const at = Math.max(due, handoffDeferUntil, thresholdSent ? lastHandoffReminder + remindMs : 0);
+          return Number.isNaN(at) ? Infinity : at;
+        };
+        // Token events can bring the deadline forward. Never postpone a pending
+        // scan on a busy stream, or keep a timer running between turns.
+        wakeThreshold = () => {
           const now = Date.now();
-          if (!handoff && !yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 45 * 60_000))) {
+          if (!turnId || completed) return;
+          const at = Math.max(now + 250, Math.min(lastSample + 15_000, handoffAt(now)));
+          if (at >= scheduledAt) return;
+          clearTimeout(threshold);
+          scheduledAt = at;
+          threshold = setTimeout(checkThreshold, at - now);
+        };
+        function checkThreshold() {
+          scheduledAt = Infinity;
+          const now = Date.now();
+          if (!turnId || completed) return;
+          if (now - lastSample >= 15_000) {
+            const signature = () => JSON.stringify(metadata.supervision && { ...metadata.supervision, at: undefined });
+            const previous = signature();
+            sample(now);
+            // The supervisor maintains the heartbeat independently of this snapshot.
+            if (previous !== signature()) record();
+          }
+          if (handoffAt(now) <= now) {
             thresholdSent = true; lastHandoffReminder = now; handoffReminders++;
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
               input: textInput('已到换会话阈值（运行时交接，不是用户叫停）。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；仅本旧棒交接期间不要开启新的外部写入，新棒按原授权继续，真实安全拒绝及阻断必须保留。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
           }
-        }, 250);
+          wakeThreshold();
+        }
         while (true) {
           await reconnect();
           if (stopping) break;
@@ -1317,7 +1344,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             throw error;
           }
           wakePrompt = undefined;
-          turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule();
+          turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule(); wakeThreshold();
           await turnDone;
           inbox.pump(); await drain;
           if (steerError) throw steerError;
@@ -1540,7 +1567,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (turnSubmitted || resume || resumedFrom || !(transportFailure || failureCode === 'capacity')) throw error;
         fallback(`app-server unavailable: ${error.message}; exec${metadata.threadId ? ' resume' : ''}`);
       } finally {
-        clearInterval(threshold);
+        wakeThreshold = () => {};
+        clearTimeout(threshold);
         await interrupt();
         activeChild = null;
       }
