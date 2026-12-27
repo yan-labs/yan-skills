@@ -57,10 +57,11 @@ function pushReceipt(id, repo, branch, sha) {
 }
 
 export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
+  const env = executorEnv(['GH_TOKEN', 'GITHUB_TOKEN']);
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !branch ||
-      spawnSync('git', ['check-ref-format', 'refs/heads/' + branch], {cwd}).status !== 0)
+      spawnSync('git', ['check-ref-format', 'refs/heads/' + branch], {cwd, env}).status !== 0)
     throw Error('push-head 需要 GitHub owner/repo 和目标分支');
-  const head = spawnSync('git', ['rev-parse','--verify','HEAD^{commit}'], {cwd, encoding:'utf8'});
+  const head = spawnSync('git', ['rev-parse','--verify','HEAD^{commit}'], {cwd, env, encoding:'utf8'});
   const sha = head.stdout?.trim();
   if (head.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) throw Error('无法核实本地 HEAD');
   const receipt = pushReceipt(id, repo, branch, sha);
@@ -68,7 +69,7 @@ export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
   save(pending, {repo, branch, sha});
   try {
     const result = spawnSync('git', ['push','--porcelain','https://github.com/' + repo + '.git',
-      sha + ':refs/heads/' + branch], {cwd, encoding:'utf8'});
+      sha + ':refs/heads/' + branch], {cwd, env, encoding:'utf8'});
     if (result.status !== 0) throw Error('分支推送未成功');
     const changed = result.stdout.split('\n').some(line => {
       const [flag, ref] = line.split('\t');
