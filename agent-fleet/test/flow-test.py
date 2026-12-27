@@ -136,6 +136,67 @@ class Flow(unittest.TestCase):
         self.go('transfer', 'operator')
         self.assertEqual(self.wait_owner(), [])
 
+    def test_first_line(self):
+        import runpy
+        verdict = runpy.run_path(str(self.cli))['report_verdict']
+        for word in ('可放行', '不可放行', '完成', '部分完成', '受阻', '需裁定'):
+            self.assertEqual(verdict('**' + word + '**。详情'), word)
+        for report in ('待确认\n正文可放行', '通过\n可放行', '\n可放行', '完成了吗', '可放行（待验证）', '可放行 / 不可放行',
+                       '可放行\n## 结论\n未知\n可放行', '可放行前请核对'):
+            self.assertIsNone(verdict(report))
+        self.assertEqual(verdict('可放行\n## 结论\n不可放行（必修 2 项）'), '不可放行')
+        self.assertEqual(verdict('可放行（0 项必修）'), '可放行')
+
+    def test_linked_scope(self):
+        repo, tree = self.home/'repo', self.home/'tree'
+        def git(*args):
+            subprocess.run(['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                            *args], env=self.env, check=True, stdout=subprocess.DEVNULL)
+        git('init', '-q', str(repo))
+        git('-C', str(repo), 'commit', '--allow-empty', '-qm', 'base')
+        git('-C', str(repo), 'worktree', 'add', '-q', '--detach', str(tree))
+        self.load(self.item('main', project=str(repo), writes=[]),
+                  self.item('shared', writes=[]), self.item('linked', project=str(tree), writes=[]),
+                  self.item('child', writes=[str(tree/'src')]))
+        self.go('on', '--slots', '4')
+        self.env['HOLD'] = '1'
+        out = self.go('tick')
+        self.assertEqual(out.count('等写入范围'), 2)
+        self.assertEqual(self.names(), ['linked'])
+        args = self.calls()[0][2]
+        self.assertEqual(args[args.index('--write')+1], str(tree.resolve()))
+
+    def test_explicit_deployment(self):
+        def deploy(name, **kw):
+            return self.item(name, auth='deploy-prod', **kw)
+        self.load(deploy('valid', actions=['部署'], deploy_target='prod'),
+                  deploy('implicit', target='prod'), deploy('missing', action='部署'),
+                  deploy('denied', action='部署', target='prod', authorized=False),
+                  deploy('mixed', action='部署', target='prod', goal='部署并删除记录'),
+                  deploy('write', action='部署', target='prod', goal='写入生产数据'),
+                  deploy('changed', action='部署', target='prod', approval='旧目标'),
+                  self.item('cost', auth='paid', action='付费'))
+        self.go('on', '--slots', '9')
+        out = self.go('tick')
+        self.assertEqual(self.names(), ['valid'])
+        self.assertIn('等明确部署动作授权', out)
+        self.assertIn('等部署目标', out)
+        self.assertIn('等删除逐项授权', out)
+        self.assertIn('等写入生产逐项授权', out)
+        self.assertIn('--deploy-target', self.calls()[0][2])
+        self.go('tick')
+        self.assertIn('原授权不含再次执行', self.go('tick'))
+        self.assertEqual(self.names(), ['valid', 'valid-check1'])
+
+    def test_local_goal_does_not_override_action(self):
+        self.load(self.item('ui', auth='local-commit', goal='付费按钮修复'),
+                  self.item('prepare', auth='local-commit', goal='上线前准备和发布表'),
+                  self.item('pay', auth='local-commit', goal='付费按钮修复', action='付款'),
+                  self.item('publish', auth='local-commit', goal='上线前检查并发布'))
+        self.go('on', '--slots', '4')
+        self.go('tick')
+        self.assertCountEqual(self.names(), ['ui', 'prepare'])
+
     def test_sensitive(self):
         self.load(self.item('live', goal='上线新版本'), self.item('pay', action='付款'),
                   self.item('remove', action='删除记录'), self.item('send', goal='对外发消息'),

@@ -25,7 +25,7 @@ launchd 在登录时启动，进程退出后自动拉起。卸载用 `launchctl 
 
 ## 计划
 
-计划是 JSON 数组。每项对应一次 new，正文直接写入 body。项目和写入范围用已准备好的工作树绝对路径。执行、首审、返修和二审分别使用原名及后缀 -check1、-fix、-check2，任务名在各线间也应唯一。
+计划是 JSON 数组。每项对应一次 new，正文直接写入 body。项目和写入范围用绝对路径。写代码或部署时，省略 writes 或传空数组，只有 project 经 Git 核实为已准备好的独立工作树根目录才默认写入整棵树。该范围同时用于冲突检查和派单。主仓、共享目录和工作树子目录仍需显式列出 writes。执行、首审、返修和二审分别使用原名及后缀 -check1、-fix、-check2，任务名在各线间也应唯一。
 
 ```json
 [
@@ -36,7 +36,8 @@ launchd 在登录时启动，进程退出后自动拉起。卸载用 `launchctl 
 
 - after 等同线计划通过验收。until 支持带时区的 at: 时间、job: 后台编号、run: 完整运行编号，后两项只认成功。文件事件和单次到期计时触发重排。已有 park 继续由原执行器恢复。
 - 默认只读复核，按既有选人顺位和风险档生成 brief。只读任务免复核，普通风险可填 exempt 为文案、简单配置、有测试的单点修复。首审未过用原执行渠道开新会话，二审仍未过停下。复核报告只作为待修问题，不能追加授权。
-- authorized 必须是 true。auth 支持 local、local-commit、review、deploy-test、deploy-prod、paid。授权判断只看 auth、action、target 和 goal。正文只写执行细节和边界。local-commit 可在 action 写本地提交、推送功能分支和开 PR。敏感动作还要有逐项批准，approval 填已批准的完整目标原文，写清对象和限额。部署另填 target。涉及外部动作的返修交主对话裁定。不得从历史任务推断授权。
+- 优先读「## 结论」或「## 结论与判断」下的判定。没有标题时只读物理首行，识别可放行、不可放行、完成、部分完成、受阻、需裁定。正文引用、单写「通过」和含糊判定不能放行。运行回执也必须成功。
+- authorized 必须是 true。auth 支持 local、local-commit、review、deploy-test、deploy-prod、paid。授权判断只看 auth、action、target 和 goal。正文只写执行细节和边界。local-commit 可在 action 写本地提交、推送功能分支和开 PR。敏感动作还要有逐项批准，approval 填已批准的完整目标原文，写清对象和限额。部署另填 target（也接受 deploy_target）。本单已明确指定 deploy-test 或 deploy-prod、动作「部署」（action 或 actions 单项）和部署目标时，可沿用这份授权，无需重复抄写 approval。缺动作时不能靠默认值获批。目标仍由 fleet-go 按项目登记核对。已有 approval 不匹配或另有删除、生产写入、付款等操作时不能沿用。涉及外部动作的返修交主对话裁定。不得从历史任务推断授权。
 - reply 可写成 `{"question":"先查哪一项","answer":"先查索引","reversible":true}`。执行阶段的 decision 原文完全匹配且不涉及敏感动作时，逾十分钟按预授权答复。其余逾十分钟通知一次。
 - urgent 表示正在伤害用户，last 表示只差一步。同档优先解锁更多直接后续，再看是否只差一步和等待时长。等满两小时的任务先按登记顺序消化，防止长期排不上。slots 限制本线并发，机器容量仍由 Fleet 队列控制。文件冲突根据声明的写入范围判断。
 - `bin/fleet-flow docs add '核对新增章节' --source fix-index` 登记发现，同一句话合并来源。已获授权加 --authorized。只有主对话预写、已授权且带 discovery 为 true 的同目标步骤能凭该标记启动。其余等主对话 load 同名完整步骤。可用 --name 指定计划名。

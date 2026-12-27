@@ -58,6 +58,18 @@ def overlap(left, right):
     return any(os.path.commonpath([a, b]) in (a, b) for a in left for b in right)
 
 
+def linked_root(project):
+    root = Path(project).resolve()
+    if not (root / '.git').is_file():
+        return False
+    result = subprocess.run(['git', '-C', str(root), 'rev-parse', '--show-toplevel',
+                             '--absolute-git-dir', '--path-format=absolute', '--git-common-dir'],
+                            capture_output=True, text=True)
+    parts = result.stdout.splitlines()
+    return (not result.returncode and len(parts) == 3 and Path(parts[0]).resolve() == root
+            and Path(parts[1]).resolve().parent == Path(parts[2]).resolve() / 'worktrees')
+
+
 def validate(item):
     if not re.fullmatch('[A-Za-z0-9][A-Za-z0-9_-]*', item['name']):
         raise ValueError('任务名无效')
@@ -71,7 +83,15 @@ def validate(item):
         raise ValueError('条件仅支持 at、job、run')
     if not all(Path(v).is_absolute() for v in item.get('writes', [])):
         raise ValueError('写入范围须用绝对路径')
-    return {**item, 'writes': paths(item.get('writes', []))}
+    p = {**item, 'writes': paths(item.get('writes', []))}
+    if (not p['writes'] and p.get('auth') in ('local', 'local-commit', 'deploy-test', 'deploy-prod')
+            and linked_root(p['project'])):
+        p['writes'] = paths([p['project']])
+    if item.get('deploy_target'):
+        if 'target' in item and item['target'] != item['deploy_target']:
+            raise ValueError('部署目标不一致')
+        p['target'] = item['deploy_target']
+    return p
 
 
 def action(p):
@@ -82,6 +102,8 @@ def action(p):
 def intent(p):
     act, goal = action(p), p['goal']
     if p.get('auth') == 'local-commit':
+        # Preparation and UI fixes describe the object of local work, not an operation.
+        goal = re.sub(r'上线前(?=补齐|检查|准备)|发布表(?=$|[，。、])|付费按钮(?=修复|样式|文案)', '', goal)
         # The canonical action vocabulary shortens a branch push to 推送.
         act = re.sub(r'(?i)(^|/|、|，|,)\s*(推送|push)\s*(?=/|、|，|,|$)', r'\1', act)
         goal, act = (re.sub(r'推送(?:到|至)?功能分支|push (?:to )?feature branch', '', x, flags=re.I)
@@ -106,16 +128,24 @@ def gate(p):
         return ''
     if auth not in ('review', 'paid') and not p['writes']:
         return '等写入范围'
-    if auth.startswith('deploy') and not p.get('target'):
+    if auth.startswith('deploy') and not (isinstance(p.get('target'), str) and p['target'].strip()):
         return '等部署目标'
     text = intent(p)
     if (p.get('target') or re.search('部署|上线|发布|发版|deploy|publish', text, re.I)) and not auth.startswith('deploy'):
         return '等部署授权'
     if re.search('付费|付款|支付|充值|payment', text, re.I) and auth != 'paid':
         return '等付费授权'
-    if sensitive(p):
-        if p.get('approval') != p['goal'] or not p.get('approval'):
-            return '等逐项授权'
+    if sensitive(p) and (not p.get('approval') or p['approval'] != p['goal']):
+        if auth.startswith('deploy') and 'approval' not in p:
+            if not (p.get('action') or p.get('actions')):
+                return '等明确部署动作授权'
+            # Only the declared deployment itself, never additional sensitive operations.
+            extra = re.sub('部署|上线|发布|发版|deploy|publish', '', p['goal'], flags=re.I)
+            if action(p) == '部署' and not (p.get('action') and p.get('actions')):
+                other = SENSITIVE.search(extra)
+                return '等' + other[0] + '逐项授权' if other else ''
+        missing = SENSITIVE.search(text)
+        return '等' + (missing[0] if missing else action(p)) + '逐项授权'
     return ''
 
 
@@ -154,19 +184,38 @@ def notify(t, message, send=True):
         t.setdefault('notices', {})[uuid.uuid4().hex] = summary
 
 
+def report_verdict(report):
+    heading = re.search(r'^## 结论(?:与判断)?[ \t]*$', report, re.M)
+    line = (report[heading.end():].lstrip() if heading else report).partition('\n')[0]
+    line = line.lstrip(' \t*_>`-')
+    if re.match(r'可放行[ *\t，,、/／或]*(?:不可放行|待确认|[?？])', line):
+        return None
+    match = re.match(r'(不可放行|可放行|部分完成|完成|受阻|需裁定)(?=$|[\s，。；、：:＊*])', line)
+    if match:
+        return match[1]
+    if re.match(r'可放行[（(](?:必修\s*0\s*[项条]?|0\s*[项条]?必修)[）)]', line):
+        return '可放行'
+    if re.match(r'不可放行[（(]', line):
+        return '不可放行'
+    if heading and re.match(r'完成(?:[（(]|实施[。，]|本单(?:授权|调整)|草稿核对)', line):
+        return '完成'
+
+
 def advance(t, run, now):
     phase = t['phase']
     t.pop('reason', None)
     ticket = t.pop('ticket')
     t['since'] = now
-    if run['status'] != 'done' or run.get('verdict') != 'ok':
-        return '执行未成功，请核对回执'
+    failed = run['status'] != 'done' or run.get('verdict') != 'ok'
     try:
         report = Path(run['reportPath']).expanduser().read_text()
     except (OSError, TypeError, KeyError):
-        return '缺交单报告'
-    match = re.search(r'^## 结论(?:与判断)?[ \t]*\n[\s*_>`-]*(不可放行|可放行|完成)(?=$|[\s，。；、：:＊*])', report, re.M)
-    verdict = match and match[1]
+        return '执行未成功，请核对回执' if failed else '缺交单报告'
+    verdict = report_verdict(report)
+    if verdict in ('部分完成', '受阻', '需裁定'):
+        return PHASES[phase] + '报告' + verdict
+    if failed:
+        return '执行未成功，请核对回执'
     if phase in (1, 3):
         if run.get('forTaskId') != t['maker'] or (run.get('sessionId') and run['sessionId'] == t['session']):
             return '复核对象或独立会话不符'
