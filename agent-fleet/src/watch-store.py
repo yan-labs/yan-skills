@@ -529,9 +529,15 @@ def request_once(action, data, remote=False):
         if proc.returncode:
             raise ValueError('Mini 信箱未响应' if not proc.stdout else json.loads(proc.stdout)['error'])
         return json.loads(proc.stdout)
+    if action == 'project-rows':
+        from alerts_project import digest_rows
+        return digest_rows(**data)
     with closing(connect()) as db, db:
         # Serialize read/modify/write across hooks, watcher and fleet workers.
         db.execute('BEGIN IMMEDIATE')
+        if action == 'project-alerts':
+            from alerts_project import mailbox
+            return mailbox(db, **data)
         if action == 'board-read':
             return board_snapshot(db, **data)
         if action == 'board-update':
@@ -596,6 +602,11 @@ def remote_machine():
                 or os.environ.get('AGENT_FLEET_RUNS_DIR') or os.environ.get('FLEET_WATCH_DIR'))
 
 
+def project_mail():
+    from alerts_project import pickup, subscription
+    return pickup(globals(), *subscription(Path.cwd()))
+
+
 def main():
     parser = argparse.ArgumentParser(prog='fleet watch')
     parser.add_argument('--serve', action='store_true', help=argparse.SUPPRESS)
@@ -631,6 +642,8 @@ def main():
                     snap = request('snapshot', {'seat': seat, 'session': args.session}, remote=remote)
                     if args.session and not snap['current']:
                         return 0
+                    for event in project_mail():
+                        print(json.dumps(event, ensure_ascii=False), flush=True)
                     visible = {entry['id'] for entry in snap['events']}
                     for event in snap['events']:
                         if event['id'] not in announced and event['kind'].startswith('dispatch-'):
@@ -660,6 +673,8 @@ def main():
                         if event['id'] not in announced:
                             print(json.dumps(event, ensure_ascii=False), flush=True)
                     announced = {event['id'] for event in events}
+                    for event in project_mail():
+                        print(json.dumps(event, ensure_ascii=False), flush=True)
                 except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
                     if args.once:
                         raise

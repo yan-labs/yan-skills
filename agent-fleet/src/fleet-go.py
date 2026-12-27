@@ -2166,6 +2166,19 @@ def context(root):
         parts = ([','.join(builtin_list)] if builtin_list else []) + [f'{n}({desc})' for n, desc in project_scenes]
         print('场景：' + ' · '.join(parts))
     print('优先级：指令>调遣令>项目>全局>默认。')
+    if root:
+        from alerts_project import pickup, subscription
+        _, products = subscription(root)
+        if products:
+            message = f"项目告警（{'、'.join(products)}）用 fleet alerts digest 查看。程序在修的等结果，误报修监控根因，真故障修好后按授权重新上线并验证。"
+            try:
+                pending = pickup(watch_store, root, products)
+                if pending:
+                    message += f"待处理 {len(pending)} 条 " + "、".join(e["run"] for e in pending)
+                    message += "。" + pending[0]["summary"]
+            except (OSError, ValueError, subprocess.SubprocessError):
+                message += "通知暂时无法同步。"
+            print(message[:300])
 
 
 def memory_findings(paths):

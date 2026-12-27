@@ -1790,7 +1790,7 @@ def forward_to_deploy(hub, alert, comments, gen, attempt, owner, deploy, dry_run
     if not delivered:
         log("deploy run %s cannot take the message (finished); falling back to a triage task with the deploy clues" % name)
         return None
-    state.data["dispatches"].append({"issue": alert["number"], "gen": str(gen), "key": key, "kind": "forward", "name": name, "runId": run["runId"], "ts": iso(now)})
+    state.data["dispatches"].append({"issue": alert["number"], "gen": str(gen), "key": key, "kind": "forward", "deploy": name, "name": name, "runId": run["runId"], "ts": iso(now)})
     track(state, alert["number"], gen, "taken", now)
     state.save()
     label_run = handling_label(name)
@@ -1870,6 +1870,9 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
         return Outcome(kind="skip", reason="alert changed during dispatch")
     receipt = {"issue": alert["number"], "gen": str(gen), "key": key, "kind": "task",
                "name": name, "runId": None, "ts": iso(now), "attempt": attempt}
+    if deploy.get("owner"):
+        run = deploy["owner"]["run"]
+        receipt["deploy"] = run.get("name") or run["runId"]
     state.data["dispatches"].append(receipt)
     state.save()
     try:
@@ -2189,7 +2192,8 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
     issues, _, _ = hub.list_open()
     todo = []
     with state.locked():
-        reconcile(state, hub, now, live_claim_runs())
+        live = live_claim_runs()
+        reconcile(state, hub, now, live)
         tracked = state.data["tracked"]
         open_now = set()
         for issue in issues:
@@ -2237,6 +2241,10 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
         except Exception as e:  # keep the loop alive; the next cycle retries
             log("triage #%d failed: %s" % (n, e))
             results.append((n, ev, Outcome(kind="error", reason=str(e)[:120])))
+    # Publish after dispatch so a new repair suppresses the notification immediately.
+    from alerts_project import inventory
+    with state.locked():
+        state.data["project_notices"] = inventory(issues, state, live, now)
     return results
 
 

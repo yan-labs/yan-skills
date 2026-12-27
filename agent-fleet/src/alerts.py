@@ -140,6 +140,9 @@ def main(argv=None):
     p=argparse.ArgumentParser(prog="fleet alerts")
     sub=p.add_subparsers(dest="action",required=True)
     sub.add_parser("triage",help="automatic triage: run N | watch | labels | state (fleet alerts triage --help)")
+    digest = sub.add_parser("digest", help="本项目登记的告警清单")
+    digest.add_argument("--project", default=".")
+    digest.add_argument("--changes", action="store_true", help="只显示自上次 --changes 以来的变化")
     overview = sub.add_parser("ls", help="只读列出未关告警、实质处理和认领状态")
     overview.add_argument("--recent-closed", action="store_true", help="也列出过去 24 小时内开单并关闭的告警")
     overview.add_argument("--forgotten-minutes", type=int, metavar="MIN", help="被遗忘阈值，默认 critical/outage 30 分钟，其他 120 分钟")
@@ -156,7 +159,10 @@ def main(argv=None):
     reopen=sub.add_parser("reopen");reopen.add_argument("id",type=int);reopen.add_argument("--evidence",required=True)
     a=p.parse_args(argv)
     try:
-        if a.action == "ls":
+        if a.action == "digest":
+            from alerts_project import digest
+            digest(a.project, a.changes)
+        elif a.action == "ls":
             if a.forgotten_minutes is not None and a.forgotten_minutes < 1:
                 overview.error("--forgotten-minutes 须为正整数")
             print_rows(list_rows(recent_closed=a.recent_closed, forgotten_minutes=a.forgotten_minutes), a.json)
@@ -229,7 +235,7 @@ def main(argv=None):
         print(e, file=sys.stderr)
         return e.returncode
     except (OSError,ValueError,KeyError,StopIteration,RuntimeError,subprocess.SubprocessError) as e:
-        reason = str(e) if isinstance(e, ValueError) and a.action == "close" else type(e).__name__
+        reason = str(e) if isinstance(e, ValueError) and a.action in ("close", "digest") else type(e).__name__
         print("alerts command failed:",reason,file=sys.stderr)
         return 1
     return 0
