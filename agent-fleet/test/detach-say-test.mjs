@@ -146,18 +146,20 @@ try {
   }
   const requests = () => readFileSync(env.TRACE,'utf8').slice(traceStart).trim().split('\n').filter(Boolean).map(JSON.parse);
   const method = parkedParent ? 'turn/start' : 'turn/steer';
-  await waitFor(() => requests().some(q => q.method === method && q.params.input[0].text.includes('父子回归问题')));
+  // 子单状态通知和答复也会引用问题。只有发给父单的求助带有回复命令。
+  const isAsk = q => q.params?.input?.[0]?.text.includes(`fleet say ${child.runId} `) && q.params.input[0].text.includes('父子回归问题');
+  await waitFor(() => requests().some(q => q.method === method && isAsk(q)));
   await checkFinished(parent, family);
   await checkFinished(child, family);
   const familyTrace = requests();
-  const delivery = familyTrace.find(q => q.method === method && q.params.input[0].text.includes('父子回归问题'));
+  const [delivery] = familyTrace.filter(isAsk);
+  assert.deepEqual(familyTrace.filter(isAsk).map(q => q.method), [method], '父单只接收一次求助');
   const question = delivery.params.input[0].text;
   assert(question.includes(child.runId) && question.includes('decision'),'上行问题保留子 runId 与 kind');
   assert(familyTrace.some(q => q.method === 'turn/start' && q.params.input[0].text.includes('答复：父模型答复')),'父模型 say 唤醒原子任务');
   if (parkedParent) {
     assert.equal(delivery.params.threadId,'thread-test');
     assert.equal(JSON.parse(readFileSync(join(scratch,`${parent.runId}.yield`),'utf8')).result.status,'ask');
-    assert(!familyTrace.some(q => q.method === 'turn/steer' && q.params.input[0].text.includes('父子回归问题')),'挂起父任务的 ask 通过新回合处理');
   }
   }
   // A terminal supervisor cannot leave a live park behind for a later run.
