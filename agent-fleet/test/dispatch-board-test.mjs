@@ -229,12 +229,15 @@ try {
   assert.equal(JSON.parse(laneResult.stdout).events[0].signals[0].id, 'new-ask');
 
   for (let i = 0; i < 5; i++) question('new-lane', 'burst-' + i);
+  put('notify', { line: 'later-line', status: 'done', finishedAt: iso() });
+  question('notify', 'terminal-question');
   const timed = await asyncCommand(['wait', '--line', 'later-line', '--timeout', '200ms']);
   assert.equal(JSON.parse(timed.stdout).event, 'timeout');
   const burst = await asyncCommand(['wait', '--line', 'later-line', '--interval', '1s', '--timeout', '5s']);
-  const batch = JSON.parse(burst.stdout).events;
-  assert.equal(batch.length, 1);
-  assert.deepEqual(batch[0].signals.map(s => s.id).sort(), Array.from({length: 5}, (_, i) => 'burst-' + i));
+  const burstEvents = JSON.parse(burst.stdout).events;
+  assert.deepEqual(burstEvents.map(e => e.event), ['pending', 'terminal']);
+  assert.equal(burstEvents[1].signals[0].id, 'terminal-question');
+  assert.deepEqual(burstEvents[0].signals.map(s => s.id).sort(), Array.from({length: 5}, (_, i) => 'burst-' + i));
   const replay = await asyncCommand(['wait', '--line', 'later-line', '--interval', '0', '--timeout', '200ms']);
   assert.deepEqual(JSON.parse(replay.stdout).events, []);
 

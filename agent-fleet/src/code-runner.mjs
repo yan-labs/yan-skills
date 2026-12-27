@@ -947,7 +947,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const recordRemaining = (state, missing) => {
     delete metadata.remainingItems;
     if (missing.length || !state.conclusion.startsWith('部分完成')) return;
-    const { items, permitted } = remainingWork(state, liveAuth().grants);
+    const live = liveAuth();
+    const { items, permitted } = remainingWork(state, live.grants, live.brief);
     if (items.length && !permitted.length) metadata.remainingItems = items.map(item => redactEvidence(item));
   };
   const persistentCloseout = state => {

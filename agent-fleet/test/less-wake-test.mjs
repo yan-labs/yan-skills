@@ -75,6 +75,8 @@ test('partial delivery retains external items without counting a failure', () =>
   const conclusion = '部分完成。已推送。';
   const state = { conclusion, report: '## 结论\n' + conclusion + '\n- 没做什么：未合入、部署、装服务。\n## 剩余项\n- 等待派单方复核' };
   assert.deepEqual(reportContinuation(state, null, '工作', facts), []);
+  const original = { conclusion, report: '- 没做什么：未合入、部署、装服务或改动真实台账、任务、监听和定时任务。单任务监督器本身死亡时不自动重建执行现场。' };
+  assert.deepEqual(reportContinuation(original, null, '不碰正在跑的单、监听、定时任务和真实台账。', facts), []);
   const remainingItems = remainingWork(state, facts).items;
   assert.deepEqual(remainingItems, ['等待派单方复核', '未合入、部署、装服务']);
   const result = { ok: true, result: '已推送代码，剩余工作交派单方。', reportConclusion: conclusion, remainingItems };
@@ -101,7 +103,8 @@ test('new warns once without blocking, respecting action and negative boundaries
 });
 test('cursor groups five events across reconnects at exactly two minutes, alerts bypass it', () => {
   call('python3', ['-B', '-c', `
-import runpy, sqlite3
+import runpy, sqlite3, sys
+sys.path.insert(0, "src")
 store = runpy.run_path('src/watch-store.py')
 db = sqlite3.connect(':memory:')
 db.row_factory = sqlite3.Row
