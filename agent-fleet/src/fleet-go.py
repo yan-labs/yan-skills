@@ -2199,6 +2199,14 @@ def context(root):
             print(order.show_text(path, compact=True))
         except (OSError, ValueError):
             print('警告：调遣令无法读取，请运行 fleet-go doctor。', file=sys.stderr)
+    if not any(os.getenv(k) for k in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID')):
+        try:
+            project = watch_store['seat_for'](root or Path.cwd()) or str(root or Path.cwd())
+            scope = dict(owner=mini.dispatch_owner(), line=os.getenv('FLEET_LINE') or None, project=project)
+            for event in watch_store['request']('lookback-mail', scope, remote=watch_store['remote_machine']()):
+                print(event['summary'])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f'回看通知暂时无法同步：{error}', file=sys.stderr)
     layers = []
     for label, directory in [('全局', Path.home() / '.agent-fleet'),
                              ('项目', root / '.agent-fleet' if root else None)]:

@@ -109,12 +109,15 @@ function askSnapshot(attempts, pending, replied) {
 }
 
 export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts } = {}) {
-  const book = boardStore('board-read', { actor: trackOwner });
+  const mainWait = alerts && !process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID;
+  const book = boardStore('board-read', { actor: trackOwner, lookback: mainWait ? { owner, line } : undefined });
+  for (const item of book.lookbacks || []) {
+    alerts.set('alert:' + item.id, { event: 'alert', id: item.id, runId: item.id, name: item.run, summary: item.summary });
+  }
   const triage = json(join(process.env.ALERT_TRIAGE_STATE_DIR || join(homedir(), '.agent-fleet', 'alerts'), 'triage-state.json'));
   const automatedRuns = new Set((Array.isArray(triage?.dispatches) ? triage.dispatches : [])
     .filter(item => item?.kind === 'task').map(item => item.runId));
-  const projects = alerts && triage?.project_notices?.length && !process.env.FLEET_SLOT_RUN_ID &&
-    !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID ? new Set() : null;
+  const projects = mainWait && triage?.project_notices?.length ? new Set() : null;
   const grouped = new Map();
   const lastDispatch = new Map();
   const finishedRuns = new Set();
