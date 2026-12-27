@@ -23,6 +23,7 @@ allowed-tools: Bash(fleet-go context*)
 ## 常用命令
 
 ```sh
+fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --dry-run
 fleet-go new fix-login --auth local --action 改代码 --goal "修登录报错" --write /path/to/repo/src --dry-run
 fleet wait --owner <会话> --follow
 fleet ls
@@ -30,4 +31,4 @@ fleet say <编号> "<答复>"
 fleet-go amend <名> "<新口径>" --say
 fleet close <编号> --accepted
 ```
-正式派单去掉 `--dry-run`；批量用 `--batch manifest.json`。按需读：[Codex 档位](references/codex-coding.md) · [告警分诊](references/alerts-triage.md) · [文案语气](references/copy-voice.md) · [Colab](references/colab-gpu.md)。
+正式派单去掉 `--dry-run`；只读单用 `--auth review --action 只读`，独立复核再加 `--for <原单>`；在跑的单改口径用 `fleet-go amend`，在原单上接着做；批量用 `--batch manifest.json`。按需读：[Codex 档位](references/codex-coding.md) · [告警分诊](references/alerts-triage.md) · [文案语气](references/copy-voice.md) · [Colab](references/colab-gpu.md)。
