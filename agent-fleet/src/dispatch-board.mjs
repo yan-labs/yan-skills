@@ -224,7 +224,7 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       lastActivityAt: iso(activity), lastAsk: last ? { id: last.ask.id, runId: last.runId, at: last.ask.at, replied: last.replied, closed: last.closed } : null,
       ...(progress && { lastProgress: { at: progress.at, text: clean(progress.text || '') } }),
       ...(book.listeners && !['auto', 'unknown'].includes(assigned) && !book.listeners.includes(assigned) &&
-        phaseState === 'awaiting-reply' && remaining.some(item => urgentAsk(item.ask.kind)) &&
+        now - lastSeen >= 180000 && phaseState === 'awaiting-reply' && remaining.some(item => urgentAsk(item.ask.kind)) &&
         { listenerMissing: true }),
       unanswered: phaseState === 'awaiting-reply' ? remaining.map(formatAsk) : [],
       asks: asks.filter(item => !item.expired && item.ask.kind !== 'progress').map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
