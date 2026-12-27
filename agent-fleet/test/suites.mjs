@@ -30,7 +30,7 @@ export const suites = {
     'security-unit-test.mjs', 'security-e2e-test.mjs',
   ],
   integration: [
-    'flow-test.py',
+    'flow-test.py', 'improve-test.py',
     'fleet-go-test.mjs', 'auth-regression-test.mjs', 'ambition-cli-test.mjs', 'brief-gate-test.mjs', 'progress-roots-test.mjs',
     'routing-test.py', 'review-record-test.py', 'worktree-adopt-test.py',
     'deploy-test-auth-test.mjs', 'order-test.mjs', 'dispatch-examples.mjs', 'redact-test.py',
