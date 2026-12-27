@@ -590,6 +590,10 @@ exec /bin/sh -c "$1"
   const firstQuestion = json(releaseQuestionArgs);
   assert.match(firstQuestion.warning, /主对话.*监听.*10 分钟/);
   const release = () => json(['ls', '--json', '--owner', 'desktop']).find(row => row.runId === 'release');
+  const quietFor = ms => db(`UPDATE dispatch_presence SET at=${Date.now() - ms} WHERE owner='desktop'`);
+  quietFor(120000);
+  assert.ok(!release().listenerMissing);
+  quietFor(180000);
   assert.equal(release().listenerMissing, true);
   db("INSERT INTO dispatch_listeners VALUES ('desktop',3,9999999999999)");
   const secondQuestion = json(releaseQuestionArgs);

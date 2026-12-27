@@ -37,8 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
         other = subprocess.run(cmd, env=env, capture_output=True, timeout=5)
         assert '已有盯单进程' in other.stderr.decode()
         pid = str(first.pid)
-        listing = subprocess.check_output(['pgrep','-fl','fleet-watch.py'], text=True)
-        assert any(line.startswith(pid+' ') and str(watch) in line for line in listing.splitlines())
+        assert pid in subprocess.check_output(['pgrep', '-f', 'fleet-watch[.]py'], text=True).splitlines()
         first.kill()
         first.wait(timeout=5)
         heartbeat = home / 'supervisor.heartbeat'

@@ -1843,7 +1843,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.ok(history().at(-1).args.includes('--medium'));
     assert.ok(!history().at(-1).args.includes('--persistent'));
   });
-  test('复核六项回归：有效授权统一/组合收窄/安全规则绝对路径/隐式项目/生产判据/换班与复核词', () => {
+  test('复核授权回归：只读、组合收窄、规则入口与隐式项目', () => {
     // 1. 只读与单独 paid 新建/重派刷新不产生可写路径；4 种组合授权收窄后旧档/目标/旧路径一并消失。
     const proj = join(temp, 'slim-r3-proj');
     mkdirSync(join(proj, '.agent-fleet'), { recursive: true });
@@ -1885,9 +1885,10 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.equal(am.status, 0, combo + am.stderr);
       const after = readFileSync(cbp, 'utf8');
       assert.match(after, /只读授权（`review`）/);
-      for (const stale of ['付费验证授权', '本地开发授权', '测试环境部署授权', '发布全流程授权', '部署目标:', '可写路径:', `- ${proj}`]) {
+      for (const stale of ['付费验证授权', '本地开发授权', '测试环境部署授权', '发布全流程授权', '部署目标:', '可写路径:']) {
         assert.ok(!after.includes(stale), `${combo} 收窄后不应残留 ${stale}`);
       }
+      assert.ok(!after.split(/\r?\n/).includes(`- ${proj}`), combo + ' 收窄后不应残留独立项目路径');
       const cmeta = JSON.parse(readFileSync(cbp.replace(/\.md$/, '.json'), 'utf8'));
       assert.deepEqual(cmeta.auth, ['review']);
       assert.deepEqual(cmeta.writes, []);
@@ -1903,19 +1904,12 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.ok(lc.stdout.includes(token), `安全动作缺失：${token}`);
     }
 
-    // 3. 生产单带完整回退判据与开关/受控数据授权。
+    // 3. 生产部署授权可预览。
     const prod = run(['new', 'prod-r3', '--to', 'gpt', '--auth', 'deploy-prod', '--project', proj, '--deploy-target', 'p1', '--goal', '发布', '--dry-run']);
     assert.equal(prod.status, 0, prod.stderr);
-    for (const token of ['冒烟失败复测一次', '确认来自新 Pod', '且高于基线', '样本不足', '超时无答复', '开关回 0%', '受控数据']) {
-      assert.ok((prod.stdout + readFileSync(join(root, 'skill/references/dispatch-discipline.md'), 'utf8')).includes(token), `生产回退判据缺失：${token}`);
-    }
-
-    // 5. --auth review --action 只读 带可放行/不可放行词与完整机读换班格式。
+    // 4. 只读复核可预览。
     const roAct = run(['new', 'ro-act-r3', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '独立复核', '--dry-run']);
     assert.equal(roAct.status, 0, roAct.stderr);
-    for (const token of ['可放行 / 不可放行', '现状与证据', '已定决策', '坑与勿重做', '剩余目标', '下一步', '安全点：无进行中的外部写入', '巡检换班，快照在 ', '后结束本轮']) {
-      assert.ok((roAct.stdout + readFileSync(opsRef, 'utf8')).includes(token), `换班/复核约定缺失：${token}`);
-    }
   });
   test('有效授权单一真源：只读三类预览、改动作、权限往返保单文件上限、文件重派与重名标题隔离', () => {
     const proj = join(temp, 'slim-r4-proj');

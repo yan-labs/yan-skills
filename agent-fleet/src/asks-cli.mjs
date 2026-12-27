@@ -1,3 +1,4 @@
+import { mainCommand } from './standby.mjs';
 // Keep queries on the read-only fast path, without loading the executor.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ import { runsDir } from './progress.mjs';
 import { dirname } from 'node:path';
 import { backfillLines, json as readJson, lineName } from './run-line.mjs';
 
-export function asksCli(args) {
+export async function asksCli(args) {
   if (args[0] === 'close') {
     const [, run, ask, flag, reason, ...remaining] = args;
     if (![run, ask].every(value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) ||
@@ -25,9 +26,9 @@ export function asksCli(args) {
     if (!state?.detach || state.runId !== run) throw new Error('找不到这个完整运行编号。');
     const task = state.taskId || run;
     const row = dispatchBoard().find(item => item.id === task);
-    console.log(JSON.stringify(boardStore('board-close-ask', { actor: taskOwner(), task,
+    console.log(JSON.stringify(await mainCommand(state, () => boardStore('board-close-ask', { actor: taskOwner(), task,
       initial_owner: row?.initialOwner || recordedOwner(state) || 'unknown', root: dirname(path),
-      run, ask, reason: redactEvidence(reason).trim() })));
+      run, ask, reason: redactEvidence(reason).trim() }), ask)));
     return;
   }
   let line;
@@ -88,7 +89,7 @@ export function asksCli(args) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     loadRuntimeEnv(fileURLToPath(new URL('../', import.meta.url)), homedir());
-    asksCli(process.argv.slice(2));
+    await asksCli(process.argv.slice(2));
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

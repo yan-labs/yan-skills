@@ -1,3 +1,4 @@
+import { mainCommand } from './standby.mjs';
 import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
@@ -157,7 +158,8 @@ export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = fa
   return rec.runId;
 }
 
-export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null, explicitRoute = undefined, requestedRoute = null, rerouteReason = null }) {
+export const launchDetached = (cli, args, options) => mainCommand({ ...options, launch:true }, () => launchUnderLease(cli, args, options));
+async function launchUnderLease(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null, explicitRoute = undefined, requestedRoute = null, rerouteReason = null }) {
   const launcherParent = process.ppid;
   const claudeTool = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
   mkdirSync(runsDir(), { recursive: true });
@@ -203,6 +205,8 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   try {
     const superviseEnv = queueChildEnv();
     delete superviseEnv.FLEET_LAUNCH_META_PATH;
+    delete superviseEnv.FLEET_EPOCH;
+    delete superviseEnv.FLEET_STANDBY_JOB;
     child = spawn(process.execPath, [cli, '__supervise', runId], {
       detached: true, stdio: ['ignore', fd, fd, 'ipc'], env: superviseEnv,
     });
@@ -543,7 +547,13 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       appendFileSync(rec.logPath, queueEvent('queued'));
       acknowledge();
       // 仅对未点名（自动选人）的排队单检查改道；点名执行者或模型的单留在原队列等待，绝不改派。
-      for (let attempt = 0, nextCheck = 0; !stopping; attempt++) {
+      // Back off only while the queue stalls. Otherwise each FIFO handoff can cost another four seconds.
+      let attempt = 0, ahead;
+      const onWait = count => {
+        if (count < ahead) attempt = 0;
+        ahead = count;
+      };
+      for (let nextCheck = 0; !stopping;) {
         if (rec.explicitRoute === false && !rec.triageAuto && !rec.resumedFrom && !rec.autoFallbackFrom && !rec.overflowFrom && !payload.args.includes('--resume-session') && Date.now() >= nextCheck) {
           nextCheck = Date.now() + REROUTE_CHECK_MS;
           const decision = decideReroute(rec.runId);
@@ -558,9 +568,9 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
             if (stopping) break;
           } else if (rec.queueBlocked) { delete rec.queueBlocked; beat(); }
         }
-        await new Promise(r => setTimeout(r, slotRetryDelay(attempt)));
+        await new Promise(r => setTimeout(r, slotRetryDelay(attempt++)));
         if (!stillOwnsRun()) break;
-        if (!stopping && await acquireSlot(rec.runId)) break;
+        if (!stopping && await acquireSlot(rec.runId, onWait)) break;
       }
     }
     if (!stillOwnsRun()) return;
