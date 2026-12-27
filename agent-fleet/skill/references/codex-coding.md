@@ -1,24 +1,21 @@
-# Codex 派单与复核
+# Codex CLI 档位与复核提示词
 
-先按[派单入口](../SKILL.md#codex-app-原生派单)选择渠道。下表、档位、调遣令与启动配置仅适用于 Fleet CLI 启动的 Codex。App 原生复核可直接使用文末提示词。
+先看 [Codex App 原生派单](codex-app.md) 确定走原生还是 CLI。下表仅管 Fleet CLI 档位参数；分工见 `~/.agent-fleet/README.md`「派单分工」，调遣令见 `~/.agent-fleet/dispatch-order.md`。
 
-| 任务 | 参数 |
+## CLI 参数映射
+
+| 参数组合 / 场景 | CLI 档位与推理强度 |
 |---|---|
-| 常规执行 | `--to gpt` 默认用 Terra、`high`。可用 `--terra` 显式选档 |
-| 正式 Codex 复核 | `--review`、`--for` 或 `--type review` 默认用 Sol、`medium` |
-| 复杂执行 | L3/L4、`--type debug/incident/troubleshoot` 和数据库灰度、删档、编辑器对齐、断线重连场景默认用 Sol、`high` |
-| 架构与方案设计 | 手动用 `--astra` |
-| 有自动验收终点和时间预算的长单 | Astra `--persistent`，Fleet 最多追加一次收口检查 |
+| `--to gpt`（常规，可显式 `--terra`） | Terra，`high` |
+| 加 `--review`、`--for <原单>` 或 `--type review` | Sol，`medium` |
+| L3/L4、`--type debug/incident/troubleshoot` 及数据库灰度、删档、编辑器对齐、断线重连 | Sol，`high` |
+| 架构与方案 | 显式 `--astra` |
+| 带自动验收终点与时间预算的长单 | `--astra --persistent`（最多追加一次收口检查） |
 
-`--terra`、`--sol` 和 `--astra` 互斥。`--low`、`--medium`、`--high` 和 `--xhigh` 可覆盖默认推理强度，`FLEET_CODEX_EFFORT` 可设全局默认。`fleet-go relaunch` 保留旧单模型档位。常规走 app-server，失败退 exec，`--fast` 仅在显式启用时生效。
-
-调遣令见 `~/.agent-fleet/dispatch-order.md`。Terra 与 Sol、Astra 共用 Codex 在途上限。Terra 与 Sol 共用 Codex 调遣令，Astra 仍受现有 Astra 条目约束。
-
-点名 Codex（`--to gpt` / `--terra` / `--sol` / `--astra`）时严格按点名档位执行，不自动改派其他档位或执行者。停用通道直接报错退出（除非显式 `--override-order` 强派原通道）；满并发或额度不足时留在原队列等待或报错；首请求遇到模型不可用、容量、额度故障或 `codexErrorInfo` 结构化安全拦截时，一律保留原失败终态并向派单会话上报结构化错误码，由派单方决定是否显式换档重派。
-
-Fleet 启动的 Codex 默认关闭个人记忆注入和回写。明确需要沿用个人记忆的单可设 `FLEET_CODEX_MEMORIES=1`，由 Codex 本机配置决定是否启用。
-
-交付验收回执见 [正文四块](dispatch-discipline.md#正文四块)。有视觉产物时，用项目验收工具查看桌面端和移动端关键状态的截图，检查布局、空态和交互，修后复看。
+- `--terra`、`--sol`、`--astra` 互斥；`--low`/`--medium`/`--high`/`--xhigh` 改强度（全局用 `FLEET_CODEX_EFFORT`）；`--fast` 仅显式生效；`fleet-go relaunch` 保留原档位。
+- 显式点名严格按点名跑，不自动换档（见 [SKILL.md](../SKILL.md)）；首请求不可用、额度满或安全拦截，原样保留终态并上报。
+- 默认关闭个人记忆读写，防跨单串味；需要时设 `FLEET_CODEX_MEMORIES=1`。
+- 交单格式见 [执行手册](operations.md#交单报告格式)。有视觉产物时，用项目验收工具查桌面端和移动端关键状态截图（布局、空态、交互），修后复看。
 
 ## 可直接使用的 review 提示词
 
