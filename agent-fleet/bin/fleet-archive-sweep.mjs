@@ -6,13 +6,14 @@ import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { codexSessionOverrides } from '../src/codex-headless.mjs';
+import { executorEnv } from '../src/env.mjs';
+import { codexCommandEnvironment, codexSessionOverrides } from '../src/codex-headless.mjs';
 import { collectStatus } from '../src/control.mjs';
 import { redactEvidence } from '../src/brief.mjs';
 
 export async function connect() {
   const child = spawn(process.env.FLEET_CODEX_BIN || 'codex', ['app-server', '--stdio', ...codexSessionOverrides()], {
-    stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, NODE_USE_ENV_PROXY: '1' },
+    stdio: ['pipe', 'pipe', 'ignore'], env: codexCommandEnvironment().env,
   });
   const pending = new Map();
   let counter = 0, closed;
@@ -173,7 +174,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   if (locked) await main();
   else {
     const helper = fileURLToPath(new URL('../src/host-lock.py', import.meta.url));
-    const guard = spawn('python3', [helper, 'archive', process.execPath, ...process.argv.slice(1)], { stdio: 'inherit' });
+    const guard = spawn('python3', [helper, 'archive', process.execPath, ...process.argv.slice(1)], { stdio: 'inherit', env: executorEnv() });
     process.exitCode = await new Promise(resolve => {
       guard.once('error', error => { console.error(error.message); resolve(1); });
       guard.once('close', code => resolve(code ?? 1));

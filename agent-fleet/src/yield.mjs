@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { publishDispatchEvent } from './dispatch-notice.mjs';
 import { duration } from './duration.mjs';
 export { duration } from './duration.mjs';
@@ -414,7 +415,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     save(path, { at });
     try {
       return await observeDeployment(deploymentSpec(value), async (cmd, args) => {
-        const { stdout } = await promisify(execFile)(cmd, args, { cwd, timeout: 30_000, signal });
+        const { stdout } = await promisify(execFile)(cmd, args, { cwd, timeout: 30_000, signal, env: executorEnv() });
         return JSON.parse(stdout);
       });
     } catch (error) {
@@ -513,7 +514,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     save(path, { at: Date.now() });
     const logPath = pathFor(id, key + '.log');
     try {
-      const output = await promisify(execFile)('/bin/sh', ['-c', value], { cwd, timeout: 30000, signal });
+      const output = await promisify(execFile)('/bin/sh', ['-c', value], { cwd, timeout: 30000, signal, env: executorEnv() });
       writeFileSync(logPath, redactEvidence(output.stdout + output.stderr), { mode: 0o600 });
       return { status: 'done', logPath };
     } catch (error) {
@@ -1151,7 +1152,7 @@ export function startBackground(command, cwd = process.cwd(), { readyFd = false,
     child = spawn(process.execPath, [fileURLToPath(import.meta.url), readyFd ? '--job-ready' : '--job', id, cwd, ...command], {
       detached: true,
       stdio: ['ignore', fd, fd],
-      env: { ...process.env, FLEET_JOB_PARENT_RUN_ID: ownerRunId || '', FLEET_JOB_COMMAND: commandSummary },
+      env: { ...executorEnv(), FLEET_JOB_PARENT_RUN_ID: ownerRunId || '', FLEET_JOB_COMMAND: commandSummary },
     });
   } finally {
     closeSync(fd);
