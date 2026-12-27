@@ -51,14 +51,39 @@ for (const key of keys) delete process.env[key];
 writeFileSync(envPath, keys.map(key => key + '=fixture').join('\n'));
 loadRuntimeEnv(pkg, home);
 assert.ok(keys.every(key => Object.hasOwn(process.env, key)));
+// Pulse can be inherited without ever appearing in Fleet's .env.
+process.env.PULSE_KEY = 'fixture';
+process.env.ZDOTDIR = home;
+process.env.UV_CACHE_DIR = join(home, '.cache/uv');
+mkdirSync(join(home, 'bin/wt-shims'), {recursive: true});
+writeFileSync(join(home, 'bin/wt-shims/gh'), '#!/bin/sh\nexit 0\n', {mode: 0o755});
+writeFileSync(join(home, '.zshenv'), 'export GEMINI_API_KEY=fixture PULSE_KEY=fixture\n');
 const probe = join(root, 'codex.cjs');
 writeFileSync(probe, `#!${process.execPath}
 const keys = ${JSON.stringify(keys)};
 const check = () => keys.map(key => Object.hasOwn(process.env, key));
 const child = require('node:child_process').execFileSync(process.execPath, ['-e',
   'const keys=' + JSON.stringify(keys) + '; console.log(JSON.stringify((' + check + ')()))']);
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+assert.ok(!('PULSE_KEY' in process.env));
+assert.ok(process.argv.includes('shell_environment_policy.set.ZDOTDIR=' + JSON.stringify(process.env.ZDOTDIR)));
+const shells = [['bash', '-lc']];
+if (require('node:fs').existsSync('/bin/zsh')) shells.push(['zsh', '-c'], ['zsh', '-lc']);
+for (const [shell, mode] of shells) {
+  const command = shell === 'zsh'
+    ? 'test "$(command -v gh)" = "$HOME/bin/wt-shims/gh" && node'
+    : JSON.stringify(process.execPath);
+  execFileSync(shell, [mode, command + ' ' + JSON.stringify(__dirname + '/shell.cjs')]);
+}
 require('node:fs').writeFileSync(__dirname + '/presence.json', JSON.stringify([check(), JSON.parse(child)]));
 `, { mode: 0o755 });
+writeFileSync(join(root, 'shell.cjs'), `
+const absent = () => !('GEMINI_API_KEY' in process.env || 'PULSE_KEY' in process.env);
+require('node:assert/strict').ok(absent());
+require('node:assert/strict').equal(process.env.UV_CACHE_DIR, process.env.HOME + '/.cache/uv');
+require('node:child_process').execFileSync(process.execPath, ['-e', 'if (!(' + absent + ')()) process.exit(1)']);
+`);
 const { runCode, launchArchiveSweep } = await import('../src/code-runner.mjs');
 await runCode({ prompt: 'local probe', cwd: root, codexBin: probe, noContinue: true });
 const presence = JSON.parse(readFileSync(join(root, 'presence.json')));
