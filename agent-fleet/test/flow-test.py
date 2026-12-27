@@ -844,6 +844,133 @@ class SharedSlot(unittest.TestCase):
                 proc.terminate()
                 proc.communicate(timeout=5)
 
+    def test_shared_slot_deadline_review_phase_no_false_miss(self):
+        # 默认需复核的带 deadline 任务按期完工进入只读复核（check1/check2）时不误报「排不下」。
+        self.at('2026-12-28T01:45:00+08:00')
+        beta = self.item('beta', resource='oversea-builder', until='at:2026-12-27T22:14:00+08:00',
+                         minutes=60, deadline='2026-12-28T03:30:00+08:00')
+        plain = self.item('plain', minutes=60, deadline='2026-12-28T03:30:00+08:00')
+        self.load(beta, plain)
+        self.go('on', '--slots', '3')
+
+        self.go('tick')
+        self.assertCountEqual(self.names(), ['beta', 'plain'])
+        self.assertEqual(self.wait_owner(), [])
+
+        # 02:45：两件均按期完工（距 03:30 尚余 45 分钟），进入只读首审 check1，均不得误报排不下。
+        self.at('2026-12-28T02:45:00+08:00')
+        self.finish('beta')
+        self.finish('plain')
+        self.go('tick')
+        self.assertCountEqual(self.names()[2:], ['beta-check1', 'plain-check1'])
+        notices = [e['summary'] for e in self.wait_owner()]
+        self.assertFalse([s for s in notices if '排不下' in s], notices)
+
+        # 若 beta-check1 不可放行，在尚余窗口内返修（01:50->02:50 模拟）或返修完工进 check2 同样不误报。
+        self.at('2026-12-28T02:00:00+08:00')
+        self.finish('beta-check1')
+        self.go('tick')
+        self.assertIn('beta-fix', self.names())
+        self.at('2026-12-28T02:50:00+08:00')
+        self.finish('beta-fix')
+        self.go('tick')
+        self.assertIn('beta-check2', self.names())
+        notices = [e['summary'] for e in self.wait_owner()]
+        self.assertFalse([s for s in notices if '排不下' in s], notices)
+
+    def test_shared_slot_dual_deadline_uses_margin_and_blocks_urgent(self):
+        # 场景 A：22:00 时 beta（at:22:14, 60m, 截止 23:30，有 16m 余量）+ gamma（就绪, 30m, 截止 23:40）。
+        # 应先跑 gamma（22:00..22:30）再跑 beta（22:30..23:30），0 条排不下告警。
+        self.at('2026-12-27T22:00:00+08:00')
+        beta = self.item('beta', resource='oversea-builder', until='at:2026-12-27T22:14:00+08:00',
+                         minutes=60, deadline='2026-12-27T23:30:00+08:00', exempt='文案')
+        gamma = self.item('gamma', resource='oversea-builder',
+                          minutes=30, deadline='2026-12-27T23:40:00+08:00', exempt='文案')
+        self.load(beta, gamma)
+        self.go('on', '--slots', '3')
+
+        self.go('tick')
+        self.assertEqual(self.names(), ['gamma'])
+        notices = [e['summary'] for e in self.wait_owner()]
+        self.assertFalse([s for s in notices if '排不下' in s], notices)
+
+        self.at('2026-12-27T22:30:00+08:00')
+        self.finish('gamma')
+        self.go('tick')
+        self.assertEqual(self.names(), ['gamma', 'beta'])
+        self.assertEqual(self.started_at('beta'), iso_ts('2026-12-27T22:30:00+08:00'))
+        self.at('2026-12-27T23:30:00+08:00')
+        self.finish('beta')
+        self.go('tick')
+        notices = [e['summary'] for e in self.wait_owner()]
+        self.assertFalse([s for s in notices if '排不下' in s], notices)
+
+        # 场景 B：同场景再加 15m 紧急无截止 alpha，alpha 必须让位，不挤爆 gamma/beta 截止时间。
+        self.at('2026-12-27T22:00:00+08:00')
+        alpha2 = self.item('alpha2', resource='oversea-builder', urgent=True, minutes=15, exempt='文案')
+        beta2 = self.item('beta2', resource='oversea-builder', until='at:2026-12-27T22:14:00+08:00',
+                          minutes=60, deadline='2026-12-27T23:30:00+08:00', exempt='文案')
+        gamma2 = self.item('gamma2', resource='oversea-builder',
+                           minutes=30, deadline='2026-12-27T23:40:00+08:00', exempt='文案')
+        self.load(alpha2, beta2, gamma2)
+
+        self.go('tick')
+        self.assertEqual(self.names()[-1], 'gamma2')
+        notices = [e['summary'] for e in self.wait_owner()]
+        self.assertFalse([s for s in notices if '排不下' in s], notices)
+        self.assertTrue([s for s in notices if '让位' in s], notices)
+
+        self.at('2026-12-27T22:30:00+08:00')
+        self.finish('gamma2')
+        self.go('tick')
+        self.assertEqual(self.names()[-1], 'beta2')
+        notices = [e['summary'] for e in self.wait_owner()]
+        self.assertFalse([s for s in notices if '排不下' in s], notices)
+
+        self.at('2026-12-27T23:30:00+08:00')
+        self.finish('beta2')
+        self.go('tick')
+        self.assertEqual(self.names()[-1], 'alpha2')
+
+    def test_shared_slot_occupied_prerequisite_attribution(self):
+        # 占用期间因自身前置（job:）未满足而超期，应报真实前置条件而非错归因给占用者；
+        # 若占用者本身就是前置祖先且失联，仍优先报失联占用者。
+        self.at('2026-12-28T02:00:00+08:00')
+        occ = self.item('occ', resource='oversea-builder', exempt='文案')
+        waiter = self.item('waiter', resource='oversea-builder', until='job:prep',
+                           minutes=60, deadline='2026-12-28T03:30:00+08:00', exempt='文案')
+        self.load(occ, waiter)
+        self.go('on', '--slots', '3')
+
+        self.go('tick')
+        self.assertEqual(self.names(), ['occ'])
+        self.assertEqual(self.wait_owner(), [])
+
+        # 02:35：occ 正常运行中，waiter 卡在 job:prep，须指明「等后台任务成功 prep」而非「被 occ 占用」。
+        self.at('2026-12-28T02:35:00+08:00')
+        self.go('tick')
+        notices = [e['summary'] for e in self.wait_owner()]
+        waiter_miss = [s for s in notices if 'waiter' in s and '排不下' in s]
+        self.assertEqual(len(waiter_miss), 1, notices)
+        self.assertIn('等后台任务成功 prep', waiter_miss[0])
+        self.assertNotIn('被 occ 占用', waiter_miss[0])
+
+        # 再测失联祖先场景：occ2 失联，after='occ2' 的 child2 报「被失联占用者 occ2 挡住」。
+        self.at('2026-12-28T02:00:00+08:00')
+        occ2 = self.item('occ2', resource='other-box', exempt='文案')
+        child2 = self.item('child2', resource='other-box', after='occ2',
+                           minutes=60, deadline='2026-12-28T03:30:00+08:00', exempt='文案')
+        self.load(occ2, child2)
+        self.go('tick')
+        self.assertEqual(self.names()[-1], 'occ2')
+        self.finish('occ2', status='abnormal', verdict='fail')
+        self.at('2026-12-28T02:35:00+08:00')
+        self.go('tick')
+        notices = [e['summary'] for e in self.wait_owner()]
+        child2_miss = [s for s in notices if 'child2' in s and '排不下' in s]
+        self.assertEqual(len(child2_miss), 1, notices)
+        self.assertIn('失联占用者 occ2', child2_miss[0])
+
 
 if __name__ == '__main__':
     unittest.main()

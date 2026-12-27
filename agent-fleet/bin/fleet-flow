@@ -388,7 +388,7 @@ def ancestors_of(line, name, line_tasks):
     return ancestors, blocked
 
 
-def schedule_deadlines(items, start_at):
+def _edd_schedule(items, start_at):
     rem = sorted(items, key=lambda x: (x['d'], x['r']))
     cur, ok, missed = start_at, [], []
     while rem:
@@ -412,6 +412,48 @@ def schedule_deadlines(items, start_at):
     return ok, missed
 
 
+def schedule_deadlines(items, start_at):
+    rem = sorted(items, key=lambda x: (x['d'], x['r']))
+    cur, ok, missed = start_at, [], []
+    while rem:
+        first = rem[0]
+        pick = first
+        if first['r'] > cur:
+            for cand in rem[1:]:
+                p = cand['dur'] or 0.0
+                if cand['r'] <= cur and cur + p <= first['r']:
+                    pick = cand
+                    break
+            else:
+                _, base_miss = _edd_schedule(rem, cur)
+                if base_miss:
+                    best_miss = len(base_miss)
+                    for cand in rem[1:]:
+                        if cand['r'] > cur:
+                            continue
+                        p = cand['dur']
+                        cand_fits = (cur + p <= cand['d']) if p is not None else (cur < cand['d'])
+                        if not cand_fits:
+                            continue
+                        rest = [x for x in rem if x is not cand]
+                        _, alt_miss = _edd_schedule(rest, cur + (p or 0.0))
+                        if len(alt_miss) < best_miss:
+                            best_miss = len(alt_miss)
+                            pick = cand
+                            if best_miss == 0:
+                                break
+        rem.remove(pick)
+        begin = max(cur, pick['r'])
+        p = pick['dur']
+        fits = (begin + p <= pick['d']) if p is not None else (begin < pick['d'])
+        if fits:
+            cur = begin + (p or 0.0)
+            ok.append(pick)
+        else:
+            missed.append(pick)
+    return ok, missed
+
+
 def plan_resource(res, pool, occ, now):
     deadlines = [x for x in pool if x['d'] is not None]
     missed, yielded, wake = {}, {}, []
@@ -422,7 +464,9 @@ def plan_resource(res, pool, occ, now):
             begin, p = max(now, x['r']), x['dur']
             fits = (begin + p <= x['d']) if p is not None else (begin < x['d'])
             if not fits:
-                if x['r'] > now and x['cond']:
+                if occ_state == 'lost' and (occ_task['line'], occ_name) in x['ancestors']:
+                    missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被失联占用者 {occ_name} 挡住共用资源 {res}"
+                elif x['cond']:
                     missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被 {x['cond']} 挡住"
                 elif occ_state == 'lost':
                     missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被失联占用者 {occ_name} 挡住共用资源 {res}"
@@ -685,7 +729,7 @@ def tick(db, line, view=None, multi_line=False, dispatch=True):
                     notify_once(t, f"yield:{blocker['key'][0]}:{blocker['key'][1]}:{blocker['d_raw']}", yield_msg)
             elif res_plan['winner'] and res_plan['winner']['key'] != key:
                 reason = f"等共用资源 {res}（{res_plan['winner']['name']} 优先）"
-        if not view and not res and p.get('deadline') and not t.get('stop'):
+        if not view and t['phase'] == 0 and not p.get('resource') and p.get('deadline') and not t.get('stop'):
             r_at = stamp(p['until'][3:]) if p.get('until', '').startswith('at:') else now
             begin = max(now, r_at)
             dur = float(p['minutes']) * 60.0 if p.get('minutes') is not None else None
