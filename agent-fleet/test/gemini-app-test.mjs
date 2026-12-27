@@ -81,7 +81,7 @@ try {
   process.env.FLEET_DETACHED_RUN_ID = runId;
   writeFileSync(join(root, runId + '.json'), JSON.stringify({
     detach: true, runId, taskId: 'carbon-task', cwd: root, model,
-    status: 'running', pid: process.pid, command: processCommand(process.pid),
+    status: 'running', pid: process.pid, childPid: process.pid, command: processCommand(process.pid),
   }));
   const receipts = [];
   process.send = msg => receipts.push(msg.desktopReceipt);
@@ -119,7 +119,7 @@ try {
   process.env.FLEET_DETACHED_RUN_ID = failedRun;
   writeFileSync(join(root, failedRun + '.json'), JSON.stringify({
     detach: true, runId: failedRun, taskId: 'failed-carbon', cwd: root, model,
-    status: 'running', pid: process.pid, command: processCommand(process.pid),
+    status: 'running', pid: process.pid, childPid: process.pid, command: processCommand(process.pid),
   }));
   const partial = join(root, 'partial.md');
   calls.length = receipts.length = 0;
@@ -217,7 +217,7 @@ else:
   assert.throws(() => prepareDesktopSnapshot(retryFlags, parent));
   assert.equal(readFileSync(join(outside, 'README.md'), 'utf8'), 'later');
   const current = { model, runId: 'retry-app-run', name: 'retry-app', actions: ['只读'], status: 'running', detach: true,
-    pid: process.pid, command: processCommand(process.pid), reportPath: meta.report };
+    pid: process.pid, childPid: process.pid, command: processCommand(process.pid), reportPath: meta.report };
   process.env.FLEET_DETACHED_RUN_ID = current.runId;
   const save = () => writeFileSync(join(root, current.runId + '.json'), JSON.stringify(current));
   save();

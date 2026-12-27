@@ -112,7 +112,11 @@ async function runFile(file, temp) {
   const start = performance.now();
   // Reuse compiled modules across the many short-lived CLIs, never across runs.
   const env = { ...process.env, TMPDIR: temp, NODE_COMPILE_CACHE: join(temp, 'node-cache'),
-    PYTHONPYCACHEPREFIX: join(temp, 'py-cache') };
+    PYTHONPYCACHEPREFIX: join(temp, 'py-cache'), NODE_NO_WARNINGS: '1',
+    PATH: resolve('bin') + ':' + process.env.PATH, GIT_CONFIG_COUNT: '3',
+    GIT_CONFIG_KEY_0: 'init.defaultBranch', GIT_CONFIG_VALUE_0: 'main',
+    GIT_CONFIG_KEY_1: 'user.name', GIT_CONFIG_VALUE_1: 'Test',
+    GIT_CONFIG_KEY_2: 'user.email', GIT_CONFIG_VALUE_2: 'test@example.invalid' };
   if (file === contention) env.FLEET_CONTENTION_SECONDS = '30';
   const child = spawn(process.execPath, ['test/assert-helper.mjs', '--isolated', ...command(file)], {
     env, stdio: ['ignore', 'pipe', 'pipe'],
@@ -137,7 +141,7 @@ async function runFile(file, temp) {
 // Longest suites start first. A worker pulls its next file as soon as it is free.
 const long = ['fleet-go-test.mjs', 'code-continue-test.mjs', 'codex-steer-test.mjs',
   ...detachParts.map(part => 'detach-test.mjs#' + part),
-  'worktree-test.py', 'security-e2e-test.mjs', 'brief-gate-test.mjs', 'ambition-cli-test.mjs',
+  'security-e2e-test.mjs', 'brief-gate-test.mjs', 'ambition-cli-test.mjs',
   'openai-park-test.mjs', 'child-park-test.mjs', 'agy-default-parallel-test.mjs',
   'agy-park-test.mjs', 'resume-robust-test.mjs', 'review-record-test.py',
   'control-unit-test.mjs', 'detach-say-test.mjs', 'watch-durable-test.py'];
@@ -154,7 +158,8 @@ export function schedule(files) {
 export async function run(tasks, jobs, execute = runFile) {
   // The wake test measures a real 2s deadline. Keep it apart from both the
   // nested launch burst and the 20-client contention test.
-  const serial = ['park-job-wake-test.mjs', contention];
+  const serial = ['park-job-wake-test.mjs', contention, 'worktree-test.py',
+    'status-scale-test.mjs', 'disabled-route-failover-test.mjs', 'neon-concurrency-cap-test.mjs'];
   const pending = tasks.filter(task => !serial.includes(task));
   const failed = [];
   const temp = mkdtempSync(join(os.tmpdir(), 'ft-'));

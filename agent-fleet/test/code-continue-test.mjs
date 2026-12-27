@@ -10,7 +10,12 @@ import { readPidRecord } from '../src/pid.mjs';
 import { appendInbox } from '../src/inbox.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { acceptanceResult } from '../src/verdict.mjs';
-import { runCode } from '../src/code-runner.mjs';
+import { runCode as execute } from '../src/code-runner.mjs';
+function runCode(options) {
+  const runId = process.env.FLEET_DETACHED_RUN_ID;
+  if (runId) writeFileSync(join(scratch, runId + '.json'), JSON.stringify({ runId, detach: true, status: 'running', childPid: process.pid }));
+  return execute(options).finally(() => { if (runId) rmSync(join(scratch, runId + ".json"), { force: true }); });
+}
 import { CONTINUE_PROMPT, readContinuationState, continuationProgress, continuationRules, reportContinuation, unmetBriefCriteria, completedStageIndices, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, observationId } from '../src/code-continue.mjs';
 import { buildBrief, formatBriefHuman, redactEvidence } from '../src/brief.mjs';
 import { splitShortArgs } from '../src/shortcuts.mjs';

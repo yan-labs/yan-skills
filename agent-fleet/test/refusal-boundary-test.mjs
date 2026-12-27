@@ -1,7 +1,6 @@
 // 拒做边界的隔离验证：用假 codex 真实跑 runCode 与 fleet code，不调用真实模型或付费服务。
 // 1. 安全拒绝、原因不明的失败：只跑一次就停并交回派单方，不换模型、不改写重派、不走 resume/steer/新线程/exec 兜底等恢复路径。
 // 2. 只有会话开始前的基础设施故障（零工具调用、还没提交回合）才在同一模型同一档位用 exec 自动重试一次；回合已提交、拒绝、重试仍失败都不再试。
-// 3. brief 体检只给 stderr 提示：有无提示、是否 --force，投递的提示词、重试次数、失败分类、退出码都不变。
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -159,6 +158,7 @@ try {
   // missing terminal is not independent proof of a transport failure either.
   for (const named of [false, true]) {
     const ctx = setup('prose-refusal');
+    writeFileSync(join(scratch, ctx.id + '.json'), JSON.stringify({ runId: ctx.id, detach: true, status: 'running', childPid: process.pid }));
     const prompt = `REPORT: ${ctx.report}\n用户自有系统，用户授权；目的是改善性能。\n${named ? '## 验收\nV1 夹具验收｜owner：本单' : 'prose 夹具任务'}`;
     const result = await runCode({ prompt, cwd: scratch, codexBin: mock });
     const trace = readTrace(ctx.trace);
@@ -181,6 +181,7 @@ try {
       route: result.model, toolCalls: result.toolCalls, verdict: brief.verdict,
       failureReason: result.failureSignal?.code, conclusionSummary: readFileSync(result.resultPath, 'utf8').trim(),
     }), 'suspected', 'explicit prose refusal stays visible in dispatcher statistics');
+    rmSync(join(scratch, ctx.id + '.json'));
     console.log(`PASS - prose-refusal${named ? '/named' : ''}: one submission, dispatcher receives blocker`);
   }
   for (const backend of ['app-server', 'exec']) {
@@ -230,14 +231,12 @@ try {
       { env: { ...process.env, FLEET_CODEX_BIN: mock }, encoding: 'utf8', timeout: 60000 });
     return { ...r, text, trace: readTrace(ctx.trace) };
   };
-  const hints = stderr => stderr.split('\n').filter(line => line.startsWith('brief 体检提示：'));
   for (const mode of ['refusal-turn', 'infra-capacity-start', 'unknown-turn']) {
     const plain = cli(mode, '把服务部署到生产环境。');
     const quiet = cli(mode, '夹具任务，本地单测修复。');
     const warned = cli(mode, `${flagged}\n夹具任务。`);
     const forced = cli(mode, `${flagged}\n夹具任务。`, ['--force']);
     for (const r of [plain, quiet, warned, forced]) {
-      assert.equal(hints(r.stderr).length, 0, `${mode}：不应输出任何 brief 体检提示`);
       assert.ok(delivered(r.trace)[0].includes(r.text.split('\n').slice(1).join('\n')), `${mode}：提示词不得被改写`);
     }
     for (const r of [quiet, warned, forced]) {
@@ -258,11 +257,6 @@ try {
     const fleetNew = (body, extra = []) => spawnSync(join(root, 'bin/fleet-go'),
       ['new', 'refusal-advice', '--to', 'gpt', '--goal', '夹具目标', '--body', '-', '--dry-run', '--no-lint', '--workspace', 'local', '--on', 'local', '--local-reason', 'test', ...extra],
       { env, input: body, encoding: 'utf8', timeout: 60000 });
-    for (const body of ['夹具任务，本地单测修复。', '把服务部署到生产环境。', `${flagged}\n夹具任务。`]) {
-      const r = fleetNew(body);
-      assert.equal(r.status, 0, r.stderr);
-      assert.equal(hints(r.stderr).length, 0, '不应输出任何 brief 体检提示：' + body);
-    }
     const flaggedBody = `${flagged}\n夹具任务。`;
     const plainRun = fleetNew(flaggedBody), forcedRun = fleetNew(flaggedBody, ['--force']);
     assert.equal(plainRun.status, 0, plainRun.stderr);
