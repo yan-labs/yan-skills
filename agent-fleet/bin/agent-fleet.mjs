@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { checkpointPrompt } from '../src/rescue.mjs';
 import { subscriptionClaude } from '../src/claude-sub.mjs';
 import { ownerName } from '../src/dispatch-board.mjs';
 import { boardCli } from '../src/board-cli.mjs';
@@ -218,7 +219,7 @@ async function cmdRun(argv, { copyVoice = false, reroute = null, triage = null }
   const effort = resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: flags.model, config });
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
-  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], triage, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
+  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: checkpointPrompt(flags.prompt), cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], triage, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
     attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
@@ -797,7 +798,7 @@ async function cmdShortRun(command, argv) {
       return;
     }
     const result = await runAgy({
-      prompt: options.prompt,
+      prompt: checkpointPrompt(options.prompt),
       cwd: options.cwd,
       noVoice: Boolean(options.flags['no-voice']),
       effort,
@@ -963,7 +964,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   if (flags.workspace && !['local', 'gcp'].includes(flags.workspace)) throw new Error('无效工作区。');
   if (flags.workspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
   const source = flags.prompt ?? positionals[0];
-  const originalPrompt = resolveBrief(source);
+  const originalPrompt = checkpointPrompt(resolveBrief(source));
   const skipAmbition = Boolean(flags.handoff || flags['resume-session']) || originalPrompt.includes('references/operations.md');
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), skipAmbition);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
@@ -973,7 +974,10 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   const identity = taskIdentity({ briefPath, review: Boolean(flags.review) });
   const triage = identity.triageAuto ? identity : null;
   if ((run?.triageAuto || process.env.FLEET_TRIAGE_DISPATCH === '1') && !triage) throw new Error('缺自动分诊结构化派单授权。');
-  const route = resolveCodeRoute(flags, { forceCodex, triage });
+  // A rescue keeps the pinned provider. The normal code --resume-session shortcut selects Codex.
+  const routingFlags = process.env.FLEET_RESCUE_NOTE && flags.model && flags['resume-session']
+    ? { ...flags, 'resume-session':undefined } : flags;
+  const route = resolveCodeRoute(routingFlags, { forceCodex, triage });
   if (route.kind === 'agy') {
     if (route.autoFallback && !process.env.FLEET_DETACHED_RUN_ID) {
       console.error(`提示：${route.reason || '调遣令停用 apily'}，fleet code 自动改走 agy（agy 订阅）。`);
@@ -1020,7 +1024,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
 async function cmdGrok(argv) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
-  const prompt = resolveBrief(flags.prompt ?? positionals[0]);
+  const prompt = checkpointPrompt(resolveBrief(flags.prompt ?? positionals[0]));
   const result = await runGrok({ prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), model: flags.model, review: Boolean(flags.review), subagents: Boolean(flags.subagents) && !flags['no-subagents'], maxTurns: flags['max-turns'], reasoningEffort: flags['reasoning-effort'], resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   Object.defineProperty(result, 'prompt', { value: prompt });
   result.reportPath = flags.report;
