@@ -463,29 +463,57 @@ exec /bin/sh -c "$1"
 
   writeFileSync(transport, '#!/bin/sh\nsleep 0.4\nexport HOME="$FIXTURE_MINI_HOME"\nexec /bin/sh -c "$1"\n');
   let ready;
+  let timeoutAt = null;
+  let closed = false;
   const readyPair = new Promise(resolve => { ready = resolve; });
   const gapStarted = performance.now();
-  const during = crossWait(['--owner', 'gap-owner', '--follow', '--timeout=8s'], { ...transportEnv, FLEET_OWNER: 'gap-owner' }, ready);
-  await Promise.race([readyPair, during.then(value => {
-    throw new Error('listener exited before ready: ' + value.stderr);
-  })]);
-  const deadline = gapStarted + 8000;
-  const checkUntil = Math.max(deadline - 2000, performance.now() + 4500);
-  let rounds = 0;
-  while (performance.now() < checkUntil) {
-    const state = cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv });
-    assert.equal(state.status, 0, state.stderr);
-    const listening = JSON.parse(state.stdout).listening;
-    if (!listening && performance.now() >= deadline) break;
-    assert.equal(listening, true, `missing lease during round ${rounds + 1}`);
-    rounds++;
-    if (performance.now() < checkUntil) await delay(250);
+  const gapWait = spawn(fleet, ['wait', '--owner', 'gap-owner', '--follow', '--timeout=8s'], {
+    cwd: home, env: { ...transportEnv, FLEET_OWNER: 'gap-owner' }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let gapOut = '';
+  let gapErr = '';
+  gapWait.stdout.on('data', part => {
+    gapOut += part;
+    if (timeoutAt === null && gapOut.trim()) timeoutAt = performance.now();
+  });
+  gapWait.stderr.on('data', part => {
+    gapErr += part;
+    if (gapErr.includes('正在监听')) ready();
+  });
+  const during = new Promise((resolve, reject) => {
+    gapWait.once('error', reject);
+    gapWait.once('close', status => {
+      closed = true;
+      resolve({ status, stdout: gapOut, stderr: gapErr });
+    });
+  });
+  try {
+    await Promise.race([readyPair, during.then(value => {
+      throw new Error('listener exited before ready: ' + value.stderr);
+    })]);
+    const deadline = gapStarted + 8000;
+    let rounds = 0;
+    while (performance.now() < deadline && timeoutAt === null && !closed) {
+      const state = await asyncCommand(['listening', '--owner', 'gap-owner', '--local'], 'two-machines', undefined, { env: transportEnv, timeout: 12000 });
+      assert.equal(state.status, 0, state.stderr);
+      const listening = JSON.parse(state.stdout).listening;
+      if (!listening) {
+        if (timeoutAt === null && performance.now() >= deadline) await delay(0);
+        assert.ok(timeoutAt !== null && timeoutAt >= deadline, `missing lease during round ${rounds + 1}`);
+        break;
+      }
+      rounds++;
+      const remaining = deadline - performance.now();
+      if (remaining > 0 && timeoutAt === null && !closed) await delay(Math.min(250, remaining));
+    }
+    assert.ok(rounds > 0, 'expected at least one lease check before listener timeout');
+    const endPair = await during;
+    assert.ok(timeoutAt !== null && timeoutAt >= deadline, 'listener timed out before its 8s window');
+    assert.equal(JSON.parse(endPair.stdout).event, 'timeout');
+    assert.equal(JSON.parse(cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv }).stdout).listening, false);
+  } finally {
+    if (gapWait.exitCode === null) gapWait.kill();
   }
-  assert.ok(rounds > 0, 'expected at least one lease check before listener timeout');
-  const endPair = await during;
-  assert.ok(performance.now() >= deadline, 'listener timed out before its 8s window');
-  assert.equal(JSON.parse(endPair.stdout).event, 'timeout');
-  assert.equal(JSON.parse(cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv }).stdout).listening, false);
   const offline = cross(['ls', '--json'], { env: { ...crossEnv, FLEET_MINI_MM: '/usr/bin/false' } });
   assert.equal(offline.status, 1);
   assert.match(offline.stderr, /派单总表不可用/);
