@@ -1,4 +1,4 @@
-import { mainCommand, projects, projectOf } from './standby.mjs';
+import { mainCommand, projects } from './standby.mjs';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -162,10 +162,8 @@ export async function boardCli(command, args) {
     stale: row.stale, phase: row.attention, claimReason: row.claimReason,
     ownerRunFinished: row.ownerRunFinished, lastDispatchAt: row.lastDispatchAt,
   }));
-  const update = () => boardStore('board-update', { actor, tasks, mode, reason, successor });
-  const protectedRows = enabled.length ? selected.filter(row => enabled.some(p => p.project === projectOf(row))) : [];
-  if (protectedRows.length && selected.length !== 1) throw Error('启用替班的项目须逐单处置并核对届次。');
-  console.log(JSON.stringify(protectedRows.length ? await mainCommand(selected[0], update) : update()));
+  if (selected.length > 1 && selected.some(r => enabled.some(p => p.project === r.project))) throw Error('启用替班的项目须逐单处置并核对届次。');
+  console.log(JSON.stringify(await mainCommand(selected[0], () => boardStore('board-update', { actor, tasks, mode, reason, successor }), undefined, enabled)));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

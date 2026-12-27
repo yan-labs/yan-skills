@@ -158,10 +158,7 @@ export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = fa
   return rec.runId;
 }
 
-export async function launchDetached(cli, args, options) {
-  return mainCommand({ ...options, launch: true }, () => launchUnderLease(cli, args, options));
-}
-
+export const launchDetached = (cli, args, options) => mainCommand({ ...options, launch:true }, () => launchUnderLease(cli, args, options));
 async function launchUnderLease(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null, explicitRoute = undefined, requestedRoute = null, rerouteReason = null }) {
   const launcherParent = process.ppid;
   const claudeTool = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);

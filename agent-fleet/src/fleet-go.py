@@ -1726,14 +1726,10 @@ def launch(meta, resume_id=None, pending=None):
     def save_metadata():
         path = Path(meta['brief']).with_suffix('.json')
         data = json.dumps(meta, ensure_ascii=False) + '\n'
-        if pending is None:
-            path.write_text(data)
-        elif location == 'local':
-            mini.write_revision(meta.get('project'), {str(path): data, **pending}, None, False, watch_store['watch_dir']())
-            pending.clear()
-        else:
-            pending[str(path)] = data
-
+        if pending is None: return path.write_text(data)
+        if location == 'mini': return pending.update({str(path): data})
+        mini.write_revision(meta, {str(path): data, **pending}, watch_store['watch_dir']())
+        pending.clear()
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
@@ -2062,7 +2058,7 @@ def refresh_body(path, meta, text):
     refreshed_preflow = inspect_preflow(body, require_verify=bool(meta.get('persistent')) or verify_hint_required(effective_action, meta.get('auth', ())))
     meta['verify_missing'] = refreshed_preflow['verify_missing']
     meta['preflow'], meta['preflow_missing'] = refreshed_preflow['label'], refreshed_preflow['missing']
-    print(f'按 {body_path} 生成 brief 正文（修订块保留）：{path}', flush=True)
+    print(f'已按 {body_path} 更新 brief 正文（修订块保留）：{path}', flush=True)
     return text
 
 
@@ -2816,7 +2812,6 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     text = normalize_brief(text, target, meta.get('report'))
     meta['auth'] = meta.get('auth', [])
     dispatch_gate(attempt, 'lint', lambda: checked(text, target, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False), deploy_target=meta.get('deploy_target')))
-    pending = {}
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude', 'claude-api']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'claude-api', 'openai']),
@@ -2870,6 +2865,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'gemini' and not via_gateway(target, eff_model) and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
         # agy 默认 high，省周额度；深度调研显式 --xhigh（2026-12-20）。
         meta['high'] = True
+    pending = {str(path): text}
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
         pending[meta['questions']] = json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n'
@@ -2902,7 +2898,6 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     print_route_line(requested_desc, actual_desc, gemini_fallback_reason)
     if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
-    pending[str(path)] = text
     dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id, pending), category='preflight')
 
 
@@ -3468,7 +3463,7 @@ def amend(args):
     sync = meta.get('execution') == 'mini' and not mini.on_mini()
     remote = mini.find(args.name) if sync and (args.say or args.restart) else None
     def save(files, history=None):
-        mini.write_revision(meta.get('project'), files, history, sync, watch_store['watch_dir']())
+        mini.write_revision({**meta, 'brief':str(path), 'name':args.name}, files, watch_store['watch_dir'](), history, sync)
     originals = {str(p): p.read_text() for p in (path.with_suffix('.json'), path)}
     verdict = report_final(meta)
     if verdict and (args.restart or (args.say and not task_active(args.name, path))):
@@ -4577,11 +4572,8 @@ def new(args, prepare=False):
         print(f'提示：检测到疑似密钥字面量（{redacted_count} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     args.write = [mini.expand_path(path) for path in mini.split_paths(args.write or [])]
     project = resolve_project(args.project, entry_repo(body))
-    if project and not prepare and not getattr(args, 'dry_run', False) and (watch_store['watch_dir']() / 'standby.json').is_file():
-        guard = subprocess.run(['node', str(Path(__file__).with_name('standby-worker.mjs')),
-                                'check', str(project), args.name])
-        if guard.returncode:
-            raise ValueError('派单未通过指挥权检查。')
+    if project and not prepare and not getattr(args, 'dry_run', False):
+        mini.write_revision(dict(project=str(project), preflight_name=args.name), {}, watch_store['watch_dir']())
     scenes = select_scenes(args, body, project)
     if args.auth is None:
         args.auth = scene_default(scenes, 'auth') or 'local'

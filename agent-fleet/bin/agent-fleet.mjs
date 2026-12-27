@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { projects, mainCommand, projectOf } from '../src/standby.mjs';
+import { mainCommand } from '../src/standby.mjs';
 import { checkpointPrompt } from '../src/rescue.mjs';
 import { subscriptionClaude } from '../src/claude-sub.mjs';
 import { boardStore, ownerName } from '../src/dispatch-board.mjs';
@@ -443,26 +443,13 @@ async function cmdStatus(argv, cachedRows) {
   process.stdout.write(mainOutput + formatOrphanJobsHuman(orphans));
 }
 
-async function targetCommand(spec, flags, operation, say = false) {
-  const enabled = projects();
-  if (!enabled.length) return operation(spec);
-  const cwd = matchCwd(flags);
-  const selected = spec === 'latest' && say
-    ? collectStatus({ cwd: cwd ?? process.cwd() }).find(r => ['running', 'parked', 'waiting'].includes(r.state))?.runId
-    : spec;
-  const id = resolveRunId(selected === 'latest' ? selected : resolveDetached(selected || spec, cwd), cwd);
-  const run = readState(id) || readPidRecord(id);
-  if (!enabled.some(p => p.project === projectOf(run))) return operation(spec);
-  return mainCommand(run, () => operation(id), flags.ask);
-}
-
 async function cmdSay(argv) {
   const flags = parseFlags(argv);
   const positionals = positionalArgs(argv);
   const spec = positionals[0];
   const text = positionals.slice(1).join(' ').trim();
   try {
-    const { runId, mode, redirectedFrom, deferred, messageId } = await targetCommand(spec, flags, id => deliverSay(id, text, { cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) }), true);
+    const { runId, mode, redirectedFrom, deferred, messageId } = await deliverSay(spec, text, { guard:mainCommand, cwd: matchCwd(flags), askId: flags.ask, urgent: Boolean(flags.urgent) });
     if (deferred) { console.log(`已保存待投递消息 ${messageId}：${runId} 当前没有在跑的接收者，消息已落盘，同一任务的下一棒启动时会收到。要立刻生效，用 fleet-go amend <任务名> "<最新口径>" --say 写进 brief 并按新口径续派。`); process.exitCode = 2; return; }
     const note = mode === 'steer' ? '（优先同轮 steer；接受不等于立即执行，失败尝试续会话）'
       : mode === 'resume' ? '（已排队，当前轮结束后续会话）' : '';
@@ -482,10 +469,10 @@ async function cmdStop(argv) {
     return;
   }
   try {
-    const outcome = await targetCommand(spec, flags, id => requestStop(id, {
+    const outcome = await requestStop(spec, { guard:mainCommand,
       grace: flags.grace === undefined ? 60 : Number(flags.grace),
       cwd: matchCwd(flags),
-    }));
+    });
     const extra = outcome.skippedSignal ? ` (${outcome.skippedSignal})` : '';
     const jobsNote = outcome.stoppedJobs?.length ? `（终止后台作业 ${outcome.stoppedJobs.length} 个）` : '';
     console.log(`已请求停止 ${outcome.runId}${outcome.signaled ? ' 并发送信号' : extra}${jobsNote}`);

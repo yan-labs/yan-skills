@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as directory, patch('standby_watch.subprocess
     """)
     state = dict(role='main', seen=0, until=900000)
     watch.read = lambda _: state
-    spawn.return_value.poll.return_value = 0
+    spawn.return_value.poll.return_value = spawn.return_value.returncode = 0
     watch.tick(db, 999)
     spawn.assert_not_called()
     config['enabled'] = True
@@ -60,5 +60,9 @@ with tempfile.TemporaryDirectory() as directory, patch('standby_watch.subprocess
     watch.tick(db, 1350)
     assert spawn.call_count == 6
     assert spawn.call_args.args[0][-1] == '1350000'
+    spawn.return_value.poll.return_value = spawn.return_value.returncode = 1
+    state.update(until=2250000)
+    watch.tick(db, 1365)
+    assert spawn.call_count == 7
     db.close()
     print('disabled, presence, event isolation, idle, deadline, crash and return passed')
