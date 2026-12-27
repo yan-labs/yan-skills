@@ -892,7 +892,7 @@ function createFileWakeSet() {
 
 // The directory watch catches asks and runs created after attachment. Scan
 // again on a timer for filesystems that coalesce events or drop the watch.
-export async function waitDispatches({ line, owner, timeout, local = false, quiet = false }) {
+export async function waitDispatches({ line, owner, timeout, interval = 120000, local = false, quiet = false }) {
   const root = runsDir();
   mkdirSync(root, { recursive: true });
   const wakeSet = createFileWakeSet();
@@ -900,7 +900,7 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
   const deadline = timeout === undefined ? Infinity : started + timeout;
   const scope = line ? `--line ${line}` : `--owner ${owner} --follow`;
   const cursorScope = JSON.stringify([taskOwner(), scope]);
-  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}`;
+  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}${interval === 120000 ? '' : ' --interval ' + interval + 'ms'}`;
   const waiter = taskOwner();
   const delegated = process.env.FLEET_WAIT_PROBE === '1';
   const listener = owner && owner === waiter ? Number(process.env.FLEET_WAIT_LEASE) || process.pid : null;
@@ -939,7 +939,7 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
         }
       }
       if (candidates.size) {
-        const keys = boardStore('board-wait-cursor', { scope: cursorScope, since, events: [...candidates.keys()], preview: delegated || !readyToReturn });
+        const keys = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, events: [...candidates.keys()], preview: delegated || !readyToReturn });
         if (keys.length && !readyToReturn) {
           // A short collection window gathers near-simultaneous writes.
           await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
@@ -947,7 +947,15 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
           continue;
         }
         if (keys.length) {
-          const events = keys.map(key => candidates.get(key));
+          const grouped = new Map();
+          for (const key of keys) {
+            const item = candidates.get(key);
+            const id = item.event === 'alert' ? key : item.runId;
+            const prior = grouped.get(id);
+            if (prior?.signals && item.signals) prior.signals.push(...item.signals);
+            else grouped.set(id, { ...prior, ...item });
+          }
+          const events = [...grouped.values()].sort((a, b) => Number(b.event === 'pending') - Number(a.event === 'pending'));
           const receipt = delegated ? { scope: cursorScope, since, events: keys } : undefined;
           return { ...events[0], events, rehang, receipt };
         }
@@ -956,7 +964,7 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
       if (first && !quiet) process.stderr.write(`[agent-fleet] 正在监听 ${scope}，包含之后新派的单。\n`);
       first = false;
       const remaining = deadline - Date.now();
-      if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang };
+      if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang, cursor: delegated ? { scope: cursorScope, since } : undefined };
       await wakeSet.wait(Math.min(2000, remaining));
     }
   } finally {

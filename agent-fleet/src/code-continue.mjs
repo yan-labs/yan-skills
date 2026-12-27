@@ -992,6 +992,30 @@ export function unmetBriefCriteria(brief, report = '', grants = undefined) {
   return unblockedItems(unmet, report);
 }
 
+// 只从明确列出的剩余项判断，缺少说明的「部分完成」仍需续做。
+export function remainingWork(state, facts) {
+  const report = String(state.report || '');
+  const lines = [...report.matchAll(/^## (?:未完成|剩余(?:项|目标|工作)?|待办|没做什么)[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)]
+    .flatMap(match => match[1].split(/\r?\n/));
+  if (state.conclusion?.startsWith('部分完成')) {
+    for (const match of report.matchAll(/^(?:[-*] *)?\**(?:没做什么|剩余(?:项|工作)?|未完成)\**[：:]([^\n]+)/gm)) lines.push(match[1]);
+    if (!lines.length) lines.push(state.conclusion.match(/(?:剩余|只剩|尚余|仅剩)[：: ]*(.+)/)?.[1] || '');
+  }
+  const items = lines.flatMap(line => line.split(/[；;。]|[，,](?=还|尚|另|仍|未|需|待|本地)/))
+    .map(line => line.replace(/^\s*(?:[-*]|\d+[.、])\s*/, '').trim())
+    .filter(line => line && !/^受阻[：:]|^(?:无|暂无)$/.test(line));
+  const permitted = items.filter(item => {
+    if (!state.conclusion?.startsWith('部分完成')) return itemPermitted(item, facts);
+    if (/授权范围?[外之]|授权之外|超出(?:本单)?授权|不在(?:本单)?授权|未获授权|另需授权|需另行授权|(?:等|等待|待|交给|交由)(?:用户|他人|别人|对方|上游|下游|派单方|其他人|维护者|管理员|发布方|复核人)/.test(item)) return false;
+    return item.split(/、|以及|并且|，|,/).every(part => {
+      if (facts && !facts.deploy_test && /^(?:未|尚未|待)?(?:合入|合并|部署|上线|安装服务|装服务)/.test(part.trim())) return true;
+      if (facts && !facts.push && /^(?:未|尚未|待)?(?:推送|开\s*PR)/i.test(part.trim())) return true;
+      return !itemPermitted(part, facts);
+    }) === false;
+  });
+  return { items, permitted };
+}
+
 /** options.criteria=false：只用 brief 与 grants 判许可，不核对 brief 验收项（具名验收路径由验收表承接）。 */
 export function reportContinuation(state, stages = null, brief = '', grants = undefined, { criteria = true } = {}) {
   if (state.yield || state.acceptance?.pending === 'handoff') return [];
@@ -999,12 +1023,7 @@ export function reportContinuation(state, stages = null, brief = '', grants = un
   const unmetCriteria = brief && criteria ? unmetBriefCriteria(brief, state.report, grants) : [];
   if (/^(?:未完成|部分完成)/.test(state.conclusion || '')) {
     const blockers = reportBlockers(state.report);
-    const section = String(state.report || '').match(/^## 未完成[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m)?.[1] || '';
-    const items = section.split(/\r?\n/).map(line => line.replace(/^\s*(?:[-*]|\d+[.、])\s*/, '').trim())
-      .filter(line => line && !/^受阻[：:]|^(?:无|暂无|无。)$/.test(line));
-    // 未完成项与验收项、阶段共用 itemPermitted：需要未授权推送、部署或付费的项不催办。
-    const facts = brief ? resolveGrants(brief, grants) : null;
-    const permittedItems = items.filter(item => itemPermitted(item, facts));
+    const { items, permitted: permittedItems } = remainingWork(state, resolveGrants(brief, grants));
     if (!blockers.length) {
       if (!unmetCriteria.length && (!items.length || permittedItems.length)) missing.push('完成报告中未完成的任务');
     } else {

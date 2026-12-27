@@ -634,7 +634,8 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   const concluded = conclusionOutcome(rec.reportConclusion ?? section?.[1]);
   const pending = brief.pending ?? rec.pending ?? 'none';
   const historical = backfilled && brief.pending === undefined && rec.pending === undefined;
-  const outcome = historical && verdict !== 'stopped' ? concluded ?? outcomeFor(verdict, pending) : outcomeFor(verdict, pending);
+  const partialDelivery = verdict === 'ok' && brief.remainingItems?.length > 0;
+  const outcome = partialDelivery ? 'partial' : historical && verdict !== 'stopped' ? concluded ?? outcomeFor(verdict, pending) : outcomeFor(verdict, pending);
   const trailer = parseExplicitTrailer(report) ?? parseExplicitTrailer(result) ?? parseTrailer(report) ?? parseTrailer(result);
   const hasReviewName = Boolean(guessMakerName(name));
   const isReview = meta.type === 'review'
@@ -653,11 +654,11 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   const conclusionSummary = extractConclusionSummary(rec, report, result, useReport);
   const yielded = readYieldFile(rec);
   const signal = extractFailureSignal(rec, brief);
-  const failureReason = classifyFailureReason(rec, {
+  const failureReason = partialDelivery ? null : classifyFailureReason(rec, {
     toolCalls, acceptance, externalWait, report, conclusionSummary, outcome,
   });
   const legacyFailure = (verdict === 'ok' || verdict === 'partial') ? null : (failureReason ? legacyFailureForCode(failureReason) : null);
-  const failureCategory = failureCategoryOf(failureReason, legacyFailure, outcome);
+  const failureCategory = partialDelivery ? null : failureCategoryOf(failureReason, legacyFailure, outcome);
   const failureEvidence = extractFailureEvidence(rec, {
     brief, verdict, outcome, conclusionSummary, yielded, signal,
   });
@@ -680,7 +681,8 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     fallbackDeviation: meta.fallback_deviation ?? null,
     localReason: meta.local_reason ?? null,
     type: meta.type ?? (isReview ? 'review' : /orchestrat/i.test(name) ? 'orchestrate' : 'work'),
-    status: rec.status, verdict, outcome, pending,
+    status: rec.status, verdict: partialDelivery ? 'partial' : verdict, outcome, pending,
+    ...(partialDelivery ? { remainingItems: brief.remainingItems } : {}),
     noProgress: Boolean(rec.noProgress || brief.noProgress || (rec.continueStop ?? brief.continueStop) === NO_PROGRESS_STOP),
     failure: legacyFailure,
     failureReason,

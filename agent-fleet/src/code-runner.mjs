@@ -8,7 +8,7 @@ import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, local
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
+import { remainingWork, readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
 import { createLiveAuth } from './live-auth.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
@@ -943,6 +943,12 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     }
     return missing;
   };
+  const recordRemaining = (state, missing) => {
+    delete metadata.remainingItems;
+    if (missing.length || !state.conclusion.startsWith('部分完成')) return;
+    const { items, permitted } = remainingWork(state, liveAuth().grants);
+    if (items.length && !permitted.length) metadata.remainingItems = items.map(item => redactEvidence(item));
+  };
   const persistentCloseout = state => {
     const live = liveAuth();
     const missing = state.acceptance ? namedMissing(state)
@@ -953,6 +959,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (!missing.includes(item) && (review || itemPermitted(item, live.grants))) missing.push(item);
       }
     }
+    recordRemaining(state, missing);
     metadata.continueRequired = missing.length > 0;
     const blocked = turnUsedTool ? structuredBlocker(state) : refusalOrBlocker(state);
     if (!missing.length || metadata.continueCount || stopping || blocked || state.externalWait?.waiting) {
@@ -1473,6 +1480,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             }
             metadata.continuationChecks.push({ turn: metadata.numTurns, rules: missing, judge: judgment ?? null, ...(live.rev != null ? { grantsRev: live.rev } : {}) });
           }
+          recordRemaining(state, missing);
           metadata.continueRequired = missing.length > 0;
           if (metadata.continueRequired && stalled) {
             const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;
@@ -1751,6 +1759,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         const live = liveAuth();
         const missing = state.acceptance ? (!noContinue && process.env.FLEET_NO_CONTINUE !== '1' ? namedMissing(state) : [])
           : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, live.brief, workdir, initial, gitRunner, live.grants), ...reportContinuation(state, stages, live.brief, live.grants)])] : [];
+        recordRemaining(state, missing);
         metadata.continueRequired = missing.length > 0;
         if (metadata.continueRequired && stalled) {
           const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;

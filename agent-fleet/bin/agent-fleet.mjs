@@ -82,7 +82,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --owner <会话> --follow            监听归属会话名下所有单
-  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单
+  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。两种范围监听均支持 --interval 2m，设 0 关闭合并
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
@@ -1280,7 +1280,8 @@ async function main() {
               (rest.includes('--timeout') && !flags.timeout)) {
             throw new Error('用法: fleet wait --line <业务线> 或 fleet wait --owner <会话> --follow [--timeout 秒] [--local]');
           }
-          const event = await waitDispatches({ line, owner, timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
+          const event = await waitDispatches({ line, owner, interval: flags.interval === undefined ? undefined :
+            /^0(?:ms|s|m|h)?$/.test(flags.interval) ? 0 : duration(flags.interval), timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
           console.log(JSON.stringify(event));
           for (const item of event.events) {
@@ -1292,8 +1293,8 @@ async function main() {
             if (item.event === 'pending') {
               process.stderr.write(`[agent-fleet] ${label}，待回复。\n`);
               process.stderr.write(formatDispatchWake(item.runId, item.signals, event.rehang));
-            } else if (item.event === 'terminal-ask') {
-              process.stderr.write(`[agent-fleet] ${label}，终态前提问 ${item.signals[0].id}，随报告验收。\n`);
+            } else if (item.signals?.length) {
+              process.stderr.write(`[agent-fleet] ${label}，终态前提问 ${item.signals.map(s => s.id).join("、")}，随报告验收。\n`);
             } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
           }
           process.stderr.write(`重挂监听：${event.rehang}\n`);

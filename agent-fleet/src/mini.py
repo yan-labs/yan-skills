@@ -1410,6 +1410,8 @@ def wait_board_pair(root, options):
     owner = option_value(options, '--owner')
     line = option_value(options, '--line')
     rehang = shlex.join(['fleet', 'wait', '--owner', owner, '--follow'] if owner else ['fleet', 'wait', '--line', line or 'unknown'])
+    if option_value(options, '--interval') is not None:
+        rehang += ' --interval ' + shlex.quote(option_value(options, '--interval'))
     lease = dict(owner=owner, pid=int.from_bytes(os.urandom(6), 'big')) if owner and owner == dispatch_owner() else None
     probe = {'FLEET_WAIT_PROBE': '1', 'FLEET_WAIT_LEASE': str(lease['pid']) if lease else ''}
     if lease:
@@ -1433,6 +1435,8 @@ def wait_board_pair(root, options):
                     for event in payload['events']:
                         signal_ids = tuple(signal['id'] for signal in event.get('signals', []))
                         events[(event['runId'], event['event'], signal_ids)] = event
+                    if payload.get('cursor'):
+                        receipts[side] = ['board-wait-cursor', dict(payload['cursor'], events=[])]
                     if payload.get('receipt'):
                         receipts[side] = ['board-wait-cursor', payload['receipt']]
                 except (ValueError, KeyError, TypeError):
@@ -1442,7 +1446,12 @@ def wait_board_pair(root, options):
             if errors:
                 print('跨设备监听有设备异常：' + '\n'.join(errors), file=sys.stderr, flush=True)
             if events or failures >= 5 or time.monotonic() >= deadline:
-                ordered = list(events.values())
+                ordered = sorted(events.values(), key=lambda item: item['event'] != 'pending')
+                if any(item['event'] != 'alert' for item in ordered):
+                    for _, receipt in receipts.values():
+                        receipt['delivered'] = True
+                else:
+                    receipts = {side: req for side, req in receipts.items() if req[1]['events']}
                 body = ordered[0] if ordered else {'event': 'error' if errors else 'timeout', 'line': line, 'owner': owner}
                 if errors:
                     body = {**body, 'errors': errors}
@@ -1469,8 +1478,8 @@ def print_dispatch_event(event):
     if event['event'] == 'pending':
         print(f'派单 {label}，待回复。', file=sys.stderr, flush=True)
         print_dispatch_wake(event['runId'], event['signals'], owner=event.get('owner'), line=event.get('line'), file=sys.stderr)
-    elif event['event'] == 'terminal-ask':
-        print(f"派单 {label}，终态前提问 {event['signals'][0]['id']}，随报告验收。", file=sys.stderr, flush=True)
+    elif event.get('signals'):
+        print(f"派单 {label}，终态前提问 {'、'.join(s['id'] for s in event['signals'])}，随报告验收。", file=sys.stderr, flush=True)
     else:
         print(f"派单 {label}，执行已结束（{event['status']}），待验收。", file=sys.stderr, flush=True)
 

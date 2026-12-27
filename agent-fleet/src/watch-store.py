@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS dispatch_listeners (
 CREATE TABLE IF NOT EXISTS dispatch_wait_scopes (
   scope TEXT PRIMARY KEY, since INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dispatch_wakes (scope TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS dispatch_wait_seen (
   scope TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(scope, event)
 );
@@ -441,18 +442,25 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
     # Project alerts share a receipt with watch and context, including delegated waits.
     def receipt(event):
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
-    if preview:
-        return [event for event in events if not db.execute(
-            'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
-    return [event for event in events if db.execute(
-        'INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', receipt(event)).rowcount]
+    unseen = [event for event in events if not db.execute(
+        'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
+    now = millis()
+    if interval and unseen and not any(key.startswith('alert:') for key in unseen):
+        last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
+        if last and now < last['at'] + interval:
+            return []
+    if not preview:
+        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
+        if delivered or any(not key.startswith('alert:') for key in unseen):
+            db.execute('INSERT OR REPLACE INTO dispatch_wakes VALUES (?,?)', (scope, now))
+    return unseen
 
 
 def dispatch_notice(db, task, run, initial_owner, phase, summary, *, overdue=False):

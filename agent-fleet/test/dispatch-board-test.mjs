@@ -212,7 +212,7 @@ try {
   const firstEvent = JSON.parse(firstResult.stdout);
   assert.deepEqual(firstEvent.events.map(event => event.runId), ['first']);
   assert.match(firstEvent.rehang, /--owner observer --follow/);
-  const second = attach(['--owner', 'observer', '--follow'], 'observer');
+  const second = attach(['--owner', 'observer', '--follow', '--interval', '0'], 'observer');
   await second.ready;
   put('second', { dispatchOwner: 'observer', status: 'done', finishedAt: iso() });
   put('third', { dispatchOwner: 'observer', status: 'failed', finishedAt: iso() });
@@ -227,6 +227,16 @@ try {
   const laneResult = await lane.output;
   assert.equal(laneResult.status, 0, laneResult.stderr);
   assert.equal(JSON.parse(laneResult.stdout).events[0].signals[0].id, 'new-ask');
+
+  for (let i = 0; i < 5; i++) question('new-lane', 'burst-' + i);
+  const timed = await asyncCommand(['wait', '--line', 'later-line', '--timeout', '200ms']);
+  assert.equal(JSON.parse(timed.stdout).event, 'timeout');
+  const burst = await asyncCommand(['wait', '--line', 'later-line', '--interval', '1s', '--timeout', '5s']);
+  const batch = JSON.parse(burst.stdout).events;
+  assert.equal(batch.length, 1);
+  assert.deepEqual(batch[0].signals.map(s => s.id).sort(), Array.from({length: 5}, (_, i) => 'burst-' + i));
+  const replay = await asyncCommand(['wait', '--line', 'later-line', '--interval', '0', '--timeout', '200ms']);
+  assert.deepEqual(JSON.parse(replay.stdout).events, []);
 
   process.env.FLEET_WATCH_DIR = watch;
   process.env.AGENT_FLEET_RUNS_DIR = runs;
