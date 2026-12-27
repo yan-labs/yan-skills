@@ -77,11 +77,12 @@ PROVIDER_TOKEN = re.compile(
     r'xox[abpr]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,})(?![\w-])')
 ENV_NAME = r'''(?P<quote>["']?)(?P<name>[A-Z0-9_.-]+)(?P=quote)'''
 YAML_NAME = re.compile(
-    r'^(?P<indent> *- +)name:[ \t]*' + ENV_NAME + r'[ \t]*(?:#.*)?$', re.I)
+    r'''^(?P<indent> *(?:- +)?)(?:name|"name"|'name')[ \t]*:[ \t]*''' + ENV_NAME + r'[ \t]*(?:#.*)?$', re.I)
 JSON_NAME = re.compile(r'^(?P<indent> *)"name":[ \t]*' + ENV_NAME + r'[ \t]*,$', re.I)
 ENV_SENSITIVE = re.compile(r'SECRET|KEY|TOKEN|PASS|PWD|HEADERS|AUTH|CRED|(?:^|[_.-])(?:AK|SK)(?:[_.-]|$)|[_.-]KS$', re.I)
 ENV_VALUE = re.compile(
-    r'''^( *)(?P<field>value|"value"):[ \t]*(?P<value>''' + SCALAR + r''')''', re.I)
+    r'''^(?P<indent> *)(?P<field>value|"value"|'value')[ \t]*:[ \t]*(?P<value>.*)$''', re.I)
+ENV_BLOCK = re.compile(r'[|>][1-9+-]{0,2}(?:[ \t]+#.*)?$')
 INLINE_ENV = re.compile(
     r'''(?P<prefix>\{\s*["']?name["']?[ \t]*:[ \t]*''' + ENV_NAME
     + r'''[ \t]*,[ \t]*["']?value["']?[ \t]*:[ \t]*)(?P<value>''' + SCALAR + r')', re.I)
@@ -271,6 +272,7 @@ def redact_yaml_env(lines):
     # Plain input and the old/new views of a unified diff each have their own
     # preceding line. An edit to one side must never consume the other's name.
     pending = {'plain': None, '-': None, '+': None}
+    continuations = dict.fromkeys(pending)
     for line in lines:
         body = line.rstrip('\r\n')
         marker = body[:1]
@@ -283,19 +285,45 @@ def redact_yaml_env(lines):
 
         masked = line
         for side, content, offset in views:
-            if content.lstrip().startswith('#'):
+            stripped = content.lstrip()
+            indent = len(content) - len(stripped)
+            if not stripped:
+                continue
+            parent = continuations[side]
+            if parent is not None and indent > parent:
+                masked = body[:offset + indent] + '<redacted:env>' + line[len(body):]
+                continue
+            continuations[side] = None
+            if stripped.startswith('#'):
                 continue
             yaml_name = YAML_NAME.fullmatch(content)
             name = yaml_name or JSON_NAME.fullmatch(content)
-            value = ENV_VALUE.match(content)
-            if value and pending[side] == (len(value[1]), value['field'] == '"value"'):
-                start = offset + value.start('value')
-                end = offset + value.end('value')
-                if value['field'] == 'value':
-                    end = len(body)
-                masked = body[:start] + masked_value(value['value'], 'env') + body[end:] + line[len(body):]
-            pending[side] = ((len(name['indent']), not yaml_name)
-                             if name and ENV_SENSITIVE.search(name['name']) else None)
+            previous = pending[side]
+            pending[side] = None
+            if name:
+                pending[side] = (len(name['indent']), not yaml_name,
+                                 bool(ENV_SENSITIVE.search(name['name'])))
+                continue
+            value = ENV_VALUE.fullmatch(content)
+            if not value:
+                continue
+            # Filtered diffs often contain only the changed value. Trust a
+            # public name only when it belongs to this side and indentation.
+            known = previous and previous[0] == indent
+            orphan_change = marker in ('+', '-') and side == marker and not known
+            if not (orphan_change or (known and previous[2])):
+                continue
+            raw = value['value']
+            start = offset + value.start('value')
+            if known and previous[1] and value['field'] == '"value"':
+                scalar = re.match(SCALAR, raw)
+                if scalar:
+                    masked = body[:start] + masked_value(scalar[0], 'env') + line[start + scalar.end():]
+                continue
+            continuations[side] = indent
+            if not raw or raw.startswith('#') or ENV_BLOCK.fullmatch(raw):
+                continue
+            masked = body[:start] + masked_value(raw, 'env') + line[len(body):]
         yield masked
 
 
