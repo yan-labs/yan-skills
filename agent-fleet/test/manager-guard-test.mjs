@@ -20,7 +20,7 @@ const { buildBrief } = await import('../src/brief.mjs');
 const { deliverSay } = await import('../src/control.mjs');
 const { pendingFor } = await import('../src/requests.mjs');
 
-const self = { pid: process.pid, command: processCommand(process.pid) };
+const self = { childPid: process.pid, pid: process.pid, command: processCommand(process.pid) };
 const writeRecord = (runId, patch) => writeFileSync(join(runs, `${runId}.json`), JSON.stringify({ detach: true, runId, startedAt: new Date().toISOString(), ...patch }));
 const readRecord = runId => JSON.parse(readFileSync(join(runs, `${runId}.json`), 'utf8'));
 const lines = path => existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];

@@ -791,13 +791,17 @@ export function saveCodexQuota(rateLimits) {
 export function desktopBusy(row, rows) {
   return row.model === 'gemini-app:carbon' && executorCapBusy(row, rows);
 }
-export async function acquireSlot(id) {
+export async function acquireSlot(id, onWait) {
   const pending = queueRecord(id);
   const quota = pending?.state === 'queued' ? readCodexQuota() : null;
   return locked(() => withProcessSnapshot(() => {
     const rows = refreshedRows(), row = rows.find(r => r.runId === id);
     if (!row || row.state !== 'queued') return row?.state === 'running';
-    if (!canAdmitRow(row, rows, quota)) return false;
+    if (!canAdmitRow(row, rows, quota)) {
+      onWait?.(rows.filter(r => r.state === 'queued' && (r.createdAt < row.createdAt ||
+        (r.createdAt === row.createdAt && r.runId < row.runId))).length);
+      return false;
+    }
     row.state = 'running'; row.startedAt = Date.now(); write(row); return true;
   }));
 }

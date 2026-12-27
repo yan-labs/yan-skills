@@ -318,10 +318,11 @@ export function replyMakerReviewAsks({
 }
 
 /** say 以 detach 的监督状态判断存活，收件箱始终绑定精确 runId。 */
-export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAsk } = {}) {
+export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAsk, guard, resolved } = {}) {
   if (!text) throw new Error('缺少消息。用法: agent-fleet say <run-id|latest> "<消息>"');
   const selected = spec === 'latest' ? collectStatus({ cwd: cwd ?? process.cwd() }).find(row => ['running', 'parked', 'waiting'].includes(row.state))?.runId : spec;
-  const runId = resolveRunId(selected && selected !== 'latest' ? resolveDetached(selected, cwd) : spec, cwd);
+  const runId = resolved || resolveRunId(selected && selected !== 'latest' ? resolveDetached(selected, cwd) : spec, cwd);
+  if (guard) return guard(readState(runId) || readPidRecord(runId), () => deliverSay(runId, text, { cwd, askId, urgent, inheritedAsk, resolved:runId }), askId);
   let rec = readPidRecord(runId);
   const detached = readState(runId);
   // 已结束的旧棒被新棒接管后，答复与插话改投新棒；带信号 ID 时同时在原信号归属记一笔，关闭旧信号。
@@ -423,9 +424,10 @@ function sleep(ms) {
  * 先投递 stop 到收件箱;宽限期后若仍在,校验 pid 再 SIGTERM,再 5 秒 SIGKILL。
  * 共享同一个 pid 的其它未结束任务存在时不发信号(run-many 同进程),只靠 inbox + interrupt。
  */
-export async function requestStop(spec, { grace = 60, sleepFn = sleep, cwd } = {}) {
-  const runId = resolveRunId(spec !== 'latest' ? resolveDetached(spec, cwd) : spec, cwd);
+export async function requestStop(spec, { grace = 60, sleepFn = sleep, cwd, guard, resolved } = {}) {
+  const runId = resolved || resolveRunId(spec !== 'latest' ? resolveDetached(spec, cwd) : spec, cwd);
   const detached = readState(runId);
+  if (guard) return guard(detached || readPidRecord(runId), () => requestStop(runId, { grace, sleepFn, cwd, resolved:runId }));
   if (detached) return stopDetached(detached);
   const rec = readPidRecord(runId);
   if (!rec) throw new Error(`找不到任务 ${runId} 的 pid.json`);
