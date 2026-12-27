@@ -464,14 +464,26 @@ exec /bin/sh -c "$1"
   writeFileSync(transport, '#!/bin/sh\nsleep 0.4\nexport HOME="$FIXTURE_MINI_HOME"\nexec /bin/sh -c "$1"\n');
   let ready;
   const readyPair = new Promise(resolve => { ready = resolve; });
+  const gapStarted = performance.now();
   const during = crossWait(['--owner', 'gap-owner', '--follow', '--timeout=8s'], { ...transportEnv, FLEET_OWNER: 'gap-owner' }, ready);
-  await readyPair;
-  for (let i = 0; i < 16; i++) {
+  await Promise.race([readyPair, during.then(value => {
+    throw new Error('listener exited before ready: ' + value.stderr);
+  })]);
+  const deadline = gapStarted + 8000;
+  const checkUntil = Math.max(deadline - 2000, performance.now() + 4500);
+  let rounds = 0;
+  while (performance.now() < checkUntil) {
     const state = cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv });
-    assert.equal(JSON.parse(state.stdout).listening, true, `missing lease during round ${i + 1}`);
-    await delay(250);
+    assert.equal(state.status, 0, state.stderr);
+    const listening = JSON.parse(state.stdout).listening;
+    if (!listening && performance.now() >= deadline) break;
+    assert.equal(listening, true, `missing lease during round ${rounds + 1}`);
+    rounds++;
+    if (performance.now() < checkUntil) await delay(250);
   }
+  assert.ok(rounds > 0, 'expected at least one lease check before listener timeout');
   const endPair = await during;
+  assert.ok(performance.now() >= deadline, 'listener timed out before its 8s window');
   assert.equal(JSON.parse(endPair.stdout).event, 'timeout');
   assert.equal(JSON.parse(cross(['listening', '--owner', 'gap-owner', '--local'], { env: transportEnv }).stdout).listening, false);
   const offline = cross(['ls', '--json'], { env: { ...crossEnv, FLEET_MINI_MM: '/usr/bin/false' } });
