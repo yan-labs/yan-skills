@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { triageAgySettings, triageCommandBlock } from './triage-command.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -240,7 +241,7 @@ function buildAgyArgs({ prompt, agent, handoff, effort, model = null, sessionId 
 /** 兜底：若 agy 未返回 JSON conversation_id，用启动前后的 `agy conversations list` 差集定位本单会话。 */
 export function listAgyConversations(bin = resolveAgyBin()) {
   try {
-    const listed = spawnSync(bin, ['conversations', 'list'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const listed = spawnSync(bin, ['conversations', 'list'], { env: executorEnv(), encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
     return new Set([...String(listed.stdout || '').matchAll(/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s/gim)].map(m => m[1].toLowerCase()));
   } catch { return new Set(); }
 }
@@ -660,11 +661,8 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           }
         }
       };
-      const agyEnv = { ...process.env, FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0', FLEET_AGY_GATE_MODEL: effectiveModel || '' };
-      if (triage) {
-        delete agyEnv.AGY_ADC_AUTH;
-        delete agyEnv.GEMINI_API_KEY;
-      }
+      const agyEnv = { ...executorEnv(), FLEET_AGY_WAIT_FOR_SLOT: sharedSlot ? '1' : '0', FLEET_AGY_GATE_MODEL: effectiveModel || '' };
+      if (triage) delete agyEnv.AGY_ADC_AUTH;
       const outcome = await new Promise(resolveOutcome => {
         const child = spawn('python3', args, {
           cwd, stdio: [sharedSlot ? 'pipe' : 'ignore', 'pipe', 'pipe'],

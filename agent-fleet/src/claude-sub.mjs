@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { readOrderStates } from './executor-caps.mjs';
@@ -13,7 +14,7 @@ export function subscriptionClaude(env = process.env, exec = execFileSync) {
     const order = orders.get(channel);
     return order?.active && order.state === '停用';
   })) return null;
-  const cleanEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+  const cleanEnv = Object.fromEntries(Object.entries(executorEnv([], env)).filter(([key]) =>
     !/^(?:ANTHROPIC_|CLAUDE_|APILY_)/.test(key) && key !== 'CLAUDECODE'));
   cleanEnv.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
   cleanEnv.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = '1';

@@ -40,6 +40,13 @@ writeFileSync(join(bin, 'pgrep'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 
 // 生产默认不开 FLEET_STRICT，推送许可句只在非严格模式渲染，所以这里按生产口径跑。
 const env = { ...process.env, FLEET_STRICT: '', FLEET_DEFAULT_ON: 'local', HOME: home, PATH: bin + ':' + process.env.PATH, AGENT_FLEET_RUNS_DIR: join(temp, 'runs') };
+// In-process runners own their mock supervisor record, just as in codex-steer-test.
+function registerWorker(runId) {
+  mkdirSync(env.AGENT_FLEET_RUNS_DIR, { recursive: true });
+  writeFileSync(join(env.AGENT_FLEET_RUNS_DIR, `${runId}.json`), JSON.stringify({
+    runId, detach: true, status: 'running', childPid: process.pid,
+  }));
+}
 const go = (args, { input = '', cwd = temp } = {}) => {
   const a = [...args];
   if (['new', 'relaunch', 'amend'].includes(a[0])) {
@@ -188,7 +195,31 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
       assert.ok(r.stdout.includes(token), `brief 缺安全动作：${token}`);
     }
     const { SCOPE_LOCK } = await import('../src/scope.mjs');
-    for (const token of ['safe-grep/redact', '不动他人改动与进程', '禁 pkill/killall', 'pgrep -fl']) assert.ok(SCOPE_LOCK.includes(token), token);
+    for (const token of ['safe-grep/redact', '不动他人改动与进程', '禁 pkill/killall', 'pgrep -f', 'pid=,comm=']) assert.ok(SCOPE_LOCK.includes(token), token);
+    const { triageCommandBlock, triageAgySettings } = await import('../src/triage-command.mjs');
+    const identity = { auth: 'review', readonly: true };
+    for (const rule of [SCOPE_LOCK, readFileSync(ops, 'utf8')]) {
+      assert.doesNotMatch(rule, /pgrep\s+-[a-z]*[la]|ps\s+-?(?:aux|eww)/);
+    }
+    const deny = triageAgySettings(identity).permissions.deny.filter(rule => rule.startsWith('command(regex:')).map(rule => {
+      const [, flags, source] = rule.match(/^command\(regex:\(\?([is]+)\)(.*)\)$/);
+      return new RegExp(source, flags);
+    });
+    for (const cmd of ['sudo /bin/ps aux', 'env X=1 /usr/bin/pgrep -fl node', 'true && ps -fe',
+      'ps -eo pid,args', 'ps -p 42 --format=pid,cmd', 'ps -o "pid,args"', 'pgrep -P 42 -al node', 'pgrep --list-full node',
+      'pgrep -fl node', 'pgrep -lf node', 'pgrep -f -l node', 'pgrep -af node',
+      'ps aux', 'ps -ef', 'ps -eww', 'ps eww', 'ps -p 42 -o pid=,command=', 'ps -o args']) {
+      assert.match(triageCommandBlock(cmd, identity), /pgrep -f/, cmd);
+      assert.ok(deny.some(pattern => pattern.test(cmd)), cmd);
+    }
+    for (const cmd of ['git log --grep="ps" refs/heads/main', 'git log -S "ps" refs/heads/main',
+      'git log --grep="ps" left..right', 'grep -n "ps" brief.md', 'rg "ps" default.ts', 'grep -n "ps" ref.txt',
+      'ps -p 42 -o pid=,comm= # check before kill', 'grep -rn "ps aux" src/', 'rg "pgrep -fl" test/',
+      'grep "pgrep" -l src/', 'echo "ps aux"', 'pgrep -f "node -a"', 'pgrep -f "app -l"', 'pgrep -A node',
+      'pgrep -L node', 'pgrep -f node', 'pgrep -P 42', 'ps -p 42 -o pid=,comm=', 'lsof -nP -iTCP:3000 -sTCP:LISTEN -t']) {
+      assert.equal(triageCommandBlock(cmd, identity), null, cmd);
+      assert.ok(!deny.some(pattern => pattern.test(cmd)), cmd);
+    }
     for (const runner of ['code-runner.mjs', 'agy-runner.mjs', 'grok-runner.mjs', 'run-task.mjs']) {
       const src = readFileSync(join(root, 'src', runner), 'utf8');
       assert.ok((src.match(/SCOPE_LOCK/g) || []).length >= 2, `${runner} 须引入并使用 SCOPE_LOCK`);
@@ -741,6 +772,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
         const report = metaOf(bp).report;
         const trace = join(temp, name + '.trace');
         Object.assign(process.env, { BP: bp, GO: script, BIN: bin, PROJ: proj, NAME: name, FLEET_DETACHED_RUN_ID: name, REPORT_FILE: report, TRACE: trace, CHANGE: change ? 'yes' : 'no' });
+        registerWorker(name);
         const r = await runCode({ prompt: textOf(bp), briefPath: bp, reportPath: report, cwd: proj, codexBin: mock,
           continuationJudge: async () => ({ ok: true, answers: { deliverable: { choice: 'done', confidence: 0.9 } } }) });
         const sent = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -818,6 +850,7 @@ else process.exit(7);
   const withEnv = async (extra, fn) => {
     const saved = { ...process.env };
     Object.assign(process.env, env, extra);
+    registerWorker(extra.FLEET_DETACHED_RUN_ID);
     delete process.env.FLEET_CODEX_BACKEND;
     delete process.env.FLEET_NO_CONTINUE;
     delete process.env.FLEET_DETACHED_BATCH;
