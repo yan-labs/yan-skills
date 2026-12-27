@@ -26,8 +26,8 @@ CHECKS = """commits(last:1) {
     contexts(first:100, after:$cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        ... on CheckRun { name status conclusion detailsUrl startedAt databaseId checkSuite { createdAt } }
-        ... on StatusContext { context state targetUrl createdAt }
+        ... on CheckRun { name status conclusion detailsUrl }
+        ... on StatusContext { context state targetUrl }
       }
     }
   } } }
@@ -61,16 +61,11 @@ def options():
                         default="checks")
     parser.add_argument("--head", type=str.lower,
                         help="锁定完整 SHA。--for head 用它作为比较起点，变化时返回 0。")
-    parser.add_argument("--require", action="append", default=[], metavar="CHECK",
-                        help="检查模式下必须实际成功的检查名。可重复指定。")
     parser.add_argument("--timeout", type=duration, default="30m")
     args = parser.parse_args()
     match = re.fullmatch(PR_URL, args.pr)
     if not match or (args.head and not re.fullmatch(SHA, args.head)):
         parser.error("需要 https://github.com/OWNER/REPO/pull/NUMBER 和可选的完整头提交 SHA")
-    if args.require and (args.mode != "checks" or any(not name.strip() for name in args.require)):
-        parser.error("--require 只用于 checks，且检查名不能为空")
-    args.require = set(args.require)
     args.owner, args.repo, args.number = match.groups()
     args.pr = args.pr.rstrip("/")
     return args
@@ -190,33 +185,12 @@ async def snapshot(args, remaining, expected):
         contexts = rollup["contexts"]
         checks.extend(contexts["nodes"])
         if not contexts["pageInfo"]["hasNextPage"]:
-            return pr, latest_checks(checks)
+            return pr, checks
         cursor = ["-f", "cursor=" + contexts["pageInfo"]["endCursor"]]
 
 
 def check_name(check):
     return check["context"] if "context" in check else check["name"]
-
-
-def latest_checks(checks):
-    latest = {}
-    for check in checks:
-        # A check can be queued or skipped before it has a start time.
-        started = (check.get("startedAt") or (check.get("checkSuite") or {}).get("createdAt")
-                   or check.get("createdAt") or "")
-        order = started, check.get("databaseId") or 0
-        name = check_name(check)
-        if name not in latest or order > latest[name][0]:
-            latest[name] = order, check
-    return [check for _, check in latest.values()]
-
-
-def check_state(check):
-    if "context" in check:
-        state = check["state"]
-        return state, state in {"SUCCESS", "FAILURE", "ERROR"}
-    conclusion = check["conclusion"]
-    return conclusion, check["status"] == "COMPLETED" and conclusion is not None
 
 
 def verdict(args, pr, checks, expected):
@@ -234,28 +208,33 @@ def verdict(args, pr, checks, expected):
             return int(review["state"] == "CHANGES_REQUESTED"), f"{label} {review['url']}"
     if args.mode == "checks" and checks:
         failed = []
-        succeeded = set()
         pending = False
+        passed = 0
         for check in checks:
             name = check_name(check)
-            status, complete = check_state(check)
+            if "context" in check:
+                link = check["targetUrl"]
+                status = check["state"]
+                complete = status in {"SUCCESS", "FAILURE", "ERROR"}
+                allowed = status == "SUCCESS"
+            else:
+                link = check["detailsUrl"]
+                status = check["conclusion"]
+                complete = check["status"] == "COMPLETED" and status is not None
+                allowed = status in {"SUCCESS", "SKIPPED", "NEUTRAL"}
             pending |= not complete
-            if complete and status == "SUCCESS":
-                succeeded.add(name)
-            elif complete and status not in {"SKIPPED", "NEUTRAL"}:
-                link = check.get("targetUrl") or check.get("detailsUrl")
+            passed += int(complete and status == "SUCCESS")
+            if complete and not allowed:
                 failed.append(f"{' '.join(name.splitlines())} [{status}] ({link or args.pr + '/checks'})")
         if not pending:
             if failed:
                 return 1, f"检查失败 {head}\n" + "；".join(dict.fromkeys(failed))
-            if args.require <= succeeded:
-                if succeeded:
-                    return 0, (f"检查通过（成功 {len(succeeded)} 项，"
-                               f"跳过或中性 {len(checks) - len(succeeded)} 项）{head}")
-                return 5, f"没有检查实际成功（跳过或中性 {len(checks)} 项）{head}"
+            if passed:
+                return 0, f"检查通过（成功 {passed} 项，跳过或中性 {len(checks) - passed} 项）{head}"
+            return 5, f"没有检查实际成功（跳过或中性 {len(checks)} 项）{head}"
     if state == "CLOSED":
         return 1, f"PR 已关闭 {args.pr}"
-    if state == "MERGED" and args.mode == "checks" and not checks and not args.require:
+    if state == "MERGED" and args.mode == "checks" and not checks:
         return 5, f"已合并的 PR 没有检查 {head}"
     return None
 
@@ -327,12 +306,7 @@ async def wait(args):
             if last is None or read_failed:
                 result = 2, f"无法确认 GitHub PR 状态 {args.pr}"
             elif args.mode == "checks":
-                unfinished = args.require - {check_name(check) for check in last[1]
-                                             if check_state(check) == ("SUCCESS", True)}
-                if unfinished:
-                    result = 8, (f"等待检查超时，必过检查未成功 {'、'.join(sorted(unfinished))}"
-                                 f" ({args.pr}/checks)")
-                elif not last[1]:
+                if not last[1]:
                     result = 5, f"等待结束，当前头没有检查 {last[0]['headRefOid']}"
             if result is None:
                 result = 8, f"等待 {args.mode} 超时 {args.pr}"
