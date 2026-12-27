@@ -2168,7 +2168,11 @@ def context(root):
     print('优先级：指令>调遣令>项目>全局>默认。')
     if root:
         from alerts_project import pickup, subscription
-        _, products = subscription(root)
+        try:
+            _, products = subscription(root)
+        except (OSError, ValueError) as error:
+            print(f"项目告警登记有误：{error}")
+            return
         if products:
             message = f"项目告警（{'、'.join(products)}）用 fleet alerts digest 查看。程序在修的等结果，误报修监控根因，真故障修好后按授权重新上线并验证。"
             try:

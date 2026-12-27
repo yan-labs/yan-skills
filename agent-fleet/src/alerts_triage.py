@@ -2242,9 +2242,12 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
             log("triage #%d failed: %s" % (n, e))
             results.append((n, ev, Outcome(kind="error", reason=str(e)[:120])))
     # Publish after dispatch so a new repair suppresses the notification immediately.
-    from alerts_project import inventory
-    with state.locked():
-        state.data["project_notices"] = inventory(issues, state, live, now)
+    try:
+        from alerts_project import inventory
+        with state.locked():
+            state.data["project_notices"] = inventory(issues, state, live, now)
+    except Exception as error:
+        log(f"项目告警通知更新失败：{error}")
     return results
 
 

@@ -23,6 +23,8 @@ def subscription(path):
         config = root / ".agent-fleet/project.json"
         if config.is_file():
             doc = json.loads(config.read_text())
+            if not isinstance(doc, dict):
+                raise ValueError(f"{config} 必须是 JSON 对象")
             if "alerts" not in doc:
                 break
             alerts = doc["alerts"]
@@ -76,7 +78,8 @@ def describe(issue, state, live, now, events=()):
     critical = row["environment"] == "prod" and triage.is_critical_severity(row)
     if len(state.incomplete_tasks(number, gen)) >= 2:
         reasons.append("自动修复至少两次未恢复")
-    if row["needs_owner"] or triage.OWNER_BLOCKERS & labels or status == "needs-owner":
+    # A new claim can precede removal of the previous attempt's needs-owner label.
+    if triage.OWNER_BLOCKERS & labels or (not workers and (row["needs_owner"] or status == "needs-owner")):
         reasons.append("需裁定")
     recovered = row["health"] in ("已恢复待关", "待复检")
     group = 2 if recovered else 1 if workers else 0
@@ -120,16 +123,21 @@ def read_state():
     return state
 
 
-def mailbox(db, project, products):
+def notice_events(project, products, notices):
     events = []
-    for row in read_state().data.get("project_notices", []):
+    for row in notices:
         if row["product"] not in products:
             continue
         event = hashlib.sha256(json.dumps([project, row["product"], row["key"]]).encode()).hexdigest()
-        if db.execute("INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)", ("project-alerts", event)).rowcount:
-            events.append(dict(id=event, run=f'告警 #{row["number"]}', kind="dispatch-alert",
-                               summary=f'{row["prefix"]} · {row["suffix"]}。请查 fleet alerts digest'))
+        events.append(dict(id=event, run=f'告警 #{row["number"]}', kind="dispatch-alert",
+                           summary=f'{row["prefix"]} · {row["suffix"]}。请查 fleet alerts digest'))
     return events
+
+
+def mailbox(db, project, products):
+    events = notice_events(project, products, read_state().data.get("project_notices", []))
+    return [e for e in events if db.execute("INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)",
+                                          ("project-alerts", e["id"])).rowcount]
 
 
 def pickup(store, root, products):
