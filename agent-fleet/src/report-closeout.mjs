@@ -35,7 +35,7 @@ export const withCloseout = run => async options => {
   if (!path || !result?.ok || result.yield || result.stopped || result.failureSignal ||
       result.externalWait?.waiting || result.continueRequired || options.noContinue ||
       process.env.FLEET_NO_CONTINUE === '1') return result;
-  const report = read();
+  let report = read();
   if ((report && report === before) || /安全拒绝|巡检换班|^交单报告仍缺：/m.test(report)) return result;
   let missing = missingFields(report);
   if (!missing.length) return result;
@@ -52,13 +52,14 @@ export const withCloseout = run => async options => {
       try { writeRunResult(result.resultPath, result.result); }
       catch (err) { console.error('恢复原执行回复失败', err.code); }
     }
-    missing = missingFields(read());
+    report = read();
+    missing = missingFields(report);
   }
   if (missing.length) {
     const note = '交单报告仍缺：' + missing.join('、');
     console.error(note);
     // 缺报告时由 fillReport 原子回填原回复，不能先创建只含提示的文件。
-    if (!read()) return result;
+    if (!report) return result;
     try { appendFileSync(path, '\n\n' + note + '\n', { flag: 'a' }); }
     catch (err) { console.error('记录报告缺项失败', err.code); }
   }
