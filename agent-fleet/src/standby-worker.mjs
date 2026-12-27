@@ -1,5 +1,5 @@
 import { existsSync, realpathSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { basename, resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { boardStore, dispatchBoard, urgentAsk } from './dispatch-board.mjs';
@@ -12,12 +12,16 @@ const limits = new Map([
   ['保持现状', '保持现状。'], ['不许做', '不许做。'], ['别退回先比旧版', '别退回，先对比旧版。'],
   ['补证据', '请先补证据。'], ['等主对话', '请等主对话决定。']
 ]);
-const fallback = '保持现状，请补证据。';
+const relief = '你单子里已授权的紧急止损照常执行，不受此限。';
+const fallback = '保持现状，请补证据。' + relief;
 function limitedReply(config, kind, quote) {
   if (!limits.has(kind) || typeof quote !== 'string' || !quote.trim()) return fallback;
-  const source = [...config.rules, config.handoff].some(path =>
-    read(path).split(/^## 你不在时 /m, 1)[0].split(/(?<=[。！？])|[\r\n]+/u).some(line => line.trim() === quote));
-  return source ? limits.get(kind) + '依据原文「' + quote + '」' : fallback;
+  for (const path of [...config.rules, config.handoff]) {
+    const lines = read(path).split(/^## 你不在时 /m, 1)[0].split(/\r\n?|\n/);
+    const index = lines.findIndex(line => line.split(/(?<=[。！？])/u).some(sentence => sentence.trim() === quote));
+    if (index >= 0) return limits.get(kind) + '依据：' + basename(path) + '第 ' + (index + 1) + ' 行。' + relief;
+  }
+  return fallback;
 }
 function presence({ owner }) {
   const db = new DatabaseSync(join(watch, 'mailbox.sqlite3'), { readOnly:true });
@@ -89,7 +93,8 @@ export async function tick(p, deps = {}) {
       if (reply) {
         const answer = authorized ? text : limitedReply(config, kind, quote);
         const deferred = send(row.runId, answer, { askId:id })?.deferred;
-        notes.push(row.name + (deferred ? ' 已存待投递 ' : ' 已投递 ') + answer);
+        notes.push(row.name + (deferred ? ' 已存待投递 ' : ' 已投递 ') + answer +
+          (!authorized && answer !== fallback ? ' 依据原文「' + quote + '」' : ''));
       }
       else if (type === 'stop' && !fresh.executionFinished) {
         await stop(id);

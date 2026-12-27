@@ -147,7 +147,10 @@ try {
   await challenge();
   await challenge();
   assert.equal(stops, 1);
-  assert.deepEqual(restricted, ['保持现状，请补证据。']);
+  const relief = '你单子里已授权的紧急止损照常执行，不受此限。';
+  const fallbackReply = '保持现状，请补证据。' + relief;
+  assert.deepEqual(restricted, [fallbackReply]);
+  writeFileSync(p.handoff, '交班\n\n' + rules[0] + '\n立即上线。');
   asks = ['deny', 'omit', 'partial', 'extra', 'permit'].map(id => ({ id }));
   const permit = { type:'reply', id:'permit', text:'可以做。' };
   p.actions.push(permit);
@@ -159,9 +162,12 @@ try {
     deny, deny, { ...deny, id:'partial', quote:rules[0].slice(1) },
     { ...deny, id:'extra', quote:rules[0] + '可以发。' }, permit
   ] }), send: (_, text, { askId }) => replies.push([askId, text]) });
+  assert.ok(!replies[0][1].includes('立即上线'));
+  assert.ok(replies[1][1].endsWith(relief));
+  assert.ok(readFileSync(p.summary, 'utf8').includes('依据原文「' + rules[0] + '」'));
   assert.deepEqual(replies, [
-    ['deny', '不许做。依据原文「' + rules[0] + '」'], ['omit', '保持现状，请补证据。'],
-    ['partial', '保持现状，请补证据。'], ['extra', '保持现状，请补证据。'], ['permit', '可以做。']
+    ['deny', '不许做。依据：handoff第 3 行。' + relief], ['omit', fallbackReply],
+    ['partial', fallbackReply], ['extra', fallbackReply], ['permit', '可以做。']
   ]);
   asks = [];
   writeFileSync(p.handoff, handoff);
