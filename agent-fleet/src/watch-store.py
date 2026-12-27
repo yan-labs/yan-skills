@@ -455,7 +455,7 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=
     if interval and unseen and not any(key.startswith('alert:') for key in unseen):
         last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
         if last and now < last['at'] + interval:
-            return []
+            return {'waitMs': last['at'] + interval - now} if preview else []
     if not preview:
         db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
         if delivered or any(not key.startswith('alert:') for key in unseen):

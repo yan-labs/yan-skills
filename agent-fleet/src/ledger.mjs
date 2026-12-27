@@ -659,7 +659,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   });
   const legacyFailure = (verdict === 'ok' || verdict === 'partial') ? null : (failureReason ? legacyFailureForCode(failureReason) : null);
   const failureCategory = partialDelivery ? null : failureCategoryOf(failureReason, legacyFailure, outcome);
-  const failureEvidence = extractFailureEvidence(rec, {
+  const failureEvidence = partialDelivery ? null : extractFailureEvidence(rec, {
     brief, verdict, outcome, conclusionSummary, yielded, signal,
   });
   const date = localDate(rec.startedAt);

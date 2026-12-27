@@ -1175,11 +1175,12 @@ def authorization_hint(text, action, grants):
         return ''
     required = set()
     prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
-    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR\b|合入|合并|部署'
+    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|合入|合并|部署'
     request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
     boundary = r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|重读|最后给一句|登记要|我回|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|正文.{0,6}要求|\b(?:no|never|without)\b'
     text = re.sub(r'```.*?```', '', text, flags=re.S)
-    text = re.sub(r'tier\s*=\s*\w+[，,]\s*合入\s*\S+', '', text, flags=re.I)
+    # 复核对象中的目标分支与旧报告摘要只是背景。
+    text = re.sub(r'tier\s*=\s*\w+[，,]\s*合入\s*[\w.-]+|^.*?\.md（(?:不可放行|可放行).*$', '', text, flags=re.I | re.M)
     for clause in re.split(r'[。；;，,\n]', text):
         if re.search(boundary, clause, re.I):
             continue
@@ -1199,10 +1200,10 @@ def authorization_hint(text, action, grants):
             elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提)', tail, re.I):
                 required.add('推送')
     fixes = []
-    if '推送' in required and not grants['push']:
+    if '推送' in required and '开 PR' not in required and not grants['push']:
         fixes.append('推送需 --auth local-commit 且 --action 写推送')
     if '开 PR' in required and not grants['deploy_test'] and not (grants['push'] and re.search(r'(?<!不)(?:开|创建|提)\s*(?:草稿\s*)?PR', action, re.I)):
-        fixes.append('开 PR 需 --auth local-commit 且 --action 写推送并开 PR')
+        fixes.append('推送并开 PR 需 --auth local-commit 且 --action 写推送并开 PR')
     if '合入' in required and not (grants['deploy_test'] and re.search(r'(?<!不)合[并入]', action)):
         fixes.append('合入需在 --action 写合入并授权对应环境')
     if '部署' in required and (not grants['deploy_test'] or re.search(r'部署(?:到|至)?(?:生产|线上|prod)', text, re.I)):

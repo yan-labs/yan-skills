@@ -368,7 +368,7 @@ if (name === 'batch-second') {
   assert.match(output, /"event":"pending"/);
   assert.ok(!existsSync(join(runs, 'batch-second-fixture.json')), 'an ask must not release batch dependencies');
   writeFileSync(join(runs, 'release-batch'), '');
-  const batchDone = await asyncCommand(['wait', '--owner', 'batch-owner', '--follow', '--timeout', '8s'], 'batch-owner');
+  const batchDone = await asyncCommand(['wait', '--owner', 'batch-owner', '--follow', '--interval', '1s', '--timeout', '8s'], 'batch-owner');
   assert.equal(batchDone.status, 0, batchDone.stderr);
   assert.equal(JSON.parse(batchDone.stdout).event, 'terminal');
   for (let i = 0; i < 80 && !existsSync(join(runs, 'batch-second-fixture.json')); i++) await delay(50);

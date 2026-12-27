@@ -918,6 +918,7 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
         boardStore('board-listening', { owner, pid: listener });
         renewAt = Date.now() + 5000;
       }
+      let scanIn = 2000;
       const candidates = new Map();
       const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates });
       for (const row of rows) {
@@ -940,6 +941,7 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
       }
       if (candidates.size) {
         const keys = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, events: [...candidates.keys()], preview: delegated || !readyToReturn });
+        if (keys.waitMs) scanIn = Math.min(scanIn, keys.waitMs);
         if (keys.length && !readyToReturn) {
           // A short collection window gathers near-simultaneous writes.
           await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
@@ -965,7 +967,7 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
       first = false;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang, cursor: delegated ? { scope: cursorScope, since } : undefined };
-      await wakeSet.wait(Math.min(2000, remaining));
+      await wakeSet.wait(Math.min(scanIn, remaining));
     }
   } finally {
     wakeSet.close();

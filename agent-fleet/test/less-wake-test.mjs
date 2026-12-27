@@ -87,6 +87,7 @@ test('partial delivery retains external items without counting a failure', () =>
   assert.equal(row.verdict, 'partial');
   assert.equal(row.failureReason, null);
   assert.equal(row.failureCategory, null);
+  assert.equal(row.failureEvidence, null);
   assert.deepEqual(row.remainingItems, remainingItems);
   for (const todo of ['本地测试', '推送功能分支', '本地测试、部署']) {
     assert.ok(reportContinuation({ ...state, report: state.report + '\n- ' + todo }, null, '工作', facts).length);
@@ -97,7 +98,7 @@ test('new warns once without blocking, respecting action and negative boundaries
   const preview = (goal, body, action = '本地提交') => dispatch(['--dry-run', '--auth', 'local-commit', '--action', action, '--goal', goal], body).stderr;
   const hint = preview('提交并推送', '开 PR，合入 main，部署生产。');
   assert.equal(hint.split('\n').filter(line => line.includes('缺授权或动作声明')).length, 1);
-  assert.match(hint, /推送需.*开 PR 需.*合入需.*部署需/);
+  assert.match(hint, /推送并开 PR 需.*合入需.*部署需/);
   assert.doesNotMatch(preview('不要推送、开 PR', '不合并、不部署。禁止推送和部署。核对部署脚本。'), /缺授权或动作声明/);
   assert.doesNotMatch(preview('提交并推送', '开 PR，不合入。', '提交、推送并开 PR'), /缺授权或动作声明/);
 });
@@ -123,4 +124,32 @@ assert scan(121000, burst) == burst
 assert scan(242000, burst) == []
 assert scan(242001, ['isolated']) == ['isolated']
 `]);
+});
+
+test('executor returns external work once, resumes an unfinished local test', async () => {
+  const { runCode } = await import('../src/code-runner.mjs');
+  const codexBin = join(root, 'fake.cjs');
+  writeFileSync(codexBin, `#!/usr/bin/env node
+const fs = require('node:fs');
+process.stdin.resume();
+process.stdin.on('end', () => {
+  const report = process.env.REPORT_FILE;
+  const first = !fs.existsSync(report);
+  const text = first ? '部分完成。' : '完成。';
+  fs.writeFileSync(report, '## 结论\\n' + text + (first ? '\\n## 未完成\\n' + process.env.TODO : ''));
+  fs.writeFileSync(process.argv[process.argv.indexOf('-o') + 1], text);
+  console.log(JSON.stringify({type:'thread.started',thread_id:'fixture'}));
+  console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'true',exit_code:0}}));
+  console.log(JSON.stringify({type:'turn.completed'}));
+});`, { mode: 0o700 });
+  process.env.FLEET_CODEX_BACKEND = 'exec';
+  for (const [todo, count] of [['合入、部署、装服务', 0], ['本地测试', 1]]) {
+    const reportPath = join(root, 'report-' + count + '.md');
+    Object.assign(process.env, { REPORT_FILE: reportPath, TODO: todo });
+    const result = await runCode({ codexBin, cwd: root, reportPath, prompt: '授权块：local-commit\n动作：推送\n\n## 目标\n修复问题' });
+    assert.equal(result.continueCount, count);
+    const brief = buildBrief(result);
+    assert.equal(brief.verdict, 'ok');
+    assert.deepEqual(brief.remainingItems, count ? undefined : [todo]);
+  }
 });
