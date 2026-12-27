@@ -5,6 +5,9 @@ function spawnSync(cmd, args, opts) {
     args = [...args];
     // Existing fixtures exercise local worktree behavior; GCP default has a
     // separate entry-point test below.
+    // Unrelated launch fixtures run outside Git and need an explicit writable directory.
+    if (args[0] === 'new' && !args.some(x => ['--write','--worktree','--batch','--rework-of'].includes(x))
+        && !/可写路径[：:]/.test(opts.input || '')) args.push('--write', temp);
     if (args[0] === 'new' && !args.includes('--workspace')) args.push('--workspace', 'local');
     if (!args.includes('--on')) args.push('--on', 'local');
     if (args[args.indexOf('--on') + 1] === 'local' && !args.includes('--local-reason')) args.push('--local-reason', 'test fixture');

@@ -41,7 +41,8 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 
 import { executorEnv, loadRuntimeEnv } from '../src/env.mjs';
 import { loadModelsConfig, defaultConfigPath, resolveModel, ConfigError } from '../src/config.mjs';
-import { runTask, resolveTaskEffort } from '../src/run-task.mjs';
+import { withCloseout } from '../src/report-closeout.mjs';
+import { runTask as executeTask, resolveTaskEffort } from '../src/run-task.mjs';
 import { runMany } from '../src/run-many.mjs';
 import { judgeTask } from '../src/judge-task.mjs';
 import { createProgress, runsDir } from '../src/progress.mjs';
@@ -51,19 +52,24 @@ import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, fai
 import { collectStatus, deliverSay, formatStatusHuman, formatOrphanJobsHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
-import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
+import { runCode as executeCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
-import { runGrok } from '../src/grok-runner.mjs';
+import { runGrok as executeGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState, waitDispatches, formatDispatchWake } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
-import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
+import { resolveAgyModel, runAgy as executeAgy } from '../src/agy-runner.mjs';
 import { channelStopReason, formatModelWithChannel, isAgyHeliumModel, orderChannelOfModel, readOrderStates } from '../src/executor-caps.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PKG_VERSION = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8')).version;
+
+const runTask = withCloseout(executeTask);
+const runCode = withCloseout(executeCode);
+const runGrok = withCloseout(executeGrok);
+const runAgy = withCloseout(executeAgy);
 
 const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
@@ -1021,7 +1027,7 @@ async function cmdGrok(argv) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
   const prompt = resolveBrief(flags.prompt ?? positionals[0]);
-  const result = await runGrok({ prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), model: flags.model, review: Boolean(flags.review), subagents: Boolean(flags.subagents) && !flags['no-subagents'], maxTurns: flags['max-turns'], reasoningEffort: flags['reasoning-effort'], resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+  const result = await runGrok({ reportPath: flags.report, prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), model: flags.model, review: Boolean(flags.review), subagents: Boolean(flags.subagents) && !flags['no-subagents'], maxTurns: flags['max-turns'], reasoningEffort: flags['reasoning-effort'], resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   Object.defineProperty(result, 'prompt', { value: prompt });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags));
