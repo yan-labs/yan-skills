@@ -1,6 +1,5 @@
 // Per-run, loopback-only Anthropic Messages → OpenAI Responses adapter.
 // No tool execution happens here; the Agent SDK owns the tool loop.
-import { createServer } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
 class BridgeError extends Error {
@@ -146,6 +145,8 @@ export async function startOpenAIBridge(resolved, { fetch: fetchImpl = globalThi
   const controllers = new Set();
   let messageRequests = 0;
   const usage = { requestCount: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, reasoningOutputTokens: 0 };
+  // Supervisors and non-bridge workers never need the HTTP server stack.
+  const { createServer } = await import('node:http');
   const server = createServer(async (req, res) => {
     const supplied = req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer /, '');
     const valid = typeof supplied === 'string' && Buffer.byteLength(supplied) === Buffer.byteLength(apiKey) && timingSafeEqual(Buffer.from(supplied), Buffer.from(apiKey));
