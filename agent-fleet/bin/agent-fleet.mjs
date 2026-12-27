@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { checkpointPrompt } from '../src/rescue.mjs';
 import { subscriptionClaude } from '../src/claude-sub.mjs';
-import { ownerName } from '../src/dispatch-board.mjs';
+import { boardStore, ownerName } from '../src/dispatch-board.mjs';
 import { boardCli } from '../src/board-cli.mjs';
 import { asksCli } from '../src/asks-cli.mjs';
 import { duration } from '../src/duration.mjs';
@@ -1297,7 +1297,14 @@ async function main() {
             /^0(?:ms|s|m|h)?$/.test(flags.interval) ? 0 : duration(flags.interval), timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
           if (flags.anchor) event.rehang += " --anchor '" + flags.anchor.replaceAll("'", "'\\''") + "'";
-          console.log(JSON.stringify(event));
+          const receipt = event.receipt;
+          const probe = process.env.FLEET_WAIT_PROBE === '1';
+          if (!probe) delete event.receipt;
+          // A probe's coordinator owns the receipt. A direct wait must flush
+          // its entire batch before advancing the shared cursor.
+          await new Promise((resolve, reject) => {
+            process.stdout.write(JSON.stringify(event) + '\n', error => error ? reject(error) : resolve());
+          });
           for (const item of event.events) {
             if (item.event === 'flow') {
               process.stderr.write(item.summary + '\n');
@@ -1316,6 +1323,7 @@ async function main() {
             } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
           }
           process.stderr.write(`重挂监听：${event.rehang}\n`);
+          if (receipt && !probe) boardStore('board-wait-cursor', receipt);
           notifySchedule(event.events.filter(e => e.event === 'terminal').map(e => readState(e.runId, { includeArchive: true }) || e), flags.anchor);
           process.exitCode = event.event === 'timeout' ? 1 : 0;
           break;

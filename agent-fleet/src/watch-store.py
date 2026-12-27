@@ -14,7 +14,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from query_guard import guarded_main, timeout_seconds
+from query_guard import guarded_main, output_closed, timeout_seconds
 
 FLEET = Path(__file__).resolve().parents[1]
 ACTIVE = ('starting', 'queued', 'running', 'parked', 'waiting', 'stalled', 'heartbeat')
@@ -691,6 +691,8 @@ def main():
     try:
         if args.serve or args.request:
             action, data = json.load(sys.stdin)
+            if action == 'board-read' and data.pop('checkOutput', False) and output_closed(3):
+                raise BrokenPipeError('监听输出已断开')
             result = request(action, data, remote=args.request and remote_machine())
         elif args.command == 'listen':
             seat = args.seat or current_seat(os.getcwd(), args.session)

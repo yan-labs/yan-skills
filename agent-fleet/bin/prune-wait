@@ -1,0 +1,20 @@
+#!/bin/sh
+# Mini only. Inspect one known legacy listener, never scan/stop a whole owner.
+set -eu
+case ${1:-} in ''|*[!0-9]*|0|1) echo '用法：prune-wait PID [--stop]' >&2; exit 2;; esac
+pid=$1
+[ "$(uname -s)" = Darwin ] || exit 2
+disconnected() {
+  pgrep -u "$(id -u)" -f '/agent-fleet[.]mjs wait --owner [[:alnum:]_.@-]+ --follow( |$)' | grep -qx "$pid" || return 1
+  ps -p "$pid" -o pid=,comm= | grep -Eq "^[[:space:]]*$pid[[:space:]]+([^ ]*/)?node$" || return 1
+  [ "$(ps -p "$pid" -o ppid= | tr -d ' ')" = 1 ] || return 1
+  # Darwin lsof prints ->peer on a connected anonymous pipe. Require both
+  # outputs to be pipes with explicitly empty peer names, never files/ttys.
+  fields=$(lsof -nP -a -p "$pid" -d 1,2 -Fftn) || return 1
+  [ "$fields" = "$(printf 'p%s\nf1\ntPIPE\nn\nf2\ntPIPE\nn' "$pid")" ]
+}
+disconnected || { echo '无法确认是断线监听，保留。'; exit 1; }
+echo "已确认旧监听 $pid 的两条输出管道均断开。"
+if [ "${2:-}" = --stop ]; then
+  disconnected && kill -TERM "$pid"
+fi

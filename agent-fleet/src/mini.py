@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import base64
 from clean import report_roots
+from query_guard import output_closed
 import routing
 import hashlib
 import json
@@ -1445,6 +1446,8 @@ def wait_board_pair(root, options):
     print(f'[agent-fleet] 正在监听本机和 Mini，包含之后新派的单。重挂：{rehang}', file=sys.stderr, flush=True)
     try:
         while True:
+            if output_closed(1):
+                return 1
             span = max(1, int(min(3, deadline - time.monotonic()) * 1000))
             events = {}
             errors = []

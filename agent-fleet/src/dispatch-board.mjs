@@ -36,6 +36,7 @@ export function taskOwner() {
 export function boardStore(action, data = {}) {
   const script = fileURLToPath(new URL('./watch-store.py', import.meta.url));
   const result = spawnSync('python3', [script, '--serve'], {
+    stdio: data.checkOutput ? ['pipe', 'pipe', 'pipe', 1] : undefined,
     env: executorEnv(), input: JSON.stringify([action, data]), encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) throw result.error;
@@ -113,7 +114,7 @@ function askSnapshot(attempts, pending, replied) {
 
 export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles, includeListeners } = {}) {
   const mainWait = alerts && !process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID;
-  const book = boardStore('board-read', { actor: trackOwner, includeListeners, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
+  const book = boardStore('board-read', { checkOutput: alerts ? true : undefined, actor: trackOwner, includeListeners, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
   for (const item of book.lookbacks || []) {
     alerts.set('alert:' + item.id, { event: 'alert', id: item.id, runId: item.id, name: item.run, summary: item.summary });
   }

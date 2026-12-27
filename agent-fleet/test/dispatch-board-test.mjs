@@ -206,6 +206,36 @@ try {
   json(['close', triaged.id, '--accepted'], triaged.owner);
   assert.ok(json(['ls', '--disposition', 'accepted', '--json']).some(row => row.id === triaged.id && row.endedAt));
 
+  // Break the reader while a batch larger than the pipe buffer is being written.
+  // Neither the terminal record nor the ask may be consumed by the failed writer.
+  const retryArgs = ['wait', '--owner', 'retry-owner', '--follow', '--timeout', '8s'];
+  put('retry-end', { dispatchOwner: 'retry-owner', status: 'done', finishedAt: iso() });
+  put('retry-ask', { dispatchOwner: 'retry-owner' });
+  writeFileSync(join(runs, 'retry-ask.asks'), JSON.stringify({
+    runId: 'retry-ask', id: 'retry-question', at: iso(), kind: 'resource', text: 'x'.repeat(1024 * 1024),
+  }) + '\n');
+  const broken = spawn(fleet, retryArgs, { cwd: home, env: { ...env, FLEET_OWNER: 'retry-owner' } });
+  broken.stderr.resume();
+  broken.stdout.once('data', () => broken.stdout.destroy());
+  assert.notEqual(await new Promise(resolve => broken.on('close', resolve)), 0);
+  const retry = await asyncCommand(retryArgs, 'retry-owner');
+  assert.equal(retry.status, 0, retry.stderr.slice(0, 200));
+  assert.deepEqual(JSON.parse(retry.stdout).events.map(e => e.runId), ['retry-ask', 'retry-end']);
+
+  const idleArgs = ['wait', '--owner', 'idle-owner', '--follow', '--timeout', '45s'];
+  const idle = spawn(fleet, idleArgs, { cwd: home, env: { ...env, FLEET_OWNER: 'idle-owner' } });
+  let diagnostic = '';
+  idle.stderr.on('data', chunk => {
+    diagnostic += chunk;
+    if (diagnostic.includes('正在监听')) idle.stdout.destroy();
+  });
+  const live = attach(['--owner', 'idle-owner', '--follow'], 'idle-owner');
+  await live.ready;
+  put('live-end', { dispatchOwner: 'idle-owner', status: 'done', finishedAt: iso() });
+  assert.equal(JSON.parse((await live.output).stdout).runId, 'live-end');
+  if (idle.exitCode === null) await new Promise(resolve => idle.on('close', resolve));
+  assert.match(diagnostic, /监听输出已断开|EPIPE/);
+
   const first = attach(['--owner=observer', '--follow'], 'observer');
   await first.ready;
   put('first', { dispatchOwner: 'observer', status: 'done', finishedAt: iso() });

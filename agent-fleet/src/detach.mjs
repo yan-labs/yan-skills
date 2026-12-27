@@ -1047,7 +1047,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
           if (item.event === 'terminal' && (item.status !== 'done' || /prod|deploy|rollback/i.test(item.name))) urgent.push(key);
         }
         const result = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, urgent,
-          events: [...candidates.keys()], preview: delegated || !readyToReturn });
+          events: [...candidates.keys()], preview: true });
         // At probe expiry the coordinator can flush this side with a wake on the other machine.
         const held = delegated && result.waitMs && expired;
         const keys = held ? result.held : result;
@@ -1068,7 +1068,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
             else grouped.set(id, { ...prior, ...item });
           }
           const events = [...grouped.values()].sort((a, b) => Number(b.event === 'pending') - Number(a.event === 'pending'));
-          const receipt = delegated ? { scope: cursorScope, since, events: keys } : undefined;
+          const receipt = { scope: cursorScope, since, events: keys };
           return { ...events[0], events, rehang, receipt, held: held || undefined };
         }
       }
