@@ -1,0 +1,7 @@
+# Login profiles can put system git ahead of the dispatcher's wrappers.
+if shopt -q login_shell && [[ -n ${FLEET_WORKER_PATH-} ]]; then
+  export PATH="$FLEET_WORKER_PATH"
+fi
+if [[ -d "$HOME/bin/wt-shims" && ":$PATH:" != *":$HOME/bin/wt-shims:"* ]]; then
+  export PATH="$HOME/bin/wt-shims:$PATH"
+fi
