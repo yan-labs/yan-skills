@@ -1,0 +1,4 @@
+[
+  {"name": "Mac Mini", "hostname": "<mini-hostname>", "ssh": "<mini-ssh-alias>", "runs": true, "fit": "2分钟内定向测试、小改验证、本地登录态/模拟器"},
+  {"name": "GCP 工作机", "ssh": "<gcp-ssh-alias>", "heavy_dir": "/tmp/heavy-slots", "fit": "完整构建、全量测试、压测、大范围扫描"}
+]
