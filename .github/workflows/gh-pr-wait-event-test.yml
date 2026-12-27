@@ -1,0 +1,12 @@
+name: PR event wait experiment
+on:
+  pull_request:
+    types: [edited]
+permissions: {}
+jobs:
+  check:
+    if: github.head_ref == 'yan/gh-pr-wait-event-test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: 'true'
