@@ -1072,7 +1072,7 @@ async function main() {
       delete process.env.FLEET_DETACHED_BATCH;
     }
   }
-  if (!['park', 'blocked', 'ask', 'bg', 'adopt'].includes(command)) {
+  if (!['park', 'blocked', 'ask', 'bg', 'adopt', 'push-head'].includes(command)) {
     loadRuntimeEnv(PKG_ROOT, homedir());
     if (command === 'claude-sub-ready') {
       process.exitCode = subscriptionClaude() ? 0 : 1;
