@@ -107,11 +107,13 @@ function askSnapshot(attempts, pending, replied) {
   return rows;
 }
 
-export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner } = {}) {
+export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts } = {}) {
   const book = boardStore('board-read', { actor: trackOwner });
   const triage = json(join(process.env.ALERT_TRIAGE_STATE_DIR || join(homedir(), '.agent-fleet', 'alerts'), 'triage-state.json'));
   const automatedRuns = new Set((Array.isArray(triage?.dispatches) ? triage.dispatches : [])
     .filter(item => item?.kind === 'task').map(item => item.runId));
+  const projects = alerts && triage?.project_notices?.length && !process.env.FLEET_SLOT_RUN_ID &&
+    !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID ? new Set() : null;
   const grouped = new Map();
   const lastDispatch = new Map();
   const finishedRuns = new Set();
@@ -144,6 +146,10 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
     const initialOwner = attempts[0].owner || attempts.at(-1).owner || 'unknown';
     const assigned = ownership?.owner || initialOwner;
     if (owner !== undefined && assigned !== owner) continue;
+    if (projects) {
+      const path = dispatchProject(first) || dispatchProject(run);
+      if (typeof path === 'string' && path.startsWith('/')) projects.add(path);
+    }
     const close = Object.hasOwn(book.closed, id) ? book.closed[id] : null;
     const historical = !close && attempts.every(entry => entry.archived);
     if (disposition !== undefined && (close || historical) && (close?.disposition || 'archived') !== disposition) continue;
@@ -215,5 +221,29 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       long: durationMs !== null && durationMs >= LONG_MS, watchSeat: run.watchSeat || first.watchSeat || null,
     });
   }
+  if (projects?.size) addProjectAlerts(alerts, projects, triage.project_notices);
   return rows;
+}
+
+// records() retains unchanged run objects across scans. Read each brief only once.
+const projectByRun = new WeakMap();
+function dispatchProject(run) {
+  if (!projectByRun.has(run)) projectByRun.set(run, run.project || briefMetadata(run)?.project);
+  return projectByRun.get(run);
+}
+
+function addProjectAlerts(candidates, projects, notices) {
+  if (!Array.isArray(notices)) return;
+  const paths = [...projects].filter(path => {
+    const products = json(join(path, '.agent-fleet/project.json'))?.alerts?.products;
+    return Array.isArray(products) && notices.some(item => products.includes(item?.product));
+  });
+  if (!paths.length) return;
+  try {
+    for (const item of boardStore('project-candidates', { paths, notices })) {
+      candidates.set('alert:' + item.id, { event: 'alert', id: item.id, runId: item.id, name: item.run, summary: item.summary });
+    }
+  } catch (error) {
+    process.stderr.write('项目告警通知不可用：' + error.message + '\n');
+  }
 }

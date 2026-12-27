@@ -1284,6 +1284,10 @@ async function main() {
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
           console.log(JSON.stringify(event));
           for (const item of event.events) {
+            if (item.event === 'alert') {
+              process.stderr.write(`项目告警：${item.summary}\n`);
+              continue;
+            }
             const label = `${item.name}，编号 ${item.id}，报告 ${item.reportPath || '未登记'}`;
             if (item.event === 'pending') {
               process.stderr.write(`[agent-fleet] ${label}，待回复。\n`);

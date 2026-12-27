@@ -918,8 +918,8 @@ export async function waitDispatches({ line, owner, timeout, local = false, quie
         boardStore('board-listening', { owner, pid: listener });
         renewAt = Date.now() + 5000;
       }
-      const rows = dispatchBoard({ line, owner, archives: false });
       const candidates = new Map();
+      const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates });
       for (const row of rows) {
         if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
           heartbeatWaiter(row.runId, dispatchSession());

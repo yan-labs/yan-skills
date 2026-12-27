@@ -445,11 +445,14 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+    # Project alerts share a receipt with watch and context, including delegated waits.
+    def receipt(event):
+        return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
     if preview:
         return [event for event in events if not db.execute(
-            'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', (scope, event)).fetchone()]
+            'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
     return [event for event in events if db.execute(
-        'INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', (scope, event)).rowcount]
+        'INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', receipt(event)).rowcount]
 
 
 def dispatch_notice(db, task, run, initial_owner, phase, summary, *, overdue=False):
@@ -529,9 +532,26 @@ def request_once(action, data, remote=False):
         if proc.returncode:
             raise ValueError('Mini 信箱未响应' if not proc.stdout else json.loads(proc.stdout)['error'])
         return json.loads(proc.stdout)
+    if action == 'project-candidates':
+        from alerts_project import notice_events, subscription
+        events = []
+        for path in data['paths']:
+            try:
+                root, products = subscription(path)
+            except (OSError, ValueError):
+                continue
+            if products:
+                events.extend(notice_events(seat_for(root) or str(root), products, data['notices']))
+        return events
+    if action == 'project-rows':
+        from alerts_project import digest_rows
+        return digest_rows(**data)
     with closing(connect()) as db, db:
         # Serialize read/modify/write across hooks, watcher and fleet workers.
         db.execute('BEGIN IMMEDIATE')
+        if action == 'project-alerts':
+            from alerts_project import mailbox
+            return mailbox(db, **data)
         if action == 'board-read':
             return board_snapshot(db, **data)
         if action == 'board-update':
@@ -596,6 +616,15 @@ def remote_machine():
                 or os.environ.get('AGENT_FLEET_RUNS_DIR') or os.environ.get('FLEET_WATCH_DIR'))
 
 
+def project_mail():
+    from alerts_project import pickup, subscription
+    try:
+        return pickup(globals(), *subscription(Path.cwd()))
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
+        print(f'项目告警通知不可用：{error}', file=sys.stderr, flush=True)
+        return []
+
+
 def main():
     parser = argparse.ArgumentParser(prog='fleet watch')
     parser.add_argument('--serve', action='store_true', help=argparse.SUPPRESS)
@@ -631,6 +660,8 @@ def main():
                     snap = request('snapshot', {'seat': seat, 'session': args.session}, remote=remote)
                     if args.session and not snap['current']:
                         return 0
+                    for event in project_mail():
+                        print(json.dumps(event, ensure_ascii=False), flush=True)
                     visible = {entry['id'] for entry in snap['events']}
                     for event in snap['events']:
                         if event['id'] not in announced and event['kind'].startswith('dispatch-'):
@@ -660,6 +691,8 @@ def main():
                         if event['id'] not in announced:
                             print(json.dumps(event, ensure_ascii=False), flush=True)
                     announced = {event['id'] for event in events}
+                    for event in project_mail():
+                        print(json.dumps(event, ensure_ascii=False), flush=True)
                 except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
                     if args.once:
                         raise
