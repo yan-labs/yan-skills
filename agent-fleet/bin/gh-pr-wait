@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Wait for a GitHub pull request using live events and fresh state reads."""
+
+import argparse
+from collections import deque
+import asyncio
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+
+
+CHECK_EVENT = "com.github.pull_request.check_suite.status.changed.v1"
+HEAD_EVENT = "com.github.pull_request.head.changed.v1"
+STATE_EVENT = "com.github.pull_request.state.changed.v1"
+REVIEW_EVENT = "com.github.pull_request.review.submitted.v1"
+POLL_INTERVAL = 300
+REQUEST_TIMEOUT = 10
+
+PR_URL = r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/([1-9][0-9]*)/?"
+SHA = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
+CHECKS = """commits(last:1) {
+  nodes { commit { oid statusCheckRollup {
+    contexts(first:100, after:$cursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        ... on CheckRun { name status conclusion detailsUrl }
+        ... on StatusContext { context state targetUrl }
+      }
+    }
+  } } }
+}"""
+REVIEWS = """reviews(last:100, states:[APPROVED, CHANGES_REQUESTED, COMMENTED]) {
+  nodes { state url commit { oid } }
+}"""
+GH_ENV = {key: value for key, value in os.environ.items()
+          if key not in {"GH_DEBUG", "DEBUG", "GH_FORCE_TTY"}}
+
+
+def duration(value):
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+        value += "s"
+    parts = re.findall(r"([0-9]+(?:\.[0-9]+)?)([hms])", value)
+    if not parts or "".join(n + unit for n, unit in parts) != value:
+        raise argparse.ArgumentTypeError("超时用秒数或时长，例如 30m、1h30m")
+    seconds = sum(float(n) * {"h": 3600, "m": 60, "s": 1}[unit] for n, unit in parts)
+    if not 0 < seconds < float("inf"):
+        raise argparse.ArgumentTypeError("超时必须是正数")
+    return seconds
+
+
+def options():
+    parser = argparse.ArgumentParser(
+        description="等待 GitHub PR 的检查、合并、当前头的审查或头提交变化。",
+        epilog="退出码 0 达标，1 检查失败、要求修改或 PR 已关闭，2 查询或参数错误，"
+               "4 等待的头已变，5 无检查，8 超时。")
+    parser.add_argument("pr", metavar="PR_URL")
+    parser.add_argument("--for", dest="mode", choices=("checks", "merged", "review", "head"),
+                        default="checks")
+    parser.add_argument("--head", type=str.lower,
+                        help="锁定完整 SHA。--for head 用它作为比较起点，变化时返回 0。")
+    parser.add_argument("--timeout", type=duration, default="30m")
+    args = parser.parse_args()
+    match = re.fullmatch(PR_URL, args.pr)
+    if not match or (args.head and not re.fullmatch(SHA, args.head)):
+        parser.error("需要 https://github.com/OWNER/REPO/pull/NUMBER 和可选的完整头提交 SHA")
+    args.owner, args.repo, args.number = match.groups()
+    args.pr = args.pr.rstrip("/")
+    return args
+
+
+async def stop(child):
+    if child.returncode is None:
+        try:
+            child.terminate()
+            await asyncio.wait_for(child.wait(), 1)
+        except ProcessLookupError:
+            pass
+        except asyncio.TimeoutError:
+            child.kill()
+            await child.wait()
+
+
+async def gh(*args, timeout=REQUEST_TIMEOUT):
+    if timeout <= 0:
+        raise asyncio.TimeoutError
+    child = await asyncio.create_subprocess_exec(
+        "gh", *args, env=GH_ENV, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(child.communicate(), timeout)
+    finally:
+        await stop(child)
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, "gh")
+    return out
+
+
+READ_ERRORS = (OSError, asyncio.TimeoutError, subprocess.CalledProcessError, ValueError, KeyError,
+               TypeError, IndexError)
+
+
+async def subscribe(pr, events, remaining):
+    """Use GitHub's idempotent create response to distinguish new and shared subscriptions."""
+    try:
+        listed = await gh("event", "subscription", "list", "--limit", "100",
+                          "--json", "id,eventTypes,resourceUrl", timeout=min(3, remaining()))
+        for row in json.loads(listed):
+            if row["resourceUrl"].lower() == pr.lower() and events <= set(row["eventTypes"]):
+                return row["id"], False
+    except READ_ERRORS:
+        pass
+
+    try:
+        flags = [flag for event in sorted(events) for flag in ("-f", "event_types[]=" + event)]
+        raw = await gh("api", "--hostname", "github.com", "--include", "--method", "POST",
+                       "event-subscriptions", "-f", "resource_url=" + pr, *flags,
+                       timeout=min(4, remaining()))
+        header, _, body = raw.replace(b"\r\n", b"\n").partition(b"\n\n")
+        code = header.splitlines()[0].split()[1]
+        return json.loads(body)["id"], code == b"201"
+    except READ_ERRORS:
+        # Older gh versions, preview access, quota and transport failures all fall back.
+        return None, False
+
+
+async def stream(child, attached, refresh):
+    seen = set()
+    recent = deque()
+
+    async def events():
+        async for line in child.stdout:
+            try:
+                event_id = json.loads(line).get("id")
+                if not isinstance(event_id, str):
+                    event_id = None
+            except (ValueError, AttributeError):
+                continue
+            if event_id is None or event_id not in seen:
+                if isinstance(event_id, str):
+                    if len(recent) == 1024:
+                        seen.remove(recent.popleft())
+                    recent.append(event_id)
+                    seen.add(event_id)
+                refresh.set()
+
+    async def status():
+        async for line in child.stderr:
+            if line.rstrip() in {b"Listening for events.",
+                                  b"Listening for events on a new subscription."}:
+                attached.set()
+                refresh.set()
+
+    try:
+        await asyncio.gather(events(), status())
+    finally:
+        attached.set()  # A failed attachment releases the initial read into fallback mode.
+
+
+async def snapshot(args, remaining, expected):
+    fields = {"checks": CHECKS, "review": REVIEWS}.get(args.mode, "")
+    cursor_arg = ", $cursor: String" if args.mode == "checks" else ""
+    query = (
+        "query($owner:String!, $repo:String!, $number:Int!" + cursor_arg + ") {"
+        " repository(owner:$owner,name:$repo){pullRequest(number:$number){"
+        " state headRefOid " + fields + "}}}"
+    )
+    flags = ["-f", "query=" + query, "-f", "owner=" + args.owner, "-f", "repo=" + args.repo,
+             "-F", "number=" + args.number]
+    checks = []
+    cursor = []
+    first_head = None
+    while True:
+        data = json.loads(await gh("api", "graphql", "--hostname", "github.com", *flags, *cursor,
+                                   timeout=min(REQUEST_TIMEOUT, remaining())))
+        pr = data["data"]["repository"]["pullRequest"]
+        head = pr["headRefOid"]
+        if args.mode != "checks" or (expected and head != expected):
+            return pr, checks
+        if first_head is not None and first_head != head:
+            raise ValueError("PR head changed during check pagination")
+        first_head = head
+        commit = pr["commits"]["nodes"][0]["commit"]
+        if commit["oid"] != head:
+            raise ValueError("PR head changed during read")
+        rollup = commit["statusCheckRollup"]
+        if rollup is None:
+            return pr, []
+        contexts = rollup["contexts"]
+        checks.extend(contexts["nodes"])
+        if not contexts["pageInfo"]["hasNextPage"]:
+            return pr, checks
+        cursor = ["-f", "cursor=" + contexts["pageInfo"]["endCursor"]]
+
+
+def verdict(args, pr, checks, expected):
+    head, state = pr["headRefOid"], pr["state"]
+    if expected and head != expected:
+        return (0 if args.mode == "head" else 4), f"头提交已变化 {expected} → {head}"
+    if args.mode == "merged" and state == "MERGED":
+        return 0, f"PR 已合并 {args.pr}"
+    if args.mode == "review":
+        reviews = [r for r in pr["reviews"]["nodes"] if (r.get("commit") or {}).get("oid") == head]
+        if reviews:
+            review = reviews[-1]
+            label = {"APPROVED": "已批准", "CHANGES_REQUESTED": "要求修改",
+                     "COMMENTED": "已提交审查意见"}[review["state"]]
+            return int(review["state"] == "CHANGES_REQUESTED"), f"{label} {review['url']}"
+    if args.mode == "checks" and checks:
+        failed = []
+        pending = False
+        for check in checks:
+            if "context" in check:
+                name, link = check["context"], check["targetUrl"]
+                status = check["state"]
+                pending |= status not in {"SUCCESS", "FAILURE", "ERROR"}
+                bad = status in {"FAILURE", "ERROR"}
+            else:
+                name, link = check["name"], check["detailsUrl"]
+                complete = check["status"] == "COMPLETED" and check["conclusion"] is not None
+                pending |= not complete
+                bad = complete and check["conclusion"] not in {"SUCCESS", "SKIPPED", "NEUTRAL"}
+            if bad:
+                failed.append(f"{' '.join(name.splitlines())} ({link or args.pr + '/checks'})")
+        if not pending:
+            if failed:
+                return 1, f"检查失败 {head}\n" + "；".join(dict.fromkeys(failed))
+            return 0, f"检查通过（{len(checks)} 项）{head}"
+    if state == "CLOSED":
+        return 1, f"PR 已关闭 {args.pr}"
+    if state == "MERGED" and args.mode == "checks" and not checks:
+        return 5, f"已合并的 PR 没有检查 {head}"
+    return None
+
+
+async def wait(args):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    loop.add_signal_handler(signal.SIGTERM, task.cancel)
+    deadline = loop.time() + args.timeout
+
+    def remaining():
+        return deadline - loop.time()
+
+    events = {
+        "checks": {CHECK_EVENT, HEAD_EVENT, STATE_EVENT},
+        "head": {HEAD_EVENT, STATE_EVENT},
+        "merged": {STATE_EVENT},
+        "review": {REVIEW_EVENT, HEAD_EVENT, STATE_EVENT},
+    }[args.mode]
+    if args.head:
+        events.add(HEAD_EVENT)
+
+    refresh, attached = asyncio.Event(), asyncio.Event()
+    setup_deadline = loop.time() + min(10, args.timeout / 2)
+    subscription, owned = await subscribe(args.pr, events, lambda: setup_deadline - loop.time())
+    child = reader = None
+    cleanup_error = False
+    result = None
+    expected = args.head
+    last = None
+    read_failed = False
+    try:
+        if subscription and remaining() > 0:
+            try:
+                child = await asyncio.create_subprocess_exec(
+                    "gh", "event", "listen", "--subscription", subscription, "--follow",
+                    env=GH_ENV, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                reader = asyncio.create_task(stream(child, attached, refresh))
+                await asyncio.wait_for(attached.wait(), max(0, setup_deadline - loop.time()))
+            except asyncio.TimeoutError:
+                # A slow stream can still attach later and wake the fallback.
+                pass
+        while remaining() > 0:
+            refresh.clear()
+            try:
+                pr, checks = await snapshot(args, remaining, expected)
+                last = pr, checks
+                read_failed = False
+            except READ_ERRORS:
+                read_failed = True
+            if not read_failed:
+                result = verdict(args, pr, checks, expected)
+                if result:
+                    break
+                if expected is None and args.mode != "merged":
+                    expected = pr["headRefOid"]
+            try:
+                await asyncio.wait_for(refresh.wait(), min(POLL_INTERVAL, max(0, remaining())))
+            except asyncio.TimeoutError:
+                pass
+        if result is None:
+            if last is None or read_failed:
+                result = 2, f"无法确认 GitHub PR 状态 {args.pr}"
+            elif args.mode == "checks" and not last[1]:
+                result = 5, f"等待结束，当前头没有检查 {last[0]['headRefOid']}"
+            else:
+                result = 8, f"等待 {args.mode} 超时 {args.pr}"
+    finally:
+        if child is not None:
+            await stop(child)
+            await reader
+        if owned:
+            try:
+                await gh("event", "subscription", "delete", subscription, timeout=4)
+            except READ_ERRORS:
+                cleanup_error = True
+    code, message = result
+    if cleanup_error:
+        message += "（本次新建的订阅将由 GitHub 到期清理）"
+    print(message)
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(asyncio.run(wait(options())))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        sys.exit(130)
+    except READ_ERRORS:
+        print("无法查询 GitHub PR 状态", file=sys.stderr)
+        sys.exit(2)

@@ -467,10 +467,26 @@ def main(args):
     gh = raw_gh()
     host = os.environ.get("GH_HOST") or GITHUB
     disabled = os.environ.get("FLEET_GITHUB_GUARD") == "0"
-    if not disabled and (args[:2] == ["run", "watch"] or (args[:2] == ["pr", "checks"] and
-                            any(a == "--watch" or a == "--watch=true" for a in args[2:]))):
-        print("fleet: use fleet park (gh-run or gh-pr) for GitHub waits", file=sys.stderr)
-        return 64
+    if not disabled and os.environ.get("FLEET_GITHUB_WATCH_BYPASS") != "1":
+        watch = args[:2] == ["run", "watch"]
+        if args[:2] == ["pr", "checks"]:
+            remaining = iter(args[2:])
+            for arg in remaining:
+                if arg == "--":
+                    break
+                if arg in {"-R", "--repo", "-q", "--jq", "--json", "-t", "--template", "-i", "--interval"}:
+                    next(remaining, None)
+                elif arg == "--watch":
+                    watch = True
+                elif arg.startswith("--watch="):
+                    value = arg.partition("=")[2]
+                    if value in {"1", "t", "T", "true", "True", "TRUE"}:
+                        watch = True
+                    elif value in {"0", "f", "F", "false", "False", "FALSE"}:
+                        watch = False
+        if watch:
+            print("gh: 请改用 gh-pr-wait <PR 链接> 或 gh event listen。", file=sys.stderr)
+            return 64
     read = describe(args, host)
     if not probe and (disabled or read.bucket is None):
         os.execv(gh, [gh, *args])

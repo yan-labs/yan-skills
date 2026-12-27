@@ -13,7 +13,7 @@ export const suites = {
     'gemini-app-test.mjs', 'gemini-dual-test.mjs', 'agy-default-parallel-test.mjs', 'agy-helium-resume-test.mjs',
     'honor-explicit-model-test.mjs',
     'neon-concurrency-cap-test.mjs', 'disabled-route-failover-test.mjs', 'gemini-fallback-e2e-test.mjs',
-    'child-park-test.mjs', 'objective-wait-test.mjs', 'actions-relay-runtime-test.mjs', 'github-guard-test.py',
+    'child-park-test.mjs', 'objective-wait-test.mjs', 'actions-relay-runtime-test.mjs', 'github-guard-test.py', 'gh-pr-wait-test.py',
     'park-async-reply-test.mjs', 'manager-guard-test.mjs', 'code-continue-test.mjs',
     'handoff-park-test.mjs', 'supervision-test.mjs', 'external-supervision-test.mjs',
     'backend-observation-test.mjs', 'detach-say-test.mjs', 'verdict-test.mjs',

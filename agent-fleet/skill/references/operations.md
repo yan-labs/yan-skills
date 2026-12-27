@@ -19,6 +19,7 @@
 - Claude Code 本地插件 `fleet-dispatch` 从 agent-fleet 包目录加载。交互会话自动开 Monitor，逐条接收提问和终态通知。Bash 派单、答复及会话准备结束时，钩子检查监听并给出可执行的后台命令。用 `fleet watch ack <事件编号> --session <会话>` 确认。Fleet 托管会话还可收到紧急消息，离线通知保留在邮箱。参见 [Claude Code 钩子](https://code.claude.com/docs/en/hooks) 和 [插件 Monitor](https://code.claude.com/docs/en/plugins/manifest-reference#monitors)。
 - `fleet wait <编号>` 默认等执行终态，旧的 `--any` 仍可用。`fleet resume --handoff` 及自动改道设置 `FLEET_NO_WAKE_ON_ASK=1` 时等执行终态，让批量依赖在前置执行真正结束之后放行。
 - 外部等待（>2 分钟）：先完成独立事项，登记可查询对象、成功及失败终态、观察窗和醒后动作，再用 `fleet park --until <条件> --say "<醒后首动作>"`（长命令用 `fleet bg` / `fleet bg --ready-fd`，推已授权 PR 分支用 `fleet push-head owner/repo branch`），严禁自建 `sleep` 轮询。
+  - 等待 GitHub PR 的 CI 或合并时，用 `fleet bg -- gh-pr-wait <PR 链接> --for checks|merged --head <完整 SHA> --timeout 30m`，再用 `fleet park --until job:<id>` 等待任务回执。用 `--for review|head` 等待当前头的审查或头变化。`--head` 可省略，合并模式省略时允许 PR 换头。退出码见 `gh-pr-wait --help`。禁止反复执行 `gh run view`、`gh pr checks`。暂时需要原生 watch 时用 `FLEET_GITHUB_WATCH_BYPASS=1`。Mac Mini 上独立复核放行后，从通过复核的源码运行 `agent-fleet/bin/install-gh-pr-wait`，统一安装命令与 gh 包装脚本并保存回退副本。
   - 条件：`job:<id>` · `gh-run:<URL>@<40位SHA>` · `gh-pr:<URL>@<40位SHA>[#<检查名>]` · `deploy:{"repo":"...","sha":"...","jenkins":"..."|context/namespace/deployment/container/image}` · `reply` · `review`。
   - 等待 `reply` 时注明哪个活动任务会产生回复；无生产者时改查权威来源或报 `resource` 缺口。默认超时 2h，超时或固定运行取消都不是成功或失败证据，观察窗届满须先读一次真实终态，能换已授权入口就换，持续无新证据上报具体依赖。
 
