@@ -43,3 +43,22 @@ launchd 在登录时启动，进程退出后自动拉起。卸载用 `launchctl 
 - `bin/fleet-flow docs add '核对新增章节' --source fix-index` 登记发现，同一句话合并来源。已获授权加 --authorized。只有主对话预写、已授权且带 discovery 为 true 的同目标步骤能凭该标记启动。其余等主对话 load 同名完整步骤。可用 --name 指定计划名。
 - `bin/fleet-flow docs priority read-index urgent` 可选 urgent、last、normal。list 按等待时间列清单，patrol 仅列可派满十分钟、等待满半小时、排队满两小时或写入互挡的任务。off 停止新派，不中断运行。再次 on 即恢复。
 - 状态在 ~/.agent-fleet/flow/plans.json。调度器在调用 new 前持锁登记唯一任务编号，崩溃或缺回执时保留登记，不自动重试。先核对实际派单记录。主对话处理异常后用新任务名编排剩余步骤。
+
+## 派单流程自查
+
+默认关闭。只读试算用 `bin/fleet-improve audit --days 14`，可加 `--line` 和带时区的 `--end`。按结单时间逐日模拟，输出两周次数、最后七天次数、首次立项次数和证据。信号密集指同单至少五条挑战、资源或裁定请求。重复裁定只认同单同文。两者都不能证明用户收到了消息。缺历史业务线的单只参加全局试算。
+
+从 Mini 本机的自动接活对照报告和自救模块重放，样本不随代码分发。报告表依次放运行尾号链、历史、改前和预期结果。自救按启动时间筛选，重建十秒检查和可核对的等待，缺日志与等待不明单独报数。未提前介入的次数用于比较效果。
+```sh
+bin/fleet-improve replay --manifest "$FLOW_REPORT" --rescue "$RESCUE_MODULE" --end "$WINDOW_END"
+bin/fleet-improve size
+```
+
+主对话在 Mini 的 `~/.agent-fleet/flow/improve.json` 按线预先指定独立工作树、唯一可写文件和树外可信重放程序。配置键为业务线，值如下面的关闭示例。修改后用该线 tick 读入。每天和主对话巡检登记，巡检本身不派单。需该线开启、至少两个空位且无业务单待办才派修。
+```json
+{"docs":{"enabled":false,"probe":"/local/replay","manifest":"/local/history.md","targets":{"silent":{"project":"/work/repair","file":"src/rescue.mjs"}}}}
+```
+
+重放程序接收工作树路径参数，标准输入按原因和运行编号给出结单秒、浪费秒、信号数。输出每个运行编号对应的非负整数错误数。以派修前快照为准，缺项、任一证据未改善或其他样本退步都不得通过。配置 manifest 时还核对历史表。没有对应目标只记待修。计数覆盖 agent-fleet 下 Markdown 的非空白字符、列表项与表格行。增长理由只留在交付报告。
+
+结果在本机 plans.json 各线的 improve 字段。默认等主对话合入和安装。allowLowRisk 只标记低风险文档候选，不执行外部写入。运行版本文件与已验文件一致时开始回看，按一日及七日前后等长窗口比较，七日结果决定重修或结案。prune 只供核查，三十天没有同类记录也可能是修复有效。
