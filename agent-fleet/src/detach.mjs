@@ -18,6 +18,7 @@ import { isCodexModel } from './model-family.mjs';
 import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield, findJobsForRun, stopJobsForRun } from './yield.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -923,15 +924,16 @@ function createFileWakeSet() {
     wake = null;
     fn?.();
   };
-  const watchOne = (filePath) => {
+  const watchOne = (filePath, relevant) => {
     if (closed || !filePath || watchers.has(filePath) || !existsSync(filePath)) return;
     try {
-      const w = watch(filePath, (eventType) => {
+      const w = watch(filePath, (eventType, name) => {
+        if (name && relevant && !relevant(name)) return;
         signal();
-        if (eventType === 'rename' && !closed) {
+        if (eventType === 'rename' && !closed && (!relevant || !existsSync(filePath))) {
           try { w.close(); } catch {}
           watchers.delete(filePath);
-          if (existsSync(filePath)) watchOne(filePath);
+          if (existsSync(filePath)) watchOne(filePath, relevant);
         }
       });
       w.on('error', () => {
@@ -946,14 +948,15 @@ function createFileWakeSet() {
   return {
     watchOne,
     wait(ms) {
-      if (dirty) { dirty = false; return Promise.resolve(); }
+      if (dirty) { dirty = false; return Promise.resolve(true); }
       const delayMs = Math.max(10, Math.min(ms, 2_147_483_647));
       return new Promise(resolve => {
         const done = () => {
           clearTimeout(timer);
           if (wake === done) wake = null;
+          const changed = dirty;
           dirty = false;
-          resolve();
+          resolve(changed);
         };
         const timer = setTimeout(done, delayMs);
         wake = done;
@@ -991,18 +994,32 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
   const since = boardStore('board-wait-cursor', { scope: cursorScope, since: requestedStart > 0 ? requestedStart : started - 60000 });
   const resume = await releaseParentSlot();
   let first = true;
-  let renewAt = 0;
+  // Heartbeats replace the same state file every ten seconds. Only new runs
+  // and terminal transitions need the full board (including its SQLite query).
+  const active = new Set();
+  function relevant(name) {
+    if (!isRunStateFile(name)) return /\.(asks|asks-expired|inbox)$/.test(name) || name === '.dispatch-changed';
+    if (!active.has(name)) return true;
+    try {
+      const run = JSON.parse(readFileSync(join(root, name), 'utf8'));
+      return !!run.finishedAt || !['running', 'queued', 'waiting', 'parked'].includes(run.status);
+    } catch { return true; }
+  }
+  const fleetHome = join(homedir(), '.agent-fleet');
+  const sources = [join(process.env.ALERT_TRIAGE_STATE_DIR || join(fleetHome, 'alerts'), 'triage-state.json'),
+    join(fleetHome, 'flow', 'plans.json')];
+  const signature = () => sources.map(fileStatSignature).join('|');
   let readyToReturn = false;
   try {
-    wakeSet.watchOne(root);
+    wakeSet.watchOne(root, relevant);
     while (true) {
-      if (listener && Date.now() >= renewAt) {
-        boardStore('board-listening', { owner, pid: listener });
-        renewAt = Date.now() + 5000;
-      }
-      let scanIn = 2000;
+      for (const path of sources) wakeSet.watchOne(dirname(path), name => join(dirname(path), name) === path);
+      const before = signature();
+      // Lease lasts 35 seconds. Renew during the board read, even on an idle line.
+      let scanIn = 15000;
       const candidates = new Map();
-      const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates });
+      active.clear();
+      const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates, listener, activeFiles: active });
       for (const row of rows) {
         if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
           heartbeatWaiter(row.runId, dispatchSession());
@@ -1049,7 +1066,11 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
       first = false;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang, cursor: delegated ? { scope: cursorScope, since } : undefined };
-      await wakeSet.wait(Math.min(scanIn, remaining));
+      const next = Math.min(deadline, Date.now() + scanIn);
+      // A producer directory may not yet exist when the listener attaches.
+      do {
+        if (await wakeSet.wait(Math.min(2000, next - Date.now()))) break;
+      } while (Date.now() < next && signature() === before);
     }
   } finally {
     wakeSet.close();

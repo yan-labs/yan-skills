@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in Mini dispatcher. One lock covers all lines and durable launch reservations."""
 import argparse
+from contextlib import closing
 import datetime
 import fcntl
 import hashlib
@@ -523,6 +524,30 @@ def watch(args):
             fcntl.flock(singleton, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
+    if args.line is None and hasattr(select, 'kqueue'):
+        # On macOS, a disabled dispatcher needs no Node process. Every plan
+        # update renames plans.tmp into this directory. Subscribe before reading.
+        fd = os.open(STORE, os.O_RDONLY)
+        try:
+            with closing(select.kqueue()) as events:
+                events.control([select.kevent(fd, filter=select.KQ_FILTER_VNODE,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR, fflags=select.KQ_NOTE_WRITE)], 0, 0)
+                while True:
+                    if enabled():
+                        watch_enabled(args, stop_when_disabled=True)
+                    else:
+                        events.control(None, 1)
+        finally:
+            os.close(fd)
+    else:
+        watch_enabled(args)
+
+
+def enabled():
+    return any(group['slots'] > 0 for group in read(STATE, {'lines': {}})['lines'].values())
+
+
+def watch_enabled(args, stop_when_disabled=False):
     proc = subprocess.Popen(['node', EVENTS, STORE, RUNS], stdout=subprocess.PIPE, stdin=subprocess.PIPE)
     try:
         while True:
@@ -530,6 +555,8 @@ def watch(args):
                 raise RuntimeError('文件监听已退出')
             while True:
                 due = transact(args)
+                if stop_when_disabled and not enabled():
+                    return
                 timeout = None if due is None else max(0, due - time.time())
                 if select.select([proc.stdout], [], [], timeout)[0]:
                     break

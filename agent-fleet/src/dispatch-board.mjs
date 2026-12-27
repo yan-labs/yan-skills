@@ -108,9 +108,9 @@ function askSnapshot(attempts, pending, replied) {
   return rows;
 }
 
-export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts } = {}) {
+export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles } = {}) {
   const mainWait = alerts && !process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID;
-  const book = boardStore('board-read', { actor: trackOwner, lookback: mainWait ? { owner, line } : undefined });
+  const book = boardStore('board-read', { actor: trackOwner, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
   for (const item of book.lookbacks || []) {
     alerts.set('alert:' + item.id, { event: 'alert', id: item.id, runId: item.id, name: item.run, summary: item.summary });
   }
@@ -124,6 +124,7 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
   const closedTasks = new Set(Object.entries(book.closed)
     .filter(([, close]) => close.disposition === disposition).map(([id]) => id));
   for (const entry of allRuns(archives, closedTasks)) {
+    if (activeFiles && openStates.has(entry.run.status)) activeFiles.add(entry.run.runId + '.json');
     const id = entry.run.taskId || entry.run.runId;
     if (!grouped.has(id)) grouped.set(id, []);
     grouped.get(id).push(entry);

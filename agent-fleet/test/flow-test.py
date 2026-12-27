@@ -227,7 +227,6 @@ class Flow(unittest.TestCase):
     def test_service_restart(self):
         self.env.update(HOLD='1', END='first,second')
         self.load(self.item('first', exempt='文案'))
-        self.go('on')
         service = plistlib.loads((ROOT/'launchd/dev.agent-fleet.flow.plist').read_bytes())
         self.assertTrue(service['KeepAlive'] and service['RunAtLoad'])
         executable, *service_args = service['ProgramArguments']
@@ -246,6 +245,8 @@ class Flow(unittest.TestCase):
                 self.fail(msg)
 
         proc = start()
+        self.assertFalse(select.select([proc.stderr], [], [], 0.3)[0])
+        self.go('on')
         dispatched(proc)
         self.assertEqual(start().wait(timeout=4), 0)
         proc.kill()

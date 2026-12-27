@@ -1,9 +1,10 @@
-// 账本 v2: 每个 run 到终态时追加一行 JSON 到 ~/.agent-fleet/ledger.jsonl(单文件、只追加、不改旧 run 记录),
+// 账本 v2: 每个 run 到终态时追加一行 JSON 到 ~/.agent-fleet/ledger.jsonl(按大小分卷、只追加、不改旧 run 记录),
 // 保留任务级归并(taskId + task 累计快照)、必填且分类的失败原因、复核到 maker 任务 ID 的关联、
 // 脱敏结论与失败证据摘要，供 `fleet-go stats` / `fleet-go score` 统计。
 //
 // 不放任务正文、完整结果正文、凭据、用户标识。写账本失败一律吞掉，不能影响任务本身的结果。
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { acceptanceResult, conclusionLine, outcomeFor, reviewConclusion } from './verdict.mjs';
@@ -36,14 +37,29 @@ export function ledgerPath() {
   return process.env.AGENT_FLEET_RUNS_DIR ? null : join(homedir(), '.agent-fleet', 'ledger.jsonl');
 }
 
+const segmentLimit = 16 * 1024 * 1024;
+function segments(path) {
+  const dir = path + '.archive';
+  return existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.jsonl')).sort().map(name => join(dir, name)) : [];
+}
+
 export function readLedger(path = ledgerPath()) {
-  if (!path || !existsSync(path)) return [];
-  const rows = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try { rows.push(JSON.parse(line)); } catch { /* 跳过坏行 */ }
+  if (!path) return [];
+  // Rotation only adds unique segments. Retry if one appeared during the read.
+  for (;;) {
+    const files = segments(path);
+    const rows = [];
+    for (const file of [...files, path]) {
+      let text;
+      try { text = readFileSync(file, 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT' && file === path) continue; throw error; }
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        try { rows.push(JSON.parse(line)); } catch { /* 跳过坏行 */ }
+      }
+    }
+    if (files.length === segments(path).length) return rows;
   }
-  return rows;
 }
 
 /** 严格脱敏单行文本摘要，保证不落盘密钥、私钥、令牌、凭据。 */
@@ -786,6 +802,13 @@ export function isLedgerRun(rec) {
 export function appendRows(rows, path = ledgerPath()) {
   if (!path || !rows.length) return;
   mkdirSync(dirname(path), { recursive: true });
+  if (statSync(path, { throwIfNoEntry: false })?.size >= segmentLimit) {
+    const dir = path + '.archive';
+    mkdirSync(dir, { recursive: true });
+    // Never truncate or overwrite another writer's segment.
+    try { renameSync(path, join(dir, Date.now() + '-' + randomUUID() + '.jsonl')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   appendFileSync(path, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
 }
 

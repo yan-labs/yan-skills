@@ -577,6 +577,9 @@ def request_once(action, data, remote=False):
             return pending(db, **data, consume=True)
         if action == 'board-read':
             from lookback import pending
+            listening = data.pop('listening', None)
+            if listening:
+                board_listening(db, **listening)
             scope = data.pop('lookback', None)
             book = board_snapshot(db, **data)
             if scope:

@@ -335,10 +335,18 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     else tools.delete(item.id);
     process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError) });
   };
+  // A task can run outside a repository, then create one mid-turn.
+  function sampleGit() {
+    if (taskTop || process.env.GIT_DIR) return gitRunner;
+    for (let dir = resolve(workdir); ; dir = resolve(dir, '..')) {
+      if (existsSync(join(dir, '.git')) || existsSync(join(dir, 'HEAD'))) return gitRunner;
+      if (dir === resolve(dir, '..')) return () => '';
+    }
+  }
   const sample = at => {
     if (at - lastSample < 15_000) return;
     lastSample = at;
-    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra());
+    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, sampleGit(), progressExtra());
     if (state.head !== sampled.head || state.acceptance?.table !== sampled.acceptance?.table)
       supervision.progress(at, '提交或验收变化');
     for (const path of new Set([...Object.keys(state.fingerprints), ...Object.keys(sampled.fingerprints)])) {
@@ -409,6 +417,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       .finally(() => { intervention = null; });
   };
   let timedThread;
+  let wrapperCommand;
   const record = (patch = {}) => {
     // 每换一个会话重新计时，fleet overtime 据此算单个会话的实际工作时长。
     if (metadata.threadId && metadata.threadId !== timedThread) {
@@ -417,7 +426,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       metadata.sessionWaitMs = metadata.waitMs || 0;
     }
     process.send?.({ codexMetadata: metadata });
-    return patchPidRecord(runId, { pid: process.pid, command: processCommand(process.pid),
+    return patchPidRecord(runId, { pid: process.pid, command: wrapperCommand ||= processCommand(process.pid),
     model, cwd: workdir, startedAt: new Date(startedAt).toISOString(), logPath,
     ...metadata, ...patch });
   };

@@ -147,6 +147,10 @@ def scan(db, now):
         with db:
             db.execute('UPDATE lookbacks SET status=?,summary=? WHERE id=? AND lease=?',
                        (status, summary, row['id'], lease))
+        # Publish after commit so listeners can read the new alert immediately.
+        root = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', Path.home() / '.agent-fleet/runs'))
+        if root.is_dir():
+            (root / '.dispatch-changed').touch()
 
 
 def pending(db, owner=None, line=None, project=None, consume=False):

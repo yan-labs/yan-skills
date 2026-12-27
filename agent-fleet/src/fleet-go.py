@@ -3645,17 +3645,26 @@ MIN_SAMPLE = 8
 def ledger_rows(allow_missing=False):
     """读账本 ~/.agent-fleet/ledger.jsonl（环境变量 AGENT_FLEET_LEDGER 可改路径）；坏行跳过。"""
     path = Path(os.environ.get('AGENT_FLEET_LEDGER') or Path.home() / '.agent-fleet/ledger.jsonl')
-    if not path.exists():
-        if allow_missing:
-            return path, []
-        raise ValueError(f'账本不存在：{path}。先运行 bin/fleet-ledger-backfill.mjs 回填，或等新任务结束自动写入。')
-    rows = []
-    for line in path.read_text().splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            pass
-    return path, rows
+    archive = Path(str(path) + '.archive')
+    while True:
+        files = sorted(archive.glob('*.jsonl'))
+        if not files and not path.exists() and not allow_missing:
+            raise ValueError(f'账本不存在：{path}。先运行 bin/fleet-ledger-backfill.mjs 回填，或等新任务结束自动写入。')
+        rows = []
+        for file in [*files, path]:
+            try:
+                lines = file.read_text().splitlines()
+            except FileNotFoundError:
+                if file == path:
+                    continue
+                raise
+            for line in lines:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+        if len(files) == len(list(archive.glob('*.jsonl'))):
+            return path, rows
 
 
 def cells(rows):
