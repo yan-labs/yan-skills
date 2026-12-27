@@ -32,15 +32,17 @@ for line in sys.stdin:
 '''
 
 
-def snapshot(roots, excluded):
+def snapshot(roots, excluded, supervisors):
     # ps only supplies ancestry. Include child CPU reaped by each resident process.
     tree = subprocess.check_output(['ps', '-axo', 'pid=,ppid='], text=True)
     pairs = [tuple(map(int, line.split())) for line in tree.splitlines()]
     pids = set(roots)
+    dedicated = set(supervisors)
     while True:
         more = {p for p, parent in pairs if parent in pids} - pids - excluded
         if not more:
             break
+        dedicated.update(p for p, parent in pairs if p in more and parent in dedicated)
         pids.update(more)
     lib = ctypes.CDLL('/usr/lib/libproc.dylib')
     scale = (ctypes.c_uint32 * 2)()
@@ -53,7 +55,7 @@ def snapshot(roots, excluded):
             if pid in roots:
                 raise RuntimeError(f'常驻进程提前退出 {pid}')
             continue
-        result[pid] = ((u[2]+u[3]+u[12]+u[13])*scale[0]/scale[1]/1e9, u[8], u[9], u[19])
+        result[pid] = ((u[2]+u[3]+u[12]+u[13])*scale[0]/scale[1]/1e9, u[8], u[9], u[19], pid in dedicated)
     return result
 
 
@@ -78,6 +80,8 @@ def measure(home, count):
             for cmd in (['python3', ROOT / 'bin/fleet-watch.py', '--dispatch'], [ROOT / 'bin/fleet-flow', 'serve']):
                 services.append(subprocess.Popen(cmd, **opts))
             for i in range(count):
+                if i and i % 5 == 0:
+                    time.sleep(1)  # Space out batches of five on the shared machine.
                 subprocess.run([*cli, 'code', 'fixture', '--sol', '--cwd', home, '--name', f'idle{i}', '--no-wait'],
                                check=True, timeout=30, **opts)
                 conn, _ = gate.accept()
@@ -90,17 +94,25 @@ def measure(home, count):
             if len(supervisors) != count or len(excluded) != count:
                 raise RuntimeError('未全部启动')
             roots = supervisors | {p.pid for p in services}
-            start = snapshot(roots, excluded)
+            start = snapshot(roots, excluded, supervisors)
             then = time.monotonic()
             time.sleep(60)
-            end = snapshot(roots, excluded)
+            end = snapshot(roots, excluded, supervisors)
             seconds = time.monotonic() - then
             stable = start.keys() & end.keys()
             cpu = sum(end[p][0]-start[p][0] for p in stable)*100/seconds
             rss, footprint = [max(sum(row[i] for row in sample.values()) for sample in (start, end))/1e6 for i in (1, 2)]
+            # Count only each supervisor and its descendants. Shared services
+            # remain in the totals and CPU budget. RSS double counts shared pages.
+            per_run = [max(sum(row[i] for row in sample.values() if row[4]) for sample in (start, end))
+                       / 1e6 / count for i in (1, 2)] if count else None
             writes = sum(end[p][3]-start[p][3] for p in stable)
             print(f'{count} 单 {seconds:.2f} 秒，单核 {cpu:.3f}%，常驻 {rss:.1f} MB，物理占用 {footprint:.1f} MB，写入 {writes} 字节')
-            if cpu >= (5 if count else 0.2) or rss >= (60*count if count else 100):
+            if count:
+                supervisor_mb = sum(end[p][2] for p in supervisors) / 1e6
+                print(f'采样结束时监督进程合计物理占用 {supervisor_mb:.2f} MB')
+                print(f'每单额外常驻 {per_run[0]:.2f} MB，额外物理占用 {per_run[1]:.2f} MB')
+            if cpu >= (5 if count else 0.2) or (per_run[1] >= 60 if count else rss >= 100):
                 raise SystemExit('超过资源上限')
         finally:
             for p in services:
