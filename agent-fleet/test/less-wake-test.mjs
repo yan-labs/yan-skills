@@ -99,6 +99,8 @@ test('new warns once without blocking, respecting action and negative boundaries
   const hint = preview('提交并推送', '开 PR，合入 main，部署生产。');
   assert.equal(hint.split('\n').filter(line => line.includes('缺授权或动作声明')).length, 1);
   assert.match(hint, /推送并开 PR 需.*合入需.*部署需/);
+  assert.match(preview('交付', '推送、开 PR、合入、部署'), /推送并开 PR 需.*合入需.*部署需/);
+  assert.match(preview('推送功能分支', '不合入、不部署。'), /推送需/);
   assert.doesNotMatch(preview('不要推送、开 PR', '不合并、不部署。禁止推送和部署。核对部署脚本。'), /缺授权或动作声明/);
   assert.doesNotMatch(preview('提交并推送', '开 PR，不合入。', '提交、推送并开 PR'), /缺授权或动作声明/);
 });

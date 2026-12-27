@@ -1177,12 +1177,14 @@ def authorization_hint(text, action, grants):
     prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
     verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|合入|合并|部署'
     request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
-    boundary = r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|重读|最后给一句|登记要|我回|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|正文.{0,6}要求|\b(?:no|never|without)\b'
+    boundary = (r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|'
+                r'核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|'
+                r'正文.{0,6}要求|给一句|写明|写清|登记要|重读|\b(?:no|never|without)\b')
     text = re.sub(r'```.*?```', '', text, flags=re.S)
-    # 复核对象中的目标分支与旧报告摘要只是背景。
+    # 复核对象中的目标分支、历史修复和旧报告摘要只是背景。
     text = re.sub(r'tier\s*=\s*\w+[，,]\s*合入\s*[\w.-]+|^.*?\.md（(?:不可放行|可放行).*$', '', text, flags=re.I | re.M)
     for clause in re.split(r'[。；;，,\n]', text):
-        if re.search(boundary, clause, re.I):
+        if re.search(boundary, clause, re.I) or re.match(r'\s*[a-z][\w.-]+\s+(?:去掉|删掉|修改了|修复了)', clause, re.I):
             continue
         for match in request.finditer(clause):
             verb = match[1]
@@ -1190,14 +1192,14 @@ def authorization_hint(text, action, grants):
             if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
                 continue
             if verb.startswith('合'):
-                if re.match(r'(?:到|至|进)?\s*(?:$|main\b|master\b|test\b|PR\b|主分支|生产|测试|环境分支|主干|并)', tail, re.I):
+                if re.match(r'(?:到|至|进)?\s*(?:$|、部署|、推送|main\b|master\b|test\b|PR\b|主分支|生产|测试|环境分支|主干|并)', tail, re.I):
                     required.add('合入')
             elif verb == '部署':
                 if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并|、)', tail, re.I):
-                    required.add('部署')
+                    required.add('生产部署' if re.match(r'(?:到|至)?\s*(?:生产|线上|prod)', tail, re.I) else '部署')
             elif 'pr' in verb.lower():
                 required.add('开 PR')
-            elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提)', tail, re.I):
+            elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提|、合|、部署)', tail, re.I):
                 required.add('推送')
     fixes = []
     if '推送' in required and '开 PR' not in required and not grants['push']:
@@ -1206,7 +1208,7 @@ def authorization_hint(text, action, grants):
         fixes.append('推送并开 PR 需 --auth local-commit 且 --action 写推送并开 PR')
     if '合入' in required and not (grants['deploy_test'] and re.search(r'(?<!不)合[并入]', action)):
         fixes.append('合入需在 --action 写合入并授权对应环境')
-    if '部署' in required and (not grants['deploy_test'] or re.search(r'部署(?:到|至)?(?:生产|线上|prod)', text, re.I)):
+    if '生产部署' in required or ('部署' in required and not grants['deploy_test']):
         fixes.append('部署需按环境补 --auth deploy-test 或 deploy-prod')
     return '提示：目标或正文要求的动作缺授权或动作声明，' + '，'.join(fixes) + '。' if fixes else ''
 
