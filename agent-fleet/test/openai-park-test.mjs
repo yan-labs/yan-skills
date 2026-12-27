@@ -120,7 +120,8 @@ syncBuiltinESMExports();
   const terminal = (id, expected) => until(() => {
     const state = read(id, 'json');
     const slot = read(id, 'queue.json')?.state;
-    if (slot === expected) return state;
+    // The supervisor releases the queue slot before publishing the final record.
+    if (slot === expected && state?.status === expected) return state;
     if (state?.status === 'failed' && expected !== 'failed') {
       const done = readFileSync(join(runs, `${id}.log`), 'utf8').split('\n').find(line => line.includes('done error'));
       assert.fail(`expected ${expected}, got failed; requests=${requests.length}; ${done ?? 'no SDK terminal line'}`);

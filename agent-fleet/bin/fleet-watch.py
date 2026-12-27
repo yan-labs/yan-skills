@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read Mini run evidence and dispatch due timers on the Mini."""
 import argparse
+import fcntl
 from contextlib import closing
 from collections import deque
 from datetime import datetime, time as clock, timedelta
@@ -35,6 +36,7 @@ TIMER_COMMANDS = {'code', 'run', 'run-many', 'grok-cli', 'copy', 'bulk', 'haiku'
 
 
 record = store['read_record']
+watch_dir = store['watch_dir']
 
 
 def timestamp(value, fallback):
@@ -83,12 +85,12 @@ def progress(path, since):
     return None, since
 
 
-def transition(db, row, state, now, verdict=None):
+def transition(db, row, state, now, verdict=None, managed=False):
     if row['state'] == state:
         return
     sequence = row['transition'] + 1
     db.execute('UPDATE runs SET state=?, transition=?, changed=? WHERE id=?', (state, sequence, now, row['id']))
-    if state in store['TERMINAL'] or state in ('heartbeat', 'stalled'):
+    if state in store['TERMINAL'] or (not managed and state in ('heartbeat', 'stalled')):
         kind = 'terminal' if state in store['TERMINAL'] else 'stall'
         reason = {'heartbeat': '监督心跳超过 90 秒', 'stalled': '进度超过 30 分钟未更新'}.get(state, store['terminal_summary'](state, verdict))
         key = f"{row['id']}:{sequence}"
@@ -206,7 +208,12 @@ def reconcile(db, root, now):
                         observed = row['progressed']
                     db.execute('UPDATE runs SET progress=?, progressed=? WHERE id=?', (mark, observed, run))
                     state = 'stalled' if now - observed >= STALLED_SECONDS else 'running'
-            transition(db, row, state, now, rec.get('verdict'))
+            rescue = rec.get('rescue') or {}
+            if rescue.get('alert'):
+                store['event'](db, run, 'stall', rescue['alert'], run + ':rescue')
+            elif rescue and state == 'heartbeat' and now - timestamp(rec.get('heartbeatAt'), now) >= 300:
+                store['event'](db, run, 'stall', '监督进程失联5分钟，已复查进程，无法证明旧执行者已退出，请核对日志后接手。', run + ':rescue')
+            transition(db, row, state, now, rec.get('verdict'), bool(rescue))
             if state in store['ACTIVE']:
                 collected[row['seat']] = collected.get(row['seat'], 0) + 1
     return collected
@@ -356,7 +363,7 @@ def patrol(db, root, now, reviews=None):
                  summary['logSize'], summary['lastUpdatedAt'], summary['artifactCount'], summary.get('artifactScanTruncated')], sort_keys=True
             ).encode()).hexdigest()
             db.execute('BEGIN IMMEDIATE')
-            if facts['decision'] == '交主会话':
+            if facts['decision'] == '交主会话' and not state.get('rescue'):
                 key = f"{run}:{facts['lastProgressAt']}:{','.join(hits)}"
                 store['event'](db, run, 'stall', '监督升级交主会话：' + '、'.join(hits), key)
             saved = db.execute('SELECT * FROM patrol WHERE run=?', (run,)).fetchone()
@@ -1254,6 +1261,8 @@ def timer_run(timer):
 
 
 def dispatch(db, now, fleet=None):
+    from lookback import scan
+    scan(db, now)
     if fleet is None:
         # Newly started jobs use current; a resident watcher exits cleanly after a switch.
         runtime = (Path.home() / '.agent-fleet/runtime').resolve()
@@ -1362,6 +1371,20 @@ def main():
     parser.add_argument('--patrol', action='store_true', help='输出全部在途任务及待复核批次（JSON）。')
     parser.add_argument('--record-reviews', action='store_true', help='从标准输入接收 runId 到 evidence、verdict、inputTokens 的 JSON 映射。')
     args = parser.parse_args()
+    if args.once or args.patrol or args.record_reviews:
+        return serve(args)
+    directory = watch_dir()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (directory / 'supervisor.lock').open('a') as singleton:
+        try:
+            fcntl.flock(singleton, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('已有盯单进程在运行', file=sys.stderr)
+            return
+        serve(args, directory)
+
+
+def serve(args, directory=None):
     reviews = None
     if args.record_reviews:
         raw = json.load(sys.stdin)
@@ -1404,6 +1427,8 @@ def main():
                     bounded_busy(db, 'dispatch', action)
                 if not one_shot:
                     runs_archive.tick(time.monotonic())
+            if directory and seats is not None and facts is not None:
+                (directory / 'supervisor.heartbeat').touch()
             if args.once:
                 return
             if runtime_switched():

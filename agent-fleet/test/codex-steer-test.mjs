@@ -93,7 +93,10 @@ if (args[0] === 'app-server') {
         else if (starts === 1) {
           send({method:'item/started',params:{item:{id:'tool-one',type:'commandExecution'}}});
           send({method:'item/completed',params:{item:{id:'tool-one',type:'commandExecution'}}});
-          setTimeout(complete, 400);
+          if (mode === 'rollover-token') {
+            setTimeout(() => send({method:'thread/tokenUsage/updated',params:{tokenUsage:{last:{totalTokens:180000}}}}), 450);
+            setTimeout(complete, 1100);
+          } else setTimeout(complete, 400);
         }
         else if (mode === 'rollover-stubborn') setTimeout(() => {
           send({method:'item/started',params:{item:{id:'tool-s-' + starts,type:'commandExecution',command:'echo stubborn-' + starts}}});
@@ -254,6 +257,8 @@ try {
   assert.equal(isCompleteHandoff('## 现状与证据\n已完成单测\n## 已定决策\n保留原分支\n## 坑与勿重做\n无\n## 剩余目标\n收尾\n## 下一步\n写报告\n安全点：无进行中的外部写入'), true, 'Markdown 标题格式通过');
   assert.equal(isCompleteHandoff('- **现状与证据**：已完成单测\n- **已定决策**：保留原分支\n- **坑与勿重做**：无新坑\n- **剩余目标**：收尾\n- **下一步**：写报告\n- **安全点**：无进行中的外部写入'), true, '加粗列表格式通过');
 
+  const tokenRollover = await scenario('rollover-token');
+  assert.equal(tokenRollover.trace.filter(x => x.method === 'thread/start').length, 2, '令牌越线提前唤醒，不等下次监督采样');
   process.env.FLEET_HANDOFF_ACTIVE_MS = '1';
   const rollover = await scenario('rollover');
   assert.equal(rollover.trace.filter(x => x.method === 'thread/start').length, 2);

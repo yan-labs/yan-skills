@@ -1,3 +1,4 @@
+import { observeStep } from './rescue.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { execFileSync as gitExec } from 'node:child_process';
@@ -8,7 +9,7 @@ import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, local
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
+import { remainingWork, readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
 import { createLiveAuth } from './live-auth.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
@@ -328,14 +329,26 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   let sampled = initial, lastSample = 0, intervention, interruptedForPark = false, restartPrompt;
   const tools = new Map();
   const toolState = (item, started) => {
+    observeStep(started ? '工具开始' : '工具完成', item.command || item.tool,
+      started ? undefined : item.aggregatedOutput ?? item.aggregated_output);
     if (started) tools.set(item.id, item);
     else tools.delete(item.id);
     process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError) });
   };
+  // A task can run outside a repository, then create one mid-turn.
+  function sampleGit() {
+    if (taskTop || process.env.GIT_DIR) return gitRunner;
+    for (let dir = resolve(workdir); ; dir = resolve(dir, '..')) {
+      if (existsSync(join(dir, '.git')) || existsSync(join(dir, 'HEAD'))) return gitRunner;
+      if (dir === resolve(dir, '..')) return () => '';
+    }
+  }
   const sample = at => {
     if (at - lastSample < 15_000) return;
     lastSample = at;
-    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, gitRunner, progressExtra());
+    // This scan only consumes HEAD, file fingerprints and acceptance. The
+    // turn boundary still checks other worktrees and counts push receipts.
+    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, sampleGit());
     if (state.head !== sampled.head || state.acceptance?.table !== sampled.acceptance?.table)
       supervision.progress(at, '提交或验收变化');
     for (const path of new Set([...Object.keys(state.fingerprints), ...Object.keys(sampled.fingerprints)])) {
@@ -406,6 +419,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       .finally(() => { intervention = null; });
   };
   let timedThread;
+  let wrapperCommand;
   const record = (patch = {}) => {
     // 每换一个会话重新计时，fleet overtime 据此算单个会话的实际工作时长。
     if (metadata.threadId && metadata.threadId !== timedThread) {
@@ -414,7 +428,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       metadata.sessionWaitMs = metadata.waitMs || 0;
     }
     process.send?.({ codexMetadata: metadata });
-    return patchPidRecord(runId, { pid: process.pid, command: processCommand(process.pid),
+    return patchPidRecord(runId, { pid: process.pid, command: wrapperCommand ||= processCommand(process.pid),
     model, cwd: workdir, startedAt: new Date(startedAt).toISOString(), logPath,
     ...metadata, ...patch });
   };
@@ -439,6 +453,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       child.once('error', error => done({ error }));
       child.once('close', (code, signal) => done({ code, signal }));
     });
+    process.send?.({ providerPid:child.pid });
     record({ codexPid: child.pid, codexCommand: processCommand(child.pid), finished: false });
     return child;
   };
@@ -677,6 +692,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         ].filter(Boolean).join('\n\n'),
       };
     }
+    if (!yielding) activeElapsed += Date.now() - activeSince;
     yielding = true;
     metadata.yield = entry;
     metadata.continueRequired = false;
@@ -944,6 +960,13 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     }
     return missing;
   };
+  const recordRemaining = (state, missing) => {
+    delete metadata.remainingItems;
+    if (missing.length || !state.conclusion.startsWith('部分完成')) return;
+    const live = liveAuth();
+    const { items, permitted } = remainingWork(state, live.grants, live.brief);
+    if (items.length && !permitted.length) metadata.remainingItems = items.map(item => redactEvidence(item));
+  };
   const persistentCloseout = state => {
     const live = liveAuth();
     const missing = state.acceptance ? namedMissing(state)
@@ -954,6 +977,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (!missing.includes(item) && (review || itemPermitted(item, live.grants))) missing.push(item);
       }
     }
+    recordRemaining(state, missing);
     metadata.continueRequired = missing.length > 0;
     const blocked = turnUsedTool ? structuredBlocker(state) : refusalOrBlocker(state);
     if (!missing.length || metadata.continueCount || stopping || blocked || state.externalWait?.waiting) {
@@ -1061,7 +1085,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     do {
     if (!stopping && process.env.FLEET_CODEX_BACKEND !== 'exec') {
       metadata.backend = 'codex-app-server';
-      let finishTurn, turnSubmitted = false;
+      let finishTurn, turnSubmitted = false, wakeThreshold = () => {};
       const connect = async threadId => {
         const child = start(['app-server', '--stdio']);
         const pending = new Map();
@@ -1097,7 +1121,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           }
           // app-server also emits child-thread events; only our thread can finish this run.
           if (params.threadId && params.threadId !== metadata.threadId) return;
-          if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); }
+          if ((event.method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.text) ||
+              (event.method === 'item/commandExecution/outputDelta' && params.delta)) observeStep('执行者输出');
+          if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); wakeThreshold(); }
           if (event.method === 'error') {
             const errObj = params.error && typeof params.error === 'object' ? params.error : undefined;
             const msg = params.error?.message || params.message || '';
@@ -1113,6 +1139,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             writeRunResult(resultPath, params.item.text || '');
           if (event.method === 'thread/tokenUsage/updated') {
             metadata.usage = params.tokenUsage;
+            wakeThreshold();
             const total = params.tokenUsage?.total;
             // Codex outputTokens already includes reasoningOutputTokens.
             supervision.token(Date.now(), total?.outputTokens);
@@ -1242,21 +1269,46 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           archived = false; record();
         }
         if (recovered?.prompt) nextPrompt = wakePrompt = recovered.prompt;
-        threshold = setInterval(() => {
-          const elapsed = Date.now() - activeSince; activeSince = Date.now();
-          if (!yielding) activeElapsed += elapsed;
-          if (turnId && !completed && Date.now() - lastSample >= 15_000) {
-            sample(Date.now());
-            record();
-          }
+        const activeLimit = Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 45 * 60_000);
+        const tokenLimit = Number(process.env.FLEET_HANDOFF_TOKENS || 160000);
+        const remindMs = Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000);
+        let scheduledAt = Infinity;
+        const handoffAt = now => {
+          if (handoff || yielding || checkpointPending) return Infinity;
           const tokens = metadata.usage?.last?.totalTokens || metadata.usage?.total?.totalTokens || 0;
+          const due = tokens >= tokenLimit ? now : activeSince + activeLimit - activeElapsed;
+          const at = Math.max(due, handoffDeferUntil, thresholdSent ? lastHandoffReminder + remindMs : 0);
+          return Number.isNaN(at) ? Infinity : at;
+        };
+        // Token events can bring the deadline forward. Never postpone a pending
+        // scan on a busy stream, or keep a timer running between turns.
+        wakeThreshold = () => {
           const now = Date.now();
-          if (!handoff && !yielding && !checkpointPending && turnId && !completed && now >= handoffDeferUntil && (!thresholdSent || now - lastHandoffReminder >= Number(process.env.FLEET_HANDOFF_REMIND_MS || 300000)) && (tokens >= Number(process.env.FLEET_HANDOFF_TOKENS || 160000) || activeElapsed >= Number(process.env.FLEET_HANDOFF_ACTIVE_MS || 45 * 60_000))) {
+          if (!turnId || completed) return;
+          const at = Math.max(now + 250, Math.min(lastSample + 15_000, handoffAt(now)));
+          if (at >= scheduledAt) return;
+          clearTimeout(threshold);
+          scheduledAt = at;
+          threshold = setTimeout(checkThreshold, at - now);
+        };
+        function checkThreshold() {
+          scheduledAt = Infinity;
+          const now = Date.now();
+          if (!turnId || completed) return;
+          if (now - lastSample >= 15_000) {
+            const signature = () => JSON.stringify(metadata.supervision && { ...metadata.supervision, at: undefined });
+            const previous = signature();
+            sample(now);
+            // The supervisor maintains the heartbeat independently of this snapshot.
+            if (previous !== signature()) record();
+          }
+          if (handoffAt(now) <= now) {
             thresholdSent = true; lastHandoffReminder = now; handoffReminders++;
             rpc('turn/steer', { threadId: metadata.threadId, expectedTurnId: turnId,
               input: textInput('已到换会话阈值（运行时交接，不是用户叫停）。完成当前原子操作后立即在安全点写五项交接单并调用 fleet handoff；仅本旧棒交接期间不要开启新的外部写入，新棒按原授权继续，真实安全拒绝及阻断必须保留。没有阶段计划先登记计划。') }).then(() => log(fleetEvent('steer'))).catch(error => fallback(error.message));
           }
-        }, 250);
+          wakeThreshold();
+        }
         while (true) {
           await reconnect();
           if (stopping) break;
@@ -1292,7 +1344,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             throw error;
           }
           wakePrompt = undefined;
-          turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule();
+          turnId = turn.turn.id; record({ activeTurnId: turnId }); schedule(); wakeThreshold();
           await turnDone;
           inbox.pump(); await drain;
           if (steerError) throw steerError;
@@ -1474,6 +1526,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             }
             metadata.continuationChecks.push({ turn: metadata.numTurns, rules: missing, judge: judgment ?? null, ...(live.rev != null ? { grantsRev: live.rev } : {}) });
           }
+          recordRemaining(state, missing);
           metadata.continueRequired = missing.length > 0;
           if (metadata.continueRequired && stalled) {
             const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;
@@ -1514,7 +1567,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (turnSubmitted || resume || resumedFrom || !(transportFailure || failureCode === 'capacity')) throw error;
         fallback(`app-server unavailable: ${error.message}; exec${metadata.threadId ? ' resume' : ''}`);
       } finally {
-        clearInterval(threshold);
+        wakeThreshold = () => {};
+        clearTimeout(threshold);
         await interrupt();
         activeChild = null;
       }
@@ -1610,6 +1664,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
                 countToolCall(event.item?.id, event.type === 'item.started');
                 toolState(event.item, event.type === 'item.started');
               }
+              if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.text) observeStep('执行者输出');
               if (event.type === 'item.completed' && event.item?.type === 'command_execution') recordCommandEvidence(event.item);
               if (event.type === 'turn.completed') {
                 lastFatalError = null;
@@ -1752,6 +1807,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         const live = liveAuth();
         const missing = state.acceptance ? (!noContinue && process.env.FLEET_NO_CONTINUE !== '1' ? namedMissing(state) : [])
           : continueEnabled && reportPath && !review ? [...new Set([...continuationRules(state, live.brief, workdir, initial, gitRunner, live.grants), ...reportContinuation(state, stages, live.brief, live.grants)])] : [];
+        recordRemaining(state, missing);
         metadata.continueRequired = missing.length > 0;
         if (metadata.continueRequired && stalled) {
           const nudge = nextPrompt !== reportRecoveryPrompt ? nudgeZeroTool(state) : null;

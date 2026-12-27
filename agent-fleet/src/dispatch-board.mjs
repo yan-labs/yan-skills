@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { executorEnv } from './env.mjs';
 import { runsDir } from './progress.mjs';
 import { isRunStateFile } from './pid.mjs';
 import { createPendingReader, records, repliedAskIds, requestLines } from './requests.mjs';
@@ -34,7 +35,7 @@ export function taskOwner() {
 export function boardStore(action, data = {}) {
   const script = fileURLToPath(new URL('./watch-store.py', import.meta.url));
   const result = spawnSync('python3', [script, '--serve'], {
-    input: JSON.stringify([action, data]), encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
+    env: executorEnv(), input: JSON.stringify([action, data]), encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   let reply;
@@ -94,7 +95,9 @@ function latestActivity(run, root, queue, asks) {
 function askSnapshot(attempts, pending, replied) {
   const rows = [];
   for (const { run, root } of attempts) {
-    const asks = requestLines(join(root, run.runId + '.asks')).filter(ask => ask?.id && stamp(ask.at) !== null);
+    const asks = requestLines(join(root, run.runId + '.asks'))
+      .concat(requestLines(join(root, run.runId + '.progress')))
+      .filter(ask => ask?.id && stamp(ask.at) !== null);
     if (!asks.length) continue;
     const inbox = requestLines(join(root, run.runId + '.inbox'));
     const answered = new Set(inbox.filter(row => row.type === 'say').map(row => row.askId));
@@ -107,19 +110,23 @@ function askSnapshot(attempts, pending, replied) {
   return rows;
 }
 
-export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts } = {}) {
-  const book = boardStore('board-read', { actor: trackOwner });
+export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles } = {}) {
+  const mainWait = alerts && !process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID;
+  const book = boardStore('board-read', { actor: trackOwner, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
+  for (const item of book.lookbacks || []) {
+    alerts.set('alert:' + item.id, { event: 'alert', id: item.id, runId: item.id, name: item.run, summary: item.summary });
+  }
   const triage = json(join(process.env.ALERT_TRIAGE_STATE_DIR || join(homedir(), '.agent-fleet', 'alerts'), 'triage-state.json'));
   const automatedRuns = new Set((Array.isArray(triage?.dispatches) ? triage.dispatches : [])
     .filter(item => item?.kind === 'task').map(item => item.runId));
-  const projects = alerts && triage?.project_notices?.length && !process.env.FLEET_SLOT_RUN_ID &&
-    !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID ? new Set() : null;
+  const projects = mainWait && triage?.project_notices?.length ? new Set() : null;
   const grouped = new Map();
   const lastDispatch = new Map();
   const finishedRuns = new Set();
   const closedTasks = new Set(Object.entries(book.closed)
     .filter(([, close]) => close.disposition === disposition).map(([id]) => id));
   for (const entry of allRuns(archives, closedTasks)) {
+    if (activeFiles && openStates.has(entry.run.status)) activeFiles.add(entry.run.runId + '.json');
     const id = entry.run.taskId || entry.run.runId;
     if (!grouped.has(id)) grouped.set(id, []);
     grouped.get(id).push(entry);
@@ -159,7 +166,8 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
     if (run.autoFallbackPending && run.autoFallback?.state !== 'finished' && run.autoFallback?.active) executionStatus = 'waiting';
     const executionFinished = Boolean(executionStatus && !openStates.has(executionStatus));
     const asks = askSnapshot(attempts, pending, replied);
-    const last = asks[0];
+    const last = asks.find(item => item.ask.kind !== 'progress');
+    const progress = asks.find(item => item.ask.kind === 'progress')?.ask;
     const open = asks.filter(ask => ask.runId === run.runId && ask.open);
     const remaining = open.filter(ask => !ask.replied);
     const formatAsk = item => ({ ...item.open, ageMs: elapsed(now, stamp(item.ask.at)) });
@@ -211,13 +219,25 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       executionStatus: executionStatus || 'unknown', executionFinished, disposition: state, historical,
       createdAt: iso(created), finishedAt: executionFinished ? iso(stamp(run.finishedAt) ?? activity) : null, endedAt: iso(ended), durationMs, phaseAt: iso(phaseAt), phaseMs: elapsed(ended ?? now, phaseAt),
       lastActivityAt: iso(activity), lastAsk: last ? { id: last.ask.id, runId: last.runId, at: last.ask.at, replied: last.replied, closed: last.closed } : null,
+      ...(progress && { lastProgress: { at: progress.at, text: clean(progress.text || '') } }),
       unanswered: phaseState === 'awaiting-reply' ? remaining.map(formatAsk) : [],
-      asks: asks.filter(item => !item.expired).map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
+      asks: asks.filter(item => !item.expired && item.ask.kind !== 'progress').map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
       awaitingResume: !close && !historical && !executionFinished ? open.filter(item => item.replied).map(formatAsk) : [],
       reportPath: run.reportPath || run.resultPath || null, ownerLastSeenAt: lastSeen ? iso(lastSeen) : null, ownerEnded, ownerRunFinished, lastDispatchAt: lastDispatch.get(assigned) || 0,
       overdue: Boolean(claimReason) || (needsAction && phaseMs >= ATTENTION_MS), stale,
       long: durationMs !== null && durationMs >= LONG_MS, watchSeat: run.watchSeat || first.watchSeat || null,
     });
+  }
+  if (alerts && owner) {
+    const plans = json(join(homedir(), '.agent-fleet', 'flow', 'plans.json'));
+    for (const group of Object.values(plans?.lines || {})) {
+      if (group.owner !== owner) continue;
+      for (const task of Object.values(group.tasks)) {
+        for (const [id, summary] of Object.entries(task.notices || {})) {
+          alerts.set('flow:' + id, { event: 'flow', id, runId: id, owner, line: task.line, name: task.plan.name, summary: clean(summary) });
+        }
+      }
+    }
   }
   if (projects?.size) addProjectAlerts(alerts, projects, triage.project_notices);
   return rows;

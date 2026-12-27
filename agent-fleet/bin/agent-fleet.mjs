@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { checkpointPrompt } from '../src/rescue.mjs';
 import { subscriptionClaude } from '../src/claude-sub.mjs';
 import { ownerName } from '../src/dispatch-board.mjs';
 import { boardCli } from '../src/board-cli.mjs';
@@ -82,11 +83,11 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --owner <会话> --follow            监听归属会话名下所有单
-  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单
+  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。两种范围监听均支持 --interval 2m，设 0 关闭合并
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
-  fleet signal --kind resource|decision|challenge "说明"
+  fleet signal --kind resource|decision|challenge|progress "说明"（progress 仅记账，fleet ls --json 查看）
   fleet review-request --repo owner/repo --range base..head [--range base..head] --focus "重点"
   fleet heavy [--gcp] -- <命令> [参数]
   fleet park --until <条件> --timeout 2h --item V1 --say <醒来做什么> [--ask <完整信号ID>]
@@ -218,7 +219,7 @@ async function cmdRun(argv, { copyVoice = false, reroute = null, triage = null }
   const effort = resolveTaskEffort({ effort: resolveEffortFlag(flags), friendlyModel: flags.model, config });
   // 进度行实时打到 stderr,并同步写进 ~/.agent-fleet/runs/<ISO时间>-<模型名>.log(tail 的
   // 数据源);--quiet 时 stderr 静音,文件照写。日志文件路径在启动时已由进度对象打到 stderr。
-  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: flags.prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], triage, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
+  const result = await runTask({ handoff: Boolean(flags.handoff), friendlyModel: flags.model, prompt: checkpointPrompt(flags.prompt), cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), config, maxTurns: flags['max-turns'] === undefined ? undefined : Number(flags['max-turns']), systemPrompt: flags['system-prompt'], noVoice: Boolean(flags['no-voice'] || flags.review), copyVoice, reroute, effort, reportPath: flags.report, resume: flags['resume-session'], resumedFrom: flags['resumed-from'], triage, progress: createProgress({ quiet: !flags.verbose || Boolean(flags.quiet), label: flags.model,
     attachedRunId: flags.attach ? process.env.FLEET_SLOT_RUN_ID : undefined }) });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags, config));
@@ -797,7 +798,7 @@ async function cmdShortRun(command, argv) {
       return;
     }
     const result = await runAgy({
-      prompt: options.prompt,
+      prompt: checkpointPrompt(options.prompt),
       cwd: options.cwd,
       noVoice: Boolean(options.flags['no-voice']),
       effort,
@@ -963,7 +964,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   if (flags.workspace && !['local', 'gcp'].includes(flags.workspace)) throw new Error('无效工作区。');
   if (flags.workspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
   const source = flags.prompt ?? positionals[0];
-  const originalPrompt = resolveBrief(source);
+  const originalPrompt = checkpointPrompt(resolveBrief(source));
   const skipAmbition = Boolean(flags.handoff || flags['resume-session']) || originalPrompt.includes('references/operations.md');
   const prompt = withAmbition(originalPrompt, readFileSync(join(PKG_ROOT, 'skill/templates/blocks/ambition.md'), 'utf8'), skipAmbition);
   const sourceCwd = flags.cwd ? resolvePath(flags.cwd) : process.cwd();
@@ -973,7 +974,10 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
   const identity = taskIdentity({ briefPath, review: Boolean(flags.review) });
   const triage = identity.triageAuto ? identity : null;
   if ((run?.triageAuto || process.env.FLEET_TRIAGE_DISPATCH === '1') && !triage) throw new Error('缺自动分诊结构化派单授权。');
-  const route = resolveCodeRoute(flags, { forceCodex, triage });
+  // A rescue keeps the pinned provider. The normal code --resume-session shortcut selects Codex.
+  const routingFlags = process.env.FLEET_RESCUE_NOTE && flags.model && flags['resume-session']
+    ? { ...flags, 'resume-session':undefined } : flags;
+  const route = resolveCodeRoute(routingFlags, { forceCodex, triage });
   if (route.kind === 'agy') {
     if (route.autoFallback && !process.env.FLEET_DETACHED_RUN_ID) {
       console.error(`提示：${route.reason || '调遣令停用 apily'}，fleet code 自动改走 agy（agy 订阅）。`);
@@ -1020,7 +1024,7 @@ async function cmdCode(argv, { forceCodex = false } = {}) {
 async function cmdGrok(argv) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
-  const prompt = resolveBrief(flags.prompt ?? positionals[0]);
+  const prompt = checkpointPrompt(resolveBrief(flags.prompt ?? positionals[0]));
   const result = await runGrok({ prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), model: flags.model, review: Boolean(flags.review), subagents: Boolean(flags.subagents) && !flags['no-subagents'], maxTurns: flags['max-turns'], reasoningEffort: flags['reasoning-effort'], resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   Object.defineProperty(result, 'prompt', { value: prompt });
   result.reportPath = flags.report;
@@ -1072,7 +1076,7 @@ async function main() {
       delete process.env.FLEET_DETACHED_BATCH;
     }
   }
-  if (!['park', 'blocked', 'ask', 'bg', 'adopt'].includes(command)) {
+  if (!['park', 'blocked', 'ask', 'bg', 'adopt', 'push-head'].includes(command)) {
     loadRuntimeEnv(PKG_ROOT, homedir());
     if (command === 'claude-sub-ready') {
       process.exitCode = subscriptionClaude() ? 0 : 1;
@@ -1251,7 +1255,7 @@ async function main() {
         const id = currentRun(flags);
         const ranges = rest.flatMap((v, i) => v === '--range' ? [rest[i + 1]] : []);
         const kind = command === 'review-request' ? 'review' : flags.kind;
-        if (!['review', 'resource', 'decision', 'challenge'].includes(kind)) throw new Error('signal --kind review|resource|decision|challenge');
+        if (!['review', 'resource', 'decision', 'challenge', 'progress'].includes(kind)) throw new Error('signal --kind review|resource|decision|challenge|progress');
         if (kind === 'review' && (!/^[\w.-]+\/[\w.-]+$/.test(flags.repo || '') || !ranges.length || ranges.some(r => !/^\S+\.\.\S+$/.test(r || '')) || !flags.focus)) throw new Error('review-request 需要 --repo、--range 和 --focus');
         const details = kind === 'review' ? { repo: flags.repo, ranges, focus: flags.focus } : undefined;
         console.log(JSON.stringify(ask(id, { kind, text: details ? JSON.stringify(details) : positionals.join(' '), review: details })));
@@ -1280,10 +1284,15 @@ async function main() {
               (rest.includes('--timeout') && !flags.timeout)) {
             throw new Error('用法: fleet wait --line <业务线> 或 fleet wait --owner <会话> --follow [--timeout 秒] [--local]');
           }
-          const event = await waitDispatches({ line, owner, timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
+          const event = await waitDispatches({ line, owner, interval: flags.interval === undefined ? undefined :
+            /^0(?:ms|s|m|h)?$/.test(flags.interval) ? 0 : duration(flags.interval), timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
           console.log(JSON.stringify(event));
           for (const item of event.events) {
+            if (item.event === 'flow') {
+              process.stderr.write(item.summary + '\n');
+              continue;
+            }
             if (item.event === 'alert') {
               process.stderr.write(`项目告警：${item.summary}\n`);
               continue;
@@ -1292,8 +1301,8 @@ async function main() {
             if (item.event === 'pending') {
               process.stderr.write(`[agent-fleet] ${label}，待回复。\n`);
               process.stderr.write(formatDispatchWake(item.runId, item.signals, event.rehang));
-            } else if (item.event === 'terminal-ask') {
-              process.stderr.write(`[agent-fleet] ${label}，终态前提问 ${item.signals[0].id}，随报告验收。\n`);
+            } else if (item.signals?.length) {
+              process.stderr.write(`[agent-fleet] ${label}，终态前提问 ${item.signals.map(s => s.id).join("、")}，随报告验收。\n`);
             } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
           }
           process.stderr.write(`重挂监听：${event.rehang}\n`);

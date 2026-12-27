@@ -1,12 +1,14 @@
-// 账本 v2: 每个 run 到终态时追加一行 JSON 到 ~/.agent-fleet/ledger.jsonl(单文件、只追加、不改旧 run 记录),
+// 账本 v2: 每个 run 到终态时追加一行 JSON 到 ~/.agent-fleet/ledger.jsonl(按大小分卷、只追加、不改旧 run 记录),
 // 保留任务级归并(taskId + task 累计快照)、必填且分类的失败原因、复核到 maker 任务 ID 的关联、
 // 脱敏结论与失败证据摘要，供 `fleet-go stats` / `fleet-go score` 统计。
 //
 // 不放任务正文、完整结果正文、凭据、用户标识。写账本失败一律吞掉，不能影响任务本身的结果。
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { acceptanceResult, conclusionLine, outcomeFor, reviewConclusion } from './verdict.mjs';
+import { requestLines } from './requests.mjs';
+import { runsDir } from './progress.mjs';
 import { timelineFile } from './timeline.mjs';
 import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
@@ -34,14 +36,28 @@ export function ledgerPath() {
   return process.env.AGENT_FLEET_RUNS_DIR ? null : join(homedir(), '.agent-fleet', 'ledger.jsonl');
 }
 
+function segments(path) {
+  const dir = path + '.archive';
+  return existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.jsonl')).sort().map(name => join(dir, name)) : [];
+}
+
 export function readLedger(path = ledgerPath()) {
-  if (!path || !existsSync(path)) return [];
-  const rows = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try { rows.push(JSON.parse(line)); } catch { /* 跳过坏行 */ }
+  if (!path) return [];
+  // Rotation only adds unique segments. Retry if one appeared during the read.
+  for (;;) {
+    const files = segments(path);
+    const rows = [];
+    for (const file of [...files, path]) {
+      let text;
+      try { text = readFileSync(file, 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT' && file === path) continue; throw error; }
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue;
+        try { rows.push(JSON.parse(line)); } catch { /* 跳过坏行 */ }
+      }
+    }
+    if (files.length === segments(path).length) return rows;
   }
-  return rows;
 }
 
 /** 严格脱敏单行文本摘要，保证不落盘密钥、私钥、令牌、凭据。 */
@@ -620,6 +636,8 @@ function metaOf(rec) {
 
 /** 由一条已到终态的 run 记录生成一行账本。useReport=false 时不读共享的 REPORT 文件(它可能已被后来的 run 改写)。 */
 export function buildRow(rec, index, { useReport = true, backfilled = false } = {}) {
+  const progress = requestLines(join(rec.logPath ? dirname(rec.logPath) : runsDir(), rec.runId + '.progress'))
+    .filter(a => a?.kind === 'progress').map(({ id, at, text }) => ({ id, at, text: redactEvidence(text || '') }));
   const meta = metaOf(rec);
   const brief = rec.brief && !Array.isArray(rec.brief) ? rec.brief : {};
   const verdict = rec.verdict ?? brief.verdict ?? null;
@@ -630,7 +648,8 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   const concluded = conclusionOutcome(rec.reportConclusion ?? section?.[1]);
   const pending = brief.pending ?? rec.pending ?? 'none';
   const historical = backfilled && brief.pending === undefined && rec.pending === undefined;
-  const outcome = historical && verdict !== 'stopped' ? concluded ?? outcomeFor(verdict, pending) : outcomeFor(verdict, pending);
+  const partialDelivery = verdict === 'ok' && brief.remainingItems?.length > 0;
+  const outcome = partialDelivery ? 'partial' : historical && verdict !== 'stopped' ? concluded ?? outcomeFor(verdict, pending) : outcomeFor(verdict, pending);
   const trailer = parseExplicitTrailer(report) ?? parseExplicitTrailer(result) ?? parseTrailer(report) ?? parseTrailer(result);
   const hasReviewName = Boolean(guessMakerName(name));
   const isReview = meta.type === 'review'
@@ -649,16 +668,17 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   const conclusionSummary = extractConclusionSummary(rec, report, result, useReport);
   const yielded = readYieldFile(rec);
   const signal = extractFailureSignal(rec, brief);
-  const failureReason = classifyFailureReason(rec, {
+  const failureReason = partialDelivery ? null : classifyFailureReason(rec, {
     toolCalls, acceptance, externalWait, report, conclusionSummary, outcome,
   });
   const legacyFailure = (verdict === 'ok' || verdict === 'partial') ? null : (failureReason ? legacyFailureForCode(failureReason) : null);
-  const failureCategory = failureCategoryOf(failureReason, legacyFailure, outcome);
-  const failureEvidence = extractFailureEvidence(rec, {
+  const failureCategory = partialDelivery ? null : failureCategoryOf(failureReason, legacyFailure, outcome);
+  const failureEvidence = partialDelivery ? null : extractFailureEvidence(rec, {
     brief, verdict, outcome, conclusionSummary, yielded, signal,
   });
   const date = localDate(rec.startedAt);
   const row = {
+    ...(progress.length && { progress }),
     v: LEDGER_VERSION, runId: rec.runId, taskId: null, name,
     date, startedAt: rec.startedAt, finishedAt: rec.finishedAt ?? null,
     durationSec: rec.finishedAt ? Math.round((Date.parse(rec.finishedAt) - Date.parse(rec.startedAt)) / 1000) : null,
@@ -675,7 +695,8 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     fallbackDeviation: meta.fallback_deviation ?? null,
     localReason: meta.local_reason ?? null,
     type: meta.type ?? (isReview ? 'review' : /orchestrat/i.test(name) ? 'orchestrate' : 'work'),
-    status: rec.status, verdict, outcome, pending,
+    status: rec.status, verdict: partialDelivery ? 'partial' : verdict, outcome, pending,
+    ...(partialDelivery ? { remainingItems: brief.remainingItems } : {}),
     noProgress: Boolean(rec.noProgress || brief.noProgress || (rec.continueStop ?? brief.continueStop) === NO_PROGRESS_STOP),
     failure: legacyFailure,
     failureReason,
@@ -744,7 +765,7 @@ export function aggregateTasks(rows = []) {
     const last = runs[runs.length - 1];
     const isReview = runs.some(r => r.type === 'review' || Boolean(r.reviewOf || r.reviewOfTaskId)
       || (Boolean(guessMakerName(r.name)) && r.reviewVerdict != null));
-    const finalFailureCategory = last.failureCategory ?? failureCategoryOf(last.failureReason, last.failure, last.outcome);
+    const finalFailureCategory = last.remainingItems?.length ? null : last.failureCategory ?? failureCategoryOf(last.failureReason, last.failure, last.outcome);
     tasks.push({
       ...summary,
       name: last.name || first.name,
@@ -779,6 +800,7 @@ export function isLedgerRun(rec) {
 export function appendRows(rows, path = ledgerPath()) {
   if (!path || !rows.length) return;
   mkdirSync(dirname(path), { recursive: true });
+  // 混跑期间旧执行者只读原文件，移卷会丢失续跑关联。
   appendFileSync(path, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
 }
 

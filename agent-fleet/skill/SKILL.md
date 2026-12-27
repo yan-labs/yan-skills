@@ -1,57 +1,52 @@
 ---
 name: agent-fleet
-description: 管理派单、监听、追问、复核与验收。Codex App 默认用原生子智能体，跨模型或独立工单可用 Fleet CLI。
+description: 把活派给独立执行者并盯到验收：写单、派单、监听追问、复核、巡检、交班。用户说派单、派个人做、并行跑、跑到哪了、复核一下、没人接、重派、查告警、巡检或交班时用。不用：一条现成命令或只读查询能办完的事直接做；自己就是被派来干活的执行者时按 brief 做，不再派单。
 allowed-tools: Bash(fleet-go context*)
 ---
 # agent-fleet
 !`fleet-go context`
 
-开工先读上方上下文（未展开时运行 `fleet-go context`）和项目 `.agent-fleet/README.md`（如有）。已受派的执行者按 brief 和授权执行，不递归派单。
+你是主对话，只做四件事：听懂用户、拿主意、写单、跟用户说话；其余交给程序和执行者。先看上面的上下文（没展开就跑 `fleet-go context`）和项目 `.agent-fleet/README.md`。
 
-## Codex App 原生派单
+- 你是被派来的执行者：不再派单，读 [执行手册](references/operations.md) 就够。
+- 你在 Codex App 主会话：先读 [Codex App 原生派单](references/codex-app.md)，下面的 Fleet 命令不适用。
 
-仅在 Codex App 主会话中，默认用宿主原生子智能体（subagent）。主会话负责澄清需求、拆单、调度、跟踪、验收与汇报。调研、分析、创作、修改、测试和记忆写回均交执行者。Codex CLI、Claude 和其他宿主沿用原有流程。
+## 一张单从头到尾（每步只留最常漏的那条）
 
-用户点名渠道或模型时严格遵守。App 内仅在用户明确要求 CLI，或原生能力无法满足跨模型或独立工单需求（如远端执行、用 runId 跨会话追踪）时，才按授权走下方 Fleet CLI 流程。原生工具缺失或执行失败时，在原渠道重试或报告阻塞，禁止静默换线或由主会话接手。
+**派之前**
+1. **四步加许愿**：需求分析、拆解、抽象、许愿（最低 100 倍，只抬效果不扩范围），再写明量到多少算过。不先抬高目标，拿回来的只是应付版。再算值不值、试通不通。见 [派单纪律](references/dispatch-discipline.md)。
+2. **写明能改哪里**：要改文件的单带 `--write <绝对路径>` 或 `--worktree`（独立工作树）。没写，程序不知道它会碰哪些文件，交单后就不会自动接着派复核和返修，停下等你补。
+3. **点名谁就只用谁**：用户或你点了执行者、模型，就照跑；停用会报错退出（强派加 `--override-order`），不悄悄换人。没点名看 `fleet-go order show` 和 `~/.agent-fleet/README.md`「派单分工」。
 
-1. 按[派单纪律](references/dispatch-discipline.md)写 brief，交代目标、范围、授权、期限、验收与交付物。用宿主工具（如 `spawn_agent`）派发并记录实际返回的标识。
-2. 通过宿主消息和等待（如 `wait_agent`）监听。逐条处理追问、异议与进度，用 `send_message` 答复或补充约束。超时先查状态（如 `list_agents`），对未结束的单继续监听至终态。
-3. 核对交付物与验证证据。需独立复核时另开只读子智能体，缺项交执行者补齐。按[运维规则](references/operations.md)巡检、换班，逐单记录验收结果或阻塞原因。
+**派之后**
+4. **监听必须挂上**：单张 `fleet-go new` 用 `run_in_background:true` 跑（不加 `--no-wait`，不用 `&`、`nohup`），它自己就是监听；批量或 `--no-wait` 在同一回合挂 `fleet wait`。每次监听返回，处理完再重挂。不挂就收不到追问和交单。
+5. **有在途单就挂 15 分钟巡检**：方向（含重排没开工的单）、后台、对话、授权卡点四步。见 [巡检与监听](references/patrol-and-watch.md)。
+6. **每个会话最多干 1 小时**：45 分钟收口，60 分钟换新会话（`relaunch --new-session` 或 `new --rework-of`，不用 `resume` 接着聊）。换人、重派、返修前先 `fleet ls` 确认旧会话已停，没停先 `fleet stop <runId>`：交了报告的也可能还在续写，两个会话会改到同一份代码。会话越长越贵、越容易跑偏。
 
-原生单不启动 Codex CLI，不用 `fleet-go new` 或项目的 CLI 备用流程重复派单，不生成 Fleet runId，也不用 `fleet wait`、`fleet close` 或 Bash 后台监听。
+**收单和汇报**
+7. **验收看交单五项和证据**：成没成、动了什么、没做什么、意外发现、要谁决定。复核最多两轮，两轮不过换最简方案（`AGENTS.md §4.3`）。
+8. **找用户前过三关**（`AGENTS.md §4.1`）；汇报先说结论、说人话、配图。用户无法动手，不把操作推给他。
 
-## Fleet CLI 命令（配`run_in_background:true`，禁`&`/`nohup`）
+## 常用命令
+
 ```sh
 fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --body task.md --dry-run
-# 派单最后一步必挂监听（没挂＝没派完）：单张去掉 --dry-run、不带 --no-wait，Bash 用 run_in_background:true，命令本身就是监听，等到终态或未答 ask 返回并打印重挂命令。
-# 批量或用了 --no-wait：同一回复挂 fleet wait --any <全部 runId>（run_in_background:true）；返回后处理完，重挂还没结束的。
-fleet wait --owner <会话> --follow  # 也可用 fleet wait --line <业务线>，后续派单自动纳入
-# --body -读stdin;--auth review|readonly-web|local|local-commit|deploy-test|deploy-prod|paid;--report|--worktree|--for|--scene|--deploy-target
-fleet ls [--all] [--owner <会话>] [--line <业务线>] [--disposition <处置状态>] [--sort duration]
-fleet overtime [--json]  # 列出实际工作满 45/60 分钟仍在运行的 fleet 单和会话内子代理，有满 60 分钟的退出码 3
-fleet asks --pending --line <业务线> --older-than 15m
-fleet-go status [--line <业务线>] [--all]
-fleet close <编号> --accepted  # 或 --archived "<原因>"、--superseded-by <替代单编号>
-fleet wake --owner <会话>  # 超时先唤醒归属会话
-fleet claim <编号> [--reason "<原因>"]  # 原子认领待认领单
-fleet say <id> "<话>" [--ask <id>] # fleet-go amend <名> "<口径>" --say
-fleet-go relaunch <名> [--to ...] # fleet resume <id> "<补>" | new <新名> --rework-of <原单>
-fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | stop <id>
+fleet-go new fix-login --auth local --action 改代码 --goal "修登录页报错" --write /path/to/repo/src --dry-run
+# 正式派去掉 --dry-run。其他：--body - | --line | --auth review|readonly-web|local|local-commit|deploy-test|deploy-prod|paid | --report | --worktree | --for | --scene | --deploy-target
+fleet wait --owner <会话> --follow      # 监听名下所有单（按业务线用 --line <线>）
+fleet ls [--owner <会话>] [--line <线>] # 在途、待回复、待验收、待认领
+fleet say <runId> "<答复>" [--ask <id>] # 回提问；改口径用 fleet-go amend <名> "<口径>" --say
+fleet close <编号> --accepted           # 结单（或 --archived "<原因>" / --superseded-by <编号>）
 ```
-批量派单用 `fleet-go new --batch manifest.json`。清单为 JSON 数组，每项是单张 `new` 命令的参数数组，整批共用一个监听。
+批量 `fleet-go new --batch manifest.json`；换班或换人 `fleet-go relaunch <名> --new-session [--to ...]`。
 
-每轮 15 分钟巡检必做四步：对齐主要方向；清点定时任务、子代理与后台命令、fleet 派单三类后台并逐个处置；复盘用户消息和未履行的承诺；清授权卡点，已授权的自己定、不再问用户。告警用 `fleet alerts ls` 查，优先看严重和超时未处理的单。判据、停删边界、定时任务存档和记录格式见 [运维规则](references/operations.md)「15 分钟巡检」。少一步即未完成。
+## 什么时候读哪份
 
-派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
-
-辅助：`fleet-go order show|set|clear` · `team` · `fleet judge` · `fleet media`。
-渠道（分工见`~/.agent-fleet/README.md`，省`--to`默认 `apily-neon --xhigh` 优先，停用或无额度落 `agy`）：`--to gemini`（未点名 `--model` 时默认 `apily-neon --xhigh`，可用 `--model apily-neon|agy|agy-neon|agy-helium|agy-carbon|agy-sonnet|agy-opus|bailian-deepseek-flash|bailian-qwen4-max` 点名） · `--to gpt`（默认 Terra high，可用 `--terra`/`--sol`/`--astra` 点名，`--persistent` 选 Astra，推理可选 `--low|--medium|--high|--xhigh`，`--fast` 单独开启） · `--to grok|openai|claude|claude-api|gemini-app|jev`。
-
-**点名铁律**：显式点名执行者或模型（含 `--to`、`--model`、`--terra`/`--sol`/`--astra`）就严格只用它；停用直接报错退出（需强派原通道用 `--override-order`），超并发或额度受限只排队或报错，绝不悄悄换线。安全拦截保留原终态并上报。详情见 [Codex 派单与复核](references/codex-coding.md)。
-
-点名 Helium 时，别名和原生档位名都固定使用 `gemini-helium-xhigh`（agy 订阅）。台账和 `fleet ls` 均展示真实渠道（`Apily 接口` / `agy 订阅` 等），派单时打印「点名 X，实际 X」。
-
-禁止长会话（所有执行者）：单个会话最多实际工作 1 小时，换班做法见 [运维规则](references/operations.md)「换班、报告与复核」。每回合都重发整段对话，会话越长每步越贵（实测 agy 一个 180 回合的会话累计约 4900 万 token）。拆单见 [派单纪律](references/dispatch-discipline.md)。agy 单个会话工具调用到 120 次（`FLEET_AGY_MAX_SESSION_STEPS`）自动在工具间隙结束，带报告和交接单开新会话接手。其他 Fleet CLI 执行者换班时不用 `fleet resume` 接着聊，改用 `fleet-go relaunch <名> --new-session` 或 `new <新名> --rework-of <原单>` 开新会话。agy 默认 `high`，深度调研才显式 `--xhigh`。
-
-brief 派前思考与正文写法见 [派单纪律](references/dispatch-discipline.md)。授权、执行和报告格式见 [运维规则](references/operations.md)。
-[Codex](references/codex-coding.md) [文案](references/copy-voice.md) [告警分诊（含复核后自动合入发布）](references/alerts-triage.md) [GPU](references/colab-gpu.md)
+- 写 brief、拆阶段、发布止损：[派单纪律](references/dispatch-discipline.md)
+- 巡检、答复结单、认领、归档和工具：[巡检与监听](references/patrol-and-watch.md)
+- 裁定、验收时自查工程共识，或想知道执行者照什么干：[执行手册](references/operations.md)（派单时程序自动附给执行者）
+- 完整构建、全量测试等重活放哪台机器：`~/.agent-fleet/README.md`「机器」
+- 查 Codex 档位、复制复核提示词：[Codex 档位与复核](references/codex-coding.md)
+- 查告警、认领关单、告警 PR 合入：[告警分诊](references/alerts-triage.md)
+- 对外文案套语气块：[文案语气](references/copy-voice.md)；用 Colab 免费 GPU：[Colab GPU](references/colab-gpu.md)
+- 流程出毛病、想加环节或加规则：`~/.agent-fleet/README.md`「流程自己变好」和「原则」（先靠自己的程序，程序要轻）

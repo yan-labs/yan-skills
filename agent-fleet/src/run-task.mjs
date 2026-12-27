@@ -1,3 +1,4 @@
+import { observeStep } from './rescue.mjs';
 import { claudeSubTier, subagentTurn, subscriptionClaude } from './claude-sub.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
@@ -449,6 +450,10 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     workerTurn = subscriptionSeat ? subagentTurn({ seat: subscriptionSeat, tier: subscriptionTier,
       input, systemPrompt: options.systemPrompt.append, options }) : null;
     q = query({ prompt: stream, options: { ...(workerTurn?.options ?? options), resume: session,
+      ...(process.connected && process.env.FLEET_DETACHED_RUN_ID === runId ? {
+        // The SDK keeps draining stderr. A custom spawn would leave it to fill up and hang.
+        onProcessSpawned: pid => process.send?.({ providerPid:pid }),
+      } : {}),
       ...(handoff ? { systemPrompt: prompt, tools: [], permissionMode: 'plan', allowDangerouslySkipPermissions: false } : {}),
       // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
       ...(wakeAttempt ? { stderr: text => { resumeMissing ||= missingResume(text, session); } } : {}) } });
@@ -621,7 +626,13 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       if (message.stop_reason === 'refusal' || message.message?.stop_reason === 'refusal') explicitRefusal = true;
       if (Array.isArray(message.message?.content)) {
         for (const block of message.message.content) {
-          if (block.type === 'tool_use') activeTools.add(block.id);
+          if (block.type === 'tool_use') {
+            if (subscriptionSeat && ['Agent','Task'].includes(block.name) && !message.parent_tool_use_id) continue;
+            activeTools.add(block.id);
+            observeStep('工具开始', block.input?.command || block.name);
+          }
+          if (block.type === 'tool_result') observeStep('工具完成');
+          if (message.type === 'assistant' && block.type === 'text' && block.text) observeStep('执行者输出');
           if (block.type === 'tool_result') activeTools.delete(block.tool_use_id);
         }
       }

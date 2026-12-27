@@ -14,7 +14,6 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-import mini
 from query_guard import guarded_main, timeout_seconds
 
 FLEET = Path(__file__).resolve().parents[1]
@@ -59,10 +58,17 @@ CREATE TABLE IF NOT EXISTS dispatch_listeners (
 CREATE TABLE IF NOT EXISTS dispatch_wait_scopes (
   scope TEXT PRIMARY KEY, since INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS dispatch_wakes (scope TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS dispatch_wait_seen (
   scope TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(scope, event)
 );
 CREATE TABLE IF NOT EXISTS wait_terminals (run TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS lookbacks (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, baseline REAL NOT NULL,
+  command TEXT NOT NULL, delay TEXT NOT NULL, due REAL NOT NULL, owner TEXT NOT NULL,
+  line TEXT NOT NULL, project TEXT NOT NULL, lease REAL DEFAULT 0, status TEXT, summary TEXT
+);
+CREATE INDEX IF NOT EXISTS lookbacks_due ON lookbacks(due) WHERE status IS NULL;
 CREATE TABLE IF NOT EXISTS timers (
   id TEXT PRIMARY KEY, seat TEXT NOT NULL, rule TEXT NOT NULL, timezone TEXT NOT NULL,
   action TEXT NOT NULL, due REAL
@@ -70,10 +76,14 @@ CREATE TABLE IF NOT EXISTS timers (
 """
 
 
-def connect():
-    root = Path(os.environ.get('FLEET_WATCH_DIR') or
+def watch_dir():
+    return Path(os.environ.get('FLEET_WATCH_DIR') or
                 (Path(os.environ['AGENT_FLEET_RUNS_DIR']) / '.watch'
                  if os.environ.get('AGENT_FLEET_RUNS_DIR') else Path.home() / '.agent-fleet/watch'))
+
+
+def connect():
+    root = watch_dir()
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
     root.chmod(0o700)
@@ -115,6 +125,7 @@ def seat_for(cwd):
     if host and re.fullmatch(r'/[\w.-]+(?:/[\w.-]+)+', '/' + repo.strip('/')):
         return host.lower() + '/' + repo.strip('/').removesuffix('.git')
 
+    import mini
     for home in (Path.home().resolve(), Path(mini.LOCAL_HOME), Path(mini.REMOTE_HOME)):
         if home.is_absolute() and path.is_relative_to(home):
             parts = path.relative_to(home).parts
@@ -259,7 +270,7 @@ def legacy_asks(db, root, run):
                     ask = json.loads(line)
                 except ValueError:
                     continue
-                if (not isinstance(ask, dict) or ask.get('runId') != run
+                if (not isinstance(ask, dict) or ask.get('kind') == 'progress' or ask.get('runId') != run
                         or not all(isinstance(ask.get(key), str) for key in ('id', 'kind', 'text', 'at'))
                         or db.execute('SELECT 1 FROM events WHERE id=?', (ask['id'],)).fetchone()):
                     continue
@@ -441,18 +452,27 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
     # Project alerts share a receipt with watch and context, including delegated waits.
     def receipt(event):
+        if event.startswith('flow:'):
+            return ('flow', event)
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
-    if preview:
-        return [event for event in events if not db.execute(
-            'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
-    return [event for event in events if db.execute(
-        'INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', receipt(event)).rowcount]
+    unseen = [event for event in events if not db.execute(
+        'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
+    now = millis()
+    if interval and unseen and not any(key.startswith('alert:') for key in unseen):
+        last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
+        if last and now < last['at'] + interval:
+            return {'waitMs': last['at'] + interval - now} if preview else []
+    if not preview:
+        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
+        if delivered or any(not key.startswith('alert:') for key in unseen):
+            db.execute('INSERT OR REPLACE INTO dispatch_wakes VALUES (?,?)', (scope, now))
+    return unseen
 
 
 def dispatch_notice(db, task, run, initial_owner, phase, summary, *, overdue=False):
@@ -511,6 +531,7 @@ def acknowledge(db, event_id, session, seat):
 
 def request_once(action, data, remote=False):
     if remote:
+        import mini
         ssh_host = os.environ.get('FLEET_MINI_SSH_HOST') or mini.CONFIG.get('ssh_host') or 'remote-host'
         ssh_cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4']
         if os.environ.get('FLEET_MINI_SSH_MUX', '1') != '0':
@@ -552,8 +573,19 @@ def request_once(action, data, remote=False):
         if action == 'project-alerts':
             from alerts_project import mailbox
             return mailbox(db, **data)
+        if action == 'lookback-mail':
+            from lookback import pending
+            return pending(db, **data, consume=True)
         if action == 'board-read':
-            return board_snapshot(db, **data)
+            from lookback import pending
+            listening = data.pop('listening', None)
+            if listening:
+                board_listening(db, **listening)
+            scope = data.pop('lookback', None)
+            book = board_snapshot(db, **data)
+            if scope:
+                book['lookbacks'] = pending(db, **scope)
+            return book
         if action == 'board-update':
             return board_update(db, **data)
         if action == 'board-auto-archive':
@@ -612,6 +644,7 @@ def request(action, data, remote=False):
 
 
 def remote_machine():
+    import mini
     return not (mini.on_mini() or os.environ.get('FLEET_MACHINE') == 'mini'
                 or os.environ.get('AGENT_FLEET_RUNS_DIR') or os.environ.get('FLEET_WATCH_DIR'))
 
@@ -635,7 +668,7 @@ def main():
     listen.add_argument('--session', help='席位已交接时退出。')
     listen.add_argument('--once', action='store_true')
     stream = sub.add_parser('dispatch-mail', help='逐条输出归属会话通知，供 Claude Monitor 接收。')
-    stream.add_argument('--owner', default=mini.dispatch_owner())
+    stream.add_argument('--owner')
     stream.add_argument('--once', action='store_true')
     status = sub.add_parser('status')
     status.add_argument('--seat', default=os.environ.get('FLEET_SEAT'))
@@ -677,6 +710,9 @@ def main():
                     return 0
                 time.sleep(15)
         elif args.command == 'dispatch-mail':
+            if args.owner is None:
+                import mini
+                args.owner = mini.dispatch_owner()
             if not valid_owner(args.owner):
                 raise ValueError('无效派单会话标识。')
             announced = set()

@@ -99,7 +99,7 @@ function acknowledgedByRun() {
   return index;
 }
 export function pendingFor(id, getReviewRecords = reviewRecords, readMeta = json, getAcknowledged = acknowledgedByRun, redact = redactEvidence, root = runsDir()) {
-  const asks = requestLines(join(root, `${id}.asks`));
+  const asks = requestLines(join(root, `${id}.asks`)).filter(a => a && a.kind !== 'progress');
   if (!asks.length) return [];
   const expired = new Set(requestLines(join(root, `${id}.asks-expired`)).map(x => x.id));
   let maker;

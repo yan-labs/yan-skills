@@ -1,10 +1,32 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { fstatSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { constants, copyFileSync, fstatSync, lstatSync, mkdirSync, realpathSync, truncateSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { redactEvidence } from '../src/brief.mjs';
 import { archiveRuns, restoreArchiveManifest } from '../src/runs-archive.mjs';
 import { boardStore } from '../src/dispatch-board.mjs';
+
+// launchd keeps the original file descriptors open. Rotate in place from
+// the existing locked archive job, and retry busy logs on the next sweep.
+export function archiveServiceLogs(root, limit = 16 * 1024 * 1024) {
+  for (const name of ['watch/supervisor.log', 'watch/supervisor.err', 'flow/service.log', 'flow/service.err', 'alerts/watch.log']) {
+    const path = join(root, name);
+    const before = lstatSync(path, { throwIfNoEntry: false });
+    if (!before?.isFile() || before.size < limit) continue;
+    const dir = path + '.archive';
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const snapshot = join(dir, String(Date.now()));
+    copyFileSync(path, snapshot, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    const after = lstatSync(path);
+    if (after.ino !== before.ino || after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+      unlinkSync(snapshot);
+      continue;
+    }
+    truncateSync(path);
+  }
+}
 
 function numberFlag(args, flag) {
   const i = args.indexOf(flag);
@@ -93,6 +115,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   if (locked || args.includes('--dry-run') || args.includes('--no-lock') || args.includes('--help') || args.includes('-h')) {
     try {
       await runCli(args);
+      if (locked && args.length === 1 && args[0] === '--quiet' && !process.env.AGENT_FLEET_RUNS_DIR)
+        archiveServiceLogs(join(homedir(), '.agent-fleet'));
     } catch (error) {
       console.error(`fleet-runs-archive: ${redactEvidence(error.message)}`);
       process.exitCode = 1;
