@@ -449,7 +449,7 @@ if (step === 2) {
 }
 if (step === 3) {
   if (!/FINISH_AFTER_NUDGE/.test(prompt)) throw new Error('expected wake prompt: ' + prompt);
-  fs.writeFileSync(report, '## 结论\\n完成\\n');
+  fs.writeFileSync(report, '## 结论\\n完成\\n动了什么：核对结果\\n没做什么：未上线\\n意外发现：无\\n要谁决定：无需决定\\n');
   emit({ event: 'result', result: { conversation_id: sid, status: 'SUCCESS', response: '补全后完成' } });
   process.exit(0);
 }
@@ -662,8 +662,11 @@ emit({event:'result',result:{conversation_id:'11111111-1111-1111-1111-1111111111
   assert.equal(next.resumedFrom, first.runId);
   assert.equal(next.taskId, first.taskId);
   assert.equal(next.reportPath, first.reportPath);
-  assert.equal(f.trace()[1].conv, first.sessionId);
-  assert.match(f.trace()[1].prompt, /最新任务说明/);
+  const [, repair, resumed] = f.trace();
+  assert.equal(repair.conv, first.sessionId);
+  assert.match(repair.prompt, /只补报告/);
+  assert.equal(resumed.conv, first.sessionId);
+  assert.match(resumed.prompt, /最新任务说明/);
 });
 
 test('agy waits without a Fleet slot and reacquires before starting its CLI', { timeout: 30000 }, async t => {

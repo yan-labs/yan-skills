@@ -50,6 +50,9 @@ function registerWorker(runId) {
 const go = (args, { input = '', cwd = temp } = {}) => {
   const a = [...args];
   if (['new', 'relaunch', 'amend'].includes(a[0])) {
+    // Unrelated launch fixtures run outside Git and need an explicit writable directory.
+    if (a[0] === 'new' && !a.some(x => ['--write','--worktree','--batch','--rework-of'].includes(x))
+        && !/可写路径[：:]/.test(input || '')) a.push('--write', temp);
     if (a[0] === 'new' && !a.includes('--workspace')) a.push('--workspace', 'local');
     if (a[0] === 'new' && !a.includes('--no-lint')) a.push('--no-lint');
     if (!a.includes('--on')) a.push('--on', 'local');

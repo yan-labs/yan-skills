@@ -40,6 +40,7 @@ launchd 在登录时启动，进程退出后自动拉起。卸载用 `launchctl 
 - authorized 必须是 true。auth 支持 local、local-commit、review、deploy-test、deploy-prod、paid。授权判断只看 auth、action、target 和 goal。正文只写执行细节和边界。local-commit 可在 action 写本地提交、推送功能分支和开 PR。敏感动作还要有逐项批准，approval 填已批准的完整目标原文，写清对象和限额。部署另填 target（也接受 deploy_target）。本单已明确指定 deploy-test 或 deploy-prod、动作「部署」（action 或 actions 单项）和部署目标时，可沿用这份授权，无需重复抄写 approval。缺动作时不能靠默认值获批。目标仍由 fleet-go 按项目登记核对。已有 approval 不匹配或另有删除、生产写入、付款等操作时不能沿用。涉及外部动作的返修交主对话裁定。不得从历史任务推断授权。
 - reply 可写成 `{"question":"先查哪一项","answer":"先查索引","reversible":true}`。执行阶段的 decision 原文完全匹配且不涉及敏感动作时，逾十分钟按预授权答复。其余逾十分钟通知一次。
 - urgent 表示正在伤害用户，last 表示只差一步。同档优先解锁更多直接后续，再看是否只差一步和等待时长。等满两小时的任务先按登记顺序消化，防止长期排不上。slots 限制本线并发，机器容量仍由 Fleet 队列控制。文件冲突根据声明的写入范围判断。
+- 共用独占机器（如 `oversea-builder`）可填 `resource`（跨线同时只放一件，仅执行与返修阶段占用，只读复核不占）。只有真实时间约束才写最早时间（`until: "at:..."`）和最晚完成时间（`deadline`，带时区）；`minutes`（正数）写预计分钟数仅作参考，写不出就按既定优先级和先来先做。前一件结束或确认失败/停止后立即接下一件；误点顺延仍排得下时不通知，插进去会让同资源其他步骤错过 `deadline` 时自动让位并通知主对话一次，确实排不下时也只通知一次并写明被谁挡住。占用者失联（状态 `abnormal`/`unreachable`、运行中心跳超 90 秒、或回执缺失/丢失）不会自动视作已交还，须核到终态（`done`/`failed`/`blocked`/`stopped`）后才放行；缺回执且已核实机器空闲时可用 `bin/fleet-flow LINE release NAME` 释放（运行中任务拒绝释放）。限制：本版只排 `plans.json` 里的计划步骤，看不到计划外或人工直接占用机器的情况，也不猜测机器是否空闲。
 - `bin/fleet-flow docs add '核对新增章节' --source fix-index` 登记发现，同一句话合并来源。已获授权加 --authorized。只有主对话预写、已授权且带 discovery 为 true 的同目标步骤能凭该标记启动。其余等主对话 load 同名完整步骤。可用 --name 指定计划名。
 - `bin/fleet-flow docs priority read-index urgent` 可选 urgent、last、normal。list 按等待时间列清单，patrol 仅列可派满十分钟、等待满半小时、排队满两小时或写入互挡的任务。off 停止新派，不中断运行。再次 on 即恢复。
 - 状态在 ~/.agent-fleet/flow/plans.json。调度器在调用 new 前持锁登记唯一任务编号，崩溃或缺回执时保留登记，不自动重试。先核对实际派单记录。主对话处理异常后用新任务名编排剩余步骤。
@@ -59,3 +60,20 @@ bin/fleet-improve size
 开启接活后，有两个空位且无业务待办才派修。程序从 origin/main 建独立工作树，固定证据、基线和验收要求。修复人交回可传仓库路径和单号的测试与本地提交。另一个只读会话亲跑旧版和新版、核对失败原因，再重放 Mini 本机 fleet-auto-flow-r2-2.md 中的 40 件。程序按任务书核对双方回执和提交，不代替复核判断。规则字数或条数增加须写理由。
 
 结果见本机 plans.json 的 improve。默认等主对话合入和安装。allowLowRisk 只标记文档候选。安装内容一致后按一天、七天回看，七日未改善换做法一次。连续三十天无同类记录列入待删核查，也可能是修复有效。
+
+## 交班排期检查
+
+在交班文件里写下待办和前置单。项目根目录的 `.agent-fleet/project.json` 可登记 `"scheduleAnchor": "handoff.md"`，相对路径从项目根目录算。临时指定时依次优先用 `--anchor 文件`、`FLEET_ANCHOR`、项目登记。跨机监听时文件应在执行单所在机器可读。
+
+```md
+## 排期表
+|事项|还缺什么|谁在补|排到几点|因为什么|什么情况作废|占哪台机器|
+|---|---|---|---|---|---|---|
+|网页重发|预发和独审|stage-web,review-web|22:30|发布机忙|观察结束释放机器|国内正式|
+|主接口观察|看满观察期|observe-api||||运行中：国内正式|
+|长连接更新|||固定 02:30|重启会断开协作连接|支持无损切换|国内正式|
+```
+
+从项目根目录运行 `fleet-line-check.mjs --schedule` 只查排期。常规 `--line 线名 --anchor 文件` 在末尾附检查结果。没有排期表时保持静默。单名用逗号分隔，同名取最近一次。机器名加「运行中：」并有运行单才计为占用。固定窗口仍需写原因和作废条件。
+
+`fleet wait` 收到终态时把依赖该单的事项附在提示末尾，保留原有标准输出。条件齐只指表里的前置单通过，仍需主对话核对授权、实际占用和作废条件。程序不改表、不派单。

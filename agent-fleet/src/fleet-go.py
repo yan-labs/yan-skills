@@ -29,6 +29,7 @@ import clean
 import review_record
 import routing
 import executor_caps
+import dispatch_defaults
 from deploy_registration import (TEST_MERGE_BRANCHES, merge_branches_by_repo, merge_branches_by_service,
                                  registered_merge_branch,
                                  repo_slug, task_origin_repo, valid_deploy_merge_branch)
@@ -443,6 +444,8 @@ def rewrite_tool_scope_section(text, *, body_span, report, checkpoint, name, wri
     start_from = body_span[1] if body_span else 0
     matches = list(TOOL_SCOPE_RE.finditer(text, start_from))
     if not matches:
+        if writes:
+            return text.rstrip() + '\n\n## 允许范围\n允许写：\n' + ''.join(f'- {p}\n' for p in allowed)
         return text
     m = matches[-1]
     section = m.group(0)
@@ -821,7 +824,7 @@ def desktop_report(meta, text, attempt):
     return text
 
 
-def prepare_worktree(name, writes, base, location, repo=None, *, desktop=False):
+def prepare_worktree(name, writes, base, location, repo=None, *, desktop=False, local_root=None):
     """worktree 以入口「仓库:」为准（没有才按 --write 推断），不看 cwd；统一建在 worktree 根目录下 <repo>/<task>，子模块只初始化可写路径所在的那几个。"""
     if not writes and not repo:
         raise ValueError('--worktree 需要入口「仓库: <绝对路径>」或 --write。')
@@ -840,7 +843,10 @@ real=lambda x: str(pathlib.Path(x).resolve())
 rel=[] if not repo else [real(w)[len(real(repo))+1:] for w in p['writes'] if real(w).startswith(real(repo)+'/')]
 print(json.dumps({'roots':roots,'writes':rel}))
 """
-    if location == 'mini':
+    if local_root and location == 'local':
+        relative = Path(repo).expanduser().resolve().relative_to(local_root)
+        found = {'roots': [local_root], 'writes': [str(relative)] if relative.parts else []}
+    elif location == 'mini':
         result = mini.call(script, payload)
         if result.returncode: raise ValueError('Mini 上无法解析 worktree 仓库。')
         found = json.loads(result.stdout)
@@ -860,6 +866,8 @@ print(json.dumps({'roots':roots,'writes':rel}))
         # --worktree <已有路径>：接回本单已有的 worktree，不当成基点。
         target, base = convert(base), None
     data = {'action': 'create', 'repo': root, 'path': target, 'branch': 'fleet/' + name + '-' + datetime.date.today().strftime('%Y%m%d'), 'base': base or None, 'writes': found['writes'], 'task': name, 'legacy_match': True}
+    if local_root:
+        data['local_base'] = True
     if desktop:
         data.update(managed_root=wt_root, desktop_parent=str(desktop_parent(location)))
     return worktree_call(data, location)
@@ -896,8 +904,11 @@ def rewrite_worktree(text, meta, wt, location):
         resolved = os.path.realpath(value)
         if resolved == repo or resolved.startswith(repo + '/'):
             aliases.add(value[:len(value) - len(resolved[len(repo):])] if resolved != repo else value)
-    for alias in sorted(aliases, key=len, reverse=True):
-        text = re.sub(re.escape(alias) + r'(?=/|[^\w./-]|$)', lambda m: target, text)
+    def mapped_text(value):
+        for alias in sorted(aliases, key=len, reverse=True):
+            value = re.sub(re.escape(alias) + r'(?=/|[^\w./-]|$)', lambda m: target, value)
+        return value
+    text = mapped_text(text)
     wt_line = 'worktree：' + target + '；分支：' + wt['branch'] + '；基点：' + str(wt.get('base') or '原有 worktree')
     marker = next((m for m in ('## 目标', '## 我们要解决什么', '## 允许范围', '## 正文') if m in text), None)
     if marker:
@@ -927,6 +938,8 @@ def rewrite_worktree(text, meta, wt, location):
     for key in ('paths', 'writes', 'parameterPaths', 'configured_writes', 'configured_entry_writes'):
         if key in meta:
             meta[key] = [mapped(v) for v in meta.get(key, [])]
+    if meta.get('body_text'):
+        meta['body_text'] = mapped_text(meta['body_text'])
     if not meta.get('object'):
         meta['object'] = {'repo': target, 'writes': list(meta.get('writes', [])), 'environment': '', 'question': ''}
     if meta.get('object'):
@@ -2584,6 +2597,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if local_reason and on != 'local':
         print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     path, meta = locate(name)
+    if meta.get('scope_error'):
+        raise ValueError(meta['scope_error'])
     require_deploy_target(meta.get('auth') or (), meta.get('deploy_target'), meta.get('project'), relaunch_name=name)
     # 缺失 task_id 的旧 brief 不在此随机生成，交由账本 buildRow 按 resumedFrom / 同名链继承，避免过渡期拆单。
     old_to = meta['to']
@@ -3303,8 +3318,9 @@ def report_final(meta):
 
 
 def task_active(name, path):
-    return any(r.get('status', r.get('state')) in ACTIVE_STATES for r in running(False, name=name, brief=str(path))
-               if r.get('briefPath') == str(path) or r.get('name') == name)
+    return next((r for r in running(False, name=name, brief=str(path))
+                 if (r.get('briefPath') == str(path) or r.get('name') == name)
+                 and r.get('status', r.get('state')) in ACTIVE_STATES), None)
 
 
 def next_rework_name(name):
@@ -3330,8 +3346,6 @@ def apply_rework(args):
         path, meta = locate(name)
     except ValueError as error:
         raise ValueError(f'找不到原单 {name} 的 brief，开不了返修单：{error}')
-    if task_active(name, path):
-        print(f'提示：原单 {name} 仍在运行，按要求继续开返修新单。', file=sys.stderr)
     if args.to is None:
         args.to = meta['to']
         if args.to in ('claude', 'claude-api') and not args.tier:
@@ -3390,6 +3404,9 @@ def amend(args):
         if 'configured_entry_writes' in meta
         else (entry_write_paths(meta.get('body_text') or '') or list((meta.get('object') or {}).get('writes') or []))
     )
+    if not args.message and not args.write:
+        raise ValueError('请提供修订说明或 --write <绝对路径>。')
+    args.message = args.message or ''
     msg_action = declared_action(args.message)
     explicit_action = normalize_action_value(args.task_action) if args.task_action is not None else normalize_action_value(msg_action)
     effective_action = (
@@ -3419,8 +3436,18 @@ def amend(args):
         deploy_target=candidate_target,
         notify=(args.auth is not None),
     )
+    if args.write:
+        if not can_write or not all(Path(p).is_absolute() for p in args.write):
+            raise ValueError('--write 需要项目写入授权和绝对路径。')
+        if task_active(args.name, path):
+            raise ValueError('请在原单停止后补写入范围。')
+        prev_configured_writes = report_writes([*prev_configured_writes, *args.write], meta['report'])
+        if not any(p != meta['report'] for p in prev_configured_writes):
+            raise ValueError('--write 需要报告以外的项目路径。')
+        meta.pop('scope_error', None)
+        meta['object'] = meta.get('object') or {'repo': entry_repo(original_raw) or '', 'writes': []}
     auth_or_action_changed = (
-        args.auth is not None
+        bool(args.write) or args.auth is not None
         or args.deploy_target is not None
         or args.task_action is not None
         or bool(msg_action)
@@ -3538,7 +3565,10 @@ def amend(args):
         or (not latest_section and legacy_section and original[legacy_section.end():].startswith(args.message + '\n\n'))
         or (latest_revision and original[latest_revision.end():].startswith(args.message + '\n\n'))
     )
-    if already_same:
+    if not args.message:
+        already_same = True
+        print(f'已补写入范围：{path}')
+    elif already_same:
         print('相同修订已存在，未重复插入。')
     else:
         stamp = datetime.datetime.now().isoformat(timespec='seconds')
@@ -4720,7 +4750,23 @@ def new(args, prepare=False):
         )
     report = str(Path(args.report).expanduser().absolute()) if args.report else str(folder / (args.name + '.md'))
     body = narrow_report_entry(body, report)
-    body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action, strict=strict_dispatch())
+    automatic_repo = local_root = scope_error = None
+    if can_write and args.worktree is None and not any(
+            p != report for p in report_writes([*args.write, *entry_write_paths(body)], report)):
+        source = entry_repo(body) or args.project or project
+        try:
+            automatic_repo, local_root, commit = dispatch_defaults.git_project(source)
+            args.write = [automatic_repo]
+        except ValueError as error:
+            if prepare:
+                raise
+            scope_error = str(error).replace('<名>', args.name)
+            if args.dry_run:
+                print(f'正式派单将停止：{scope_error}', file=sys.stderr)
+        else:
+            args.worktree = commit if args.on == 'local' else ''
+    body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action,
+                             strict=bool(scope_error) or strict_dispatch())
     warn_local_auth_action(auth, action.strip() or declared_action(body))
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
@@ -4758,11 +4804,17 @@ def new(args, prepare=False):
         parts.append(f'本单 brief 由前端单 {args.brief_from} 提炼，许愿目标以正文为准。')
     if args.task_action:
         parts.append('动作: ' + args.task_action)
+    decided = dispatch_defaults.decisions(project or args.project or entry_repo(body),
+                                            '\n'.join(filter(None, [args.goal, action, body])))
+    if decided:
+        parts.append('## 用户已定\n' + '\n'.join(decided))
     if args.budget:
         parts.append('## 预算与重试限制\n' + args.budget)
     if args.goal:
         parts.append('## 目标\n' + args.goal)
     watch_line = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or ((rework or {}).get('meta') or {}).get('watchLine') or '').strip() or None
+    if not watch_line:
+        watch_line = dispatch_defaults.default_line(project or args.project or entry_repo(body) or automatic_repo)
     if watch_line and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', watch_line):
         raise ValueError('--line 只接受字母、数字、点、下划线和连字符。')
     wish_file = Path.home() / '.agent-fleet/wishes' / (watch_line + '.md') if watch_line else None
@@ -4807,12 +4859,17 @@ def new(args, prepare=False):
         if v_table:
             acc_parts.append('正文验收项带 V 编号时，在结论首行之后逐项写一行 `V1｜已过｜证据`（状态可用 已过 / 未过 / 等外部 / 待下游 / 已回滚 / 不适用）。')
         parts.append('## 验收与报告\n' + '\n\n'.join(acc_parts))
-    repo = entry_repo(body)
+    repo = entry_repo(body) or automatic_repo
     entry = re.search(r'^## 入口[ \t]*\n(.*?)(?=^## |\Z)', body, re.M | re.S)
     entry_writes = entry_write_paths(entry.group(1)) if (entry and can_write) else []
     object_ = {'repo': repo or '',
                'writes': [p for p in report_writes([*explicit_writes, *entry_writes], report) if p != report],
                'environment': args.environment or '', 'question': args.question or args.goal or ''}
+    if rework and (active := task_active(rework['name'], rework['path'])):
+        name = rework['name']
+        if dispatch_defaults.same_tree(rework['meta'], object_['writes'], args.worktree):
+            raise ValueError(f'原单 {name} 仍在运行，返修会写同一工作树。请先停止原单：fleet stop {active["runId"]}')
+        print(f'提示：原单 {name} 仍在运行，按要求继续开返修新单。', file=sys.stderr)
     if any(name == 'snapshot-patrol' for name, _, _ in scenes):
         window = re.search(r'^时间窗[：:] *(\S[^\r\n]*)', body, re.M)
         if window:
@@ -4902,6 +4959,8 @@ def new(args, prepare=False):
             'dispatch_rerouted': bool(fallback),
             'reroute_reason': switch_reason or ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    if scope_error:
+        meta['scope_error'] = scope_error
     meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
     # A new, locally launched task without inherited history can establish a
@@ -4956,10 +5015,10 @@ def new(args, prepare=False):
             args.worktree = ''
     if args.to == 'gemini-app':
         args.worktree = desktop_workspace(meta, location, args.worktree)
-    if args.worktree is not None and not (args.dry_run or prepare):
+    if args.worktree is not None and not (scope_error or args.dry_run or prepare):
         wt = (retry or {}).get('worktree')
         if not wt or retry.get('worktree_location') != location:
-            wt = prepare_worktree(args.name, object_['writes'], args.worktree, location, object_['repo'] or None, desktop=args.to == 'gemini-app')
+            wt = prepare_worktree(args.name, object_['writes'], args.worktree, location, object_['repo'] or None, desktop=args.to == 'gemini-app', local_root=local_root)
         text = rewrite_worktree(text, meta, wt, location)
     if args.to == 'jev':
         meta['questions'] = str(path.with_suffix('.questions.json'))
@@ -5056,6 +5115,8 @@ def new(args, prepare=False):
                 os.replace(tmp.name, wish_file)
             else:
                 wish_file.touch(exist_ok=True)
+    if scope_error:
+        raise ValueError(scope_error)
     if args.no_launch:
         print(f'已生成：{path}')
     else:
@@ -5220,7 +5281,7 @@ def build_parser():
     parser = DispatchParser(description='fleet-go：短参数组装标准 brief；前台执行 fleet。')
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new', epilog='批量派单：fleet-go new --batch <manifest.json> [--dry-run]')
-    p.add_argument('--line', help='巡检方向线名（默认 FLEET_LINE；缺省仅提醒）')
+    p.add_argument('--line', help='业务线，依次取 --line、FLEET_LINE、原单和项目 .agent-fleet/project.json 的 defaultLine')
     p.add_argument('--wish', help='与 --line 一起登记或更新本线许愿原文（最低 100 倍，可写 1000 倍、1 万倍）。后续同线自动带上，正文已有许愿时优先正文。预览不保存。')
     p.add_argument('--no-ambition', action='store_true', help='保留兼容参数（已取消豁免，仍拼入许愿块并检查前置四步）')
     p.add_argument('--quiet', action='store_true')
@@ -5277,7 +5338,8 @@ def build_parser():
     p.add_argument('--quiet', action='store_true')
     p.add_argument('--local-reason')
     p.add_argument('name')
-    p.add_argument('message')
+    p.add_argument('message', nargs='?')
+    p.add_argument('--write', nargs='+', help='为已停止的单补写入范围（绝对路径）')
     p.add_argument('--on', choices=['mini', 'local'])
     p.add_argument('--auth', help='替换授权块，逗号分隔')
     p.add_argument('--deploy-target', help='替换部署目标（登记 id）')
@@ -5631,7 +5693,12 @@ def main():
         raise ValueError('请使用 --to gpt|openai|claude|claude-api|grok|gemini|gemini-app|jev。')
     argv = sys.argv[1:]
     monitored_batch = argv[:2] == ['new', '--batch']
-    args = parser.parse_args(['batch', *argv[2:]] if monitored_batch else argv)
+    # message 改为可选后，argparse 会把 amend 名 --say 正文 的正文留在余项。
+    args, extra = parser.parse_known_args(['batch', *argv[2:]] if monitored_batch else argv)
+    if args.action == 'amend' and args.message is None and len(extra) == 1 and not extra[0].startswith('-'):
+        args.message = extra[0]
+    elif extra:
+        parser.error('unrecognized arguments: ' + ' '.join(extra))
     if args.action == 'batch':
         args.follow = monitored_batch and not args.no_wait
     try:

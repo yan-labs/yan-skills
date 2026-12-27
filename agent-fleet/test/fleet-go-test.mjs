@@ -5,6 +5,9 @@ function spawnSync(cmd, args, opts) {
     args = [...args];
     // Existing fixtures exercise local worktree behavior; GCP default has a
     // separate entry-point test below.
+    // Unrelated launch fixtures run outside Git and need an explicit writable directory.
+    if (args[0] === 'new' && !args.some(x => ['--write','--worktree','--batch','--rework-of'].includes(x))
+        && !/可写路径[：:]/.test(opts.input || '')) args.push('--write', fixtureWrites);
     if (args[0] === 'new' && !args.includes('--workspace')) args.push('--workspace', 'local');
     if (!args.includes('--on')) args.push('--on', 'local');
     if (args[args.indexOf('--on') + 1] === 'local' && !args.includes('--local-reason')) args.push('--local-reason', 'test fixture');
@@ -19,6 +22,9 @@ import { taskIdentity } from '../src/queue.mjs';
 const root = resolve(import.meta.dirname ?? new URL('..', import.meta.url).pathname, import.meta.dirname ? '..' : '.');
 const script = join(root, 'bin/fleet-go');
 const temp = mkdtempSync(join(tmpdir(), 'fleet-go-test-'));
+// The parent also holds worktrees. Claiming it would block unrelated prune tests.
+const fixtureWrites = join(temp, 'fixture-writes');
+mkdirSync(fixtureWrites);
 const home = join(temp, 'home');
 const bin = join(temp, 'bin');
 mkdirSync(join(home, '.claude'), { recursive: true });
@@ -1340,7 +1346,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
 (async()=>{
   const {registerQueue,setSlotState}=await import(${JSON.stringify(new URL('../src/queue.mjs',import.meta.url).href)});
   const {readFileSync}=require('node:fs');
-  const briefPath=process.argv[3], name=process.argv[5];
+  const briefPath=process.argv[3], name=process.argv[process.argv.indexOf('--name')+1];
   const meta=JSON.parse(readFileSync(briefPath.replace(/\\.md$/,'.json')));
   if(meta.paths.some(p=>p.endsWith('/optional-missing'))) throw Error('instruction path became required');
   await registerQueue({runId:meta.attemptId,name,briefPath,model:'test'});
@@ -1435,7 +1441,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.match(badScene.stderr, /可复制修正命令：fleet-go new bad-scene-case --to gpt --on local --local-reason test --scene none --goal '测试' --dry-run --no-lint/);
 
     // 8. 已在 Mini 本机运行（未传 --on）-> 自动识别本机并填好执行位置，不拦截部署动作
-    const autoMini = rawRun(['new', 'mini-auto-detect', '--to', 'gpt', '--goal', '在Mini自动识别', '--no-launch', '--no-lint'], { FLEET_MACHINE: 'mini' });
+    const autoMini = rawRun(['new', 'mini-auto-detect', '--write', fixtureWrites, '--to', 'gpt', '--goal', '在Mini自动识别', '--no-launch', '--no-lint'], { FLEET_MACHINE: 'mini' });
     assert.equal(autoMini.status, 0, autoMini.stderr);
     assert.match(autoMini.stderr, /检测到已在 Mini 本机运行，自动使用 --on local（不放宽授权）/);
     const autoBrief = autoMini.stdout.match(/已生成：(.+)/)[1].trim();

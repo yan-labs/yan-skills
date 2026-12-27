@@ -1,4 +1,5 @@
 import { mainCommand } from './standby.mjs';
+import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
@@ -984,7 +985,8 @@ function createFileWakeSet() {
 
 // The directory watch catches asks and runs created after attachment. Scan
 // again on a timer for filesystems that coalesce events or drop the watch.
-export async function waitDispatches({ line, owner, timeout, interval = 120000, local = false, quiet = false }) {
+const DEFAULT_WAIT_INTERVAL = 600000;
+export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_WAIT_INTERVAL, local = false, quiet = false }) {
   const root = runsDir();
   mkdirSync(root, { recursive: true });
   const wakeSet = createFileWakeSet();
@@ -992,7 +994,7 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
   const deadline = timeout === undefined ? Infinity : started + timeout;
   const scope = line ? `--line ${line}` : `--owner ${owner} --follow`;
   const cursorScope = JSON.stringify([taskOwner(), scope]);
-  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}${interval === 120000 ? '' : ' --interval ' + interval + 'ms'}`;
+  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}${interval === DEFAULT_WAIT_INTERVAL ? '' : ' --interval ' + interval + 'ms'}`;
   const waiter = taskOwner();
   const delegated = process.env.FLEET_WAIT_PROBE === '1';
   const listener = owner && owner === waiter ? Number(process.env.FLEET_WAIT_LEASE) || process.pid : null;
@@ -1045,10 +1047,19 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
             disposition: row.disposition, lastAsk: row.lastAsk });
         }
       }
+      const expired = Date.now() >= deadline;
       if (candidates.size) {
-        const keys = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, events: [...candidates.keys()], preview: delegated || !readyToReturn });
-        if (keys.waitMs) scanIn = Math.min(scanIn, keys.waitMs);
-        if (keys.length && !readyToReturn) {
+        const urgent = [];
+        for (const [key, item] of candidates) {
+          if (item.event === 'terminal' && (item.status !== 'done' || /prod|deploy|rollback/i.test(item.name))) urgent.push(key);
+        }
+        const result = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, urgent,
+          events: [...candidates.keys()], preview: true });
+        // At probe expiry the coordinator can flush this side with a wake on the other machine.
+        const held = delegated && result.waitMs && expired;
+        const keys = held ? result.held : result;
+        if (result.waitMs) scanIn = Math.min(scanIn, result.waitMs);
+        if (keys.length && !readyToReturn && !held) {
           // A short collection window gathers near-simultaneous writes.
           await new Promise(resolve => setTimeout(resolve, Math.min(100, Math.max(0, deadline - Date.now()))));
           readyToReturn = true;
@@ -1064,14 +1075,15 @@ export async function waitDispatches({ line, owner, timeout, interval = 120000, 
             else grouped.set(id, { ...prior, ...item });
           }
           const events = [...grouped.values()].sort((a, b) => Number(b.event === 'pending') - Number(a.event === 'pending'));
-          const receipt = delegated ? { scope: cursorScope, since, events: keys } : undefined;
-          return { ...events[0], events, rehang, receipt };
+          const receipt = { scope: cursorScope, since, events: keys };
+          return { ...events[0], events, rehang, receipt, held: held || undefined };
         }
       }
       readyToReturn = false;
       if (first && !quiet) process.stderr.write(`[agent-fleet] 正在监听 ${scope}，包含之后新派的单。\n`);
       first = false;
       const remaining = deadline - Date.now();
+      if (remaining <= 0 && delegated && !expired) continue;
       if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang, cursor: delegated ? { scope: cursorScope, since } : undefined };
       const next = Math.min(deadline, Date.now() + scanIn);
       // A producer directory may not yet exist when the listener attaches.
@@ -1190,7 +1202,7 @@ export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {})
   }
 }
 
-export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false } = {}) {
+export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false, anchor } = {}) {
   const resume = await releaseParentSlot();
   const wakeSet = createFileWakeSet();
   try {
@@ -1301,6 +1313,7 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
         const entries = Array.isArray(brief) ? brief : [brief];
         process.stdout.write(`终态摘要：${entries.map(b => `${b.model || rec.model || 'fleet'} ${b.verdict}`).join('；')}\n`);
       }
+      if (alertOnHealth) notifySchedule([rec], anchor);
       return (Array.isArray(brief) ? brief.every(b => b.verdict === 'ok') : brief.verdict === 'ok') ? 0 : rec.exitCode || 1;
     }
     if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error(`等待 ${id} 超时；任务继续运行。`);

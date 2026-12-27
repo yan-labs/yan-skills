@@ -14,7 +14,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from query_guard import guarded_main, timeout_seconds
+from query_guard import guarded_main, output_closed, timeout_seconds
 
 FLEET = Path(__file__).resolve().parents[1]
 ACTIVE = ('starting', 'queued', 'running', 'parked', 'waiting', 'stalled', 'heartbeat')
@@ -453,7 +453,7 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=()):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
@@ -465,10 +465,10 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=
     unseen = [event for event in events if not db.execute(
         'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
     now = millis()
-    if interval and unseen and not any(key.startswith('alert:') for key in unseen):
+    if interval and unseen and not any(key.startswith(('alert:', 'ask:')) for key in unseen) and set(unseen).isdisjoint(urgent):
         last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
         if last and now < last['at'] + interval:
-            return {'waitMs': last['at'] + interval - now} if preview else []
+            return {'waitMs': last['at'] + interval - now, 'held': unseen} if preview else []
     if not preview:
         db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
         if delivered or any(not key.startswith('alert:') for key in unseen):
@@ -692,6 +692,8 @@ def main():
     try:
         if args.serve or args.request:
             action, data = json.load(sys.stdin)
+            if action == 'board-read' and data.pop('checkOutput', False) and output_closed(3):
+                raise BrokenPipeError('监听输出已断开')
             result = request(action, data, remote=args.request and remote_machine())
         elif args.command == 'listen':
             seat = args.seat or current_seat(os.getcwd(), args.session)
