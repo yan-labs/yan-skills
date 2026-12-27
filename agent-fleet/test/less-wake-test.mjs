@@ -4,7 +4,10 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { recordRun, readLedger } from '../src/ledger.mjs';
+import { executorEnv } from '../src/env.mjs';
+import { remainingWork, reportContinuation, grantsFromAuth } from '../src/code-continue.mjs';
+import { buildBrief } from '../src/brief.mjs';
+import { recordRun, readLedger, buildRow, LedgerIndex } from '../src/ledger.mjs';
 import { dispatchBoard } from '../src/dispatch-board.mjs';
 import { watchRequest } from '../src/yield.mjs';
 
@@ -13,7 +16,7 @@ Object.assign(process.env, { HOME: root, AGENT_FLEET_RUNS_DIR: root, AGENT_FLEET
   FLEET_WATCH_DIR: join(root, '.watch'), FLEET_LINE: '', FLEET_NO_ARCHIVE_SWEEP: '1' });
 test.after(() => rmSync(root, { recursive: true, force: true }));
 function call(cmd, args, input = '') {
-  const result = spawnSync(cmd, args, { encoding: 'utf8', input, timeout: 15000 });
+  const result = spawnSync(cmd, args, { env: executorEnv(), encoding: 'utf8', input, timeout: 15000 });
   assert.equal(result.status, 0, result.stderr);
   return result;
 }
@@ -28,7 +31,7 @@ test('progress stays silent until decision and is recorded', () => {
   assert.deepEqual(watchRequest('wait-events', { run: 'demo' }), []);
   assert.equal(JSON.parse(fleet('ls', '--json'))[0].lastProgress.text, '第一步完成');
   assert.deepEqual(JSON.parse(fleet('asks', '--pending', '--json')), []);
-  const wait = () => spawnSync(process.execPath, ['bin/agent-fleet.mjs','wait','--any','demo','--timeout','1'], { encoding: 'utf8', timeout: 6000 });
+  const wait = () => spawnSync(process.execPath, ['bin/agent-fleet.mjs','wait','--any','demo','--timeout','1'], { env: executorEnv(), encoding: 'utf8', timeout: 6000 });
   const silent = wait();
   assert.equal(silent.status, 1, silent.stderr);
   assert.equal(silent.stdout, '');
@@ -65,4 +68,56 @@ test('both executor prompts use the same acceptance rule', () => {
   for (const file of ['skill/templates/blocks/ambition.md', 'src/fleet-go.py']) {
     assert.ok(readFileSync(file, 'utf8').includes('最低 100 倍，往上 1000 倍、1 万倍；只抬高效果，不扩大范围；验收看怎样算过，不看倍数'));
   }
+});
+
+test('partial delivery retains external items without counting a failure', () => {
+  const facts = grantsFromAuth(['local-commit'], ['推送']);
+  const conclusion = '部分完成。已推送。';
+  const state = { conclusion, report: '## 结论\n' + conclusion + '\n- 没做什么：未合入、部署、装服务。\n## 剩余项\n- 等待派单方复核' };
+  assert.deepEqual(reportContinuation(state, null, '工作', facts), []);
+  const remainingItems = remainingWork(state, facts).items;
+  assert.deepEqual(remainingItems, ['等待派单方复核', '未合入、部署、装服务']);
+  const result = { ok: true, result: '已推送代码，剩余工作交派单方。', reportConclusion: conclusion, remainingItems };
+  const brief = buildBrief(result);
+  assert.equal(brief.verdict, 'ok');
+  const row = buildRow({ runId: 'external-items', status: 'done', brief }, new LedgerIndex());
+  assert.equal(row.outcome, 'partial');
+  assert.equal(row.verdict, 'partial');
+  assert.equal(row.failureReason, null);
+  assert.equal(row.failureCategory, null);
+  assert.deepEqual(row.remainingItems, remainingItems);
+  for (const todo of ['本地测试', '推送功能分支', '本地测试、部署']) {
+    assert.ok(reportContinuation({ ...state, report: state.report + '\n- ' + todo }, null, '工作', facts).length);
+  }
+  assert.equal(buildBrief({ ...result, continueRequired: true }).verdict, 'partial');
+});
+test('new warns once without blocking, respecting action and negative boundaries', () => {
+  const preview = (goal, body, action = '本地提交') => dispatch(['--dry-run', '--auth', 'local-commit', '--action', action, '--goal', goal], body).stderr;
+  const hint = preview('提交并推送', '开 PR，合入 main，部署生产。');
+  assert.equal(hint.split('\n').filter(line => line.includes('缺授权或动作声明')).length, 1);
+  assert.match(hint, /推送需.*开 PR 需.*合入需.*部署需/);
+  assert.doesNotMatch(preview('不要推送、开 PR', '不合并、不部署。禁止推送和部署。核对部署脚本。'), /缺授权或动作声明/);
+  assert.doesNotMatch(preview('提交并推送', '开 PR，不合入。', '提交、推送并开 PR'), /缺授权或动作声明/);
+});
+test('cursor groups five events across reconnects at exactly two minutes, alerts bypass it', () => {
+  call('python3', ['-B', '-c', `
+import runpy, sqlite3
+store = runpy.run_path('src/watch-store.py')
+db = sqlite3.connect(':memory:')
+db.row_factory = sqlite3.Row
+cursor = store['dispatch_wait_cursor']
+db.executescript(store['SCHEMA'])
+def scan(at, events, preview=False):
+    cursor.__globals__['millis'] = lambda: at
+    return cursor(db, 'owner', 0, events, preview, 120000)
+assert scan(1000, ['first']) == ['first']
+burst = [str(i) for i in range(5)]
+assert scan(1200, burst) == []
+assert scan(1400, ['alert:urgent']) == ['alert:urgent']
+assert scan(120999, burst) == []
+assert scan(121000, burst, True) == burst
+assert scan(121000, burst) == burst
+assert scan(242000, burst) == []
+assert scan(242001, ['isolated']) == ['isolated']
+`]);
 });

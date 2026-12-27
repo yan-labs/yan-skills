@@ -751,7 +751,7 @@ export function aggregateTasks(rows = []) {
     const last = runs[runs.length - 1];
     const isReview = runs.some(r => r.type === 'review' || Boolean(r.reviewOf || r.reviewOfTaskId)
       || (Boolean(guessMakerName(r.name)) && r.reviewVerdict != null));
-    const finalFailureCategory = last.failureCategory ?? failureCategoryOf(last.failureReason, last.failure, last.outcome);
+    const finalFailureCategory = last.remainingItems?.length ? null : last.failureCategory ?? failureCategoryOf(last.failureReason, last.failure, last.outcome);
     tasks.push({
       ...summary,
       name: last.name || first.name,

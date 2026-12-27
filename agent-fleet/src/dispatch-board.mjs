@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { executorEnv } from './env.mjs';
 import { runsDir } from './progress.mjs';
 import { isRunStateFile } from './pid.mjs';
 import { createPendingReader, records, repliedAskIds, requestLines } from './requests.mjs';
@@ -34,7 +35,7 @@ export function taskOwner() {
 export function boardStore(action, data = {}) {
   const script = fileURLToPath(new URL('./watch-store.py', import.meta.url));
   const result = spawnSync('python3', [script, '--serve'], {
-    input: JSON.stringify([action, data]), encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
+    env: executorEnv(), input: JSON.stringify([action, data]), encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
   });
   if (result.error) throw result.error;
   let reply;

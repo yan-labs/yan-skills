@@ -1171,28 +1171,40 @@ def local_restricted_actions(action_text):
 
 def authorization_hint(text, action, grants):
     """仅提示明确要求的交付动作，绝不改变 grants。"""
+    if grants['deploy_prod']:
+        return ''
     required = set()
-    verbs = r'推送|推到|git +push|开\s*PR|创建\s*PR|提\s*PR|合入|合并|部署'
-    for clause in re.split(r'[。；;，,\n]', re.sub(r'\x60\x60\x60.*?\x60\x60\x60', '', text, flags=re.S)):
-        if re.search(r'不|禁止|不得|勿|别|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等到|等待|核对|检查|是否|能否|可否|仅供|示例|比如|例如|授权后|交给|由.+负责|之后|合入后|合并后|部署后|推送后|\b(?:no|never|without)\b', clause, re.I):
+    prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
+    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR\b|合入|合并|部署'
+    request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
+    boundary = r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|重读|最后给一句|登记要|我回|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|正文.{0,6}要求|\b(?:no|never|without)\b'
+    for clause in re.split(r'[。；;，,\n]', re.sub(r'```.*?```', '', text, flags=re.S)):
+        if re.search(boundary, clause, re.I):
             continue
-        for match in re.finditer(r'(?:^\s*(?:[-*#\d.、)） ]+)?|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|允许|修复后|负责把|并且)\s*(' + verbs + r')(?!请求|脚本|策略|流程|状态|记录|权限|方案|工具|配置|通知|消息|日志|服务|功能|机制|按钮|问题|冲突|修复|代码到本地|前|情况|检查|规则|条件|窗口|结果|环境变量|的)', clause, re.I):
+        for match in request.finditer(clause):
             verb = match[1]
+            tail = clause[match.end():].strip()
+            if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
+                continue
             if verb.startswith('合'):
-                if re.match(r'\s*(?:到|至|进)?\s*(?:$|main\b|master\b|test\b|PR\b|主分支|生产|测试|环境分支|主干|、|并)', clause[match.end():], re.I):
+                if re.match(r'(?:到|至|进)?\s*(?:$|main\b|master\b|test\b|PR\b|主分支|生产|测试|环境分支|主干|并)', tail, re.I):
                     required.add('合入')
             elif verb == '部署':
-                required.add('部署')
-            else:
-                required.add('开 PR' if 'pr' in verb.lower() else '推送')
+                if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并|、)', tail, re.I):
+                    required.add('部署')
+            elif 'pr' in verb.lower():
+                required.add('开 PR')
+            elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提)', tail, re.I):
+                required.add('推送')
     fixes = []
     if '推送' in required and not grants['push']:
         fixes.append('推送需 --auth local-commit 且 --action 写推送')
-    if '开 PR' in required and not (grants['push'] and re.search(r'(?:开|创建|提)\s*PR', action, re.I)):
+    if '开 PR' in required and not (grants['push'] and re.search(r'(?<!不)(?:开|创建|提)\s*(?:草稿\s*)?PR', action, re.I)):
         fixes.append('开 PR 需 --auth local-commit 且 --action 写推送并开 PR')
-    for name, pattern in [('合入', r'合入|合并'), ('部署', '部署|发布|上线')]:
-        if name in required and not (grants['deploy_test'] and re.search(pattern, action)):
-            fixes.append(name + '需相应环境授权 --auth deploy-test 或 deploy-prod，并在 --action 写' + name)
+    if '合入' in required and not (grants['deploy_test'] and re.search(r'(?<!不)合[并入]', action)):
+        fixes.append('合入需在 --action 写合入并授权对应环境')
+    if '部署' in required and (not grants['deploy_test'] or re.search(r'部署(?:到|至)?(?:生产|线上|prod)', text, re.I)):
+        fixes.append('部署需按环境补 --auth deploy-test 或 deploy-prod')
     return '提示：目标或正文要求的动作缺授权或动作声明，' + '，'.join(fixes) + '。' if fixes else ''
 
 
