@@ -134,10 +134,11 @@ try {
   const actions = [{ type: 'reply', id: 'prod', text: '同意，立即切换。', scope: 'approved' },
     { type: 'stop', id: 'run', scope: 'approved', text: '停单' }];
   let stops = 0;
+  const restricted = [];
   const challenge = async () => {
     await role('standby', '预告离线');
     await tick(p, { ...fake, think: () => ({ actions, summary: '', errors: [] }),
-      send: () => assert.fail('未授权投递'), stop: () => stops++ });
+      send: (_, text) => restricted.push(text), stop: () => stops++ });
   };
   await challenge();
   assert.equal(stops, 0);
@@ -146,6 +147,23 @@ try {
   await challenge();
   await challenge();
   assert.equal(stops, 1);
+  assert.deepEqual(restricted, ['保持现状，请补证据。']);
+  asks = ['deny', 'omit', 'partial', 'extra', 'permit'].map(id => ({ id }));
+  const permit = { type:'reply', id:'permit', text:'可以做。' };
+  p.actions.push(permit);
+  write(join(root, 'standby.json'), [p]);
+  const deny = { type:'reply', id:'deny', kind:'不许做', quote:rules[0] };
+  const replies = [];
+  await role('standby', '预告离线');
+  await tick(p, { ...fake, think: () => ({ summary:'', errors:[], actions:[
+    deny, deny, { ...deny, id:'partial', quote:rules[0].slice(1) },
+    { ...deny, id:'extra', quote:rules[0] + '可以发。' }, permit
+  ] }), send: (_, text, { askId }) => replies.push([askId, text]) });
+  assert.deepEqual(replies, [
+    ['deny', '不许做。依据原文「' + rules[0] + '」'], ['omit', '保持现状，请补证据。'],
+    ['partial', '保持现状，请补证据。'], ['extra', '保持现状，请补证据。'], ['permit', '可以做。']
+  ]);
+  asks = [];
   writeFileSync(p.handoff, handoff);
   const template = { name: 'release', checks: rules.map((rule, i) => ({ rule, receipt: join(root, 'proof' + i) })) };
   p.templates = [template];
