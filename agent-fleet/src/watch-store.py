@@ -14,7 +14,6 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-import mini
 from query_guard import guarded_main, timeout_seconds
 
 FLEET = Path(__file__).resolve().parents[1]
@@ -126,6 +125,7 @@ def seat_for(cwd):
     if host and re.fullmatch(r'/[\w.-]+(?:/[\w.-]+)+', '/' + repo.strip('/')):
         return host.lower() + '/' + repo.strip('/').removesuffix('.git')
 
+    import mini
     for home in (Path.home().resolve(), Path(mini.LOCAL_HOME), Path(mini.REMOTE_HOME)):
         if home.is_absolute() and path.is_relative_to(home):
             parts = path.relative_to(home).parts
@@ -531,6 +531,7 @@ def acknowledge(db, event_id, session, seat):
 
 def request_once(action, data, remote=False):
     if remote:
+        import mini
         ssh_host = os.environ.get('FLEET_MINI_SSH_HOST') or mini.CONFIG.get('ssh_host') or 'remote-host'
         ssh_cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4']
         if os.environ.get('FLEET_MINI_SSH_MUX', '1') != '0':
@@ -643,6 +644,7 @@ def request(action, data, remote=False):
 
 
 def remote_machine():
+    import mini
     return not (mini.on_mini() or os.environ.get('FLEET_MACHINE') == 'mini'
                 or os.environ.get('AGENT_FLEET_RUNS_DIR') or os.environ.get('FLEET_WATCH_DIR'))
 
@@ -666,7 +668,7 @@ def main():
     listen.add_argument('--session', help='席位已交接时退出。')
     listen.add_argument('--once', action='store_true')
     stream = sub.add_parser('dispatch-mail', help='逐条输出归属会话通知，供 Claude Monitor 接收。')
-    stream.add_argument('--owner', default=mini.dispatch_owner())
+    stream.add_argument('--owner')
     stream.add_argument('--once', action='store_true')
     status = sub.add_parser('status')
     status.add_argument('--seat', default=os.environ.get('FLEET_SEAT'))
@@ -708,6 +710,9 @@ def main():
                     return 0
                 time.sleep(15)
         elif args.command == 'dispatch-mail':
+            if args.owner is None:
+                import mini
+                args.owner = mini.dispatch_owner()
             if not valid_owner(args.owner):
                 raise ValueError('无效派单会话标识。')
             announced = set()

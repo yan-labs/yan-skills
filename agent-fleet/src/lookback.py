@@ -14,8 +14,6 @@ import subprocess
 import time
 import uuid
 
-import mini
-
 OPS = {'<': operator.lt, '<=': operator.le, '>': operator.gt, '>=': operator.ge}
 NUMBER = r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'
 REDACT = Path(__file__).resolve().parents[1] / 'bin/redact'
@@ -203,6 +201,7 @@ def register(db, args, project, now):
 
 
 def main():
+    import mini
     import runpy
     store = runpy.run_path(str(Path(__file__).with_name('watch-store.py')))
     parser = argparse.ArgumentParser(prog='fleet look-back')
