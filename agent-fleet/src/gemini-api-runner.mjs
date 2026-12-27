@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { spawnSync } from 'node:child_process';
 import { classifyRunnerErrorChannel, makeFailureSignal } from './failure-signal.mjs';
 
@@ -20,7 +21,7 @@ export function runGeminiApi(kind, { prompt, input, out, model, dryRun = false }
   if (input) args.push('-i', input);
   if (out && (kind === 'image' || kind === 'video')) args.push('--out', out);
   if (dryRun) args.push('--dry-run', '-o', 'json');
-  const child = spawnSync(process.env.FLEET_GEMINI_API_BIN || 'gemini-api', args, { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 });
+  const child = spawnSync(process.env.FLEET_GEMINI_API_BIN || 'gemini-api', args, { env: executorEnv(['GEMINI_API_KEY']), encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 });
   if (child.error || child.status !== 0) {
     const error = child.error?.message || child.stderr?.trim() || `退出码 ${child.status}`;
     const failureSignal = classifyRunnerErrorChannel({

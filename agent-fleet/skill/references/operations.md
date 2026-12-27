@@ -9,7 +9,7 @@
 
 ## 安全动作与用户前提
 - 用户无法动手（`~/.agents/AGENTS.md §〇`）：回复与报告不写让用户点、登录、复制、填表、跑命令或确认页面的话；缺登录或登录过期先用 check/ensure 脚本加密码管理器自动处理，做不到写明卡在哪，写成「交回派单方修脚本：哪个脚本、卡在哪一步」。
-- 硬边界：任何密钥、token、私钥绝不进报告、日志、对话或提交（读配置用 `safe-grep` 或 `命令 2>&1 | redact`）；不动他人改动、不杀他人进程；共享工作树改前核对 `git status`；临时文件只放 `/tmp/<单名>/`，收尾清理目录与本单进程；禁 `pkill`/`killall` 按模式批量杀进程（BSD 选项会变额外模式），先 `pgrep -fl` 列出核对再 `kill <PID>`。
+- 硬边界：任何密钥、token、私钥绝不进报告、日志、对话或提交（读配置用 `safe-grep` 或 `命令 2>&1 | redact`）；不动他人改动、不杀他人进程；共享工作树改前核对 `git status`；临时文件只放 `/tmp/<单名>/`，收尾清理目录与本单进程；禁 `pkill`/`killall` 按模式批量杀进程（BSD 选项会变额外模式），先用 `pgrep -f 模式` 或 `lsof -nP -iTCP:端口 -sTCP:LISTEN -t` 查进程号，用 `ps -p <PID> -o pid=,comm=` 核对程序名，确认属于本单才 `kill <PID>`。禁止打印完整参数和环境。
 
 ## 等待、信号与三档自主权
 - 自主权：① 局部可逆优化直接做并在报告记一句，用户已定的事和跟本单无关的顾虑按 `AGENTS.md` 第二节处理；② 方向硬伤或高风险隐患立即暂停风险动作，发 `fleet signal --kind challenge "隐患+证据+替代方案"` 并 `fleet park --until reply`；③ 授权或资源缺口发 `fleet signal --kind decision|resource "<说明>"`，只冻缺口步、其余照做。

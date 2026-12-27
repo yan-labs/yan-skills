@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 // Kollab 多模态短命令：只转调本机 kollab CLI，下载与认证由它处理。
 import { spawnSync } from 'node:child_process';
 import { runGeminiApi } from './gemini-api-runner.mjs';
@@ -10,7 +11,7 @@ fleet media models [--source openrouter] [--search text]`;
 
 /** 执行 CLI 并解析其 JSON 回执，避免把完整响应直接打印到终端。 */
 function call(args) {
-  const child = spawnSync('kollab', args, { encoding: 'utf8', env: process.env, maxBuffer: 10 * 1024 * 1024 });
+  const child = spawnSync('kollab', args, { encoding: 'utf8', env: executorEnv(['KOLLAB_API_KEY', 'KOLLAB_STANDALONE_API_KEY']), maxBuffer: 10 * 1024 * 1024 });
   let result;
   try { result = JSON.parse(child.stdout); } catch { /* CLI 错误可能只在 stderr。 */ }
   if (child.error || child.status !== 0 || result?.ok === false) {

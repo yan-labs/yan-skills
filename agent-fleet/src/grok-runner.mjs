@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -23,7 +24,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
   const base = join(runsDir(), runId);
   const logPath = `${base}.log`;
   const resultPath = `${base}.result.md`;
-  const env = { ...process.env, NODE_USE_ENV_PROXY: '1', GROK_DISABLE_AUTOUPDATER: '1', GROK_SUBAGENTS: subagents ? '1' : '0' };
+  const env = { ...executorEnv(['XAI_API_KEY']), NODE_USE_ENV_PROXY: '1', GROK_DISABLE_AUTOUPDATER: '1', GROK_SUBAGENTS: subagents ? '1' : '0' };
   let selectedModel = model;
   let phase = 'grok models';
   const before = snapshotGit(workdir);

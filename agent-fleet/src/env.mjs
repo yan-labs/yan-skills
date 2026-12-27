@@ -37,6 +37,7 @@ export function loadEnvFile(path) {
 }
 
 let runtimePaths = [];
+const runtimeKeys = new Set();
 const loadedQueueLimits = new Map();
 const isQueueLimit = key => /^FLEET_(?:[A-Z_]*CAPACITY|[A-Z_]+MAX_(?:INFLIGHT|PARALLEL))$/.test(key);
 
@@ -48,10 +49,23 @@ function runtimeValues() {
 export function loadRuntimeEnv(packageRoot, userHome) {
   runtimePaths = [join(userHome, '.agent-fleet', '.env'), join(packageRoot, '.env')];
   for (const [key, value] of Object.entries(runtimeValues())) {
+    runtimeKeys.add(key);
     if (process.env[key] !== undefined) continue;
     process.env[key] = value;
     if (isQueueLimit(key)) loadedQueueLimits.set(key, value);
   }
+}
+
+// Fleet owns its .env. Workers get operational settings and only their own
+// credentials, even when a supervisor or shell already exported the same names.
+export function executorEnv(allow = [], source = process.env) {
+  const env = { ...source };
+  for (const key of Object.keys(env)) {
+    const privateSetting = runtimeKeys.has(key) && !key.startsWith('FLEET_');
+    const credential = /(?:^|_)(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|PASSWORD|SECRET|SERVICE_ACCOUNT_JSON)$|^ANTHROPIC_(?:WORKSPACE_ID|CUSTOM_HEADERS)$/.test(key);
+    if ((privateSetting || credential) && !allow.includes(key)) delete env[key];
+  }
+  return env;
 }
 
 // Keep explicit overrides in a child, but let it load file-backed limits itself.
