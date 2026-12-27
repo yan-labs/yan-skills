@@ -70,10 +70,14 @@ CREATE TABLE IF NOT EXISTS timers (
 """
 
 
-def connect():
-    root = Path(os.environ.get('FLEET_WATCH_DIR') or
+def watch_dir():
+    return Path(os.environ.get('FLEET_WATCH_DIR') or
                 (Path(os.environ['AGENT_FLEET_RUNS_DIR']) / '.watch'
                  if os.environ.get('AGENT_FLEET_RUNS_DIR') else Path.home() / '.agent-fleet/watch'))
+
+
+def connect():
+    root = watch_dir()
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
     root.chmod(0o700)

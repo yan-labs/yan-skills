@@ -1,7 +1,9 @@
 import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
-import { createExternalSupervision, artifactFingerprint } from './external-supervision.mjs';
+import { pushReceiptCount } from './code-continue.mjs';
+import { createRescue, safeScope, toolActivity } from './rescue.mjs';
+import { artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
 import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
@@ -15,8 +17,8 @@ import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
 import { isCodexModel } from './model-family.mjs';
 import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield, stopJobsForRun } from './yield.mjs';
-import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +32,7 @@ import { formatModelWithChannel, rewriteArgsForCandidate } from './executor-caps
 import { queueChildEnv } from './env.mjs';
 import { confirmReroute, decideReroute, REROUTE_CHECK_MS } from './queue-reroute.mjs';
 import { admitTask, startTask, stopTask } from './task-admission.mjs';
-import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
+import { HANDOFF_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasRefusalOrAuthEvidence, classifyRunnerErrorChannel, isFailureSignal, makeFailureSignal } from './failure-signal.mjs';
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
 export const statePath = (id) => join(runsDir(), `${id}.json`);
@@ -306,7 +308,7 @@ function workerGone(pid) {
   catch (error) { return error.code === 'ESRCH'; }
 }
 
-export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
+export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = {}) {
   process.on('SIGHUP', () => {});
   process.on('error', err => {
     if (err.code === 'EPIPE' || err.code === 'ERR_IPC_CHANNEL_CLOSED') console.error(`[agent-fleet] 父 IPC 已断开: ${err.code}`);
@@ -402,81 +404,80 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
     caffeine.unref();
   }
   const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
-  let idleRestart = false, unsafeToResume = false;
-  let removeDesktopSnapshot;
-  let genericWatch, genericOffset = 0, genericFragment = '';
-  let lastGitCheckAt = 0, cachedGitSig = '';
-  if (!isCodexModel(rec.model)) {
-    genericWatch = createExternalSupervision(Date.now());
-  }
+  let unsafeToResume = false, pendingRestart, rescue, originalArgs, note, fingerprint;
+  let removeDesktopSnapshot, sample, activeTool = false;
+  const launchScope = { ...rec };
+  const rescuePaused = () => {
+    const pending = readYield(rec.runId);
+    return ['parked', 'queued', 'waiting'].includes(queueRecord(rec.runId)?.state) ||
+      !!(rec.agyQueue?.waiting || rec.externalWait?.waiting || rec.desktopWaiting ||
+         (pending && !pending.resolvedAt));
+  };
+  const artifacts = (includeResult = true) => {
+    // Codex and Grok truncate the result file before starting a turn.
+    const paths = [rec.reportPath, ...(readPidRecord(rec.runId)?.artifacts || [])];
+    if (includeResult && statSync(rec.resultPath, { throwIfNoEntry:false })?.size) paths.push(rec.resultPath);
+    return artifactFingerprint(paths);
+  };
+  const alert = reason => {
+    const state = rescue.state;
+    const tried = state.attempts.map(a => ({ retry:'重新启动', resume:'续跑', fresh:'换会话' })[a]);
+    state.alert ??= state.reason + '，最后一步为' + state.step + '。已尝试' +
+      (tried.join('、') || '检查进程和执行记录') + '。' + reason + '，请核对现场和写入回执后接手。';
+  };
+  const unsafeEvidence = () => {
+    const pid = readPidRecord(rec.runId);
+    return pid?.resumeBlocked || pid?.stopRequested || pid?.stopSignal || rec.continueStop ||
+      pushReceiptCount(runsDir(), rec.runId) || hasRefusalOrAuthEvidence(rec.stderr) ||
+      (rec.failureSignal && !['unknown','stopped'].includes(rec.failureSignal.code));
+  };
+  const saveCheckpoint = action => {
+    const path = join(runsDir(), rec.runId + '.supervision-checkpoint.json');
+    const handoff = rec.reportPath && rec.reportPath.replace(/\.md$/, '') + '.checkpoint.md';
+    const checkpoint = { ...rec.rescue, logPath:rec.logPath, reportPath:rec.reportPath,
+      handoff:rec.reportPath && existsSync(handoff) ? handoff : undefined, action };
+    writeFileSync(path, JSON.stringify(checkpoint) + '\n', { mode:0o600 });
+    return path;
+  };
   const sampleExternal = () => {
-    if (!genericWatch || rec.status !== 'running') return;
-    const at = Date.now(), state = queueRecord(rec.runId)?.state;
-    if (['parked', 'queued', 'waiting'].includes(state) || rec.agyQueue?.waiting || rec.externalWait?.waiting || rec.desktopWaiting) { genericWatch.pause(at); return; }
-    let sawOutput = false;
-    try {
-      const fd = openSync(rec.logPath, 'r');
-      try {
-        const size = fstatSync(fd).size; if (size < genericOffset) genericOffset = 0;
-        const len = Math.min(size - genericOffset, 262144);
-        if (len > 0) {
-          const b = Buffer.alloc(len), n = readSync(fd, b, 0, len, genericOffset); genericOffset += n;
-          const lines = (genericFragment + b.subarray(0,n).toString('utf8')).split('\n'); genericFragment = lines.pop() || '';
-          for (const line of lines) {
-            const text = line.replace(/^\d\d:\d\d:\d\d\s*/, '').trim();
-            if (!text || /still waiting|^\[agent-fleet\]|^\[grok-cli\]|^\[agy\]|^收到插话：|^tool=|^\{"(?:type|method)":/.test(text)) continue;
-            genericWatch.output(text, at);
-            sawOutput = true;
-          }
-        }
-      } finally { closeSync(fd); }
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    // Stall threshold is 60m; avoid spawning 3 git subprocesses every 30s per active run.
-    // Only probe git (with a single `git status --porcelain -b` call) when no log output
-    // arrived recently and at most once per 120s.
-    if (rec.cwd && !sawOutput && at - lastGitCheckAt >= 120_000 && at - genericWatch.check(at).progressAt >= 120_000) {
-      lastGitCheckAt = at;
-      const status = spawnSync('git', ['-C', rec.cwd, 'status', '--porcelain', '-b'], { encoding: 'utf8', timeout: 2000 });
-      if (status.status === 0) {
-        cachedGitSig = `|git:${status.stdout.trim()}`;
-      } else {
-        cachedGitSig = '';
-      }
+    if (!rescue || stopping || pendingRestart || summary || rec.finishedAt || child.exitCode !== null || child.signalCode) return;
+    const at = now(), paused = rescuePaused();
+    const updated = artifacts();
+    if (fingerprint !== updated && !paused) rescue.observe({ kind:'产物更新' }, at);
+    fingerprint = updated;
+    const session = rec.threadId || rec.sessionId;
+    // Probe twice near the deadline. A pending tool alone is not evidence of work.
+    let idleTool = false;
+    if (!paused && unsafeToResume && activeTool && at - rec.rescue.progressAt >= 19 * 60_000) {
+      const cpu = toolActivity(child.pid);
+      if (!sample || cpu !== sample.cpu) sample = { cpu, at };
+      idleTool = at - sample.at >= 50_000;
+    } else sample = undefined;
+    const action = rescue.check(at, { paused, busy:unsafeToResume && !idleTool, safe:safeScope(launchScope) && safeScope(rec),
+      session:!idleTool && session && rec.model !== 'gemini-app:carbon' && !rec.model?.startsWith('grok-cli:') });
+    rec.genericSupervision = { progressAt:rec.rescue.progressAt, hits:rec.rescue.alert ? ['stalled'] : [] };
+    if (!action) return;
+    if (action === 'wrap') {
+      appendInbox(rec.runId, { type:'say', text:'实际工作已满45分钟，请收口并写五段交接单，满60分钟换会话。' });
+      return;
     }
-    const fingerprint = artifactFingerprint([rec.reportPath, rec.resultPath, ...(readPidRecord(rec.runId)?.artifacts || [])]) + cachedGitSig;
-    genericWatch.artifact(fingerprint, at);
-    let view = genericWatch.check(at);
-    if (view.hits.includes('stalled')) {
-      const pending = readYield(rec.runId);
-      if (pending?.type === 'park' && !pending.resolvedAt) {
-        // A registration is not a released slot. Let the owner drain its
-        // idle transport before parking, without restarting the worker.
-        if (!unsafeToResume && child?.connected) child.send({ finishPark: pending.yieldId }, () => {});
-        genericWatch.pause(at);
-        return;
-      }
-      if (liveChildren(rec.runId).length) {
-        genericWatch.pause(at);
-        return;
-      }
+    if (!isRecordedProcessAlive(child.pid, rec.childCommand) || existsSync(stopPath(rec.runId))) return;
+    if (action === 'alert') return alert('无法安全重启或已用完自救次数');
+    if (liveChildren(rec.runId).length) return;
+    if (unsafeEvidence() || (action === 'retry' && (rec.toolCalls || readPidRecord(rec.runId)?.toolCalls))) {
+      return alert('有写入、工具调用或停止记录');
     }
-    if (view.correction) {
-      appendInbox(rec.runId, {type:'say', text:`监督发现${view.correction === 'repeat' ? '相同命令重复且输出相同' : '60 分钟无新输出或产物'}，请核对进展并给出下一步；持续无进展将在 30 分钟后停止并保留交接。`});
-      genericWatch.warned(at); view = genericWatch.check(at);
-    } else if (view.escalation) {
-      const auth = rec.auth || [], actions = rec.actions || [];
-      const safe = !unsafeToResume && !auth.includes('deploy-prod') && !auth.includes('paid') && (rec.readonly || (actions.length && actions.every(a => /^(只读|read|readonly|改代码|本地提交)$/.test(a))));
-      if (safe) {
-        const checkpoint = {runId:rec.runId, progressAt:view.progressAt, reason:view.escalation, logPath:rec.logPath, reportPath:rec.reportPath, next:'核对最后有效进展并接续'};
-        writeFileSync(join(runsDir(), `${rec.runId}.supervision-checkpoint.json`), JSON.stringify(checkpoint)+'\n', {mode:0o600});
-        if (view.escalation === 'stalled' && rec.sessionId && rec.model !== 'gemini-app:carbon' && !rec.model?.startsWith('grok-cli:')) {
-          idleRestart = true;
-          genericWatch.pause(at);
-          child.kill('SIGTERM');
-        } else { view.decision = '停止并保留交接'; stop(); }
-      } else view.decision = '交主会话：无法确认安全中断';
-    }
-    rec.genericSupervision = view;
+    const checkpoint = saveCheckpoint(action);
+    const descendants = collectDescendantPids(child.pid, readPidPpidTable())
+      .map(pid => ({ pid, command:processCommand(pid) }));
+    if (!beat()) return;
+    pendingRestart = { action, session, checkpoint, descendants, pid:child.pid, work:artifacts(false), idleTool };
+    killGroup(child.pid, 'SIGTERM');
+    killTimer = setTimeout(() => {
+      if (pendingRestart && stillOwnsRun() && (!unsafeToResume || pendingRestart.idleTool) &&
+          safeScope(rec) && !rescuePaused() && isRecordedProcessAlive(child.pid, rec.childCommand))
+        killGroup(child.pid, 'SIGKILL');
+    }, 5000);
   };
   timer = setInterval(() => {
     if (!stillOwnsRun()) { stop(); return; }
@@ -503,8 +504,6 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       rec.rerouteReason = rerouted.ledgerNote;
       if (rewritten.tier) rec.tier = rewritten.tier;
       else delete rec.tier;
-      if (isCodexModel(rec.model)) genericWatch = null;
-      else if (!genericWatch) genericWatch = createExternalSupervision(Date.now());
       try { patchPidRecord(rec.runId, { model: rec.model, route: rec.route }); } catch { /* ignore */ }
       const notice = rerouted.kind === 'disabled'
         ? `提示：${rerouted.fromChannel} 已停用，改派到 ${rerouted.candidate.label}（原因：${rerouted.reasonTag}，brief/授权/报告不变，判断耗时 ${rerouted.decisionMs.toFixed(1)}ms）。`
@@ -555,9 +554,15 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       if (stopping || !stillOwnsRun()) throw new Error('排队任务已停止。');
       if (!admitted) appendFileSync(rec.logPath, queueEvent('wake'));
       appendFileSync(rec.logPath, `[agent-fleet] 执行者：${rec.route || rec.model || '未知'}\n`);
+      if (!rescue) {
+        originalArgs = [...payload.args];
+        rescue = createRescue(now());
+        rec.rescue = rescue.state;
+        fingerprint = artifacts();
+      }
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...queueChildEnv(), ...(rec.triageAuto ? { FLEET_TRIAGE_DISPATCH: '1', FLEET_REROUTE: '0' } : {}), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+        env: { ...queueChildEnv(), FLEET_RESCUE_NOTE: note || '', ...(rec.triageAuto ? { FLEET_TRIAGE_DISPATCH: '1', FLEET_REROUTE: '0' } : {}), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
       child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
       rec.stderr = '';
@@ -567,7 +572,10 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       child.on('message', msg => {
         if (child !== worker || rec.finishedAt || !stillOwnsRun()) return;
         if (msg.interruptions) interruptions.update(msg.interruptions);
-        if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
+        if (typeof msg.unsafeToResume === 'boolean') {
+          unsafeToResume = msg.unsafeToResume;
+          activeTool = !!msg.activeTool;
+        }
         if (msg.executionReady && rec.taskId && child.connected) {
           if (stopping || existsSync(stopPath(rec.runId))) stop();
           else child.send({ executionAdmitted: true });
@@ -587,20 +595,21 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
             }
           }
         }
-        if (msg.externalObservation && genericWatch) {
-          genericWatch.command(msg.externalObservation.command, msg.externalObservation.output, Date.now());
-        }
+        if (msg.rescueStep) rescue.observe(msg.rescueStep, now());
+        if (msg.externalObservation) rescue.observe({ kind:'命令完成', pair:msg.externalObservation.command + msg.externalObservation.output }, now());
         if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
           const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
-          if ((msg.sdkMetadata || msg.agyMetadata) && (meta.externalWait || meta.agyQueue?.waiting)) genericWatch?.pause(Date.now());
+          const session = meta.threadId || meta.sessionId;
+          if (session && rec.sessionId && session !== rec.sessionId) rescue.restart(now(), true);
           const prevSig = rec.failureSignal;
           Object.assign(rec, meta);
+          if (meta.externalWait || meta.agyQueue) rescue.advance(now(), rescuePaused());
           if (meta.failureSignal === undefined && prevSig) rec.failureSignal = prevSig;
           beat();
         }
         if (rec.model === 'gemini-app:carbon' && typeof msg.desktopWaiting === 'boolean') {
           rec.desktopWaiting = msg.desktopWaiting;
-          genericWatch?.pause(Date.now());
+          rescue.advance(now(), rescuePaused());
           beat();
         }
         if (rec.model === 'gemini-app:carbon' && msg.desktopReceipt) {
@@ -623,9 +632,66 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       if (stopping) stop();
     };
     await startTask(rec, startWorker);
-    let ended = await outcome;
+    const workerExit = async () => {
+      const ended = await outcome;
+      // A silent crash can precede the first heartbeat. Never retry a reported failure.
+      if (!pendingRestart && !stopping && !summary && !rec.stderr && !rec.failureSignal &&
+          (ended.code || ended.signal) && !rec.rescue.attempts.length &&
+          rec.rescue.step === '等待首次输出' && !rec.toolCalls && !unsafeToResume &&
+          stillOwnsRun() && !existsSync(stopPath(rec.runId)) && !rescuePaused() &&
+          !readPidRecord(rec.runId)?.toolCalls && artifacts() === fingerprint && !unsafeEvidence() &&
+          !liveChildren(rec.runId).length) {
+        rec.rescue.reason = '启动即退出';
+        if (safeScope(launchScope) && safeScope(rec)) {
+          pendingRestart = { action:'retry', checkpoint:saveCheckpoint('retry'), pid:child.pid, descendants:[] };
+        } else alert('无法安全重启');
+      }
+      return ended;
+    };
+    let ended = await workerExit();
     while (!stopping && !existsSync(stopPath(rec.runId)) &&
-           (summary?.externalSignal || (!summary && interruptedExit(ended)))) {
+           (pendingRestart || summary?.externalSignal || (!summary && interruptedExit(ended)))) {
+      if (pendingRestart) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+        const { action, session, checkpoint, pid, descendants } = pendingRestart;
+        if (!stillOwnsRun()) return;
+        if (summary?.ok || summary?.verdict === 'ok') break;
+        const old = readPidRecord(rec.runId);
+        // A runner writes its own SIGTERM diagnostic into the result file on shutdown.
+        const changed = rec.failureSignal?.code === 'stopped'
+          ? artifacts(false) !== pendingRestart.work : artifacts() !== fingerprint;
+        if (!workerGone(pid) || isRecordedProcessAlive(old?.codexPid, old?.codexCommand) || descendants.some(p => isRecordedProcessAlive(p.pid, p.command)) ||
+            (unsafeToResume && !pendingRestart.idleTool) || rescuePaused() || !safeScope(rec) || unsafeEvidence() ||
+            (action === 'retry' && (rec.rescue.step !== '等待首次输出' || rec.toolCalls || changed))) {
+          alert('退出时无法确认安全停点');
+          break;
+        }
+        if (action !== 'retry') {
+          payload.args = [...originalArgs];
+          for (const key of ['--resume-session','--resumed-from']) {
+            const i = payload.args.indexOf(key);
+            if (i >= 0) payload.args.splice(i, 2);
+          }
+          if (action === 'resume') {
+            payload.args.push('--resume-session', session);
+          } else {
+            delete rec.threadId;
+            delete rec.sessionId;
+          }
+          note = '从检查点 ' + checkpoint + ' 接手，先读交接单和日志，核对已有产物与回执，只做剩余步骤，禁止重复写入。';
+        }
+        if (rec.rescue.reason !== '满60分钟') rec.rescue.attempts.push(action);
+        appendFileSync(rec.logPath, '[agent-fleet] ' + rec.rescue.reason + ' ' + action + '\n');
+        fingerprint = artifacts();
+        rescue.restart(now(), action === 'fresh');
+        pendingRestart = summary = output = sample = undefined;
+        activeTool = unsafeToResume = false;
+        delete rec.failureSignal;
+        await startTask(rec, startWorker);
+        ended = await workerExit();
+        continue;
+      }
       const pid = readPidRecord(rec.runId);
       const session = rec.threadId || rec.sessionId || pid?.threadId || pid?.sessionId;
       const pending = readYield(rec.runId);
@@ -641,7 +707,7 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
         break;
       }
       const args = payload.args;
-      const prompt = args.includes('--handoff') ? HANDOFF_PROMPT : idleRestart ? IDLE_PROMPT : INTERRUPTION_PROMPT;
+      const prompt = args.includes('--handoff') ? HANDOFF_PROMPT : INTERRUPTION_PROMPT;
       // 'code --resume-session' selects Codex. Other routes already carry
       // the pinned --model selected at dispatch. Go directly to that runner.
       if (args[0] === 'code' && !rec.triageAuto && !isCodexModel(rec.model)) {
@@ -658,12 +724,11 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
       }
       if (rec.reportPath && !args.includes('--report')) args.push('--report', rec.reportPath);
       appendFileSync(rec.logPath, '[agent-fleet] ' + prompt + '\n');
-      idleRestart = false;
       summary = output = undefined;
       delete rec.failureSignal;
-      genericWatch?.pause(Date.now());
+      rescue.restart(now(), false);
       await startTask(rec, startWorker);
-      ended = await outcome;
+      ended = await workerExit();
     }
     if (!stillOwnsRun()) return;
     const { code, signal } = ended;

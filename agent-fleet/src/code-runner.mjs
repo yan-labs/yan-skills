@@ -1,3 +1,4 @@
+import { observeStep } from './rescue.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { parkEvents, nextTimerAt } from './park-events.mjs';
 import { execFileSync as gitExec } from 'node:child_process';
@@ -327,9 +328,11 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   let sampled = initial, lastSample = 0, intervention, interruptedForPark = false, restartPrompt;
   const tools = new Map();
   const toolState = (item, started) => {
+    observeStep(started ? '工具开始' : '工具完成', item.command || item.tool,
+      started ? undefined : item.aggregatedOutput ?? item.aggregated_output);
     if (started) tools.set(item.id, item);
     else tools.delete(item.id);
-    process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError) });
+    process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError), activeTool:tools.size > 0 && !lastFatalError });
   };
   const sample = at => {
     if (at - lastSample < 15_000) return;
@@ -1096,6 +1099,8 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
           }
           // app-server also emits child-thread events; only our thread can finish this run.
           if (params.threadId && params.threadId !== metadata.threadId) return;
+          if ((event.method === 'item/completed' && params.item?.type === 'agentMessage' && params.item.text) ||
+              (event.method === 'item/commandExecution/outputDelta' && params.delta)) observeStep('执行者输出');
           if (event.method === 'turn/started') { turnId = params.turn.id; metadata.numTurns++; record({ activeTurnId: turnId }); }
           if (event.method === 'error') {
             const errObj = params.error && typeof params.error === 'object' ? params.error : undefined;
@@ -1609,6 +1614,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
                 countToolCall(event.item?.id, event.type === 'item.started');
                 toolState(event.item, event.type === 'item.started');
               }
+              if (event.type === 'item.completed' && event.item?.type === 'agent_message' && event.item.text) observeStep('执行者输出');
               if (event.type === 'item.completed' && event.item?.type === 'command_execution') recordCommandEvidence(event.item);
               if (event.type === 'turn.completed') {
                 lastFatalError = null;

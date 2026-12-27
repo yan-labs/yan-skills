@@ -1,3 +1,4 @@
+import { observeStep } from './rescue.mjs';
 import { triageAgySettings, triageCommandBlock } from './triage-command.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { spawn, spawnSync } from 'node:child_process';
@@ -618,6 +619,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         }
         if (parsed.kind === 'step') {
           const tool = parsed.toolInfo;
+          if (parsed.textDelta) observeStep('执行者输出');
           if (triage && !triageBlocker && parsed.state === 'ERROR' && tool?.name === 'run_command' &&
               tool.error?.message?.includes('Matches user-configured deny rule')) {
             const blocker = triageCommandBlock(tool.parameters?.CommandLine, triage);
@@ -628,9 +630,12 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
             }
           }
           if (isAgyToolStep(parsed.stepType)) {
-            if (/^(?:ACTIVE|STARTED|RUNNING)$/i.test(parsed.state)) activeTools.add(parsed.stepIndex);
-            else if (/^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) activeTools.delete(parsed.stepIndex);
-            process.send?.({ unsafeToResume: activeTools.size > 0 });
+            const done = /^(?:DONE|COMPLETED|FAILED|CANCELLED|ERROR)$/i.test(parsed.state);
+            if (done) activeTools.delete(parsed.stepIndex);
+            else if (/^(?:ACTIVE|STARTED|RUNNING)$/i.test(parsed.state)) activeTools.add(parsed.stepIndex);
+            observeStep(done ? '工具完成' : '工具开始', tool?.parameters?.CommandLine || tool?.name,
+              done ? tool?.output ?? tool?.result ?? (parsed.textDelta || undefined) : undefined);
+            process.send?.({ unsafeToResume: activeTools.size > 0, activeTool:activeTools.size > 0 });
             if (agent && !handoff && !rotatingSession && !retiringForPark && rotations < AGY_MAX_ROTATIONS &&
                 sessionSteps >= AGY_MAX_SESSION_STEPS && !activeTools.size && activeChild &&
                 /^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) {
@@ -678,7 +683,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           seatAcquired = true;
           armIdleTimer();
           turnRaw += chunk;
-          if (!agent) return;
+          if (!agent) { if (chunk.trim()) observeStep('执行者输出'); return; }
           lineBuf += chunk;
           const lines = lineBuf.split(/\r?\n/);
           lineBuf = lines.pop() ?? '';

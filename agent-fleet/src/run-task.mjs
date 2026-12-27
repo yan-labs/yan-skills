@@ -1,3 +1,4 @@
+import { observeStep } from './rescue.mjs';
 import { claudeSubTier, subagentTurn, subscriptionClaude } from './claude-sub.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
@@ -621,14 +622,19 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       if (message.stop_reason === 'refusal' || message.message?.stop_reason === 'refusal') explicitRefusal = true;
       if (Array.isArray(message.message?.content)) {
         for (const block of message.message.content) {
-          if (block.type === 'tool_use') activeTools.add(block.id);
+          if (block.type === 'tool_use') {
+            activeTools.add(block.id);
+            observeStep('工具开始', block.input?.command || block.name);
+          }
+          if (block.type === 'tool_result') observeStep('工具完成');
+          if (message.type === 'assistant' && block.type === 'text' && block.text) observeStep('执行者输出');
           if (block.type === 'tool_result') activeTools.delete(block.tool_use_id);
         }
       }
       const unsafe = explicitRefusal || Boolean(message.error) || activeTools.size > 0;
-      if (unsafe !== unsafeToResume) {
+      if (unsafe !== unsafeToResume || explicitRefusal || message.error) {
         unsafeToResume = unsafe;
-        if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send({ unsafeToResume });
+        if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send({ unsafeToResume, activeTool:activeTools.size > 0 && !explicitRefusal && !message.error });
       }
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);

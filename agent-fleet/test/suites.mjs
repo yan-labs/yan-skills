@@ -16,7 +16,7 @@ export const suites = {
     'child-park-test.mjs', 'objective-wait-test.mjs', 'actions-relay-runtime-test.mjs', 'github-guard-test.py', 'gh-pr-wait-test.py',
     'park-async-reply-test.mjs', 'manager-guard-test.mjs', 'code-continue-test.mjs',
     'handoff-park-test.mjs', 'supervision-test.mjs', 'external-supervision-test.mjs',
-    'backend-observation-test.mjs', 'detach-say-test.mjs', 'verdict-test.mjs',
+    'backend-observation-test.mjs', 'rescue-test.mjs', 'detach-say-test.mjs', 'verdict-test.mjs',
     'control-unit-test.mjs', 'dead-run-test.mjs', 'shortcuts-test.mjs', 'failure-report-test.mjs',
     'model-mapping-test.mjs', 'team-test.mjs', 'openai-bridge-test.mjs', 'openai-park-test.mjs',
     'agy-park-test.mjs', 'ledger-test.mjs', 'structured-failure-guard-test.mjs',
@@ -34,7 +34,7 @@ export const suites = {
     'routing-test.py', 'review-record-test.py', 'worktree-adopt-test.py',
     'deploy-test-auth-test.mjs', 'order-test.mjs', 'dispatch-examples.mjs', 'redact-test.py',
     'mini-test.py', 'status-cache-test.py', 'status-list-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
-    'clean-test.py', 'watch-busy-test.py', 'watch-bounded-test.py', 'watch-durable-test.py',
+    'clean-test.py', 'watch-busy-test.py', 'rescue-watch-test.py', 'watch-bounded-test.py', 'watch-durable-test.py',
     'watch-contention-test.py',
   ],
 };
