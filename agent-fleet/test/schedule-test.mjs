@@ -35,7 +35,7 @@ try {
   writeFileSync(join(dir,'audit.json'),JSON.stringify({...done,runId:'audit',detach:true,line:'demo',dispatchOwner:'demo-owner',project:dir,startedAt:new Date().toISOString(),finishedAt:new Date().toISOString()}));
   const cli = fileURLToPath(new URL('../bin/agent-fleet.mjs',import.meta.url));
   const env = {...process.env,HOME:dir,FLEET_WATCH_DIR:join(dir,'watch'),FLEET_OWNER:'demo-owner',FLEET_SLOT_RUN_ID:'',FLEET_DETACHED_RUN_ID:'',AGENT_FLEET_RUNS_DIR:dir,FLEET_ANCHOR:'',AGENT_FLEET_LEDGER:join(dir,'ledger')};
-  for (const args of [['--any','audit'],['audit'],['--line','demo','--interval','0']]) {
+  for (const args of [['--any','audit'],['audit'],['--line','demo','--interval','0','--anchor='+join(dir,'handoff.md')]]) {
     const res = spawnSync(process.execPath,[cli,'wait',...args,'--timeout','3'],{env,encoding:'utf8',timeout:8000});
     assert.match(res.stderr,/等这张单的事：网页；条件已齐，可以做了/);
     if (args.length>1) assert.equal(JSON.parse(res.stdout).event,'terminal');

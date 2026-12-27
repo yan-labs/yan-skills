@@ -21,7 +21,7 @@ const done = r => r?.status === 'done' && (!r.verdict || r.verdict === 'ok') &&
 export function schedule(source, { runs = records, ledger = readLedger, ended } = {}) {
   const block = section(source, '排期表(?=[ \\t]*\\r?\\n)');
   if (block == null) return [];
-  const [header, ...lines] = block.split('\n').filter(l => l.includes('|'));
+  const [header, ...lines] = block.split(/\r?\n/).filter(l => l.includes('|'));
   const hint = '排期表需要七列，请按事项、还缺什么、谁在补、排到几点、因为什么、什么情况作废、占哪台机器补齐。';
   if (cells(header || '').map(s => s.split(/[（(]/)[0].trim()).join('|') !== '事项|还缺什么|谁在补|排到几点|因为什么|什么情况作废|占哪台机器') return [hint];
   const out = [], rows = [], latest = new Map();
@@ -67,9 +67,8 @@ export function schedule(source, { runs = records, ledger = readLedger, ended } 
     }
     const ready = !pending.length && (!need || names.length);
     if (ended && !triggered(names) && (!ready || fixed || busy.has(host))) continue;
-    if (ended && !pending.length && busy.has(host)) issues.push(host+'表内有单运行，先核对占用');
     if (ended) issues.unshift('等这张单的事：'+item+'；'+(pending.length ? '还缺'+(need || '')+'（'+pending.join('、')+'）' :
-      fixed ? '单子已齐，仍须遵守'+time : busy.has(host) ? '前置单已齐' : released.has(host) ? '前置单已齐，请核实机器是否释放' : '条件已齐，可以做了'));
+      fixed ? '单子已齐，仍须遵守'+time : busy.has(host) ? '前置单已齐，'+host+'表内有单运行，先核对占用' : released.has(host) ? '前置单已齐，请核实机器是否释放' : '条件已齐，可以做了'));
     if (ready && !fixed && !host.startsWith('运行中')) {
       if (time && !ended) issues.push('条件已齐，仍排到'+time+'，请重算时间');
       if (host && !busy.has(host)) issues.push(host+'表内未见占用，请核实能否开工');

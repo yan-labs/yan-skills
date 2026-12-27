@@ -1380,7 +1380,10 @@ def board_process(argv, timeout, env=None, input_text=None):
 
 def board_pair(root, command, options, timeout, probe=None):
     local = dispatch_local_command(root, command, [*options, '--local'])
-    remote = dispatch_remote_command([command, *options], probe=probe)
+    remote_probe = dict(probe or {})
+    if 'FLEET_ANCHOR' in remote_probe:
+        remote_probe['FLEET_ANCHOR'] = remote_path(remote_probe['FLEET_ANCHOR'])
+    remote = dispatch_remote_command([command, *options], probe=remote_probe)
     with ThreadPoolExecutor(max_workers=2) as pool:
         left = pool.submit(board_process, local, timeout, {**os.environ, **(probe or {})})
         right = pool.submit(board_process, remote, timeout)
@@ -1421,9 +1424,9 @@ def wait_board_pair(root, options):
     for option in options:
         if skip:
             skip = False
-        elif option == '--timeout':
+        elif option in ('--timeout', '--anchor'):
             skip = True
-        elif not option.startswith('--timeout='):
+        elif not option.startswith(('--timeout=', '--anchor=')):
             forwarded.append(option)
     owner = option_value(options, '--owner')
     line = option_value(options, '--line')
@@ -1447,6 +1450,7 @@ def wait_board_pair(root, options):
             errors = []
             receipts = {}
             notices = []
+            ready = False
             for side, (code, out, err) in enumerate(board_pair(
                     root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe)):
                 try:
@@ -1454,6 +1458,7 @@ def wait_board_pair(root, options):
                     if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert', 'flow'):
                         raise ValueError('invalid listener output')
                     connected.add(side)
+                    ready |= bool(payload['events']) and not payload.get('held', False)
                     notices.extend(line[7:] for line in err.splitlines() if line.startswith('排期提醒 >>'))
                     for event in payload['events']:
                         signal_ids = tuple(signal['id'] for signal in event.get('signals', []))
@@ -1468,7 +1473,11 @@ def wait_board_pair(root, options):
             failures = failures + 1 if errors else 0
             if errors:
                 print('跨设备监听有设备异常：' + '\n'.join(errors), file=sys.stderr, flush=True)
-            if events or failures >= 5 or time.monotonic() >= deadline:
+            if ready or failures >= 5 or time.monotonic() >= deadline:
+                if not ready:
+                    events.clear()
+                    receipts.clear()
+                    notices.clear()
                 ordered = sorted(events.values(), key=lambda item: item['event'] != 'pending')
                 if any(item['event'] != 'alert' for item in ordered):
                     for _, receipt in receipts.values():

@@ -84,7 +84,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --owner <会话> --follow            监听归属会话名下所有单
-  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。两种范围监听均支持 --interval 2m，设 0 关闭合并
+  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。普通交单默认合并 10 分钟（--interval 10m，0 关闭），新提问、异常终态和单名含 prod、deploy、rollback 的交单立即返回
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复

@@ -26,7 +26,7 @@ export function splitShortArgs(argv) {
       continue;
     }
     const equals = arg.indexOf('=');
-    if (equals !== -1 && ['line', 'owner', 'timeout'].includes(arg.slice(2, equals))) {
+    if (equals !== -1 && ['line', 'owner', 'timeout', 'anchor', 'interval'].includes(arg.slice(2, equals))) {
       flags[arg.slice(2, equals)] = arg.slice(equals + 1);
       continue;
     }
