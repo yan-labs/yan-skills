@@ -1515,6 +1515,14 @@ def dispatch_board_command(args):
     command, *options = args
     root = Path(__file__).resolve().parents[1]
     isolated = on_mini() or not REMOTE_BIN or os.environ.get('AGENT_FLEET_RUNS_DIR') or os.environ.get('FLEET_WATCH_DIR')
+    # 本机监听查询直接读同一份登记，省去 Python → Node → Python 两次启动。
+    if command == 'listening' and '--local' in options:
+        owner = option_value(options, '--owner')
+        if owner and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner) and sorted(options) == sorted(['--local', '--owner', owner]):
+            import runpy
+            store = runpy.run_path(str(root / 'src/watch-store.py'))
+            print(json.dumps({'listening': store['request']('board-listening', {'owner': owner})}, separators=(',', ':')))
+            return
     if '--local' in options or '--help' in options or isolated:
         argv = dispatch_local_command(root, command, options)
         os.execvp(argv[0], argv)
