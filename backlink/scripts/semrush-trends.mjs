@@ -111,7 +111,6 @@ const NEXT_JS = `(() => { ${DEEP_DOM_JS}
 /** 新建分析列表：菜单「未命名列表 → 开始新分析」，填域名，保存，等到有 lid 且页头只有这个域名。 */
 const CREATE_JS = (domain) => `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const initialLid = ${LID};
   const isVis = (e) => e && e.offsetParent !== null && getComputedStyle(e).visibility !== 'hidden';
   const byText = (sel, re) => [...document.querySelectorAll(sel)].find((e) => isVis(e) && re.test((e.innerText || '').trim()) && !e.disabled);
   const inputSelector = 'input[placeholder="输入域名、子域名或子文件夹"], input[aria-label="Input target"]';
@@ -150,7 +149,7 @@ const CREATE_JS = (domain) => `(async () => {
   for (let i = 0; i < 10; i += 1) {
     await wait(2000);
     const lid = ${LID}; const active = ${ACTIVE};
-    if (lid && lid !== initialLid && active.length === 1 && active[0] === ${JSON.stringify(domain)}) return JSON.stringify({ ok: true, lid });
+    if (lid && active.length === 1 && active[0] === ${JSON.stringify(domain)}) return JSON.stringify({ ok: true, lid });
   }
   return JSON.stringify({ ok: false, error: '等不到新列表', lid: ${LID}, active: ${ACTIVE} });
 })()`;

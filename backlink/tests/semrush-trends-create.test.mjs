@@ -36,7 +36,7 @@ async function run({ delayed = false, controlled = true, reused = false, active 
 const cases = {
   wait: async () => { const r = await run({ delayed: true, controlled: false, reused: false }); assert.equal(r.result.ok, true, 'wait for input'); },
   controlled: async () => { const r = await run({ controlled: true, reused: false }); assert.equal(r.result.ok, true, 'native setter and events enable button'); assert.equal(r.saved, true); },
-  reused: async () => { const r = await run({ controlled: false, reused: true }); assert.equal(r.result.ok, false, 'reject reused lid for sole target'); },
+  reused: async () => { const r = await run({ controlled: false, reused: true }); assert.equal(r.result.ok, true, 'accept reused lid for sole target'); },
   list: async () => { const r = await run({ listVisible: true }); assert.equal(r.clickedList, false, 'do not open list when input exists'); assert.equal(r.result.ok, true); },
   wrong: async () => { for (const active of [['example.com', 'other.com'], ['other.com']]) assert.equal((await run({ active })).result.ok, false, 'reject other or multiple domains'); },
 };
