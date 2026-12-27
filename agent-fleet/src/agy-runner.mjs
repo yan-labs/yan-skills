@@ -141,6 +141,7 @@ if locks:
  env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy','no_proxy') and not re.search(r'KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL',k,re.I)}
  try:
   child=subprocess.Popen(sys.argv[2:],env=env,stdin=subprocess.DEVNULL)
+  if os.environ.get('FLEET_DETACHED_RUN_ID'): os.write(3,str(child.pid).encode())
   rc=child.wait()
   signal.alarm(0)
   sys.exit(128 + got_sig if got_sig is not None else (128 - rc if rc < 0 else rc))
@@ -633,10 +634,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           if (isAgyToolStep(parsed.stepType)) {
             const done = /^(?:DONE|COMPLETED|FAILED|CANCELLED|ERROR)$/i.test(parsed.state);
             if (done) activeTools.delete(parsed.stepIndex);
-            else if (/^(?:ACTIVE|STARTED|RUNNING)$/i.test(parsed.state)) activeTools.add(parsed.stepIndex);
+            else activeTools.add(parsed.stepIndex);
             observeStep(done ? '工具完成' : '工具开始', tool?.parameters?.CommandLine || tool?.name,
               done ? tool?.output ?? tool?.result ?? (parsed.textDelta || undefined) : undefined);
-            process.send?.({ unsafeToResume: activeTools.size > 0, activeTool:activeTools.size > 0 });
+            process.send?.({ unsafeToResume: activeTools.size > 0 });
             if (agent && !handoff && !rotatingSession && !retiringForPark && rotations < AGY_MAX_ROTATIONS &&
                 sessionSteps >= AGY_MAX_SESSION_STEPS && !activeTools.size && activeChild &&
                 /^(?:DONE|COMPLETED|FAILED|CANCELLED)$/i.test(parsed.state)) {
@@ -670,9 +671,11 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       if (triage) delete agyEnv.AGY_ADC_AUTH;
       const outcome = await new Promise(resolveOutcome => {
         const child = spawn('python3', args, {
-          cwd, stdio: [sharedSlot ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+          cwd, stdio: [sharedSlot ? 'pipe' : 'ignore', 'pipe', 'pipe', 'pipe'],
           env: agyEnv,
         });
+        process.send?.({ wrapperPid:child.pid });
+        child.stdio[3].once('data', data => process.send?.({ providerPid:Number(data) }));
         child.stdin?.on('error', () => {}); // A stop can close the wrapper before its admission reply.
         activeChild = child;
         child.stdout.setEncoding('utf8');

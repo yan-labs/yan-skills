@@ -333,7 +333,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       started ? undefined : item.aggregatedOutput ?? item.aggregated_output);
     if (started) tools.set(item.id, item);
     else tools.delete(item.id);
-    process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError), activeTool:tools.size > 0 && !lastFatalError });
+    process.send?.({ unsafeToResume: tools.size > 0 || Boolean(lastFatalError) });
   };
   const sample = at => {
     if (at - lastSample < 15_000) return;

@@ -86,6 +86,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
         record(false);
         phase = 'Grok 进程执行';
         const child = spawn(grokBin, args, { cwd: workdir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        process.send?.({ providerPid:child.pid });
         activeChild = child;
         let buffer = '', stderr = '', parseError = null, ended = false;
         finalText = '';
@@ -97,9 +98,10 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
           if (!event || typeof event !== 'object' || Array.isArray(event)) {
             parseError = 'Grok streaming-json 事件必须是对象'; return;
           }
+          if (event.type === 'tool_call_update' && event.data) observeStep('工具输出');
           if (event.type === 'tool_call') {
             observeStep('工具开始', event.rawInput?.command || event.toolName || event.name);
-            process.send?.({ unsafeToResume:true, activeTool:true });
+            process.send?.({ unsafeToResume:true });
             commandObserver.start(event.toolCallId, event.rawInput?.command);
             metadata.toolCalls = ++toolSequence;
             if (event.toolCallId != null) toolIds.set(event.toolCallId, toolSequence);
@@ -112,7 +114,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
             if (event.type === 'tool_call_update') {
               toolIds.delete(event.toolCallId);
               observeStep('工具完成');
-              process.send?.({ unsafeToResume:toolIds.size > 0, activeTool:toolIds.size > 0 });
+              process.send?.({ unsafeToResume:toolIds.size > 0 });
             }
           }
           if (event.type === 'tool_call' && event.rawInput?.command) timeline({ type: 'tool_call', input: { command: String(event.rawInput.command).trim().split(/\s+/)[0] } });

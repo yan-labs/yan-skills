@@ -2,10 +2,9 @@ import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { pushReceiptCount } from './code-continue.mjs';
-import { createRescue, safeScope, toolActivity } from './rescue.mjs';
+import { createRescue, safeScope } from './rescue.mjs';
 import { artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
-import { appendInbox } from './inbox.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
 import { pendingFor, repliedAskIds } from './requests.mjs';
 import { publishDispatchEvent } from './dispatch-notice.mjs';
@@ -16,7 +15,7 @@ import { indexedRecords } from './status-index.mjs';
 import { finishCleanup, appendResidual } from './auto-clean.mjs';
 import { readProgress, reportProgress, progressLimiter } from './live-progress.mjs';
 import { isCodexModel } from './model-family.mjs';
-import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield, stopJobsForRun } from './yield.mjs';
+import { dispatchSession, watchBinding, watchRequest, readYield, resolveYield, findJobsForRun, stopJobsForRun } from './yield.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -405,8 +404,8 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
   }
   const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
   let unsafeToResume = false, pendingRestart, rescue, originalArgs, note, fingerprint;
-  let removeDesktopSnapshot, sample, activeTool = false;
-  const launchScope = { ...rec };
+  let removeDesktopSnapshot, wrapperPid, providerPid;
+  const localLaunch = safeScope(rec);
   const rescuePaused = () => {
     const pending = readYield(rec.runId);
     return ['parked', 'queued', 'waiting'].includes(queueRecord(rec.runId)?.state) ||
@@ -439,6 +438,28 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
     writeFileSync(path, JSON.stringify(checkpoint) + '\n', { mode:0o600 });
     return path;
   };
+  const permitted = () => !stopping && stillOwnsRun() && !existsSync(stopPath(rec.runId)) &&
+    !unsafeToResume && !rescuePaused() && !unsafeEvidence() && !liveChildren(rec.runId).length &&
+    !findJobsForRun(rec.runId).some(({rec:job}) => !job.finishedAt || job.status === 'running') &&
+    localLaunch && safeScope(rec);
+  const descendants = pid => collectDescendantPids(pid, readPidPpidTable());
+  // Keep watching after worker exit. A provider can still be draining its pipes.
+  const drain = async (pid, tree) => {
+    const gone = () => workerGone(pid) && !tree.some(p => isPidAlive(p.pid));
+    for (let i = 0; i < 90; i++) {
+      if (gone()) return true;
+      if (i === 70 && permitted()) {
+        for (const p of tree) {
+          if (p.command && processCommand(p.pid) === p.command && !descendants(p.pid).length && permitted())
+            try { process.kill(p.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
+        }
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    alert('无法确认旧进程退出');
+    beat();
+    return false;
+  };
   const sampleExternal = () => {
     if (!rescue || stopping || pendingRestart || summary || rec.finishedAt || child.exitCode !== null || child.signalCode) return;
     const at = now(), paused = rescuePaused();
@@ -446,38 +467,26 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
     if (fingerprint !== updated && !paused) rescue.observe({ kind:'产物更新' }, at);
     fingerprint = updated;
     const session = rec.threadId || rec.sessionId;
-    // Probe twice near the deadline. A pending tool alone is not evidence of work.
-    let idleTool = false;
-    if (!paused && unsafeToResume && activeTool && at - rec.rescue.progressAt >= 19 * 60_000) {
-      const cpu = toolActivity(child.pid);
-      if (!sample || cpu !== sample.cpu) sample = { cpu, at };
-      idleTool = at - sample.at >= 50_000;
-    } else sample = undefined;
-    const action = rescue.check(at, { paused, busy:unsafeToResume && !idleTool, safe:safeScope(launchScope) && safeScope(rec),
-      session:!idleTool && session && rec.model !== 'gemini-app:carbon' && !rec.model?.startsWith('grok-cli:') });
+    const action = rescue.check(at, { paused, codex:isCodexModel(rec.model), session });
     rec.genericSupervision = { progressAt:rec.rescue.progressAt, hits:rec.rescue.alert ? ['stalled'] : [] };
-    if (!action) return;
-    if (action === 'wrap') {
-      appendInbox(rec.runId, { type:'say', text:'实际工作已满45分钟，请收口并写五段交接单，满60分钟换会话。' });
-      return;
+    if (!action || !isRecordedProcessAlive(child.pid, rec.childCommand)) return;
+    if (unsafeToResume) {
+      const { tool, activeMs, toolAt } = rec.rescue;
+      return alert(tool ? tool + ' 已运行约' + Math.floor((activeMs-toolAt)/60000) + '分钟' : '执行状态不明');
     }
-    if (!isRecordedProcessAlive(child.pid, rec.childCommand) || existsSync(stopPath(rec.runId))) return;
-    if (action === 'alert') return alert('无法安全重启或已用完自救次数');
-    if (liveChildren(rec.runId).length) return;
-    if (unsafeEvidence() || (action === 'retry' && (rec.toolCalls || readPidRecord(rec.runId)?.toolCalls))) {
-      return alert('有写入、工具调用或停止记录');
-    }
+    if (action === 'alert' || !permitted() || (action === 'retry' && (rec.toolCalls || rec.stderr || readPidRecord(rec.runId)?.toolCalls)))
+      return alert('无法安全重启或已用完自救次数');
+    const pid = child.pid, ids = descendants(pid);
+    if (ids.some(id => id !== wrapperPid && id !== providerPid)) return alert('仍有工具或未知子进程');
+    const tree = [...ids, pid].map(pid => ({ pid, command:processCommand(pid) }));
     const checkpoint = saveCheckpoint(action);
-    const descendants = collectDescendantPids(child.pid, readPidPpidTable())
-      .map(pid => ({ pid, command:processCommand(pid) }));
     if (!beat()) return;
-    pendingRestart = { action, session, checkpoint, descendants, pid:child.pid, work:artifacts(false), idleTool };
-    killGroup(child.pid, 'SIGTERM');
-    killTimer = setTimeout(() => {
-      if (pendingRestart && stillOwnsRun() && (!unsafeToResume || pendingRestart.idleTool) &&
-          safeScope(rec) && !rescuePaused() && isRecordedProcessAlive(child.pid, rec.childCommand))
-        killGroup(child.pid, 'SIGKILL');
-    }, 5000);
+    const work = artifacts(false);
+    if (!tree.every(p => p.command && processCommand(p.pid) === p.command) || !permitted() ||
+        descendants(pid).some(id => !ids.includes(id))) return alert('执行现场已变化');
+    process.kill(-pid, 'SIGTERM');
+    pendingRestart = { action, session, checkpoint, work };
+    pendingRestart.drained = drain(pid, tree).catch(() => { alert('无法核实旧进程'); return false; });
   };
   timer = setInterval(() => {
     if (!stillOwnsRun()) { stop(); return; }
@@ -564,7 +573,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         env: { ...queueChildEnv(), FLEET_RESCUE_NOTE: note || '', ...(rec.triageAuto ? { FLEET_TRIAGE_DISPATCH: '1', FLEET_REROUTE: '0' } : {}), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
-      child.stdout.on('data', chunk => appendFileSync(rec.logPath, chunk));
+      child.stdout.on('data', chunk => { if (!pendingRestart) rescue.observe({kind:'执行者输出'}, now()); appendFileSync(rec.logPath, chunk); });
       rec.stderr = '';
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => { const text = redactEvidence(chunk.toString()); rec.stderr += text; appendFileSync(rec.logPath, text); });
@@ -572,10 +581,9 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       child.on('message', msg => {
         if (child !== worker || rec.finishedAt || !stillOwnsRun()) return;
         if (msg.interruptions) interruptions.update(msg.interruptions);
-        if (typeof msg.unsafeToResume === 'boolean') {
-          unsafeToResume = msg.unsafeToResume;
-          activeTool = !!msg.activeTool;
-        }
+        if (msg.providerPid) providerPid = msg.providerPid;
+        if (msg.wrapperPid) wrapperPid = msg.wrapperPid;
+        if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
         if (msg.executionReady && rec.taskId && child.connected) {
           if (stopping || existsSync(stopPath(rec.runId))) stop();
           else child.send({ executionAdmitted: true });
@@ -595,6 +603,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
             }
           }
         }
+        if (msg.rescueStep?.kind === '工具开始') unsafeToResume = true;
         if (msg.rescueStep) rescue.observe(msg.rescueStep, now());
         if (msg.externalObservation) rescue.observe({ kind:'命令完成', pair:msg.externalObservation.command + msg.externalObservation.output }, now());
         if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
@@ -630,39 +639,22 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       beat();
       if (admitted && !rec.readyAt) acknowledge();
       if (stopping) stop();
+      return true;
     };
     await startTask(rec, startWorker);
-    const workerExit = async () => {
-      const ended = await outcome;
-      // A silent crash can precede the first heartbeat. Never retry a reported failure.
-      if (!pendingRestart && !stopping && !summary && !rec.stderr && !rec.failureSignal &&
-          (ended.code || ended.signal) && !rec.rescue.attempts.length &&
-          rec.rescue.step === '等待首次输出' && !rec.toolCalls && !unsafeToResume &&
-          stillOwnsRun() && !existsSync(stopPath(rec.runId)) && !rescuePaused() &&
-          !readPidRecord(rec.runId)?.toolCalls && artifacts() === fingerprint && !unsafeEvidence() &&
-          !liveChildren(rec.runId).length) {
-        rec.rescue.reason = '启动即退出';
-        if (safeScope(launchScope) && safeScope(rec)) {
-          pendingRestart = { action:'retry', checkpoint:saveCheckpoint('retry'), pid:child.pid, descendants:[] };
-        } else alert('无法安全重启');
-      }
-      return ended;
-    };
-    let ended = await workerExit();
+    let ended = await outcome;
     while (!stopping && !existsSync(stopPath(rec.runId)) &&
            (pendingRestart || summary?.externalSignal || (!summary && interruptedExit(ended)))) {
       if (pendingRestart) {
-        clearTimeout(killTimer);
-        killTimer = undefined;
-        const { action, session, checkpoint, pid, descendants } = pendingRestart;
+        const { action, session, checkpoint, drained } = pendingRestart;
+        const gone = await drained;
         if (!stillOwnsRun()) return;
         if (summary?.ok || summary?.verdict === 'ok') break;
         const old = readPidRecord(rec.runId);
         // A runner writes its own SIGTERM diagnostic into the result file on shutdown.
         const changed = rec.failureSignal?.code === 'stopped'
           ? artifacts(false) !== pendingRestart.work : artifacts() !== fingerprint;
-        if (!workerGone(pid) || isRecordedProcessAlive(old?.codexPid, old?.codexCommand) || descendants.some(p => isRecordedProcessAlive(p.pid, p.command)) ||
-            (unsafeToResume && !pendingRestart.idleTool) || rescuePaused() || !safeScope(rec) || unsafeEvidence() ||
+        if (!gone || !permitted() || isRecordedProcessAlive(old?.codexPid, old?.codexCommand) ||
             (action === 'retry' && (rec.rescue.step !== '等待首次输出' || rec.toolCalls || changed))) {
           alert('退出时无法确认安全停点');
           break;
@@ -685,11 +677,13 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
         appendFileSync(rec.logPath, '[agent-fleet] ' + rec.rescue.reason + ' ' + action + '\n');
         fingerprint = artifacts();
         rescue.restart(now(), action === 'fresh');
-        pendingRestart = summary = output = sample = undefined;
-        activeTool = unsafeToResume = false;
+        summary = output = wrapperPid = providerPid = undefined;
+        unsafeToResume = false;
         delete rec.failureSignal;
-        await startTask(rec, startWorker);
-        ended = await workerExit();
+        const launched = await startTask(rec, () => permitted() && startWorker());
+        if (!launched) { alert('重启前授权或现场已变化'); break; }
+        pendingRestart = undefined;
+        ended = await outcome;
         continue;
       }
       const pid = readPidRecord(rec.runId);
@@ -728,7 +722,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       delete rec.failureSignal;
       rescue.restart(now(), false);
       await startTask(rec, startWorker);
-      ended = await workerExit();
+      ended = await outcome;
     }
     if (!stillOwnsRun()) return;
     const { code, signal } = ended;
@@ -754,7 +748,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       rec.failureSignal = null;
     }
     rec.exitCode = rec.verdict === 'ok' ? 0 : 1;
-    const blocked = rec.yield?.type === 'blocked' || rec.brief?.continueStop?.startsWith('受阻：');
+    const blocked = !!(pendingRestart && rec.rescue.alert) || rec.yield?.type === 'blocked' || rec.brief?.continueStop?.startsWith('受阻：');
     rec.status = stopping ? 'stopped' : blocked ? 'blocked' : rec.verdict === 'ok' ? 'done' : 'failed';
     if (stopping || (!blocked && rec.verdict === 'ok' && rec.pending === 'none')) forceStop();
   } catch (err) {
@@ -795,7 +789,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       console.error('[agent-fleet] 终态 park 收口失败：' + redactEvidence(error.message));
     }
     try {
-      const stoppedJobs = await stopJobsForRun(rec.runId, { reason: `parent-${rec.status}` });
+      const stoppedJobs = pendingRestart ? [] : await stopJobsForRun(rec.runId, { reason: `parent-${rec.status}` });
       if (stoppedJobs.length) {
         const okIds = stoppedJobs.filter(j => j.exited).map(j => j.jobId);
         const stuckIds = stoppedJobs.filter(j => !j.exited).map(j => j.jobId);

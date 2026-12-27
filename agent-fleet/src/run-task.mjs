@@ -623,6 +623,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       if (Array.isArray(message.message?.content)) {
         for (const block of message.message.content) {
           if (block.type === 'tool_use') {
+            if (subscriptionSeat && ['Agent','Task'].includes(block.name) && !message.parent_tool_use_id) continue;
             activeTools.add(block.id);
             observeStep('工具开始', block.input?.command || block.name);
           }
@@ -632,9 +633,9 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         }
       }
       const unsafe = explicitRefusal || Boolean(message.error) || activeTools.size > 0;
-      if (unsafe !== unsafeToResume || explicitRefusal || message.error) {
+      if (unsafe !== unsafeToResume) {
         unsafeToResume = unsafe;
-        if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send({ unsafeToResume, activeTool:activeTools.size > 0 && !explicitRefusal && !message.error });
+        if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send({ unsafeToResume });
       }
       commandObserver.sdk(message);
       toolCalls += logSdkMessage(log, message);
