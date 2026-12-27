@@ -1,3 +1,4 @@
+import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
@@ -1183,7 +1184,7 @@ export async function waitUntilUnansweredOrTerminal(spec, { cwd, timeout } = {})
   }
 }
 
-export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false } = {}) {
+export async function waitDetached(spec, { cwd, timeout, originalOutput = false, quiet = false, alertOnHealth = false, anchor } = {}) {
   const resume = await releaseParentSlot();
   const wakeSet = createFileWakeSet();
   try {
@@ -1294,6 +1295,7 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
         const entries = Array.isArray(brief) ? brief : [brief];
         process.stdout.write(`终态摘要：${entries.map(b => `${b.model || rec.model || 'fleet'} ${b.verdict}`).join('；')}\n`);
       }
+      if (alertOnHealth) notifySchedule([rec], anchor);
       return (Array.isArray(brief) ? brief.every(b => b.verdict === 'ok') : brief.verdict === 'ok') ? 0 : rec.exitCode || 1;
     }
     if (timeout !== undefined && Date.now() - started >= Number(timeout) * 1000) throw new Error(`等待 ${id} 超时；任务继续运行。`);
