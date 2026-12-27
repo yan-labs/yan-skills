@@ -219,6 +219,17 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       long: durationMs !== null && durationMs >= LONG_MS, watchSeat: run.watchSeat || first.watchSeat || null,
     });
   }
+  if (alerts && owner) {
+    const plans = json(join(homedir(), '.agent-fleet', 'flow', 'plans.json'));
+    for (const group of Object.values(plans?.lines || {})) {
+      if (group.owner !== owner) continue;
+      for (const task of Object.values(group.tasks)) {
+        for (const [id, summary] of Object.entries(task.notices || {})) {
+          alerts.set('flow:' + id, { event: 'flow', id, runId: id, owner, line: task.line, name: task.plan.name, summary: clean(summary) });
+        }
+      }
+    }
+  }
   if (projects?.size) addProjectAlerts(alerts, projects, triage.project_notices);
   return rows;
 }

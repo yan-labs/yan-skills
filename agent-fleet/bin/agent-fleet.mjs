@@ -1284,6 +1284,10 @@ async function main() {
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
           console.log(JSON.stringify(event));
           for (const item of event.events) {
+            if (item.event === 'flow') {
+              process.stderr.write(item.summary + '\n');
+              continue;
+            }
             if (item.event === 'alert') {
               process.stderr.write(`项目告警：${item.summary}\n`);
               continue;

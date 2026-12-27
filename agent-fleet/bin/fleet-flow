@@ -17,6 +17,7 @@ import uuid
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN.parent / 'src'))
 import routing
+import mini
 
 ROOT = Path.home() / '.agent-fleet'
 RUNS = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', ROOT / 'runs'))
@@ -24,7 +25,7 @@ STORE = ROOT / 'flow'
 STATE = STORE / 'plans.json'
 EVENTS = BIN.parent / 'src/flow-events.mjs'
 PHASES = ['执行', '首轮复核', '返修', '二轮复核']
-SENSITIVE = re.compile(r'生产写|发布|上线|部署|删除|付款|付费|推送|对外|发消息|发邮件|deploy|publish|delete|payment|send|push', re.I)
+SENSITIVE = re.compile(r'生产写|写入生产|发布|发版|上线|部署|删除|删掉|清空|付款|付费|支付|充值|推送|对外|发消息|发邮件|发送|deploy|publish|delete|payment|send|push', re.I)
 ACTIONS = {'review': '只读', 'local': '改代码', 'local-commit': '改代码/本地提交',
            'deploy-prod': '部署', 'deploy-test': '部署', 'paid': '付费'}
 
@@ -73,6 +74,26 @@ def validate(item):
     return {**item, 'writes': paths(item.get('writes', []))}
 
 
+def action(p):
+    value = p.get('action') or p.get('actions') or ACTIONS.get(p.get('auth'), '')
+    return ' / '.join(value) if isinstance(value, list) else value
+
+
+def intent(p):
+    act, goal = action(p), p['goal']
+    if p.get('auth') == 'local-commit':
+        # The canonical action vocabulary shortens a branch push to 推送.
+        act = re.sub(r'(?i)(^|/|、|，|,)\s*(推送|push)\s*(?=/|、|，|,|$)', r'\1', act)
+        goal, act = (re.sub(r'推送(?:到|至)?功能分支|push (?:to )?feature branch', '', x, flags=re.I)
+                     for x in (goal, act))
+    return goal + ' ' + act
+
+
+def sensitive(p):
+    return bool(p.get('target') or p.get('auth') in ('paid', 'deploy-test', 'deploy-prod')
+                or SENSITIVE.search(intent(p)))
+
+
 def gate(p):
     auth = p.get('auth')
     if p.get('authorized') is not True or auth not in ACTIONS:
@@ -81,22 +102,22 @@ def gate(p):
         return '等写入范围'
     if auth.startswith('deploy') and not p.get('target'):
         return '等部署目标'
-    text = p['goal'] + p.get('body', '')
-    if re.search('部署|上线|发布|deploy|publish', p['goal'], re.I) and not auth.startswith('deploy'):
+    text = intent(p)
+    if (p.get('target') or re.search('部署|上线|发布|发版|deploy|publish', text, re.I)) and not auth.startswith('deploy'):
         return '等部署授权'
-    if re.search('付费|付款|payment', p['goal'], re.I) and auth != 'paid':
+    if re.search('付费|付款|支付|充值|payment', text, re.I) and auth != 'paid':
         return '等付费授权'
-    if auth in ('paid', 'deploy-test', 'deploy-prod') or SENSITIVE.search(text):
+    if sensitive(p):
         if p.get('approval') != p['goal'] or not p.get('approval'):
             return '等逐项授权'
     return ''
 
 
 def needs_review(p):
-    risk, _ = routing.risk_of({'auth': [p['auth']]}, p['goal'] + p.get('body', ''))
+    risk, _ = routing.risk_of({'auth': [p['auth']]}, intent(p))
     if p['auth'] == 'review':
         return False
-    return risk == 'high' or p.get('exempt') not in ('文案', '简单配置', '有测试的单点修复')
+    return sensitive(p) or risk == 'high' or p.get('exempt') not in ('文案', '简单配置', '有测试的单点修复')
 
 
 def command(t):
@@ -110,7 +131,7 @@ def command(t):
         return args + ['--stage', 'review', '--for', maker, '--review', '--auth', 'review',
                        '--action', '只读', '--goal', '只读核验交付与证据，结论首行写可放行或不可放行。' +
                        ('仅核首轮问题与返修差异。' if phase == 3 else '')], p.get('reviewBody', '')
-    args += ['--auth', p['auth'], '--action', ACTIONS[p['auth']]]
+    args += ['--auth', p['auth'], '--action', action(p)]
     if p['writes']:
         args += ['--write', *p['writes']]
     if p.get('target'):
@@ -123,8 +144,8 @@ def command(t):
 def notify(t, message, send=True):
     summary = f"{t['line']}｜{t['plan']['goal']}｜{message}"
     print(summary, flush=True)
-    if os.getenv('FLEET_OWNER') and send:
-        subprocess.run(['node', EVENTS, 'notify', os.environ['FLEET_OWNER']], input=summary, text=True)
+    if send:
+        t.setdefault('notices', {})[uuid.uuid4().hex] = summary
 
 
 def advance(t, run, now):
@@ -148,7 +169,7 @@ def advance(t, run, now):
         if verdict == '不可放行':
             if phase == 3:
                 return '两轮未过，交主对话换最简方案'
-            if t['plan']['auth'] not in ('local', 'local-commit') or t['plan'].get('approval'):
+            if t['plan']['auth'] not in ('local', 'local-commit') or sensitive(t['plan']):
                 return '原授权不含再次执行外部动作，请裁定返修'
             t['feedback'] = report
         elif verdict == '可放行':
@@ -210,10 +231,11 @@ def reminders(db, t, row, now, timers):
         exact = rule.get('question') == ask['text'] and rule.get('answer')
         answer = rule['answer'] if exact else '先做已授权且不依赖答复的部分'
         t.setdefault('reminded', []).append(key)
+        automatic = (exact and rule.get('reversible') is True and t['phase'] == 0 and
+                     ask.get('kind') == 'decision' and not SENSITIVE.search(answer + ask['text']))
+        notify(t, f'{rid} 提问 {key}，等答复超过十分钟，建议' + answer, not automatic)
         save(db)
-        notify(t, '等答复超过十分钟，建议' + answer)
-        if (exact and rule.get('reversible') is True and t['phase'] == 0 and
-                ask.get('kind') == 'decision' and not SENSITIVE.search(answer + ask['text'])):
+        if automatic:
             if subprocess.call([BIN / 'fleet', 'say', rid, answer, '--ask', key], stdout=subprocess.DEVNULL):
                 notify(t, '答复未送达，请核对')
 
@@ -260,6 +282,12 @@ def tick(db, line, view=None):
                 if t.get('stop'):
                     continue
                 if label == line:
+                    deadline = t.get('launched', t['since']) + 120
+                    if not view and now >= deadline:
+                        t['stop'] = '派单两分钟仍缺回执，请核对'
+                        notify(t, t['stop'])
+                    else:
+                        timers.append(deadline)
                     slots -= 1
             busy[t['ticket']] = t['plan']['writes']
             if row and label == line and view:
@@ -276,6 +304,19 @@ def tick(db, line, view=None):
                         listing.append((start, t, '已派，排队等机器'))
             if row and label == line and not view:
                 reminders(db, t, row, now, timers)
+    if not view:
+        # A root and all its descendants form one job, including parallel leaves.
+        jobs = {}
+        for t in tasks.values():
+            root = t
+            while root['plan'].get('after') in tasks:
+                root = tasks[root['plan']['after']]
+            jobs.setdefault(root['plan']['name'], []).append(t)
+        for name, members in jobs.items():
+            root = tasks[name]
+            if all(t.get('done') for t in members) and root.get('completed') != len(members):
+                root['completed'] = len(members)
+                notify(root, '全部完成')
     waiting = [t for t in tasks.values() if not (t.get('done') or t.get('ticket'))]
     unlocks = {}
     for child in waiting:
@@ -316,14 +357,18 @@ def tick(db, line, view=None):
                     t['warned'] = True
             continue
         t['ticket'] = 'task-flow-' + uuid.uuid4().hex
+        t['launched'] = now
         save(db)  # Never replay an ambiguous launch, including after a crash.
         args, body = command(t)
-        result = subprocess.run(args + (['--body', '-'] if body else []), input=body, text=True,
-                                stdout=subprocess.DEVNULL, env={**os.environ, 'FLEET_OWNER': 'auto'})
-        if result.returncode:
-            t['stop'] = '派单回执异常，核对后再处理'
+        try:
+            subprocess.run(args + (['--body', '-'] if body else []), input=body, text=True,
+                           stdout=subprocess.DEVNULL, env={**os.environ, 'FLEET_OWNER': 'auto'}, check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            cause = f'退出码 {error.returncode}' if isinstance(error, subprocess.CalledProcessError) else error.strerror
+            t['stop'] = f'派单回执异常（{cause}），核对后再处理'
             notify(t, t['stop'])
             continue
+        timers.append(t['launched'] + 120)
         busy[t['ticket']] = p['writes']
         slots -= 1
     for start, task, reason in sorted(listing, key=lambda item: item[0]):
@@ -334,6 +379,13 @@ def tick(db, line, view=None):
 def update(db, args):
     group = db['lines'].setdefault(args.line, {'slots': 0, 'tasks': {}})
     tasks = group['tasks']
+    if args.cmd in ('load', 'transfer'):
+        owner = args.owner or mini.dispatch_owner()
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner) or owner in ('auto', 'unknown'):
+            raise ValueError('请用 --owner 指定归属会话')
+        if args.cmd == 'load' and group.get('owner', owner) != owner:
+            raise ValueError('请先用 transfer 移交业务线')
+        group['owner'] = owner
     if args.cmd in ('on', 'off'):
         group['slots'] = args.slots if args.cmd == 'on' else 0
     elif args.cmd == 'priority':
@@ -393,18 +445,29 @@ def transact(args):
         db = read(STATE, {'lines': {}})
         if args.cmd not in ('watch', 'tick', 'list', 'patrol'):
             return update(db, args)
-        group = db['lines'].get(args.line)
-        if group and (view or group['slots'] > 0):
-            before = json.dumps(db) if not view else None
-            due = tick(db, args.line, args.cmd if view else None)
-            if not view and json.dumps(db) != before:
-                save(db)
-            return due
+        deadlines = []
+        for line, group in db['lines'].items():
+            if args.line is not None and args.line != line:
+                continue
+            if view or group['slots'] > 0:
+                before = json.dumps(group) if not view else None
+                due = tick(db, line, args.cmd if view else None)
+                if not view and json.dumps(group) != before:
+                    save(db)
+                if due is not None:
+                    deadlines.append(due)
+        return min(deadlines, default=None)
 
 
 def watch(args):
     STORE.mkdir(exist_ok=True, parents=True)
     RUNS.mkdir(exist_ok=True, parents=True)
+    if args.line is None:
+        singleton = (STORE / 'service.lock').open('a')
+        try:
+            fcntl.flock(singleton, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
     proc = subprocess.Popen(['node', EVENTS, STORE, RUNS], stdout=subprocess.PIPE, stdin=subprocess.PIPE)
     try:
         while True:
@@ -421,13 +484,16 @@ def watch(args):
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(usage='%(prog)s serve | %(prog)s LINE COMMAND ...')
     parser.add_argument('line')
     sub = parser.add_subparsers(dest='cmd', required=True)
     for cmd in ('watch', 'tick', 'off', 'list', 'patrol'):
         sub.add_parser(cmd)
     sub.add_parser('on').add_argument('--slots', type=int, default=1)
-    sub.add_parser('load').add_argument('file')
+    load = sub.add_parser('load')
+    load.add_argument('file')
+    load.add_argument('--owner')
+    sub.add_parser('transfer').add_argument('owner')
     priority = sub.add_parser('priority')
     priority.add_argument('name')
     priority.add_argument('priority', choices=['urgent', 'last', 'normal'])
@@ -436,7 +502,7 @@ def main():
     add.add_argument('--source', required=True)
     add.add_argument('--name')
     add.add_argument('--authorized', action='store_true')
-    args = parser.parse_args()
+    args = argparse.Namespace(line=None, cmd='watch') if sys.argv[1:] == ['serve'] else parser.parse_args()
     if args.cmd not in ('add', 'list', 'patrol') and any(os.getenv(k) for k in
             ('FLEET_DETACHED_RUN_ID', 'FLEET_SLOT_RUN_ID', 'FLEET_PARENT_RUN_ID')):
         parser.error('执行者只可登记发现或查询，派单配置由主对话维护')

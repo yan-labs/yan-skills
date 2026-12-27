@@ -3,6 +3,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import plistlib
 import select
 import shutil
 import subprocess
@@ -52,7 +53,7 @@ class Flow(unittest.TestCase):
         self.home = Path(temp.name)
         self.runs = self.home / '.agent-fleet/runs'
         self.runs.mkdir(parents=True)
-        self.env = dict(HOME=temp.name, PATH=os.environ['PATH'], TMPDIR=temp.name, FLEET_MACHINE='mini',
+        self.env = dict(HOME=temp.name, PATH=os.environ['PATH'], TMPDIR=temp.name, FLEET_MACHINE='mini', FLEET_OWNER='operator',
                         PYTHONDONTWRITEBYTECODE='1', AGENT_FLEET_RUNS_DIR=str(self.runs))
         (self.home / 'src').symlink_to(ROOT / 'src')
         (self.home / 'bin').mkdir()
@@ -82,7 +83,9 @@ class Flow(unittest.TestCase):
         return [c[0] for c in self.calls()]
 
     def chain(self):
-        self.load(self.item('maker'), self.item('next', after='maker', exempt='简单配置'))
+        self.load(self.item('maker', auth='local-commit', approval='maker', body='不发布、不部署，推送功能分支',
+                            action='改代码、本地提交、推送功能分支并开 PR'),
+                  self.item('next', after='maker', body='不发布、不部署，推送功能分支', exempt='简单配置'))
         self.go('on')
 
     def test_chain(self):
@@ -104,11 +107,108 @@ class Flow(unittest.TestCase):
         self.assertIn('maker-fix', calls[3][2])
         print('交接秒数', [round(b[1]-a[1],3) for a,b in zip(calls,calls[1:])], '调度提醒', len(out.splitlines()))
 
+    def wait_owner(self, owner='operator', timeout='50ms'):
+        result = subprocess.run([ROOT/'bin/fleet', 'wait', '--owner', owner, '--follow', '--timeout', timeout],
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertTrue(result.stdout, result.stderr)
+        return json.loads(result.stdout)['events']
+
+    def test_owner(self):
+        self.chain()
+        for _ in range(5):
+            self.go('tick')
+        self.assertEqual(self.names(), ['maker','maker-check1','maker-fix','maker-check2','next'])
+        self.assertEqual(self.wait_owner(), [])
+        self.go('transfer', 'second')
+        with subprocess.Popen([ROOT/'bin/fleet', 'wait', '--owner', 'second', '--follow', '--timeout', '8s'],
+                              env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as listener:
+            self.assertTrue(select.select([listener.stderr], [], [], 5)[0])
+            self.assertIn('正在监听', listener.stderr.readline())
+            self.go('tick')
+            out, err = listener.communicate(timeout=10)
+            self.assertEqual(listener.returncode, 0, err)
+        self.assertEqual(self.wait_owner(), [])
+        events = json.loads(out)['events']
+        self.assertEqual(len(events), 1)
+        self.assertIn('全部完成', events[0]['summary'])
+        self.assertEqual(self.wait_owner('second'), [])
+        self.go('transfer', 'operator')
+        self.assertEqual(self.wait_owner(), [])
+
+    def test_sensitive(self):
+        self.load(self.item('live', goal='上线新版本'), self.item('pay', action='付款'),
+                  self.item('remove', action='删除记录'), self.item('send', goal='对外发消息'),
+                  self.item('target', target='prod'), self.item('release', action='部署'))
+        self.go('on')
+        self.go('tick')
+        self.assertEqual(self.names(), [])
+        self.assertEqual(len(self.wait_owner()), 6)
+        self.go('tick')
+        self.assertEqual(self.wait_owner(), [])
+
+    def test_launch_error(self):
+        self.load(self.item('fail'))
+        self.go('on')
+        self.cli.with_name('fleet-go').unlink()
+        self.go('tick')
+        self.go('tick')
+        self.assertIn('派单回执异常', self.wait_owner()[0]['summary'])
+        self.assertEqual(self.wait_owner(), [])
+
+    def test_service_restart(self):
+        self.env.update(HOLD='1', END='first,second')
+        self.load(self.item('first', exempt='文案'))
+        self.go('on')
+        service = plistlib.loads((ROOT/'launchd/dev.agent-fleet.flow.plist').read_bytes())
+        self.assertTrue(service['KeepAlive'] and service['RunAtLoad'])
+        executable, *service_args = service['ProgramArguments']
+        self.assertEqual(Path(executable).name, self.cli.name)
+
+        def start():
+            proc = subprocess.Popen([self.cli, *service_args], env=self.env, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.addCleanup(proc.communicate, timeout=5)
+            self.addCleanup(proc.terminate)
+            return proc
+
+        def dispatched(proc):
+            self.assertTrue(select.select([proc.stderr], [], [], 6)[0])
+            msg = proc.stderr.readline()
+            if msg != b'end\n':
+                self.fail(msg)
+
+        proc = start()
+        dispatched(proc)
+        self.assertEqual(start().wait(timeout=4), 0)
+        proc.kill()
+        proc.wait(timeout=4)
+        path = self.runs/'first.json'
+        path.write_text(json.dumps({**json.loads(path.read_text()), 'status':'done'}))
+        batch = self.home/'batch'
+        batch.write_text(json.dumps([self.item('second')]))
+        for args in (['load', batch], ['on']):
+            subprocess.check_call([self.cli, 'other', *args], env=self.env)
+        dispatched(start())
+        self.assertEqual(self.names(), ['first','second'])
+        events = self.wait_owner()
+        self.assertEqual(len(events), 1)
+        self.assertIn('first｜全部完成', events[0]['summary'])
+
+    def test_unread_transfer(self):
+        self.load(self.item('live', goal='上线新版本'))
+        self.go('on')
+        self.go('tick')
+        self.go('transfer', 'new-owner')
+        self.assertEqual(self.wait_owner(), [])
+        self.assertIn('等部署授权', self.wait_owner('new-owner')[0]['summary'])
+        self.assertEqual(self.wait_owner('new-owner'), [])
+
     def test_stop(self):
         self.env['TWICE'] = '1'
         self.chain()
         notices = ''.join(self.go('tick') for _ in range(7))
         self.assertEqual(notices.count('两轮未过'), 1)
+        self.assertIn('两轮未过', self.wait_owner()[0]['summary'])
         self.assertEqual(self.names(), ['maker','maker-check1','maker-fix','maker-check2'])
 
     def test_gates(self):
@@ -158,6 +258,11 @@ class Flow(unittest.TestCase):
                    at='2020-01-01T00:00:00Z')
         (self.runs/'question.asks').write_text(json.dumps(ask))
         self.assertIn('建议先处理文案', self.go('tick'))
+        self.assertEqual(self.wait_owner(), [])
+        ask.update(id='ask2', text='需要裁定', kind='challenge')
+        (self.runs/'question.asks').write_text(json.dumps(ask))
+        self.go('tick')
+        self.assertIn('ask2', self.wait_owner()[0]['summary'])
         self.assertEqual(self.go('tick'), '')
         self.assertEqual((self.home/'replies').read_text(), 'say question 先处理文案 --ask ask1\n')
 
