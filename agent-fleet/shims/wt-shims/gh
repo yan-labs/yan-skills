@@ -1,0 +1,56 @@
+#!/bin/sh
+SELF_DIR="${0%/*}"
+find_system_real() {
+  for fb in "/opt/homebrew/bin/$1" "/usr/local/bin/$1" "/usr/bin/$1" "/bin/$1"; do
+    if [ -x "$fb" ] && [ ! -d "$fb" ]; then
+      printf '%s' "$fb"
+      return 0
+    fi
+  done
+  return 1
+}
+if [ "${WT_SHIM_REENTER_GH:-0}" = "1" ]; then
+  SYS_REAL="$(find_system_real gh)" || { echo "gh: command not found" >&2; exit 127; }
+  exec "$SYS_REAL" "$@"
+fi
+find_real() {
+  set -f
+  old_ifs="$IFS"; IFS=:
+  has_self=0
+  for d in $PATH; do
+    case "$d" in
+      "$SELF_DIR"|"$SELF_DIR/"|*/wt-shims|*/wt-shims/) has_self=1; break ;;
+    esac
+  done
+  seen_self=0
+  for d in $PATH; do
+    case "$d" in
+      "$SELF_DIR"|"$SELF_DIR/"|*/wt-shims|*/wt-shims/) seen_self=1; continue ;;
+      ""|*/wt-shims/*|*/agent-fleet*/shims|*/agent-fleet*/shims/*) continue ;;
+    esac
+    if [ "$has_self" -eq 1 ] && [ "$seen_self" -eq 0 ]; then
+      continue
+    fi
+    if [ -x "$d/$1" ] && [ ! -d "$d/$1" ]; then
+      IFS="$old_ifs"; set +f; printf '%s' "$d/$1"; return 0
+    fi
+  done
+  IFS="$old_ifs"; set +f
+  find_system_real "$1"
+}
+REAL="$(find_real gh)" || { echo "gh: command not found" >&2; exit 127; }
+if [ "${WT_GUARD_BYPASS:-0}" != "1" ] && [ "${1:-}" = "pr" ] && { [ "${2:-}" = "merge" ] || [ "${2:-}" = "close" ]; }; then
+  META="$(WT_GUARD_BYPASS=1 WT_SHIM_REENTER_GH=1 /usr/bin/python3 -B /Users/yan/bin/wt-guard.py pre-pr-close -- "$@" 2>/dev/null || true)"
+  WT_SHIM_REENTER_GH=1 "$REAL" "$@"
+  rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$META" ]; then
+    SLUG="$(printf '%s' "$META" | cut -f1)"
+    BRANCH="$(printf '%s' "$META" | cut -f2)"
+    if [ -n "$SLUG" ] && [ -n "$BRANCH" ]; then
+      WT_GUARD_BYPASS=1 WT_SHIM_REENTER_GH=1 /usr/bin/python3 -B /Users/yan/bin/wt-guard.py on-pr-closed "$SLUG" "$BRANCH" --caller-cwd "$PWD" || true
+    fi
+  fi
+  exit "$rc"
+fi
+export WT_SHIM_REENTER_GH=1
+exec "$REAL" "$@"
