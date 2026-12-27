@@ -428,7 +428,7 @@ print(json.dumps({'missing':missing,'ready':ready,'tools':tools,'timed_out':time
     inputs = list(dict.fromkeys(p.strip() for part in split_paths([*paths, *declared])
                                 for p in expand_braces(part) if is_input(p)))
     try:
-        text = Path(meta['brief']).read_text() if meta.get('brief') and Path(meta['brief']).is_file() else ''
+        text = meta.get('pending_brief') or (Path(meta['brief']).read_text() if meta.get('brief') and Path(meta['brief']).is_file() else '')
     except OSError:
         text = ''
     payload = {'paths': [remote_path(expand_path(p)) for p in inputs], 'kind': probe_kind(meta), 'bin': REMOTE_BIN, 'home': REMOTE_HOME, 'commands': required_commands(text)}
@@ -476,12 +476,51 @@ class QueueRejected(ValueError):
     pass
 
 
-def launch(meta, argv):
-    files = {remote_path(meta['brief']): rewrite_brief(Path(meta['brief']).read_text())}
-    if meta.get('questions'):
+WRITE_FILES = '''
+if (pathlib.Path(os.environ.get('FLEET_WATCH_DIR') or pathlib.Path.home()/'.agent-fleet/watch')/'standby.json').is_file():
+ guard=remote_fleet(p['args'][0]).parent.parent/'src/standby-worker.mjs'
+ project=canonical(p['project'] or '')
+ result=subprocess.run(['node',str(guard),'write',project,p.get('name','')],
+   input=json.dumps(dict(files=p['files'],history=p.get('history'))),text=True,env={**os.environ,**p['codex_env']})
+ if result.returncode: sys.exit(result.returncode)
+else:
+ if p.get('history'):
+  with open(p['history'][0],'a') as f: f.write(p['history'][1])
+ for name,text in p['files'].items():
+  f=pathlib.Path(name); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(text)
+'''
+
+
+def write_revision(project, files, history, remote, watch):
+    if remote:
+        script = PATH_FIX + REMOTE_FLEET + '''import base64,json,os,pathlib,subprocess,sys
+p=json.loads(base64.b64decode(sys.argv[1]))
+''' + CANONICAL_SCRIPT + '''
+p['files']={canonical(k):canonical(v) for k,v in p['files'].items()}
+if p['history']: p['history']=list(map(canonical,p['history']))
+''' + WRITE_FILES
+        res = call(script, dict(home=REMOTE_HOME, args=[REMOTE_BIN], project=remote_path(project or ''),
+            files={remote_path(k): rewrite_brief(v) for k,v in files.items()},
+            history=[remote_path(history[0]), rewrite_brief(history[1])] if history else None,
+            codex_env={'FLEET_EPOCH': os.getenv('FLEET_EPOCH','')}))
+        if res.returncode: raise ValueError('Mini 修订失败。' + res.stderr[-500:])
+    elif (watch / 'standby.json').is_file():
+        res = subprocess.run(['node', str(Path(__file__).with_name('standby-worker.mjs')), 'write', project or ''],
+                             input=json.dumps(dict(files=files, history=history)), text=True)
+        if res.returncode: raise ValueError('修订未通过指挥权检查。')
+        return
+    if history:
+        with open(history[0], 'a') as f: f.write(history[1])
+    for name, text in files.items(): Path(name).write_text(text)
+
+
+def launch(meta, argv, pending=None):
+    brief = pending[meta['brief']] if pending else Path(meta['brief']).read_text()
+    files = {remote_path(k): rewrite_brief(v) for k,v in (pending or {meta['brief']: brief}).items()}
+    if meta.get('questions') and remote_path(meta['questions']) not in files:
         files[remote_path(meta['questions'])] = Path(meta['questions']).read_text()
     metadata = Path(meta['brief']).with_suffix('.json')
-    if metadata.exists():
+    if not pending and metadata.exists():
         files[remote_path(str(metadata))] = rewrite_brief(metadata.read_text())
     args = list(argv)
     for i, value in enumerate(args):
@@ -489,9 +528,10 @@ def launch(meta, argv):
             args[i] = remote_path(expand_path(value))
     args[0] = REMOTE_BIN
     args.append('--no-wait')
-    match = re.search(r'^\s*仓库\s*[:：]\s*(/[^\s`]+)', Path(meta['brief']).read_text(), re.M)
+    match = re.search(r'^\s*仓库\s*[:：]\s*(/[^\s`]+)', brief, re.M)
     repo = remote_path(match.group(1)) if match else ''
     payload = {'files': files, 'args': args, 'cwd': remote_path(os.getcwd()), 'repo': repo, 'report': remote_path(meta['report']), 'home': REMOTE_HOME, 'temporary_cwd': meta.get('temporary_cwd', False)}
+    payload['project'] = remote_path(meta.get('project') or '')
     payload['name'] = meta['name']
     payload['attempt'] = meta.get('attemptId') or ''
     payload['task_id'] = meta.get('task_id') or ''
@@ -520,12 +560,6 @@ if not pathlib.Path(p['cwd']).is_dir():
  print('Mini 工作目录不存在，改用：' + p['cwd'], flush=True)
 p['files']={canonical(k):canonical(v) for k,v in p['files'].items()}
 p['args'][0]=str(remote_fleet(p['args'][0]))
-if (pathlib.Path.home()/'.agent-fleet/watch/standby.json').is_file():
- for name,text in p['files'].items():
-  if name.endswith('.brief.json') and (project:=json.loads(text).get('project')):
-   guard=pathlib.Path(p['args'][0]).parent.parent/'src/standby-worker.mjs'
-   result=subprocess.run(['node',str(guard),'check',project,p['name']],env={**os.environ,**p['codex_env']})
-   if result.returncode: sys.exit(result.returncode)
 transfer_lock=pathlib.Path(next(iter(p['files']))).parent/'.dispatch.lock'
 transfer_lock.parent.mkdir(parents=True,exist_ok=True)
 lock=transfer_lock.open('a')
@@ -537,8 +571,7 @@ if any(pathlib.Path(name).exists() for name in p['files']):
   brief=row.get('briefPath')
   if row.get('name')==p['name'] or (brief and str(pathlib.Path(brief).resolve()) in p['files']):
    sys.exit('[fleet-queue-rejected] 任务名或 brief 与 Mini 运行中任务冲突。')
-for name,text in p['files'].items():
- f=pathlib.Path(name); f.parent.mkdir(parents=True,exist_ok=True); f.write_text(text)
+''' + WRITE_FILES + '''
 pathlib.Path(p['report']).parent.mkdir(parents=True,exist_ok=True)
 r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,**p['codex_env'],'FLEET_MACHINE':'mini','FLEET_STRICT':p['strict'],'FLEET_SEAT':p['seat'],'FLEET_LINE':p['line'],'FLEET_DISPATCH_SESSION':p['session'],'FLEET_OWNER':p['owner'],'FLEET_PARENT_RUN_ID':p['parent'],'FLEET_DISPATCH_ATTEMPT':p['attempt'],'FLEET_DISPATCH_TASK':p['task_id'],**({'FLEET_EXPLICIT_ROUTE':p['explicit_route']} if p.get('explicit_route') else {}),**({'FLEET_REQUESTED_ROUTE':p['requested_route']} if p.get('requested_route') else {}),**({'FLEET_REROUTE_REASON':p['reroute_reason']} if p.get('reroute_reason') else {}),**({'FLEET_ORDER_OVERRIDE':p['order_override']} if p.get('order_override') else {})},capture_output=True,text=True); print(r.stdout,end=''); print(r.stderr,end='',file=sys.stderr); sys.exit(r.returncode)
 '''
@@ -552,6 +585,7 @@ r=subprocess.run(p['args'],cwd=p['cwd'],env={**os.environ,**p['codex_env'],'FLEE
     if p.stdout.startswith('Mini 工作目录不存在'): print(p.stdout.splitlines()[0], flush=True)
     m = re.search(r'^runId: (\S+)', p.stdout, re.M)
     if not m: raise ValueError('Mini 启动回执缺少 runId；请先检查 Mini 端状态。')
+    for name, text in (pending or {}).items(): Path(name).write_text(text)
     rec = {'id': m.group(1), 'name': meta['name'], 'report': meta['report'], 'brief': meta['brief'],
            'line': meta.get('line'), 'owner': meta.get('dispatch_owner')}
     if meta.get('worktree'):

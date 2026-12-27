@@ -49,10 +49,10 @@ class StandbyWatch:
         seen = max(seen[0] if seen else 0, self.last_live.get(project, 0))
         if state.get('role') == 'main':
             age = now - max(seen, state['seen'])
-            if age < 180000:
+            if age < 180000 and now < state['until']:
                 self.previous.pop(project, None)
                 return
-            phase = 'urgent' if age < 900000 else 'patrol'
+            phase = 'expired' if now >= state['until'] else 'urgent' if age < 900000 else 'patrol'
         else:
             returning = not state.get('announced') and seen > state.get('seen', 0)
             deadline = (state.get('job') or {}).get('until', state.get('next', 0))
@@ -67,5 +67,5 @@ class StandbyWatch:
         if not changed and (phase == 'idle' or phase == last_phase and phase in ('urgent', 'patrol')):
             return
         self.children[project] = subprocess.Popen(
-            ['node', str(Path(__file__).with_name('standby-worker.mjs')), 'tick', project],
+            ['node', str(Path(__file__).with_name('standby-worker.mjs')), 'tick', project, str(seen)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)

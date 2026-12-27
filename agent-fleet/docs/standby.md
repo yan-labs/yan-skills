@@ -24,11 +24,12 @@
   "handoff": "/example/handoff.md",
   "patrol": "/example/patrol.md",
   "summary": "/example/away.md",
+  "actions": [],
   "templates": []
 }]
 ```
 
-只允许答复已有提问、按已批模板派单、验收结单、停单、追加交班和小结。本人操作、未批准且不可逆的事、直接合并和发布都等主对话。生产任务还须走项目原有审批、独立复核和发布检查。模型不接收任意命令执行权。
+未授权时只能逐字回复「保持现状，别退回，请补充证据。」。其他答复在 actions 中预先写明 type 为 reply、id 为提问编号、text 为完整答复。停单和验收分别用 stop 和 accept，id 为完整运行编号。每个动作和对象只执行一次。派单另用 templates。本人操作、未批准且不可逆的事、直接合并和发布都等主对话。生产任务还须走项目原有审批、独立复核和发布检查。模型不接收任意命令执行权。
 
 每个派单模板含唯一 name、description、正文文件路径 body、固定的 fleet-go 参数数组 args 和非空 checks。正文、项目、运行位置由程序传入，args 不再提供这些参数。每一项检查由交班文件中的原文 rule 和独立核实程序写入的 JSON 文件路径 receipt 组成。由项目维护者把全部适用前置和禁止项纳入模板，不能让模型自己选。没有模板或独立证据时不派单。
 
@@ -43,4 +44,4 @@
 | 私密网页发布 | 追加本地小结，等主对话发布 |
 | 本人确认、付款、验证码 | 记录待办，不代为确认 |
 
-隔离验证使用 test/standby-test.mjs 和 test/standby-watch-test.py。上线前另做同版本双机传递届次、真实模型只读能力、项目证据源和实际资源开销验证。
+隔离验证使用 test/standby-test.mjs、test/standby-watch-test.py 和 test/standby-revision-test.py。上线前另做同版本双机传递届次、真实模型只读能力、项目证据源和实际资源开销验证。

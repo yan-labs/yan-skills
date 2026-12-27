@@ -44,9 +44,13 @@ export function change(s, role, now, reason) {
 
 export function poll(s, now, { seen, listening, urgent, event }) {
   if (s.role === 'main') {
+    const expired = now >= s.until;
     s.seen = Math.max(s.seen, seen, listening ? now : 0);
     s.until = s.seen + (urgent ? 180000 : 900000);
-    if (now < s.until) return;
+    if (now < s.until) {
+      if (expired) s.epoch = randomUUID();
+      return;
+    }
     change(s, 'standby', now, '自动接班');
   } else if (!s.announced && (listening || seen > s.seen)) {
     change(s, 'main', now, '主对话恢复活动，已交还');

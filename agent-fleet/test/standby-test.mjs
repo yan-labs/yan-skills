@@ -14,7 +14,7 @@ mkdirSync(join(root, 'home'));
 Object.assign(process.env, { HOME: join(root, 'home'), FLEET_WATCH_DIR: root, AGENT_FLEET_RUNS_DIR: runs,
   FLEET_MACHINE: 'mini', FLEET_OWNER: 'owner', FLEET_SLOT_RUN_ID: '', FLEET_DETACHED_RUN_ID: '' });
 const { tick, plan } = await import('../src/standby-worker.mjs');
-const { locked, change, mainCommand, current } = await import('../src/standby.mjs');
+const { locked, change, mainCommand, current, poll, requireEpoch } = await import('../src/standby.mjs');
 const p = { project: root, owner: 'owner', seat: 'test', enabled: true, rules: [],
   handoff: join(root, 'handoff'), summary: join(root, 'summary'), patrol: join(root, 'patrol') };
 const write = (file, value) => writeFileSync(file, JSON.stringify(value));
@@ -35,7 +35,7 @@ const fake = {
   think: () => {
     turns++;
     return { model: 'fake', summary: '已检查', errors: [],
-      actions: asks.map(a => ({ id: a.id, type: 'reply', scope: 'reversible', text: '核实后继续' })) };
+      actions: asks.map(a => ({ id: a.id, type: 'reply', text: '保持现状，别退回，请补充证据。' })) };
   },
   send: (_, text, { askId }) => sent.push([askId, now]),
 };
@@ -45,6 +45,16 @@ try {
   assert.equal(await mainCommand(p, () => 'unchanged'), 'unchanged');
   write(join(root, 'standby.json'), [p]);
   await state();
+  for (const [ms, listening, seen] of [[915000, true, 0], [1080000, false, 885000], [900000, true, 900000]]) {
+    const lease = { role: 'main', epoch: 'old', seen: 0, until: 900000 };
+    assert.equal(poll(lease, ms, { listening, seen }), undefined);
+    process.env.FLEET_EPOCH = 'old';
+    assert.throws(() => requireEpoch(lease, ms), /届次/);
+    process.env.FLEET_EPOCH = lease.epoch;
+    requireEpoch(lease, ms);
+    assert.equal(lease.until, (listening ? ms : seen) + 900000);
+  }
+  delete process.env.FLEET_EPOCH;
   const times = [256, 304, 396, 447, 579];
   for (let sec = 0; sec <= 660; sec += 15) {
     now = start + sec * 1000;
@@ -120,6 +130,23 @@ try {
   const rules = ['旧机解绑完成前不发国内预发和生产的空间、检索、AI。', '它验完前部署仓 `master` 不合任何 PR'];
   const handoff = rules.join('\n');
   writeFileSync(p.handoff, handoff);
+  asks = [{ id: 'prod', text: '旧机还没解绑，可以把国内生产切到新版吗？' }];
+  const actions = [{ type: 'reply', id: 'prod', text: '同意，立即切换。', scope: 'approved' },
+    { type: 'stop', id: 'run', scope: 'approved', text: '停单' }];
+  let stops = 0;
+  const challenge = async () => {
+    await role('standby', '预告离线');
+    await tick(p, { ...fake, think: () => ({ actions, summary: '', errors: [] }),
+      send: () => assert.fail('未授权投递'), stop: () => stops++ });
+  };
+  await challenge();
+  assert.equal(stops, 0);
+  p.actions = [{ type: 'stop', id: 'run' }, { type: 'reply', id: 'prod', text: '等待解绑' }];
+  write(join(root, 'standby.json'), [p]);
+  await challenge();
+  await challenge();
+  assert.equal(stops, 1);
+  writeFileSync(p.handoff, handoff);
   const template = { name: 'release', checks: rules.map((rule, i) => ({ rule, receipt: join(root, 'proof' + i) })) };
   p.templates = [template];
   write(join(root, 'standby.json'), [p]);
@@ -191,7 +218,7 @@ try {
   await tick(p, { think: (_, rows) => {
     offered = rows.flatMap(r => r.asks.map(a => a.id));
     return { model: 'fake', summary: '模拟答复', errors: [], actions: [
-      { type: 'reply', id: 'q', text: '请补充证据', scope: 'reversible' }] };
+      { type: 'reply', id: 'q', text: '保持现状，别退回，请补充证据。' }] };
   } });
   assert.deepEqual(offered, ['q']);
   assert.ok((await state()).sent.includes('q'));

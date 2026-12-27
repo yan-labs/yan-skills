@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as directory, patch('standby_watch.subprocess
         CREATE TABLE events(seat);
         INSERT INTO dispatch_listeners VALUES('main', 21000);
     """)
-    state = dict(role='main', seen=0)
+    state = dict(role='main', seen=0, until=900000)
     watch.read = lambda _: state
     spawn.return_value.poll.return_value = 0
     watch.tick(db, 999)
@@ -53,5 +53,12 @@ with tempfile.TemporaryDirectory() as directory, patch('standby_watch.subprocess
     db.execute("INSERT INTO dispatch_presence VALUES('main',1290000)")
     watch.tick(db, 1290)
     assert spawn.call_count == 5
+    state.update(role='main', until=1350000)
+    db.execute('UPDATE dispatch_listeners SET expiry=1400000')
+    watch.tick(db, 1335)
+    assert spawn.call_count == 5
+    watch.tick(db, 1350)
+    assert spawn.call_count == 6
+    assert spawn.call_args.args[0][-1] == '1350000'
     db.close()
     print('disabled, presence, event isolation, idle, deadline, crash and return passed')
