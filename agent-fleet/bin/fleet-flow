@@ -6,6 +6,7 @@ import datetime
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,9 @@ PHASES = ['执行', '首轮复核', '返修', '二轮复核']
 SENSITIVE = re.compile(r'生产写|写入生产|发布|发版|上线|部署|删除|删掉|清空|付款|付费|支付|充值|推送|对外|发消息|发邮件|发送|deploy|publish|delete|payment|send|push', re.I)
 ACTIONS = {'review': '只读', 'local': '改代码', 'local-commit': '改代码/本地提交',
            'deploy-prod': '部署', 'deploy-test': '部署', 'paid': '付费'}
+TERMINAL = ('done', 'failed', 'blocked', 'stopped')
+LOST_STATUSES = ('abnormal', 'unreachable')
+HEARTBEAT_STALE = 90
 
 
 def read(path, default=None):
@@ -82,6 +86,20 @@ def validate(item):
         stamp(item['until'][3:])
     elif item.get('until') and not re.fullmatch(r'(job|run):[\w-]+', item['until']):
         raise ValueError('条件仅支持 at、job、run')
+    if item.get('resource') is not None:
+        res = item['resource']
+        if not isinstance(res, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]*', res):
+            raise ValueError('共用资源名无效')
+    if item.get('deadline') is not None:
+        if not isinstance(item['deadline'], str):
+            raise ValueError('最晚完成时间须为带时区字符串')
+        end = stamp(item['deadline'])
+        if item.get('until', '').startswith('at:') and end < stamp(item['until'][3:]):
+            raise ValueError('最晚完成时间早于最早开始时间')
+    if item.get('minutes') is not None:
+        mins = item['minutes']
+        if isinstance(mins, bool) or not isinstance(mins, (int, float)) or not math.isfinite(mins) or mins <= 0:
+            raise ValueError('预计用时须为正数')
     if not all(Path(v).is_absolute() for v in item.get('writes', [])):
         raise ValueError('写入范围须用绝对路径')
     p = {**item, 'writes': paths(item.get('writes', []))}
@@ -205,6 +223,8 @@ def report_verdict(report):
 def advance(t, run, now):
     phase = t['phase']
     t.pop('reason', None)
+    t.pop('seen_run', None)
+    t.pop('slot_notified', None)
     ticket = t.pop('ticket')
     t['since'] = now
     failed = run['status'] != 'done' or run.get('verdict') != 'ok'
@@ -315,12 +335,166 @@ def maintenance_on(line):
         return False
 
 
-def tick(db, line, view=None):
+def resource_of(t):
+    return t['plan'].get('resource') if t['phase'] in (0, 2) else None
+
+
+def notify_once(t, key, message):
+    seen = t.setdefault('slot_notified', [])
+    if key not in seen:
+        seen.append(key)
+        notify(t, message)
+
+
+def occupant_status(t, row, now, timers, track_timer):
+    if row:
+        st = row.get('status')
+        if st in LOST_STATUSES:
+            return 'lost', f'状态 {st}'
+        if st == 'running':
+            hb = row.get('heartbeatAt')
+            if isinstance(hb, str) and hb:
+                try:
+                    hb_ts = stamp(hb)
+                except ValueError:
+                    hb_ts = None
+                if hb_ts is not None:
+                    if now - hb_ts >= HEARTBEAT_STALE:
+                        return 'lost', f'心跳超时（最后心跳 {hb}）'
+                    if track_timer and hb_ts + HEARTBEAT_STALE > now:
+                        timers.append(hb_ts + HEARTBEAT_STALE)
+        return 'running', ''
+    if t.get('seen_run'):
+        return 'lost', '运行状态文件丢失'
+    if t.get('stop'):
+        return 'lost', t['stop']
+    return 'launching', ''
+
+
+def ancestors_of(line, name, line_tasks):
+    ancestors, blocked = set(), False
+    cur = line_tasks[name]['plan'].get('after')
+    seen = {name}
+    while cur in line_tasks and cur not in seen:
+        seen.add(cur)
+        ancestors.add((line, cur))
+        node = line_tasks[cur]
+        if not node.get('done'):
+            plan = node['plan']
+            if (node.get('stop') or not plan.get('project') or gate(plan)
+                    or (plan.get('discovery') and not node.get('confirmed'))):
+                blocked = True
+        cur = node['plan'].get('after')
+    return ancestors, blocked
+
+
+def schedule_deadlines(items, start_at):
+    rem = sorted(items, key=lambda x: (x['d'], x['r']))
+    cur, ok, missed = start_at, [], []
+    while rem:
+        first = rem[0]
+        pick = first
+        if first['r'] > cur:
+            for cand in rem[1:]:
+                p = cand['dur'] or 0.0
+                if cand['r'] <= cur and cur + p <= first['r']:
+                    pick = cand
+                    break
+        rem.remove(pick)
+        begin = max(cur, pick['r'])
+        p = pick['dur']
+        fits = (begin + p <= pick['d']) if p is not None else (begin < pick['d'])
+        if fits:
+            cur = begin + (p or 0.0)
+            ok.append(pick)
+        else:
+            missed.append(pick)
+    return ok, missed
+
+
+def plan_resource(res, pool, occ, now):
+    deadlines = [x for x in pool if x['d'] is not None]
+    missed, yielded, wake = {}, {}, []
+    if occ is not None:
+        occ_task, occ_state, _ = occ
+        occ_name = occ_task['plan']['name']
+        for x in deadlines:
+            begin, p = max(now, x['r']), x['dur']
+            fits = (begin + p <= x['d']) if p is not None else (begin < x['d'])
+            if not fits:
+                if x['r'] > now and x['cond']:
+                    missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被 {x['cond']} 挡住"
+                elif occ_state == 'lost':
+                    missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被失联占用者 {occ_name} 挡住共用资源 {res}"
+                else:
+                    missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被 {occ_name} 占用共用资源 {res} 挡住"
+            else:
+                latest = x['d'] - (p or 0.0)
+                if latest >= now and f"miss:{x['d_raw']}" not in x['task'].get('slot_notified', []):
+                    wake.append(latest + 1.0)
+        return dict(winner=None, yielded=yielded, missed=missed, timers=wake)
+    base_ok, base_missed = schedule_deadlines(deadlines, now)
+    for x in base_ok:
+        if not x['ready']:
+            latest = x['d'] - (x['dur'] or 0.0)
+            if latest >= now and f"miss:{x['d_raw']}" not in x['task'].get('slot_notified', []):
+                wake.append(latest + 1.0)
+    for x in base_missed:
+        begin, p = max(now, x['r']), x['dur']
+        alone_ok = (begin + p <= x['d']) if p is not None else (begin < x['d'])
+        if not alone_ok:
+            if x['cond']:
+                missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，被 {x['cond']} 挡住"
+            else:
+                missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完（已过最晚开工时间）"
+        else:
+            blockers = [b['name'] for b in base_ok if b['d'] <= x['d']] or [b['name'] for b in base_ok]
+            missed[x['key']] = f"排不下：无法在 {x['d_raw']} 前收完，共用资源 {res} 被 {'、'.join(blockers)} 挡住"
+    winner = None
+    for cand in pool:
+        if not cand['ready']:
+            continue
+        others = [x for x in base_ok if x['key'] != cand['key'] and cand['key'] not in x['ancestors']]
+        start_after = now + (cand['dur'] if cand['dur'] is not None else 1e-6)
+        _, broke = schedule_deadlines(others, start_after)
+        if broke:
+            blocker = broke[0]
+            yielded[cand['key']] = (blocker, f"共用资源 {res} 让位给 {blocker['name']}（若先跑将使其错过最晚完成时间 {blocker['d_raw']}）")
+            if blocker['r'] > now:
+                wake.append(blocker['r'])
+            continue
+        winner = cand
+        break
+    return dict(winner=winner, yielded=yielded, missed=missed, timers=wake)
+
+
+def unlocks_for(line_tasks):
+    counts = {}
+    for child in line_tasks.values():
+        if child.get('done') or child.get('ticket') or child.get('stop'):
+            continue
+        plan = child['plan']
+        if plan.get('after') and plan.get('project') and not gate(plan):
+            parent = plan['after']
+            counts[parent] = counts.get(parent, 0) + 1
+    return counts
+
+
+def rank_task(t, unlocks, now):
+    p = t['plan']
+    if now - t['since'] >= 7200:
+        return (False, t['since'])
+    return (True, -int(bool(p.get('urgent'))), -unlocks.get(p['name'], 0),
+            -int(bool(p.get('last') or t['phase'] == 3)), t['since'])
+
+
+def tick(db, line, view=None, multi_line=False, dispatch=True):
     tasks = db['lines'][line]['tasks']
-    slots = db['lines'][line]['slots']
+    free_slots = {label: group['slots'] for label, group in db['lines'].items()}
     now, timers = time.time(), []
     runs = {}
     busy = {}
+    occupied = {}
     listing = []
     for file in sorted(RUNS.glob('*.json')):
         if '.' in file.stem:
@@ -334,11 +508,11 @@ def tick(db, line, view=None):
             continue
         if row.get('taskId'):
             runs[row['taskId']] = row
-        if row.get('status') not in ('done', 'failed', 'blocked', 'stopped'):
+        if row.get('status') not in TERMINAL:
             scope = row.get('scopeObject') or {}
             busy[row['runId']] = paths(scope.get('writes') or [], scope.get('repo') or row.get('cwd') or '/')
-            if row.get('line') == line and row.get('status') not in ('waiting', 'parked'):
-                slots -= 1
+            if row.get('line') in free_slots and row.get('status') not in ('waiting', 'parked'):
+                free_slots[row['line']] -= 1
     for label, group in db['lines'].items():
         for t in group['tasks'].values():
             if 'ticket' not in t:
@@ -351,19 +525,46 @@ def tick(db, line, view=None):
                 if t['stop']:
                     notify(t, t['stop'])
                 continue
+            res = resource_of(t)
             if not row:
                 if label == line and view and (view == 'list' or now - t['since'] >= 1800):
                     listing.append((t['since'], t, t.get('stop') or '等派单回执'))
+                if not t.get('stop'):
+                    if res and t.get('seen_run'):
+                        if label == line and not view:
+                            t['stop'] = f'共用资源 {res} 占用者失联（运行状态文件丢失），核到终态前不放后续任务'
+                            t.setdefault('slot_notified', []).append('lost:' + t['ticket'])
+                            notify(t, t['stop'])
+                    else:
+                        if label == line:
+                            deadline = t.get('launched', t['since']) + 120
+                            if not view and now >= deadline:
+                                if res:
+                                    t['stop'] = f'派单两分钟仍缺回执，核到终态前不释放共用资源 {res}，请核对'
+                                    t.setdefault('slot_notified', []).append('lost:' + t['ticket'])
+                                else:
+                                    t['stop'] = '派单两分钟仍缺回执，请核对'
+                                notify(t, t['stop'])
+                            elif deadline > now:
+                                timers.append(deadline)
+                        free_slots[label] -= 1
+                if res:
+                    occ_state, occ_detail = occupant_status(t, None, now, timers, False)
+                    occupied[res] = (t, occ_state, occ_detail)
+                    if occ_state == 'lost' and label == line and not view:
+                        notify_once(t, 'lost:' + t['ticket'],
+                                    f'共用资源 {res} 占用者失联（{occ_detail}），核到终态前不放后续任务')
                 if t.get('stop'):
                     continue
-                if label == line:
-                    deadline = t.get('launched', t['since']) + 120
-                    if not view and now >= deadline:
-                        t['stop'] = '派单两分钟仍缺回执，请核对'
-                        notify(t, t['stop'])
-                    else:
-                        timers.append(deadline)
-                    slots -= 1
+            else:
+                if res:
+                    if label == line and not view and not t.get('seen_run'):
+                        t['seen_run'] = row['runId']
+                    occ_state, occ_detail = occupant_status(t, row, now, timers, label == line and not view)
+                    occupied[res] = (t, occ_state, occ_detail)
+                    if occ_state == 'lost' and label == line and not view:
+                        notify_once(t, 'lost:' + t['ticket'],
+                                    f'共用资源 {res} 占用者失联（{occ_detail}），核到终态前不放后续任务')
             busy[t['ticket']] = t['plan']['writes']
             if row and label == line and view:
                 state = read(RUNS / (row['runId'] + '.yield'), {})
@@ -393,35 +594,106 @@ def tick(db, line, view=None):
                 root['completed'] = len(members)
                 if not root['plan'].get('maintenance'):
                     notify(root, '全部完成')
+    if not dispatch:
+        return min(timers, default=None)
+    slots = free_slots[line]
     waiting = [t for t in tasks.values() if not (t.get('done') or t.get('ticket'))]
-    unlocks = {}
-    for child in waiting:
-        plan = child['plan']
-        if plan.get('after') and plan.get('project') and not child.get('stop') and not gate(plan):
-            parent = plan['after']
-            unlocks[parent] = unlocks.get(parent, 0) + 1
+    unlocks = unlocks_for(tasks)
+    needed_resources = {resource_of(t) for t in waiting if resource_of(t)}
+    pools = {}
+    resource_plans = {}
 
-    def rank(t):
-        p = t['plan']
-        if now - t['since'] >= 7200:
-            return (False, t['since'])
-        return (True, -int(bool(p.get('urgent'))), -unlocks.get(p['name'], 0),
-                -int(bool(p.get('last') or t['phase'] == 3)), t['since'])
+    def compute_plan(res):
+        pool = []
+        for item in pools[res]:
+            label, p = item['line'], item['task']['plan']
+            writes_busy = any(overlap(p.get('writes', []), w) for w in busy.values())
+            item['ready'] = (not item['cond'] and not writes_busy
+                             and (slots if label == line else free_slots[label]) > 0
+                             and (label == line or multi_line))
+            pool.append(item)
+        plan = plan_resource(res, pool, occupied.get(res), now)
+        resource_plans[res] = plan
+        if not view:
+            timers.extend(ts for ts in plan['timers'] if ts > now)
+        return plan
 
-    for t in sorted(waiting, key=lambda t: (bool(t['plan'].get('maintenance')), rank(t))):
+    if needed_resources:
+        pools = {res: [] for res in needed_resources}
+        for label, group in db['lines'].items():
+            if not (group['slots'] > 0 or (view and label == line)):
+                continue
+            g_tasks = group['tasks']
+            g_unlocks = unlocks if label == line else unlocks_for(g_tasks)
+            for t in g_tasks.values():
+                if t.get('done') or t.get('ticket') or t.get('stop'):
+                    continue
+                res = resource_of(t)
+                if res not in pools:
+                    continue
+                p = t['plan']
+                if p.get('maintenance') or not p.get('project') or gate(p):
+                    continue
+                if p.get('discovery') and not t.get('confirmed'):
+                    continue
+                ancestors, blocked_anc = ancestors_of(label, p['name'], g_tasks)
+                if blocked_anc:
+                    continue
+                cond = condition(t, g_tasks, now, [])
+                r = max(now, stamp(p['until'][3:])) if p.get('until', '').startswith('at:') else now
+                d_raw = p.get('deadline')
+                d = stamp(d_raw) if d_raw else None
+                dur = float(p['minutes']) * 60.0 if p.get('minutes') is not None else None
+                pools[res].append(dict(
+                    key=(label, p['name']), line=label, name=p['name'], task=t,
+                    ready=False, cond=cond, r=r, d=d, d_raw=d_raw, dur=dur,
+                    ancestors=ancestors, rank=rank_task(t, g_unlocks, now),
+                ))
+        for res in pools:
+            pools[res].sort(key=lambda x: x['rank'])
+            compute_plan(res)
+
+    for t in sorted(waiting, key=lambda t: (bool(t['plan'].get('maintenance')), rank_task(t, unlocks, now))):
         p = t['plan']
+        res = resource_of(t)
+        res_plan = resource_plans.get(res) if res else None
+        key = (line, p['name'])
         reason = t.get('stop') or condition(t, tasks, now, timers)
+        if not view and res_plan and key in res_plan['missed']:
+            notify_once(t, 'miss:' + p['deadline'], res_plan['missed'][key])
         if p.get('maintenance'):
             if not maintenance_on(line):
                 continue
             if slots < 2 or any(not x['plan'].get('maintenance') and not (x.get('done') or x.get('stop'))
                                 for g in db['lines'].values() if g['slots'] for x in g['tasks'].values()):
                 reason = reason or '业务单优先'
+        if not reason and res and res in occupied:
+            occ_task, occ_state, _ = occupied[res]
+            occ_name = occ_task['plan']['name']
+            reason = (f'共用资源 {res} 被 {occ_name} 占用且失联，核到终态前不放行'
+                      if occ_state == 'lost' else f'等共用资源 {res}（{occ_name} 占用）')
         conflict = any(overlap(p.get('writes', []), w) for w in busy.values())
         split = view and not reason and (conflict or any(
             o != t and not o.get('stop') and not condition(o, tasks, now, []) and
             overlap(p.get('writes', []), o['plan'].get('writes', [])) for o in waiting))
         reason = reason or ('与在跑任务写同一文件' if conflict else '排队等空位' if slots <= 0 else '')
+        if not reason and res and res_plan:
+            if key in res_plan['yielded']:
+                blocker, yield_msg = res_plan['yielded'][key]
+                reason = yield_msg
+                if not view:
+                    notify_once(t, f"yield:{blocker['key'][0]}:{blocker['key'][1]}:{blocker['d_raw']}", yield_msg)
+            elif res_plan['winner'] and res_plan['winner']['key'] != key:
+                reason = f"等共用资源 {res}（{res_plan['winner']['name']} 优先）"
+        if not view and not res and p.get('deadline') and not t.get('stop'):
+            r_at = stamp(p['until'][3:]) if p.get('until', '').startswith('at:') else now
+            begin = max(now, r_at)
+            dur = float(p['minutes']) * 60.0 if p.get('minutes') is not None else None
+            d = stamp(p['deadline'])
+            fits = (begin + dur <= d) if dur is not None else (begin < d)
+            if not fits:
+                why = f'，被 {reason} 挡住' if reason else '（已过最晚开工时间）'
+                notify_once(t, 'miss:' + p['deadline'], f"排不下：无法在 {p['deadline']} 前收完{why}")
         if not view and reason != t.get('reason'):
             t.update(reason=reason, changed=now)
         if view:
@@ -440,6 +712,8 @@ def tick(db, line, view=None):
             continue
         t['ticket'] = 'task-flow-' + uuid.uuid4().hex
         t['launched'] = now
+        t.pop('seen_run', None)
+        t.pop('slot_notified', None)
         save(db)  # Never replay an ambiguous launch, including after a crash.
         args, body = command(t)
         try:
@@ -448,11 +722,20 @@ def tick(db, line, view=None):
         except (OSError, subprocess.CalledProcessError) as error:
             cause = f'退出码 {error.returncode}' if isinstance(error, subprocess.CalledProcessError) else error.strerror
             t['stop'] = f'派单回执异常（{cause}），核对后再处理'
+            if res:
+                occupied[res] = (t, 'lost', t['stop'])
+                t.setdefault('slot_notified', []).append('lost:' + t['ticket'])
             notify(t, t['stop'])
             continue
         timers.append(t['launched'] + 120)
         busy[t['ticket']] = p['writes']
+        if res:
+            occupied[res] = (t, 'launching', '')
         slots -= 1
+        if p['writes'] and not res:
+            for other_res in resource_plans:
+                if other_res not in occupied:
+                    compute_plan(other_res)
     for start, task, reason in sorted(listing, key=lambda item: item[0]):
         notify(task, f"{PHASES[task['phase']]}，已等 {int((now-start)//60)} 分钟，{reason}", False)
     return min(timers, default=None)
@@ -475,6 +758,29 @@ def update(db, args):
         if task.get('ticket') or task.get('done') or task['phase']:
             raise ValueError('只调未开工的任务')
         task['plan'].update(urgent=args.priority == 'urgent', last=args.priority == 'last')
+    elif args.cmd == 'release':
+        task = tasks[args.name]
+        if 'ticket' not in task:
+            raise ValueError('任务当前未占用资源')
+        row = None
+        for file in sorted(RUNS.glob('*.json')):
+            if '.' in file.stem:
+                continue
+            try:
+                cand = read(file, {})
+            except json.JSONDecodeError:
+                continue
+            if isinstance(cand, dict) and cand.get('detach') and cand.get('taskId') == task['ticket']:
+                row = cand
+                break
+        if row and row.get('status') not in (*TERMINAL, *LOST_STATUSES):
+            state, _ = occupant_status(task, row, time.time(), [], False)
+            if state != 'lost':
+                raise ValueError('任务仍在运行，请先核到终态或停止后再释放')
+        task.pop('ticket', None)
+        task.pop('seen_run', None)
+        task.pop('slot_notified', None)
+        task['stop'] = task.get('stop') or '已人工核实终态并释放资源'
     elif args.cmd == 'add':
         goal = ' '.join(args.goal.split())
         match = next((k for k, t in tasks.items() if t['plan']['goal'] == goal), None)
@@ -531,12 +837,22 @@ def transact(args):
         if args.cmd not in ('watch', 'tick', 'list', 'patrol'):
             return update(db, args)
         deadlines = []
+        multi_line = args.line is None and not view
+        if multi_line and sum(1 for g in db['lines'].values() if g['slots'] > 0) > 1:
+            for line, group in db['lines'].items():
+                if group['slots'] > 0:
+                    before = json.dumps(group)
+                    due = tick(db, line, None, True, dispatch=False)
+                    if json.dumps(group) != before:
+                        save(db)
+                    if due is not None:
+                        deadlines.append(due)
         for line, group in db['lines'].items():
             if args.line is not None and args.line != line:
                 continue
             if view or group['slots'] > 0:
                 before = json.dumps(group) if not readonly_view else None
-                due = tick(db, line, args.cmd if view else None)
+                due = tick(db, line, args.cmd if view else None, multi_line)
                 if group['slots'] and not readonly_view and (STORE/'improve.json').exists():
                     import improve
                     try:
@@ -636,6 +952,7 @@ def main():
     priority = sub.add_parser('priority')
     priority.add_argument('name')
     priority.add_argument('priority', choices=['urgent', 'last', 'normal'])
+    sub.add_parser('release').add_argument('name')
     add = sub.add_parser('add')
     add.add_argument('goal')
     add.add_argument('--source', required=True)
