@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { observeStep } from './rescue.mjs';
 import { claudeSubTier, subagentTurn, subscriptionClaude } from './claude-sub.mjs';
 import { interruptionRetries } from './interruption.mjs';
@@ -452,11 +451,8 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       input, systemPrompt: options.systemPrompt.append, options }) : null;
     q = query({ prompt: stream, options: { ...(workerTurn?.options ?? options), resume: session,
       ...(process.connected && process.env.FLEET_DETACHED_RUN_ID === runId ? {
-        spawnClaudeCodeProcess({command, args, ...options}) {
-          const child = spawn(command, args, options);
-          process.send?.({ providerPid:child.pid });
-          return child;
-        },
+        // The SDK keeps draining stderr. A custom spawn would leave it to fill up and hang.
+        onProcessSpawned: pid => process.send?.({ providerPid:pid }),
       } : {}),
       ...(handoff ? { systemPrompt: prompt, tools: [], permissionMode: 'plan', allowDangerouslySkipPermissions: false } : {}),
       // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
