@@ -18,9 +18,10 @@ class LookBack(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(tmp.name).resolve() / 'project'
+        self.root.mkdir()
         (self.root / '.agent-fleet').mkdir()
-        env = patch.dict(os.environ, dict(HOME=str(self.root), FLEET_MACHINE='mini',
+        env = patch.dict(os.environ, dict(HOME=str(self.root.parent), FLEET_MACHINE='mini',
             AGENT_FLEET_RUNS_DIR=str(self.root / 'runs'), FLEET_WATCH_DIR=str(self.root / 'watch'),
             FLEET_OWNER='old', FLEET_LINE='search', FLEET_SLOT_RUN_ID='', FLEET_PARENT_RUN_ID='',
             FLEET_DETACHED_RUN_ID='', ALERT_TRIAGE_STATE_DIR=str(self.root / 'alerts')))
@@ -94,9 +95,11 @@ input()
         due = self.add('1h,1d')
         self.metric.write_text('token=fixture-private')
         watch['dispatch'](self.db, due)
+        watch['dispatch'](self.db, due + 601)
         original = lookback.measure
         with patch.object(lookback, 'measure', lambda spec: original(spec, timeout=0)):
             watch['dispatch'](self.db, due + 86400)
+            watch['dispatch'](self.db, due + 87001)
         notices = lookback.pending(self.db, owner='old')
         self.assertEqual(len(notices), 2)
         self.assertTrue(all('量不出来' in n['summary'] for n in notices))
@@ -113,6 +116,68 @@ input()
         os.environ.update(FLEET_OWNER='new', FLEET_LINE='')
         self.assertIn('未达标', self.cli('fleet-go', 'context'))
         self.assertFalse(lookback.pending(self.db, owner='old'))
+
+    def script(self, argv, *options, code=0):
+        (self.root / '.agent-fleet/project.json').write_text(json.dumps({'measures': {'probe': argv}}))
+        self.cli('fleet', 'look-back', 'add', '错误率', '--guard', 'up', '0.1', '--before', '0.2',
+                 '--measure', 'probe', '--after', '1h', *options, code=code)
+        return self.db.execute('SELECT max(due) FROM lookbacks').fetchone()[0]
+
+    def test_script_guard(self):
+        (self.root / 'read.py').write_text("""
+import json, os, sys
+assert 'TEST_API_KEY' not in os.environ
+assert sys.argv[1:] == ['api-1', '10m']
+print(json.dumps({'data': {'rate': float(open('metric').read())}, 'token': 'fixture-private'}))
+""")
+        os.environ['TEST_API_KEY'] = 'fixture-private'
+        for value, expected in [('0.3', '守住'), ('0.31', '变差')]:
+            due = self.script(['python3', 'read.py'], '--field', 'data.rate', '--arg', 'api-1', '--arg', '10m')
+            self.metric.write_text(value)
+            for _ in range(2):
+                watch['dispatch'](self.db, due)
+            self.assertEqual(self.db.execute('SELECT status FROM lookbacks WHERE due=?', (due,)).fetchone()[0], expected)
+            with self.db:
+                notices = lookback.pending(self.db, owner='old', consume=True)
+            self.assertEqual(len(notices), int(expected == '变差'))
+            self.assertFalse(lookback.pending(self.db, line='search'))
+        self.assertNotIn('fixture-private', '\n'.join(self.db.iterdump()))
+
+    def test_retry(self):
+        due = self.script(['python3', 'read.py'])
+        (self.root / 'read.py').write_text('print("1 2")')
+        watch['dispatch'](self.db, due)
+        self.assertFalse(lookback.pending(self.db, owner='old'))
+        self.db.close()
+        self.db = watch['store']['connect']()
+        self.addCleanup(self.db.close)
+        (self.root / 'read.py').write_text('print(0.1)')
+        watch['dispatch'](self.db, due + 599)
+        self.assertIsNone(self.db.execute('SELECT status FROM lookbacks').fetchone()[0])
+        watch['dispatch'](self.db, due + 601)
+        self.assertEqual(self.db.execute('SELECT status FROM lookbacks').fetchone()[0], '守住')
+        self.assertFalse(lookback.pending(self.db, owner='old'))
+
+    def test_timeout_and_revocation(self):
+        self.script(['python3', 'read.py'], '--timeout', '1')
+        row = self.db.execute('SELECT * FROM lookbacks').fetchone()
+        (self.root / 'read.py').write_text('import signal; signal.pause()')
+        self.assertIn('超时', lookback.outcome(row)[1])
+        (self.root / 'read.py').write_text('print(0)')
+        (self.root / '.agent-fleet/project.json').write_text('{}')
+        self.assertEqual(lookback.outcome(row)[0], '量不出来')
+
+    def test_script_rejections(self):
+        self.cli('fleet', 'look-back', 'add', '错误率', '--goal', '<1', '--before', '2',
+                 '--measure', 'unknown', '--after', '1h', code=2)
+        for argv in [['sh', '-c', 'id'], ['python3', 'deploy.py'], ['git', 'push'],
+                     ['send'], ['pay'], ['rm'], ['write'], ['delete'], ['publish']]:
+            self.script(argv, code=2)
+        for value in ['a;id', '$(id)', '--delete', 'api|cat', '../file']:
+            self.script(['python3', 'read.py'], '--arg', value, code=2)
+        with patch.dict(os.environ, FLEET_SLOT_RUN_ID='worker'):
+            self.script(['python3', 'read.py'], code=2)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM lookbacks').fetchone()[0], 0)
 
     def test_read_only(self):
         for cmd in ['rm /tmp/x', 'cat /tmp/x > /tmp/y', 'wc -l /tmp/x;deploy', 'curl -X POST /pay',
