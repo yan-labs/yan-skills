@@ -1223,6 +1223,8 @@ async function main() {
           : writeYield(id, command === 'plan' ? { type: 'plan', text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'handoff' ? { type: 'handoff', next: flags.next, text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'park' ? { type: 'park', until: flags.until, timeout: flags.timeout, item: flags.item, say: flags.say, askId: flags.ask }
             : { type: 'blocked', need: flags.need, what: flags.what, tried: flags.tried, who: flags.who });
         console.log(JSON.stringify(result));
+        if (command === 'park' && /(?:^|:|")lock:|机器|构建机|工作机|排队|槽位|空闲|重活|heavy|kgcp|gcp|mini|worker|host|slot/i.test(`${flags.until || ''} ${flags.say || ''}`))
+          console.error('提示：等机器排队前可先跑 `fleet free` 看各机器与执行者谁闲，能换地方就不干等。');
         break;
       }
       case 'push-head': {
