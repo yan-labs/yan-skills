@@ -429,12 +429,12 @@ pathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))
     (tmp / 'sitecustomize.py').write_text("import socket\nsocket.gethostname = lambda: 'dispatch-host'\n")
     env = dict(os.environ, HOME=str(tmp), PATH=str(bin)+':'+os.environ['PATH'], FLEET_DEFAULT_ON='mini', FLEET_LOCAL_HOME='/home/a', FLEET_MINI_HOME='/home/b', FLEET_MINI_BIN='/home/b/fleet')
     env['PYTHONPATH'] = str(tmp)
-    proc = subprocess.run([str(root/'bin/fleet-go'),'new','fallback','--to','gpt','--goal','x','--no-lint'], env=env, text=True, capture_output=True)
+    proc = subprocess.run([str(root/'bin/fleet-go'),'new','fallback','--to','gpt','--write',str(tmp),'--goal','x','--no-lint'], env=env, text=True, capture_output=True)
     assert proc.returncode != 0 and 'Mini 不可达' in proc.stderr and '补齐' in proc.stderr, (proc.stdout, proc.stderr)
     assert not next((tmp/'.agent-fleet/reports').glob('*/fallback.md'), None)
-    proc = subprocess.run([str(root/'bin/fleet-go'),'new','missing-reason','--to','gpt','--on','local','--goal','x','--no-lint'], env=env, text=True, capture_output=True)
+    proc = subprocess.run([str(root/'bin/fleet-go'),'new','missing-reason','--to','gpt','--on','local','--write',str(tmp),'--goal','x','--no-lint'], env=env, text=True, capture_output=True)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
-    proc = subprocess.run([str(root/'bin/fleet-go'),'new','local-only','--to','gpt','--on','local','--local-reason','测试','--goal','x','--no-lint'], env=env, text=True, capture_output=True)
+    proc = subprocess.run([str(root/'bin/fleet-go'),'new','local-only','--to','gpt','--on','local','--local-reason','测试','--write',str(tmp),'--goal','x','--no-lint'], env=env, text=True, capture_output=True)
     assert proc.returncode == 0 and 'Mini 不可达' not in proc.stdout
     local_meta = next((tmp/'.agent-fleet/reports').glob('*/local-only.brief.json'))
     assert json.loads(local_meta.read_text())['local_reason'] == '测试'
@@ -452,12 +452,12 @@ fi
 ''')
     mm.chmod(0o755)
     default_env = dict(env); default_env.pop('FLEET_DEFAULT_ON')
-    proc = subprocess.run([str(root/'bin/fleet-go'),'new','dev-default','--to','gpt','--sol','--goal','x','--no-lint'], env=default_env, text=True, capture_output=True)
+    proc = subprocess.run([str(root/'bin/fleet-go'),'new','dev-default','--to','gpt','--sol','--write',str(tmp),'--goal','x','--no-lint'], env=default_env, text=True, capture_output=True)
     assert proc.returncode != 0 and 'Mini 缺少路径' in proc.stderr, (proc.stdout, proc.stderr)
-    proc = subprocess.run([str(root/'bin/fleet-go'),'new','unready','--to','claude-api','--on','mini','--read','/home/a/missing','--goal','x','--no-lint'], env=env, text=True, capture_output=True)
+    proc = subprocess.run([str(root/'bin/fleet-go'),'new','unready','--to','claude-api','--on','mini','--read','/home/a/missing','--write',str(tmp),'--goal','x','--no-lint'], env=env, text=True, capture_output=True)
     assert proc.returncode != 0
     assert 'Mini 缺少路径：/home/b/missing' in proc.stderr and 'claude-api 通道不可用' in proc.stderr and '补齐' in proc.stderr, (proc.stdout, proc.stderr)
-    proc = subprocess.run([str(root/'bin/fleet-go'),'new','recheck','--to','gpt','--sol','--read','/home/a/original','--goal','x','--no-lint','--no-launch'], env=env, text=True, capture_output=True)
+    proc = subprocess.run([str(root/'bin/fleet-go'),'new','recheck','--to','gpt','--sol','--read','/home/a/original','--write',str(tmp),'--goal','x','--no-lint','--no-launch'], env=env, text=True, capture_output=True)
     assert proc.returncode == 0, proc.stderr
     # 原 brief 标记 Mini，但最新同名 run 在本机时 amend 不应同步到 Mini。
     metadata_path = next((tmp/'.agent-fleet/reports').glob('*/recheck.brief.json'))
@@ -680,7 +680,7 @@ with tempfile.TemporaryDirectory() as tmp_dir:
     orders.write_text('| 执行者 | 状态 | 有效至 | 原因与用户原话 |\n|---|---|---|---|\n| 全局 | 正常 | 用户另说 | |\n')
     env = {k: v for k, v in os.environ.items() if k not in ('FLEET_MACHINE', 'FLEET_MINI_HOSTNAME', 'FLEET_LOCAL_HOME', 'FLEET_MINI_HOME', 'FLEET_MINI_BIN', 'FLEET_DEFAULT_ON')}
     env.update(HOME=str(tmp), FLEET_MINI_MM=str(tmp / 'missing-mm'))
-    detected = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-config', '--to', 'gpt', '--goal', '测试自动识别', '--no-launch', '--no-lint'], env=env, text=True, capture_output=True)
+    detected = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-config', '--write', str(tmp), '--to', 'gpt', '--goal', '测试自动识别', '--no-launch', '--no-lint'], env=env, text=True, capture_output=True)
     assert detected.returncode == 0, (detected.stdout, detected.stderr)
     assert '检测到已在 Mini 本机运行' in detected.stderr
     saved_meta = json.loads(next((tmp / '.agent-fleet/reports').glob('*/mini-auto-config.brief.json')).read_text())

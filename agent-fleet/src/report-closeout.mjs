@@ -57,6 +57,8 @@ export const withCloseout = run => async options => {
   if (missing.length) {
     const note = '交单报告仍缺：' + missing.join('、');
     console.error(note);
+    // 缺报告时由 fillReport 原子回填原回复，不能先创建只含提示的文件。
+    if (!read()) return result;
     try { appendFileSync(path, '\n\n' + note + '\n', { flag: 'a' }); }
     catch (err) { console.error('记录报告缺项失败', err.code); }
   }

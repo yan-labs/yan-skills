@@ -221,7 +221,7 @@ esac
 `,{mode:0o755});
   const env={...s.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'};
   // 未点名模型/执行者（默认选 apily-neon）首请求 402 时自动落到 agy
-  const p=spawn('python3',[join(src,'fleet-go.py'),'new','real-first','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env,stdio:['ignore','pipe','pipe']});
+  const p=spawn('python3',[join(src,'fleet-go.py'),'new','real-first', '--write', home,'--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env,stdio:['ignore','pipe','pipe']});
   let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
   const [code]=await once(p,'close');
   assert.equal(code,0,JSON.stringify({out,err}));
@@ -235,7 +235,7 @@ esac
   const sExp=scenario('explicit-402-no-fallback');
   const expHome=join(sExp.dir,'home');
   mkdirSync(join(expHome,'.agent-fleet','runs'),{recursive:true});
-  const pExp=spawn('python3',[join(src,'fleet-go.py'),'new','explicit-first','--to','gemini','--model','apily-neon','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env:{...sExp.env,HOME:expHome,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
+  const pExp=spawn('python3',[join(src,'fleet-go.py'),'new','explicit-first', '--write', expHome,'--to','gemini','--model','apily-neon','--type','copy','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],{env:{...sExp.env,HOME:expHome,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
   let eo='',ee='';pExp.stdout.on('data',b=>eo+=b);pExp.stderr.on('data',b=>ee+=b);
   const [eCode]=await once(pExp,'close');
   assert.equal(eCode,1,JSON.stringify({eo,ee}));
@@ -259,7 +259,7 @@ esac
     });
     const home = join(test.dir, 'home');
     mkdirSync(join(home, '.agent-fleet', 'runs'), { recursive: true });
-    const p = spawn('python3', [join(src, 'fleet-go.py'), 'new', 'terra-first', '--to', 'gpt', '--goal', 'fixture',
+    const p = spawn('python3', [join(src, 'fleet-go.py'), 'new', 'terra-first', '--write', home, '--to', 'gpt', '--goal', 'fixture',
       '--on', 'local', '--local-reason', 'fixture', '--workspace', 'local', '--no-lint'],
     { env: { ...test.env, HOME: home, PATH: bin + ':' + process.env.PATH, FLEET_DEFAULT_ON: 'local' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
@@ -307,7 +307,7 @@ esac
     });
     const home = join(test.dir,'home');
     mkdirSync(join(home,'.agent-fleet','runs'),{recursive:true});
-    const p = spawn('python3',[join(src,'fleet-go.py'),'new','sol-first','--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
+    const p = spawn('python3',[join(src,'fleet-go.py'),'new','sol-first', '--write', home,'--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
       {env:{...test.env,HOME:home,PATH:bin+':'+process.env.PATH,FLEET_DEFAULT_ON:'local'},stdio:['ignore','pipe','pipe']});
     let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
     const [code]=await once(p,'close');
@@ -341,7 +341,7 @@ esac
     });
     const home = join(test.dir, 'home');
     mkdirSync(join(home, '.agent-fleet', 'runs'), { recursive: true });
-    const p = spawn('python3', [join(src,'fleet-go.py'),'new','sol-resumed','--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
+    const p = spawn('python3', [join(src,'fleet-go.py'),'new','sol-resumed', '--write', home,'--to','gpt','--sol','--goal','fixture','--on','local','--local-reason','fixture','--workspace','local','--no-lint'],
       { env: { ...test.env, HOME: home, PATH: bin + ':' + process.env.PATH, FLEET_DEFAULT_ON: 'local' }, stdio: ['ignore','pipe','pipe'] });
     let out='',err='';p.stdout.on('data',b=>out+=b);p.stderr.on('data',b=>err+=b);
     const [code] = await once(p, 'close');

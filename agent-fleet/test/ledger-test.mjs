@@ -561,7 +561,7 @@ exit 1
   const goRuns = join(scratch, 'go-runs');
   mkdirSync(goRuns, { recursive: true });
   const goEnv = { ...process.env, HOME: fakeHome, AGENT_FLEET_RUNS_DIR: goRuns, AGENT_FLEET_ORDER_FILE: orderStub, AGENT_FLEET_LEDGER: v2Ledger };
-  const mkMaker = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '做活', '--task-id', 'task-custom-maker-x', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkMaker = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--write', scratch, '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '做活', '--task-id', 'task-custom-maker-x', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkMaker.status === 0, `fleet-go new --task-id --no-launch 成功 (${mkMaker.stderr.trim()})`);
   const makerBriefPath = mkMaker.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const makerMetaPath = makerBriefPath.replace(/\.md$/, '.json');
@@ -569,18 +569,18 @@ exit 1
   assert(makerMeta.task_id === 'task-custom-maker-x', 'fleet-go new 持久化显式 task_id');
   // retry 分支复用 retry['task_id']
   writeFileSync(makerMetaPath, JSON.stringify({ ...makerMeta, execution: 'failed' }) + '\n');
-  const mkRetry = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '重派做活', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkRetry = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--write', scratch, '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '重派做活', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkRetry.status === 0, `fleet-go new retry 成功 (${mkRetry.stderr.trim()})`);
   assert(JSON.parse(readFileSync(makerMetaPath, 'utf8')).task_id === 'task-custom-maker-x', 'fleet-go new retry 复用原 task_id 不拆单');
   // 自动改名（同名已结束）：未完成/handoff 继承原 task_id，已完成起新 task_id
   writeFileSync(join(goRuns, 'run-maker-x-fail.json'), JSON.stringify({ detach: true, runId: 'run-maker-x-fail', name: 'maker-x', status: 'failed', verdict: 'fail', startedAt: iso(-60_000), finishedAt: iso(-30_000), briefPath: makerBriefPath }));
-  const mkAutoInherit = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '改派续做', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkAutoInherit = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--write', scratch, '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '改派续做', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkAutoInherit.status === 0, `未完成同名自动改名成功 (${mkAutoInherit.stderr.trim()})`);
   const autoBrief2 = mkAutoInherit.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const autoMeta2 = JSON.parse(readFileSync(autoBrief2.replace(/\.md$/, '.json'), 'utf8'));
   assert(autoMeta2.name === 'maker-x-2' && autoMeta2.task_id === 'task-custom-maker-x', `未完成同名自动改名 ${autoMeta2.name} 继承原 task_id (${autoMeta2.task_id})`);
   writeFileSync(join(goRuns, 'run-maker-x-ok.json'), JSON.stringify({ detach: true, runId: 'run-maker-x-ok', name: 'maker-x', status: 'done', verdict: 'ok', pending: 'none', startedAt: iso(-10_000), finishedAt: iso(-5_000), briefPath: makerBriefPath }));
-  const mkAutoFresh = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '全新任务', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
+  const mkAutoFresh = spawnSync(join(root, 'bin/fleet-go'), ['new', 'maker-x', '--write', scratch, '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '全新任务', '--no-launch', '--no-lint'], { encoding: 'utf8', env: goEnv, input: '' });
   assert(mkAutoFresh.status === 0, `已完成同名自动改名成功 (${mkAutoFresh.stderr.trim()})`);
   const autoBrief3 = mkAutoFresh.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const autoMeta3 = JSON.parse(readFileSync(autoBrief3.replace(/\.md$/, '.json'), 'utf8'));
