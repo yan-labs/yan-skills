@@ -1254,6 +1254,8 @@ def timer_run(timer):
 
 
 def dispatch(db, now, fleet=None):
+    from lookback import scan
+    scan(db, now)
     if fleet is None:
         # Newly started jobs use current; a resident watcher exits cleanly after a switch.
         runtime = (Path.home() / '.agent-fleet/runtime').resolve()
