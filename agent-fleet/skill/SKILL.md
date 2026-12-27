@@ -45,6 +45,7 @@ fleet close <编号> --accepted           # 结单（或 --archived "<原因>" /
 - 写 brief、拆阶段、发布止损：[派单纪律](references/dispatch-discipline.md)
 - 巡检、答复结单、认领、归档和工具：[巡检与监听](references/patrol-and-watch.md)
 - 裁定、验收时自查工程共识，或想知道执行者照什么干：[执行手册](references/operations.md)（派单时程序自动附给执行者）
+- 完整构建、全量测试等重活放哪台机器：`~/.agent-fleet/README.md`「机器」
 - 查 Codex 档位、复制复核提示词：[Codex 档位与复核](references/codex-coding.md)
 - 查告警、认领关单、告警 PR 合入：[告警分诊](references/alerts-triage.md)
 - 对外文案套语气块：[文案语气](references/copy-voice.md)；用 Colab 免费 GPU：[Colab GPU](references/colab-gpu.md)
