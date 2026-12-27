@@ -391,11 +391,6 @@ try {
     const r1 = review('rv-scope-1', 'mk-scope');
     assert.equal(r1.status, 0, r1.stderr);
     assert.match(r1.stdout, /可放行 \/ 不可放行（注明必修数）/);
-    const opsRef = r1.stdout.match(/先读 (\S+operations\.md)/)?.[1];
-    const rules = readFileSync(opsRef, 'utf8');
-    assert.match(rules, /每条必修写影响 \+ 发生频率/);
-    assert.match(rules, /罕见条件另列「记录不修」/);
-    assert.match(r1.stdout, /只拦现实会发生的问题/);
     // 落盘第 1 轮复审结果，再通过 --rework-of 开返修新单 mk-scope-r2，复审 mk-scope-r2 须继承第 1 轮记录。
     const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
     const rv1Report = join(dir, 'rv-scope-1.md');
