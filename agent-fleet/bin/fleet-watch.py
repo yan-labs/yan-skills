@@ -1399,6 +1399,10 @@ def serve(args, directory=None):
     except ValueError:
         archive_interval = 900.0
     runs_archive = RunsArchiveSupervisor(archive_interval)
+    standby = None
+    if args.dispatch and not args.once and (store['watch_dir']() / 'standby.json').is_file():
+        from standby_watch import StandbyWatch
+        standby = StandbyWatch(store['watch_dir']())
     with closing(store['connect']()) as db:
         previous = None
         while True:
@@ -1427,6 +1431,8 @@ def serve(args, directory=None):
                     bounded_busy(db, 'dispatch', action)
                 if not one_shot:
                     runs_archive.tick(time.monotonic())
+                    if standby:
+                        standby.tick(db, time.time())
             if directory and seats is not None and facts is not None:
                 (directory / 'supervisor.heartbeat').touch()
             if args.once:

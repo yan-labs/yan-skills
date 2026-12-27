@@ -1,3 +1,4 @@
+import { mainCommand, projects, projectOf } from './standby.mjs';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
@@ -102,7 +103,8 @@ export async function boardCli(command, args) {
     printBoard(rows, opts.sort, opts.json);
     return;
   }
-  const rows = dispatchBoard();
+  const enabled = projects();
+  const rows = dispatchBoard({ withProject: enabled.length > 0 });
   if (command === 'wake') {
     if (!opts['dry-run'] && actor !== 'unknown') boardStore('board-heartbeat', { owner: actor });
     const candidates = rows.filter(row => row.stale && row.disposition !== 'pending-claim' && !['unknown', 'auto'].includes(row.owner) &&
@@ -160,7 +162,10 @@ export async function boardCli(command, args) {
     stale: row.stale, phase: row.attention, claimReason: row.claimReason,
     ownerRunFinished: row.ownerRunFinished, lastDispatchAt: row.lastDispatchAt,
   }));
-  console.log(JSON.stringify(boardStore('board-update', { actor, tasks, mode, reason, successor })));
+  const update = () => boardStore('board-update', { actor, tasks, mode, reason, successor });
+  const protectedRows = enabled.length ? selected.filter(row => enabled.some(p => p.project === projectOf(row))) : [];
+  if (protectedRows.length && selected.length !== 1) throw Error('启用替班的项目须逐单处置并核对届次。');
+  console.log(JSON.stringify(protectedRows.length ? await mainCommand(selected[0], update) : update()));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

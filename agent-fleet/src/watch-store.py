@@ -338,10 +338,11 @@ def board_snapshot(db, actor=None):
             'presence': {r['owner']: dict(r) for r in db.execute('SELECT * FROM dispatch_presence')}}
 
 
-def board_update(db, actor, tasks, mode, reason=None, successor=None):
+def board_update(db, actor, tasks, mode, reason=None, successor=None, standby=False):
     if not valid_owner(actor):
         raise ValueError('缺少派单会话标识。')
-    touch_dispatcher(db, actor)
+    if not standby:
+        touch_dispatcher(db, actor)
     at = millis()
     updated = []
     for task in tasks:

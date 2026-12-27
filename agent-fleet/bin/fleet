@@ -24,6 +24,7 @@ if [ -f "$heartbeat" ]; then
   fi
 fi
 case "${1:-}" in
+  standby) exec python3 "$dir/../src/mini.py" "$@" ;;
   asks|ls|overtime|close|claim|wake|heartbeat|listening)
     exec python3 "$dir/../src/mini.py" dispatch-board "$@"
     ;;

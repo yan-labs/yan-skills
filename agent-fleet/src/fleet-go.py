@@ -4548,6 +4548,11 @@ def new(args, prepare=False):
         print(f'提示：检测到疑似密钥字面量（{redacted_count} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     args.write = [mini.expand_path(path) for path in mini.split_paths(args.write or [])]
     project = resolve_project(args.project, entry_repo(body))
+    if project and not prepare and not getattr(args, 'dry_run', False) and (watch_store['watch_dir']() / 'standby.json').is_file():
+        guard = subprocess.run(['node', str(Path(__file__).with_name('standby-worker.mjs')),
+                                'check', str(project), args.name])
+        if guard.returncode:
+            raise ValueError('派单未通过指挥权检查。')
     scenes = select_scenes(args, body, project)
     if args.auth is None:
         args.auth = scene_default(scenes, 'auth') or 'local'

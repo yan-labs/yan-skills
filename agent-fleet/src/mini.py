@@ -495,7 +495,7 @@ def launch(meta, argv):
     payload['attempt'] = meta.get('attemptId') or ''
     payload['task_id'] = meta.get('task_id') or ''
     payload['strict'] = os.environ.get('FLEET_STRICT', '')
-    payload['codex_env'] = {key: os.environ[key] for key in ('FLEET_CODEX_MEMORIES', 'FLEET_CODEX_EFFORT')
+    payload['codex_env'] = {key: os.environ[key] for key in ('FLEET_CODEX_MEMORIES', 'FLEET_CODEX_EFFORT', 'FLEET_EPOCH')
                             if os.environ.get(key)}
     payload['seat'] = meta.get('watch_seat') or ''
     payload['line'] = meta.get('watchLine') or ''
@@ -519,6 +519,12 @@ if not pathlib.Path(p['cwd']).is_dir():
  print('Mini 工作目录不存在，改用：' + p['cwd'], flush=True)
 p['files']={canonical(k):canonical(v) for k,v in p['files'].items()}
 p['args'][0]=str(remote_fleet(p['args'][0]))
+if (pathlib.Path.home()/'.agent-fleet/watch/standby.json').is_file():
+ for name,text in p['files'].items():
+  if name.endswith('.brief.json') and (project:=json.loads(text).get('project')):
+   guard=pathlib.Path(p['args'][0]).parent.parent/'src/standby-worker.mjs'
+   result=subprocess.run(['node',str(guard),'check',project,p['name']],env={**os.environ,**p['codex_env']})
+   if result.returncode: sys.exit(result.returncode)
 transfer_lock=pathlib.Path(next(iter(p['files']))).parent/'.dispatch.lock'
 transfer_lock.parent.mkdir(parents=True,exist_ok=True)
 lock=transfer_lock.open('a')
@@ -1306,8 +1312,9 @@ def _wait_any(recs, timeout):
 
 def forward(args):
     p = call(PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys
-p=json.loads(base64.b64decode(sys.argv[1])); p[0]=str(remote_fleet(p[0])); r=subprocess.run(p, text=True); sys.exit(r.returncode)
-''', [REMOTE_BIN, *args], timeout=90)
+import os
+p,epoch=json.loads(base64.b64decode(sys.argv[1])); os.environ['FLEET_EPOCH']=epoch; p[0]=str(remote_fleet(p[0])); r=subprocess.run(p, text=True); sys.exit(r.returncode)
+''', [[REMOTE_BIN, *args], os.environ.get('FLEET_EPOCH','')], timeout=90)
     sys.stdout.write(p.stdout); sys.stderr.write(p.stderr)
     return p.returncode
 
@@ -1340,7 +1347,7 @@ if request is not None:
 os.execv(path,[path,*args])
 """
     payload = [REMOTE_BIN, args, dispatch_owner(), os.environ.get('FLEET_LINE', ''),
-               os.environ.get('FLEET_WAIT_SINCE', ''), probe or {}, store_request]
+               os.environ.get('FLEET_WAIT_SINCE', ''), {'FLEET_EPOCH': os.environ.get('FLEET_EPOCH', ''), **(probe or {})}, store_request]
     data = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()
     remote = 'python3 -c ' + shlex.quote(script) + ' ' + shlex.quote(data)
     return _ssh_mux_cmd(remote) or [MM, remote]
@@ -1566,6 +1573,13 @@ def dispatch_board_command(args):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['standby']:
+        if len(sys.argv) != 4 or sys.argv[2] not in ('away', 'status', 'back'):
+            sys.exit('用法 fleet standby away|status|back 项目路径')
+        project = str(Path(sys.argv[3]).expanduser().resolve())
+        if not on_mini():
+            sys.exit(forward(['standby', sys.argv[2], remote_path(project)]))
+        os.execvp('node', ['node', str(Path(__file__).with_name('standby-worker.mjs')), sys.argv[2], project])
     if sys.argv[1:2] == ['dispatch-board']:
         try:
             sys.exit(dispatch_board_command(sys.argv[2:]))

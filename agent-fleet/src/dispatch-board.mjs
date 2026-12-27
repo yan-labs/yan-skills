@@ -111,7 +111,7 @@ function askSnapshot(attempts, pending, replied) {
   return rows;
 }
 
-export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles, includeListeners } = {}) {
+export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles, includeListeners, withProject } = {}) {
   const mainWait = alerts && !process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID;
   const book = boardStore('board-read', { actor: trackOwner, includeListeners, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
   for (const item of book.lookbacks || []) {
@@ -215,6 +215,7 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       ? formatModelWithChannel(clean(run.route || run.model || run.resolvedModel || 'unknown'), clean(run.resolvedModel || ''))
       : clean(run.resolvedModel || run.model || 'unknown');
     rows.push({
+      ...(withProject && { project: dispatchProject(first) || dispatchProject(run) }),
       id, runId: run.runId, briefPath: run.briefPath || null, name: clean(run.name || basename(run.briefPath || id, '.brief.md')),
       executor: executorDisplay, channel: ch.channel, channelLabel: ch.channelLabel, line: taskLine, owner: assigned, initialOwner, ownership, close, claimReason, attention,
       executionStatus: executionStatus || 'unknown', executionFinished, disposition: state, historical,
