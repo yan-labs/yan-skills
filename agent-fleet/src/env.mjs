@@ -8,9 +8,6 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const workerZdotdir = fileURLToPath(new URL('../shims/zsh', import.meta.url));
 
 function readEnvFile(path) {
   const values = Object.create(null);
@@ -65,13 +62,9 @@ export function executorEnv(allow = [], source = process.env) {
   const env = { ...source };
   for (const key of Object.keys(env)) {
     const privateSetting = runtimeKeys.has(key) && !key.startsWith('FLEET_');
-    const credential = key === 'PULSE_KEY' || /(?:^|_)(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|PASSWORD|SECRET|SERVICE_ACCOUNT_JSON)$|^ANTHROPIC_(?:WORKSPACE_ID|CUSTOM_HEADERS)$/.test(key);
+    const credential = /(?:^|_)(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|PASSWORD|SECRET|SERVICE_ACCOUNT_JSON)$|^ANTHROPIC_(?:WORKSPACE_ID|CUSTOM_HEADERS)$/.test(key);
     if ((privateSetting || credential) && !allow.includes(key)) delete env[key];
   }
-  // Even non-login zsh commands would reload user credentials from ~/.zshenv.
-  env.ZDOTDIR = workerZdotdir;
-  env.BASH_ENV = fileURLToPath(new URL('../shims/bash-env', import.meta.url));
-  env.FLEET_WORKER_PATH = env.PATH ?? '';
   return env;
 }
 
