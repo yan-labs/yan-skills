@@ -111,35 +111,46 @@ const NEXT_JS = `(() => { ${DEEP_DOM_JS}
 /** 新建分析列表：菜单「未命名列表 → 开始新分析」，填域名，保存，等到有 lid 且页头只有这个域名。 */
 const CREATE_JS = (domain) => `(async () => {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const byText = (sel, re) => [...document.querySelectorAll(sel)].find((e) => re.test((e.innerText || '').trim()) && !e.disabled);
+  const initialLid = ${LID};
+  const isVis = (e) => e && e.offsetParent !== null && getComputedStyle(e).visibility !== 'hidden';
+  const byText = (sel, re) => [...document.querySelectorAll(sel)].find((e) => isVis(e) && re.test((e.innerText || '').trim()) && !e.disabled);
   const inputSelector = 'input[placeholder="输入域名、子域名或子文件夹"], input[aria-label="Input target"]';
+  const addSelector = 'input[placeholder="添加域名"], input[aria-label="添加域名"], input[aria-label="Add domain"], input[placeholder*="域名"], input[placeholder*="domain" i]';
+  const findInput = (sel) => [...document.querySelectorAll(sel)].find(isVis);
   let input, list;
   for (let i = 0; i <= 40; i += 1) {
-    input = document.querySelector(inputSelector);
-    list = byText('button', /^(?:Untitled list|未命名列表)$/i);
-    if (input || list) break;
+    input = findInput(inputSelector);
+    list = byText('button', /^(?:Untitled list|未命名列表|Unsaved|未保存)$/i);
+    if (input || list || findInput(addSelector)) break;
     if (i < 40) await wait(500);
   }
   if (!input && list) {
     list.click(); await wait(1400);
-    const fresh = byText('button, a, [role=menuitem]', /^(?:开始新分析|Start new analysis)$/i);
-    if (!fresh) return JSON.stringify({ ok: false, error: '找不到「开始新分析」' });
-    fresh.click(); await wait(2500);
+    const fresh = byText('button, a, [role=menuitem], [role=option], div', /^(?:开始新分析|Start new analysis|Create new list|新建列表)$/i);
+    if (fresh) { fresh.click(); await wait(2500); }
   }
-  input = document.querySelector(inputSelector);
+  input = findInput(inputSelector);
+  const inline = !input;
+  if (inline) {
+    const clear = [...document.querySelectorAll('button[aria-label="Clear"], button[aria-label="清除"]')].find(isVis);
+    if (clear) { clear.click(); await wait(800); }
+    else for (const remove of [...document.querySelectorAll('button[data-testid="target-tag-remove"]')].filter(isVis)) { remove.click(); await wait(500); }
+    input = findInput(addSelector);
+  }
   if (!input) return JSON.stringify({ ok: false, error: '找不到域名输入框' });
   input.focus();
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(domain)});
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true })); await wait(800);
-  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true })); await wait(1000);
-  const save = byText('button', /^(?:保存更改|分析|创建|Save changes|Analyze|Create)$/i);
-  if (!save) return JSON.stringify({ ok: false, error: '找不到可点的保存或分析按钮' });
-  save.click();
+  for (const type of inline ? ['keydown', 'keypress', 'keyup'] : ['keydown']) input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  await wait(1000);
+  const save = byText('button', /^(?:保存更改|分析|创建|应用|Save changes|Analyze|Create|Apply)$/i);
+  if (save) save.click();
+  else if (!inline) return JSON.stringify({ ok: false, error: '找不到可点的保存或分析按钮' });
   for (let i = 0; i < 10; i += 1) {
     await wait(2000);
     const lid = ${LID}; const active = ${ACTIVE};
-    if (lid && active.length === 1 && active[0] === ${JSON.stringify(domain)}) return JSON.stringify({ ok: true, lid });
+    if (lid && lid !== initialLid && active.length === 1 && active[0] === ${JSON.stringify(domain)}) return JSON.stringify({ ok: true, lid });
   }
   return JSON.stringify({ ok: false, error: '等不到新列表', lid: ${LID}, active: ${ACTIVE} });
 })()`;
