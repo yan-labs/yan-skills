@@ -1702,7 +1702,7 @@ def _should_exec_fleet(cmd):
         return False
 
 
-def launch(meta, resume_id=None):
+def launch(meta, resume_id=None, pending=None):
     """由 new/relaunch 前台替换为 fleet，保留完成通知和退出码。"""
     if meta.get('workspace') == 'gcp':
         raise ValueError('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。')
@@ -1723,11 +1723,17 @@ def launch(meta, resume_id=None):
     meta['dispatch_session'] = meta.get('dispatch_session') or watch_store['dispatch_session']()
     if meta.get('dispatch_owner') in (None, '', 'unknown'):
         meta['dispatch_owner'] = 'auto' if os.environ.get('FLEET_OWNER') == 'auto' else mini.dispatch_owner() or 'auto'
+    def save_metadata(files=None):
+        path = Path(meta['brief']).with_suffix('.json')
+        data = json.dumps(meta, ensure_ascii=False) + '\n'
+        if pending is None: return path.write_text(data)
+        if location == 'mini': return pending.update({str(path): data})
+        mini.write_revision(meta, {str(path): data, **(files or {})}, watch_store['watch_dir']())
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
         meta_path = Path(meta['brief']).with_suffix('.json')
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        save_metadata(pending)
         launch_env = {
             **os.environ,
             'FLEET_SEAT': meta['watch_seat'] or '',
@@ -1750,7 +1756,7 @@ def launch(meta, resume_id=None):
             except OSError as error:
                 meta['execution'] = 'failed'
                 meta['launch_error'] = str(error)
-                meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+                save_metadata()
                 raise
         started = int(time.time() * 1000)
         try:
@@ -1773,18 +1779,19 @@ def launch(meta, resume_id=None):
                 if not admitted and json.loads(meta_path.read_text()).get('attemptId') == meta.get('attemptId'):
                     meta['execution'] = 'failed'
                     meta['launch_exit'] = result.returncode
-                    meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+                    save_metadata()
             sys.exit(result.returncode)
         except OSError as error:
             meta['execution'] = 'failed'
             meta['launch_error'] = str(error)
-            meta_path.write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+            save_metadata()
             raise
-    reason = 'Mini 不可达' if not mini.available() else mini.preflight(meta, meta.get('paths', []))
+    probe = {**meta, 'pending_brief': pending[meta['brief']]} if pending else meta
+    reason = 'Mini 不可达' if not mini.available() else mini.preflight(probe, meta.get('paths', []))
     meta['execution'] = 'failed' if reason else 'mini'
     if not reason:
         meta['watch_seat'] = watch_seat(meta)
-    Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+    save_metadata()
     if reason:
         hint = (fix_hint(
             lambda argv: replace_option(replace_option(argv, '--on', 'local'), '--local-reason', 'Mini不可达改本机'),
@@ -1792,10 +1799,10 @@ def launch(meta, resume_id=None):
         ) if reason == 'Mini 不可达' else '')
         raise ValueError(reason + '；请在 Mini 补齐（建 worktree、同步目录）后重派。' + hint)
     try:
-        sys.exit(mini.launch(meta, cmd))
+        sys.exit(mini.launch(meta, cmd, pending) if pending else mini.launch(meta, cmd))
     except mini.QueueRejected:
         meta['execution'] = 'failed'
-        Path(meta['brief']).with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        save_metadata()
         raise
 
 
@@ -2050,7 +2057,6 @@ def refresh_body(path, meta, text):
     refreshed_preflow = inspect_preflow(body, require_verify=bool(meta.get('persistent')) or verify_hint_required(effective_action, meta.get('auth', ())))
     meta['verify_missing'] = refreshed_preflow['verify_missing']
     meta['preflow'], meta['preflow_missing'] = refreshed_preflow['label'], refreshed_preflow['missing']
-    path.write_text(text)
     print(f'已按 {body_path} 更新 brief 正文（修订块保留）：{path}', flush=True)
     return text
 
@@ -2805,7 +2811,6 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     text = normalize_brief(text, target, meta.get('report'))
     meta['auth'] = meta.get('auth', [])
     dispatch_gate(attempt, 'lint', lambda: checked(text, target, on or 'mini', True, target == 'gpt', meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), review=meta.get('review', False), deploy_target=meta.get('deploy_target')))
-    path.write_text(text)
     if target != meta['to']:
         meta.pop('tier', None)
         for option, products in [('tier', ['claude', 'claude-api']), ('review', ['gpt', 'grok', 'gemini', 'claude', 'claude-api', 'openai']),
@@ -2830,9 +2835,9 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
         meta.pop('model', None)
     meta['on'] = on or 'mini'
     meta['local_reason'] = local_reason if on == 'local' else None
-    if on == 'local' and (local_reason or '').strip() and local_reason.strip() != '已在 Mini 本机运行' and '本机执行偏差：' + local_reason.strip() not in path.read_text():
-        lines = path.read_text().splitlines(keepends=True)
-        path.write_text(''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:]))
+    if on == 'local' and (local_reason or '').strip() and local_reason.strip() != '已在 Mini 本机运行' and '本机执行偏差：' + local_reason.strip() not in text:
+        lines = text.splitlines(keepends=True)
+        text = ''.join(lines[:2]) + '\n本机执行偏差：' + local_reason.strip() + '\n' + ''.join(lines[2:])
     if after is not None: meta['after'] = after
     meta['pull'] = pull
     if no_wait:
@@ -2859,9 +2864,10 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if target == 'gemini' and not via_gateway(target, eff_model) and not (meta.get('low') or meta.get('high') or meta.get('xhigh')):
         # agy 默认 high，省周额度；深度调研显式 --xhigh（2026-12-20）。
         meta['high'] = True
+    pending = {str(path): text}
     if target == 'jev' and not meta.get('questions'):
         meta['questions'] = str(path.with_suffix('.questions.json'))
-        Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n')
+        pending[meta['questions']] = json.dumps({'decision': {'type': 'noul', 'instructions': text}}, ensure_ascii=False) + '\n'
     meta['dispatch_rerouted'] = bool(queue_reroute or fallback)
     meta['explicit_to'] = explicit_to
     meta['explicit_model'] = explicit_model
@@ -2891,8 +2897,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     print_route_line(requested_desc, actual_desc, gemini_fallback_reason)
     if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
-    path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id), category='preflight')
+    dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id, pending), category='preflight')
 
 
 def diagnostic_path(value):
@@ -3454,7 +3459,11 @@ def amend(args):
     )
     if auth_or_action_changed or args.restart:
         require_deploy_target(auth, target, meta.get('project'))
-    originals = {p: p.read_bytes() for p in (path, path.with_suffix('.json'))}
+    sync = meta.get('execution') == 'mini' and not mini.on_mini()
+    remote = mini.find(args.name) if sync and (args.say or args.restart) else None
+    def save(files, history=None):
+        mini.write_revision({**meta, 'brief':str(path), 'name':args.name}, files, watch_store['watch_dir'](), history, sync)
+    originals = {str(p): p.read_text() for p in (path.with_suffix('.json'), path)}
     verdict = report_final(meta)
     if verdict and (args.restart or (args.say and not task_active(args.name, path))):
         print(f'提示：{args.name} 已出最终报告（{verdict}），通常建议开返修新单（{rework_command(args.name, args.message)}）；按要求继续执行。', file=sys.stderr)
@@ -3463,8 +3472,7 @@ def amend(args):
             return relaunch(*a, new_session=args.restart or has_option_change,
                             persistent=args.persistent, **kw)
         except Exception:
-            for p, content in originals.items():
-                p.write_bytes(content)
+            save(originals)
             print('重派前置失败，已恢复修订前的 brief 和元数据。', file=sys.stderr)
             raise
     effort_flags = {level: getattr(args, level) for level in (*GPT_EFFORTS, 'max')}
@@ -3596,9 +3604,6 @@ def amend(args):
     else:
         checked(original, meta['to'], no_lint=meta.get('no_lint', False), project=meta.get('project'), auth=meta.get('auth', ()), sensitive_text=sensitive_text, review=meta.get('review', False), deploy_target=meta.get('deploy_target'), allow_stop=new_is_stop)
     original = normalize_actions(original)
-    if not already_same:
-        with history_path.open('a') as hf:
-            hf.write(history_entry)
     action_text = (
         explicit_action
         or normalize_action_value(meta.get('amended_action'))
@@ -3609,11 +3614,10 @@ def amend(args):
         sync_meta_action(meta, original, action_text)
     store_grants(meta, action_text or '')
     # 先写 grants 再写正文：执行器每轮先读正文再读 grants，看到新正文时授权必已换代。
-    path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
-    path.write_text(original)
+    save({str(path.with_suffix('.json')): json.dumps(meta, ensure_ascii=False) + '\n', str(path): original},
+         None if already_same else [str(history_path), history_entry])
     if not already_same:
         print(f'已修订：{path}', flush=True)
-    remote = mini.find(args.name) if meta.get('execution') == 'mini' else None
     if remote and not remote.get('local'):
         if args.say and mini.query(remote).get('status') not in ('running', 'parked', 'waiting', 'abnormal'):
             print('没有运行中的 run：按修订后的 brief 直接 relaunch。', flush=True)
@@ -3623,17 +3627,6 @@ def amend(args):
             if mini.forward(['stop', remote['id']]): raise ValueError('Mini 停止失败。')
             relaunch_amended(args.name, on=args.on, local_reason=args.local_reason)
             return
-        remote_brief = mini.remote_path(str(path))
-        # 元数据（含 grants）与正文一起同步，且先写元数据；只同步正文会让 Mini 上的执行器继续按旧授权判定。
-        script = ("import base64,json,pathlib,sys\np=json.loads(base64.b64decode(sys.argv[1]))\n" + mini.CANONICAL_SCRIPT
-                  + "\nif p.get('meta_path'): pathlib.Path(canonical(p['meta_path'])).write_text(canonical(p['meta_text']))"
-                  + "\npathlib.Path(canonical(p['path'])).write_text(canonical(p['text']))\n")
-        meta_file = path.with_suffix('.json')
-        res = mini.call(script, {'path': remote_brief, 'text': mini.rewrite_brief(path.read_text()),
-                                 'meta_path': mini.remote_path(str(meta_file)) if meta_file.exists() else '',
-                                 'meta_text': mini.rewrite_brief(meta_file.read_text()) if meta_file.exists() else '',
-                                 'home': mini.REMOTE_HOME})
-        if res.returncode: raise ValueError('Mini 修订同步失败。')
         if args.say:
             sys.exit(mini.forward(['say', remote['id'], args.message]))
         return
@@ -4578,6 +4571,8 @@ def new(args, prepare=False):
         print(f'提示：检测到疑似密钥字面量（{redacted_count} 处），已自动替换为 [REDACTED] 后继续派发。', file=sys.stderr)
     args.write = [mini.expand_path(path) for path in mini.split_paths(args.write or [])]
     project = resolve_project(args.project, entry_repo(body))
+    if project and not prepare and not getattr(args, 'dry_run', False):
+        mini.write_revision(dict(project=str(project), preflight_name=args.name), {}, watch_store['watch_dir']())
     scenes = select_scenes(args, body, project)
     if args.auth is None:
         args.auth = scene_default(scenes, 'auth') or 'local'

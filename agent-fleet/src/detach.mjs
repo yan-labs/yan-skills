@@ -1,3 +1,4 @@
+import { mainCommand } from './standby.mjs';
 import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
@@ -157,7 +158,8 @@ export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = fa
   return rec.runId;
 }
 
-export async function launchDetached(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null, explicitRoute = undefined, requestedRoute = null, rerouteReason = null }) {
+export const launchDetached = (cli, args, options) => mainCommand({ ...options, launch:true }, () => launchUnderLease(cli, args, options));
+async function launchUnderLease(cli, args, { cwd, model, briefPath, name, reportPath, effort, review = false, auth, actions, noWait = false, resumedFrom = null, taskId = null, explicitRoute = undefined, requestedRoute = null, rerouteReason = null }) {
   const launcherParent = process.ppid;
   const claudeTool = Boolean(process.env.CLAUDECODE || process.env.CLAUDE_CODE_ENTRYPOINT);
   mkdirSync(runsDir(), { recursive: true });
@@ -203,6 +205,8 @@ export async function launchDetached(cli, args, { cwd, model, briefPath, name, r
   try {
     const superviseEnv = queueChildEnv();
     delete superviseEnv.FLEET_LAUNCH_META_PATH;
+    delete superviseEnv.FLEET_EPOCH;
+    delete superviseEnv.FLEET_STANDBY_JOB;
     child = spawn(process.execPath, [cli, '__supervise', runId], {
       detached: true, stdio: ['ignore', fd, fd, 'ipc'], env: superviseEnv,
     });

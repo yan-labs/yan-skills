@@ -9,7 +9,7 @@ export const suites = {
     'park-alert-test.mjs', 'drift-guard-test.mjs', 'schedule-test.mjs', 'queue-lock-test.mjs',
     'patrol-summary-test.mjs', 'wait-health-test.mjs', 'queue-park-test.mjs', 'quota-queue-test.mjs',
     'park-job-wake-test.mjs', 'job-inherited-pipe-test.mjs', 'orphan-jobs-test.mjs', 'status-index-test.mjs',
-    'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',
+    'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'standby-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',
     'gemini-app-test.mjs', 'gemini-dual-test.mjs', 'agy-default-parallel-test.mjs', 'agy-helium-resume-test.mjs',
     'honor-explicit-model-test.mjs',
     'neon-concurrency-cap-test.mjs', 'disabled-route-failover-test.mjs', 'gemini-fallback-e2e-test.mjs',
@@ -35,7 +35,7 @@ export const suites = {
     'routing-test.py', 'review-record-test.py', 'worktree-adopt-test.py',
     'deploy-test-auth-test.mjs', 'order-test.mjs', 'dispatch-examples.mjs', 'redact-test.py',
     'mini-test.py', 'status-cache-test.py', 'status-list-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
-    'clean-test.py', 'watch-busy-test.py', 'lookback-test.py', 'rescue-watch-test.py', 'watch-bounded-test.py', 'watch-durable-test.py',
+    'clean-test.py', 'watch-busy-test.py', 'lookback-test.py', 'rescue-watch-test.py', 'watch-bounded-test.py', 'standby-watch-test.py', 'standby-revision-test.py', 'watch-durable-test.py',
     'watch-contention-test.py', 'less-wake-test.mjs',
   ],
 };
