@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 // 构造「干净的」子进程环境,并产出一份把安全敏感配置钉死的 flag 层 settings。
 //
 // 两个导出对应同一条信任边界的两个方向:
@@ -117,7 +118,7 @@ export function agentFleetConfigDir() {
  * @returns {Record<string, string>}
  */
 export function buildIsolatedEnv(resolved) {
-  const env = { ...process.env };
+  const env = executorEnv();
 
   for (const key of Object.keys(env)) {
     if (PREFIXES_TO_STRIP.some((prefix) => key.startsWith(prefix))) {

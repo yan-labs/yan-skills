@@ -39,7 +39,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 
-import { loadRuntimeEnv } from '../src/env.mjs';
+import { executorEnv, loadRuntimeEnv } from '../src/env.mjs';
 import { loadModelsConfig, defaultConfigPath, resolveModel, ConfigError } from '../src/config.mjs';
 import { runTask, resolveTaskEffort } from '../src/run-task.mjs';
 import { runMany } from '../src/run-many.mjs';
@@ -754,12 +754,12 @@ function cmdListModels(argv) {
 }
 
 async function cmdTeam() {
-  const check = (bin, args, timeout = 10000) => spawnSync(bin, args, {
+  const check = (bin, args, timeout = 10000, allow = []) => spawnSync(bin, args, {
     encoding: 'utf8', timeout, maxBuffer: 1024 * 1024,
-    env: { ...process.env, NODE_USE_ENV_PROXY: '1', GROK_DISABLE_AUTOUPDATER: '1' },
+    env: { ...executorEnv(allow), NODE_USE_ENV_PROXY: '1', GROK_DISABLE_AUTOUPDATER: '1' },
   });
   const codex = check(process.env.FLEET_CODEX_BIN || 'codex', ['login', 'status']);
-  const grok = check(process.env.FLEET_GROK_BIN || 'grok', ['models'], 20000);
+  const grok = check(process.env.FLEET_GROK_BIN || 'grok', ['models'], 20000, ['XAI_API_KEY']);
   const available = r => r.error?.code === 'ENOENT' ? '未安装' : r.status === 0
     ? '可用/已登录' : r.error?.code === 'ETIMEDOUT' ? '检查超时（未确认）' : '登录检查失败（未确认）';
   const key = name => process.env[name] ? '已配置' : '未配置';

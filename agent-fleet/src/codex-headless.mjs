@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -6,7 +7,7 @@ const shimPath = fileURLToPath(new URL('../shims', import.meta.url));
 export function codexCommandEnvironment(env = process.env) {
   const path = [shimPath, ...(env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== shimPath)].join(delimiter);
   return {
-    env: { ...env, PATH: path, NODE_USE_ENV_PROXY: '1' },
+    env: { ...executorEnv(['OPENAI_API_KEY', 'CODEX_API_KEY'], env), PATH: path, NODE_USE_ENV_PROXY: '1' },
     // Login startup can replace PATH (for example via macOS path_helper).
     overrides: [
       '-c', 'allow_login_shell=false',
