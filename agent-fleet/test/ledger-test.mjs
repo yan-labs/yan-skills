@@ -595,7 +595,7 @@ exit 1
   // 23. 前置四步状态（前置流程：缺 / 前置流程：全）由 fleet-go new → .brief.json → buildRow → ledger.jsonl → fleet-go stats 端到端透传
   const pfLedger = join(scratch, 'preflow.jsonl');
   const pfFullBody = '## 需求分析\n受益人：开发者；回报：100 倍。\n## 拆解\n步骤拆解。\n## 抽象\n根因：手工同步。\n## 许愿目标\n1. 耗时降到 1/100（先测基线）。\n';
-  const pfOkGen = spawnSync(join(root, 'bin/fleet-go'), ['new', 'pf-ok-task', '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '齐全单', '--body', '-', '--no-launch'], { encoding: 'utf8', env: goEnv, input: pfFullBody });
+  const pfOkGen = spawnSync(join(root, 'bin/fleet-go'), ['new', 'pf-ok-task', '--write', scratch, '--on', 'local', '--local-reason', 'test', '--to', 'gpt', '--goal', '齐全单', '--body', '-', '--no-launch'], { encoding: 'utf8', env: goEnv, input: pfFullBody });
   assert(pfOkGen.status === 0, `前置四步齐全单落盘成功 (${pfOkGen.stderr.trim()})`);
   const pfOkBrief = pfOkGen.stdout.match(/已生成：(.+\.brief\.md)/)?.[1]?.trim();
   const pfMissRow = L.buildRow(rec({ name: 'maker-x', briefPath: makerBriefPath }), new L.LedgerIndex());

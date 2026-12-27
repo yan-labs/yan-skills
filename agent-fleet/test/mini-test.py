@@ -502,7 +502,7 @@ with tempfile.TemporaryDirectory() as location:
             raise AssertionError('missing path should be rejected')
         except ValueError as error:
             assert f'Mini 缺少路径：{required}' in str(error), error
-        body.write_text(f'## 入口\n仓库: {repo}\n顺带说明 `{optional}` 尚未创建。\n')
+        body.write_text(f'## 入口\n仓库: {repo}\n可写路径: {repo}\n顺带说明 `{optional}` 尚未创建。\n')
         try:
             fg.new(parser.parse_args(argv))
         except SystemExit as status:

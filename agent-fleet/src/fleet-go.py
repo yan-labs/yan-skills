@@ -5688,7 +5688,12 @@ def main():
         raise ValueError('请使用 --to gpt|openai|claude|claude-api|grok|gemini|gemini-app|jev。')
     argv = sys.argv[1:]
     monitored_batch = argv[:2] == ['new', '--batch']
-    args = parser.parse_args(['batch', *argv[2:]] if monitored_batch else argv)
+    # message 改为可选后，argparse 会把 amend 名 --say 正文 的正文留在余项。
+    args, extra = parser.parse_known_args(['batch', *argv[2:]] if monitored_batch else argv)
+    if args.action == 'amend' and args.message is None and len(extra) == 1 and not extra[0].startswith('-'):
+        args.message = extra[0]
+    elif extra:
+        parser.error('unrecognized arguments: ' + ' '.join(extra))
     if args.action == 'batch':
         args.follow = monitored_batch and not args.no_wait
     try:

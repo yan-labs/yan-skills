@@ -546,13 +546,13 @@ exec /bin/sh -c "$1"
   json(['heartbeat'], 'desktop');
   const gap = Date.parse('2026-12-27T13:31:36.564Z') - Date.parse('2026-12-27T13:24:46.995Z');
   db(`INSERT INTO dispatch_listeners VALUES ('desktop',1,${Date.now() - gap + 35000}),('other',2,9999999999999);`);
-  const urgent = ['signal', '--run', 'release', '--kind', 'challenge', 'release question'];
-  const firstQuestion = json(urgent);
+  const releaseQuestionArgs = ['signal', '--run', 'release', '--kind', 'challenge', 'release question'];
+  const firstQuestion = json(releaseQuestionArgs);
   assert.match(firstQuestion.warning, /主对话.*监听.*10 分钟/);
   const release = () => json(['ls', '--json', '--owner', 'desktop']).find(row => row.runId === 'release');
   assert.equal(release().listenerMissing, true);
   db("INSERT INTO dispatch_listeners VALUES ('desktop',3,9999999999999)");
-  const secondQuestion = json(urgent);
+  const secondQuestion = json(releaseQuestionArgs);
   assert.equal(secondQuestion.warning, undefined);
   assert.ok(!release().listenerMissing);
   db("DELETE FROM dispatch_listeners WHERE owner='desktop'");

@@ -313,7 +313,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
     assert.equal(probe({ ...valid, subscriptionType: null }), null);
     assert.equal(probe({ ...valid, authMethod: 'api_key' }), null);
     assert.equal(probe({ ...valid, loginExpiresAt: '2000-01-01T00:00:00Z' }), null);
-    const subArgs = ['--to', 'claude', '--auth', 'local-commit', '--action', '改代码', '--no-lint'];
+    const subArgs = ['--write', scratch, '--to', 'claude', '--auth', 'local-commit', '--action', '改代码', '--no-lint'];
     const sub = go(['new', 'claude-sub-new', ...subArgs, '--goal', '检查订阅子代理路由']);
     assert.equal(sub.status, 0, sub.stderr);
     const again = go(['relaunch', 'claude-sub-new', '--new-session', '--to', 'claude']);
