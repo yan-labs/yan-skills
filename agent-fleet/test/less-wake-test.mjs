@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executorEnv } from '../src/env.mjs';
@@ -26,7 +26,8 @@ test('progress stays silent until decision and is recorded', () => {
   writeFileSync(join(root, 'demo.json'), JSON.stringify(run));
   const signal = kind => JSON.parse(fleet('signal', '--run', 'demo', '--kind', kind, '第一步完成'));
   const progress = signal('progress');
-  assert.equal(JSON.parse(readFileSync(join(root, 'demo.asks'))).id, progress.id);
+  assert.equal(existsSync(join(root, 'demo.asks')), false);
+  assert.equal(JSON.parse(readFileSync(join(root, 'demo.progress'))).id, progress.id);
   assert.deepEqual(dispatchBoard()[0].asks, []); // 终态监听也不能补发进度
   assert.deepEqual(watchRequest('wait-events', { run: 'demo' }), []);
   assert.equal(JSON.parse(fleet('ls', '--json'))[0].lastProgress.text, '第一步完成');

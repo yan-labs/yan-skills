@@ -3,8 +3,7 @@
 // 脱敏结论与失败证据摘要，供 `fleet-go stats` / `fleet-go score` 统计。
 //
 // 不放任务正文、完整结果正文、凭据、用户标识。写账本失败一律吞掉，不能影响任务本身的结果。
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { acceptanceResult, conclusionLine, outcomeFor, reviewConclusion } from './verdict.mjs';
@@ -37,7 +36,6 @@ export function ledgerPath() {
   return process.env.AGENT_FLEET_RUNS_DIR ? null : join(homedir(), '.agent-fleet', 'ledger.jsonl');
 }
 
-const segmentLimit = 16 * 1024 * 1024;
 function segments(path) {
   const dir = path + '.archive';
   return existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.jsonl')).sort().map(name => join(dir, name)) : [];
@@ -638,7 +636,7 @@ function metaOf(rec) {
 
 /** 由一条已到终态的 run 记录生成一行账本。useReport=false 时不读共享的 REPORT 文件(它可能已被后来的 run 改写)。 */
 export function buildRow(rec, index, { useReport = true, backfilled = false } = {}) {
-  const progress = requestLines(join(rec.logPath ? dirname(rec.logPath) : runsDir(), rec.runId + '.asks'))
+  const progress = requestLines(join(rec.logPath ? dirname(rec.logPath) : runsDir(), rec.runId + '.progress'))
     .filter(a => a?.kind === 'progress').map(({ id, at, text }) => ({ id, at, text: redactEvidence(text || '') }));
   const meta = metaOf(rec);
   const brief = rec.brief && !Array.isArray(rec.brief) ? rec.brief : {};
@@ -802,13 +800,7 @@ export function isLedgerRun(rec) {
 export function appendRows(rows, path = ledgerPath()) {
   if (!path || !rows.length) return;
   mkdirSync(dirname(path), { recursive: true });
-  if (statSync(path, { throwIfNoEntry: false })?.size >= segmentLimit) {
-    const dir = path + '.archive';
-    mkdirSync(dir, { recursive: true });
-    // Never truncate or overwrite another writer's segment.
-    try { renameSync(path, join(dir, Date.now() + '-' + randomUUID() + '.jsonl')); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-  }
+  // 混跑期间旧执行者只读原文件，移卷会丢失续跑关联。
   appendFileSync(path, rows.map(r => JSON.stringify(r)).join('\n') + '\n');
 }
 

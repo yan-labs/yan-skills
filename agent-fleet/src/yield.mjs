@@ -356,7 +356,7 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
     throw error;
   }
   mkdirSync(runsDir(), { recursive: true });
-  appendFileSync(pathFor(id, 'asks'), JSON.stringify(rec) + '\n', { mode: 0o600 });
+  appendFileSync(pathFor(id, kind === 'progress' ? 'progress' : 'asks'), JSON.stringify(rec) + '\n', { mode: 0o600 });
   if (kind === 'progress') return rec;
   publishDispatchEvent({ ...state, runId: id }, 'ask', rec);
   // 父单已结束并被新棒接管时，求助投给新棒。

@@ -95,7 +95,9 @@ function latestActivity(run, root, queue, asks) {
 function askSnapshot(attempts, pending, replied) {
   const rows = [];
   for (const { run, root } of attempts) {
-    const asks = requestLines(join(root, run.runId + '.asks')).filter(ask => ask?.id && stamp(ask.at) !== null);
+    const asks = requestLines(join(root, run.runId + '.asks'))
+      .concat(requestLines(join(root, run.runId + '.progress')))
+      .filter(ask => ask?.id && stamp(ask.at) !== null);
     if (!asks.length) continue;
     const inbox = requestLines(join(root, run.runId + '.inbox'));
     const answered = new Set(inbox.filter(row => row.type === 'say').map(row => row.askId));

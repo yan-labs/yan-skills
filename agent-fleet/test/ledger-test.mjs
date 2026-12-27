@@ -605,8 +605,12 @@ exit 1
   L.appendRows([pfMissRow], pfLedger);
   appendFileSync(pfLedger, ' '.repeat(16 * 1024 * 1024) + '\n');
   L.appendRows([pfOkRow], pfLedger);
-  assert(readFileSync(pfLedger).length < 16 * 1024 * 1024, '满 16 MiB 的账本已分卷');
-  assert(L.readLedger(pfLedger).length === 2, '分卷前后两条记录均可读');
+  const active = readFileSync(pfLedger, 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
+  assert(active.length === 2 && active[0].runId === pfMissRow.runId && active[1].runId === pfOkRow.runId, '超过 16 MiB 后旧版仍能从原文件读到两条记录');
+  mkdirSync(pfLedger + '.archive');
+  writeFileSync(join(pfLedger + '.archive', 'old.jsonl'), JSON.stringify(pfMissRow) + '\n');
+  writeFileSync(pfLedger, JSON.stringify(pfOkRow) + '\n');
+  assert(L.readLedger(pfLedger).length === 2, '仍能合读已有旧卷和当前账本');
   const pfStatsTxt = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d'], { encoding: 'utf8', env: { ...goEnv, AGENT_FLEET_LEDGER: pfLedger } });
   assert(pfStatsTxt.status === 0 && /前置流程（已记录 2 单）：全 1 \/ 缺 1（达标率 50\.0%）/.test(pfStatsTxt.stdout), `stats 文本输出前置流程达标率 (${pfStatsTxt.stdout})`);
   const pfStatsJson = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d', '--json'], { encoding: 'utf8', env: { ...goEnv, AGENT_FLEET_LEDGER: pfLedger } });
