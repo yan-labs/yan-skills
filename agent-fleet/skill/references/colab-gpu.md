@@ -1,4 +1,3 @@
 # Colab GPU（Mini）
 
-用会员赠额跑，设硬超时，完后释放回读确认归零（防空耗额度）。
-16 MiB 内存卷（`ram://32768`，不用普通盘防凭据落盘）存 `--config "$state"`→`colab usage`/`sessions`→`new -s "$job" --gpu T4|L4|A100`→`upload`/`exec`/`download`→`stop -s "$job"`（禁 `--all` 防停错任务）→验归零 `diskutil eject`。`-25308` 用 `ego-browser nodejs`。
+用会员赠额设硬超时运行。凭据只存 16 MiB 内存卷（`ram://32768`，传 `--config "$state"`），不写普通磁盘。依次跑 `colab usage`、`new -s "$job" --gpu T4`、`upload`、`exec`、`download`，跑完用 `colab stop -s "$job"` 释放（禁用 `--all`），回读确认归零后再跑 `diskutil eject`。
