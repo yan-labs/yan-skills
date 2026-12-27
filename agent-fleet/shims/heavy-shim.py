@@ -74,7 +74,7 @@ def main():
         if Path(directory).resolve() == shim.parent:
             continue
         executable = shutil.which(tool, path=directory or '.')
-        if executable and Path(executable).resolve() != shim:
+        if executable and Path(executable).resolve().name != shim.name:
             break
     else:
         print(f'{tool}: command not found outside fleet shims', file=sys.stderr)
