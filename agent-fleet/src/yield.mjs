@@ -1,4 +1,5 @@
 import { executorEnv } from './env.mjs';
+import { recordedOwner, urgentAsk } from './dispatch-board.mjs';
 import { publishDispatchEvent } from './dispatch-notice.mjs';
 import { duration } from './duration.mjs';
 export { duration } from './duration.mjs';
@@ -349,8 +350,12 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
   const park = kind !== 'progress' && wait && writeYield(id, { type: 'park', until: 'reply', timeout: timeout || '30m', say: `答复后继续：${text}` });
   const state = readJSON(pathFor(id, 'json')) || readJSON(pathFor(id, 'queue.json')) || {};
   const binding = watchBinding(state);
+  // Sample before publishing .asks: a successful wait can immediately drop its lease.
+  let receipt;
   try {
-    if (kind !== 'progress') watchRequest('ask', { ...rec, text: redactEvidence(text), binding });
+    if (kind !== 'progress') receipt = watchRequest('ask', { ...rec, binding,
+      dispatch: urgentAsk(kind) && !state.dispatchRejected
+        ? { task: state.taskId || id, owner: recordedOwner(state) } : undefined });
   } catch (error) {
     if (park) resolveYield(id, park, { status: 'ask-failed' });
     throw error;
@@ -363,6 +368,8 @@ export function ask(id, { kind = 'help', text, wait = false, timeout, review } =
   const parent = binding.parent && resolveSuccessor(validId(binding.parent));
   if (parent) appendInbox(validId(parent), rec);
   appendFileSync(pathFor(id, 'log'), fleetEvent('ask') + '\n');
+  if (receipt?.listening === false) return { ...rec,
+    warning: '主对话当前无有效监听。按原规则从提问起等答复 10 分钟，收到裁定就按裁定办。不要仅因失联回退。' };
   return rec;
 }
 export async function localCondition(condition, { id, entry, cwd, replies = [], signal, readOnly = false }) {

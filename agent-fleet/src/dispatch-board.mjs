@@ -14,6 +14,7 @@ import { channelInfoOfModel, formatModelWithChannel } from './executor-caps.mjs'
 
 const automaticFailures = new Set(['abnormal', 'blocked', 'failed', 'stopped', 'unreachable']);
 const openStates = new Set(['starting', 'running', 'queued', 'parked', 'waiting', 'abnormal', 'unreachable']);
+export const urgentAsk = kind => ['challenge', 'decision', 'resource'].includes(kind);
 export const STALE_MS = 30 * 60000;
 export const ATTENTION_MS = 15 * 60000;
 const WAKE_GRACE_MS = 10 * 60000;
@@ -110,9 +111,9 @@ function askSnapshot(attempts, pending, replied) {
   return rows;
 }
 
-export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles } = {}) {
+export function dispatchBoard({ owner, line, disposition, archives = false, now = Date.now(), trackOwner, alerts, listener, activeFiles, includeListeners } = {}) {
   const mainWait = alerts && !process.env.FLEET_SLOT_RUN_ID && !process.env.FLEET_DETACHED_RUN_ID && !process.env.FLEET_PARENT_RUN_ID;
-  const book = boardStore('board-read', { actor: trackOwner, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
+  const book = boardStore('board-read', { actor: trackOwner, includeListeners, listening: listener ? { owner, pid: listener } : undefined, lookback: mainWait ? { owner, line } : undefined });
   for (const item of book.lookbacks || []) {
     alerts.set('alert:' + item.id, { event: 'alert', id: item.id, runId: item.id, name: item.run, summary: item.summary });
   }
@@ -220,6 +221,9 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       createdAt: iso(created), finishedAt: executionFinished ? iso(stamp(run.finishedAt) ?? activity) : null, endedAt: iso(ended), durationMs, phaseAt: iso(phaseAt), phaseMs: elapsed(ended ?? now, phaseAt),
       lastActivityAt: iso(activity), lastAsk: last ? { id: last.ask.id, runId: last.runId, at: last.ask.at, replied: last.replied, closed: last.closed } : null,
       ...(progress && { lastProgress: { at: progress.at, text: clean(progress.text || '') } }),
+      ...(book.listeners && !['auto', 'unknown'].includes(assigned) && !book.listeners.includes(assigned) &&
+        phaseState === 'awaiting-reply' && remaining.some(item => urgentAsk(item.ask.kind)) &&
+        { listenerMissing: true }),
       unanswered: phaseState === 'awaiting-reply' ? remaining.map(formatAsk) : [],
       asks: asks.filter(item => !item.expired && item.ask.kind !== 'progress').map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
       awaitingResume: !close && !historical && !executionFinished ? open.filter(item => item.replied).map(formatAsk) : [],
