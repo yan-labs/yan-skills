@@ -147,6 +147,13 @@ class Flow(unittest.TestCase):
         self.go('tick')
         self.assertEqual(self.wait_owner(), [])
 
+    def test_readonly_release_check(self):
+        self.load(self.item('look', goal='核对发布结果', auth='review', writes=[]),
+                  self.item('act', goal='发布网页'))
+        self.go('on')
+        self.go('tick')
+        self.assertEqual(self.names(), ['look'])
+
     def test_launch_error(self):
         self.load(self.item('fail'))
         self.go('on')

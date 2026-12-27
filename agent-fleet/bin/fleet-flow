@@ -89,8 +89,12 @@ def intent(p):
     return goal + ' ' + act
 
 
+def readonly(p):
+    return p.get('auth') == 'review' and action(p) == '只读' and not p.get('target')
+
+
 def sensitive(p):
-    return bool(p.get('target') or p.get('auth') in ('paid', 'deploy-test', 'deploy-prod')
+    return not readonly(p) and bool(p.get('target') or p.get('auth') in ('paid', 'deploy-test', 'deploy-prod')
                 or SENSITIVE.search(intent(p)))
 
 
@@ -98,6 +102,8 @@ def gate(p):
     auth = p.get('auth')
     if p.get('authorized') is not True or auth not in ACTIONS:
         return '等明确授权'
+    if readonly(p):
+        return ''
     if auth not in ('review', 'paid') and not p['writes']:
         return '等写入范围'
     if auth.startswith('deploy') and not p.get('target'):
