@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Install or roll back the PR wait command and both GitHub shims on the Mini."""
+
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+HOME = Path.home()
+RUNTIME = HOME / ".agent-fleet/runtime"
+SOURCE = Path(__file__).resolve().parents[1]
+TARGETS = {
+    "gh-pr-wait": HOME / "bin/gh-pr-wait",
+    "worktree-gh": HOME / "bin/wt-shims/gh",
+    "current": RUNTIME / "current",
+}
+
+
+def replace(source, target):
+    if not os.path.lexists(source):
+        target.unlink(missing_ok=True)
+        return
+    with tempfile.TemporaryDirectory(prefix=".gh-pr-wait-", dir=target.parent) as folder:
+        staged = Path(folder) / target.name
+        shutil.copy2(source, staged, follow_symlinks=False)
+        os.replace(staged, target)
+
+
+def restore(receipt, names):
+    for name in reversed(names):
+        replace(receipt / name, TARGETS[name])
+
+
+def save(receipt):
+    for name, target in TARGETS.items():
+        if os.path.lexists(target):
+            shutil.copy2(target, receipt / name, follow_symlinks=False)
+
+
+def installed_files(package):
+    return {
+        "gh-pr-wait": package / "bin/gh-pr-wait",
+        "worktree-gh": package / "shims/wt-shims/gh",
+    }
+
+
+def prepare(commit):
+    repo = SOURCE.parent
+    subprocess.run([SOURCE / "bin/fleet-deploy", "--repo", repo, "--prepare-only", commit], check=True)
+
+
+def install(commit):
+    release = RUNTIME / commit[:12]
+    if (release / ".fleet-release").read_text().strip() != commit:
+        raise ValueError("Fleet 运行时版本不匹配")
+    package = release / "agent-fleet"
+    fleet_shim = package / "shims/github/gh"
+    env = {**os.environ, "FLEET_GITHUB_WATCH_BYPASS": "0", "FLEET_GITHUB_GUARD": "1"}
+    probe = subprocess.run([fleet_shim, "-R", "yan-labs/yan-skills", "run", "watch", "--help"],
+                           env=env, capture_output=True, text=True, timeout=5)
+    if probe.returncode != 64 or "gh-pr-wait" not in probe.stderr:
+        raise ValueError("候选 Fleet gh 包装脚本未提示使用 gh-pr-wait")
+
+    sources = installed_files(package)
+    for original in sources.values():
+        if not original.is_file() or not os.access(original, os.X_OK):
+            raise ValueError(f"发布版本缺少可执行文件 {original}")
+    current_target = TARGETS["current"]
+    if (current_target.is_symlink() and os.readlink(current_target) == release.name
+            and all(TARGETS[name].is_file() and not TARGETS[name].is_symlink()
+                    and os.access(TARGETS[name], os.X_OK)
+                    and TARGETS[name].read_bytes() == source.read_bytes()
+                    for name, source in sources.items())):
+        print(f"已是 {commit}，沿用原回退副本")
+        return
+    for target in TARGETS.values():
+        target.parent.mkdir(parents=True, exist_ok=True)
+    receipt = Path(tempfile.mkdtemp(prefix="gh-pr-wait-before-", dir=RUNTIME))
+    save(receipt)
+    if current_target.is_symlink():
+        shutil.copy2(current_target / ".fleet-release", receipt / "previous-release")
+    (receipt / "installed").write_text(release.name + "\n")
+    with tempfile.TemporaryDirectory(prefix=".gh-pr-wait-", dir=RUNTIME) as folder:
+        current = Path(folder) / "current"
+        current.symlink_to(release.name)
+        sources["current"] = current
+        changed = []
+        try:
+            for name, target in TARGETS.items():
+                replace(sources[name], target)
+                changed.append(name)
+        except OSError:
+            restore(receipt, changed)
+            raise
+    print(f"已安装 {commit}。双层回退副本 {receipt}")
+
+
+def rollback(receipt):
+    current = os.readlink(TARGETS["current"])
+    if current != (receipt / "installed").read_text().strip():
+        raise ValueError("运行时已切换到其他版本")
+    previous = receipt / "current"
+    if previous.is_symlink() and not (RUNTIME / os.readlink(previous) / ".fleet-release").is_file():
+        raise ValueError("原 Fleet 运行时已不存在")
+    for name, original in installed_files(RUNTIME / current / "agent-fleet").items():
+        if TARGETS[name].is_symlink() or TARGETS[name].read_bytes() != original.read_bytes():
+            raise ValueError(f"文件在安装后另有改动 {TARGETS[name]}")
+    with tempfile.TemporaryDirectory(prefix=".gh-pr-wait-", dir=RUNTIME) as folder:
+        undo = Path(folder)
+        save(undo)
+        try:
+            restore(receipt, TARGETS)
+        except OSError:
+            restore(undo, TARGETS)
+            raise
+    print(f"已回退两层 GitHub 包装脚本和等待命令。副本 {receipt}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rollback", type=Path, metavar="BACKUP", help="恢复安装时列出的双层回退副本")
+    args = parser.parse_args()
+    if args.rollback is None:
+        repo = SOURCE.parent
+        commit = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+        prepare(commit)
+    else:
+        receipt = args.rollback.resolve()
+        if receipt.parent != RUNTIME.resolve() or not receipt.name.startswith("gh-pr-wait-before-"):
+            parser.error("需要安装时列出的双层回退副本")
+        previous = receipt / "current"
+        if previous.is_symlink() and not (RUNTIME / os.readlink(previous) / ".fleet-release").is_file():
+            prepare((receipt / "previous-release").read_text().strip())
+
+    with (RUNTIME / ".deploy.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.rollback is None:
+            install(commit)
+        else:
+            rollback(receipt)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit(f"install-gh-pr-wait: {error}")
