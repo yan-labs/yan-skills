@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { publishDispatchEvent } from './dispatch-notice.mjs';
 import { duration } from './duration.mjs';
 export { duration } from './duration.mjs';
@@ -1151,7 +1152,7 @@ export function startBackground(command, cwd = process.cwd(), { readyFd = false,
     child = spawn(process.execPath, [fileURLToPath(import.meta.url), readyFd ? '--job-ready' : '--job', id, cwd, ...command], {
       detached: true,
       stdio: ['ignore', fd, fd],
-      env: { ...process.env, FLEET_JOB_PARENT_RUN_ID: ownerRunId || '', FLEET_JOB_COMMAND: commandSummary },
+      env: { ...executorEnv(), FLEET_JOB_PARENT_RUN_ID: ownerRunId || '', FLEET_JOB_COMMAND: commandSummary },
     });
   } finally {
     closeSync(fd);

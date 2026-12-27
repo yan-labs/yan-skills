@@ -6,8 +6,12 @@ const productionRules = [
   ['triage:block-prod-data-write', /\b(?:update\s+[\w."]+\s+set|insert\s+into|replace\s+into|copy\s+[\w."]+\s+from)\b/i],
 ];
 
+const safeProcessQuery = '进程查询只用 pgrep -f 模式或 ps -p PID -o pid=,comm=';
+
 function commandRules({ auth, readonly }) {
   return [
+    [safeProcessQuery, /\bpgrep\s+(?:[^;|&\n]*\s)?(?:-[a-z]*[la][a-z]*|--list-(?:full|name))\b/i],
+    [safeProcessQuery, /\bps\s+(?:[^;|&\n]*\s)?(?:-?[a-z]*(?:aux|eww|wwe|ef)[a-z]*\b|(?:-o|--format[= ])\s*[^;|&\n]*\b(?:args|command|cmd)\b)/i],
     ['merge-gate', mergeGate],
     ...(readonly ? [['readonly-review', reviewWrite]] : []),
     ...(auth.includes('deploy-prod') ? productionRules : []),

@@ -67,7 +67,7 @@ export function launchArchiveSweep({ env = process.env, spawnChild = spawn,
 }
 
 async function threadLifecycle(codexBin, method, threadId, overrides) {
-  const child = spawn(codexBin, ['app-server', '--stdio', ...overrides], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(codexBin, ['app-server', '--stdio', ...overrides], { env: codexCommandEnvironment().env, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = createInterface({ input: child.stdout });
   const pending = new Map();
   let counter = 0;
