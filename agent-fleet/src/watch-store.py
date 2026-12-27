@@ -452,7 +452,7 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=()):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
@@ -464,10 +464,10 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=
     unseen = [event for event in events if not db.execute(
         'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
     now = millis()
-    if interval and unseen and not any(key.startswith('alert:') for key in unseen):
+    if interval and unseen and not any(key.startswith(('alert:', 'ask:')) for key in unseen) and set(unseen).isdisjoint(urgent):
         last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
         if last and now < last['at'] + interval:
-            return {'waitMs': last['at'] + interval - now} if preview else []
+            return {'waitMs': last['at'] + interval - now, 'held': unseen} if preview else []
     if not preview:
         db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
         if delivered or any(not key.startswith('alert:') for key in unseen):

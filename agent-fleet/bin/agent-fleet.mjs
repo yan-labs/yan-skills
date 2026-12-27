@@ -10,6 +10,7 @@ import { extractFailureSignal, HANDOFF_PROMPT } from '../src/failure-signal.mjs'
 import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
+import { notifySchedule } from '../src/schedule.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { pendingFor, createPendingReader, repliedAskIds, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { CODEX_EFFORTS, CODEX_MAX_ERROR, PERSISTENT_HINT, codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -89,7 +90,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --owner <会话> --follow            监听归属会话名下所有单
-  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。两种范围监听均支持 --interval 2m，设 0 关闭合并
+  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。普通交单默认合并 10 分钟（--interval 10m，0 关闭），新提问、异常终态和单名含 prod、deploy、rollback 的交单立即返回
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
@@ -1293,6 +1294,7 @@ async function main() {
           const event = await waitDispatches({ line, owner, interval: flags.interval === undefined ? undefined :
             /^0(?:ms|s|m|h)?$/.test(flags.interval) ? 0 : duration(flags.interval), timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
+          if (flags.anchor) event.rehang += " --anchor '" + flags.anchor.replaceAll("'", "'\\''") + "'";
           console.log(JSON.stringify(event));
           for (const item of event.events) {
             if (item.event === 'flow') {
@@ -1312,6 +1314,7 @@ async function main() {
             } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
           }
           process.stderr.write(`重挂监听：${event.rehang}\n`);
+          notifySchedule(event.events.filter(e => e.event === 'terminal').map(e => readState(e.runId, { includeArchive: true }) || e), flags.anchor);
           process.exitCode = event.event === 'timeout' ? 1 : 0;
           break;
         }
@@ -1321,6 +1324,7 @@ async function main() {
           const miniHits = positionals.filter(spec => /^[\w.-]+$/.test(spec) && spawnSync('python3', [miniPy, 'has', spec], { encoding: 'utf8' }).status === 0);
           if (miniHits.length && miniHits.length === positionals.length) {
             const args = [miniPy, 'wait-any', ...positionals];
+            if (flags.anchor) args.push('--anchor', flags.anchor);
             if (flags.timeout) args.push('--timeout', String(flags.timeout));
             const child = spawnSync('python3', args, { stdio: 'inherit' });
             process.exitCode = child.status === null ? 1 : child.status;
@@ -1376,7 +1380,7 @@ async function main() {
               const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
               const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
               const state = detachedState(rec, { cmdCache, verifyTtlMs });
-              if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); return; } continue; }
+              if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); notifySchedule([rec], flags.anchor); return; } continue; }
               const pendingAll = pendingFor(id);
               const pending = pendingAll.filter(a => !seen.has(a.id) && !replied.get(id)?.has(a.id));
               if (pending.length) { for (const a of pending) seen.add(a.id); saveCursor(); console.log(JSON.stringify({ runId: id, event: 'pending', signals: pending.map(a => ({...a, ageMs: Date.now() - Date.parse(a.at)})) })); return; }
@@ -1406,7 +1410,7 @@ async function main() {
             await resume();
           }
         }
-        process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json), alertOnHealth: true });
+        process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json), alertOnHealth: true, anchor: flags.anchor });
         break;
       }
       case 'copy':

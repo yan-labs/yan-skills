@@ -160,6 +160,8 @@ try {
   writeFileSync(join(runs, 'resuming.asks-expired'), JSON.stringify({ id: 'expired-receipt', status: 'expired' }) + '\n');
   assert.deepEqual(json(['asks', '--pending', '--json']).filter(row => row.runId === 'resuming').map(row => [row.id, row.status]),
     [['pending-receipt', 'awaiting-resume']]);
+  put('resuming', { line: 'resume-only', dispatchOwner: 'operator' });
+  assert.equal(JSON.parse(command(['wait', '--line', 'resume-only', '--timeout=200ms']).stdout).event, 'timeout');
   for (const args of [[], ['--line', 'nextspace-main'], ['--line', 'unknown'], ['--line', 'other-line']]) {
     // status reconciles orphaned fixture processes after printing the alert.
     put('legacy', { watchLine: 'nextspace-main', dispatchSession: 'operator' });
@@ -212,7 +214,7 @@ try {
   const firstEvent = JSON.parse(firstResult.stdout);
   assert.deepEqual(firstEvent.events.map(event => event.runId), ['first']);
   assert.match(firstEvent.rehang, /--owner observer --follow/);
-  const second = attach(['--owner', 'observer', '--follow', '--interval', '0'], 'observer');
+  const second = attach(['--owner', 'observer', '--follow'], 'observer');
   await second.ready;
   put('second', { dispatchOwner: 'observer', status: 'done', finishedAt: iso() });
   put('third', { dispatchOwner: 'observer', status: 'failed', finishedAt: iso() });
@@ -228,16 +230,24 @@ try {
   assert.equal(laneResult.status, 0, laneResult.stderr);
   assert.equal(JSON.parse(laneResult.stdout).events[0].signals[0].id, 'new-ask');
 
-  for (let i = 0; i < 5; i++) question('new-lane', 'burst-' + i);
   put('notify', { line: 'later-line', status: 'done', finishedAt: iso() });
-  question('notify', 'terminal-question');
+  db("UPDATE dispatch_wakes SET at=at-540000 WHERE scope LIKE '%later-line%'");
   const timed = await asyncCommand(['wait', '--line', 'later-line', '--timeout', '200ms']);
   assert.equal(JSON.parse(timed.stdout).event, 'timeout');
-  const burst = await asyncCommand(['wait', '--line', 'later-line', '--interval', '1s', '--timeout', '5s']);
+  db("UPDATE dispatch_wakes SET at=at-61000 WHERE scope LIKE '%later-line%'");
+  assert.equal(json(['wait', '--line', 'later-line', '--timeout', '2s']).runId, 'notify');
+  put('terminal-with-ask', { line: 'later-line', status: 'done', finishedAt: iso() });
+  for (let i = 0; i < 5; i++) question('new-lane', 'burst-' + i);
+  question('terminal-with-ask', 'terminal-question');
+  const burst = await asyncCommand(['wait', '--line', 'later-line', '--timeout', '3s']);
   const burstEvents = JSON.parse(burst.stdout).events;
   assert.deepEqual(burstEvents.map(e => e.event), ['pending', 'terminal']);
   assert.equal(burstEvents[1].signals[0].id, 'terminal-question');
   assert.deepEqual(burstEvents[0].signals.map(s => s.id).sort(), Array.from({length: 5}, (_, i) => 'burst-' + i));
+  for (const id of ['prod-web', 'api-deploy', 'rollback-db', 'broken']) {
+    put(id, { line: 'later-line', status: id === 'broken' ? 'crashed' : 'done', finishedAt: iso() });
+    assert.equal(json(['wait', '--line', 'later-line', '--timeout', '3s']).runId, id);
+  }
   const replay = await asyncCommand(['wait', '--line', 'later-line', '--interval', '0', '--timeout', '200ms']);
   assert.deepEqual(JSON.parse(replay.stdout).events, []);
 
@@ -394,7 +404,13 @@ if (name === 'batch-second') {
   const pairList = cross(['ls', '--line', 'cross-fleet', '--json']);
   assert.equal(pairList.status, 0, pairList.stderr);
   assert.deepEqual(JSON.parse(pairList.stdout).map(row => row.id).sort(), ['local-fixture', 'remote-fixture']);
-  const pairWait = spawn(fleet, ['wait', '--owner', 'two-machines', '--follow', '--timeout=6s'], {
+  crossEnv.FLEET_LOCAL_HOME = machineHomes[0];
+  crossEnv.FLEET_MINI_HOME = machineHomes[1];
+  writeFileSync(join(machineHomes[1], 'handoff.md'), `## 排期表
+|事项|还缺什么|谁在补|排到几点|因为什么|什么情况作废|占哪台机器|
+|网页|审查|remote-fixture|||||
+`);
+  const pairWait = spawn(fleet, ['wait', '--owner', 'two-machines', '--follow', '--anchor', join(machineHomes[0], 'handoff.md'), '--timeout=6s'], {
     cwd: home, env: crossEnv, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let pairOut = '';
@@ -414,6 +430,7 @@ if (name === 'batch-second') {
   });
   assert.equal(pairExit, 0, pairErr);
   assert.deepEqual(JSON.parse(pairOut).events.map(event => event.runId).sort(), ['local-fixture', 'remote-fixture']);
+  assert.match(pairErr, /等这张单的事：网页/);
   const dry = cross(['archive-runs', '--run=local-fixture', '--dry-run', '--json']);
   assert.equal(dry.status, 0, dry.stderr);
   assert.equal(JSON.parse(dry.stdout).moved.runs, 1);
@@ -434,6 +451,13 @@ if (name === 'batch-second') {
     runId: id, name: id, detach: true, dispatchOwner: 'two-machines', line, status, startedAt: iso(),
     ...(status === 'done' ? { finishedAt: iso() } : {}),
   }));
+  const follow = ['--owner', 'two-machines', '--follow', '--timeout=1s'];
+  pairRun(0, 'ordinary', 'cross-fleet', 'done');
+  assert.equal(JSON.parse((await crossWait(follow, crossEnv)).stdout).event, 'timeout');
+  pairRun(1, 'deploy-site', 'cross-fleet', 'done');
+  const urgent = await crossWait(follow, crossEnv);
+  assert.deepEqual(JSON.parse(urgent.stdout).events.map(e => e.runId).sort(), ['deploy-site', 'ordinary']);
+  assert.equal(JSON.parse((await crossWait(follow, crossEnv)).stdout).event, 'timeout');
   pairRun(0, 'local-timeout', 'timeout-line', 'done');
   const partial = await crossWait(['--line', 'timeout-line', '--timeout=20s']);
   assert.equal(partial.status, 0, partial.stderr);

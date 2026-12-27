@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Read-only line reconciliation. No status reconciliation, ask expiration or ledger.
-import { readFileSync } from 'node:fs';
+// Read-only line reconciliation. No status reconciliation, ask expiration or writes.
+import { existsSync, readFileSync } from 'node:fs';
 import { records, repliedAskIds } from '../src/requests.mjs';
 import { health } from '../src/health.mjs';
 import { detachedState } from '../src/detach.mjs';
@@ -8,15 +8,22 @@ import { redactEvidence } from '../src/brief.mjs';
 import { queueAnomalies, formatAnomaly } from '../src/queue-reroute.mjs';
 import { listOrphanJobs } from '../src/yield.mjs';
 
+import { anchorPath, schedule, section } from '../src/schedule.mjs';
+
 const args = process.argv.slice(2);
 const opt = key => args[args.indexOf(key) + 1];
-if (!args.includes('--line') || !args.includes('--anchor') || !opt('--line') || !opt('--anchor')) {
+const path = anchorPath(args.includes('--anchor') && opt('--anchor'));
+const line = args.includes('--line') && opt('--line');
+if (args.includes('--schedule')) {
+  if (path && existsSync(path)) for (const msg of schedule(readFileSync(path, 'utf8'))) console.log(msg);
+} else await checkLine();
+
+async function checkLine() {
+if (!line || !path) {
   console.error('用法: fleet-line-check.mjs --line <线名> --anchor <状态文件>'); process.exit(2);
 }
-const line = opt('--line');
-const source = readFileSync(opt('--anchor'), 'utf8');
-// Stop at the next heading, not at an individual line ending.
-const block = source.split(/^## 方向锚[^\n]*\n/m)[1]?.split(/^## |^> /m)[0];
+const source = readFileSync(path, 'utf8');
+const block = section(source, '方向锚');
 if (!block) throw Error('状态文件缺方向锚');
 const names = text => (text || '').split(/[、,，]/).map(s => s.trim()).filter(s => /^[\w.-]+$/.test(s));
 const anchors = block.split('\n').filter(s => /^- [ACE]\w*\s/.test(s)).map(raw => {
@@ -80,3 +87,5 @@ for (const [title, rows] of [['在途单', live], ['待处置单（含未答 ask
   console.log(`## ${title}\n${rows.length ? rows.map(redactEvidence).join('\n') : '无'}`);
 }
 if (scoped.some(r => !r.watchLine)) console.error('旧 run 未标 watchLine：按锚/历史回放明确单名及 taskId 兜底；未列名旧单须交班回溯补齐。');
+for (const msg of schedule(source, { runs: () => all })) console.log(msg);
+}
