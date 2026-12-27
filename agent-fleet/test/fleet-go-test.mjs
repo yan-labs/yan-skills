@@ -1441,7 +1441,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.match(badScene.stderr, /可复制修正命令：fleet-go new bad-scene-case --to gpt --on local --local-reason test --scene none --goal '测试' --dry-run --no-lint/);
 
     // 8. 已在 Mini 本机运行（未传 --on）-> 自动识别本机并填好执行位置，不拦截部署动作
-    const autoMini = rawRun(['new', 'mini-auto-detect', '--to', 'gpt', '--goal', '在Mini自动识别', '--no-launch', '--no-lint'], { FLEET_MACHINE: 'mini' });
+    const autoMini = rawRun(['new', 'mini-auto-detect', '--write', fixtureWrites, '--to', 'gpt', '--goal', '在Mini自动识别', '--no-launch', '--no-lint'], { FLEET_MACHINE: 'mini' });
     assert.equal(autoMini.status, 0, autoMini.stderr);
     assert.match(autoMini.stderr, /检测到已在 Mini 本机运行，自动使用 --on local（不放宽授权）/);
     const autoBrief = autoMini.stdout.match(/已生成：(.+)/)[1].trim();
