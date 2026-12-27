@@ -258,9 +258,9 @@ process.exit(0);
     const go = args => spawnSync(join(root, 'bin/fleet-go'), [...args, '--on', 'local', '--local-reason', 'test'], { encoding: 'utf8', env });
 
     for (const mk of ['rel-v2search-503', 'agent-config-sync', 'fix-apily-price-5']) {
-      assert.equal(go(['new', mk, '--to', 'gpt', '--astra', '--auth', 'local-commit', '--action', '改代码', '--goal', mk, '--no-launch', '--no-lint']).status, 0);
+      assert.equal(go(['new', mk, '--to', 'gpt', '--astra', '--auth', 'local-commit', '--write', scratch, '--action', '改代码', '--goal', mk, '--no-launch', '--no-lint']).status, 0);
     }
-    assert.equal(go(['new', 'mk-neon-maker', '--to', 'gemini', '--model', 'apily-neon', '--auth', 'local-commit', '--action', '改代码', '--goal', 'neon', '--no-launch', '--no-lint']).status, 0);
+    assert.equal(go(['new', 'mk-neon-maker', '--to', 'gemini', '--model', 'apily-neon', '--auth', 'local-commit', '--write', scratch, '--action', '改代码', '--goal', 'neon', '--no-launch', '--no-lint']).status, 0);
 
     // 三张显式点名停用 claude-api 的复核单：必须直接报错退出、0 改派、0 调用 fleet
     for (const [rvName, forName] of [
@@ -313,7 +313,7 @@ printf '%s\\n' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstPa
     assert.equal(probe({ ...valid, subscriptionType: null }), null);
     assert.equal(probe({ ...valid, authMethod: 'api_key' }), null);
     assert.equal(probe({ ...valid, loginExpiresAt: '2000-01-01T00:00:00Z' }), null);
-    const subArgs = ['--to', 'claude', '--auth', 'local-commit', '--action', '改代码', '--no-lint'];
+    const subArgs = ['--write', scratch, '--to', 'claude', '--auth', 'local-commit', '--action', '改代码', '--no-lint'];
     const sub = go(['new', 'claude-sub-new', ...subArgs, '--goal', '检查订阅子代理路由']);
     assert.equal(sub.status, 0, sub.stderr);
     const again = go(['relaunch', 'claude-sub-new', '--new-session', '--to', 'claude']);
@@ -544,8 +544,8 @@ process.exitCode = await waitDetached(runId, { quiet: true, timeout: 25 });
     delete env.FLEET_MACHINE;
 
     const makerArgs = makerFlag === '--model'
-      ? ['new', 'maker-task', '--to', makerTo, '--model', 'apily-neon', '--auth', 'local-commit', '--action', '改代码', '--goal', '原单', '--no-launch', '--no-lint', '--on', 'local', '--local-reason', 'test']
-      : ['new', 'maker-task', '--to', makerTo, makerFlag, '--auth', 'local-commit', '--action', '改代码', '--goal', '原单', '--no-launch', '--no-lint', '--on', 'local', '--local-reason', 'test'];
+      ? ['new', 'maker-task', '--to', makerTo, '--model', 'apily-neon', '--auth', 'local-commit', '--write', scratch, '--action', '改代码', '--goal', '原单', '--no-launch', '--no-lint', '--on', 'local', '--local-reason', 'test']
+      : ['new', 'maker-task', '--to', makerTo, makerFlag, '--auth', 'local-commit', '--write', scratch, '--action', '改代码', '--goal', '原单', '--no-launch', '--no-lint', '--on', 'local', '--local-reason', 'test'];
     const mk = spawnSync(join(root, 'bin/fleet-go'), makerArgs, { encoding: 'utf8', env });
     assert.equal(mk.status, 0, mk.stderr);
 

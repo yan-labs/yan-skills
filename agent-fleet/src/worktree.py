@@ -1571,7 +1571,11 @@ def execute(p):
             upstream = subprocess.run(['git', '-C', str(target), 'rev-parse', '--abbrev-ref', '@{upstream}'], text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             p['base'] = upstream.stdout.strip() if upstream.returncode == 0 else None
         return p
-    git(repo, 'fetch', 'origin')
+    local_base = p.pop('local_base', False)
+    if local_base:
+        p['base'] = p.get('base') or git(repo, 'rev-parse', 'HEAD')
+    else:
+        git(repo, 'fetch', 'origin')
     if action == 'recreate':
         stem = p.get('branch_stem') or p['branch']
         refs = set(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes/origin').splitlines())
@@ -1587,7 +1591,8 @@ def execute(p):
             raise ValueError('无法确定 origin 默认分支')
         base = 'origin/' + head.split('\t')[0].removeprefix('ref: refs/heads/')
     target.parent.mkdir(parents=True, exist_ok=True)
-    git(repo, 'worktree', 'add', '-b', p['branch'], str(target), base)
+    checkout = ['-c', 'checkout.workers=8'] if local_base else []
+    git(repo, *checkout, 'worktree', 'add', '-b', p['branch'], str(target), base)
     for sub in submodules_for(target, p.get('writes') or []):
         git(target, 'submodule', 'update', '--init', '--', sub)
     p['base'] = base

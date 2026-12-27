@@ -6,7 +6,7 @@ export const suites = {
     'auto-fallback-test.mjs', 'sdk-402-test.mjs', 'auto-fallback-test.py', 'reroute-test.py',
     'task-admission-e2e-test.mjs', 'auto-clean-test.mjs', 'env-precedence-test.mjs',
     'patrol-artifact-test.mjs', 'requests-test.mjs', 'queue-health-test.mjs',
-    'park-alert-test.mjs', 'drift-guard-test.mjs', 'queue-lock-test.mjs',
+    'park-alert-test.mjs', 'drift-guard-test.mjs', 'schedule-test.mjs', 'queue-lock-test.mjs',
     'patrol-summary-test.mjs', 'wait-health-test.mjs', 'queue-park-test.mjs', 'quota-queue-test.mjs',
     'park-job-wake-test.mjs', 'job-inherited-pipe-test.mjs', 'orphan-jobs-test.mjs', 'status-index-test.mjs',
     'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',
@@ -21,7 +21,7 @@ export const suites = {
     'model-mapping-test.mjs', 'team-test.mjs', 'openai-bridge-test.mjs', 'openai-park-test.mjs',
     'agy-park-test.mjs', 'ledger-test.mjs', 'structured-failure-guard-test.mjs',
     'timeline-test.mjs', 'live-progress-test.mjs', 'sdk-usage-test.mjs', 'detach-test.mjs', 'detach-ipc-test.mjs',
-    'runs-archive-test.mjs', 'runtime-slim-p1-test.mjs', 'runner-test.mjs', 'elastic-heavy-test.py',
+    'runs-archive-test.mjs', 'runtime-slim-p1-test.mjs', 'runner-test.mjs', 'elastic-heavy-test.py', 'free-test.py',
   ],
   smoke: [
     'smoke-test.mjs',

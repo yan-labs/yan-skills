@@ -41,7 +41,7 @@ function segments(path) {
   return existsSync(dir) ? readdirSync(dir).filter(name => name.endsWith('.jsonl')).sort().map(name => join(dir, name)) : [];
 }
 
-export function readLedger(path = ledgerPath()) {
+export function readLedger(path = ledgerPath(), names) {
   if (!path) return [];
   // Rotation only adds unique segments. Retry if one appeared during the read.
   for (;;) {
@@ -53,7 +53,12 @@ export function readLedger(path = ledgerPath()) {
       catch (error) { if (error.code === 'ENOENT' && file === path) continue; throw error; }
       for (const line of text.split('\n')) {
         if (!line.trim()) continue;
-        try { rows.push(JSON.parse(line)); } catch { /* 跳过坏行 */ }
+        // 排期只用少量单名。标准行先筛名字，旧格式仍走完整解析。
+        if (names) {
+          const name = line.match(/^\{"v":\d+,"runId":"[^"]*",(?:"taskId":"[^"]*",)?"name":"([\w.-]+)"/)?.[1];
+          if (name && !names.has(name)) continue;
+        }
+        try { const row = JSON.parse(line); if (!names || names.has(row?.name)) rows.push(row); } catch { /* 跳过坏行 */ }
       }
     }
     if (files.length === segments(path).length) return rows;

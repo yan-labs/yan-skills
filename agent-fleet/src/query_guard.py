@@ -8,6 +8,14 @@ import threading
 import time
 
 
+def output_closed(fd):
+    # Darwin needs POLLOUT to report a disconnected pipe. stdin may
+    # legitimately be /dev/null and a detached listener may start under init.
+    poll = select.poll()
+    poll.register(fd, select.POLLOUT)
+    return any(flags & (select.POLLERR | select.POLLHUP) for _, flags in poll.poll(0))
+
+
 def timeout_seconds(name, default):
     value = float(os.environ.get(name, default))
     if not math.isfinite(value) or value <= 0:

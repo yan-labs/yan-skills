@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import base64
 from clean import report_roots
+from query_guard import output_closed
 import routing
 import hashlib
 import json
@@ -907,6 +908,17 @@ handoff=output.get('autoFallback') or {}
 if terminal and output.get('autoFallbackPending') and handoff.get('active'):
     terminal=False
 
+if terminal and p.get('schedule'):
+    fleet_root=remote_fleet(p['bin']).parent.parent
+    project=row.get('project') or row.get('cwd')
+    if p.get('anchor') or row.get('briefPath') or (project and (pathlib.Path(project)/'.agent-fleet/project.json').is_file()):
+        script="import {notifySchedule} from './src/schedule.mjs'; import {readState} from './src/detach.mjs'; notifySchedule([readState(process.argv[1],{includeArchive:true})],process.argv[2])"
+        try:
+            check=subprocess.run(['node','--input-type=module','-e',script,run_id,p.get('anchor') or ''],cwd=fleet_root,capture_output=True,text=True,timeout=5)
+            output['schedule']=check.stderr.strip() if not check.returncode else '排期表检查失败，请核对版本。'
+        except (OSError,subprocess.TimeoutExpired):
+            output['schedule']='排期表检查失败，请核对 Mini。'
+
 chunk={'offset':p['offset'],'lines':[],'reports':[]}
 events=[]; events_ok=True
 if not p['quiet']:
@@ -1070,6 +1082,8 @@ print(json.dumps({'row':output,'chunk':chunk,'events':events,'eventsOk':events_o
         'bin': REMOTE_BIN,
         'keys': STATUS_KEYS,
         'offset': offset,
+        'schedule': sys.argv[1:2] in (['wait'], ['wait-any']),
+        'anchor': remote_path(option_value(sys.argv, '--anchor') or os.getenv('FLEET_ANCHOR', '')),
         'quiet': quiet,
         'report': remote_path(rec.get('report') or ''),
     }, timeout=timeout, kill_group=True)
@@ -1215,6 +1229,7 @@ def _wait_progress(rec, pull, quiet, wake_on_ask, renew):
                 print(f"重挂监听：fleet wait --owner {rec['owner']} --follow")
             elif rec.get('line') and rec['line'] != 'unknown':
                 print(f"重挂监听：fleet wait --line {rec['line']}")
+            if row.get('schedule'): print(row['schedule'], file=sys.stderr)
             return 0 if row.get('verdict') == 'ok' else (row.get('exitCode') or 1)
         except (ConnectionError, OSError, subprocess.TimeoutExpired):
             print('Mini 连接中断，等待重连…', file=sys.stderr, flush=True); time.sleep(5)
@@ -1225,6 +1240,9 @@ def wait_any_cli(argv):
     ids = []
     index = 0
     while index < len(argv):
+        if argv[index] == '--anchor':
+            index += 2
+            continue
         if argv[index] == '--timeout' and index + 1 < len(argv):
             timeout = float(argv[index + 1])
             index += 2
@@ -1298,6 +1316,7 @@ def _wait_any(recs, timeout):
             if row_is_terminal(row):
                 print(json.dumps({'runId': rec['id'], 'event': 'terminal', 'status': row.get('status')}, ensure_ascii=False), flush=True)
                 print(f"本单已结束，无需再挂监听。runId={rec['id']}", file=sys.stderr, flush=True)
+                if row.get('schedule'): print(row['schedule'], file=sys.stderr)
                 return 0 if row.get('verdict') == 'ok' else (row.get('exitCode') or 1)
         if timeout is not None and time.time() - started >= timeout:
             return 1
@@ -1360,11 +1379,17 @@ def board_process(argv, timeout, env=None, input_text=None):
         return (1, '', str(error))
 
 
-def board_pair(root, command, options, timeout, probe=None):
+def board_pair(root, command, options, timeout, probe=None, snapshots=None):
     local = dispatch_local_command(root, command, [*options, '--local'])
-    remote = dispatch_remote_command([command, *options], probe=probe)
+    local_probe = dict(probe or {})
+    remote_probe = dict(probe or {})
+    for side, snapshot in (snapshots or {}).items():
+        (local_probe if side == 0 else remote_probe)['FLEET_WAIT_SEEN'] = str(snapshot)
+    if 'FLEET_ANCHOR' in remote_probe:
+        remote_probe['FLEET_ANCHOR'] = remote_path(remote_probe['FLEET_ANCHOR'])
+    remote = dispatch_remote_command([command, *options], probe=remote_probe)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        left = pool.submit(board_process, local, timeout, {**os.environ, **(probe or {})})
+        left = pool.submit(board_process, local, timeout, {**os.environ, **local_probe})
         right = pool.submit(board_process, remote, timeout)
         return [left.result(), right.result()]
 
@@ -1403,35 +1428,48 @@ def wait_board_pair(root, options):
     for option in options:
         if skip:
             skip = False
-        elif option == '--timeout':
+        elif option in ('--timeout', '--anchor'):
             skip = True
-        elif not option.startswith('--timeout='):
+        elif not option.startswith(('--timeout=', '--anchor=')):
             forwarded.append(option)
     owner = option_value(options, '--owner')
     line = option_value(options, '--line')
     rehang = shlex.join(['fleet', 'wait', '--owner', owner, '--follow'] if owner else ['fleet', 'wait', '--line', line or 'unknown'])
     if option_value(options, '--interval') is not None:
         rehang += ' --interval ' + shlex.quote(option_value(options, '--interval'))
+    anchor = option_value(options, '--anchor') or os.getenv('FLEET_ANCHOR')
+    if anchor: rehang += ' --anchor ' + shlex.quote(anchor)
     lease = dict(owner=owner, pid=int.from_bytes(os.urandom(6), 'big')) if owner and owner == dispatch_owner() else None
     probe = {'FLEET_WAIT_PROBE': '1', 'FLEET_WAIT_LEASE': str(lease['pid']) if lease else ''}
+    if anchor: probe['FLEET_ANCHOR'] = anchor
     if lease:
         board_store(root, {0: ['board-listening', lease]})
     connected = {0}
+    snapshots = {}
     failures = 0
     print(f'[agent-fleet] 正在监听本机和 Mini，包含之后新派的单。重挂：{rehang}', file=sys.stderr, flush=True)
     try:
         while True:
+            if output_closed(1):
+                return 1
             span = max(1, int(min(3, deadline - time.monotonic()) * 1000))
             events = {}
             errors = []
             receipts = {}
+            notices = []
+            ready = False
             for side, (code, out, err) in enumerate(board_pair(
-                    root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe)):
+                    root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe, snapshots=snapshots)):
                 try:
                     payload = json.loads(out)
                     if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert', 'flow'):
                         raise ValueError('invalid listener output')
                     connected.add(side)
+                    cursor = payload.get('cursor') or payload.get('receipt') or {}
+                    if 'seenThrough' in cursor:
+                        snapshots.setdefault(side, cursor.pop('seenThrough'))
+                    ready |= bool(payload['events']) and not payload.get('held', False)
+                    notices.extend(line[7:] for line in err.splitlines() if line.startswith('排期提醒 >>'))
                     for event in payload['events']:
                         signal_ids = tuple(signal['id'] for signal in event.get('signals', []))
                         events[(event['runId'], event['event'], signal_ids)] = event
@@ -1445,7 +1483,11 @@ def wait_board_pair(root, options):
             failures = failures + 1 if errors else 0
             if errors:
                 print('跨设备监听有设备异常：' + '\n'.join(errors), file=sys.stderr, flush=True)
-            if events or failures >= 5 or time.monotonic() >= deadline:
+            if ready or failures >= 5 or time.monotonic() >= deadline:
+                if not ready:
+                    events.clear()
+                    receipts.clear()
+                    notices.clear()
                 ordered = sorted(events.values(), key=lambda item: item['event'] != 'pending')
                 if any(item['event'] != 'alert' for item in ordered):
                     for _, receipt in receipts.values():
@@ -1459,6 +1501,7 @@ def wait_board_pair(root, options):
                 for event in ordered:
                     print_dispatch_event(event)
                 print(f'重挂监听：{rehang}', file=sys.stderr, flush=True)
+                for notice in dict.fromkeys(notices): print(notice, file=sys.stderr)
                 # Record delivery only after the coordinator has copied the batch to its output.
                 if receipts and any(code for code, _, _ in board_store(root, receipts)):
                     print('部分事件未登记送达，下次监听可能重复显示。', file=sys.stderr, flush=True)
@@ -1491,6 +1534,14 @@ def dispatch_board_command(args):
     command, *options = args
     root = Path(__file__).resolve().parents[1]
     isolated = on_mini() or not REMOTE_BIN or os.environ.get('AGENT_FLEET_RUNS_DIR') or os.environ.get('FLEET_WATCH_DIR')
+    # 本机监听查询直接读同一份登记，省去 Python → Node → Python 两次启动。
+    if command == 'listening' and '--local' in options:
+        owner = option_value(options, '--owner')
+        if owner and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner) and sorted(options) == sorted(['--local', '--owner', owner]):
+            import runpy
+            store = runpy.run_path(str(root / 'src/watch-store.py'))
+            print(json.dumps({'listening': store['request']('board-listening', {'owner': owner})}, separators=(',', ':')))
+            return
     if '--local' in options or '--help' in options or isolated:
         argv = dispatch_local_command(root, command, options)
         os.execvp(argv[0], argv)

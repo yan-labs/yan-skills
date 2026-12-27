@@ -14,7 +14,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from query_guard import guarded_main, timeout_seconds
+from query_guard import guarded_main, output_closed, timeout_seconds
 
 FLEET = Path(__file__).resolve().parents[1]
 ACTIVE = ('starting', 'queued', 'running', 'parked', 'waiting', 'stalled', 'heartbeat')
@@ -452,22 +452,35 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=(), attach=False, seenThrough=None):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
-        return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+        since = db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+        if attach:
+            # Receipts are append-only. Snapshot the last one without copying the history.
+            return dict(since=since, seenThrough=db.execute('SELECT coalesce(max(rowid),0) FROM dispatch_wait_seen').fetchone()[0])
+        return since
     # Project alerts share a receipt with watch and context, including delegated waits.
     def receipt(event):
         if event.startswith('flow:'):
             return ('flow', event)
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
-    unseen = [event for event in events if not db.execute(
-        'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
+    unseen = []
+    concurrent = False
+    for event in events:
+        row = db.execute('SELECT rowid FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()
+        if not row:
+            unseen.append(event)
+        elif preview and seenThrough is not None and row[0] > seenThrough and event.startswith(('ask:', 'terminal:')):
+            # Another listener delivered it after we attached. Do not throttle
+            # this listener's copy, or replay it on the next attachment.
+            unseen.append(event)
+            concurrent = True
     now = millis()
-    if interval and unseen and not any(key.startswith('alert:') for key in unseen):
+    if interval and unseen and not concurrent and not any(key.startswith(('alert:', 'ask:')) for key in unseen) and set(unseen).isdisjoint(urgent):
         last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
         if last and now < last['at'] + interval:
-            return {'waitMs': last['at'] + interval - now} if preview else []
+            return {'waitMs': last['at'] + interval - now, 'held': unseen} if preview else []
     if not preview:
         db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
         if delivered or any(not key.startswith('alert:') for key in unseen):
@@ -582,7 +595,11 @@ def request_once(action, data, remote=False):
             if listening:
                 board_listening(db, **listening)
             scope = data.pop('lookback', None)
+            include_listeners = data.pop('includeListeners', False)
             book = board_snapshot(db, **data)
+            if include_listeners:
+                book['listeners'] = [r['owner'] for r in db.execute(
+                    'SELECT DISTINCT owner FROM dispatch_listeners WHERE expiry > ?', (millis(),))]
             if scope:
                 book['lookbacks'] = pending(db, **scope)
             return book
@@ -616,7 +633,14 @@ def request_once(action, data, remote=False):
         if action == 'ask':
             extra = data.pop('binding')
             bind(db, data['runId'], **extra)
-            return record_ask(db, data)
+            dispatch = data.pop('dispatch', None)
+            record_ask(db, data)
+            if dispatch:
+                task = dispatch['task']
+                owner = dispatcher_owner(db, task, dispatch.get('owner'))
+                if valid_owner(owner) and not db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (task,)).fetchone():
+                    return {'listening': board_listening(db, owner)}
+            return None
         if action == 'wait-events':
             return take_wait_events(db, **data)
         if action == 'claim':
@@ -680,6 +704,8 @@ def main():
     try:
         if args.serve or args.request:
             action, data = json.load(sys.stdin)
+            if action == 'board-read' and data.pop('checkOutput', False) and output_closed(3):
+                raise BrokenPipeError('监听输出已断开')
             result = request(action, data, remote=args.request and remote_machine())
         elif args.command == 'listen':
             seat = args.seat or current_seat(os.getcwd(), args.session)

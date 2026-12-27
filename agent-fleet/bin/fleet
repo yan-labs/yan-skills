@@ -49,6 +49,10 @@ case "${1:-}" in
     shift
     exec python3 "$dir/../src/host-lock.py" heavy "$@"
     ;;
+  free)
+    shift
+    exec python3 "$dir/../src/free.py" "$@"
+    ;;
   status)
     shift
     exec python3 "$dir/../src/status-cache.py" "$@"

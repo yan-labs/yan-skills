@@ -41,7 +41,7 @@ export function renderBoard(rows, sort) {
   console.log('编号\t单名\t执行者\t业务线\t归属\t执行状态\t处置状态\t最后提问\t最后活动\t创建\t结单\t总时长\t本阶段');
   for (const row of rows) {
     const disposition = row.historical ? '历史归档' : dispositionLabels[row.disposition];
-    const detail = row.close?.successor || row.close?.reason || row.claimReason;
+    const detail = row.listenerMissing ? '急问未答，主对话无监听' : row.close?.successor || row.close?.reason || row.claimReason;
     const last = row.lastAsk;
     console.log([
       row.id, row.name, row.executor, row.line, row.owner, row.executionStatus,
@@ -98,7 +98,7 @@ export async function boardCli(command, args) {
     const state = Object.keys(dispositionLabels).find(key => key === opts.disposition || dispositionLabels[key] === opts.disposition);
     if (!state && opts.disposition) throw new Error('无效处置状态。');
     if (opts.sort && !['priority', 'duration'].includes(opts.sort)) throw new Error('排序支持 priority 或 duration。');
-    const rows = dispatchBoard({ owner: opts.owner, line, disposition: state, archives: opts.all || state === 'archived', trackOwner: actor });
+    const rows = dispatchBoard({ owner: opts.owner, line, disposition: state, archives: opts.all || state === 'archived', trackOwner: actor, includeListeners: true });
     printBoard(rows, opts.sort, opts.json);
     return;
   }

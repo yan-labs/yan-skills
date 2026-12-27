@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { checkpointPrompt } from '../src/rescue.mjs';
 import { subscriptionClaude } from '../src/claude-sub.mjs';
-import { ownerName } from '../src/dispatch-board.mjs';
+import { boardStore, ownerName } from '../src/dispatch-board.mjs';
 import { boardCli } from '../src/board-cli.mjs';
 import { asksCli } from '../src/asks-cli.mjs';
 import { duration } from '../src/duration.mjs';
@@ -10,6 +10,7 @@ import { extractFailureSignal, HANDOFF_PROMPT } from '../src/failure-signal.mjs'
 import { parkAlert } from '../src/park-alert.mjs';
 import { acknowledgeMail, deferredMessages } from '../src/inbox.mjs';
 import { classifyRefusalRows, readLedger, redactLedgerText } from '../src/ledger.mjs';
+import { notifySchedule } from '../src/schedule.mjs';
 import { heartbeatWaiter } from '../src/waiters.mjs';
 import { pendingFor, createPendingReader, repliedAskIds, reviewRecords as requestRecords } from '../src/requests.mjs';
 import { CODEX_EFFORTS, CODEX_MAX_ERROR, PERSISTENT_HINT, codexEffort, codexFamily, familyOf, isCodexModel, resolveCodexModel } from '../src/model-family.mjs';
@@ -42,7 +43,8 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 
 import { executorEnv, loadRuntimeEnv } from '../src/env.mjs';
 import { loadModelsConfig, defaultConfigPath, resolveModel, ConfigError } from '../src/config.mjs';
-import { runTask, resolveTaskEffort } from '../src/run-task.mjs';
+import { withCloseout } from '../src/report-closeout.mjs';
+import { runTask as executeTask, resolveTaskEffort } from '../src/run-task.mjs';
 import { runMany } from '../src/run-many.mjs';
 import { judgeTask } from '../src/judge-task.mjs';
 import { createProgress, runsDir } from '../src/progress.mjs';
@@ -52,19 +54,24 @@ import { buildBrief, DEFAULT_BRIEF_LINES, renderManyOutput, renderRunOutput, fai
 import { collectStatus, deliverSay, formatStatusHuman, formatOrphanJobsHuman, requestStop, statusGroup, parkSummary } from '../src/control.mjs';
 import { readPidRecord, resolveRunId, isRecordedProcessAlive, patchPidRecord, runIdFromLogPath, sameCwd, processCommand } from '../src/pid.mjs';
 import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../src/shortcuts.mjs';
-import { runCode, launchArchiveSweep } from '../src/code-runner.mjs';
+import { runCode as executeCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
-import { runGrok } from '../src/grok-runner.mjs';
+import { runGrok as executeGrok } from '../src/grok-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState, waitDispatches, formatDispatchWake } from '../src/detach.mjs';
 import { runMedia } from '../src/media.mjs';
-import { resolveAgyModel, runAgy } from '../src/agy-runner.mjs';
+import { resolveAgyModel, runAgy as executeAgy } from '../src/agy-runner.mjs';
 import { channelStopReason, formatModelWithChannel, isAgyHeliumModel, orderChannelOfModel, readOrderStates } from '../src/executor-caps.mjs';
 import { runGeminiApi } from '../src/gemini-api-runner.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const PKG_VERSION = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf8')).version;
+
+const runTask = withCloseout(executeTask);
+const runCode = withCloseout(executeCode);
+const runGrok = withCloseout(executeGrok);
+const runAgy = withCloseout(executeAgy);
 
 const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
 
@@ -83,7 +90,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet timeline <runId|名字>
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --owner <会话> --follow            监听归属会话名下所有单
-  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。两种范围监听均支持 --interval 2m，设 0 关闭合并
+  fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。普通交单默认合并 10 分钟（--interval 10m，0 关闭），新提问、异常终态和单名含 prod、deploy、rollback 的交单立即返回
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
@@ -1025,7 +1032,7 @@ async function cmdGrok(argv) {
   const { positionals, flags } = splitShortArgs(argv);
   if (flags.help) { console.log(HELP_TEXT); return; }
   const prompt = checkpointPrompt(resolveBrief(flags.prompt ?? positionals[0]));
-  const result = await runGrok({ prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), model: flags.model, review: Boolean(flags.review), subagents: Boolean(flags.subagents) && !flags['no-subagents'], maxTurns: flags['max-turns'], reasoningEffort: flags['reasoning-effort'], resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
+  const result = await runGrok({ reportPath: flags.report, prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), model: flags.model, review: Boolean(flags.review), subagents: Boolean(flags.subagents) && !flags['no-subagents'], maxTurns: flags['max-turns'], reasoningEffort: flags['reasoning-effort'], resume: flags['resume-session'], resumedFrom: flags['resumed-from'] });
   Object.defineProperty(result, 'prompt', { value: prompt });
   result.reportPath = flags.report;
   await printRunResult(result, outputOptions(flags));
@@ -1223,6 +1230,8 @@ async function main() {
           : writeYield(id, command === 'plan' ? { type: 'plan', text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'handoff' ? { type: 'handoff', next: flags.next, text: flags.file ? readFileSync(resolvePath(flags.file), 'utf8') : positionals.join(' ') } : command === 'park' ? { type: 'park', until: flags.until, timeout: flags.timeout, item: flags.item, say: flags.say, askId: flags.ask }
             : { type: 'blocked', need: flags.need, what: flags.what, tried: flags.tried, who: flags.who });
         console.log(JSON.stringify(result));
+        if (command === 'park' && /(?:^|:|")lock:|机器|构建机|工作机|排队|槽位|空闲|重活|heavy|kgcp|gcp|mini|worker|host|slot/i.test(`${flags.until || ''} ${flags.say || ''}`))
+          console.error('提示：等机器排队前可先跑 `fleet free` 看各机器与执行者谁闲，能换地方就不干等。');
         break;
       }
       case 'push-head': {
@@ -1287,7 +1296,15 @@ async function main() {
           const event = await waitDispatches({ line, owner, interval: flags.interval === undefined ? undefined :
             /^0(?:ms|s|m|h)?$/.test(flags.interval) ? 0 : duration(flags.interval), timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
             local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
-          console.log(JSON.stringify(event));
+          if (flags.anchor) event.rehang += " --anchor '" + flags.anchor.replaceAll("'", "'\\''") + "'";
+          const receipt = event.receipt;
+          const probe = process.env.FLEET_WAIT_PROBE === '1';
+          if (!probe) delete event.receipt;
+          // A probe's coordinator owns the receipt. A direct wait must flush
+          // its entire batch before advancing the shared cursor.
+          await new Promise((resolve, reject) => {
+            process.stdout.write(JSON.stringify(event) + '\n', error => error ? reject(error) : resolve());
+          });
           for (const item of event.events) {
             if (item.event === 'flow') {
               process.stderr.write(item.summary + '\n');
@@ -1306,6 +1323,8 @@ async function main() {
             } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
           }
           process.stderr.write(`重挂监听：${event.rehang}\n`);
+          if (receipt && !probe) boardStore('board-wait-cursor', receipt);
+          notifySchedule(event.events.filter(e => e.event === 'terminal').map(e => readState(e.runId, { includeArchive: true }) || e), flags.anchor);
           process.exitCode = event.event === 'timeout' ? 1 : 0;
           break;
         }
@@ -1315,6 +1334,7 @@ async function main() {
           const miniHits = positionals.filter(spec => /^[\w.-]+$/.test(spec) && spawnSync('python3', [miniPy, 'has', spec], { encoding: 'utf8' }).status === 0);
           if (miniHits.length && miniHits.length === positionals.length) {
             const args = [miniPy, 'wait-any', ...positionals];
+            if (flags.anchor) args.push('--anchor', flags.anchor);
             if (flags.timeout) args.push('--timeout', String(flags.timeout));
             const child = spawnSync('python3', args, { stdio: 'inherit' });
             process.exitCode = child.status === null ? 1 : child.status;
@@ -1370,7 +1390,7 @@ async function main() {
               const verifyTtlMs = initial.heartbeatAt && (Date.now() - Date.parse(initial.heartbeatAt)) < 45_000 ? 60_000 : 30_000;
               const rec = initial.pid ? reconcileDetached(initial, { cmdCache, verifyTtlMs }) : initial;
               const state = detachedState(rec, { cmdCache, verifyTtlMs });
-              if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); return; } continue; }
+              if (!['running', 'queued', 'parked', 'waiting', 'abnormal'].includes(state)) { const key = `terminal:${id}:${state}:${rec.finishedAt || ''}`; if (!seen.has(key)) { seen.add(key); saveCursor(); console.log(JSON.stringify({runId: id, event: 'terminal', status: state})); notifySchedule([rec], flags.anchor); return; } continue; }
               const pendingAll = pendingFor(id);
               const pending = pendingAll.filter(a => !seen.has(a.id) && !replied.get(id)?.has(a.id));
               if (pending.length) { for (const a of pending) seen.add(a.id); saveCursor(); console.log(JSON.stringify({ runId: id, event: 'pending', signals: pending.map(a => ({...a, ageMs: Date.now() - Date.parse(a.at)})) })); return; }
@@ -1400,7 +1420,7 @@ async function main() {
             await resume();
           }
         }
-        process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json), alertOnHealth: true });
+        process.exitCode = await waitDetached(positionals[0], { cwd: matchCwd(flags), timeout: flags.timeout, quiet: Boolean(flags.quiet || flags.json), alertOnHealth: true, anchor: flags.anchor });
         break;
       }
       case 'copy':
