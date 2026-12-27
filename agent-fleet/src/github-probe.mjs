@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +10,7 @@ export async function githubProbe(args, { cwd, id, signal, scope = '', notBefore
   try {
     const { stdout } = await exec('python3', [guard, '--probe', scope, ...args], {
       cwd, signal, timeout: 25_000,
-      env: { ...process.env, GH_HOST: 'github.com', FLEET_GH_CALLER: id || '',
+      env: { ...executorEnv(['GH_TOKEN', 'GITHUB_TOKEN']), GH_HOST: 'github.com', FLEET_GH_CALLER: id || '',
         FLEET_GH_NOT_BEFORE_MS: String(notBefore) },
     });
     return JSON.parse(stdout);

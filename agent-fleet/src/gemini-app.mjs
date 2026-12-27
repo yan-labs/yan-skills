@@ -1,3 +1,4 @@
+import { executorEnv } from './env.mjs';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, readFileSync, writeFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ export function checkDesktopFlags(flags) {
 // subprocess argv (which may include paths), or the user's other conversations.
 function invoke(file, args, input, cwd) {
   return new Promise((resolve, reject) => {
-    const child = execFile(file, args, { cwd, timeout: 120000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
+    const child = execFile(file, args, { cwd, env: executorEnv(), timeout: 120000, maxBuffer: 4 * 1024 * 1024 }, (err, out, stderr) => {
       if (err) {
         const reason = stderr.match(/^Gemini: [^\r\n]+/m)?.[0];
         reject(new Error(reason || `Gemini 桌面检查失败（${basename(file)}，${err.code ?? err.signal}）`));

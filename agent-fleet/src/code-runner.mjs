@@ -12,6 +12,7 @@ import { remainingWork, readContinuationState, continuationProgress, continuatio
 import { createLiveAuth } from './live-auth.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
+import { executorEnv } from './env.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -60,14 +61,14 @@ export function launchArchiveSweep({ env = process.env, spawnChild = spawn,
     } catch { /* ignore */ }
   }
   try {
-    const child = spawnChild(process.execPath, [script, '--quiet'], { detached: true, stdio: 'ignore', env });
+    const child = spawnChild(process.execPath, [script, '--quiet'], { detached: true, stdio: 'ignore', env: executorEnv([], env) });
     child.on('error', () => {});
     child.unref();
   } catch {}
 }
 
 async function threadLifecycle(codexBin, method, threadId, overrides) {
-  const child = spawn(codexBin, ['app-server', '--stdio', ...overrides], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(codexBin, ['app-server', '--stdio', ...overrides], { env: codexCommandEnvironment().env, stdio: ['pipe', 'pipe', 'ignore'] });
   const lines = createInterface({ input: child.stdout });
   const pending = new Map();
   let counter = 0;
