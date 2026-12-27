@@ -153,7 +153,8 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
     if (run.autoFallbackPending && run.autoFallback?.state !== 'finished' && run.autoFallback?.active) executionStatus = 'waiting';
     const executionFinished = Boolean(executionStatus && !openStates.has(executionStatus));
     const asks = askSnapshot(attempts, pending, replied);
-    const last = asks[0];
+    const last = asks.find(item => item.ask.kind !== 'progress');
+    const progress = asks.find(item => item.ask.kind === 'progress')?.ask;
     const open = asks.filter(ask => ask.runId === run.runId && ask.open);
     const remaining = open.filter(ask => !ask.replied);
     const formatAsk = item => ({ ...item.open, ageMs: elapsed(now, stamp(item.ask.at)) });
@@ -205,8 +206,9 @@ export function dispatchBoard({ owner, line, disposition, archives = false, now 
       executionStatus: executionStatus || 'unknown', executionFinished, disposition: state, historical,
       createdAt: iso(created), finishedAt: executionFinished ? iso(stamp(run.finishedAt) ?? activity) : null, endedAt: iso(ended), durationMs, phaseAt: iso(phaseAt), phaseMs: elapsed(ended ?? now, phaseAt),
       lastActivityAt: iso(activity), lastAsk: last ? { id: last.ask.id, runId: last.runId, at: last.ask.at, replied: last.replied, closed: last.closed } : null,
+      ...(progress && { lastProgress: { at: progress.at, text: clean(progress.text || '') } }),
       unanswered: phaseState === 'awaiting-reply' ? remaining.map(formatAsk) : [],
-      asks: asks.filter(item => !item.expired).map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
+      asks: asks.filter(item => !item.expired && item.ask.kind !== 'progress').map(item => ({ ...item.ask, runId: item.runId, text: clean(item.ask.text || ''), replied: item.replied })),
       awaitingResume: !close && !historical && !executionFinished ? open.filter(item => item.replied).map(formatAsk) : [],
       reportPath: run.reportPath || run.resultPath || null, ownerLastSeenAt: lastSeen ? iso(lastSeen) : null, ownerEnded, ownerRunFinished, lastDispatchAt: lastDispatch.get(assigned) || 0,
       overdue: Boolean(claimReason) || (needsAction && phaseMs >= ATTENTION_MS), stale,

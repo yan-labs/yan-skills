@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchDetached, readState, supervise, waitDetached } from '../src/detach.mjs';
@@ -15,6 +16,16 @@ const runs = process.env.AGENT_FLEET_RUNS_DIR;
 const id = 'ipc-disconnect-regression';
 const base = join(runs, id);
 if (process.argv[2] === '__supervise') {
+  // 在首次发布终态的原子改名处采样，避免等待进程调度快慢掩盖竞争。
+  const rename = fs.renameSync;
+  fs.renameSync = (src, dst) => {
+    if (dst === base + '.json' && !existsSync(base + '.first-terminal') &&
+        JSON.parse(readFileSync(src, 'utf8')).finishedAt) {
+      writeFileSync(base + '.first-terminal', queueRecord(id).state);
+    }
+    return rename(src, dst);
+  };
+  syncBuiltinESMExports();
   await supervise(self, { heartbeatMs: 150 });
 } else if (process.argv[2] === 'circular-error') {
   const error = new Error('fixture SDK failed');
@@ -67,11 +78,10 @@ if (process.argv[2] === '__supervise') {
   const rec = JSON.parse(readFileSync(base+'.json', 'utf8'));
   assert.equal(rec.status, 'done');
   assert.equal(rec.pending, undefined);
-  const until = Date.now() + 10000;
-  while (!readFileSync(base+'.report.md', 'utf8').includes('残留清单')) {
-    if (Date.now() > until) throw Error('missing-pending residual report absent');
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
+  assert.equal(readFileSync(base + '.first-terminal', 'utf8'), 'done');
+  assert.equal(rec.admissionReleased, true);
+  assert.equal(queueRecord(id).state, 'done');
+  assert.match(readFileSync(base+'.report.md', 'utf8'), /残留清单/);
   assert(!readFileSync(base+'.log', 'utf8').includes('自动收尾：'));
   console.log('PASS missing pending preserves residuals');
   assert(existsSync(base+'.started'));

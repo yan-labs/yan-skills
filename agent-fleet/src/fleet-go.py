@@ -172,7 +172,7 @@ PREFLOW_STEPS = (
     ('需求分析', '需求分析（受益人与真实回报）', re.compile(r'需求分析')),
     ('拆解', '拆解', re.compile(r'拆解')),
     ('抽象', '抽象（根因）', re.compile(r'抽象')),
-    ('许愿目标', '许愿目标（倍数/量法/基线）', re.compile(r'许愿(?:目标|放大)')),
+    ('许愿目标', '许愿目标（倍数/量法/基线）', re.compile(r'许愿(?:目标|放大|式高目标)|^(?:\d+[.、]\s*)?\**许愿(?:$|[\s：:（(＊*])')),
 )
 
 
@@ -198,7 +198,7 @@ def inspect_preflow(text, *, require_verify=False):
             continue
         if fenced:
             continue
-        m = re.match(r'^(#{1,3})[ \t]+(.+?)[ \t]*#*$', stripped)
+        m = re.match(r'^(#{1,6})[ \t]+(.+?)[ \t]*#*$', stripped)
         if m:
             headings.append((idx, len(m.group(1)), m.group(2).strip()))
     present_set = set()
@@ -760,7 +760,7 @@ def stage_brief_text(name, location='local'):
         readme_ref = mini.remote_path(readme_ref)
     return (
         f'## 前端单：只产出 brief\n'
-        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 10–100 倍、默认 100 倍，先查实基线数字及出处）按该规范的正文四块写到 `/tmp/{name}/brief.md`'
+        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 最低 100 倍，往上 1000 倍、1 万倍；只抬高效果，不扩大范围；验收看怎样算过，不看倍数，先查实基线数字及出处）按该规范的正文四块写到 `/tmp/{name}/brief.md`'
         f'（规则见 `{discipline_ref}`，选人见 `{readme_ref}`，先查自明性），'
         f'用 `fleet-go new <名> --body /tmp/{name}/brief.md --brief-from {name} --dry-run` 预览并把命令、执行档位、理由、建议风险档与待裁定事项写进报告；'
         f'无法写文件或跑命令时把 brief 正文完整放进报告「brief 正文」节并注明待派单方预览。'
@@ -1844,13 +1844,19 @@ def fill_entry_writes(body, action, writes, project, report):
     return body[:stop].rstrip() + f'\n可写路径: {paths}{sep}' + body[stop:]
 
 
+def with_wish(body, wish):
+    if wish and '许愿目标' in inspect_preflow(body)['missing']:
+        return body.rstrip() + '\n\n## 许愿目标\n' + wish
+    return body
+
+
 def refresh_body(path, meta, text):
     """--body 文件改过就把新正文换进 brief，修订块和其余样板原样保留。"""
     legacy = 'body_text' not in meta
     body_path = Path(meta['body']) if meta.get('body') else (path.with_name(path.name[:-len('.brief.md')] + '.body.md') if legacy else None)
     if not body_path or not body_path.is_file():
         return text
-    raw_body = body_path.read_text().strip()
+    raw_body = with_wish(body_path.read_text().strip(), meta.get('line_wish'))
     old = meta.get('body_text')
     body_span = find_body_span(text, meta)
     outer_text = (text[:body_span[0]] + text[body_span[1]:]) if body_span else text
@@ -4673,6 +4679,14 @@ def new(args, prepare=False):
         parts.append('## 预算与重试限制\n' + args.budget)
     if args.goal:
         parts.append('## 目标\n' + args.goal)
+    watch_line = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or ((rework or {}).get('meta') or {}).get('watchLine') or '').strip() or None
+    if watch_line and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', watch_line):
+        raise ValueError('--line 只接受字母、数字、点、下划线和连字符。')
+    wish_file = Path.home() / '.agent-fleet/wishes' / (watch_line + '.md') if watch_line else None
+    wish = redact_secrets((args.wish or '').strip())[0]
+    if not wish and wish_file and wish_file.is_file():
+        wish = wish_file.read_text()
+    body = with_wish(body, wish)
     inherited_body = bool(rework and body.lstrip().startswith('## 原单正文（'))
     if rework and inherited_body:
         parts.append(rework_context(rework))
@@ -4811,9 +4825,9 @@ def new(args, prepare=False):
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull):
         meta['first_attempt_id'] = args.attempt_id
-    meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or ((rework or {}).get('meta') or {}).get('watchLine') or '').strip() or None
-    if meta['watchLine'] and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', meta['watchLine']):
-        raise ValueError('--line 只接受字母、数字、点、下划线和连字符。')
+    if wish:
+        meta['line_wish'] = wish
+    meta['watchLine'] = watch_line
     meta['line'] = meta['watchLine'] or 'unknown'
     if rework:
         meta['rework_of'] = rework['name']
@@ -4828,8 +4842,15 @@ def new(args, prepare=False):
         if args.dry_run:
             print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)
         print_route_line(requested_desc, actual_desc, switch_reason)
-        if preflow['missing']:
-            print(format_preflow_hint(preflow), file=sys.stderr)
+        missing = preflow['missing'].copy()
+        tip = ''
+        if '许愿目标' in missing:
+            if wish_file and wish_file.exists():
+                missing.remove('许愿目标')
+            else:
+                tip = ' 登记一次即可复用：--line ' + (watch_line or '<业务线>') + ' --wish "100 倍目标和量法"。'
+        if missing:
+            print(format_preflow_hint({'missing': missing}) + tip, file=sys.stderr)
         if preflow['verify_missing']:
             print('提示：正文 VERIFY 缺可执行命令或断言及必须失败的反例（不拦截）。', file=sys.stderr)
         if args.no_ambition:
@@ -4940,6 +4961,15 @@ def new(args, prepare=False):
         if args.to == 'jev':
             Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': args.goal or body.strip()}}, ensure_ascii=False) + '\n')
         path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        # 空文件仅记录本线已提示。预览和批量预检都不改变登记。
+        if wish_file and (args.wish or '许愿目标' in preflow['missing']):
+            wish_file.parent.mkdir(parents=True, exist_ok=True)
+            if args.wish and wish:
+                with tempfile.NamedTemporaryFile(mode='w', dir=wish_file.parent, delete=False) as tmp:
+                    tmp.write(wish)
+                os.replace(tmp.name, wish_file)
+            else:
+                wish_file.touch(exist_ok=True)
     if args.no_launch:
         print(f'已生成：{path}')
     else:
@@ -5105,6 +5135,7 @@ def build_parser():
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new', epilog='批量派单：fleet-go new --batch <manifest.json> [--dry-run]')
     p.add_argument('--line', help='巡检方向线名（默认 FLEET_LINE；缺省仅提醒）')
+    p.add_argument('--wish', help='与 --line 一起登记或更新本线许愿原文（最低 100 倍，可写 1000 倍、1 万倍）。后续同线自动带上，正文已有许愿时优先正文。预览不保存。')
     p.add_argument('--no-ambition', action='store_true', help='保留兼容参数（已取消豁免，仍拼入许愿块并检查前置四步）')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')

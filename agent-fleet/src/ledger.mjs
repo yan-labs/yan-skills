@@ -7,6 +7,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { acceptanceResult, conclusionLine, outcomeFor, reviewConclusion } from './verdict.mjs';
+import { requestLines } from './requests.mjs';
+import { runsDir } from './progress.mjs';
 import { timelineFile } from './timeline.mjs';
 import { recordQuotaOrder } from './order-hook.mjs';
 import { redactEvidence } from './brief.mjs';
@@ -620,6 +622,8 @@ function metaOf(rec) {
 
 /** 由一条已到终态的 run 记录生成一行账本。useReport=false 时不读共享的 REPORT 文件(它可能已被后来的 run 改写)。 */
 export function buildRow(rec, index, { useReport = true, backfilled = false } = {}) {
+  const progress = requestLines(join(rec.logPath ? dirname(rec.logPath) : runsDir(), rec.runId + '.asks'))
+    .filter(a => a?.kind === 'progress').map(({ id, at, text }) => ({ id, at, text: redactEvidence(text || '') }));
   const meta = metaOf(rec);
   const brief = rec.brief && !Array.isArray(rec.brief) ? rec.brief : {};
   const verdict = rec.verdict ?? brief.verdict ?? null;
@@ -659,6 +663,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
   });
   const date = localDate(rec.startedAt);
   const row = {
+    ...(progress.length && { progress }),
     v: LEDGER_VERSION, runId: rec.runId, taskId: null, name,
     date, startedAt: rec.startedAt, finishedAt: rec.finishedAt ?? null,
     durationSec: rec.finishedAt ? Math.round((Date.parse(rec.finishedAt) - Date.parse(rec.startedAt)) / 1000) : null,

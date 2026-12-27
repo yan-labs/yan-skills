@@ -34,7 +34,7 @@ import { HANDOFF_PROMPT, IDLE_PROMPT, INTERRUPTION_PROMPT, interruptedExit, hasR
 
 const stopPath = (id) => join(runsDir(), `${id}.stop`);
 export const statePath = (id) => join(runsDir(), `${id}.json`);
-export function writeState(rec, { notice = true } = {}) {
+function backfillReport(rec) {
   if (!rec.dispatchRejected && !['running', 'queued', 'parked', 'waiting'].includes(rec.status) && fillReport(rec.reportPath, rec.resultPath)) {
     if (rec.brief && !Array.isArray(rec.brief)) rec.brief.reportBackfilled = true;
     if (rec.output !== undefined) {
@@ -42,6 +42,9 @@ export function writeState(rec, { notice = true } = {}) {
       catch { rec.output += '\nREPORT 由 result 回填\n'; }
     }
   }
+}
+export function writeState(rec, { notice = true } = {}) {
+  backfillReport(rec);
   const path = statePath(rec.runId);
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`);
@@ -757,7 +760,8 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
     if (!summary && rec.brief?.failureReport && !rerouting) writeFileSync(rec.resultPath, `${redactEvidence(readFileSync(rec.resultPath, 'utf8'))}\n\n## 失败事实\n${JSON.stringify(rec.brief.failureReport, null, 2)}\n`);
     if (rec.fallbackWarning) appendFileSync(rec.resultPath, `\n${rec.fallbackWarning}\n`);
     if (rec.desktopReceipt) rec.desktopCleanup = 'pending';
-    beat();
+    // 先回填报告供清理追加，等队列释放后再一次发布终态。
+    backfillReport(rec);
     if (rec.desktopReceipt) {
       try {
         const removed = await cleanupDesktop(rec);
@@ -770,7 +774,6 @@ export async function supervise(cli, { heartbeatMs = 30_000 } = {}) {
         appendResidual(rec, [note]);
       }
       if (detachIfRetired()) return;
-      beat();
     }
     if (removeDesktopSnapshot) {
       try {

@@ -1009,7 +1009,7 @@ if ask_file.is_file():
             except ValueError: continue
             if isinstance(item, dict): rows.append(item)
         return rows
-    asks=[a for a in load_lines(ask_file) if isinstance(a.get('id'), str) and isinstance(a.get('at'), str)]
+    asks=[a for a in load_lines(ask_file) if a.get('kind')!='progress' and isinstance(a.get('id'), str) and isinstance(a.get('at'), str)]
     expired={a['id'] for a in load_lines(runs/(run_id+'.asks-expired')) if isinstance(a.get('id'), str)}
     replied=set()
     for entry in load_lines(runs/(run_id+'.inbox')):

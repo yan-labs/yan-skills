@@ -259,7 +259,7 @@ def legacy_asks(db, root, run):
                     ask = json.loads(line)
                 except ValueError:
                     continue
-                if (not isinstance(ask, dict) or ask.get('runId') != run
+                if (not isinstance(ask, dict) or ask.get('kind') == 'progress' or ask.get('runId') != run
                         or not all(isinstance(ask.get(key), str) for key in ('id', 'kind', 'text', 'at'))
                         or db.execute('SELECT 1 FROM events WHERE id=?', (ask['id'],)).fetchone()):
                     continue
