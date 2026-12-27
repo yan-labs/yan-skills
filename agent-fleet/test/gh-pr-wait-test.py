@@ -155,28 +155,44 @@ class WaitTests(unittest.IsolatedAsyncioTestCase):
         args = SimpleNamespace(mode="checks", pr=PR, require={"build"})
         passing = {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": PR}
         self.assertIsNone(module.verdict(args, pr, [passing], HEAD))
-        for conclusion in ("SKIPPED", "NEUTRAL", "FAILURE"):
+        for conclusion in ("SKIPPED", "NEUTRAL"):
             check = {**passing, "name": "build", "conclusion": conclusion}
-            code, message = module.verdict(args, pr, [passing, check], HEAD)
-            self.assertEqual(code, 1)
-            self.assertIn(f"build [{conclusion}]", message)
-        running = {**passing, "name": "build", "status": "IN_PROGRESS", "conclusion": None}
-        self.assertIsNone(module.verdict(args, pr, [passing, running], HEAD))
-        check = {**passing, "name": "build"}
-        self.assertEqual(module.verdict(args, pr, [passing, check], HEAD)[0], 0)
+            self.assertIsNone(module.verdict(args, pr, [passing, check], HEAD))
         args.require.clear()
         self.assertEqual(module.verdict(args, pr, [{**passing, "conclusion": "SKIPPED"}], HEAD)[0], 5)
 
-    async def test_missing_named_check_at_timeout(self):
+    def test_latest_attempt_wins_for_same_check_name(self):
+        pr = {"headRefOid": HEAD, "state": "OPEN"}
+        args = SimpleNamespace(mode="checks", pr=PR, require={"build"})
+        old = {"name": "build", "status": "COMPLETED", "conclusion": "SKIPPED", "detailsUrl": PR,
+               "startedAt": "2026-12-27T00:01:00Z", "databaseId": 10}
+        new = {**old, "startedAt": "2026-12-27T00:05:00Z", "databaseId": 20}
+        success = {**new, "conclusion": "SUCCESS"}
+        pending = {**new, "status": "IN_PROGRESS", "conclusion": None}
+        queued = {**pending, "status": "QUEUED", "startedAt": None,
+                  "checkSuite": {"createdAt": "2026-12-27T00:05:00Z"}}
+        failure = {**new, "conclusion": "FAILURE"}
+        old_success = {**old, "conclusion": "SUCCESS"}
+        old_failure = {**old, "conclusion": "FAILURE"}
+        for checks, expected in (([old], None), ([pending, old], None), ([old_success, queued], None),
+                                 ([new, old_success], None), ([success, old], 0),
+                                 ([success, old_failure], 0), ([failure, old_success], 1)):
+            with self.subTest(checks=checks):
+                result = module.verdict(args, pr, module.latest_checks(checks), HEAD)
+                self.assertEqual(result[0] if result else None, expected)
+
+    async def test_unsuccessful_named_check_at_timeout(self):
         pr = {"headRefOid": HEAD, "state": "OPEN"}
         args = SimpleNamespace(mode="checks", pr=PR, require={"build"}, head=None, timeout=0.03)
         passing = {"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": PR}
-        output = io.StringIO()
-        with (patch.object(module, "subscribe", new=AsyncMock(return_value=None)),
-              patch.object(module, "snapshot", new=AsyncMock(return_value=(pr, [passing]))),
-              redirect_stdout(output)):
-            self.assertEqual(await module.wait(args), 8)
-        self.assertIn("缺少 build", output.getvalue())
+        skipped = {**passing, "name": "build", "conclusion": "SKIPPED"}
+        for checks in ([passing], [passing, skipped]):
+            output = io.StringIO()
+            with (patch.object(module, "subscribe", new=AsyncMock(return_value=None)),
+                  patch.object(module, "snapshot", new=AsyncMock(return_value=(pr, checks))),
+                  redirect_stdout(output)):
+                self.assertEqual(await module.wait(args), 8)
+            self.assertIn("必过检查未成功 build", output.getvalue())
 
 
 class ShimTests(unittest.TestCase):
