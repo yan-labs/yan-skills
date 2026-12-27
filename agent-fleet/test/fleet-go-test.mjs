@@ -1346,7 +1346,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
 (async()=>{
   const {registerQueue,setSlotState}=await import(${JSON.stringify(new URL('../src/queue.mjs',import.meta.url).href)});
   const {readFileSync}=require('node:fs');
-  const briefPath=process.argv[3], name=process.argv[5];
+  const briefPath=process.argv[3], name=process.argv[process.argv.indexOf('--name')+1];
   const meta=JSON.parse(readFileSync(briefPath.replace(/\\.md$/,'.json')));
   if(meta.paths.some(p=>p.endsWith('/optional-missing'))) throw Error('instruction path became required');
   await registerQueue({runId:meta.attemptId,name,briefPath,model:'test'});
