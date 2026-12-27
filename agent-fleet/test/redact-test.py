@@ -291,6 +291,25 @@ def main():
     for key in ('SECRET', 'KEY', 'TOKEN', 'PASSWORD', 'PWD', 'HEADERS', 'AUTH', 'CREDENTIAL', 'AK', 'SK', 'TM_KS'):
         yaml_cases.append(('  - name: "TEST_' + key + '" # synthetic\n    value: "' + secret + '"\n',
                            '  - name: "TEST_' + key + '" # synthetic\n    value: "<redacted:env>"\n'))
+    # A filtered deployment diff dropped the name and kept two removed values.
+    fake = 'FakeExampleForTestingOnly12345'
+    for sign in ('-', '+'):
+        prefix = sign + '              '
+        yaml_cases.extend([
+            (prefix + 'value: <redacted:secret>\n' + prefix + 'value: ' + fake,
+             prefix + 'value: <redacted:env>\n' + prefix + 'value: <redacted:env>'),
+            (sign + "  - 'name': 'TEST_SECRET'\n" + sign + '    "value": "' + fake + '"',
+             sign + "  - 'name': 'TEST_SECRET'\n" + sign + '    "value": "<redacted:env>"'),
+            (sign + '  - name: TASK_MODE\n' + sign + '    value: scheduled',) * 2,
+        ])
+    for header in ('|-', '>+', '', '|2 # comment'):
+        source = ('- name: TEST_SECRET\n  # note\n\n  value: ' + header +
+                  '\n    firstPart\n    lastPart\n- name: MODE\n  value: visible')
+        yaml_cases.append((source, source.replace('firstPart', '<redacted:env>')
+                           .replace('lastPart', '<redacted:env>')))
+    yaml_cases.append(("-  value: 'first\n+  value: >-\n-    last'\n+    other\n next: ok",
+                       "-  value: '<redacted:env>'\n+  value: >-\n-    <redacted:env>\n"
+                       "+    <redacted:env>\n next: ok"))
     yaml_cases.extend([
         ("-  - name: OLD_TOKEN\n+  - name: NEW_TOKEN\n-    value: " + secret +
          "\n+    value: '" + secret + "'",
