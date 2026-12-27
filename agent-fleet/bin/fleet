@@ -14,6 +14,10 @@ case "${1:-}" in
   asks|ls|overtime|close|claim|wake|heartbeat|listening)
     exec python3 "$dir/../src/mini.py" dispatch-board "$@"
     ;;
+  look-back)
+    shift
+    exec python3 "$dir/../src/lookback.py" "$@"
+    ;;
   github-reads)
     exec python3 "$dir/../src/github-guard.py" --fleet-stats
     ;;

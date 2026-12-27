@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS dispatch_wait_seen (
   scope TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(scope, event)
 );
 CREATE TABLE IF NOT EXISTS wait_terminals (run TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS lookbacks (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, baseline REAL NOT NULL,
+  command TEXT NOT NULL, delay TEXT NOT NULL, due REAL NOT NULL, owner TEXT NOT NULL,
+  line TEXT NOT NULL, project TEXT NOT NULL, lease REAL DEFAULT 0, status TEXT, summary TEXT
+);
+CREATE INDEX IF NOT EXISTS lookbacks_due ON lookbacks(due) WHERE status IS NULL;
 CREATE TABLE IF NOT EXISTS timers (
   id TEXT PRIMARY KEY, seat TEXT NOT NULL, rule TEXT NOT NULL, timezone TEXT NOT NULL,
   action TEXT NOT NULL, due REAL
@@ -554,8 +560,16 @@ def request_once(action, data, remote=False):
         if action == 'project-alerts':
             from alerts_project import mailbox
             return mailbox(db, **data)
+        if action == 'lookback-mail':
+            from lookback import pending
+            return pending(db, **data, consume=True)
         if action == 'board-read':
-            return board_snapshot(db, **data)
+            from lookback import pending
+            scope = data.pop('lookback', None)
+            book = board_snapshot(db, **data)
+            if scope:
+                book['lookbacks'] = pending(db, **scope)
+            return book
         if action == 'board-update':
             return board_update(db, **data)
         if action == 'board-auto-archive':
