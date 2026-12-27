@@ -48,9 +48,9 @@ export function writeState(rec, { notice = true } = {}) {
   const path = statePath(rec.runId);
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(rec, null, 2)}\n`);
+  recordRun(rec); // 先完成终态记账，避免等待者读到新状态却找不到对应台账。
   renameSync(tmp, path);
   if (notice) publishDispatchEvent(rec, 'terminal');
-  recordRun(rec); // 到终态才会写账本一行;内部吞掉所有错误,不影响任务
 }
 export function readState(id, { includeArchive = false } = {}) {
   const path = statePath(id);
