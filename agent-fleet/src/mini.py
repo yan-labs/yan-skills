@@ -1429,7 +1429,7 @@ def wait_board_pair(root, options):
                     root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe)):
                 try:
                     payload = json.loads(out)
-                    if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert'):
+                    if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert', 'flow'):
                         raise ValueError('invalid listener output')
                     connected.add(side)
                     for event in payload['events']:
@@ -1471,6 +1471,9 @@ def wait_board_pair(root, options):
 
 
 def print_dispatch_event(event):
+    if event['event'] == 'flow':
+        print(event['summary'], file=sys.stderr)
+        return
     if event['event'] == 'alert':
         print(f"项目告警：{event['summary']}", file=sys.stderr, flush=True)
         return

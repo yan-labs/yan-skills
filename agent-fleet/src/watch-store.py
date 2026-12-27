@@ -452,6 +452,8 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=
         return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
     # Project alerts share a receipt with watch and context, including delegated waits.
     def receipt(event):
+        if event.startswith('flow:'):
+            return ('flow', event)
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
     unseen = [event for event in events if not db.execute(
         'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
