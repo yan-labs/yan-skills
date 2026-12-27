@@ -1723,18 +1723,17 @@ def launch(meta, resume_id=None, pending=None):
     meta['dispatch_session'] = meta.get('dispatch_session') or watch_store['dispatch_session']()
     if meta.get('dispatch_owner') in (None, '', 'unknown'):
         meta['dispatch_owner'] = 'auto' if os.environ.get('FLEET_OWNER') == 'auto' else mini.dispatch_owner() or 'auto'
-    def save_metadata():
+    def save_metadata(files=None):
         path = Path(meta['brief']).with_suffix('.json')
         data = json.dumps(meta, ensure_ascii=False) + '\n'
         if pending is None: return path.write_text(data)
         if location == 'mini': return pending.update({str(path): data})
-        mini.write_revision(meta, {str(path): data, **pending}, watch_store['watch_dir']())
-        pending.clear()
+        mini.write_revision(meta, {str(path): data, **(files or {})}, watch_store['watch_dir']())
     if location == 'local':
         meta['execution'] = 'local'
         meta['watch_seat'] = watch_seat(meta)
         meta_path = Path(meta['brief']).with_suffix('.json')
-        save_metadata()
+        save_metadata(pending)
         launch_env = {
             **os.environ,
             'FLEET_SEAT': meta['watch_seat'] or '',

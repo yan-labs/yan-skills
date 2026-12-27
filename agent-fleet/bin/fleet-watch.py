@@ -1384,6 +1384,35 @@ def main():
         serve(args, directory)
 
 
+def standby_tick(db, now, config, previous):
+    try:
+        for p in json.loads(config.read_text()):
+            if p.get('enabled') is not True: continue
+            key, owner = p['project'], p['owner']
+            child, last, cursor, prior = previous.get(key, (None, False, 0, 0))
+            if child and child.poll() is None: continue
+            path = config.parent / 'standby' / (hashlib.sha256(key.encode()).hexdigest() + '.db')
+            state = {}
+            if path.exists():
+                with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0)) as conn:
+                    state = json.loads(next(conn.execute('SELECT data FROM lease WHERE id=1'), ('{}',))[0])
+            seen, live = db.execute("""SELECT coalesce((SELECT at FROM dispatch_presence WHERE owner=?),0),
+                exists(SELECT 1 FROM dispatch_listeners WHERE owner=? AND expiry>?)""", (owner, owner, now)).fetchone()
+            seen = now if live else max(seen, prior)
+            end = db.execute('SELECT coalesce(max(rowid),0) FROM events').fetchone()[0]
+            changed = end > cursor and db.execute('SELECT 1 FROM events WHERE rowid>? AND seat=? LIMIT 1', (cursor, p['seat'])).fetchone()
+            main = state.get('role') == 'main'
+            urgent = main and now - max(seen, state['seen']) >= 180000
+            if main: due = now >= state['until'] or urgent and (not last or changed)
+            else: due = changed or now >= (state.get('job') or {}).get('until', state.get('next', 0)) or (
+                not state.get('announced') and seen > state.get('seen', 0))
+            if due or (child and child.returncode):
+                child = subprocess.Popen(['node', str(FLEET / 'src/standby-worker.mjs'), 'tick', key, str(seen)],
+                                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            previous[key] = child, urgent, end, seen
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
+        print('替班检查失败', type(error).__name__, file=sys.stderr)
+
 def serve(args, directory=None):
     reviews = None
     if args.record_reviews:
@@ -1399,10 +1428,8 @@ def serve(args, directory=None):
     except ValueError:
         archive_interval = 900.0
     runs_archive = RunsArchiveSupervisor(archive_interval)
-    standby = None
-    if args.dispatch and not args.once and (watch_dir() / 'standby.json').is_file():
-        from standby_watch import StandbyWatch
-        standby = StandbyWatch(watch_dir())
+    config = watch_dir() / 'standby.json'
+    standby = {} if args.dispatch and not args.once and config.is_file() else None
     with closing(store['connect']()) as db:
         previous = None
         while True:
@@ -1431,7 +1458,7 @@ def serve(args, directory=None):
                     bounded_busy(db, 'dispatch', action)
                 if not one_shot:
                     runs_archive.tick(time.monotonic())
-                    if standby: standby.tick(db, time.time())
+                    if standby is not None: standby_tick(db, store['millis'](), config, standby)
             if directory and seats is not None and facts is not None:
                 (directory / 'supervisor.heartbeat').touch()
             if args.once:
