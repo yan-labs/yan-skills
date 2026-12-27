@@ -40,7 +40,7 @@ fleet-go clean --older-than 7d    # fleet archive-runs | worktree prune <名> | 
 ```
 批量派单用 `fleet-go new --batch manifest.json`。清单为 JSON 数组，每项是单张 `new` 命令的参数数组，整批共用一个监听。
 
-每轮 15 分钟巡检必做三步：对齐主要方向；清点定时任务、子代理与后台命令、fleet 派单三类后台并逐个处置；复盘用户消息和未履行的承诺。告警用 `fleet alerts ls` 查，优先看严重和超时未处理的单。判据、停删边界、定时任务存档和记录格式见 [运维规则](references/operations.md)「15 分钟巡检」。少一步即未完成。
+每轮 15 分钟巡检必做四步：对齐主要方向；清点定时任务、子代理与后台命令、fleet 派单三类后台并逐个处置；复盘用户消息和未履行的承诺；清授权卡点，已授权的自己定、不再问用户。告警用 `fleet alerts ls` 查，优先看严重和超时未处理的单。判据、停删边界、定时任务存档和记录格式见 [运维规则](references/operations.md)「15 分钟巡检」。少一步即未完成。
 
 派单及重挂监听都用 Bash 的 `run_in_background:true`，处理返回的全部事件后按输出重挂。处置和接手有审计记录。详见下方运维细则。
 

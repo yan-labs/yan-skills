@@ -17,8 +17,8 @@ FORM = '用 Bash 的 run_in_background 启动 fleet，移除 nohup、setsid、di
 REMINDER = (
     '【15 分钟巡检】本会话还没有 15 分钟巡检。请挂一条 CronCreate：'
     'cron 为 7,22,37,52 * * * *，提示词以「【15 分钟巡检】」开头，'
-    '每轮必做三步：①对齐主要方向，没人做又没有真约束的当场派单；②清点后台，CronList 定时任务、ListAgents 子代理和后台命令、fleet ls 与 fleet overtime 派单，报数量并逐个处置；'
-    '③复盘对话，逐条核对自上次巡检以来的用户消息，补处理遗漏，复查旧承诺和待办。少一步即未完成；判据和记录格式见 agent-fleet references/operations.md「15 分钟巡检」。'
+    '每轮必做四步：①对齐主要方向，没人做又没有真约束的当场派单；②清点后台，CronList 定时任务、ListAgents 子代理和后台命令、fleet ls 与 fleet overtime 派单，报数量并逐个处置；'
+    '③复盘对话，逐条核对自上次巡检以来的用户消息，补处理遗漏，复查旧承诺和待办；④清授权卡点，找出在等授权、确认或用户答复的事，已授权的本轮自己定并派单，不再问用户。少一步即未完成；判据和记录格式见 agent-fleet references/operations.md「15 分钟巡检」。'
     '这只在本会话第一次允许执行的 fleet-go new 时提醒一次。'
 )
 QUOTA_RE = re.compile(
