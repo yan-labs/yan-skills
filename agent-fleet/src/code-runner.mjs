@@ -346,7 +346,9 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
   const sample = at => {
     if (at - lastSample < 15_000) return;
     lastSample = at;
-    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, sampleGit(), progressExtra());
+    // This scan only consumes HEAD, file fingerprints and acceptance. The
+    // turn boundary still checks other worktrees and counts push receipts.
+    const state = readContinuationState(workdir, reportPath, prompt, null, handoffBaseline, sampleGit());
     if (state.head !== sampled.head || state.acceptance?.table !== sampled.acceptance?.table)
       supervision.progress(at, '提交或验收变化');
     for (const path of new Set([...Object.keys(state.fingerprints), ...Object.keys(sampled.fingerprints)])) {
