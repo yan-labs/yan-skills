@@ -582,7 +582,11 @@ def request_once(action, data, remote=False):
             if listening:
                 board_listening(db, **listening)
             scope = data.pop('lookback', None)
+            include_listeners = data.pop('includeListeners', False)
             book = board_snapshot(db, **data)
+            if include_listeners:
+                book['listeners'] = [r['owner'] for r in db.execute(
+                    'SELECT DISTINCT owner FROM dispatch_listeners WHERE expiry > ?', (millis(),))]
             if scope:
                 book['lookbacks'] = pending(db, **scope)
             return book
@@ -616,7 +620,14 @@ def request_once(action, data, remote=False):
         if action == 'ask':
             extra = data.pop('binding')
             bind(db, data['runId'], **extra)
-            return record_ask(db, data)
+            dispatch = data.pop('dispatch', None)
+            record_ask(db, data)
+            if dispatch:
+                task = dispatch['task']
+                owner = dispatcher_owner(db, task, dispatch.get('owner'))
+                if valid_owner(owner) and not db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (task,)).fetchone():
+                    return {'listening': board_listening(db, owner)}
+            return None
         if action == 'wait-events':
             return take_wait_events(db, **data)
         if action == 'claim':
