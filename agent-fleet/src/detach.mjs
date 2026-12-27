@@ -2,7 +2,7 @@ import { splitShortArgs } from './shortcuts.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { pushReceiptCount } from './code-continue.mjs';
-import { createRescue, safeScope } from './rescue.mjs';
+import { createRescue, rescueScope } from './rescue.mjs';
 import { artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
@@ -405,7 +405,8 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
   const interruptions = interruptionRetries({ cwd: rec.cwd, reportPath: rec.reportPath, supervisor: true });
   let unsafeToResume = false, pendingRestart, rescue, originalArgs, note, fingerprint;
   let removeDesktopSnapshot, wrapperPid, providerPid;
-  const localLaunch = safeScope(rec);
+  let idleTree, idleExit;
+  const launchScope = rescueScope(rec);
   const rescuePaused = () => {
     const pending = readYield(rec.runId);
     return ['parked', 'queued', 'waiting'].includes(queueRecord(rec.runId)?.state) ||
@@ -427,13 +428,15 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
   const unsafeEvidence = () => {
     const pid = readPidRecord(rec.runId);
     return pid?.resumeBlocked || pid?.stopRequested || pid?.stopSignal || rec.continueStop ||
-      pushReceiptCount(runsDir(), rec.runId) || hasRefusalOrAuthEvidence(rec.stderr) ||
-      (rec.failureSignal && !['unknown','stopped'].includes(rec.failureSignal.code));
+      hasRefusalOrAuthEvidence(rec.stderr) ||
+      (rec.failureSignal && !['unknown','stopped'].includes(rec.failureSignal.code) &&
+        !(idleExit && rec.failureSignal.code === 'timeout'));
   };
   const saveCheckpoint = action => {
     const path = join(runsDir(), rec.runId + '.supervision-checkpoint.json');
     const handoff = rec.reportPath && rec.reportPath.replace(/\.md$/, '') + '.checkpoint.md';
     const checkpoint = { ...rec.rescue, logPath:rec.logPath, reportPath:rec.reportPath,
+      pushReceipts:pushReceiptCount(runsDir(), rec.runId),
       handoff:rec.reportPath && existsSync(handoff) ? handoff : undefined, action };
     writeFileSync(path, JSON.stringify(checkpoint) + '\n', { mode:0o600 });
     return path;
@@ -441,7 +444,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
   const permitted = () => !stopping && stillOwnsRun() && !existsSync(stopPath(rec.runId)) &&
     !unsafeToResume && !rescuePaused() && !unsafeEvidence() && !liveChildren(rec.runId).length &&
     !findJobsForRun(rec.runId).some(({rec:job}) => !job.finishedAt || job.status === 'running') &&
-    localLaunch && safeScope(rec);
+    launchScope && rescueScope(rec) === launchScope;
   const descendants = pid => collectDescendantPids(pid, readPidPpidTable());
   // Keep watching after worker exit. A provider can still be draining its pipes.
   const drain = async (pid, tree) => {
@@ -470,6 +473,8 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
     const action = rescue.check(at, { paused, codex:isCodexModel(rec.model), session });
     rec.genericSupervision = { progressAt:rec.rescue.progressAt, hits:rec.rescue.alert ? ['stalled'] : [] };
     if (!action || !isRecordedProcessAlive(child.pid, rec.childCommand)) return;
+    // Let agy's own idle timer hand off after shutdown, without racing it.
+    if (wrapperPid && rec.briefPath && rec.rescue.reason === '20分钟无进展') return;
     if (unsafeToResume) {
       const { tool, activeMs, toolAt } = rec.rescue;
       return alert(tool ? tool + ' 已运行约' + Math.floor((activeMs-toolAt)/60000) + '分钟' : '执行状态不明');
@@ -571,7 +576,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       }
       child = spawn(process.execPath, [cli, ...payload.args], {
         detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-        env: { ...queueChildEnv(), FLEET_RESCUE_NOTE: note || '', ...(rec.triageAuto ? { FLEET_TRIAGE_DISPATCH: '1', FLEET_REROUTE: '0' } : {}), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
+        env: { ...queueChildEnv(), FLEET_MANAGED_IDLE: rec.briefPath ? '1' : '0', FLEET_RESCUE_NOTE: note || '', ...(rec.triageAuto ? { FLEET_TRIAGE_DISPATCH: '1', FLEET_REROUTE: '0' } : {}), FLEET_INTERRUPTIONS: interruptions.workerEnv(), FLEET_DETACHED_RUN_ID: rec.runId, FLEET_SLOT_RUN_ID: rec.runId, FLEET_PARENT_RUN_ID: rec.parentRunId || '', FLEET_DETACHED_BATCH: payload.args[0] === 'run-many' ? '1' : '', FLEET_EXECUTION_ADMISSION: rec.taskId ? '1' : '' },
       });
       child.stdout.on('data', chunk => { if (!pendingRestart) rescue.observe({kind:'执行者输出'}, now()); appendFileSync(rec.logPath, chunk); });
       rec.stderr = '';
@@ -581,6 +586,8 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       child.on('message', msg => {
         if (child !== worker || rec.finishedAt || !stillOwnsRun()) return;
         if (msg.interruptions) interruptions.update(msg.interruptions);
+        if (msg.idleTree) idleTree = msg.idleTree;
+        if (msg.idleExit) idleExit = true;
         if (msg.providerPid) providerPid = msg.providerPid;
         if (msg.wrapperPid) wrapperPid = msg.wrapperPid;
         if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
@@ -641,8 +648,23 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       if (stopping) stop();
       return true;
     };
+    const workerExit = async () => {
+      const ended = await outcome;
+      if (!idleExit || pendingRestart || rec.rescue.attempts.length || rec.rescue.alert ||
+          rec.failureSignal?.code !== 'timeout' || !workerGone(child.pid) ||
+          !idleTree?.includes(wrapperPid) || !idleTree.includes(providerPid) ||
+          idleTree.some(isPidAlive)) return ended;
+      // No live provider or tool remains. An unmatched tool-start event from
+      // the dead worker is no longer evidence of a running command.
+      unsafeToResume = false;
+      if (permitted()) {
+        rec.rescue.reason = '执行者静默超时退出';
+        pendingRestart = { action:'fresh', checkpoint:saveCheckpoint('fresh'), drained:true };
+      }
+      return ended;
+    };
     await startTask(rec, startWorker);
-    let ended = await outcome;
+    let ended = await workerExit();
     while (!stopping && !existsSync(stopPath(rec.runId)) &&
            (pendingRestart || summary?.externalSignal || (!summary && interruptedExit(ended)))) {
       if (pendingRestart) {
@@ -671,19 +693,20 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
             delete rec.threadId;
             delete rec.sessionId;
           }
-          note = '从检查点 ' + checkpoint + ' 接手，先读交接单和日志，核对已有产物与回执，只做剩余步骤，禁止重复写入。';
+          note = '从检查点 ' + checkpoint + ' 接手，先读交接单和日志，核对已有产物与回执。推送或开 PR 前先查远端分支和该分支已有的 PR，已完成就跳过，无法核实就停下。只做原授权内剩余步骤，禁止重复写入。';
         }
         if (rec.rescue.reason !== '满60分钟') rec.rescue.attempts.push(action);
         appendFileSync(rec.logPath, '[agent-fleet] ' + rec.rescue.reason + ' ' + action + '\n');
         fingerprint = artifacts();
         rescue.restart(now(), action === 'fresh');
-        summary = output = wrapperPid = providerPid = undefined;
+        summary = output = wrapperPid = providerPid = idleTree = idleExit = undefined;
+        delete rec.agyError;
         unsafeToResume = false;
         delete rec.failureSignal;
         const launched = await startTask(rec, () => permitted() && startWorker());
         if (!launched) { alert('重启前授权或现场已变化'); break; }
         pendingRestart = undefined;
-        ended = await outcome;
+        ended = await workerExit();
         continue;
       }
       const pid = readPidRecord(rec.runId);
@@ -722,7 +745,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
       delete rec.failureSignal;
       rescue.restart(now(), false);
       await startTask(rec, startWorker);
-      ended = await outcome;
+      ended = await workerExit();
     }
     if (!stillOwnsRun()) return;
     const { code, signal } = ended;

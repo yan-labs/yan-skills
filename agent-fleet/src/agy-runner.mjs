@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { prepareCopyPrompt } from './copy-voice.mjs';
 import { createProgress } from './progress.mjs';
 import { writeResultFile, snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
-import { patchPidRecord, readPidRecord, writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
+import { collectDescendantPids, readPidPpidTable, patchPidRecord, readPidRecord, writePidRecord, runIdFromLogPath, processCommand } from './pid.mjs';
 import { ensureInbox, watchInbox } from './inbox.mjs';
 import { onProcessSignal } from './signals.mjs';
 import { SCOPE_LOCK } from './scope.mjs';
@@ -524,7 +524,7 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
       let structuredResponse = null, resultError = false, sawStructured = false, turnToolSteps = 0;
       interruptedForSay = false;
       const idleTimeoutMs = Number(timeout) * 1000;
-      let seatAcquired = false, idleTimedOut = false, idleTimer = null, retiringForPark = false;
+      let providerPid, seatAcquired = false, idleTimedOut = false, idleTimer = null, retiringForPark = false;
       const finishPark = ({ finishPark: id }) => {
         if (!id || pendingYield()?.yieldId !== id || retiringForPark || stopping() || activeTools.size ||
             resultError || hasRefusalOrAuthEvidence(turnErr) || !activeChild) return;
@@ -550,6 +550,17 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           if (fleetPark && liveChildren(runId).length) {
             armIdleTimer();
             return;
+          }
+          if (process.env.FLEET_MANAGED_IDLE === '1' && activeChild) {
+            // Do not interrupt a live tool, even one in another process group.
+            try {
+              const pids = collectDescendantPids(activeChild.pid, readPidPpidTable());
+              if (pids.some(pid => pid !== providerPid)) return armIdleTimer();
+              process.send?.({ idleTree:[activeChild.pid, ...pids] });
+            } catch (error) {
+              progress.log('[agy] 无法核实工具进程，延后空闲检查：' + error.code);
+              return armIdleTimer();
+            }
           }
           idleTimedOut = true;
           progress.log(`[agy] 连续 ${timeout} 秒无输出，触发空闲超时`);
@@ -675,7 +686,10 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
           env: agyEnv,
         });
         process.send?.({ wrapperPid:child.pid });
-        child.stdio[3].once('data', data => process.send?.({ providerPid:Number(data) }));
+        child.stdio[3].once('data', data => {
+          providerPid = Number(data);
+          process.send?.({ providerPid });
+        });
         child.stdin?.on('error', () => {}); // A stop can close the wrapper before its admission reply.
         activeChild = child;
         child.stdout.setEncoding('utf8');
@@ -733,6 +747,15 @@ export async function runAgy({ prompt, cwd, noVoice = false, effort, model = nul
         break;
       }
       const timedOut = outcome.idleTimedOut || exitCode === 124;
+      if (outcome.idleTimedOut && process.env.FLEET_MANAGED_IDLE === '1') {
+        // A final ACTIVE event can outlive the provider. Only the supervisor
+        // can verify the old worker group and the entire captured tree are gone.
+        if (!resultError && !interruptedForSay && !hasRefusalOrAuthEvidence(turnErr))
+          process.send?.({ idleExit:true });
+        stderr += '\n' + turnErr;
+        failed = true;
+        break;
+      }
       if (rotatingSession) {
         rotatingSession = false;
         rotations++;

@@ -442,6 +442,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
       child.once('error', error => done({ error }));
       child.once('close', (code, signal) => done({ code, signal }));
     });
+    process.send?.({ providerPid:child.pid });
     record({ codexPid: child.pid, codexCommand: processCommand(child.pid), finished: false });
     return child;
   };

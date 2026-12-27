@@ -8,30 +8,38 @@ export function observeStep(kind, command, result) {
   if (!process.connected || !process.env.FLEET_DETACHED_RUN_ID) return;
   const pair = command && result != null ? digest(JSON.stringify([command, result])) : undefined;
   const label = command && /^(git status|git diff|pwd|ls|cat|Read|Edit|Write|Grep|Bash|Glob|curl|gh|node|pnpm|python3|sleep|make test|make|ssh|npm|apply_patch)(?:\s|$)/.exec(command)?.[1];
-  const unknown = (kind === '工具开始' || !!command) && !/^(?:git status|git diff|pwd|ls|Read|Edit|Write|Grep|Glob|apply_patch)$/.test(command);
-  process.send({ rescueStep: { kind, pair, label, unknown } });
+  process.send({ rescueStep: { kind, pair, label } });
 }
 
-const local = a => typeof a === 'string' && /^(只读|read|readonly|改代码|修复|本地提交|本地测试|测试)$/.test(a);
-const allowed = ({auth, actions}) => Array.isArray(auth) && auth.length > 0 &&
-  auth.every(a => ['review','local','local-commit'].includes(a)) &&
-  Array.isArray(actions) && actions.length > 0 && actions.every(local);
-
-export function safeScope(rec) {
-  if (!allowed(rec) || rec.resumeBlocked || rec.triageAuto || rec.handoffOnly || rec.desktopReceipt ||
-      rec.rescue?.unknown || ['run-many','gemini-app:carbon'].includes(rec.model) || !rec.briefPath) return false;
+// Compare the live grant and the brief with the launch snapshot, including
+// amendments that stay inside the allowlist (e.g. local -> local-commit).
+export function rescueScope(rec) {
+  if (rec.resumeBlocked || rec.triageAuto || rec.handoffOnly || rec.desktopReceipt ||
+      ['run-many','gemini-app:carbon'].includes(rec.model) || !rec.briefPath) return;
   try {
     const text = readFileSync(rec.briefPath, 'utf8');
     const meta = JSON.parse(readFileSync(rec.briefPath.replace(/\.md$/, '.json'), 'utf8'));
-    const goal = text.split(/^#+[ \t]+/m).filter(section => /^目标\s/.test(section)).join(' ').slice(2).trim();
-    const actions = [...text.matchAll(/^动作[ \t]*[:：](.*)$/gm)].map(m => m[1]);
-    if (meta.last_action != null) actions.push(meta.last_action);
-    return meta.grants?.version === 1 && allowed(meta.grants) && actions.length > 0 &&
-      !['push','deploy_test','deploy_prod','paid','deploy_target'].some(k => meta.grants[k]) &&
-      actions.every(line => line.split(/[、,，/]/).every(a => local(a.trim()))) && /本地|只读|审查|复核|核对|检查|修复|代码|测试|review|local/i.test(goal) &&
-      !/发布|上线|部署|删除|清理|付款|支付|付费|推送|合入|合并|外发|发送|通知|发信|发帖|邮件|充值|转账|生产|线上|外部|写入|评论|开\s*PR|push|deploy|publish|release|delete|post|payment|merge|upload|webhook|send|email|comment|create|remove|rollout|production|billing|curl|\bgh\b/i.test([goal,meta.goal,rec.goal].join(' '));
-  } catch { return false; }
+    const g = meta.grants;
+    if (g?.version !== 1 || g.deploy_test || g.deploy_prod || g.paid || g.deploy_target ||
+        !Array.isArray(g.auth) || !g.auth.length || !Array.isArray(g.actions) ||
+        !g.auth.every(a => ['review','readonly-web','local','local-commit'].includes(a)) ||
+        JSON.stringify(g.auth) !== JSON.stringify(rec.auth) ||
+        JSON.stringify(g.actions) !== JSON.stringify(rec.actions)) return;
+    const goal = text.match(/^#+[ \t]+目标\s+([^\n]+)/m)?.[1] || '';
+    if (/^(?:请|执行|直接|立即|自动|完成|将.*?)?(?:部署|上线|发布到|合并到|合入|删除|清理|付款|支付|充值|对外发|发邮件|写入生产|修改线上)/.test(goal.trim())) return;
+    const lines = [...text.matchAll(/^动作[ \t]*[:：](.*)$/gm)].map(m => m[1]);
+    if (meta.last_action != null) lines.push(meta.last_action);
+    const actions = [...g.actions, ...lines.flatMap(line => line.split(/[、,，/]/).map(a => a.trim()).filter(Boolean))];
+    const push = g.push === true && g.auth.includes('local-commit') && !!g.repo &&
+      /^fleet\/[\w./-]+$/.test(meta.worktree?.branch) && meta.worktree.path === g.repo;
+    if ((g.push && !push) || !actions.every(a =>
+      /^(只读|read|readonly|改代码|修复|本地提交|本地测试|测试)$/.test(a) ||
+      (push && /^((?:改代码并)?推送(?:(?:功能)?分支)?(?:并?开\s*PR)?|开\s*PR)$/i.test(a)))) return;
+    return digest(JSON.stringify([g,meta.worktree,meta.last_action,text]));
+  } catch { return; }
 }
+
+export const safeScope = rec => !!rescueScope(rec);
 
 export function createRescue(now) {
   const state = { activeMs: 0, attempts: [], step: '等待首次输出', progressAt: now };
@@ -55,8 +63,7 @@ export function createRescue(now) {
       started = false; repeats = 0; lastPair = undefined;
       state.step = '等待首次输出';
     },
-    observe({kind, pair, label, unknown}, at) {
-      if (unknown) state.unknown = true;
+    observe({kind, pair, label}, at) {
       if (kind === '工具开始') {
         state.tool = label || '未知工具';
         state.toolAt = state.activeMs;
@@ -84,7 +91,7 @@ export function createRescue(now) {
       if (!reason) return;
       state.reason = reason;
       if (repeats >= 3) return 'alert';
-      if (reason === '满60分钟') return 'fresh';
+      if (reason === '满60分钟') return idle >= 20 * minute ? 'fresh' : 'alert';
       if (!started && !state.attempts.length) return 'retry';
       if (!started && state.attempts[0] !== 'resume') return 'alert';
       if (state.attempts.length >= 2) return 'alert';
