@@ -993,7 +993,9 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
   const listener = owner && owner === waiter ? Number(process.env.FLEET_WAIT_LEASE) || process.pid : null;
   const nextHeartbeat = new Map();
   const requestedStart = Number(process.env.FLEET_WAIT_SINCE);
-  const since = boardStore('board-wait-cursor', { scope: cursorScope, since: requestedStart > 0 ? requestedStart : started - 60000 });
+  const { since, seenThrough: initial } = boardStore('board-wait-cursor', {
+    scope: cursorScope, attach: true, since: requestedStart > 0 ? requestedStart : started - 60000 });
+  const seenThrough = delegated && process.env.FLEET_WAIT_SEEN ? Number(process.env.FLEET_WAIT_SEEN) : initial;
   const resume = await releaseParentSlot();
   let first = true;
   // Heartbeats replace the same state file every ten seconds. Only new runs
@@ -1047,7 +1049,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
           if (item.event === 'terminal' && (item.status !== 'done' || /prod|deploy|rollback/i.test(item.name))) urgent.push(key);
         }
         const result = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, urgent,
-          events: [...candidates.keys()], preview: true });
+          events: [...candidates.keys()], preview: true, seenThrough });
         // At probe expiry the coordinator can flush this side with a wake on the other machine.
         const held = delegated && result.waitMs && expired;
         const keys = held ? result.held : result;
@@ -1068,7 +1070,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
             else grouped.set(id, { ...prior, ...item });
           }
           const events = [...grouped.values()].sort((a, b) => Number(b.event === 'pending') - Number(a.event === 'pending'));
-          const receipt = { scope: cursorScope, since, events: keys };
+          const receipt = { scope: cursorScope, since, events: keys, seenThrough };
           return { ...events[0], events, rehang, receipt, held: held || undefined };
         }
       }
@@ -1077,7 +1079,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       first = false;
       const remaining = deadline - Date.now();
       if (remaining <= 0 && delegated && !expired) continue;
-      if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang, cursor: delegated ? { scope: cursorScope, since } : undefined };
+      if (remaining <= 0) return { line, owner, event: 'timeout', events: [], rehang, cursor: delegated ? { scope: cursorScope, since, seenThrough } : undefined };
       const next = Math.min(deadline, Date.now() + scanIn);
       // A producer directory may not yet exist when the listener attaches.
       do {

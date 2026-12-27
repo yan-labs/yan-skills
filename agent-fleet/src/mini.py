@@ -1379,14 +1379,17 @@ def board_process(argv, timeout, env=None, input_text=None):
         return (1, '', str(error))
 
 
-def board_pair(root, command, options, timeout, probe=None):
+def board_pair(root, command, options, timeout, probe=None, snapshots=None):
     local = dispatch_local_command(root, command, [*options, '--local'])
+    local_probe = dict(probe or {})
     remote_probe = dict(probe or {})
+    for side, snapshot in (snapshots or {}).items():
+        (local_probe if side == 0 else remote_probe)['FLEET_WAIT_SEEN'] = str(snapshot)
     if 'FLEET_ANCHOR' in remote_probe:
         remote_probe['FLEET_ANCHOR'] = remote_path(remote_probe['FLEET_ANCHOR'])
     remote = dispatch_remote_command([command, *options], probe=remote_probe)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        left = pool.submit(board_process, local, timeout, {**os.environ, **(probe or {})})
+        left = pool.submit(board_process, local, timeout, {**os.environ, **local_probe})
         right = pool.submit(board_process, remote, timeout)
         return [left.result(), right.result()]
 
@@ -1442,6 +1445,7 @@ def wait_board_pair(root, options):
     if lease:
         board_store(root, {0: ['board-listening', lease]})
     connected = {0}
+    snapshots = {}
     failures = 0
     print(f'[agent-fleet] 正在监听本机和 Mini，包含之后新派的单。重挂：{rehang}', file=sys.stderr, flush=True)
     try:
@@ -1455,12 +1459,15 @@ def wait_board_pair(root, options):
             notices = []
             ready = False
             for side, (code, out, err) in enumerate(board_pair(
-                    root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe)):
+                    root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe, snapshots=snapshots)):
                 try:
                     payload = json.loads(out)
                     if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert', 'flow'):
                         raise ValueError('invalid listener output')
                     connected.add(side)
+                    cursor = payload.get('cursor') or payload.get('receipt') or {}
+                    if 'seenThrough' in cursor:
+                        snapshots.setdefault(side, cursor.pop('seenThrough'))
                     ready |= bool(payload['events']) and not payload.get('held', False)
                     notices.extend(line[7:] for line in err.splitlines() if line.startswith('排期提醒 >>'))
                     for event in payload['events']:

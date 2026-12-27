@@ -225,16 +225,26 @@ try {
   const idleArgs = ['wait', '--owner', 'idle-owner', '--follow', '--timeout', '45s'];
   const idle = spawn(fleet, idleArgs, { cwd: home, env: { ...env, FLEET_OWNER: 'idle-owner' } });
   let diagnostic = '';
+  const idleClosed = new Promise(resolve => idle.once('close', resolve));
+  const readerGone = new Promise(resolve => idle.stdout.once('close', resolve));
   idle.stderr.on('data', chunk => {
     diagnostic += chunk;
     if (diagnostic.includes('正在监听')) idle.stdout.destroy();
   });
+  await readerGone;
   const live = attach(['--owner', 'idle-owner', '--follow'], 'idle-owner');
   await live.ready;
   put('live-end', { dispatchOwner: 'idle-owner', status: 'done', finishedAt: iso() });
   assert.equal(JSON.parse((await live.output).stdout).runId, 'live-end');
-  if (idle.exitCode === null) await new Promise(resolve => idle.on('close', resolve));
+  assert.notEqual(await idleClosed, 0);
   assert.match(diagnostic, /监听输出已断开|EPIPE/);
+
+  const twins = [1, 2].map(() => attach(['--owner', 'twins', '--follow'], 'twins'));
+  await Promise.all(twins.map(listener => listener.ready));
+  put('shared-end', { dispatchOwner: 'twins', status: 'done', finishedAt: iso() });
+  for (const listener of twins) assert.equal(JSON.parse((await listener.output).stdout).runId, 'shared-end');
+  const afterTwins = await asyncCommand(['wait', '--owner', 'twins', '--follow', '--interval=0', '--timeout=200ms'], 'twins');
+  assert.equal(JSON.parse(afterTwins.stdout).event, 'timeout');
 
   const first = attach(['--owner=observer', '--follow'], 'observer');
   await first.ready;

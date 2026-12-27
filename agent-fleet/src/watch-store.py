@@ -452,19 +452,32 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=()):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=(), attach=False, seenThrough=None):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
-        return db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+        since = db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
+        if attach:
+            # Receipts are append-only. Snapshot the last one without copying the history.
+            return dict(since=since, seenThrough=db.execute('SELECT coalesce(max(rowid),0) FROM dispatch_wait_seen').fetchone()[0])
+        return since
     # Project alerts share a receipt with watch and context, including delegated waits.
     def receipt(event):
         if event.startswith('flow:'):
             return ('flow', event)
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
-    unseen = [event for event in events if not db.execute(
-        'SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()]
+    unseen = []
+    concurrent = False
+    for event in events:
+        row = db.execute('SELECT rowid FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()
+        if not row:
+            unseen.append(event)
+        elif preview and seenThrough is not None and row[0] > seenThrough and event.startswith(('ask:', 'terminal:')):
+            # Another listener delivered it after we attached. Do not throttle
+            # this listener's copy, or replay it on the next attachment.
+            unseen.append(event)
+            concurrent = True
     now = millis()
-    if interval and unseen and not any(key.startswith(('alert:', 'ask:')) for key in unseen) and set(unseen).isdisjoint(urgent):
+    if interval and unseen and not concurrent and not any(key.startswith(('alert:', 'ask:')) for key in unseen) and set(unseen).isdisjoint(urgent):
         last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
         if last and now < last['at'] + interval:
             return {'waitMs': last['at'] + interval - now, 'held': unseen} if preview else []

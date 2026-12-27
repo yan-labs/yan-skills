@@ -126,6 +126,14 @@ assert scan(121000, burst, True) == burst
 assert scan(121000, burst) == burst
 assert scan(242000, burst) == []
 assert scan(242001, ['isolated']) == ['isolated']
+# One listener can finish both scans before its peer reads the board.
+events = ['terminal:r', 'ask:r:q']
+before = cursor(db, 'pair', 0, attach=True)
+assert cursor(db, 'pair', 0, events) == events
+for event in events:
+    assert cursor(db, 'pair', events=[event], preview=True, interval=600000, **before) == [event]
+after = cursor(db, 'pair', 0, attach=True)
+assert cursor(db, 'pair', events=events, preview=True, **after) == []
 `]);
 });
 
