@@ -1,6 +1,6 @@
 # Codex CLI 档位与复核提示词
 
-先看 [Codex App 原生派单](codex-app.md) 确定走原生还是 CLI。下表仅管 Fleet CLI 档位参数；分工见 `~/.agent-fleet/README.md`「派单分工」，调遣令见 `~/.agent-fleet/dispatch-order.md`。
+Codex App 主会话先看 [Codex App 原生派单](codex-app.md)；其他会话直接看下表。下表只管 Fleet CLI 档位参数；分工见 `~/.agent-fleet/README.md`「派单分工」，调遣令见 `~/.agent-fleet/dispatch-order.md`。
 
 ## CLI 参数映射
 
