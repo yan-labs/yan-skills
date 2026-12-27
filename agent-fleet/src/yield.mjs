@@ -415,7 +415,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     save(path, { at });
     try {
       return await observeDeployment(deploymentSpec(value), async (cmd, args) => {
-        const { stdout } = await promisify(execFile)(cmd, args, { cwd, timeout: 30_000, signal });
+        const { stdout } = await promisify(execFile)(cmd, args, { cwd, timeout: 30_000, signal, env: executorEnv() });
         return JSON.parse(stdout);
       });
     } catch (error) {
@@ -514,7 +514,7 @@ export async function localCondition(condition, { id, entry, cwd, replies = [], 
     save(path, { at: Date.now() });
     const logPath = pathFor(id, key + '.log');
     try {
-      const output = await promisify(execFile)('/bin/sh', ['-c', value], { cwd, timeout: 30000, signal });
+      const output = await promisify(execFile)('/bin/sh', ['-c', value], { cwd, timeout: 30000, signal, env: executorEnv() });
       writeFileSync(logPath, redactEvidence(output.stdout + output.stderr), { mode: 0o600 });
       return { status: 'done', logPath };
     } catch (error) {

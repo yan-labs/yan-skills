@@ -8,10 +8,18 @@ const productionRules = [
 
 const safeProcessQuery = '进程查询只用 pgrep -f 模式或 ps -p PID -o pid=,comm=';
 
+// Keep process options case-sensitive in both JS and Go (pgrep -A != -a).
+const cmdStart = String.raw`(?:^|[;|&(\n])\s*(?:(?:sudo|env|command|exec|nohup|if|then|do|else|elif|[A-Za-z_]\w*=[^\s;|&]*)\s+)*(?:[^\s;|&]*/)?`;
+const options = withArg => String.raw`(?:(?:-[${withArg}]\s+[^\s;|&-][^\s;|&]*|-[a-zA-Z0-9]+|--[a-z-]+(?:=[^\s;|&]+)?)\s+)*`;
+const pgrepUnsafe = new RegExp(cmdStart + String.raw`pgrep\s+` + options('dgGPstuUF') +
+  String.raw`(?:-[a-zA-Z]*[la][a-zA-Z]*|--list-(?:full|name))\b`);
+const psUnsafe = new RegExp(cmdStart + String.raw`ps\s+(?:[a-zA-Z]*(?:aux|eww|wwe)[a-zA-Z]*\b|` +
+  options('pUuGgtoO') + String.raw`(?:-[a-zA-Z]*(?:aux|eww|wwe|ef|fe|ww)[a-zA-Z]*\b|(?:-[a-zA-Z]*o\s*|--format(?:=|\s+))['"]?(?:[^\s;|&]*,)?(?:args|command|cmd)(?:[=,\s;|&'")]|$)))`);
+
 function commandRules({ auth, readonly }) {
   return [
-    [safeProcessQuery, /\bpgrep\s+(?:[^;|&\n]*\s)?(?:-[a-z]*[la][a-z]*|--list-(?:full|name))\b/i],
-    [safeProcessQuery, /\bps\s+(?:[^;|&\n]*\s)?(?:-?[a-z]*(?:aux|eww|wwe|ef)[a-z]*\b|(?:-o|--format[= ])\s*[^;|&\n]*\b(?:args|command|cmd)\b)/i],
+    [safeProcessQuery, pgrepUnsafe],
+    [safeProcessQuery, psUnsafe],
     ['merge-gate', mergeGate],
     ...(readonly ? [['readonly-review', reviewWrite]] : []),
     ...(auth.includes('deploy-prod') ? productionRules : []),
@@ -27,7 +35,8 @@ export function triageCommandBlock(command, identity) {
 export function triageAgySettings(identity) {
   // Antigravity evaluates command regexes against anchored tokens or the full
   // command. These patterns are also compatible with its Go regex engine.
-  const deny = commandRules(identity).map(([, pattern]) => 'command(regex:(?is).*' + pattern.source + '.*)');
+  const deny = commandRules(identity).map(([, pattern]) =>
+    'command(regex:' + (pattern.ignoreCase ? '(?is)' : '(?s)') + '.*' + pattern.source + '.*)');
   return {
     modelProvider: '',
     useG1Credits: false,

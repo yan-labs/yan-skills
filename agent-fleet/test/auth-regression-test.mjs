@@ -196,17 +196,29 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
     }
     const { SCOPE_LOCK } = await import('../src/scope.mjs');
     for (const token of ['safe-grep/redact', '不动他人改动与进程', '禁 pkill/killall', 'pgrep -f', 'pid=,comm=']) assert.ok(SCOPE_LOCK.includes(token), token);
-    const { triageCommandBlock } = await import('../src/triage-command.mjs');
+    const { triageCommandBlock, triageAgySettings } = await import('../src/triage-command.mjs');
     const identity = { auth: 'review', readonly: true };
     for (const rule of [SCOPE_LOCK, readFileSync(ops, 'utf8')]) {
       assert.doesNotMatch(rule, /pgrep\s+-[a-z]*[la]|ps\s+-?(?:aux|eww)/);
     }
-    for (const cmd of ['pgrep -fl node', 'pgrep -lf node', 'pgrep -f -l node', 'pgrep -af node',
+    const deny = triageAgySettings(identity).permissions.deny.filter(rule => rule.startsWith('command(regex:')).map(rule => {
+      const [, flags, source] = rule.match(/^command\(regex:\(\?([is]+)\)(.*)\)$/);
+      return new RegExp(source, flags);
+    });
+    for (const cmd of ['sudo /bin/ps aux', 'env X=1 /usr/bin/pgrep -fl node', 'true && ps -fe',
+      'ps -eo pid,args', 'ps -p 42 --format=pid,cmd', 'ps -o "pid,args"', 'pgrep -P 42 -al node', 'pgrep --list-full node',
+      'pgrep -fl node', 'pgrep -lf node', 'pgrep -f -l node', 'pgrep -af node',
       'ps aux', 'ps -ef', 'ps -eww', 'ps eww', 'ps -p 42 -o pid=,command=', 'ps -o args']) {
-      assert.match(triageCommandBlock(cmd, identity), /pgrep -f/);
+      assert.match(triageCommandBlock(cmd, identity), /pgrep -f/, cmd);
+      assert.ok(deny.some(pattern => pattern.test(cmd)), cmd);
     }
-    for (const cmd of ['pgrep -f node', 'pgrep -P 42', 'ps -p 42 -o pid=,comm=', 'lsof -nP -iTCP:3000 -sTCP:LISTEN -t']) {
-      assert.equal(triageCommandBlock(cmd, identity), null);
+    for (const cmd of ['git log --grep="ps" refs/heads/main', 'git log -S "ps" refs/heads/main',
+      'git log --grep="ps" left..right', 'grep -n "ps" brief.md', 'rg "ps" default.ts', 'grep -n "ps" ref.txt',
+      'ps -p 42 -o pid=,comm= # check before kill', 'grep -rn "ps aux" src/', 'rg "pgrep -fl" test/',
+      'grep "pgrep" -l src/', 'echo "ps aux"', 'pgrep -f "node -a"', 'pgrep -f "app -l"', 'pgrep -A node',
+      'pgrep -L node', 'pgrep -f node', 'pgrep -P 42', 'ps -p 42 -o pid=,comm=', 'lsof -nP -iTCP:3000 -sTCP:LISTEN -t']) {
+      assert.equal(triageCommandBlock(cmd, identity), null, cmd);
+      assert.ok(!deny.some(pattern => pattern.test(cmd)), cmd);
     }
     for (const runner of ['code-runner.mjs', 'agy-runner.mjs', 'grok-runner.mjs', 'run-task.mjs']) {
       const src = readFileSync(join(root, 'src', runner), 'utf8');

@@ -59,10 +59,50 @@ const child = require('node:child_process').execFileSync(process.execPath, ['-e'
   'const keys=' + JSON.stringify(keys) + '; console.log(JSON.stringify((' + check + ')()))']);
 require('node:fs').writeFileSync(__dirname + '/presence.json', JSON.stringify([check(), JSON.parse(child)]));
 `, { mode: 0o755 });
-const { runCode } = await import('../src/code-runner.mjs');
+const { runCode, launchArchiveSweep } = await import('../src/code-runner.mjs');
 await runCode({ prompt: 'local probe', cwd: root, codexBin: probe, noContinue: true });
 const presence = JSON.parse(readFileSync(join(root, 'presence.json')));
 assert.deepEqual(presence, [keys.map(() => false), keys.map(() => false)]);
+const { localCondition } = await import('../src/yield.mjs');
+const { connect } = await import('../bin/fleet-archive-sweep.mjs');
+const isolated = env => keys.every(key => !Object.hasOwn(env, key)) && !!env.PATH && !!env.HOME;
+const checkEnv = `const keys = ${JSON.stringify(keys)}; const ok = (${isolated})(process.env);`;
+const result = await localCondition(`cmd:"${process.execPath}" -e '${checkEnv} process.exit(ok ? 0 : 1)'`,
+  { id: 'env-probe', entry: {}, cwd: root });
+assert.equal(result.status, 'done');
+const { githubProbe } = await import('../src/github-probe.mjs');
+const previousPath = process.env.PATH;
+writeFileSync(join(root, 'python3'), `#!${process.execPath}
+${checkEnv}
+console.log(JSON.stringify(ok));
+`, { mode: 0o755 });
+process.env.PATH = root + ':' + previousPath;
+try { assert.equal(await githubProbe(['--version'], { cwd: root }), true); }
+finally { process.env.PATH = previousPath; }
+let sweepEnv;
+launchArchiveSweep({ env: { ...process.env, FLEET_NO_ARCHIVE_SWEEP: '0' },
+  spawnChild(_file, _args, options) {
+    sweepEnv = options.env;
+    return { on() {}, unref() {} };
+  } });
+assert.ok(isolated(sweepEnv));
+const server = join(root, 'archive.cjs');
+writeFileSync(server, `#!${process.execPath}
+${checkEnv}
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id } = JSON.parse(line);
+  if (id) console.log(JSON.stringify({ id, result: ok }));
+});
+`, { mode: 0o755 });
+const previousBin = process.env.FLEET_CODEX_BIN;
+process.env.FLEET_CODEX_BIN = server;
+const client = await connect();
+try { assert.equal(await client.rpc('probe', {}), true); }
+finally {
+  client.close();
+  if (previousBin === undefined) delete process.env.FLEET_CODEX_BIN;
+  else process.env.FLEET_CODEX_BIN = previousBin;
+}
 const { resolveModel, loadModelsConfig } = await import('../src/config.mjs');
 const { buildIsolatedEnv } = await import('../src/isolated-env.mjs');
 process.env.ANTHROPIC_WORKSPACE_ID = 'wrkspc_mockmockmockmockmockmock';
