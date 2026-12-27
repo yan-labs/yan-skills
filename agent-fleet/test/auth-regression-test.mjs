@@ -172,7 +172,9 @@ print(json.dumps([fg.positive_actions(k) for k in json.loads(sys.stdin.read())],
       const am = go(['amend', name, '收窄为只读', '--auth', 'review', '--action', '只读']);
       assert.equal(am.status, 0, am.stderr);
       assertReadonly(bp, combo);
-      assert.ok(!textOf(bp).includes(`- ${proj}`));
+      // 部署单收窄后仍可引用项目手册，其他项目路径都不得保留。
+      const projectLines = textOf(bp).split('\n').filter(line => line.includes(`- ${proj}`));
+      assert.deepEqual(projectLines.filter(line => line !== `- ${join(proj, '.agent-fleet/handbook.md')}`), []);
       assert.deepEqual(metaOf(bp).auth, ['review']);
       assert.equal(metaOf(bp).grants.paid, false, '只读收窄后付费也一并收回');
     });

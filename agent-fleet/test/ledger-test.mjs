@@ -602,7 +602,11 @@ exit 1
   const pfOkRow = L.buildRow(rec({ name: 'pf-ok-task', briefPath: pfOkBrief }), new L.LedgerIndex());
   assert(pfMissRow.preflow === '前置流程：缺' && Array.isArray(pfMissRow.preflowMissing) && pfMissRow.preflowMissing.length === 4, `缺四段账本行记前置流程：缺 (${JSON.stringify(pfMissRow.preflow)})`);
   assert(pfOkRow.preflow === '前置流程：全' && Array.isArray(pfOkRow.preflowMissing) && pfOkRow.preflowMissing.length === 0, `四段齐全账本行记前置流程：全 (${JSON.stringify(pfOkRow.preflow)})`);
-  L.appendRows([pfMissRow, pfOkRow], pfLedger);
+  L.appendRows([pfMissRow], pfLedger);
+  appendFileSync(pfLedger, ' '.repeat(16 * 1024 * 1024) + '\n');
+  L.appendRows([pfOkRow], pfLedger);
+  assert(readFileSync(pfLedger).length < 16 * 1024 * 1024, '满 16 MiB 的账本已分卷');
+  assert(L.readLedger(pfLedger).length === 2, '分卷前后两条记录均可读');
   const pfStatsTxt = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d'], { encoding: 'utf8', env: { ...goEnv, AGENT_FLEET_LEDGER: pfLedger } });
   assert(pfStatsTxt.status === 0 && /前置流程（已记录 2 单）：全 1 \/ 缺 1（达标率 50\.0%）/.test(pfStatsTxt.stdout), `stats 文本输出前置流程达标率 (${pfStatsTxt.stdout})`);
   const pfStatsJson = spawnSync(join(root, 'bin/fleet-go'), ['stats', '--since', '14d', '--json'], { encoding: 'utf8', env: { ...goEnv, AGENT_FLEET_LEDGER: pfLedger } });

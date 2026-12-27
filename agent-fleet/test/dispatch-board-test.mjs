@@ -212,7 +212,7 @@ try {
   const firstEvent = JSON.parse(firstResult.stdout);
   assert.deepEqual(firstEvent.events.map(event => event.runId), ['first']);
   assert.match(firstEvent.rehang, /--owner observer --follow/);
-  const second = attach(['--owner', 'observer', '--follow'], 'observer');
+  const second = attach(['--owner', 'observer', '--follow', '--interval', '0'], 'observer');
   await second.ready;
   put('second', { dispatchOwner: 'observer', status: 'done', finishedAt: iso() });
   put('third', { dispatchOwner: 'observer', status: 'failed', finishedAt: iso() });
@@ -227,6 +227,19 @@ try {
   const laneResult = await lane.output;
   assert.equal(laneResult.status, 0, laneResult.stderr);
   assert.equal(JSON.parse(laneResult.stdout).events[0].signals[0].id, 'new-ask');
+
+  for (let i = 0; i < 5; i++) question('new-lane', 'burst-' + i);
+  put('notify', { line: 'later-line', status: 'done', finishedAt: iso() });
+  question('notify', 'terminal-question');
+  const timed = await asyncCommand(['wait', '--line', 'later-line', '--timeout', '200ms']);
+  assert.equal(JSON.parse(timed.stdout).event, 'timeout');
+  const burst = await asyncCommand(['wait', '--line', 'later-line', '--interval', '1s', '--timeout', '5s']);
+  const burstEvents = JSON.parse(burst.stdout).events;
+  assert.deepEqual(burstEvents.map(e => e.event), ['pending', 'terminal']);
+  assert.equal(burstEvents[1].signals[0].id, 'terminal-question');
+  assert.deepEqual(burstEvents[0].signals.map(s => s.id).sort(), Array.from({length: 5}, (_, i) => 'burst-' + i));
+  const replay = await asyncCommand(['wait', '--line', 'later-line', '--interval', '0', '--timeout', '200ms']);
+  assert.deepEqual(JSON.parse(replay.stdout).events, []);
 
   process.env.FLEET_WATCH_DIR = watch;
   process.env.AGENT_FLEET_RUNS_DIR = runs;
@@ -355,7 +368,7 @@ if (name === 'batch-second') {
   assert.match(output, /"event":"pending"/);
   assert.ok(!existsSync(join(runs, 'batch-second-fixture.json')), 'an ask must not release batch dependencies');
   writeFileSync(join(runs, 'release-batch'), '');
-  const batchDone = await asyncCommand(['wait', '--owner', 'batch-owner', '--follow', '--timeout', '8s'], 'batch-owner');
+  const batchDone = await asyncCommand(['wait', '--owner', 'batch-owner', '--follow', '--interval', '1s', '--timeout', '8s'], 'batch-owner');
   assert.equal(batchDone.status, 0, batchDone.stderr);
   assert.equal(JSON.parse(batchDone.stdout).event, 'terminal');
   for (let i = 0; i < 80 && !existsSync(join(runs, 'batch-second-fixture.json')); i++) await delay(50);

@@ -1,3 +1,4 @@
+import { observeStep } from './rescue.mjs';
 import { executorEnv } from './env.mjs';
 import { createCommandObserver } from './backend-observation.mjs';
 import { execFile, spawn } from 'node:child_process';
@@ -85,6 +86,7 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
         record(false);
         phase = 'Grok 进程执行';
         const child = spawn(grokBin, args, { cwd: workdir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        process.send?.({ providerPid:child.pid });
         activeChild = child;
         let buffer = '', stderr = '', parseError = null, ended = false;
         finalText = '';
@@ -96,7 +98,10 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
           if (!event || typeof event !== 'object' || Array.isArray(event)) {
             parseError = 'Grok streaming-json 事件必须是对象'; return;
           }
+          if (event.type === 'tool_call_update' && event.data) observeStep('工具输出');
           if (event.type === 'tool_call') {
+            observeStep('工具开始', event.rawInput?.command || event.toolName || event.name);
+            process.send?.({ unsafeToResume:true });
             commandObserver.start(event.toolCallId, event.rawInput?.command);
             metadata.toolCalls = ++toolSequence;
             if (event.toolCallId != null) toolIds.set(event.toolCallId, toolSequence);
@@ -106,13 +111,18 @@ export async function runGrok({ prompt, cwd = process.cwd(), model, review = fal
           const timing = toolId && grokTimelineEvent(event, Date.now(), toolId);
           if (timing) {
             timeline(timing);
-            if (event.type === 'tool_call_update') toolIds.delete(event.toolCallId);
+            if (event.type === 'tool_call_update') {
+              toolIds.delete(event.toolCallId);
+              observeStep('工具完成');
+              process.send?.({ unsafeToResume:toolIds.size > 0 });
+            }
           }
           if (event.type === 'tool_call' && event.rawInput?.command) timeline({ type: 'tool_call', input: { command: String(event.rawInput.command).trim().split(/\s+/)[0] } });
           if (event.type === 'tool_call' && /edit|write|patch/i.test(event.name || event.toolName || '') && (event.rawInput?.file_path || event.rawInput?.path)) timeline(JSON.parse(redactEvidence({ type: 'tool_call', name: event.name || event.toolName, input: { path: event.rawInput.file_path || event.rawInput.path } })));
           // 不落盘 thought/signature 和工具参数，日志只保留正文、计时和结束状态。
           if (event.type === 'text') {
             if (typeof event.data !== 'string') { parseError = 'Grok text 事件缺少 data 正文'; return; }
+            if (event.data) observeStep('执行者输出');
             result += event.data;
             finalText += event.data;
             appendFileSync(logPath, redactEvidence(event.data));

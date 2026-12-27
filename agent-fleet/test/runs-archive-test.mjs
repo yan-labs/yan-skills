@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { archiveServiceLogs } from '../bin/fleet-runs-archive.mjs';
+import { openSync, closeSync, readFileSync, existsSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { archiveDeferredMailItem, archiveRuns, findArchivedFile, restoreArchiveManifest } from '../src/runs-archive.mjs';
@@ -26,6 +27,20 @@ const writeOld = (p, content, ageMs) => {
 const j = obj => JSON.stringify(obj) + '\n';
 
 try {
+  const log = join(base, 'flow/service.err');
+  mkdirSync(join(base, 'flow'));
+  const fd = openSync(log, 'a');
+  try {
+    writeFileSync(fd, 'abcd');
+    archiveServiceLogs(base, 5);
+    assert.equal(readFileSync(log, 'utf8'), 'abcd');
+    archiveServiceLogs(base, 4);
+    writeFileSync(fd, 'new');
+    assert.equal(readFileSync(log, 'utf8'), 'new');
+    const dir = log + '.archive';
+    assert.equal(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'), 'abcd');
+  } finally { closeSync(fd); }
+
   // 1. Live run (intentionally WITHOUT .queue.json / .pid.json) + transitively referenced run & job + name-based run: dep must NEVER be archived.
   const liveRunId = '2026-12-10T10-00-00-000Z-detach-live0001';
   const refRunId = '2026-12-01T10-00-00-000Z-detach-ref00001';

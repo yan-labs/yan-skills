@@ -173,7 +173,7 @@ PREFLOW_STEPS = (
     ('需求分析', '需求分析（受益人与真实回报）', re.compile(r'需求分析')),
     ('拆解', '拆解', re.compile(r'拆解')),
     ('抽象', '抽象（根因）', re.compile(r'抽象')),
-    ('许愿目标', '许愿目标（倍数/量法/基线）', re.compile(r'许愿(?:目标|放大)')),
+    ('许愿目标', '许愿目标（倍数/量法/基线）', re.compile(r'许愿(?:目标|放大)|^(?:\d+[.、]\s*)?\**许愿(?:$|[\s：:（(＊*])')),
 )
 
 
@@ -199,7 +199,7 @@ def inspect_preflow(text, *, require_verify=False):
             continue
         if fenced:
             continue
-        m = re.match(r'^(#{1,3})[ \t]+(.+?)[ \t]*#*$', stripped)
+        m = re.match(r'^(#{1,6})[ \t]+(.+?)[ \t]*#*$', stripped)
         if m:
             headings.append((idx, len(m.group(1)), m.group(2).strip()))
     present_set = set()
@@ -763,7 +763,7 @@ def stage_brief_text(name, location='local'):
         readme_ref = mini.remote_path(readme_ref)
     return (
         f'## 前端单：只产出 brief\n'
-        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 10–100 倍、默认 100 倍，先查实基线数字及出处）按该规范的正文四块写到 `/tmp/{name}/brief.md`'
+        f'只写 brief 不改项目文件：走四步（需求分析/拆解/抽象/许愿目标 最低 100 倍，往上 1000 倍、1 万倍；只抬高效果，不扩大范围；验收看怎样算过，不看倍数，先查实基线数字及出处）按该规范的正文四块写到 `/tmp/{name}/brief.md`'
         f'（规则见 `{discipline_ref}`，选人见 `{readme_ref}`，先查自明性），'
         f'用 `fleet-go new <名> --body /tmp/{name}/brief.md --brief-from {name} --dry-run` 预览并把命令、执行档位、理由、建议风险档与待裁定事项写进报告；'
         f'无法写文件或跑命令时把 brief 正文完整放进报告「brief 正文」节并注明待派单方预览。'
@@ -1180,6 +1180,50 @@ def local_restricted_actions(action_text):
                 found.append(label)
                 break
     return found
+
+
+def authorization_hint(text, action, grants):
+    """仅提示明确要求的交付动作，绝不改变 grants。"""
+    if grants['deploy_prod']:
+        return ''
+    required = set()
+    prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
+    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|合入|合并|部署'
+    request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
+    boundary = (r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|'
+                r'核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|'
+                r'正文.{0,6}要求|给一句|写明|写清|登记要|重读|\b(?:no|never|without)\b')
+    text = re.sub(r'```.*?```', '', text, flags=re.S)
+    # 复核对象中的目标分支、历史修复和旧报告摘要只是背景。
+    text = re.sub(r'tier\s*=\s*\w+[，,]\s*合入\s*[\w.-]+|^.*?\.md（(?:不可放行|可放行).*$', '', text, flags=re.I | re.M)
+    for clause in re.split(r'[。；;，,\n]', text):
+        if re.search(boundary, clause, re.I) or re.match(r'\s*[a-z][\w.-]+\s+(?:去掉|删掉|修改了|修复了)', clause, re.I):
+            continue
+        for match in request.finditer(clause):
+            verb = match[1]
+            tail = clause[match.end():].strip()
+            if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
+                continue
+            if verb.startswith('合'):
+                if re.match(r'(?:到|至|进)?\s*(?:$|、部署|、推送|main\b|master\b|test\b|PR\b|主分支|生产|测试|环境分支|主干|并)', tail, re.I):
+                    required.add('合入')
+            elif verb == '部署':
+                if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并|、)', tail, re.I):
+                    required.add('生产部署' if re.match(r'(?:到|至)?\s*(?:生产|线上|prod)', tail, re.I) else '部署')
+            elif 'pr' in verb.lower():
+                required.add('开 PR')
+            elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提|、合|、部署)', tail, re.I):
+                required.add('推送')
+    fixes = []
+    if '推送' in required and '开 PR' not in required and not grants['push']:
+        fixes.append('推送需 --auth local-commit 且 --action 写推送')
+    if '开 PR' in required and not grants['deploy_test'] and not (grants['push'] and re.search(r'(?<!不)(?:开|创建|提)\s*(?:草稿\s*)?PR', action, re.I)):
+        fixes.append('推送并开 PR 需 --auth local-commit 且 --action 写推送并开 PR')
+    if '合入' in required and not (grants['deploy_test'] and re.search(r'(?<!不)合[并入]', action)):
+        fixes.append('合入需在 --action 写合入并授权对应环境')
+    if '生产部署' in required or ('部署' in required and not grants['deploy_test']):
+        fixes.append('部署需按环境补 --auth deploy-test 或 deploy-prod')
+    return '提示：目标或正文要求的动作缺授权或动作声明，' + '，'.join(fixes) + '。' if fixes else ''
 
 
 def warn_local_auth_action(auth, action_text):
@@ -1857,13 +1901,19 @@ def fill_entry_writes(body, action, writes, project, report):
     return body[:stop].rstrip() + f'\n可写路径: {paths}{sep}' + body[stop:]
 
 
+def with_wish(body, wish):
+    if wish and '许愿目标' in inspect_preflow(body)['missing']:
+        return body.rstrip() + '\n\n## 许愿目标\n' + wish
+    return body
+
+
 def refresh_body(path, meta, text):
     """--body 文件改过就把新正文换进 brief，修订块和其余样板原样保留。"""
     legacy = 'body_text' not in meta
     body_path = Path(meta['body']) if meta.get('body') else (path.with_name(path.name[:-len('.brief.md')] + '.body.md') if legacy else None)
     if not body_path or not body_path.is_file():
         return text
-    raw_body = body_path.read_text().strip()
+    raw_body = with_wish(body_path.read_text().strip(), meta.get('line_wish'))
     old = meta.get('body_text')
     body_span = find_body_span(text, meta)
     outer_text = (text[:body_span[0]] + text[body_span[1]:]) if body_span else text
@@ -2162,6 +2212,14 @@ def context(root):
             print(order.show_text(path, compact=True))
         except (OSError, ValueError):
             print('警告：调遣令无法读取，请运行 fleet-go doctor。', file=sys.stderr)
+    if not any(os.getenv(k) for k in ('FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID')):
+        try:
+            project = watch_store['seat_for'](root or Path.cwd()) or str(root or Path.cwd())
+            scope = dict(owner=mini.dispatch_owner(), line=os.getenv('FLEET_LINE') or None, project=project)
+            for event in watch_store['request']('lookback-mail', scope, remote=watch_store['remote_machine']()):
+                print(event['summary'])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f'回看通知暂时无法同步：{error}', file=sys.stderr)
     layers = []
     for label, directory in [('全局', Path.home() / '.agent-fleet'),
                              ('项目', root / '.agent-fleet' if root else None)]:
@@ -3617,17 +3675,26 @@ MIN_SAMPLE = 8
 def ledger_rows(allow_missing=False):
     """读账本 ~/.agent-fleet/ledger.jsonl（环境变量 AGENT_FLEET_LEDGER 可改路径）；坏行跳过。"""
     path = Path(os.environ.get('AGENT_FLEET_LEDGER') or Path.home() / '.agent-fleet/ledger.jsonl')
-    if not path.exists():
-        if allow_missing:
-            return path, []
-        raise ValueError(f'账本不存在：{path}。先运行 bin/fleet-ledger-backfill.mjs 回填，或等新任务结束自动写入。')
-    rows = []
-    for line in path.read_text().splitlines():
-        try:
-            rows.append(json.loads(line))
-        except ValueError:
-            pass
-    return path, rows
+    archive = Path(str(path) + '.archive')
+    while True:
+        files = sorted(archive.glob('*.jsonl'))
+        if not files and not path.exists() and not allow_missing:
+            raise ValueError(f'账本不存在：{path}。先运行 bin/fleet-ledger-backfill.mjs 回填，或等新任务结束自动写入。')
+        rows = []
+        for file in [*files, path]:
+            try:
+                lines = file.read_text().splitlines()
+            except FileNotFoundError:
+                if file == path:
+                    continue
+                raise
+            for line in lines:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    pass
+        if len(files) == len(list(archive.glob('*.jsonl'))):
+            return path, rows
 
 
 def cells(rows):
@@ -4740,6 +4807,16 @@ def new(args, prepare=False):
         parts.append('## 预算与重试限制\n' + args.budget)
     if args.goal:
         parts.append('## 目标\n' + args.goal)
+    watch_line = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or ((rework or {}).get('meta') or {}).get('watchLine') or '').strip() or None
+    if not watch_line:
+        watch_line = dispatch_defaults.default_line(project or args.project or entry_repo(body) or automatic_repo)
+    if watch_line and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', watch_line):
+        raise ValueError('--line 只接受字母、数字、点、下划线和连字符。')
+    wish_file = Path.home() / '.agent-fleet/wishes' / (watch_line + '.md') if watch_line else None
+    wish = redact_secrets((args.wish or '').strip())[0]
+    if not wish and wish_file and wish_file.is_file():
+        wish = wish_file.read_text()
+    body = with_wish(body, wish)
     inherited_body = bool(rework and body.lstrip().startswith('## 原单正文（'))
     if rework and inherited_body:
         parts.append(rework_context(rework))
@@ -4879,18 +4956,15 @@ def new(args, prepare=False):
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
     if scope_error:
         meta['scope_error'] = scope_error
-    if not (args.line or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine')
-            or ((rework or {}).get('meta') or {}).get('watchLine')):
-        args.line = dispatch_defaults.default_line(project or args.project or repo)
     meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
     # A new, locally launched task without inherited history can establish a
     # first-request-only 402 proof. Relaunch changes attemptId, invalidating it.
     if not (retry or rework or inherited_task_id or getattr(args, 'task_id', None) or getattr(args, 'adopt', None) or args.pull):
         meta['first_attempt_id'] = args.attempt_id
-    meta['watchLine'] = (getattr(args, 'line', None) or os.environ.get('FLEET_LINE') or (retry or {}).get('watchLine') or ((rework or {}).get('meta') or {}).get('watchLine') or '').strip() or None
-    if meta['watchLine'] and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', meta['watchLine']):
-        raise ValueError('--line 只接受字母、数字、点、下划线和连字符。')
+    if wish:
+        meta['line_wish'] = wish
+    meta['watchLine'] = watch_line
     meta['line'] = meta['watchLine'] or 'unknown'
     if rework:
         meta['rework_of'] = rework['name']
@@ -4905,8 +4979,18 @@ def new(args, prepare=False):
         if args.dry_run:
             print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)
         print_route_line(requested_desc, actual_desc, switch_reason)
-        if preflow['missing']:
-            print(format_preflow_hint(preflow), file=sys.stderr)
+        hint = authorization_hint((args.goal or '') + '\n' + body, actions, meta['grants'])
+        if hint:
+            print(hint, file=sys.stderr)
+        missing = preflow['missing'].copy()
+        tip = ''
+        if '许愿目标' in missing:
+            if wish_file and wish_file.exists():
+                missing.remove('许愿目标')
+            else:
+                tip = ' 登记一次即可复用：--line ' + (watch_line or '<业务线>') + ' --wish "100 倍目标和量法"。'
+        if missing:
+            print(format_preflow_hint({'missing': missing}) + tip, file=sys.stderr)
         if preflow['verify_missing']:
             print('提示：正文 VERIFY 缺可执行命令或断言及必须失败的反例（不拦截）。', file=sys.stderr)
         if args.no_ambition:
@@ -5017,6 +5101,15 @@ def new(args, prepare=False):
         if args.to == 'jev':
             Path(meta['questions']).write_text(json.dumps({'decision': {'type': 'noul', 'instructions': args.goal or body.strip()}}, ensure_ascii=False) + '\n')
         path.with_suffix('.json').write_text(json.dumps(meta, ensure_ascii=False) + '\n')
+        # 空文件仅记录本线已提示。预览和批量预检都不改变登记。
+        if wish_file and (args.wish or '许愿目标' in preflow['missing']):
+            wish_file.parent.mkdir(parents=True, exist_ok=True)
+            if args.wish and wish:
+                with tempfile.NamedTemporaryFile(mode='w', dir=wish_file.parent, delete=False) as tmp:
+                    tmp.write(wish)
+                os.replace(tmp.name, wish_file)
+            else:
+                wish_file.touch(exist_ok=True)
     if scope_error:
         raise ValueError(scope_error)
     if args.no_launch:
@@ -5184,6 +5277,7 @@ def build_parser():
     sub = parser.add_subparsers(dest='action', required=True)
     p = sub.add_parser('new', epilog='批量派单：fleet-go new --batch <manifest.json> [--dry-run]')
     p.add_argument('--line', help='业务线，依次取 --line、FLEET_LINE、原单和项目 .agent-fleet/project.json 的 defaultLine')
+    p.add_argument('--wish', help='与 --line 一起登记或更新本线许愿原文（最低 100 倍，可写 1000 倍、1 万倍）。后续同线自动带上，正文已有许愿时优先正文。预览不保存。')
     p.add_argument('--no-ambition', action='store_true', help='保留兼容参数（已取消豁免，仍拼入许愿块并检查前置四步）')
     p.add_argument('--quiet', action='store_true')
     p.add_argument('name')

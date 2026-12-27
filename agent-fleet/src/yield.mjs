@@ -57,10 +57,11 @@ function pushReceipt(id, repo, branch, sha) {
 }
 
 export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
+  const env = executorEnv(['GH_TOKEN', 'GITHUB_TOKEN']);
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !branch ||
-      spawnSync('git', ['check-ref-format', 'refs/heads/' + branch], {cwd}).status !== 0)
+      spawnSync('git', ['check-ref-format', 'refs/heads/' + branch], {cwd, env}).status !== 0)
     throw Error('push-head 需要 GitHub owner/repo 和目标分支');
-  const head = spawnSync('git', ['rev-parse','--verify','HEAD^{commit}'], {cwd, encoding:'utf8'});
+  const head = spawnSync('git', ['rev-parse','--verify','HEAD^{commit}'], {cwd, env, encoding:'utf8'});
   const sha = head.stdout?.trim();
   if (head.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) throw Error('无法核实本地 HEAD');
   const receipt = pushReceipt(id, repo, branch, sha);
@@ -68,7 +69,7 @@ export function pushPrHead(id, repo, branch, cwd = process.cwd()) {
   save(pending, {repo, branch, sha});
   try {
     const result = spawnSync('git', ['push','--porcelain','https://github.com/' + repo + '.git',
-      sha + ':refs/heads/' + branch], {cwd, encoding:'utf8'});
+      sha + ':refs/heads/' + branch], {cwd, env, encoding:'utf8'});
     if (result.status !== 0) throw Error('分支推送未成功');
     const changed = result.stdout.split('\n').some(line => {
       const [flag, ref] = line.split('\t');
@@ -342,20 +343,21 @@ export function watchBinding(rec) {
 
 export function ask(id, { kind = 'help', text, wait = false, timeout, review } = {}) {
   validId(id);
-  if (!['help', 'shared', 'decision', 'review', 'resource', 'challenge'].includes(kind) || !text?.trim()) throw new Error('ask 需要 --kind help|shared|decision|challenge 和问题。');
+  if (!['help', 'shared', 'decision', 'review', 'resource', 'challenge', 'progress'].includes(kind) || !text?.trim()) throw new Error('ask 需要 --kind help|shared|decision|challenge 和问题。');
   const rec = { type: 'ask', id: randomUUID(), runId: id, kind, text: redactEvidence(text), ...(review ? { review: { repo: redactEvidence(review.repo), ranges: review.ranges.map(redactEvidence), focus: redactEvidence(review.focus) } } : {}), at: new Date().toISOString() };
   // Install the reply wait before publishing the question so a fast say cannot race it.
-  const park = wait && writeYield(id, { type: 'park', until: 'reply', timeout: timeout || '30m', say: `答复后继续：${text}` });
+  const park = kind !== 'progress' && wait && writeYield(id, { type: 'park', until: 'reply', timeout: timeout || '30m', say: `答复后继续：${text}` });
   const state = readJSON(pathFor(id, 'json')) || readJSON(pathFor(id, 'queue.json')) || {};
   const binding = watchBinding(state);
   try {
-    watchRequest('ask', { ...rec, text: redactEvidence(text), binding });
+    if (kind !== 'progress') watchRequest('ask', { ...rec, text: redactEvidence(text), binding });
   } catch (error) {
     if (park) resolveYield(id, park, { status: 'ask-failed' });
     throw error;
   }
   mkdirSync(runsDir(), { recursive: true });
   appendFileSync(pathFor(id, 'asks'), JSON.stringify(rec) + '\n', { mode: 0o600 });
+  if (kind === 'progress') return rec;
   publishDispatchEvent({ ...state, runId: id }, 'ask', rec);
   // 父单已结束并被新棒接管时，求助投给新棒。
   const parent = binding.parent && resolveSuccessor(validId(binding.parent));

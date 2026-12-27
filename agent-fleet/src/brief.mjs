@@ -191,10 +191,13 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
   // 结论首行是唯一的完成度约定；Codex 回合内已解析时沿用，其它执行者从报告读。
   const statusLine = result?.reportConclusion ?? (report ? conclusionLine(report) : '');
   const preview = previewLines(result?.ok ? result?.result : redactEvidence(result?.result ?? ''), briefLines);
+  const remainingItems = statusLine.startsWith('部分完成') && !result?.yield && !result?.continueRequired &&
+    !result?.externalWait?.waiting && !noProgressStop && judged.verdict === 'ok' ? result?.remainingItems : null;
   const verdict = !result?.ok && !result?.stopped ? 'fail'
     : judged.verdict === 'fail' || judged.verdict === 'stopped' ? judged.verdict
     : result?.ok && noProgressStop ? 'needs-review'
     : acceptance ? acceptance.verdict
+    : remainingItems?.length ? 'ok'
     : result?.ok && statusLine.startsWith('失败') ? 'fail'
     : result?.ok && (result?.yield || /^(?:部分完成|未完成|受阻|需裁定)/.test(statusLine) || result?.continueRequired) ? 'partial' : judged.verdict;
   const pending = acceptance ? acceptance.pending : undefined;
@@ -229,6 +232,7 @@ export function buildBrief(result, { briefLines = DEFAULT_BRIEF_LINES, expectCha
   return {
     ok: Boolean(result?.ok),
     verdict,
+    ...(verdict === 'ok' && remainingItems?.length ? { remainingItems } : {}),
     ...(pending !== undefined ? { pending } : {}),
     ...(acceptance?.counts ? { acceptanceCounts: acceptance.counts } : {}),
     verdictNote: !result?.ok ? null : noProgressStop ? '无进展停续做，交派单方裁定' : judged.note ?? null,
