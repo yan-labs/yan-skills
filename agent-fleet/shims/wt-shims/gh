@@ -15,24 +15,36 @@ if [ "${WT_SHIM_REENTER_GH:-0}" = "1" ]; then
 fi
 if [ "${FLEET_GITHUB_WATCH_BYPASS:-0}" != "1" ]; then
   watch=0
-  case "${1:-} ${2:-}" in
-    "run watch") watch=1 ;;
-    "pr checks")
+  command=
+  subcommand=
+  skip=0
+  for arg in "$@"; do
+    if [ "$skip" -eq 1 ]; then
       skip=0
-      for arg in "$@"; do
-        if [ "$skip" -eq 1 ]; then
-          skip=0
-          continue
-        fi
-        case "$arg" in
-          --) break ;;
-          -R|--repo|-q|--jq|--json|-t|--template|-i|--interval) skip=1 ;;
-          --watch|--watch=1|--watch=t|--watch=T|--watch=true|--watch=True|--watch=TRUE) watch=1 ;;
-          --watch=0|--watch=f|--watch=F|--watch=false|--watch=False|--watch=FALSE) watch=0 ;;
-        esac
-      done
-      ;;
-  esac
+      continue
+    fi
+    case "$arg" in
+      --) break ;;
+      -R|--repo) skip=1; continue ;;
+      -R?*|--repo=*) continue ;;
+    esac
+    if [ -z "$command" ]; then
+      command="$arg"
+    elif [ -z "$subcommand" ]; then
+      subcommand="$arg"
+      case "$command $subcommand" in
+        "run watch") watch=1; break ;;
+        "pr checks") ;;
+        *) break ;;
+      esac
+    else
+      case "$arg" in
+        -q|--jq|--json|-t|--template|-i|--interval) skip=1 ;;
+        --watch|--watch=1|--watch=t|--watch=T|--watch=true|--watch=True|--watch=TRUE) watch=1 ;;
+        --watch=0|--watch=f|--watch=F|--watch=false|--watch=False|--watch=FALSE) watch=0 ;;
+      esac
+    fi
+  done
   if [ "$watch" -eq 1 ]; then
     printf '%s\n' 'gh: 请改用 gh-pr-wait <PR 链接> 或 gh event listen。' >&2
     exit 64

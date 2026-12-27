@@ -55,17 +55,22 @@ def options():
     parser = argparse.ArgumentParser(
         description="等待 GitHub PR 的检查、合并、当前头的审查或头提交变化。",
         epilog="退出码 0 达标，1 检查失败、要求修改或 PR 已关闭，2 查询或参数错误，"
-               "4 等待的头已变，5 无检查，8 超时。")
+               "4 等待的头已变，5 没有检查通过，8 超时。")
     parser.add_argument("pr", metavar="PR_URL")
     parser.add_argument("--for", dest="mode", choices=("checks", "merged", "review", "head"),
                         default="checks")
     parser.add_argument("--head", type=str.lower,
                         help="锁定完整 SHA。--for head 用它作为比较起点，变化时返回 0。")
+    parser.add_argument("--require", action="append", default=[], metavar="CHECK",
+                        help="检查模式下必须实际成功的检查名。可重复指定。")
     parser.add_argument("--timeout", type=duration, default="30m")
     args = parser.parse_args()
     match = re.fullmatch(PR_URL, args.pr)
     if not match or (args.head and not re.fullmatch(SHA, args.head)):
         parser.error("需要 https://github.com/OWNER/REPO/pull/NUMBER 和可选的完整头提交 SHA")
+    if args.require and (args.mode != "checks" or any(not name.strip() for name in args.require)):
+        parser.error("--require 只用于 checks，且检查名不能为空")
+    args.require = set(args.require)
     args.owner, args.repo, args.number = match.groups()
     args.pr = args.pr.rstrip("/")
     return args
@@ -103,16 +108,7 @@ READ_ERRORS = (OSError, asyncio.TimeoutError, subprocess.CalledProcessError, Val
 
 
 async def subscribe(pr, events, remaining):
-    """Use GitHub's idempotent create response to distinguish new and shared subscriptions."""
-    try:
-        listed = await gh("event", "subscription", "list", "--limit", "100",
-                          "--json", "id,eventTypes,resourceUrl", timeout=min(3, remaining()))
-        for row in json.loads(listed):
-            if row["resourceUrl"].lower() == pr.lower() and events <= set(row["eventTypes"]):
-                return row["id"], False
-    except READ_ERRORS:
-        pass
-
+    """Listen only on a subscription this invocation can safely delete."""
     try:
         flags = [flag for event in sorted(events) for flag in ("-f", "event_types[]=" + event)]
         raw = await gh("api", "--hostname", "github.com", "--include", "--method", "POST",
@@ -120,10 +116,13 @@ async def subscribe(pr, events, remaining):
                        timeout=min(4, remaining()))
         header, _, body = raw.replace(b"\r\n", b"\n").partition(b"\n\n")
         code = header.splitlines()[0].split()[1]
-        return json.loads(body)["id"], code == b"201"
+        if code == b"201":
+            return json.loads(body)["id"]
     except READ_ERRORS:
         # Older gh versions, preview access, quota and transport failures all fall back.
-        return None, False
+        pass
+    # A 200 means an existing subscription whose owner might delete it.
+    return None
 
 
 async def stream(child, attached, refresh):
@@ -195,6 +194,10 @@ async def snapshot(args, remaining, expected):
         cursor = ["-f", "cursor=" + contexts["pageInfo"]["endCursor"]]
 
 
+def check_name(check):
+    return check["context"] if "context" in check else check["name"]
+
+
 def verdict(args, pr, checks, expected):
     head, state = pr["headRefOid"], pr["state"]
     if expected and head != expected:
@@ -210,27 +213,37 @@ def verdict(args, pr, checks, expected):
             return int(review["state"] == "CHANGES_REQUESTED"), f"{label} {review['url']}"
     if args.mode == "checks" and checks:
         failed = []
+        names = set()
         pending = False
+        passed = 0
         for check in checks:
+            name = check_name(check)
+            names.add(name)
             if "context" in check:
-                name, link = check["context"], check["targetUrl"]
+                link = check["targetUrl"]
                 status = check["state"]
-                pending |= status not in {"SUCCESS", "FAILURE", "ERROR"}
-                bad = status in {"FAILURE", "ERROR"}
+                complete = status in {"SUCCESS", "FAILURE", "ERROR"}
+                allowed = status == "SUCCESS"
             else:
-                name, link = check["name"], check["detailsUrl"]
-                complete = check["status"] == "COMPLETED" and check["conclusion"] is not None
-                pending |= not complete
-                bad = complete and check["conclusion"] not in {"SUCCESS", "SKIPPED", "NEUTRAL"}
-            if bad:
-                failed.append(f"{' '.join(name.splitlines())} ({link or args.pr + '/checks'})")
+                link = check["detailsUrl"]
+                status = check["conclusion"]
+                complete = check["status"] == "COMPLETED" and status is not None
+                allowed = status == "SUCCESS" or (
+                    name not in args.require and status in {"SKIPPED", "NEUTRAL"})
+            pending |= not complete
+            passed += int(complete and status == "SUCCESS")
+            if complete and not allowed:
+                failed.append(f"{' '.join(name.splitlines())} [{status}] ({link or args.pr + '/checks'})")
         if not pending:
             if failed:
                 return 1, f"检查失败 {head}\n" + "；".join(dict.fromkeys(failed))
-            return 0, f"检查通过（{len(checks)} 项）{head}"
+            if args.require <= names:
+                if passed:
+                    return 0, f"检查通过（成功 {passed} 项，跳过或中性 {len(checks) - passed} 项）{head}"
+                return 5, f"没有检查实际成功（跳过或中性 {len(checks)} 项）{head}"
     if state == "CLOSED":
         return 1, f"PR 已关闭 {args.pr}"
-    if state == "MERGED" and args.mode == "checks" and not checks:
+    if state == "MERGED" and args.mode == "checks" and not checks and not args.require:
         return 5, f"已合并的 PR 没有检查 {head}"
     return None
 
@@ -240,6 +253,7 @@ async def wait(args):
     task = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, task.cancel)
     deadline = loop.time() + args.timeout
+    final_read_at = deadline - min(REQUEST_TIMEOUT, args.timeout / 4)
 
     def remaining():
         return deadline - loop.time()
@@ -255,13 +269,14 @@ async def wait(args):
 
     refresh, attached = asyncio.Event(), asyncio.Event()
     setup_deadline = loop.time() + min(10, args.timeout / 2)
-    subscription, owned = await subscribe(args.pr, events, lambda: setup_deadline - loop.time())
+    subscription = await subscribe(args.pr, events, lambda: setup_deadline - loop.time())
     child = reader = None
     cleanup_error = False
     result = None
     expected = args.head
     last = None
     read_failed = False
+    final_read = False
     try:
         if subscription and remaining() > 0:
             try:
@@ -271,13 +286,15 @@ async def wait(args):
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 reader = asyncio.create_task(stream(child, attached, refresh))
                 await asyncio.wait_for(attached.wait(), max(0, setup_deadline - loop.time()))
-            except asyncio.TimeoutError:
+            except (OSError, asyncio.TimeoutError):
                 # A slow stream can still attach later and wake the fallback.
                 pass
         while remaining() > 0:
             refresh.clear()
+            final_read |= loop.time() >= final_read_at
             try:
-                pr, checks = await snapshot(args, remaining, expected)
+                read_until = deadline if final_read else final_read_at
+                pr, checks = await snapshot(args, lambda: read_until - loop.time(), expected)
                 last = pr, checks
                 read_failed = False
             except READ_ERRORS:
@@ -289,21 +306,27 @@ async def wait(args):
                 if expected is None and args.mode != "merged":
                     expected = pr["headRefOid"]
             try:
-                await asyncio.wait_for(refresh.wait(), min(POLL_INTERVAL, max(0, remaining())))
+                wake_at = deadline if final_read else min(final_read_at, loop.time() + POLL_INTERVAL)
+                await asyncio.wait_for(refresh.wait(), max(0, wake_at - loop.time()))
             except asyncio.TimeoutError:
-                pass
+                if final_read:
+                    break
         if result is None:
             if last is None or read_failed:
                 result = 2, f"无法确认 GitHub PR 状态 {args.pr}"
-            elif args.mode == "checks" and not last[1]:
-                result = 5, f"等待结束，当前头没有检查 {last[0]['headRefOid']}"
-            else:
+            elif args.mode == "checks":
+                missing = args.require - {check_name(check) for check in last[1]}
+                if missing:
+                    result = 8, f"等待检查超时，缺少 {', '.join(sorted(missing))} ({args.pr}/checks)"
+                elif not last[1]:
+                    result = 5, f"等待结束，当前头没有检查 {last[0]['headRefOid']}"
+            if result is None:
                 result = 8, f"等待 {args.mode} 超时 {args.pr}"
     finally:
         if child is not None:
             await stop(child)
             await reader
-        if owned:
+        if subscription:
             try:
                 await gh("event", "subscription", "delete", subscription, timeout=4)
             except READ_ERRORS:

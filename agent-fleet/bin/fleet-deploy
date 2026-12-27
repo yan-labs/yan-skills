@@ -226,6 +226,9 @@ def deploy(args):
             if subprocess.run(["git", "-C", args.repo, "merge-base", "--is-ancestor", commit, main]).returncode:
                 raise ValueError("提交必须已进入 origin/main")
             target = prepare(args.repo, commit)
+            if args.prepare_only:
+                print(f"已准备 {target}（{commit}）", flush=True)
+                return
             bridge_queued_supervisors(target)
             if target != current:
                 switch_link("current", target)
@@ -241,7 +244,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("commit", nargs="?", help="origin/main 上的 Git SHA，默认最新 main")
     parser.add_argument("--repo", type=Path, default=SOURCE, help="用于 fetch/archive 的源码仓")
-    parser.add_argument("--prune", action="store_true", help="仅清理不再使用的旧版本")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--prune", action="store_true", help="仅清理不再使用的旧版本")
+    modes.add_argument("--prepare-only", action="store_true", help="准备已合入的版本，保持当前运行时")
     parser.add_argument("--host", choices=["mini"], help="通过 mm 在 Mini 发布")
     args = parser.parse_args()
     if args.commit and (args.prune or not SHA.fullmatch(args.commit)):

@@ -451,6 +451,37 @@ def statistics(root):
     return 0
 
 
+def watches_workflow(args):
+    remaining = iter(args)
+    command = []
+    for arg in remaining:
+        if arg in {"-R", "--repo"}:
+            next(remaining, None)
+        elif not arg.startswith(("-R", "--repo=")):
+            command.append(arg)
+            if len(command) == 2:
+                break
+    if command == ["run", "watch"]:
+        return True
+    if command != ["pr", "checks"]:
+        return False
+    watch = False
+    for arg in remaining:
+        if arg == "--":
+            break
+        if arg in {"-R", "--repo", "-q", "--jq", "--json", "-t", "--template", "-i", "--interval"}:
+            next(remaining, None)
+        elif arg == "--watch":
+            watch = True
+        elif arg.startswith("--watch="):
+            value = arg.partition("=")[2]
+            if value in {"1", "t", "T", "true", "True", "TRUE"}:
+                watch = True
+            elif value in {"0", "f", "F", "false", "False", "FALSE"}:
+                watch = False
+    return watch
+
+
 def main(args):
     root = Path.home() / ".agent-fleet" / "github-guard"
     if args == ["--fleet-stats"]:
@@ -467,26 +498,10 @@ def main(args):
     gh = raw_gh()
     host = os.environ.get("GH_HOST") or GITHUB
     disabled = os.environ.get("FLEET_GITHUB_GUARD") == "0"
-    if not disabled and os.environ.get("FLEET_GITHUB_WATCH_BYPASS") != "1":
-        watch = args[:2] == ["run", "watch"]
-        if args[:2] == ["pr", "checks"]:
-            remaining = iter(args[2:])
-            for arg in remaining:
-                if arg == "--":
-                    break
-                if arg in {"-R", "--repo", "-q", "--jq", "--json", "-t", "--template", "-i", "--interval"}:
-                    next(remaining, None)
-                elif arg == "--watch":
-                    watch = True
-                elif arg.startswith("--watch="):
-                    value = arg.partition("=")[2]
-                    if value in {"1", "t", "T", "true", "True", "TRUE"}:
-                        watch = True
-                    elif value in {"0", "f", "F", "false", "False", "FALSE"}:
-                        watch = False
-        if watch:
-            print("gh: 请改用 gh-pr-wait <PR 链接> 或 gh event listen。", file=sys.stderr)
-            return 64
+    if (not disabled and os.environ.get("FLEET_GITHUB_WATCH_BYPASS") != "1"
+            and watches_workflow(args)):
+        print("gh: 请改用 gh-pr-wait <PR 链接> 或 gh event listen。", file=sys.stderr)
+        return 64
     read = describe(args, host)
     if not probe and (disabled or read.bucket is None):
         os.execv(gh, [gh, *args])
