@@ -8,8 +8,7 @@ const [, , root, source, endText, days] = process.argv;
 const {createRescue, safeScope} = await import(pathToFileURL(source));
 const end = Date.parse(endText);
 const dirs = readdirSync(root).filter(d => /^runs(?:-archive-.*)?$/.test(d));
-const counts = {total:0, short:0, missing:0, unknown:0, tested:0, alerts:0, restart:0, successRestart:0};
-const scores = {};
+const counts = {total:0, short:0, missing:0, unknown:0, tested:0, alerts:0, restart:0, successRestart:0, timeouts:0, missed:0};
 const rows = new Map();
 for (const line of readFileSync(join(root,'ledger.jsonl'),'utf8').split('\n').slice(0,-1)) {
   const r = JSON.parse(line), at = Date.parse(r.startedAt);
@@ -61,6 +60,6 @@ for (const [id,r] of rows) {
   const restart = action && action!=='alert' && safeScope(rec);
   if (restart) { counts.restart++; if (r.status==='done') counts.successRestart++; }
   else if (action) counts.alerts++;
-  if (r.failureEvidence==='agy 超时 1200 秒') scores[id]=action ? 0 : 1;
+  if (r.failureEvidence==='agy 超时 1200 秒') { counts.timeouts++; if (!action) counts.missed++; }
 }
-console.log(JSON.stringify({counts,scores}));
+console.log(JSON.stringify({counts}));

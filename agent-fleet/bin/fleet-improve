@@ -7,7 +7,7 @@ import subprocess
 from datetime import datetime, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'src'))
-from improve import DAY, records, scan, size
+from improve import DAY, records, scan, size, pending, CLUES, mini
 
 p = argparse.ArgumentParser()
 p.add_argument('cmd', choices=['audit','size','replay'])
@@ -30,19 +30,22 @@ if args.cmd == 'replay':
     if args.rescue:
         data = json.loads(subprocess.check_output(['node', Path(__file__).resolve().parents[1]/'src/improve-rescue.mjs',
             Path.home()/'.agent-fleet', args.rescue, args.end, str(args.days)]))
-        print(data['counts'], '静默超时未提前干预', sum(data['scores'].values()), '/', len(data['scores']))
+        print(data['counts'], '静默超时未提前干预', data['counts']['missed'], '/', data['counts']['timeouts'])
         if data['counts']['successRestart'] or not data['counts']['tested']:
             sys.exit(1)
-    sys.exit(set(result.values()) != {'一致'})
+    sys.exit(len(result) != 40 or set(result.values()) != {'一致'})
 elif args.cmd == 'size':
     print(size(args.project))
 else:
     end = datetime.fromisoformat(args.end).timestamp()
     rows = records(Path.home()/'.agent-fleet', end-args.days*DAY, end, args.line)
+    repo = Path(mini.CONFIG.get('source_repo') or args.project)
+    release = (Path.home()/'.agent-fleet/runtime/current/.fleet-release').read_text().strip()
+    waiting = pending(repo, release)
     state = {}
     print('运行数', len(rows))
     for n in reversed(range(args.days)):
-        counts = scan(state, rows, end-n*DAY)
+        counts = scan(state, rows, end-n*DAY, waiting=waiting)
     for k, v in state['samples'].items():
         case = state['cases'].get(k, {})
-        print(k, len(v), counts.get(k,0), case.get('stage','记账'), case.get('count'), *case.get('evidence',[]))
+        print(k, len(v), counts.get(k,0), case.get('stage', '等安装' if k in waiting else CLUES.get(k,'记账')), case.get('count'), *case.get('evidence',[]))

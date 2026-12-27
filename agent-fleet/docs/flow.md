@@ -54,11 +54,8 @@ bin/fleet-improve replay --manifest "$FLOW_REPORT" --rescue "$RESCUE_MODULE" --e
 bin/fleet-improve size
 ```
 
-主对话在 Mini 的 `~/.agent-fleet/flow/improve.json` 按线预先指定独立工作树、唯一可写文件和树外可信重放程序。配置键为业务线，值如下面的关闭示例。修改后用该线 tick 读入。每天和主对话巡检登记，巡检本身不派单。需该线开启、至少两个空位且无业务单待办才派修。
-```json
-{"docs":{"enabled":false,"probe":"/local/replay","manifest":"/local/history.md","targets":{"silent":{"project":"/work/repair","file":"src/rescue.mjs"}}}}
-```
+在 Mini 的 `~/.agent-fleet/flow/improve.json` 按线启用，例如 `{"docs":{"enabled":true}}`。每日和巡检记账，巡检不派单。部分完成与失败冲突缺独立原因核对，密集信号缺实际唤醒回执，两类等进度通知改动安装后再看。权限、费用、用户定规和验收标准只提建议。同因用分支名中的 `improve-原因-` 或标题中的原因全名识别，静默超时也认自救改动。开着或已合入未安装的记为等安装。
 
-重放程序接收工作树路径参数，标准输入按原因和运行编号给出结单秒、浪费秒、信号数。输出每个运行编号对应的非负整数错误数。以派修前快照为准，缺项、任一证据未改善或其他样本退步都不得通过。配置 manifest 时还核对历史表。没有对应目标只记待修。计数覆盖 agent-fleet 下 Markdown 的非空白字符、列表项与表格行。增长理由只留在交付报告。
+开启接活后，有两个空位且无业务待办才派修。程序从 origin/main 建独立工作树，固定证据、基线和验收要求。修复人交回可传仓库路径和单号的测试与本地提交。另一个只读会话亲跑旧版和新版、核对失败原因，再重放 Mini 本机 fleet-auto-flow-r2-2.md 中的 40 件。程序按任务书核对双方回执和提交，不代替复核判断。规则字数或条数增加须写理由。
 
-结果在本机 plans.json 各线的 improve 字段。默认等主对话合入和安装。allowLowRisk 只标记低风险文档候选，不执行外部写入。运行版本文件与已验文件一致时开始回看，按一日及七日前后等长窗口比较，七日结果决定重修或结案。prune 只供核查，三十天没有同类记录也可能是修复有效。
+结果见本机 plans.json 的 improve。默认等主对话合入和安装。allowLowRisk 只标记文档候选。安装内容一致后按一天、七天回看，七日未改善换做法一次。连续三十天无同类记录列入待删核查，也可能是修复有效。
