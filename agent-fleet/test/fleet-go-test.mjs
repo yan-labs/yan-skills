@@ -7,7 +7,7 @@ function spawnSync(cmd, args, opts) {
     // separate entry-point test below.
     // Unrelated launch fixtures run outside Git and need an explicit writable directory.
     if (args[0] === 'new' && !args.some(x => ['--write','--worktree','--batch','--rework-of'].includes(x))
-        && !/可写路径[：:]/.test(opts.input || '')) args.push('--write', temp);
+        && !/可写路径[：:]/.test(opts.input || '')) args.push('--write', fixtureWrites);
     if (args[0] === 'new' && !args.includes('--workspace')) args.push('--workspace', 'local');
     if (!args.includes('--on')) args.push('--on', 'local');
     if (args[args.indexOf('--on') + 1] === 'local' && !args.includes('--local-reason')) args.push('--local-reason', 'test fixture');
@@ -22,6 +22,9 @@ import { taskIdentity } from '../src/queue.mjs';
 const root = resolve(import.meta.dirname ?? new URL('..', import.meta.url).pathname, import.meta.dirname ? '..' : '.');
 const script = join(root, 'bin/fleet-go');
 const temp = mkdtempSync(join(tmpdir(), 'fleet-go-test-'));
+// The parent also holds worktrees. Claiming it would block unrelated prune tests.
+const fixtureWrites = join(temp, 'fixture-writes');
+mkdirSync(fixtureWrites);
 const home = join(temp, 'home');
 const bin = join(temp, 'bin');
 mkdirSync(join(home, '.claude'), { recursive: true });
