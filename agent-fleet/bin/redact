@@ -52,7 +52,7 @@ SCRIPT_LITERAL = re.compile(
     r'(?P<prefix>\b(?:set(?:Db|Redis)?Password|setToken|setSecret|jedis\.auth)\([ \t]*|'
     r'\b(?:put|set)\([ \t]*["\'](?P<key>[\w.-]+)["\'][ \t]*,[ \t]*|'
     r'\b(?P<variable>[\w.-]+)(?:\.equals(?:IgnoreCase)?\([ \t]*|[ \t]*'
-    r'(?:===?|!==?|\|\||\?\?)[ \t]*))(?P<value>' + QUOTED_SCALAR + ')', re.I)
+    r'(?:===?|!==?|\|\||\?\?|:[ \t]*string[ \t]*=)[ \t]*))(?P<value>' + QUOTED_SCALAR + ')', re.I)
 # Some legacy scripts use sign/salt/pkey for credentials. Require both a
 # credential-shaped name and a literal that resembles a generated value.
 LEGACY_KEY = re.compile(r'(?:^|[._-])(?:sign|salt|pkey)$|(?<=[a-z])(?:Sign|Salt|PKey)$')
@@ -252,6 +252,8 @@ def script_array(match):
 def script_literal(match):
     key = match['key'] or match['variable']
     kind = sensitive_key(key) if key else 'secret'
+    if not kind and edge_name(key) and edge_literal(match['value']):
+        kind = 'secret'
     return contextual_value(match, kind) if kind else match[0]
 
 
