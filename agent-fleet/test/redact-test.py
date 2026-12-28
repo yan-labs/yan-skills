@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'bin'
@@ -516,6 +517,19 @@ def check_positional_crypto():
     ]
     for source in ordinary:
         check(run(source).stdout == source, f'positional crypto ordinary preserved: {source.strip()[:50]}')
+
+    # Regression guard against exponential backtracking (must finish well under 1s).
+    backtrack_source = (
+        'jwt.sign(payloadForAuthenticatedUser, signingKey, {algorithm: "HS256"})\n'
+        + 'jwt.sign(' + 'a' * 200 + ', signingKey, {algorithm: "HS256"})\n'
+        + 'createHmac("sha256", ' + '?' * 120 + 'signingKey)\n'
+    )
+    t0 = time.monotonic()
+    bt_res = subprocess.run(['redact'], input=backtrack_source, text=True,
+                            capture_output=True, env=env, timeout=2.0)
+    bt_elapsed = time.monotonic() - t0
+    check(bt_res.returncode == 0 and bt_res.stdout == backtrack_source and bt_elapsed < 1.0,
+          'positional crypto backtracking regression stays under 1s')
 
     # git grep -A / -n -A prefixed Kubernetes YAML env and config context lines
     hex48 = '0123456789abcdef' * 3
