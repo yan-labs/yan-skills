@@ -461,6 +461,15 @@ SEVERITY_TEXT = {"critical": "宕机或影响用户，飞书会推卡片", "outa
 SEVERITY_RANK = {"outage": 4, "critical": 3, "warning": 2, "info": 1}
 
 
+def dispatch_hold_reason(labels, title):
+    if L_HOLD in labels:
+        return L_HOLD
+    marker = "incident/continuous/"
+    if marker in (title or ""):
+        return marker
+    return None
+
+
 def is_critical_severity(alert):
     if (alert.get("severity") or "").lower() in CRITICAL_SEVERITIES:
         return True
@@ -1592,10 +1601,11 @@ def triage_issue(number, event="manual", force=False, dry_run=False, hub=None, s
         if is_synthetic(alert):
             track(state, number, gen, "synthetic", now)
             return Outcome(kind="skip", reason="synthetic drill owned by alert-hub")
-        if L_HOLD in alert["labels"]:
+        hold = dispatch_hold_reason(alert["labels"], alert["title"])
+        if hold:
             track(state, number, gen, "held", now)
-            log("#%d held by %s (severity=%s): skip dispatch" % (number, L_HOLD, alert["severity"]))
-            return Outcome(kind="held", reason=L_HOLD)
+            log("#%d held by %s (severity=%s): skip dispatch" % (number, hold, alert["severity"]))
+            return Outcome(kind="held", reason=hold)
         blockers = OWNER_BLOCKERS.intersection(alert["labels"])
         if blockers:
             track(state, number, gen, "needs-owner", now)
@@ -1846,7 +1856,7 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
     before = parse_alert(hub.issue(alert["number"]), managed=True)
     if (not before or before["state"] != "open" or before["generation"] != gen
             or (before["product"], before["env"]) != (alert["product"], alert["env"])
-            or L_HOLD in before["labels"]
+            or dispatch_hold_reason(before["labels"], before["title"])
             or OWNER_BLOCKERS.intersection(before["labels"])):
         return Outcome(kind="skip", reason="alert changed before dispatch")
     hub.add_labels(alert["number"], [L_CLAIMED, label_run])
@@ -1861,7 +1871,7 @@ def dispatch_task(hub, alert, comments, gen, attempt, deploy, money, drill, dry_
         raise
     if (others or not after or after["state"] != "open" or after["generation"] != gen
             or (after["product"], after["env"]) != (alert["product"], alert["env"])
-            or L_HOLD in after["labels"]
+            or dispatch_hold_reason(after["labels"], after["title"])
             or OWNER_BLOCKERS.intersection(after["labels"])):
         hub.remove_label(alert["number"], label_run)
         hub.remove_label(alert["number"], L_CLAIMED)
@@ -2145,7 +2155,7 @@ def reconcile(state, hub, now, live_runs, dry_run=False, archive_fn=None):
             if d.get("kind") == "forward":
                 hub.comment(number, "🤖 自动分诊：部署单 `%s` 已结束（状态 %s），告警仍开着，改走正常分诊。" % (d["name"], d["outcome"]))
                 track(state, number, d.get("gen"), "pending", now, retry=0)
-            elif L_HOLD in labels:
+            elif dispatch_hold_reason(labels, issue.get("title")):
                 track(state, number, d.get("gen"), "held", now)
             elif OWNER_BLOCKERS.intersection(labels):
                 track(state, number, d.get("gen"), "needs-owner", now)
@@ -2225,7 +2235,7 @@ def watch_once(hub=None, state=None, now=None, triage=None, only_if_runner_offli
                 elif (previous["status"] == "needs-owner" and not OWNER_BLOCKERS.intersection(labels)
                       and not state.unregistered_repo_pr_stop(number, generation)):
                     todo.append((number, "retry"))
-                elif previous["status"] == "held" and L_HOLD not in labels:
+                elif previous["status"] == "held" and not dispatch_hold_reason(labels, issue.get("title")):
                     todo.append((number, "retry"))
             elif due and due <= now:
                 todo.append((number, "retry"))
