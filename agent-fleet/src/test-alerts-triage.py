@@ -1577,6 +1577,26 @@ class TriageTest(unittest.TestCase):
         self.assertNotIn("task-auto-a", book2["closed"])
         self.assertNotIn("task-missing-b", book2["closed"])
 
+    def test_continuous_incident_is_recorded_and_notified_without_dispatch(self):
+        import alerts_project
+
+        self.hub.add_issue(611, labels=["severity:critical"], check="BIN-1003")
+        self.hub.issues[611]["title"] = "[prod] incident/continuous/example"
+        self.assertEqual(self.go(611)["kind"], "held")
+        self.assertEqual(self.state.data["tracked"]["611"]["status"], "held")
+        self.assertEqual(self.dispatched, [])
+        notices = alerts_project.inventory([self.hub.issue(611)], self.state, [], NOW)
+        self.assertEqual([row["number"] for row in notices], [611])
+
+        def watch():
+            return T.watch_once(hub=self.hub, state=self.state, now=NOW,
+                                triage=lambda n, ev: self.go(n, event=ev))
+
+        self.assertEqual(watch(), [])
+        self.hub.issues[611]["title"] = "[prod] ordinary alert"
+        self.assertEqual(watch()[0][2]["kind"], "dispatch")
+        self.assertEqual(len(self.dispatched), 1)
+
     # 2b: triage:hold records without dispatching and preserves critical alerts
     def test_triage_hold_skips_dispatch_without_affecting_critical_alert_and_resumes_when_removed(self):
         self.hub.add_issue(610, labels=["severity:critical", T.L_HOLD], check="BIN-1003")
