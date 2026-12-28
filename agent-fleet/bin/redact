@@ -133,20 +133,18 @@ PROPERTY_VALUE = re.compile(
     r'(?P<prefix>\b(?:name|key)=[\x22\x27](?P<key>[\w.-]+)[\x22\x27][ \t]+value=)'
     r'(?P<value>' + QUOTED_SCALAR + ')')
 REDACTED_PLACEHOLDER = re.compile(r'<redacted:[\w-]+>')
-POS_EXPR = r'[\w$?]+(?:(?:\.[\w$?]+)|\([^()\r\n]*\)|\[[^\[\]\r\n]*\])*'
-POS_FALLBACK = r'(?:' + POS_EXPR + r'[ \t]*(?:\?\?|\|\||\+)[ \t]*)?'
-POS_WRAPPER = r'(?:(?:Buffer\.from|new[ \t]+Buffer|\[\]byte|bytes|(?:new[ \t]+TextEncoder\(\)|[\w.$]+)\.encode)\([ \t]*|[bB](?=["\']))?'
-POS_VALUE = r'(?:' + QUOTED_SCALAR + r')(?:[ \t]*\+[ \t]*(?:' + QUOTED_SCALAR + r'|' + POS_EXPR + r'))*'
-POS_ARG = r'(?:' + QUOTED_SCALAR + r'|\{[^{}\r\n]*\}|\([^()\r\n]*\)|[^,()\r\n"\'`{}]+)+'
-POS_VALUE_PREFIX = r'(?:\([ \t]*)?' + POS_FALLBACK + POS_WRAPPER
-SCRIPT_POSITIONAL = re.compile(
-    r'(?P<prefix>\b(?:'
-    r'(?:(?-i:hmac\.(?:new|digest))|createSecretKey|new[ \t]+(?:SecretKeySpec|PBEKeySpec))\([ \t]*|'
-    r'(?:createHmac|create(?:De)?cipher(?:iv)?|createSign|(?-i:hmac\.New)|'
-    r'(?:jwt|jsonwebtoken)\.(?:sign|verify)|Hmac(?:MD5|SHA1|SHA224|SHA256|SHA384|SHA512)|'
-    r'AES\.(?:encrypt|decrypt))\(' + POS_ARG + r',[ \t]*|'
-    r'(?:new[ \t]+RedisClient\([^,\r\n]+,[ \t]*[0-9]+|hash_hmac\(' + POS_ARG + r',[ \t]*' + POS_ARG + r'),[ \t]*'
-    r')' + POS_VALUE_PREFIX + r')(?P<value>' + POS_VALUE + r')(?![ \t]*:)', re.I)
+POS_COMMENT = r'/\*[^*\r\n]*(?:\*(?!/)[^*\r\n]*)*\*/'
+POS_WS = r'[ \t]*(?:' + POS_COMMENT + r'[ \t]*)*'
+POS_EXPR = r'[\w$]+(?:\??\.[\w$]+|\??\([^()\r\n]*\)|\??\[[^\[\]\r\n]*\])*'
+POS_FALLBACK = r'(?:' + POS_EXPR + POS_WS + r'(?:\?\?|\|\||\+)' + POS_WS + r')*'
+POS_WRAPPER = (
+    r'(?:(?:Buffer\.from|new[ \t]+Buffer|\[\]byte|bytes|'
+    r'(?:new[ \t]+TextEncoder\(\)|[\w.$]+)\.encode)\(' + POS_WS + r'|[bB](?=["\']))?'
+)
+POS_VALUE = (
+    r'(?:' + QUOTED_SCALAR + r')(?:' + POS_WS + r'\+' + POS_WS
+    + r'(?:' + QUOTED_SCALAR + r'|' + POS_EXPR + r'))*'
+)
 POS_CALL_OPEN = re.compile(
     r'\b(?:'
     r'(?P<a0>(?-i:hmac\.(?:new|digest))|createSecretKey|new[ \t]+(?:SecretKeySpec|PBEKeySpec))|'
@@ -156,8 +154,12 @@ POS_CALL_OPEN = re.compile(
     r'(?P<a2>new[ \t]+RedisClient|hash_hmac)'
     r')\(', re.I)
 POS_LINE_VALUE = re.compile(
-    r'(?P<prefix>[ \t]*(?:(?:\?\?|\|\||\+)[ \t]*)?' + POS_VALUE_PREFIX + r')(?P<value>' + POS_VALUE + r')(?![ \t]*:)', re.I)
-POS_TOKEN = re.compile(QUOTED_SCALAR + r'|[()\[\]{},]')
+    r'(?P<prefix>' + POS_WS + r'(?:(?:\?\?|\|\||\+)' + POS_WS + r')?'
+    + r'(?:\(' + POS_WS + r')?' + POS_FALLBACK + POS_WRAPPER + r')'
+    + r'(?P<value>' + POS_VALUE + r')(?![ \t]*:)', re.I)
+POS_WRAPPER_SUFFIX = re.compile(
+    r'(?:\b(?:Buffer\.from|new[ \t]+Buffer|bytes)|\[\]byte|(?<=[\w$)])\.encode)$', re.I)
+POS_TOKEN = re.compile(QUOTED_SCALAR + r'|' + POS_COMMENT + r'|//[^\r\n]*|[()\[\]{},]')
 POS_CALL_MAX_LINES = 12
 SCRIPT_ARRAY = re.compile(
     r'(?P<prefix>' + KEY + r'(?:\[|\{))(?P<values>[ \t]*(?:' + QUOTED_SCALAR + ')'
@@ -259,59 +261,71 @@ def _maybe_pos_call(line):
             or 'jwt.' in low or 'jsonwebtoken.' in low or 'aes.' in low)
 
 
+def _mask_pos_value(text, pos):
+    val = POS_LINE_VALUE.match(text, pos)
+    if not val:
+        return text
+    return text[:val.start()] + positional_value(val) + text[val.end():]
+
+
 def _step_pos_call(state, text, start_pos=0):
-    if state is None:
-        pos = start_pos
-        while True:
+    pos = start_pos
+    while True:
+        if state is None:
             match = POS_CALL_OPEN.search(text, pos)
             if not match:
                 return text, None
             target = 0 if match['a0'] else (1 if match['a1'] else 2)
-            arg_idx, depth = 0, 1
+            arg_idx, depth, age, wrap_depth, wrap_arg = 0, 1, 0, 0, 0
             pos = match.end()
-            for tok in POS_TOKEN.finditer(text, pos):
-                ch = tok[0]
-                pos = tok.end()
-                if ch in '([{':
-                    depth += 1
-                elif ch in ')]}':
-                    depth -= 1
-                    if depth <= 0:
-                        break
-                elif ch == ',' and depth == 1:
-                    arg_idx += 1
-            if depth > 0:
-                return text, (target, arg_idx, depth, 0)
-    if not text.strip():
-        return text, None
-    target, arg_idx, depth, age = state
-    pos = start_pos
-    if depth == 1 and arg_idx == target:
-        val = POS_LINE_VALUE.match(text, pos)
-        if val:
-            text = text[:val.start()] + positional_value(val) + text[val.end():]
-    while pos < len(text):
-        tok = POS_TOKEN.search(text, pos)
-        if not tok:
-            break
-        ch = tok[0]
-        pos = tok.end()
-        if ch in '([{':
-            depth += 1
-        elif ch in ')]}':
-            depth -= 1
-            if depth <= 0:
-                if '(' in text[pos:]:
-                    return _step_pos_call(None, text, pos)
+            if target == 0:
+                text = _mask_pos_value(text, pos)
+        else:
+            if not text.strip():
                 return text, None
-        elif ch == ',' and depth == 1:
-            arg_idx += 1
-            if arg_idx == target:
-                val = POS_LINE_VALUE.match(text, pos)
-                if val:
-                    text = text[:val.start()] + positional_value(val) + text[val.end():]
-    age += 1
-    return text, ((target, arg_idx, depth, age) if age < POS_CALL_MAX_LINES else None)
+            target, arg_idx, depth, age, wrap_depth, wrap_arg = state
+            state = None
+            if ((wrap_depth == 0 and depth == 1 and arg_idx == target)
+                    or (wrap_depth > 0 and depth == wrap_depth and wrap_arg == 0)):
+                text = _mask_pos_value(text, pos)
+        while pos < len(text):
+            tok = POS_TOKEN.search(text, pos)
+            if not tok:
+                pos = len(text)
+                break
+            ch = tok[0]
+            tok_start = tok.start()
+            pos = tok.end()
+            if ch in '([{':
+                if (ch == '(' and wrap_depth == 0 and depth == 1 and arg_idx == target
+                        and POS_WRAPPER_SUFFIX.search(text[max(0, tok_start - 32):tok_start].rstrip(' \t'))):
+                    depth += 1
+                    wrap_depth = depth
+                    wrap_arg = 0
+                    text = _mask_pos_value(text, pos)
+                else:
+                    depth += 1
+            elif ch in ')]}':
+                depth -= 1
+                if wrap_depth > 0 and depth < wrap_depth:
+                    wrap_depth = 0
+                    wrap_arg = 0
+                if depth <= 0:
+                    break
+            elif ch == ',':
+                if depth == 1:
+                    arg_idx += 1
+                    if arg_idx == target:
+                        text = _mask_pos_value(text, pos)
+                elif wrap_depth > 0 and depth == wrap_depth:
+                    wrap_arg += 1
+        if depth <= 0:
+            if '(' in text[pos:] and _maybe_pos_call(text[pos:]):
+                continue
+            return text, None
+        age += 1
+        return text, ((target, arg_idx, depth, age, wrap_depth, wrap_arg)
+                      if age < POS_CALL_MAX_LINES else None)
 
 
 def _apply_pos_call(minus, plus, line):
@@ -651,17 +665,15 @@ def redact_patterns(lines):
         if line.lstrip().startswith(('#', '//')):
             line = COMMENT_SECRET.sub(contextual_value, line)
         has_pos = '(' in line and _maybe_pos_call(line)
-        if pos_minus is not None or pos_plus is not None or has_pos:
-            line, pos_minus, pos_plus = _apply_pos_call(pos_minus, pos_plus, line)
         if '"' in line or "'" in line or chr(96) in line:
             line = CLI_ARRAY_SECRET.sub(contextual_value, line)
             line = SCRIPT_LITERAL.sub(script_literal, line)
-            if has_pos:
-                line = SCRIPT_POSITIONAL.sub(positional_value, line)
             if 'value=' in line and '<' in line:
                 line = PROPERTY_VALUE.sub(named_literal, line)
             if '[' in line or '{' in line:
                 line = SCRIPT_ARRAY.sub(script_array, line)
+        if pos_minus is not None or pos_plus is not None or has_pos:
+            line, pos_minus, pos_plus = _apply_pos_call(pos_minus, pos_plus, line)
         line = FALLBACK.sub(fallback, line)
         body = line.rstrip('\r\n')
         line = YAML_SCALAR.sub(yaml_scalar, body) + line[len(body):]
@@ -713,12 +725,25 @@ def redact_config_blocks(lines):
         yield line
 
 
-# rg -n and grep -n prepend a location. Remove it while interpreting
-# configuration, then restore it on the same line.
+# rg -n, grep -n/-A and git grep [-n] [-A] prepend a location. Remove it while
+# interpreting configuration, then restore it on the same line.
 LOCATION = re.compile(
-    r'^(?:(?P<file>[^\s:]*[./][^\s:]+):)?[0-9]+:'
+    r'^(?P<git_num_file>(?![a-zA-Z][a-zA-Z0-9+.-]*://)[A-Za-z0-9][A-Za-z0-9._/^~@-]*:(?!/)(?:[^\s:./]*[./][^\s:]+))'
+    r'(?::[0-9]+:|-[0-9]+-)'
     r'(?=[ \t]|[{}\[\]"]|["\x27\w.-]+[ \t]*[:=])'
-    r'|^(?P<json_file>[^\s:]+):[0-9]+:(?=[ \t]*[{}\[\]"])'
+    r'|^(?P<git_file>(?![a-zA-Z][a-zA-Z0-9+.-]*://)[A-Za-z0-9][A-Za-z0-9._/^~@-]*:(?!/)(?:[^\s:./]*[./][^\s:]+)):'
+    r'(?=[ \t]*(?:[{}\[\]]|- |["\x27\w.-]+[ \t]*[:=])|[ \t]{2,}")'
+    r'|^(?P<git_ctx_file>(?![a-zA-Z][a-zA-Z0-9+.-]*://)[A-Za-z0-9][A-Za-z0-9._/^~@-]*:(?!/)(?:[^\s:./]*[./][^\s:{\[\]"]*[^\s:/{\[\]"-]))-'
+    r'(?=[ \t]|[{}\[\]"])'
+    r'|^(?P<git_ext_ctx>(?![a-zA-Z][a-zA-Z0-9+.-]*://)[A-Za-z0-9][A-Za-z0-9._/^~@-]*:(?!/)(?:[^\s:]*?\.[A-Za-z0-9]+))-'
+    r'(?=["\x27\w.-]+[ \t]*[:=])'
+    r'|^(?:(?P<file>[^\s:./]*[./][^\s:]+):[0-9]+:|(?P<ctx_file>[^\s:./]*[./][^\s:]+)-[0-9]+-|[0-9]+[:-])'
+    r'(?=[ \t]|[{}\[\]"]|["\x27\w.-]+[ \t]*[:=])'
+    r'|^(?P<path_file>(?![a-zA-Z][a-zA-Z0-9+.-]*://)[^\s:=/]+/[^\s:=]*\.[A-Za-z0-9]+)(?::|-)'
+    r'(?=[ \t]|[{}\[\]"])'
+    r'|^(?P<path_ctx_file>(?![a-zA-Z][a-zA-Z0-9+.-]*://)[^\s:=/]+/[^\s:=]*[^\s:=-])-'
+    r'(?=[ \t]|[{}\[\]"])'
+    r'|^(?P<json_file>[^\s:]+)(?::[0-9]+:|-[0-9]+-)(?=[ \t]*[{}\[\]"])'
 )
 JSON_STRING = re.compile(r'"(?:\\.|[^"\\\r\n])*"')
 JSON_STRUCTURE = re.compile(JSON_STRING.pattern + r'|[{}\[\]]')
@@ -869,7 +894,11 @@ def redact_serialized(line, depth):
 def redact_lines(lines, depth=0):
     def location(line):
         match = LOCATION.match(line)
-        return (True, match['file'] or match['json_file']) if match else (False, None)
+        if not match:
+            return (False, None)
+        return (True, match['git_num_file'] or match['git_file'] or match['git_ctx_file']
+                or match['git_ext_ctx'] or match['file'] or match['ctx_file']
+                or match['path_file'] or match['path_ctx_file'] or match['json_file'])
 
     for (numbered, _), group in groupby(lines, location):
         prefixes = deque()

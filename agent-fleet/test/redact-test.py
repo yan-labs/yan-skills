@@ -418,6 +418,46 @@ def check_positional_crypto():
          f'const hmac = crypto.createHmac(\n  "sha256",\n  process.env.CDN_SIGNING_KEY\n  || "{s_mix}"\n);\n',
          'const hmac = crypto.createHmac(\n  "sha256",\n  process.env.CDN_SIGNING_KEY\n  || "<redacted:secret>"\n);\n',
          (s_mix,)),
+        ('jwt.sign nested object payload',
+         f'jwt.sign({{user: {{id: 1}}}}, "{s_mix}")\n',
+         'jwt.sign({user: {id: 1}}, "<redacted:secret>")\n',
+         (s_mix,)),
+        ('jwt.sign nested call payload',
+         f'jwt.sign(buildPayload(getUser()), "{s_mix}")\n',
+         'jwt.sign(buildPayload(getUser()), "<redacted:secret>")\n',
+         (s_mix,)),
+        ('createHmac inline block comment',
+         f'crypto.createHmac("sha256", /* shared */ "{s_mix}")\n',
+         'crypto.createHmac("sha256", /* shared */ "<redacted:secret>")\n',
+         (s_mix,)),
+        ('createHmac inline comment with parens and comma',
+         f'crypto.createHmac("sha256", /* legacy (v1, key) */ "{s_mix}")\n',
+         'crypto.createHmac("sha256", /* legacy (v1, key) */ "<redacted:secret>")\n',
+         (s_mix,)),
+        ('multiline Buffer.from wrapper with chained update',
+         f'crypto.createHmac("sha256", Buffer.from(\n  "{s_mix}", "hex")).update("public")\n',
+         'crypto.createHmac("sha256", Buffer.from(\n  "<redacted:secret>", "hex")).update("public")\n',
+         (s_mix,)),
+        ('multiline Buffer.from unified diff',
+         f' crypto.createHmac("sha256", Buffer.from(\n-  "{s_mix}", "hex"))\n+  "{s_hex}", "hex"))\n',
+         ' crypto.createHmac("sha256", Buffer.from(\n-  "<redacted:secret>", "hex"))\n+  "<redacted:secret>", "hex"))\n',
+         (s_mix, s_hex)),
+        ('multiline Buffer.from deleted diff',
+         f'-crypto.createHmac("sha256", Buffer.from(\n-  "{s_mix}", "hex"))\n+crypto.createHmac("sha256", CDN_SIGNING_KEY)\n',
+         '-crypto.createHmac("sha256", Buffer.from(\n-  "<redacted:secret>", "hex"))\n+crypto.createHmac("sha256", CDN_SIGNING_KEY)\n',
+         (s_mix,)),
+        ('multiline createSecretKey Buffer.from',
+         f'crypto.createSecretKey(Buffer.from(\n  "{s_mix}", "utf8"))\n',
+         'crypto.createSecretKey(Buffer.from(\n  "<redacted:secret>", "utf8"))\n',
+         (s_mix,)),
+        ('multiline Buffer.from with inline comment',
+         f'crypto.createHmac("sha256", Buffer.from(\n  /* key */ "{s_mix}",\n  "hex"))\n',
+         'crypto.createHmac("sha256", Buffer.from(\n  /* key */ "<redacted:secret>",\n  "hex"))\n',
+         (s_mix,)),
+        ('multiline TextEncoder encode wrapper',
+         f'crypto.createHmac("sha256", new TextEncoder().encode(\n  "{s_mix}"))\n',
+         'crypto.createHmac("sha256", new TextEncoder().encode(\n  "<redacted:secret>"))\n',
+         (s_mix,)),
     ]
     for label, source, expected, secrets in must_mask:
         res = run(source)
@@ -439,6 +479,13 @@ def check_positional_crypto():
         check(found.returncode == 0 and s_mix not in found.stdout
               and found.stdout == f'{path}:3:  "<redacted:secret>"\n',
               'safe-grep masks multiline positional crypto body-only match')
+        buf_path = Path(directory) / 'buf.ts'
+        buf_path.write_text(f'crypto.createHmac("sha256", Buffer.from(\n  "{s_mix}", "hex")).update("public")\n',
+                            encoding='utf-8')
+        buf_found = subprocess.run(['safe-grep', 'Ab1\\$', str(buf_path)], capture_output=True, text=True, env=env)
+        check(buf_found.returncode == 0 and s_mix not in buf_found.stdout
+              and buf_found.stdout == f'{buf_path}:2:  "<redacted:secret>", "hex")).update("public")\n',
+              'safe-grep masks multiline Buffer.from body-only match')
 
     ordinary = [
         '  const hmac = crypto.createHmac("sha256", CDN_SIGNING_KEY);\n',
@@ -446,10 +493,14 @@ def check_positional_crypto():
         '  const key = createHmac("sha256", root).update("public-domain-label").digest();\n',
         '  const key = createHmac("sha256", root).update(a + "public-suffix").digest("hex");\n',
         '  createHmac("sha256", encryptionKey());\n',
+        '  crypto.createHmac("sha256", loadKey(\n    "public-name", "hex"));\n',
         '  const cipher = crypto.createCipheriv("aes-256-cbc", key, iv);\n',
         '  const hash = crypto.createHash("sha256").update("public-data").digest("hex");\n',
         '  const signer = crypto.createSign("RSA-SHA256").update("public-data");\n',
         '  jwt.sign(payload, JWT_SECRET, { expiresIn: "1h" });\n',
+        '  jwt.sign(payloadForAuthenticatedUser, signingKey, {algorithm: "HS256"});\n',
+        '  jwt.sign(' + 'a' * 200 + ', signingKey, {algorithm: "HS256"});\n',
+        '  createHmac("sha256", ' + '?' * 80 + 'signingKey);\n',
         '  jwt.sign({ ...payload, nodeMqPurpose: "export" }, JWT_SECRET, { expiresIn: "1h" });\n',
         '  jwt.verify(tok, publicKey, { algorithms: ["RS256"] });\n',
         '  hmac.new(secret_var, b"public-message", hashlib.sha256)\n',
@@ -465,6 +516,64 @@ def check_positional_crypto():
     ]
     for source in ordinary:
         check(run(source).stdout == source, f'positional crypto ordinary preserved: {source.strip()[:50]}')
+
+    # git grep -A / -n -A prefixed Kubernetes YAML env and config context lines
+    hex48 = '0123456789abcdef' * 3
+    git_grep_cases = [
+        ('git grep -A both context dash',
+         f'a1b2c3d:k8s/fe-api/deploy-prod.yaml-        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         f'a1b2c3d:k8s/fe-api/deploy-prod.yaml-          value: "{hex48}"\n',
+         'a1b2c3d:k8s/fe-api/deploy-prod.yaml-        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         'a1b2c3d:k8s/fe-api/deploy-prod.yaml-          value: "<redacted:env>"\n'),
+        ('git grep -A match then context',
+         f'a1b2c3d:k8s/fe-api/deploy-prod.yaml:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         f'a1b2c3d:k8s/fe-api/deploy-prod.yaml-          value: "{hex48}"\n',
+         'a1b2c3d:k8s/fe-api/deploy-prod.yaml:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         'a1b2c3d:k8s/fe-api/deploy-prod.yaml-          value: "<redacted:env>"\n'),
+        ('git grep -n -A full sha',
+         f'777c3a2bfc1b7442845578b41741ec386ede0bba:k8s/fe-api/deploy.yaml:42:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         f'777c3a2bfc1b7442845578b41741ec386ede0bba:k8s/fe-api/deploy.yaml-43-          value: "{hex48}"\n',
+         '777c3a2bfc1b7442845578b41741ec386ede0bba:k8s/fe-api/deploy.yaml:42:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         '777c3a2bfc1b7442845578b41741ec386ede0bba:k8s/fe-api/deploy.yaml-43-          value: "<redacted:env>"\n'),
+        ('git grep -A root file with branch ref',
+         f'origin/master-oversea:deploy.yaml-        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         f'origin/master-oversea:deploy.yaml-          value: "{hex48}"\n',
+         'origin/master-oversea:deploy.yaml-        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         'origin/master-oversea:deploy.yaml-          value: "<redacted:env>"\n'),
+        ('working tree git grep -A',
+         f'k8s/fe-api/deploy-prod.yaml:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         f'k8s/fe-api/deploy-prod.yaml-          value: "{hex48}"\n',
+         'k8s/fe-api/deploy-prod.yaml:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         'k8s/fe-api/deploy-prod.yaml-          value: "<redacted:env>"\n'),
+        ('working tree git grep -n -A',
+         f'k8s/fe-api/deploy-prod.yaml:5:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         f'k8s/fe-api/deploy-prod.yaml-6-          value: "{hex48}"\n',
+         'k8s/fe-api/deploy-prod.yaml:5:        - name: SPACE_RECLAIM_DELETE_GATE_KEY\n'
+         'k8s/fe-api/deploy-prod.yaml-6-          value: "<redacted:env>"\n'),
+        ('git grep -A unindented sensitive key',
+         f'a1b2c3d:k8s/deploy-prod.yaml-password: "{s_mix}"\n',
+         'a1b2c3d:k8s/deploy-prod.yaml-password: "<redacted:password>"\n'),
+        ('git grep -A Secret manifest',
+         f'a1b2c3d:k8s/secret.yaml-kind: Secret\n'
+         f'a1b2c3d:k8s/secret.yaml-data:\n'
+         f'a1b2c3d:k8s/secret.yaml-  opaque: "{hex48}"\n',
+         'a1b2c3d:k8s/secret.yaml-kind: Secret\n'
+         'a1b2c3d:k8s/secret.yaml-data:\n'
+         'a1b2c3d:k8s/secret.yaml-  opaque: "<redacted:secret>"\n'),
+        ('dotted key and slash annotation still masked',
+         f'db.password: "{s_mix}"\nexample.com/token: "{s_mix}"\n',
+         'db.password: "<redacted:password>"\nexample.com/token: "<redacted:token>"\n'),
+    ]
+    for label, source, expected in git_grep_cases:
+        res = run(source)
+        check(res.returncode == 0 and res.stdout == expected and hex48 not in res.stdout and s_mix not in res.stdout,
+              f'git grep {label}')
+        check(run(res.stdout).stdout == res.stdout, f'git grep {label} idempotent')
+    git_grep_ordinary = (
+        'a1b2c3d:k8s/fe-api/deploy-prod.yaml-        - name: TASK_MODE\n'
+        'a1b2c3d:k8s/fe-api/deploy-prod.yaml-          value: "scheduled"\n'
+    )
+    check(run(git_grep_ordinary).stdout == git_grep_ordinary, 'git grep non-sensitive env preserved')
 
 
 def main():
