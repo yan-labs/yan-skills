@@ -52,11 +52,83 @@ SCRIPT_LITERAL = re.compile(
     r'(?P<prefix>\b(?:set(?:Db|Redis)?Password|setToken|setSecret|jedis\.auth)\([ \t]*|'
     r'\b(?:put|set)\([ \t]*["\'](?P<key>[\w.-]+)["\'][ \t]*,[ \t]*|'
     r'\b(?P<variable>[\w.-]+)(?:\.equals(?:IgnoreCase)?\([ \t]*|[ \t]*'
-    r'(?:===?|!==?|\|\||\?\?)[ \t]*))(?P<value>' + QUOTED_SCALAR + ')', re.I)
+    r'(?:===?|!==?|\|\||\?\?|:[ \t]*string[ \t]*=)[ \t]*))(?P<value>' + QUOTED_SCALAR + ')', re.I)
 # Some legacy scripts use sign/salt/pkey for credentials. Require both a
 # credential-shaped name and a literal that resembles a generated value.
 LEGACY_KEY = re.compile(r'(?:^|[._-])(?:sign|salt|pkey)$|(?<=[a-z])(?:Sign|Salt|PKey)$')
 LEGACY_LITERAL = re.compile(r'(?=.*[a-zA-Z])(?=.*[0-9])[a-zA-Z0-9!@#$%^&*_+=,.-]{8,}')
+
+
+def edge_name(name):
+    name = name.lower()
+    return ('key' in name or 'secret' in name or 'sign' in name
+            or 'token' in name or 'salt' in name)
+
+
+EDGE_LITERAL = re.compile(r'[A-Za-z0-9_+/!@#$%^&*.,=-]{16,}')
+EDGE_CONTAINER = re.compile(KEY + r'(?P<open>[\[{]|(?=\r?$))')
+EDGE_NEXT = re.compile(r'[ \t]*(?P<value>[\[{]|' + SCALAR + ')')
+EDGE_FIELD = re.compile(r'[ \t]*:')
+EDGE_ITEM = re.compile(QUOTED_SCALAR + r'|[\[\]{}]|[A-Za-z0-9_+/=-]{16,}')
+
+
+def edge_literal(value):
+    raw = value.strip(QUOTES)
+    return EDGE_LITERAL.fullmatch(raw)
+
+
+def edge_containers(lines):
+    # Keep the enclosing name across lines, including when safe-grep selects
+    # just one array element. Never buffer the remainder of an open array.
+    depth = 0
+    pending = False
+    for line in lines:
+        pos = 0
+        if pending and line.strip():
+            pending = False
+            first = EDGE_NEXT.match(line)
+            if first:
+                value = first['value']
+                if value in ('[', '{'):
+                    depth = 1
+                    pos = first.end()
+                elif edge_literal(value):
+                    line = line[:first.start('value')] + masked_value(value, 'secret') + line[first.end():]
+        if not depth and (('[' not in line and '{' not in line
+                           and not line.rstrip().endswith(('=', ':'))) or not edge_name(line)):
+            yield line
+            continue
+        parts = []
+        start = 0
+        while True:
+            if not depth:
+                header = EDGE_CONTAINER.search(line, pos)
+                if not header:
+                    break
+                pos = header.end()
+                if not edge_name(header['key']):
+                    continue
+                if not header['open']:
+                    pending = True
+                    break
+                depth = 1
+            for item in EDGE_ITEM.finditer(line, pos):
+                value = item[0]
+                pos = item.end()
+                if value in '[{':
+                    depth += 1
+                elif value in ']}':
+                    depth -= 1
+                    if not depth:
+                        break
+                elif edge_literal(value) and not EDGE_FIELD.match(line, pos):
+                    parts.extend((line[start:item.start()], masked_value(value, 'secret')))
+                    start = pos
+            else:
+                break
+        yield ''.join(parts) + line[start:] if parts else line
+
+
 PROPERTY_VALUE = re.compile(
     r'(?P<prefix>\b(?:name|key)=[\x22\x27](?P<key>[\w.-]+)[\x22\x27][ \t]+value=)'
     r'(?P<value>' + QUOTED_SCALAR + ')')
@@ -180,6 +252,8 @@ def script_array(match):
 def script_literal(match):
     key = match['key'] or match['variable']
     kind = sensitive_key(key) if key else 'secret'
+    if not kind and edge_name(key) and edge_literal(match['value']):
+        kind = 'secret'
     return contextual_value(match, kind) if kind else match[0]
 
 
@@ -204,6 +278,8 @@ def assignment(match, depth=0):
         if value.lstrip(QUOTES).startswith('<redacted:'):
             return match[0]
         return match['prefix'] + masked_value(value, kind)
+    if len(value) >= 16 and edge_name(key) and edge_literal(value):
+        return match['prefix'] + masked_value(value, 'secret')
     if LEGACY_KEY.search(key.strip(QUOTES)) and LEGACY_LITERAL.fullmatch(value.strip(QUOTES)):
         return match['prefix'] + masked_value(value, 'secret')
     # Descend through ordinary wrappers like text="password=..." without
@@ -219,6 +295,8 @@ def assignment(match, depth=0):
 
 def fallback(match):
     kind = sensitive_key(match['key'])
+    if not kind and edge_name(match['key']) and edge_literal(match['value']):
+        kind = 'secret'
     if not kind:
         return match[0]
     return match['prefix'] + masked_value(match['value'], kind)
@@ -682,7 +760,7 @@ def redact_lines(lines, depth=0):
 
         manifests = redact_manifest(content())
         decoded = (redact_serialized(line, depth) for line in manifests)
-        for line in redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(decoded)))):
+        for line in redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(edge_containers(decoded))))):
             yield prefixes.popleft() + line
 
 

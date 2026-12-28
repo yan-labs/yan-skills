@@ -197,7 +197,46 @@ def check_credentials(secret):
               'safe-grep masks a body-only match in multiline database config')
 
 
+def check_edge_literals():
+    hx = 'a7c309ef' * 5
+    b64 = 'abc/def+ghiJ' * 2 + '=='
+    rows = [
+        f'var EXPORT_SIGNING_KEY = "{hx}";',
+        f"var EXPORT_SECONDARY_KEY = '{b64}';",
+        f'const config = {{"oldSign": "{hx}", saltV2: "{b64}"}};',
+        f'const keyList = ["{hx}", "{b64}"];',
+        f'const legacySignatures = [\n  "{hx}",\n  "{b64}"\n];',
+        f'const signingSalt = `{hx}`;',
+        f'OLD_SIGN={b64}',
+        f'const oldSignKey: string = "{hx}";',
+        f'if (oldSign === "{hx}") return;',
+        f'createSign(path, "{b64}");',
+        f'var exportSigningKey =\n  "{hx}";',
+        f'const legacySalt =\n  ["{b64}"];',
+        f'const legacyKey = "/{b64}";',
+        f'const oldKey = env.oldKey || "{hx}";',
+        f'const cfg = {{tokenList: ["{hx}"], secretList: ["{b64}"]}};',
+        f'const signKeys = [{{value: "{hx}"}}, "{b64}"];',
+    ]
+    source = '\n'.join(rows) + '\n'
+    ordinary = (f'commit={hx} digest=sha256:{hx} run_id=12345678901234567890\n'
+                f'address=192.0.2.10 keyUrl="https://example.org/{hx}"\n'
+                'signMethod="HMAC-SHA256" key="short"\n')
+    result = run(source + ordinary)
+    check(result.returncode == 0 and hx not in result.stdout[:-len(ordinary)]
+          and b64 not in result.stdout and result.stdout.endswith(ordinary)
+          and result.stdout.count('\n') == (source + ordinary).count('\n'), 'edge literals and metadata')
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'edge.js'
+        path.write_text(source)
+        found = subprocess.run(['safe-grep', 'a7c3|abc/', str(path)],
+                               capture_output=True, text=True, env=env)
+        check(found.returncode == 0 and len(found.stdout.splitlines()) == len(rows) + 1
+              and hx not in found.stdout and b64 not in found.stdout, 'edge literal matches')
+
+
 def main():
+    check_edge_literals()
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)
     check_numbered_and_serialized_config()
