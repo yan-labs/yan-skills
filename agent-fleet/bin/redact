@@ -132,9 +132,33 @@ def edge_containers(lines):
 PROPERTY_VALUE = re.compile(
     r'(?P<prefix>\b(?:name|key)=[\x22\x27](?P<key>[\w.-]+)[\x22\x27][ \t]+value=)'
     r'(?P<value>' + QUOTED_SCALAR + ')')
+REDACTED_PLACEHOLDER = re.compile(r'<redacted:[\w-]+>')
+POS_EXPR = r'[\w$?]+(?:(?:\.[\w$?]+)|\([^()\r\n]*\)|\[[^\[\]\r\n]*\])*'
+POS_FALLBACK = r'(?:' + POS_EXPR + r'[ \t]*(?:\?\?|\|\||\+)[ \t]*)?'
+POS_WRAPPER = r'(?:(?:Buffer\.from|new[ \t]+Buffer|\[\]byte|bytes|(?:new[ \t]+TextEncoder\(\)|[\w.$]+)\.encode)\([ \t]*|[bB](?=["\']))?'
+POS_VALUE = r'(?:' + QUOTED_SCALAR + r')(?:[ \t]*\+[ \t]*(?:' + QUOTED_SCALAR + r'|' + POS_EXPR + r'))*'
+POS_ARG = r'(?:' + QUOTED_SCALAR + r'|\{[^{}\r\n]*\}|\([^()\r\n]*\)|[^,()\r\n"\'`{}]+)+'
+POS_VALUE_PREFIX = r'(?:\([ \t]*)?' + POS_FALLBACK + POS_WRAPPER
 SCRIPT_POSITIONAL = re.compile(
-    r'(?P<prefix>\b(?:new[ \t]+RedisClient\([^,\r\n]+,[ \t]*[0-9]+|'
-    r'createSign\([^,\r\n]+),[ \t]*)(?P<value>' + QUOTED_SCALAR + ')', re.I)
+    r'(?P<prefix>\b(?:'
+    r'(?:(?-i:hmac\.(?:new|digest))|createSecretKey|new[ \t]+(?:SecretKeySpec|PBEKeySpec))\([ \t]*|'
+    r'(?:createHmac|create(?:De)?cipher(?:iv)?|createSign|(?-i:hmac\.New)|'
+    r'(?:jwt|jsonwebtoken)\.(?:sign|verify)|Hmac(?:MD5|SHA1|SHA224|SHA256|SHA384|SHA512)|'
+    r'AES\.(?:encrypt|decrypt))\(' + POS_ARG + r',[ \t]*|'
+    r'(?:new[ \t]+RedisClient\([^,\r\n]+,[ \t]*[0-9]+|hash_hmac\(' + POS_ARG + r',[ \t]*' + POS_ARG + r'),[ \t]*'
+    r')' + POS_VALUE_PREFIX + r')(?P<value>' + POS_VALUE + r')(?![ \t]*:)', re.I)
+POS_CALL_OPEN = re.compile(
+    r'\b(?:'
+    r'(?P<a0>(?-i:hmac\.(?:new|digest))|createSecretKey|new[ \t]+(?:SecretKeySpec|PBEKeySpec))|'
+    r'(?P<a1>createHmac|create(?:De)?cipher(?:iv)?|createSign|(?-i:hmac\.New)|'
+    r'(?:jwt|jsonwebtoken)\.(?:sign|verify)|Hmac(?:MD5|SHA1|SHA224|SHA256|SHA384|SHA512)|'
+    r'AES\.(?:encrypt|decrypt))|'
+    r'(?P<a2>new[ \t]+RedisClient|hash_hmac)'
+    r')\(', re.I)
+POS_LINE_VALUE = re.compile(
+    r'(?P<prefix>[ \t]*(?:(?:\?\?|\|\||\+)[ \t]*)?' + POS_VALUE_PREFIX + r')(?P<value>' + POS_VALUE + r')(?![ \t]*:)', re.I)
+POS_TOKEN = re.compile(QUOTED_SCALAR + r'|[()\[\]{},]')
+POS_CALL_MAX_LINES = 12
 SCRIPT_ARRAY = re.compile(
     r'(?P<prefix>' + KEY + r'(?:\[|\{))(?P<values>[ \t]*(?:' + QUOTED_SCALAR + ')'
     + r'(?:[ \t]*,[ \t]*(?:' + QUOTED_SCALAR + r'))*)(?=[ \t]*[]}])')
@@ -218,6 +242,99 @@ def contextual_value(match, kind='password'):
     if bare.startswith('<redacted:'):
         return match[0]
     return match['prefix'] + masked_value(value, kind)
+
+
+def positional_value(match):
+    value = match['value']
+    bare = value.strip(QUOTES)
+    if REDACTED_PLACEHOLDER.fullmatch(bare):
+        return match[0]
+    return match['prefix'] + masked_value(value, 'secret')
+
+
+def _maybe_pos_call(line):
+    low = line.lower()
+    return ('hmac' in low or 'cipher' in low or 'createsign' in low
+            or 'secretkey' in low or 'keyspec' in low or 'redisclient' in low
+            or 'jwt.' in low or 'jsonwebtoken.' in low or 'aes.' in low)
+
+
+def _step_pos_call(state, text, start_pos=0):
+    if state is None:
+        pos = start_pos
+        while True:
+            match = POS_CALL_OPEN.search(text, pos)
+            if not match:
+                return text, None
+            target = 0 if match['a0'] else (1 if match['a1'] else 2)
+            arg_idx, depth = 0, 1
+            pos = match.end()
+            for tok in POS_TOKEN.finditer(text, pos):
+                ch = tok[0]
+                pos = tok.end()
+                if ch in '([{':
+                    depth += 1
+                elif ch in ')]}':
+                    depth -= 1
+                    if depth <= 0:
+                        break
+                elif ch == ',' and depth == 1:
+                    arg_idx += 1
+            if depth > 0:
+                return text, (target, arg_idx, depth, 0)
+    if not text.strip():
+        return text, None
+    target, arg_idx, depth, age = state
+    pos = start_pos
+    if depth == 1 and arg_idx == target:
+        val = POS_LINE_VALUE.match(text, pos)
+        if val:
+            text = text[:val.start()] + positional_value(val) + text[val.end():]
+    while pos < len(text):
+        tok = POS_TOKEN.search(text, pos)
+        if not tok:
+            break
+        ch = tok[0]
+        pos = tok.end()
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+            if depth <= 0:
+                if '(' in text[pos:]:
+                    return _step_pos_call(None, text, pos)
+                return text, None
+        elif ch == ',' and depth == 1:
+            arg_idx += 1
+            if arg_idx == target:
+                val = POS_LINE_VALUE.match(text, pos)
+                if val:
+                    text = text[:val.start()] + positional_value(val) + text[val.end():]
+    age += 1
+    return text, ((target, arg_idx, depth, age) if age < POS_CALL_MAX_LINES else None)
+
+
+def _apply_pos_call(minus, plus, line):
+    marker = line[:1]
+    if marker == '-':
+        content, minus = _step_pos_call(minus, line[1:])
+        return '-' + content, minus, plus
+    if marker == '+':
+        content, plus = _step_pos_call(plus, line[1:])
+        return '+' + content, minus, plus
+    if marker == ' ' and (minus is not None or plus is not None):
+        if minus == plus:
+            content, state = _step_pos_call(minus, line[1:])
+            return ' ' + content, state, state
+        c1, minus = _step_pos_call(minus, line[1:])
+        c2, plus = _step_pos_call(plus, line[1:])
+        return ' ' + (c1 if c1 != line[1:] else c2), minus, plus
+    if minus == plus:
+        content, state = _step_pos_call(minus, line)
+        return content, state, state
+    c1, minus = _step_pos_call(minus, line)
+    c2, plus = _step_pos_call(plus, line)
+    return (c1 if c1 != line else c2), minus, plus
 
 
 def cli_value(match):
@@ -493,6 +610,7 @@ def redact_xml(lines):
 def redact_patterns(lines):
     in_private_key = False
     pem_source = None
+    pos_minus = pos_plus = None
     for line in lines:
         grep = GREP_PREFIX.match(line)
         if in_private_key and pem_source is not None and (not grep or grep[1] != pem_source):
@@ -532,10 +650,14 @@ def redact_patterns(lines):
             line = BASE64_INPUT.sub(base64_input, line)
         if line.lstrip().startswith(('#', '//')):
             line = COMMENT_SECRET.sub(contextual_value, line)
+        has_pos = '(' in line and _maybe_pos_call(line)
+        if pos_minus is not None or pos_plus is not None or has_pos:
+            line, pos_minus, pos_plus = _apply_pos_call(pos_minus, pos_plus, line)
         if '"' in line or "'" in line or chr(96) in line:
             line = CLI_ARRAY_SECRET.sub(contextual_value, line)
             line = SCRIPT_LITERAL.sub(script_literal, line)
-            line = SCRIPT_POSITIONAL.sub(contextual_value, line)
+            if has_pos:
+                line = SCRIPT_POSITIONAL.sub(positional_value, line)
             if 'value=' in line and '<' in line:
                 line = PROPERTY_VALUE.sub(named_literal, line)
             if '[' in line or '{' in line:
