@@ -13,6 +13,14 @@ class GuardTest(unittest.TestCase):
             env = dict(os.environ, PATH=directory + ':' + os.environ['PATH'],
                        FLEET_MACHINE='mini', FLEET_HEAVY_BYPASS='1')
             for command, code in [
+                ('go test -parallel=1 ./controller', 42),
+                ('go test -parallel 8 ./controller', 64),
+                ('pnpm test -- --runInBand', 64),
+                ('pnpm exec vitest run --maxWorkers 8', 64),
+                ('jest -t=one', 42), ('pnpm -w build', 64),
+                ('pnpm exec vitest run --config vitest.config.ts', 64),
+                ('pnpm exec jest --listTests', 42),
+                ('pnpm e2e single.spec.ts', 42),
                 ('go test ./...', 64), ('go build ./cmd/...', 64),
                 ('go test -parallel=4 ./controller', 64),
                 ('pnpm -r run build', 64), ('pnpm exec vitest run', 64),

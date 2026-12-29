@@ -17,7 +17,7 @@ OPTIONS_WITH_VALUE = {
 }
 
 
-def command_args(args):
+def command_args(args, *, workspace_root=False):
     """Skip options that can precede the command or script name."""
     args = iter(args)
     for arg in args:
@@ -25,6 +25,8 @@ def command_args(args):
             return list(args)
         if arg in QUERY_FLAGS:
             return []
+        if workspace_root and arg == '-w':
+            continue
         if arg in OPTIONS_WITH_VALUE:
             next(args, None)
         elif not arg.startswith('-'):
@@ -56,28 +58,53 @@ def is_heavy(tool, args):
     return tool in {'pnpm', 'yarn'} and command in DIRECT_TOOLS and is_heavy(command, rest)
 
 
+def whole_suite(args):
+    # Option values such as a config path or worker count are not test filters.
+    values = iter(args)
+    for arg in values:
+        flag = arg.split('=', 1)[0]
+        if flag in {'-t', '--testNamePattern', '--testPathPattern', '--testPathPatterns',
+                    '--listTests', '--showConfig', '--findRelatedTests', '--changed',
+                    '--onlyChanged', '--related', '--runTestsByPath', '--selectProjects'}:
+            return False
+        if arg in {'--config', '-c', '--maxWorkers', '-w', '--minWorkers',
+                   '--reporter', '--pool', '--environment', '--root', '--testTimeout'}:
+            next(values, None)
+        elif not arg.startswith('-') and arg != 'run':
+            return False
+    return True
+
+
 def cloud_only(tool, args):
     """Recognize whole-suite and parallel jobs without moving local files."""
     if any(a in {'--help', '-h', '--version'} for a in args):
         return False
     if tool == 'go':
-        return args[:1] in (['test'], ['build']) and (
-            any(a == '...' or a.endswith('/...') for a in args)
-            or any(a.startswith(('-parallel=', '-bench=')) for a in args))
-    cmd = command_args(args)
+        if args[:1] not in (['test'], ['build']):
+            return False
+        for i, arg in enumerate(args):
+            flag, sep, value = arg.partition('=')
+            if flag in {'-parallel', '-p'}:
+                if not sep and i + 1 < len(args):
+                    value = args[i + 1]
+                if value.isdecimal() and int(value) > 1:
+                    return True
+            if arg == '...' or arg.endswith('/...') or flag == '-bench':
+                return True
+        return False
     if tool in {'pnpm', 'npm', 'yarn', 'bun', 'npx'}:
+        cmd = command_args(args, workspace_root=tool == 'pnpm')
         if cmd[:1] in (['exec'], ['dlx'], ['run'], ['x']):
             cmd = command_args(cmd[1:])
         if not cmd:
             return False
-        tool, *rest = cmd
-        if tool in {'build', 'test:all', 'test:ci', 'test:parallel', 'e2e'}:
+        tool, *args = cmd
+        if tool in {'build', 'test:all', 'test:ci', 'test:parallel'}:
             return True
-        if tool == 'test':
-            return not rest or rest == ['--']
-        args = rest
+        if tool in {'test', 'e2e'}:
+            return whole_suite(args)
     if tool in {'vitest', 'jest'}:
-        return not any(not a.startswith('-') and a != 'run' for a in args)
+        return whole_suite(args)
     return tool in {'next', 'vite'} and args[:1] == ['build']
 
 
