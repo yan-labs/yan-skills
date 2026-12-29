@@ -48,6 +48,8 @@ assert.equal(isUrgentSay({ type: 'say', text: '顺便改一下标题' }), false)
 assert.equal(isUrgentSay({ type: 'say', text: '立刻停手', urgent: true }), true);
 assert.equal(isUrgentSay({ type: 'say', text: '[紧急] 改用方案 B' }), true);
 assert.equal(isUrgentSay({ type: 'say', text: '紧急：停止当前部署' }), true);
+assert.equal(isUrgentSay({ type: 'say', text: '本棒 的持久消息。先运行 fleet mailbox ack x 登记收件。\n紧急：停' }), true);
+assert.equal(isUrgentSay({ type: 'say', text: '本棒 的持久消息。先运行 fleet mailbox ack x 登记收件。\n普通\n紧急：引用' }), false);
 assert.equal(parseAgyJsonLine('{"conversation_id":"aaaa-1111","status":"SUCCESS","response":"单对象结果"}')?.sessionId, 'aaaa-1111');
 process.env.FLEET_AGY_MODEL = 'gemini-4-neon-high';
 await runAgy({ prompt:'写 REPORT 文件', cwd:dir, noVoice:true, effort:'xhigh' });

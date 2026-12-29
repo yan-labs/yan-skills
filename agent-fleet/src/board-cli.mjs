@@ -66,14 +66,14 @@ export async function boardCli(command, args) {
     ls: { all: { type: 'boolean' }, disposition: { type: 'string' }, sort: { type: 'string' }, json: { type: 'boolean' } },
     overtime: { json: { type: 'boolean' }, raw: { type: 'boolean' } },
     close: { accepted: { type: 'boolean' }, archived: { type: 'string' }, 'superseded-by': { type: 'string' } },
-    claim: { unknown: { type: 'boolean' }, takeover: { type: 'string' }, reason: { type: 'string' } },
+    claim: { unknown: { type: 'boolean' }, to: { type: 'string' }, takeover: { type: 'string' }, reason: { type: 'string' } },
     wake: { 'dry-run': { type: 'boolean' } },
     heartbeat: { ended: { type: 'boolean' } },
     listening: {},
   };
   const { values: opts, positionals: ids } = parseArgs({ args, options: { ...common, ...extra[command] }, allowPositionals: true });
   if (opts.help) {
-    console.log(`fleet ${command} [--line <业务线>] [--owner <会话>]\nfleet ls [--all] [--disposition <处置状态>] [--sort duration] [--json]\nfleet overtime [--json]\nfleet close <编号> --accepted|--archived <原因>|--superseded-by <编号>\nfleet claim <编号...>|--unknown [--line <业务线>] [--reason <原因>|--takeover <原因>]\nfleet wake [--owner <会话>] [--line <业务线>] [--dry-run]\nfleet heartbeat [--ended]`);
+    console.log(`fleet ${command} [--line <业务线>] [--owner <会话>]\nfleet ls [--all] [--disposition <处置状态>] [--sort duration] [--json]\nfleet overtime [--json]\nfleet close <编号> --accepted|--archived <原因>|--superseded-by <编号>\nfleet claim <编号...>|--unknown [--line <业务线>] [--reason <原因>|--takeover <原因>]\nfleet claim <编号...> --to <新归属> [--reason <原因>]  把自己名下的单转给另一组\nfleet wake [--owner <会话>] [--line <业务线>] [--dry-run]\nfleet heartbeat [--ended]`);
     return;
   }
   if (command === 'overtime') {
@@ -152,6 +152,11 @@ export async function boardCli(command, args) {
     const text = opts.takeover ?? opts.reason;
     reason = text === undefined ? undefined : redactEvidence(text).trim();
     mode = opts.takeover === undefined ? 'claim' : 'takeover';
+    if (opts.to !== undefined) {
+      if (opts.unknown || opts.takeover !== undefined) throw new Error('--to 只用于转出自己名下的单，不能和 --unknown、--takeover 同用。');
+      mode = 'transfer';
+      successor = opts.to;
+    }
     if (mode === 'claim' && selected.some(row => row.claimReason && !['auto', 'unknown'].includes(row.owner))) {
       if (selected.length !== 1) throw new Error('失联派单请按编号逐张认领。');
       mode = 'takeover';

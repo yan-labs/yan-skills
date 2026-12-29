@@ -349,7 +349,15 @@ def board_update(db, actor, tasks, mode, reason=None, successor=None, standby=Fa
         owner = dispatcher_owner(db, key, task['initialOwner'])
         if owner != task['owner'] or db.execute('SELECT 1 FROM dispatch_closed WHERE task=?', (key,)).fetchone():
             raise ValueError(f'{key} 的归属或处置已有变化，刷新总表后处理。')
-        if mode in ('claim', 'takeover'):
+        if mode == 'transfer':
+            # 归属方自己把单交给另一组，不用等失联。
+            if owner != actor:
+                raise ValueError(f'{key} 归 {owner} 处置，当前会话为 {actor}。')
+            if not valid_owner(successor) or successor == owner:
+                raise ValueError('转组须写明另一个有效的归属。')
+            db.execute('INSERT INTO dispatch_owner_changes(task,original,owner,at,reason) VALUES (?,?,?,?,?)',
+                       (key, owner, successor, at, reason or '转组'))
+        elif mode in ('claim', 'takeover'):
             if mode == 'claim' and not (owner == 'unknown' or (owner == 'auto' and task.get('claimReason'))):
                 raise ValueError(f'{key} 当前为 {owner}，未进入待认领。')
             if mode == 'takeover':
