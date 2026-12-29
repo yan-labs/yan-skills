@@ -212,6 +212,17 @@ function hasReportedRemoteCommit(brief, report, grants = null) {
   for (const path of [grants?.repo, ...(Array.isArray(grants?.writes) ? grants.writes : [])]) {
     if (typeof path === 'string' && path.startsWith('/') && !paths.includes(path)) paths.push(path);
   }
+  // 根仓指针可能没变。只追加已检出的子模块，仍须用远端分支核实完整哈希。
+  for (const path of [...paths]) {
+    if (!existsSync(resolve(path, '.gitmodules'))) continue;
+    try {
+      const children = execFileSync('git', ['submodule', '--quiet', 'foreach', 'printf "%s\\0" "$PWD"'],
+        { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      for (const child of children.split('\0')) {
+        if (child && !paths.includes(child)) paths.push(child);
+      }
+    } catch { /* 子模块不可用时仍核对原仓库 */ }
+  }
   for (const path of paths) {
     try {
       execFileSync('git', ['fetch', '--all', '--quiet'], { cwd: path, stdio: 'ignore' });
