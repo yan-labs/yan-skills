@@ -9,7 +9,7 @@ import { readJSON, readYield, resolveYield, writeYield, closeYieldHandoff, local
 import { saveCodexQuota, taskIdentity, queueRecord, setSlotState, acquireSlot, slotRetryDelay } from './queue.mjs';
 // Codex 执行层：管理 app-server 回合、插话、自动续做与 exec 降级。
 import { acceptanceResult } from './verdict.mjs';
-import { remainingWork, readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
+import { continuationChecklist, remainingWork, readContinuationState, continuationProgress, continuationRules, reportContinuation, syncStageProgress, unblockedItems, judgeContinuation, acceptanceContinuation, CONTINUE_ACTION, NO_PROGRESS_STOP, parkWaitReason, observationId, reportBlockers, registeredWorkRoots, itemPermitted } from './code-continue.mjs';
 import { createLiveAuth } from './live-auth.mjs';
 import { judgeTask } from './judge-task.mjs';
 import { loadModelsConfig } from './config.mjs';
@@ -986,7 +986,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
     }
     metadata.continueCount++;
     record();
-    return `做一次收口检查，核对已有验收证据和外部等待回执，补齐报告或登记确有依据的等待。发现缺口就如实写明，保留原授权和拒绝。\n${missing.map(item => `- ${item}`).join('\n')}`;
+    return `做一次收口检查，核对已有验收证据和外部等待回执，补齐报告或登记确有依据的等待。发现缺口就如实写明，保留原授权和拒绝。\n${continuationChecklist(missing)}`;
   };
   let reportRecoveryPrompt = null;
   const recoverEmptyReport = state => {
@@ -1553,7 +1553,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
             continue;
           }
           metadata.continueCount++;
-          nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${missing.map(item => `- ${item}`).join('\n')}\n只做 brief 已授权范围；做完更新报告及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
+          nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${continuationChecklist(missing)}\n只做 brief 已授权范围；做完更新报告及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
           turnUsedTool = false;
           log(`[codex] 续做 ${metadata.continueCount} 次`);
         }
@@ -1831,7 +1831,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         if (!metadata.threadId) { metadata.continueStop = '缺少 threadId，无法续做'; break; }
         metadata.continueCount++;
         session = metadata.threadId;
-        nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${missing.map(item => `- ${item}`).join('\n')}\n只做 brief 已授权范围；做完更新报告及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
+        nextPrompt = `${!turnUsedTool ? "本单是实际执行任务，直接调用工具开工。\n" : ""}继续完成本任务，具体缺项：\n${continuationChecklist(missing)}\n只做 brief 已授权范围；做完更新报告及要求的交付凭据，中途自查不是最终交付。\n${CONTINUE_ACTION}`;
         turnUsedTool = false;
         log(`[codex] 续做 ${metadata.continueCount} 次`);
       } while (true);

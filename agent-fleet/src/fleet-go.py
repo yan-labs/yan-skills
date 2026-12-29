@@ -1114,7 +1114,7 @@ def positive_actions(value):
 def normalize_actions(text):
     # Legacy footer supplied by the dispatcher. Keep explicit per-PR choices intact.
     text = text.replace('每个 PR 单独一行 Gate-Review: 仓#PR 完整头 tier=B must-fix=数字',
-                        '每个 PR 单独一行 Gate-Review: 仓#PR 完整头 tier=<按本单对该仓的要求填写 A 或 B> must-fix=数字')
+                        '每个 PR 单独一行 Gate-Review: 仓#PR 完整头 tier=<按本单逐仓填写 A 或 B，未指定按项目风险分档> must-fix=数字')
 
     def normalize(match):
         actions = parse_actions(match.group(1))
@@ -3769,7 +3769,7 @@ def score(args):
     if args.fault_window:
         return fault_score(list({r['runId']: r for r in rows if r.get('runId')}.values()), args)
     makers = [r for r in rows if r.get('type') != 'review']
-    checkers = [r for r in rows if r.get('type') == 'review']
+    checkers = [dict(r, blockers=review_blockers(r)) for r in rows if r.get('type') == 'review']
     # 复核单 -> 被复核的那次做活 run：同名、更早开始、取最近一次。
     by_name = {}
     for r in sorted(makers, key=lambda r: r.get('startedAt') or ''):
@@ -3811,7 +3811,9 @@ def score(args):
 
 
 STATS_FAILURE_CATS = [
-    ('executor-capability', '能力'),
+    ('executor-capability', '执行或验收异常'),
+    ('no-progress', '续做无进展'),
+    ('refusal', '明确拒绝或入口拦截'),
     ('external-wait', '等外部'),
     ('env-tool', '环境/工具'),
     ('quota', '额度'),
@@ -3861,6 +3863,8 @@ def infer_failure_category(row):
     outcome = row.get('outcome')
     if outcome in ('complete', 'handoff'):
         return None
+    if row.get('failureReason') in ('no-progress', 'refusal'):
+        return row['failureReason']
     explicit = row.get('failureCategory')
     if explicit:
         return explicit
@@ -3877,7 +3881,7 @@ def infer_failure_category(row):
         return 'external-wait'
     if reason == 'brief-unclear':
         return 'brief-unclear'
-    if reason in ('acceptance-gap', 'zero-tool', 'refusal', 'control-token', 'skill-intro', 'max-turns', 'empty-result', 'suspect', 'no-progress'):
+    if reason in ('acceptance-gap', 'zero-tool', 'control-token', 'skill-intro', 'max-turns', 'empty-result', 'suspect'):
         return 'executor-capability'
     if reason == 'stopped':
         return 'stopped'
@@ -3935,6 +3939,8 @@ def failed_delivery(row):
     line = (row.get('conclusionSummary') or '').lstrip('* ')
     if row.get('failureReason') == 'refusal':
         return 'refusal'
+    if row.get('failureReason') == 'zero-tool':
+        return 'zeroTool'
     if row.get('pending') == 'handoff' or line.startswith('巡检换班'):
         return 'handoff'
     if line.startswith('部分完成'):
@@ -4322,7 +4328,11 @@ def stats(args):
     if nonzero_run_fails:
         print('\n做活运行级失败分布（含重跑前失败）：' + '，'.join(nonzero_run_fails))
     if failed_reports:
-        print('失败任务的报告线索（保留执行终态，完成声明待核）：' + json.dumps(failed_reports, ensure_ascii=False))
+        labels = {'partial': '部分完成', 'review': '复核结论', 'handoff': '交接',
+                  'refusal': '拒绝或入口拦截', 'claimedComplete': '自报完成待核',
+                  'zeroTool': '未调工具', 'unconfirmed': '未确认'}
+        print('失败任务的报告线索（保留执行终态）：' + '，'.join(
+            f'{labels[key]} {count}' for key, count in failed_reports.items()))
     if window_reviews:
         verdicts = [sum(1 for r in window_reviews if r.get('reviewVerdict') == v) for v in ('pass', 'fail', 'partial')]
         counted = [r['blockers'] for r in window_reviews if isinstance(r.get('blockers'), (int, float))]

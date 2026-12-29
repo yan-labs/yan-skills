@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { reviewConclusion } from '../src/verdict.mjs';
-import { resolveDetached } from '../src/detach.mjs';
+import { requestStop } from '../src/control.mjs';
 import * as continuation from '../src/code-continue.mjs';
 
 test('count findings across PRs and honor leading totals', () => {
@@ -14,15 +14,19 @@ test('count findings across PRs and honor leading totals', () => {
     assert.equal(reviewConclusion('不可放行。'+line).blockers, n);
   }
 });
-test('task ID selects parked attempt and rejects ambiguous stops', () => {
+test('task ID selects parked attempt and rejects ambiguous stops', async () => {
   const old = process.env.AGENT_FLEET_RUNS_DIR;
   const dir = process.env.AGENT_FLEET_RUNS_DIR = mkdtempSync(join(tmpdir(),'runs-'));
   try {
-    const put = (runId,status) => writeFileSync(join(dir,runId+'.json'),JSON.stringify({runId,status,taskId:'task-42',name:'job'}));
+    const put = (runId,status) => writeFileSync(join(dir,runId+'.json'),JSON.stringify({runId,status,detach:true,taskId:'task-42',name:'job'}));
     put('old','done'); put('now','parked');
-    assert.equal(resolveDetached('task-42'),'now');
+    const guard = rec => rec?.runId;
+    assert.equal(await requestStop('task-42',{guard}),'now');
+    put('example-detach-f0f0f0f0','done');
+    assert.equal(await requestStop('f0f0f0f0',{guard}),'now');
     put('other','waiting');
-    assert.throws(()=>resolveDetached('task-42'));
+    assert.equal(await requestStop('f0f0f0f0',{guard}),'example-detach-f0f0f0f0');
+    await assert.rejects(requestStop('task-42',{guard}),/多个活动/);
   } finally {
     if (old === undefined) delete process.env.AGENT_FLEET_RUNS_DIR;
     else process.env.AGENT_FLEET_RUNS_DIR = old;
@@ -33,6 +37,8 @@ test('app-server RPC budget is two minutes', () => {
   assert.match(readFileSync(new URL('../src/code-runner.mjs',import.meta.url),'utf8'), /method\} timeout.*120000\);/);
 });
 test('partial reports keep actionable work and distinguish missing authority', () => {
+  assert.match(continuation.continuationChecklist(['完成报告中未完成的任务']),/## 未完成/);
+  assert.equal(continuation.continuationChecklist(['补测试']),'- 补测试');
   const state = {conclusion:'部分完成',report:'部分完成。\n- **尚缺。** 未获授权部署'};
   assert.deepEqual(continuation.remainingWork(state,{}).items,['未获授权部署']);
   assert.deepEqual(continuation.reportContinuation(state),[]);
@@ -55,6 +61,7 @@ assert g['review_blockers'](dict(blockers=1576,conclusionSummary='不可放行 #
 assert g['failed_delivery'](dict(conclusionSummary='部分完成。'))=='partial'
 assert g['failed_delivery'](dict(conclusionSummary='部分完成。',failureReason='refusal'))=='refusal'
 assert g['failed_delivery'](dict(pending='handoff'))=='handoff'
+assert g['infer_failure_category'](dict(failureReason='no-progress',failureCategory='executor-capability'))=='no-progress'
 `));
 function redact(input) {
   const r=spawnSync('bin/redact',[],{input,encoding:'utf8',timeout:4000});

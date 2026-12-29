@@ -112,12 +112,13 @@ export function reviewConclusion(report) {
   const line = conclusionLine(report);
   // A PR number precedes the count in “#123 必修 2 项”. Sum per-PR counts
   // only when the report does not already lead with an aggregate.
-  const explicit = /必修(?:项数?|数)?\s*[：:=]?\s*(\d+)/;
-  const first = line.split(/#\d+/)[0];
-  const total = first.match(explicit)?.[1] ?? first.match(/(\d+)\s*(?:项|条|个)?必修/)?.[1];
+  const stated = text => text.match(/必修(?:项数?|数)?\s*[：:=]?\s*(\d+)/)?.[1]
+    ?? text.match(/(\d+)\s*(?:项|条|个)?必修/)?.[1];
+  const total = stated(line.split(/#\d+/, 1)[0]);
   const perPr = [...line.matchAll(/#\d+\s*必修(?:项数?|数)?\s*[：:=]?\s*(\d+)/g)];
-  const count = Number(total ?? (perPr.length ? perPr.reduce((n, m) => n + Number(m[1]), 0)
-    : line.replace(/#\d+/g, '').match(explicit)?.[1] ?? line.replace(/#\d+/g, '').match(/(\d+)\s*(?:项|条|个)?必修/)?.[1] ?? 0));
+  const count = Number(total ?? (perPr.length
+    ? perPr.reduce((n, m) => n + Number(m[1]), 0)
+    : stated(line.replace(/#\d+/g, '')) ?? 0));
   if (/^(?:不可放行|不放行|不可合并|不合并|有必修|存在必修)/.test(line)) {
     return { blockers: Math.max(1, count), verdict: 'fail' };
   }
