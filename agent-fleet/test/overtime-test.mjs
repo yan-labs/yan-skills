@@ -12,7 +12,7 @@ const project = join(home, '.claude/projects/-work');
 const sessions = join(home, '.claude/sessions');
 for (const dir of [runs, project, sessions]) mkdirSync(dir, { recursive: true });
 process.env.AGENT_FLEET_RUNS_DIR = runs;
-const { sessionWork, subagentRows, overtimeLevel } = await import('../src/overtime.mjs');
+const { sessionWork, subagentRows, overtimeLevel, renderOvertime } = await import('../src/overtime.mjs');
 const now = Date.now();
 const iso = minutes => new Date(now - minutes * 60_000).toISOString();
 const min = ms => Math.round(ms / 60_000);
@@ -36,6 +36,11 @@ try {
   assert.equal(min(sessionWork({ startedAt: iso(300), threadId: `${hex.slice(0, 8)}-${hex.slice(8)}-7000-8000-000000000000` }, null, now).workMs), 30);
   assert.deepEqual([44, 45, 59, 60].map(m => overtimeLevel({ workMs: m * 60_000 })), [null, 'wrap-up', 'wrap-up', 'shift']);
   assert.equal(overtimeLevel({ workMs: 70 * 60_000, parked: true }), 'parked');
+
+  const output = [];
+  const log = console.log;
+  try { console.log = line => output.push(line); assert.equal(renderOvertime([{ workMs: 3 * 60_000, parked: true }]), 0); } finally { console.log = log; }
+  assert.match(output[0], /工作满 45 分钟后挂起 0｜运行中共 1，其中挂起 1（时长已扣除挂起）/);
 
   writeFileSync(join(sessions, '1.json'), JSON.stringify({ pid: process.pid, sessionId: 'live', name: '主会话', startedAt: now - 500 * 60_000 }));
   writeFileSync(join(sessions, '2.json'), JSON.stringify({ pid: 99999999, sessionId: 'dead', startedAt: now - 500 * 60_000 }));

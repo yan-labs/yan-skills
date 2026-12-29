@@ -135,7 +135,7 @@ export function renderOvertime(rows, asJson = false) {
   const count = level => hits.filter(row => row.level === level).length;
   if (asJson) console.log(JSON.stringify(hits, null, 2));
   else {
-    console.log(`超时检查｜必须换班（满 60 分钟）${count('shift')}｜提醒收口（满 45 分钟）${count('wrap-up')}｜挂起中 ${count('parked')}｜运行中共 ${rows.length}`);
+    console.log(`超时检查｜必须换班（满 60 分钟）${count('shift')}｜提醒收口（满 45 分钟）${count('wrap-up')}｜工作满 45 分钟后挂起 ${count('parked')}｜运行中共 ${rows.length}，其中挂起 ${rows.filter(row => row.parked).length}（时长已扣除挂起）`);
     if (hits.length) console.log('处理\t类型\t机器\t名称\t编号\t所属会话\t本次已跑\t总时长\t最后活动');
     for (const row of hits) console.log([labels[row.level], row.kind === 'fleet' ? 'fleet 单' : '会话内子代理', row.machine === 'mini' ? 'Mini' : '本机',
       row.name, row.id, row.sessionName ? `${row.sessionName}（${row.session}）` : row.session, minutes(row.workMs), minutes(row.totalMs),
