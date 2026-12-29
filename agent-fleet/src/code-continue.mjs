@@ -11,7 +11,7 @@ export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』
 export const CONTINUE_ACTION = '当前会话已提供执行工具。直接调用工具运行 brief 授权范围内的下一条命令，不要只回复文字结束回合；若需等待已启动的后台作业，使用 fleet park --until job:<id> 登记等待；不扩大授权。';
 export function continuationChecklist(missing) {
   return missing.map(item => item === '完成报告中未完成的任务'
-    ? '- 逐项核对未完成工作，继续本单可做的部分。把剩余项逐行写在「## 未完成」下，缺授权或等派单方的逐条注明原因。'
+    ? '- 在本单授权范围内完成报告中未完成的任务。把剩余项逐行写在「## 未完成」下，缺授权或等派单方的逐条注明原因。'
     : `- ${item}`).join('\n');
 }
 
