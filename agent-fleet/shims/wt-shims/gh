@@ -76,6 +76,46 @@ find_real() {
   find_system_real "$1"
 }
 REAL="$(find_real gh)" || { echo "gh: command not found" >&2; exit 127; }
+run_pr_test_gate() {
+  [ "${_WT_PR_GATE_DONE:-0}" != "1" ] || return 0
+  gate_file="$HOME/.agent-fleet/runtime/current/agent-fleet/src/pr_test_gate.py"
+  [ -f "$gate_file" ] || return 0
+  /usr/bin/python3 -B "$gate_file" "$REAL" "$@"
+  gate_rc=$?
+  case "$gate_rc" in
+    64) exit 64 ;;
+    0) ;;
+    *) printf '%s\n' "gh: 测试门禁异常(rc=$gate_rc)，跳过测试门禁放行。" >&2 ;;
+  esac
+}
+case "${1-}:${2-}" in
+  pr:create|pr:new|pr:ready) run_pr_test_gate "$@" ;;
+  -?*:*|pr:-?*)
+    # Keep handling flags before or between command words.
+    if [ "$#" -gt 2 ]; then
+      gate_command=
+      gate_skip=0
+      for arg in "$@"; do
+        if [ "$gate_skip" -eq 1 ]; then
+          gate_skip=0
+          continue
+        fi
+        case "$arg" in
+          --|-h|--help) break ;;
+          -R|--repo) gate_skip=1; continue ;;
+          -*) continue ;;
+        esac
+        if [ "$gate_command" = pr ]; then
+          case "$arg" in
+            create|new|ready) run_pr_test_gate "$@" ;;
+          esac
+          break
+        fi
+        [ "$arg" = pr ] || break
+        gate_command=pr
+      done
+    fi ;;
+esac
 if [ "${WT_GUARD_BYPASS:-0}" != "1" ] && [ "${1:-}" = "pr" ] && { [ "${2:-}" = "merge" ] || [ "${2:-}" = "close" ]; }; then
   META="$(WT_GUARD_BYPASS=1 WT_SHIM_REENTER_GH=1 /usr/bin/python3 -B /Users/yan/bin/wt-guard.py pre-pr-close -- "$@" 2>/dev/null || true)"
   WT_SHIM_REENTER_GH=1 "$REAL" "$@"
