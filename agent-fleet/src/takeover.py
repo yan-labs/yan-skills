@@ -42,7 +42,8 @@ BRIEF = """# 目标
 # 边界
 - 只做用户批过的和能改回来的。没批过又改不回来的（新花钱、永久删除、对外发言、付款和密码）留给用户，写进总目录。
 - 没批过的正式发版不开新的；已经在发的盯到安全停点。
-- 收到「主对话回来了」就停下新动作，写完总目录和分页，列出自己派的单，然后结束。
+- 别组的单要等原归属失联满 40 分钟才能 `fleet claim --takeover`；之前照样答提问、验收，把待结的编号写进分页。
+- 收到「主对话回来了」就停下新动作，把自己派的单用 `fleet claim <编号> --to <组归属>` 转给对应的组，写完总目录和分页，然后结束。
 
 # 怎样算过
 主对话只看总目录就能接着干：没有没人管的单、没有重复派的单、没有漏答的急事。
@@ -119,7 +120,8 @@ def check(config, state, seen, now, call=fleet):
     acting = next((r for r in rows if r['name'] == state.get('run') and r['executionStatus'] in LIVE), None)
     if action == 'return':
         if acting:
-            call('fleet', 'say', run_id(acting), '主对话回来了。停下新动作，更新总目录和分页，列出你派的单，然后结束。')
+            # 「紧急：」开头才会打断 AGY 当前回合，否则要等它整轮做完才看到。
+            call('fleet', 'say', run_id(acting), '紧急：主对话回来了。停下新动作，更新总目录和分页，列出你派的单，然后结束。')
         return {**state, 'returned': now}
     state = {**state, 'nextCheck': now + RETRY_MS}
     if acting:

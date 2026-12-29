@@ -196,4 +196,12 @@ test('batch-asks holds ordinary asks and returns urgent or release asks at once'
   assert.deepEqual(wait().sort(), [ordinary.id, urgent.id].sort());
   const release = signal('web-prod');
   assert.deepEqual(wait(), [release.id]);
+  const claim = owner => spawnSync(process.execPath, ['bin/agent-fleet.mjs', 'claim', 'coder', '--to', 'group-ops'],
+    { env: { ...env, FLEET_OWNER: owner }, encoding: 'utf8', timeout: 15000 });
+  assert.notEqual(claim('stranger').status, 0);
+  const moved = claim('group-ui');
+  assert.equal(moved.status, 0, moved.stderr);
+  const names = owner => JSON.parse(fleet('ls', '--json', '--owner', owner)).map(row => row.name);
+  assert.deepEqual(names('group-ops'), ['coder']);
+  assert.ok(!names('group-ui').includes('coder'));
 });

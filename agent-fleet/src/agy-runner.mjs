@@ -179,7 +179,8 @@ export function agyTimeout(opts = {}) {
 export function isUrgentSay(entry) {
   if (!entry || entry.type !== 'say') return false;
   if (entry.urgent === true || entry.priority === 'urgent') return true;
-  return /^\[?(?:紧急|URGENT)\]?[：:\s]/i.test(String(entry.text || '').trim());
+  // 收件箱会在原文前加一行「持久消息」登记说明，越过它再看开头。
+  return /^(?:(?:本棒|旧棒 \S+) 的持久消息。[^\n]*\n)?\[?(?:紧急|URGENT)\]?[：:\s]/i.test(String(entry.text || '').trim());
 }
 
 /** 解析 agy stream-json / json 行；非结构化行返回 null。 */

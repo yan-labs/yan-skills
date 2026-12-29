@@ -76,6 +76,7 @@ class Takeover(unittest.TestCase):
         self.rows.append(dict(name='demo-acting-1', runId='a1', owner='auto', executionStatus='parked'))
         state = self.check(state, NOW - M)
         self.assertEqual([c[:3] for c in self.calls if c[1] == 'say'], [('fleet', 'say', 'a1')])
+        self.assertTrue(next(c for c in self.calls if c[1] == 'say')[3].startswith('紧急：'))
         self.check(state, NOW)
         self.assertEqual(self.calls, [])
 
