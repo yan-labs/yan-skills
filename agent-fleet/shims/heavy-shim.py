@@ -56,6 +56,31 @@ def is_heavy(tool, args):
     return tool in {'pnpm', 'yarn'} and command in DIRECT_TOOLS and is_heavy(command, rest)
 
 
+def cloud_only(tool, args):
+    """Recognize whole-suite and parallel jobs without moving local files."""
+    if any(a in {'--help', '-h', '--version'} for a in args):
+        return False
+    if tool == 'go':
+        return args[:1] in (['test'], ['build']) and (
+            any(a == '...' or a.endswith('/...') for a in args)
+            or any(a.startswith(('-parallel=', '-bench=')) for a in args))
+    cmd = command_args(args)
+    if tool in {'pnpm', 'npm', 'yarn', 'bun', 'npx'}:
+        if cmd[:1] in (['exec'], ['dlx'], ['run'], ['x']):
+            cmd = command_args(cmd[1:])
+        if not cmd:
+            return False
+        tool, *rest = cmd
+        if tool in {'build', 'test:all', 'test:ci', 'test:parallel', 'e2e'}:
+            return True
+        if tool == 'test':
+            return not rest or rest == ['--']
+        args = rest
+    if tool in {'vitest', 'jest'}:
+        return not any(not a.startswith('-') and a != 'run' for a in args)
+    return tool in {'next', 'vite'} and args[:1] == ['build']
+
+
 def lease_active():
     try:
         pid = int(os.environ.get('FLEET_HEAVY_LEASE_PID', '0'))
@@ -81,6 +106,12 @@ def main():
         return 127
 
     args = sys.argv[1:]
+    if cloud_only(tool, args):
+        sys.path.insert(0, str(shim.parent.parent / 'src'))
+        import mini
+        if mini.on_mini():
+            print('Mini 禁跑全量构建、全量或并发测试，请在 kgcp 或 kgcp --w2 用 ~/bin/heavy 排队。', file=sys.stderr)
+            return 64
     if os.environ.get('FLEET_HEAVY_BYPASS') != '1' and not lease_active() and is_heavy(tool, args):
         fleet = str(shim.parent.parent / 'bin' / 'fleet')
         os.execv(fleet, [fleet, 'heavy', '--', executable, *args])
