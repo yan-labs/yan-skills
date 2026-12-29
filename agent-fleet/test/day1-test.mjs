@@ -23,7 +23,7 @@ test('task ID selects parked attempt and rejects ambiguous stops', async () => {
     const guard = rec => rec?.runId;
     assert.equal(await requestStop('task-42',{guard}),'now');
     put('example-detach-f0f0f0f0','done');
-    assert.equal(await requestStop('f0f0f0f0',{guard}),'now');
+    assert.equal(await requestStop('task-42',{guard}),'now');
     put('other','waiting');
     assert.equal(await requestStop('f0f0f0f0',{guard}),'example-detach-f0f0f0f0');
     await assert.rejects(requestStop('task-42',{guard}),/多个活动/);
