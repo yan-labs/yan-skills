@@ -502,6 +502,24 @@ def main(args):
             and watches_workflow(args)):
         print("gh: 请改用 gh-pr-wait <PR 链接> 或 gh event listen。", file=sys.stderr)
         return 64
+    if not probe and len(args) >= 2:
+        first, second = args[0], args[1]
+        gate_verbs = ("create", "new", "ready")
+        if ((first == "pr" and second in gate_verbs)
+                or ((first.startswith("-") or (first == "pr" and second.startswith("-")))
+                    and "pr" in args and any(verb in args for verb in gate_verbs))):
+            # gh also accepts flags before or between the command words.
+            try:
+                from pr_test_gate import pr_test_gate
+            except ModuleNotFoundError as error:
+                if error.name != "pr_test_gate":
+                    raise
+            else:
+                gate_rc = pr_test_gate(gh, args)
+                if gate_rc == 64:
+                    return 64
+                if gate_rc == 0:
+                    os.environ["_WT_PR_GATE_DONE"] = "1"
     read = describe(args, host)
     if not probe and (disabled or read.bucket is None):
         os.execv(gh, [gh, *args])

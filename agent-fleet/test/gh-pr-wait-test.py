@@ -234,10 +234,16 @@ class ShimTests(unittest.TestCase):
             (package / "src").mkdir()
             shutil.copy2(FLEET / "bin/gh-pr-wait", package / "bin/gh-pr-wait")
             shutil.copy2(FLEET / "src/github-guard.py", package / "src/github-guard.py")
+            shutil.copy2(FLEET / "src/pr_test_gate.py", package / "src/pr_test_gate.py")
+            fake_bin = home / "fake-bin"
+            fake_bin.mkdir()
+            fake_gh = fake_bin / "gh"
+            fake_gh.write_text("#!/bin/sh\nexit 73\n")
+            fake_gh.chmod(0o755)
             (package.parent / ".fleet-release").write_text(commit)
             current_gh = runtime / "current/agent-fleet/shims/github/gh"
             guarded_env = {**env, "PATH": os.pathsep.join((str(current_gh.parent), str(shim.parent),
-                                                          os.environ["PATH"])),
+                                                          str(fake_bin), os.environ["PATH"])),
                            "FLEET_GITHUB_GUARD": "1", "FLEET_GITHUB_WATCH_BYPASS": "0"}
             args = ["-R", "org/repo", "run", "watch", "--help"]
             self.assertEqual(subprocess.run([current_gh, *args], env=guarded_env).returncode, 37)
@@ -249,6 +255,12 @@ class ShimTests(unittest.TestCase):
                 result = subprocess.run([executable, *args], env=guarded_env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 64, result.stderr)
                 self.assertIn("gh-pr-wait", result.stderr)
+            gate_args = ["pr", "create", "-R", "next-space/fe-api", "-B", "master", "-b", ""]
+            for executable in ("gh", shim):
+                result = subprocess.run([executable, *gate_args], env=guarded_env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn("测试 PR", result.stderr)
             self.assertTrue((home / "bin/gh-pr-wait").is_file())
             result = subprocess.run([install], env=guarded_env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -259,6 +271,8 @@ class ShimTests(unittest.TestCase):
             self.assertEqual(subprocess.run([current_gh, *args], env=guarded_env).returncode, 37)
             self.assertEqual(subprocess.run([shim, *args], env=guarded_env).returncode, 38)
             self.assertFalse((home / "bin/gh-pr-wait").exists())
+            restored_gate = runtime / "current/agent-fleet/src/pr_test_gate.py"
+            self.assertFalse(restored_gate.exists())
 
 
 if __name__ == "__main__":
