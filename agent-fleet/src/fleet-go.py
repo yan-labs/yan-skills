@@ -5160,14 +5160,24 @@ def new(args, prepare=False):
         dispatch_gate(args, 'lint', lambda: launch(meta), category='preflight')
 
 
-def report_ask_status(line):
+def report_ask_status(line, timeout=15):
     label = f'业务线 {line}' if line else '全部业务线'
     command = [str(Path(__file__).resolve().parents[1] / 'bin/fleet'), 'asks', '--pending', '--json']
     if line:
         command.extend(['--line', line])
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=15, check=True)
-        rows = [row for row in json.loads(result.stdout) if row['status'] != 'awaiting-resume']
+        # 连不上 Mini 时整组结束，否则 ssh 子进程占着管道，超时也返回不了。
+        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+        try:
+            stdout, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try: os.killpg(proc.pid, 9)
+            except ProcessLookupError: pass
+            proc.stdout.close(); proc.wait()
+            raise
+        if proc.returncode:
+            raise ValueError('查询失败')
+        rows = [row for row in json.loads(stdout) if row['status'] != 'awaiting-resume']
         age = max((row['ageMs'] for row in rows), default=0)
         minutes = int(age // 60000)
         elapsed = f'{minutes // 60}h{minutes % 60:02d}m' if minutes >= 60 else f'{minutes}m'
@@ -5835,8 +5845,9 @@ def main():
     elif args.action == 'stats':
         stats(args)
     else:
-        report_ask_status(args.line)
-        rows = running(False, status_timeout=float(os.environ.get('FLEET_MINI_STATUS_TIMEOUT', '10')), recent_seconds=None if args.all else 3600)
+        limit = float(os.environ.get('FLEET_MINI_STATUS_TIMEOUT', '10'))
+        report_ask_status(args.line, limit)
+        rows = running(False, status_timeout=limit, recent_seconds=None if args.all else 3600)
         # fleet status 只返回最近 24 小时；补入本地已结束的历史记录。
         folder = Path(os.environ.get('AGENT_FLEET_RUNS_DIR', Path.home() / '.agent-fleet/runs'))
         known = {r['runId'] for r in rows}
