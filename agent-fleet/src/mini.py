@@ -191,15 +191,8 @@ def invalidate_ssh_mux():
         pass
 
 
-def call(script, payload, timeout=30, kill_group=False):
-    data = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()
-    cmd = 'python3 -c ' + shlex.quote(script) + ' ' + shlex.quote(data)
-    argv = _ssh_mux_cmd(cmd) or [MM, cmd]
-    if not kill_group:
-        res = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-        if res.returncode == 255 and argv[0] == 'ssh':
-            invalidate_ssh_mux()
-        return res
+def run_group(argv, timeout):
+    """超时就整组结束：只杀直接子进程的话，ssh 还占着管道，返回不了。"""
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
@@ -210,9 +203,16 @@ def call(script, payload, timeout=30, kill_group=False):
         proc.stderr.close()
         proc.wait()
         raise
-    if proc.returncode == 255 and argv[0] == 'ssh':
-        invalidate_ssh_mux()
     return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+def call(script, payload, timeout=30, kill_group=False):
+    data = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode()).decode()
+    cmd = 'python3 -c ' + shlex.quote(script) + ' ' + shlex.quote(data)
+    argv = _ssh_mux_cmd(cmd) or [MM, cmd]
+    res = run_group(argv, timeout) if kill_group else subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    if res.returncode == 255 and argv[0] == 'ssh':
+        invalidate_ssh_mux()
+    return res
 
 def records():
     if not STORE.exists(): return []

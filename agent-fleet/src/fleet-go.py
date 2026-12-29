@@ -5166,18 +5166,9 @@ def report_ask_status(line, timeout=15):
     if line:
         command.extend(['--line', line])
     try:
-        # 连不上 Mini 时整组结束，否则 ssh 子进程占着管道，超时也返回不了。
-        proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
-        try:
-            stdout, _ = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            try: os.killpg(proc.pid, 9)
-            except ProcessLookupError: pass
-            proc.stdout.close(); proc.wait()
-            raise
-        if proc.returncode:
-            raise ValueError('查询失败')
-        rows = [row for row in json.loads(stdout) if row['status'] != 'awaiting-resume']
+        result = mini.run_group(command, timeout)
+        result.check_returncode()
+        rows = [row for row in json.loads(result.stdout) if row['status'] != 'awaiting-resume']
         age = max((row['ageMs'] for row in rows), default=0)
         minutes = int(age // 60000)
         elapsed = f'{minutes // 60}h{minutes % 60:02d}m' if minutes >= 60 else f'{minutes}m'
