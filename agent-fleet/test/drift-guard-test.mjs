@@ -43,5 +43,12 @@ try {
   ].map(x=>JSON.stringify(x)).join('\n'));
   const handoff=execFileSync(process.execPath,[new URL('../bin/fleet-handoff-check.mjs',import.meta.url).pathname,transcript,anchor],{encoding:'utf8'});
   assert.match(handoff,/用户原话 2 条；派单名 2 个/); assert.match(handoff,/5｜原话未逐字命中/); assert.match(handoff,/unseen/); assert.doesNotMatch(handoff,/not user|skill/);
+  mkdirSync(join(root,'groups'));
+  const page=join(root,'groups','ui.md'), org=join(root,'org.md');
+  const size=(...files)=>{ try { return [0,execFileSync(process.execPath,[new URL('../bin/fleet-handoff-check.mjs',import.meta.url).pathname,'--size',...files],{encoding:'utf8'})]; } catch(e) { return [e.status,e.stdout]; } };
+  writeFileSync(page,'字'.repeat(1500)+'\n'); writeFileSync(org,'字'.repeat(3000));
+  assert.equal(size(page,org)[0],0);
+  writeFileSync(page,'字'.repeat(1501));
+  assert.equal(size(page,org)[0],1); assert.match(size(page,org)[1],/超限｜1501\/1500/);
   console.log('drift guard fixture PASS');
 } finally { rmSync(root,{recursive:true,force:true}); }

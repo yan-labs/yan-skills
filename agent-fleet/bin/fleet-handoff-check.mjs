@@ -1,6 +1,19 @@
 #!/usr/bin/env node
 // Local transcript only. Report candidate gaps, never claim semantic equivalence.
 import { readFileSync } from 'node:fs';
+if (process.argv[2] === '--size') {
+  // 上限见 skill/references/managers.md「交班文件就是组织目录」。
+  const files = process.argv.slice(3);
+  if (!files.length) { console.error('用法: fleet-handoff-check.mjs --size <文件...>'); process.exit(2); }
+  let over = false;
+  for (const file of files) {
+    const limit = /(?:^|\/)groups\/[^/]+$/.test(file) ? 1500 : 3000;
+    const count = [...readFileSync(file, 'utf8').trim()].length;
+    if (count > limit) over = true;
+    console.log(`${count > limit ? '超限' : '合格'}｜${count}/${limit} 字｜${file}`);
+  }
+  process.exit(over ? 1 : 0);
+}
 const [path, anchorPath, mode] = process.argv.slice(2);
 if (!path || !anchorPath) { console.error('用法: fleet-handoff-check.mjs <会话.jsonl> <线状态文件>'); process.exit(2); }
 const anchor = readFileSync(anchorPath,'utf8').split(/^## 方向锚[^\n]*\n/m)[1]?.split(/^## |^> /m)[0];
