@@ -21,7 +21,7 @@ allowed-tools: Bash(fleet-go context*)
 
 **派之后**
 4. **监听必须挂上**（设了主管就由主管挂）：单张 `fleet-go new` 用 `run_in_background:true` 跑（不加 `--no-wait`，不用 `&`、`nohup`），它自己就是监听；批量或 `--no-wait` 在同一回合挂 `fleet wait`。每次监听返回，处理完再重挂。不挂就收不到追问和交单。
-5. **有在途单就挂定时巡检**（主对话 30 分钟；没有主管、自己管单的 15 分钟）：先查白等和重排，再查后台、对话、授权卡点。见 [巡检与监听](references/patrol-and-watch.md)。
+5. **有在途单就挂定时巡检**（主对话 30 分钟；没有主管、自己管单的 15 分钟）：先查白等和重排，再查后台、对话、授权卡点，见 [巡检与监听](references/patrol-and-watch.md)。30 分钟那轮必须带上 [Gemini 监督方案](references/supervisor.md)，并按方案推进〔用户定〕。
 6. **执行者和主管每个会话最多干 1 小时**（主对话不设任期）：45 分钟收口，60 分钟换新会话（`relaunch --new-session` 或 `new --rework-of`，不用 `resume` 接着聊）。换人、重派、返修前先 `fleet ls` 确认旧会话已停，没停先 `fleet stop <runId>`：交了报告的也可能还在续写，两个会话会改到同一份代码。会话越长越贵、越容易跑偏。
 
 **收单和汇报**

@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""给总指挥派一张 Gemini 监督单，正文取自 skill/references/supervisor.md。"""
+import argparse, collections, datetime as dt, json, re, shlex, subprocess, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+KINDS = (("主管中间等待（没有新结果）", "waiting on its own background"), ("状态变化（没有新结果）", "is working again"),
+         ("后台完成通知", "<task-notification>"), ("主管或别的会话来信", "<agent-message"), ("定时巡检", "分钟巡检】"))
+
+
+def kind(text):
+    return next((name for name, mark in KINDS if mark in text), "用户说话")
+
+
+def wakes(path, now, minutes=30):
+    """数对话记录里最近 minutes 分钟的来信，按来源分类。"""
+    count = collections.Counter()
+    for line in Path(path).open(encoding="utf-8"):
+        try:
+            row = json.loads(line)
+            at = dt.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or not 0 <= (now - at).total_seconds() <= minutes * 60:
+            continue
+        body = (row.get("message") or {}).get("content", "")
+        if not isinstance(body, str):
+            body = " ".join(x.get("text", "") for x in body if x.get("type") == "text")
+        if body.strip():
+            count[kind(body)] += 1
+    return count
+
+
+def body(doc, owner, project, by, count):
+    text = doc.split("## 监督单正文\n", 1)[1].strip().replace("### ", "## ")
+    seen = "、".join(f"{k} {v} 次" for k, v in count.most_common()) if count is not None else "未知（没找到对话记录）"
+    return (f"{text}\n\n## 本轮情况\n- 项目目录：`{project}`；总指挥归属：`{owner}`。\n- 全部做完的期限：{by}。\n"
+            f"- 主对话最近 30 分钟被叫醒：{seen}。\n")
+
+
+def newest_transcript(cwd):
+    folder = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    files = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    return files[-1] if files else None
+
+
+def on_mini(command):
+    if Path("/Users/yan/PROJECT").is_dir():
+        return subprocess.run(["bash", "-lc", command], capture_output=True, text=True)
+    return subprocess.run(["ssh", "-o", "ConnectTimeout=15", "mac-mini", command], capture_output=True, text=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--owner", required=True)
+    p.add_argument("--project", required=True, help="Mini 上的项目目录")
+    p.add_argument("--by", required=True, help="全部做完的期限，如 05:40")
+    p.add_argument("--transcript", help="主对话记录；省略时取当前目录最新的一份")
+    p.add_argument("--dry-run", action="store_true", help="只打印正文")
+    a = p.parse_args()
+    now = dt.datetime.now(dt.timezone.utc)
+    log = a.transcript or newest_transcript(Path.cwd())
+    text = body((HERE / "skill/references/supervisor.md").read_text(encoding="utf-8"), a.owner, a.project, a.by,
+                wakes(log, now) if log else None)
+    if a.dry_run:
+        print(text)
+        return 0
+    path = "export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH=$HOME/bin:$HOME/.local/bin:/opt/homebrew/bin:$PATH; "
+    prefix = f"{a.owner}-supervise-"
+    listed = on_mini(path + "fleet ls --owner " + shlex.quote(a.owner))
+    if listed.returncode:
+        print("查在途单失败，没有派：" + listed.stderr[-300:], file=sys.stderr)
+        return listed.returncode
+    busy = [r for r in listed.stdout.splitlines() if prefix in r and re.search(r"\t(running|queued|parked)\t", r)]
+    if busy:
+        print("上一张监督单还没交，这轮不重复派：" + busy[0].split("\t")[1])
+        return 0
+    stamp = dt.datetime.now().strftime("%m%d-%H%M")
+    name, q = prefix + stamp, shlex.quote
+    report = f"$HOME/.agent-fleet/reports/{dt.date.today()}/{name}.md"
+    here = "SUPERVISE_BODY_END"
+    command = (path + f"cd {a.project if a.project.startswith('~') else q(a.project)} && f=$(mktemp) && cat > $f <<'{here}'\n{text}\n{here}\n"
+               f"FLEET_OWNER={q(a.owner)} FLEET_LINE=supervise fleet-go new {q(name)} --to gemini --model apily-neon --xhigh --auth review "
+               f"--action 只读 --goal '监督全部在途任务并给出提速方案' --body $f --report {report} --no-wait; s=$?; rm -f $f; exit $s")
+    done = on_mini(command)
+    print((done.stdout + done.stderr)[-1200:])
+    if done.returncode == 0:
+        print("报告：" + report.replace("$HOME", "~"))
+    return done.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())
