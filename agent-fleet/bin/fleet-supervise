@@ -21,12 +21,13 @@ def wakes(path, now, minutes=30):
             at = dt.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-        if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain") or not 0 <= (now - at).total_seconds() <= minutes * 60:
+        if row.get("type") != "user" or row.get("isSidechain") or not 0 <= (now - at).total_seconds() <= minutes * 60:
             continue
         body = (row.get("message") or {}).get("content", "")
         if not isinstance(body, str):
             body = " ".join(x.get("text", "") for x in body if x.get("type") == "text")
-        if body.strip():
+        # 系统提示也带 isMeta，只有别的会话来信要数
+        if body.strip() and (not row.get("isMeta") or "<agent-message" in body):
             count[kind(body)] += 1
     return count
 

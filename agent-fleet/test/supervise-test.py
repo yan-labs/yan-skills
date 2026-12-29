@@ -12,7 +12,7 @@ class Supervise(unittest.TestCase):
         now = dt.datetime(2026, 1, 1, 12, tzinfo=dt.timezone.utc)
         row = lambda text, minutes, **kw: json.dumps({"type": "user", "timestamp": (now - dt.timedelta(minutes=minutes)).isoformat(), "message": {"content": text}, **kw})
         rows = [row("你好", 1), row("<task-notification> x is waiting on its own background work", 2), row("<task-notification> done", 3),
-                row('<agent-message from="a">', 4), row("【30 分钟巡检】", 5), row("太早", 31), row("系统", 1, isMeta=True), "坏行"]
+                row('<agent-message from="a">', 4, isMeta=True), row("【30 分钟巡检】", 5), row("太早", 31), row("系统", 1, isMeta=True), "坏行"]
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
             f.write("\n".join(rows)); f.flush()
             got = mod.wakes(f.name, now)
