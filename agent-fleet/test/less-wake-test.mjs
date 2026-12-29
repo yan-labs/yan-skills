@@ -126,6 +126,15 @@ assert scan(121000, burst, True) == burst
 assert scan(121000, burst) == burst
 assert scan(242000, burst) == []
 assert scan(242001, ['isolated']) == ['isolated']
+# Managers batch ordinary asks; urgent ones still wake them at once.
+def manager(at, events, urgent=()):
+    cursor.__globals__['millis'] = lambda: at
+    return cursor(db, 'manager', 0, events, interval=600000, urgent=urgent, batchAsks=True)
+assert manager(1000, ['ask:r:1']) == ['ask:r:1']
+assert manager(2000, ['ask:r:2']) == []
+assert manager(3000, ['ask:r:2', 'ask:r:3'], ['ask:r:3']) == ['ask:r:2', 'ask:r:3']
+assert manager(4000, ['ask:r:4']) == []
+assert manager(603000, ['ask:r:4']) == ['ask:r:4']
 # One listener can finish both scans before its peer reads the board.
 events = ['terminal:r', 'ask:r:q']
 before = cursor(db, 'pair', 0, attach=True)
@@ -163,4 +172,28 @@ process.stdin.on('end', () => {
     assert.equal(brief.verdict, 'ok');
     assert.deepEqual(brief.remainingItems, count ? undefined : [todo]);
   }
+});
+
+test('batch-asks holds ordinary asks and returns urgent or release asks at once', () => {
+  const env = { ...executorEnv(), FLEET_OWNER: 'group-ui' };
+  const start = name => writeFileSync(join(root, name + '.json'), JSON.stringify({ detach: true, runId: name, name, taskId: name,
+    dispatchOwner: 'group-ui', status: 'running', model: 'codex', pid: process.pid, startedAt: new Date().toISOString() }));
+  const signal = (run, ...extra) => JSON.parse(fleet('signal', '--run', run, '--kind', 'challenge', ...extra, '换个做法'));
+  const wait = () => {
+    const result = spawnSync(process.execPath, ['bin/agent-fleet.mjs', 'wait', '--owner', 'group-ui', '--follow', '--batch-asks', '--local', '--timeout', '1'],
+      { env, encoding: 'utf8', timeout: 15000 });
+    const event = JSON.parse(result.stdout);
+    assert.match(event.rehang, /--batch-asks/);
+    return event.events.flatMap(item => (item.signals || []).map(ask => ask.id));
+  };
+  start('coder'); start('web-prod');
+  const first = signal('coder');
+  assert.deepEqual(wait(), [first.id]);
+  const ordinary = signal('coder');
+  assert.deepEqual(wait(), []);
+  const urgent = signal('coder', '--urgent');
+  assert.equal(urgent.urgent, true);
+  assert.deepEqual(wait().sort(), [ordinary.id, urgent.id].sort());
+  const release = signal('web-prod');
+  assert.deepEqual(wait(), [release.id]);
 });

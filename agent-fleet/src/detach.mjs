@@ -998,7 +998,7 @@ function createFileWakeSet() {
 // The directory watch catches asks and runs created after attachment. Scan
 // again on a timer for filesystems that coalesce events or drop the watch.
 const DEFAULT_WAIT_INTERVAL = 600000;
-export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_WAIT_INTERVAL, local = false, quiet = false }) {
+export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_WAIT_INTERVAL, batchAsks = false, local = false, quiet = false }) {
   const root = runsDir();
   mkdirSync(root, { recursive: true });
   const wakeSet = createFileWakeSet();
@@ -1006,7 +1006,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
   const deadline = timeout === undefined ? Infinity : started + timeout;
   const scope = line ? `--line ${line}` : `--owner ${owner} --follow`;
   const cursorScope = JSON.stringify([taskOwner(), scope]);
-  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}${interval === DEFAULT_WAIT_INTERVAL ? '' : ' --interval ' + interval + 'ms'}`;
+  const rehang = `fleet wait ${scope}${local ? ' --local' : ''}${interval === DEFAULT_WAIT_INTERVAL ? '' : ' --interval ' + interval + 'ms'}${batchAsks ? ' --batch-asks' : ''}`;
   const waiter = taskOwner();
   const delegated = process.env.FLEET_WAIT_PROBE === '1';
   const listener = owner && owner === waiter ? Number(process.env.FLEET_WAIT_LEASE) || process.pid : null;
@@ -1065,9 +1065,11 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       if (candidates.size) {
         const urgent = [];
         for (const [key, item] of candidates) {
-          if (item.event === 'terminal' && (item.status !== 'done' || /prod|deploy|rollback/i.test(item.name))) urgent.push(key);
+          const release = /prod|deploy|rollback/i.test(item.name);
+          if (item.event === 'terminal' ? item.status !== 'done' || release
+            : item.signals && (release || item.signals.some(signal => signal.urgent))) urgent.push(key);
         }
-        const result = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, urgent,
+        const result = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, urgent, batchAsks,
           events: [...candidates.keys()], preview: true, seenThrough });
         // At probe expiry the coordinator can flush this side with a wake on the other machine.
         const held = delegated && result.waitMs && expired;

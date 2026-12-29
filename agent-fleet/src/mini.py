@@ -1464,6 +1464,7 @@ def wait_board_pair(root, options):
     rehang = shlex.join(['fleet', 'wait', '--owner', owner, '--follow'] if owner else ['fleet', 'wait', '--line', line or 'unknown'])
     if option_value(options, '--interval') is not None:
         rehang += ' --interval ' + shlex.quote(option_value(options, '--interval'))
+    if '--batch-asks' in options: rehang += ' --batch-asks'
     anchor = option_value(options, '--anchor') or os.getenv('FLEET_ANCHOR')
     if anchor: rehang += ' --anchor ' + shlex.quote(anchor)
     lease = dict(owner=owner, pid=int.from_bytes(os.urandom(6), 'big')) if owner and owner == dispatch_owner() else None
