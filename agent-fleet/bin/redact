@@ -409,8 +409,6 @@ def redact_yaml_env(lines):
 
 def xml_kind(name):
     local = name.rpartition(':')[2]
-    if local.lower() == 'master':  # Maven settings-security.xml
-        return 'password'
     # Preserve the original suffix too, since splitting dbPaSSword breaks the match.
     match = XML_SENSITIVE.search(XML_CAMEL_CASE.sub('-', local)) or XML_SENSITIVE.search(local)
     return match[0].lstrip('._-').lower() if match else None
@@ -451,9 +449,9 @@ def redact_xml(lines):
                         if closing:
                             if stack and stack[-1][0] == name:
                                 stack.pop()
-                        elif line[boundary.start() - 1] != '/' and (stack or kind):
+                        elif line[boundary.start() - 1] != '/':
                             # Keep public metadata in a credentials container readable.
-                            if not kind:
+                            if not kind and stack:
                                 parent = stack[-1][1]
                                 if parent != 'credentials' or name.rpartition(':')[2] not in ('id', 'username'):
                                     kind = parent
@@ -484,7 +482,10 @@ def redact_xml(lines):
                 if name.lower().startswith('redacted:'):
                     continue
                 kind = xml_kind(name)
-                if not stack and not kind:
+                local = name.rpartition(':')[2].lower()
+                if local == 'master' and stack and stack[-1][0].rpartition(':')[2] == 'settingssecurity':
+                    kind = 'password'
+                if not stack and not kind and local != 'settingssecurity':
                     continue
                 parts.append(xml_text(line[start:match.start()], stack[-1][1] if stack else None))
                 start = match.start()
@@ -495,10 +496,41 @@ def redact_xml(lines):
 
 
 # Groovy permits method calls without parentheses or an assignment sign.
-GRADLE_FIELD = r'(?:[\w$]*(?:password|passphrase)|passwd|pwd|username|accessToken|apiKey)'
+GRADLE_FIELD = r'(?:password|storePassword|keyPassword|passphrase|passwd|pwd|username|accessToken|apiKey)'
+GRADLE_CALL = re.compile(r'\b(?:set)?' + GRADLE_FIELD + r'(?:\.set)?$', re.I)
+# Consume complete strings first so a field name inside a log message is inert.
+GRADLE_VALUE = r"(?:'{3}|\x22{3})[^\r\n]*?(?:'{3}|\x22{3})|" + QUOTED_SCALAR
 GRADLE_LITERAL = re.compile(
-    r'(?P<prefix>\b' + GRADLE_FIELD + r'[ \t]+)(?P<value>' + QUOTED_SCALAR + ')', re.I)
-GRADLE_CALL = re.compile(r'\b' + GRADLE_FIELD + r'(?:\.set)?$', re.I)
+    GRADLE_VALUE + r'|\b(?P<field>' + GRADLE_FIELD + r')'
+    r'(?P<sep>[ \t]*=[ \t]*|[ \t]+)(?P<value>' + GRADLE_VALUE + r'|(?=\r?$))', re.I)
+GRADLE_NEXT = re.compile(r'[ \t]*(?P<value>' + GRADLE_VALUE + ')')
+
+
+def redact_gradle(lines):
+    pending = set()
+    for line in lines:
+        side = line[:1]
+        views = {side} if side in ('+', '-') else {'+', '-'}
+        offset = int(len(views) == 1)
+        if line.startswith(('@@', 'diff --git')):
+            pending.clear()
+        if pending & views:
+            match = GRADLE_NEXT.match(line, offset)
+            if match:
+                line = line[:match.start('value')] + masked_value(match['value'], 'password') + line[match.end():]
+            if line[offset:].strip():
+                pending.difference_update(views)
+
+        def mask(match):
+            if not match['field']:
+                return match[0]
+            if not match['value']:
+                if '=' in match['sep']:
+                    pending.update(views)
+                return match[0]
+            return match['field'] + match['sep'] + masked_value(match['value'], 'password')
+
+        yield GRADLE_LITERAL.sub(mask, line)
 
 
 def redact_patterns(lines):
@@ -517,7 +549,6 @@ def redact_patterns(lines):
                 pem_source = grep[1] if grep else None
             in_private_key = end is None
             line = prefix + '<redacted:private_key>' + suffix
-        line = GRADLE_LITERAL.sub(contextual_value, line)
         line = CLOUD_KEY.sub(lambda m: '<redacted:' + {'aws': 'aws_access_key',
                                   'aliyun': 'aliyun_access_key',
                                   'tencent': 'tencent_secret_id'}[m.lastgroup] + '>', line)
@@ -763,7 +794,7 @@ CALL_ARG = {'createHmac': 1, 'createSecretKey': 0, 'jwt.sign': 1, 'jwt.verify': 
             'jsonwebtoken.sign': 1, 'jsonwebtoken.verify': 1, 'hmac.new': 0}
 WRAPPERS = {'Buffer.from', 'Buffer', 'bytes', 'byte', 'encode'}
 CALL_TOKEN = re.compile(QUOTED_SCALAR + r'|/\*|//|\*/|[\w$.]+|[()\[\]{},]|[^\s]')
-CALL_START = re.compile(r'\b(?:(?i:' + GRADLE_FIELD + r'(?:\.set)?)|createHmac|createSecretKey|(?:jwt|jsonwebtoken)\.(?:sign|verify)|hmac\.new)\s*\(')
+CALL_START = re.compile(r'\b(?:(?i:(?:set)?' + GRADLE_FIELD + r'(?:\.set)?)|createHmac|createSecretKey|(?:jwt|jsonwebtoken)\.(?:sign|verify)|hmac\.new)\s*\(')
 
 
 def redact_calls(lines):
@@ -831,7 +862,7 @@ def redact_lines(lines, depth=0):
                 prefixes.append(prefix)
                 yield line[len(prefix):]
 
-        manifests = redact_manifest(redact_calls(content()))
+        manifests = redact_manifest(redact_calls(redact_gradle(content())))
         decoded = (redact_serialized(line, depth) for line in manifests)
         for line in redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(edge_containers(decoded))))):
             yield prefixes.popleft() + line

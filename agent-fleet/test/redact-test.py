@@ -267,6 +267,34 @@ def check_build_credentials():
               'build.gradle:7:' in grep.stdout, 'safe-grep masks matching build lines')
 
 
+    public = [
+        'System.console().readPassword("Enter Maven password: ");',
+        'println("Reset password \'菜单项\' is the label shown in the menu");',
+        'implementation "public:package:1"',
+        '<branches><master>public</master></branches>',
+    ]
+    for name, form in [('build.gradle.kts', ['credentials { username = "sampleSuffix" }']),
+                       ('build.gradle', ['credentials.password =', '  "sampleSuffix"',
+                                         "password '''sampleSuffix'''",
+                                         'password """sampleSuffix"""'])]:
+        source = '\n'.join(form + public) + '\n'
+        result = run(source)
+        check(result.returncode == 0 and marker not in result.stdout and
+              result.stdout.splitlines()[len(form):] == public,
+              'Gradle assignments masked without changing prompts, logs or metadata')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / name
+            path.write_text(source)
+            grep = subprocess.run(['safe-grep', marker + '|readPassword|Reset|implementation|branches', str(path)],
+                                  env=env, capture_output=True, text=True)
+            expected = [f'{path}:{n}:{masked}' for n, (raw, masked) in
+                        enumerate(zip(source.splitlines(), result.stdout.splitlines()), 1)
+                        if marker in raw or raw in public]
+            check(grep.returncode == 0 and marker not in grep.stderr and
+                  grep.stdout.splitlines() == expected and len(expected) == source.count(marker) + len(public),
+                  'safe-grep preserves assignment line numbers and public text')
+
+
 def main():
     check_build_credentials()
     check_edge_literals()
