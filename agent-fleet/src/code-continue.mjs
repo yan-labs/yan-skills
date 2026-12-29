@@ -998,7 +998,7 @@ export function remainingWork(state, facts, brief = '') {
   const lines = [...report.matchAll(/^## (?:未完成|剩余(?:项|目标|工作)?|待办|没做什么)[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)]
     .flatMap(match => match[1].split(/\r?\n/));
   if (state.conclusion?.startsWith('部分完成')) {
-    for (const match of report.matchAll(/^(?:[-*] *)?\**(?:没做什么|剩余(?:项|工作)?|未完成)\**[：:]([^\n]+)/gm)) lines.push(match[1]);
+    for (const match of report.matchAll(/^(?:[-*] *)?\**(?:没做什么|剩余(?:项|工作)?|未完成|尚缺)\**[：:。]\**[ \t]*([^\n]+)/gm)) lines.push(match[1]);
     if (!lines.some(line => line.trim())) {
       const tail = state.conclusion.replace(/^部分完成[。：:， ]*/, '');
       lines.push(tail.match(/(?:剩余|只剩|尚余|仅剩)[：: ]*(.+)/)?.[1] ||

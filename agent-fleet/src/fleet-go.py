@@ -1112,6 +1112,10 @@ def positive_actions(value):
 
 
 def normalize_actions(text):
+    # Legacy footer supplied by the dispatcher. Keep explicit per-PR choices intact.
+    text = text.replace('每个 PR 单独一行 Gate-Review: 仓#PR 完整头 tier=B must-fix=数字',
+                        '每个 PR 单独一行 Gate-Review: 仓#PR 完整头 tier=<按本单对该仓的要求填写 A 或 B> must-fix=数字')
+
     def normalize(match):
         actions = parse_actions(match.group(1))
         if actions and set(actions) <= VALID_ACTIONS:
@@ -3632,7 +3636,7 @@ def amend(args):
         return
     if not args.say and not args.restart:
         return
-    eligible = ('running', 'parked', 'waiting') if args.say else ('running', 'waiting')
+    eligible = ('running', 'parked', 'waiting')
     matches = [r for r in running(name=args.name, brief=str(path)) if r.get('state', r.get('status')) in eligible
                and (r.get('briefPath') == str(path) or r.get('name') == args.name)]
     if not matches and args.say:
@@ -3917,6 +3921,31 @@ def format_duration_short(seconds):
     return f'{sec / 3600:.1f}h'
 
 
+def review_blockers(row):
+    # Repair old ledger rows only when the stored count equals a misread PR number.
+    count = row.get('blockers')
+    line = row.get('conclusionSummary') or ''
+    if count is None or not re.search(rf'#{count}\s*必修', line):
+        return count
+    values = re.findall(r'#\d+\s*必修(?:项数?|数)?\s*[：:=]?\s*(\d+)', line)
+    return sum(map(int, values)) if values else count
+
+
+def failed_delivery(row):
+    line = (row.get('conclusionSummary') or '').lstrip('* ')
+    if row.get('failureReason') == 'refusal':
+        return 'refusal'
+    if row.get('pending') == 'handoff' or line.startswith('巡检换班'):
+        return 'handoff'
+    if line.startswith('部分完成'):
+        return 'partial'
+    if line.startswith(('不可放行', '可放行')):
+        return 'review'
+    if line.startswith('完成'):
+        return 'claimedComplete'
+    return 'unconfirmed'
+
+
 def stats(args):
     """按任务级归并统计各执行者完成率、返工、复核打回与失败原因分布（兼容 v1 旧记录与 v2 新记录）。"""
     path, raw_rows = ledger_rows()
@@ -4028,7 +4057,7 @@ def stats(args):
             'reviewOfTaskId': last.get('reviewOfTaskId') or next((r.get('reviewOfTaskId') for r in reversed(runs) if r.get('reviewOfTaskId')), None),
             'reviewOfExecutor': last.get('reviewOfExecutor') or next((r.get('reviewOfExecutor') for r in reversed(runs) if r.get('reviewOfExecutor')), None),
             'reviewVerdict': last.get('reviewVerdict'),
-            'blockers': last.get('blockers'),
+            'blockers': review_blockers(last) if is_review else last.get('blockers'),
             'runs': runs,
         }
         tasks[tid] = item
@@ -4062,6 +4091,11 @@ def stats(args):
             review_links.setdefault(maker_tid, []).append(rv)
 
     window_work = [t for t in tasks.values() if not t['isReview'] and t['inWindow']]
+    failed_reports = {}
+    for task in window_work:
+        if task['finalOutcome'] == 'failed':
+            label = failed_delivery(task['runs'][-1])
+            failed_reports[label] = failed_reports.get(label, 0) + 1
     window_runs = [r for r in ordered if in_window(r)]
     v1_count = sum(1 for r in window_runs if r.get('v', 1) < 2)
 
@@ -4217,6 +4251,7 @@ def stats(args):
             'summary': {
                 'runsInWindow': len(window_runs),
                 'workTasks': len(window_work),
+                'failedReports': failed_reports,
                 'workSegments': sum(s['segments'] for s in exec_stats.values()),
                 'handoffTasks': handoff_tasks,
                 'handoffSegments': handoff_segments,
@@ -4286,6 +4321,8 @@ def stats(args):
     nonzero_run_fails = [f"{label}:{run_fail_dist[k]}" for k, label in STATS_FAILURE_CATS if run_fail_dist[k] > 0]
     if nonzero_run_fails:
         print('\n做活运行级失败分布（含重跑前失败）：' + '，'.join(nonzero_run_fails))
+    if failed_reports:
+        print('失败任务的报告线索（保留执行终态，完成声明待核）：' + json.dumps(failed_reports, ensure_ascii=False))
     if window_reviews:
         verdicts = [sum(1 for r in window_reviews if r.get('reviewVerdict') == v) for v in ('pass', 'fail', 'partial')]
         counted = [r['blockers'] for r in window_reviews if isinstance(r.get('blockers'), (int, float))]

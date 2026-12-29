@@ -1092,7 +1092,7 @@ export async function runCode({ handoff = false, prompt, briefPath, cwd = proces
         let counter = 0, buffer = '';
         rpc = (method, params) => new Promise((resolve, reject) => {
           const id = ++counter;
-          const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timeout`)); }, 15000);
+          const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timeout`)); }, 120000);
           pending.set(id, { resolve, reject, timer });
           child.stdin.write(`${JSON.stringify({ id, method, params })}\n`, error => {
             if (!error || !pending.delete(id)) return;

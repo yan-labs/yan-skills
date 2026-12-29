@@ -141,6 +141,14 @@ export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = fa
     if (/^[\w-]+$/.test(spec) && readState(spec, { includeArchive })?.runId === spec) return spec;
     const records = listDetached();
     if (records.some(r => r.runId === spec)) return spec;
+    // An exact task may have several attempts. Never guess between live attempts.
+    const task = records.filter(r => spec && r.taskId === spec);
+    if (task.length) {
+      if (records.some(r => r.name === spec && r.taskId !== spec)) throw new Error('任务编号与其他任务名冲突，请用完整 runId。');
+      const active = task.filter(r => ['running', 'queued', 'parked', 'waiting'].includes(r.status));
+      if (active.length > 1) throw new Error('任务有多个活动记录，请用完整 runId。');
+      return (active[0] ?? task.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]).runId;
+    }
     const matches = records.filter(r => r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
     if (matches.length === 1) return matches[0].runId;
     const hasResumeChain = matches.some(r => r.resumedFrom || r.autoFallbackPending) || (matches[0]?.taskId && matches.every(r => r.taskId === matches[0].taskId));
