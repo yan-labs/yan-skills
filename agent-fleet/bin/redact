@@ -505,6 +505,52 @@ GRADLE_LITERAL = re.compile(
 GRADLE_NEXT = re.compile(r'[ \t]*(?P<value>' + GRADLE_VALUE + ')')
 
 
+TERNARY_HEADER = re.compile(KEY + r'(?P<rest>[^;\r\n]*)', re.I)
+TERNARY_BRANCH = re.compile(r':[ \t]*(?P<value>' + QUOTED_SCALAR + ')')
+
+
+def redact_ternary(lines):
+    # Keep independent diff views and bound unfinished expressions.
+    states = {'+': None, '-': None}
+    for line in lines:
+        side = line[:1]
+        views = (side,) if side in states else ('+', '-')
+        spans = set()
+        for view in views:
+            state = states[view]
+            if line.startswith(('@@', 'diff --git')):
+                state = None
+            content = line[int(side in states):]
+            offset = len(line) - len(content)
+            fresh = state is None
+            if fresh:
+                header = TERNARY_HEADER.search(content) if sensitive_key(content) else None
+                if header and sensitive_key(header['key']):
+                    state = (sensitive_key(header['key']), False, 0)
+                    offset += header.start('rest')
+                    content = content[header.start('rest'):]
+            if state:
+                kind, question, age = state
+                if not fresh and content.strip() and not content.lstrip().startswith(('?' if not question else ':', '//')):
+                    state = None
+                if state and not question and '?' in content:
+                    question = True
+                    index = content.index('?') + 1
+                    offset += index
+                    content = content[index:]
+                if state and question:
+                    branch = TERNARY_BRANCH.search(content)
+                    if branch:
+                        spans.add((offset + branch.start('value'), offset + branch.end('value'), kind))
+                        state = None
+                if state:
+                    state = None if age >= 8 or ';' in content else (kind, question, age + 1)
+            states[view] = state
+        for start, end, kind in sorted(spans, reverse=True):
+            line = line[:start] + masked_value(line[start:end], kind) + line[end:]
+        yield line
+
+
 def redact_gradle(lines):
     pending = set()
     for line in lines:
@@ -861,7 +907,7 @@ def redact_lines(lines, depth=0):
                 prefixes.append(prefix)
                 yield line[len(prefix):]
 
-        manifests = redact_manifest(redact_calls(redact_gradle(content())))
+        manifests = redact_manifest(redact_calls(redact_gradle(redact_ternary(content()))))
         decoded = (redact_serialized(line, depth) for line in manifests)
         for line in redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(edge_containers(decoded))))):
             yield prefixes.popleft() + line
