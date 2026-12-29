@@ -323,6 +323,16 @@ def check_maven_master_fragments():
 
 
 def main():
+    for quote in ("'", '"'):
+        source = 'credentials { username ' + quote + 'sampleUser' + quote + '; password ' + quote + 'samplePass' + quote + ' }'
+        result = run(source).stdout
+        check('sampleUser' not in result and 'samplePass' not in result, 'inline gradle credentials masked')
+    source = "const password = condition\n  ? process.env.X\n  : 'samplePass';\nconst label = condition\n  ? process.env.X\n  : 'visible';\n"
+    result = run(source).stdout
+    check('samplePass' not in result and "'visible'" in result, 'multiline ternary sensitive default masked')
+    source = "password = getValue()\nconst label = condition\n  ? yes\n  : 'visible';\n"
+    check("'visible'" in run(source).stdout, 'unrelated ternary remains visible')
+    check(run(result).stdout == result, 'multiline ternary redaction idempotent')
     check_maven_master_fragments()
     check_build_credentials()
     check_edge_literals()
