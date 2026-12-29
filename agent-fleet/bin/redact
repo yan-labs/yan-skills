@@ -339,6 +339,8 @@ def redis_auth_cmd(match):
 
 def random_secret(match):
     value = match[0]
+    if re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z-detach-[0-9a-f]{8}', value):
+        return value
     # shortcut: entropy is heuristic; hex digests and recognizable paths stay intact.
     if (re.fullmatch(r'[a-fA-F0-9]+', value) or value.startswith(('/', './', '../', '~/'))
             or not all(re.search(p, value) for p in (r'[a-z]', r'[A-Z]', r'[0-9]'))):
@@ -594,6 +596,7 @@ def redact_config_blocks(lines):
 # rg -n and grep -n prepend a location. Remove it while interpreting
 # configuration, then restore it on the same line.
 LOCATION = re.compile(
+    r'^(?P<config_file>[^\s:]+?\.ya?ml)[:-](?:[0-9]+[:-])?(?=[ \t])|'
     r'^(?:(?P<file>[^\s:]*[./][^\s:]+):)?[0-9]+:'
     r'(?=[ \t]|[{}\[\]"]|["\x27\w.-]+[ \t]*[:=])'
     r'|^(?P<json_file>[^\s:]+):[0-9]+:(?=[ \t]*[{}\[\]"])'
@@ -744,10 +747,68 @@ def redact_serialized(line, depth):
     return JSON_STRING.sub(redact_string, line)
 
 
+# Track argument positions, not the spelling or entropy of a key. A nested call
+# gets its own argument counter. Only wrappers inherit the key position.
+CALL_ARG = {'createHmac': 1, 'createSecretKey': 0, 'jwt.sign': 1, 'jwt.verify': 1,
+            'jsonwebtoken.sign': 1, 'jsonwebtoken.verify': 1, 'hmac.new': 0}
+WRAPPERS = {'Buffer.from', 'Buffer', 'bytes', 'byte', 'encode'}
+CALL_TOKEN = re.compile(QUOTED_SCALAR + r'|/\*|//|\*/|[\w$.]+|[()\[\]{},]|[^\s]')
+CALL_START = re.compile(r'\b(?:createHmac|createSecretKey|(?:jwt|jsonwebtoken)\.(?:sign|verify)|hmac\.new)\s*\(')
+
+
+def redact_calls(lines):
+    # Separate added and removed lines so a multiline diff can contain both calls.
+    states = {side: ([], False, 0) for side in '+-'}
+    for line in lines:
+        side = line[:1]
+        sides = [side] if side in states else ['+', '-']
+        spans = set()
+        for view in sides:
+            stack, comment, age = states[view]
+            if age >= 32 or line.startswith(('@@', 'diff --git')):
+                stack, comment, age = [], False, 0
+            if not stack and not CALL_START.search(line):
+                states[view] = ([], False, 0)
+                continue
+            previous = ''
+            for token in CALL_TOKEN.finditer(line, int(side in states)):
+                word = token[0]
+                if comment:
+                    comment = word != '*/'
+                    continue
+                if word == '//':
+                    break
+                if word == '/*':
+                    comment = True
+                    continue
+                secret = stack and stack[-1][0] == stack[-1][1]
+                if word in ('(', '[', '{'):
+                    name = previous.lstrip('.') if word == '(' else ''
+                    target = CALL_ARG.get(name, CALL_ARG.get(name.split('.')[-1]))
+                    if secret and (not name or name in WRAPPERS):
+                        target = 0
+                    if stack or target is not None:
+                        stack.append([target, 0])
+                elif stack and word in (')', ']', '}'):
+                    stack.pop()
+                elif stack and word == ',':
+                    stack[-1][1] += 1
+                elif secret and word[0] in QUOTES and len(word) >= 2:
+                    spans.add((token.start()+1, token.end()-1))
+                previous = word
+            states[view] = (stack, comment, age+1 if stack else 0)
+        pos = 0
+        parts = []
+        for start, end in sorted(spans):
+            parts.extend((line[pos:start], '<redacted:secret>'))
+            pos = end
+        yield ''.join(parts) + line[pos:]
+
+
 def redact_lines(lines, depth=0):
     def location(line):
         match = LOCATION.match(line)
-        return (True, match['file'] or match['json_file']) if match else (False, None)
+        return (True, match['file'] or match['json_file'] or match['config_file']) if match else (False, None)
 
     for (numbered, _), group in groupby(lines, location):
         prefixes = deque()
@@ -758,7 +819,7 @@ def redact_lines(lines, depth=0):
                 prefixes.append(prefix)
                 yield line[len(prefix):]
 
-        manifests = redact_manifest(content())
+        manifests = redact_manifest(redact_calls(content()))
         decoded = (redact_serialized(line, depth) for line in manifests)
         for line in redact_yaml_env(redact_patterns(redact_xml(redact_config_blocks(edge_containers(decoded))))):
             yield prefixes.popleft() + line

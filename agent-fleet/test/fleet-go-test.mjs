@@ -479,6 +479,14 @@ try {
     assert.equal(r.status,1); assert.match(r.stderr,/未 stop、未重派/); assert.match(readFileSync(path,'utf8'),/Codex插话/);
     assert.deepEqual(history().map(c=>c.args[0]),['status','say']);
   });
+  test('parked restart 先停再核验，不并发重派', () => {
+    writeFileSync(states, JSON.stringify([{runId:'parked-one',name:'one',briefPath:path,status:'parked'}]));
+    reset();
+    const r=run(['amend','one','挂起重启','--restart']);
+    assert.equal(r.status,7,r.stderr);
+    assert.deepEqual(history().map(c=>c.args[0]),['status','stop','status','status','code']);
+    assert.equal(history()[1].args[1],'parked-one');
+  });
   test('restart 先 stop、核验退出、再执行', () => {
     state(); reset(); const r=run(['amend','one','重启','--restart']); assert.equal(r.status,7,r.stderr);
     assert.deepEqual(history().map(c=>c.args[0]),['status','stop','status','status','code']);

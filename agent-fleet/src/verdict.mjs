@@ -110,11 +110,19 @@ export function conclusionLine(report) {
 /** 复核结论只看结论首行：「不可放行」/「有必修」→ fail，「可放行」/「可合并」/「无必修」→ pass，「部分复核」→ partial。 */
 export function reviewConclusion(report) {
   const line = conclusionLine(report);
-  const blockerMatch = line.match(/必修(?:项数?|数)?\s*[：:=]?\s*(\d+)|(\d+)\s*(?:项|条|个)?必修/);
+  // A PR number precedes the count in “#123 必修 2 项”. Sum per-PR counts
+  // only when the report does not already lead with an aggregate.
+  const stated = text => text.match(/必修(?:项数?|数)?\s*[：:=]?\s*(\d+)/)?.[1]
+    ?? text.match(/(\d+)\s*(?:项|条|个)?必修/)?.[1];
+  const total = stated(line.split(/#\d+/, 1)[0]);
+  const perPr = [...line.matchAll(/#\d+\s*必修(?:项数?|数)?\s*[：:=]?\s*(\d+)/g)];
+  const count = Number(total ?? (perPr.length
+    ? perPr.reduce((n, m) => n + Number(m[1]), 0)
+    : stated(line.replace(/#\d+/g, '')) ?? 0));
   if (/^(?:不可放行|不放行|不可合并|不合并|有必修|存在必修)/.test(line)) {
-    return { blockers: Math.max(1, Number(blockerMatch?.[1] ?? blockerMatch?.[2] ?? 1)), verdict: 'fail' };
+    return { blockers: Math.max(1, count), verdict: 'fail' };
   }
-  if (/^部分复核/.test(line)) return { blockers: Number(blockerMatch?.[1] ?? blockerMatch?.[2] ?? 0), verdict: 'partial' };
+  if (/^部分复核/.test(line)) return { blockers: count, verdict: 'partial' };
   if (/^(?:可放行|可合并|无必修)/.test(line)) return { blockers: 0, verdict: 'pass' };
   return null;
 }

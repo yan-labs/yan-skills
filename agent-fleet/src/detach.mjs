@@ -136,12 +136,21 @@ export function listDetached({ indexed = false, active = false, filenames } = {}
   const read = n => readState(n.slice(0, -5));
   return indexed ? indexedRecords(names, read, 'detached', { active }) : names.map(read).filter(Boolean);
 }
-export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = false } = {}) {
+export function resolveDetached(spec, cwd = process.cwd(), { includeArchive = false, taskIds = false } = {}) {
   if (spec !== 'latest') {
     if (/^[\w-]+$/.test(spec) && readState(spec, { includeArchive })?.runId === spec) return spec;
     const records = listDetached();
     if (records.some(r => r.runId === spec)) return spec;
-    const matches = records.filter(r => r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
+    // An exact task may have several attempts. Never guess between live attempts.
+    const task = taskIds ? records.filter(r => spec && r.taskId === spec) : [];
+    if (task.length) {
+      if (records.some(r => r.name === spec && r.taskId !== spec)) throw new Error('任务编号与其他任务名冲突，请用完整 runId。');
+      const active = task.filter(r => ['running', 'queued', 'parked', 'waiting'].includes(r.status));
+      if (active.length > 1) throw new Error('任务有多个活动记录，请用完整 runId。');
+      return (active[0] ?? task.sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]).runId;
+    }
+    const shortRun = taskIds && /^[0-9a-f]{8}$/i.test(spec);
+    const matches = records.filter(r => (shortRun && r.runId.endsWith('-detach-' + spec)) || r.name === spec || r.runId.startsWith(spec) || (spec.startsWith('detach-') && r.runId.endsWith(spec)));
     if (matches.length === 1) return matches[0].runId;
     const hasResumeChain = matches.some(r => r.resumedFrom || r.autoFallbackPending) || (matches[0]?.taskId && matches.every(r => r.taskId === matches[0].taskId));
     if (matches.length > 1 && matches.every(r => r.name === spec && (r.model?.startsWith('grok-cli:') || isCodexModel(r.model) || hasResumeChain))) {

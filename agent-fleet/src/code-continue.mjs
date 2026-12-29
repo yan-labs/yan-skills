@@ -9,6 +9,12 @@ import { normalizeStageState } from './yield.mjs';
 
 export const CONTINUE_PROMPT = '报告写的是部分完成。把『未完成』里授权范围内能做的步骤继续做完——包括等 runner 空闲、推送、发布、读回——外部等待登记终态后用 fleet park；只有真正缺授权或缺必需输入的那一步才可以停。做完更新报告及 brief 已授权且明确要求的交付凭据。在报告里写「仍未完成」「下一步」不算交付：下一步在授权范围内就现在接着做，做到 brief 的完成标准为止，不要做一段就结束本轮。';
 export const CONTINUE_ACTION = '当前会话已提供执行工具。直接调用工具运行 brief 授权范围内的下一条命令，不要只回复文字结束回合；若需等待已启动的后台作业，使用 fleet park --until job:<id> 登记等待；不扩大授权。';
+export function continuationChecklist(missing) {
+  return missing.map(item => item === '完成报告中未完成的任务'
+    ? '- 在本单授权范围内完成报告中未完成的任务。把剩余项逐行写在「## 未完成」下，缺授权或等派单方的逐条注明原因。'
+    : `- ${item}`).join('\n');
+}
+
 export const NO_PROGRESS_STOP = '连续两次续做无进展；无进展停续做，交派单方裁定';
 
 /** 把 park 的 --until 条件脱敏为类型标记，绝不带参数或凭据。 */
@@ -998,7 +1004,7 @@ export function remainingWork(state, facts, brief = '') {
   const lines = [...report.matchAll(/^## (?:未完成|剩余(?:项|目标|工作)?|待办|没做什么)[^\r\n]*\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/gm)]
     .flatMap(match => match[1].split(/\r?\n/));
   if (state.conclusion?.startsWith('部分完成')) {
-    for (const match of report.matchAll(/^(?:[-*] *)?\**(?:没做什么|剩余(?:项|工作)?|未完成)\**[：:]([^\n]+)/gm)) lines.push(match[1]);
+    for (const match of report.matchAll(/^(?:[-*] *)?\**(?:没做什么|剩余(?:项|工作)?|未完成|尚缺)\**[：:。]\**[ \t]*([^\n]+)/gm)) lines.push(match[1]);
     if (!lines.some(line => line.trim())) {
       const tail = state.conclusion.replace(/^部分完成[。：:， ]*/, '');
       lines.push(tail.match(/(?:剩余|只剩|尚余|仅剩)[：: ]*(.+)/)?.[1] ||

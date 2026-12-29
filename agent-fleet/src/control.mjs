@@ -425,7 +425,7 @@ function sleep(ms) {
  * 共享同一个 pid 的其它未结束任务存在时不发信号(run-many 同进程),只靠 inbox + interrupt。
  */
 export async function requestStop(spec, { grace = 60, sleepFn = sleep, cwd, guard, resolved } = {}) {
-  const runId = resolved || resolveRunId(spec !== 'latest' ? resolveDetached(spec, cwd) : spec, cwd);
+  const runId = resolved || resolveRunId(spec !== 'latest' ? resolveDetached(spec, cwd, { taskIds: true }) : spec, cwd);
   const detached = readState(runId);
   if (guard) return guard(detached || readPidRecord(runId), () => requestStop(runId, { grace, sleepFn, cwd, resolved:runId }));
   if (detached) return stopDetached(detached);
