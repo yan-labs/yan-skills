@@ -235,7 +235,96 @@ def check_edge_literals():
               and hx not in found.stdout and b64 not in found.stdout, 'edge literal matches')
 
 
+def check_build_credentials():
+    marker = 'sample' + 'Suffix'
+    lines = [
+        "username 'sampleSuffix'",
+        '- password "sampleSuffix"',
+        "credentials { password 'escaped\\' sampleSuffix' }",
+        'storePassword "sampleSuffix"',
+        'keyPassword("sampleSuffix")',
+        'credentials.password.set(',
+        '    "sampleSuffix")',
+        'password = "sampleSuffix"',
+        'mavenPassword=sampleSuffix',
+        '<server><id>public-id</id><password>sampleSuffix</password></server>',
+        '<passphrase>sampleSuffix</passphrase>',
+        '<settingsSecurity><master>sampleSuffix</master></settingsSecurity>',
+        'implementation "public:package:1"',
+    ]
+    source = '\n'.join(lines) + '\n'
+    result = run(source)
+    check(result.returncode == 0 and marker not in result.stdout and
+          'public-id' in result.stdout and lines[-1] in result.stdout,
+          'Gradle and Maven literals masked while public metadata stays readable')
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'build.gradle'
+        path.write_text(source)
+        grep = subprocess.run(['safe-grep', marker, str(path)], env=env,
+                              capture_output=True, text=True)
+        check(grep.returncode == 0 and marker not in grep.stdout + grep.stderr and
+              len(grep.stdout.splitlines()) == source.count(marker) and
+              'build.gradle:7:' in grep.stdout, 'safe-grep masks matching build lines')
+
+
+    public = [
+        'System.console().readPassword("Enter Maven password: ");',
+        'println("Reset password \'菜单项\' is the label shown in the menu");',
+        'implementation "public:package:1"',
+    ]
+    for name, form in [('build.gradle.kts', ['credentials { username = "sampleSuffix" }']),
+                       ('build.gradle', ['credentials.password =', '  "sampleSuffix"',
+                                         "password '''sampleSuffix'''",
+                                         'password """sampleSuffix"""'])]:
+        source = '\n'.join(form + public) + '\n'
+        result = run(source)
+        check(result.returncode == 0 and marker not in result.stdout and
+              result.stdout.splitlines()[len(form):] == public,
+              'Gradle assignments masked without changing prompts, logs or metadata')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / name
+            path.write_text(source)
+            grep = subprocess.run(['safe-grep', marker + '|readPassword|Reset|implementation', str(path)],
+                                  env=env, capture_output=True, text=True)
+            expected = [f'{path}:{n}:{masked}' for n, (raw, masked) in
+                        enumerate(zip(source.splitlines(), result.stdout.splitlines()), 1)
+                        if marker in raw or raw in public]
+            check(grep.returncode == 0 and marker not in grep.stderr and
+                  grep.stdout.splitlines() == expected and len(expected) == source.count(marker) + len(public),
+                  'safe-grep preserves assignment line numbers and public text')
+
+
+def check_maven_master_fragments():
+    marker = 'synthetic' + 'Master'
+    xml = f'<settingsSecurity>\n  <master>{marker}</master>\n</settingsSecurity>\n'
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'settings-security.xml'
+        path.write_text(xml)
+        for pattern in ('.', '<master>'):
+            source = subprocess.run(['rg', '-n', '-H', pattern, str(path)],
+                                    capture_output=True, text=True, check=True).stdout
+            result = run(source)
+            check(result.returncode == 0 and f'{path}:2:' in source and marker in source and
+                  result.stdout == source.replace(marker, '&lt;redacted:password&gt;'),
+                  'numbered Maven XML retains file and line but masks master')
+        grep = subprocess.run(['safe-grep', '<master>', str(path)], env=env,
+                              capture_output=True, text=True)
+        check(grep.returncode == 0 and grep.stdout == result.stdout,
+              'safe-grep masks Maven master with line number')
+    diff = ('--- a/settings-security.xml\n+++ b/settings-security.xml\n@@ -2 +2 @@\n'
+            f'-  <master>{marker}Old</master>\n+  <master>{marker}New</master>\n')
+    result = run(diff)
+    check(result.returncode == 0 and result.stdout ==
+          diff.replace(marker + 'Old', '&lt;redacted:password&gt;').replace(
+              marker + 'New', '&lt;redacted:password&gt;'), 'Maven master masked on both diff sides')
+    check(run('<branches><master>public</master></branches>').stdout ==
+          '<branches><master>&lt;redacted:password&gt;</master></branches>',
+          'master is masked even without Maven context')
+
+
 def main():
+    check_maven_master_fragments()
+    check_build_credentials()
     check_edge_literals()
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)
