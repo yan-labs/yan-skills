@@ -195,7 +195,7 @@ XML_BLOCKS = {'<!--': '-->', '<![CDATA[': ']]>', '<?': '?>'}
 XML_START = re.compile(r'<!--|<!\[CDATA\[|<\?|<(?P<end>/?)(?P<name>[\w.-]+(?::[\w.-]+)?)(?=[\s/>])')
 XML_SENSITIVE = re.compile(
     r'(?:^|[._-]|(?-i:(?<=[a-z0-9])(?=[A-Z])))'
-    r'(?:password|passwd|pwd|secret|token|(?:api|access|private)[_-]?key(?:[_-]?id)?|credential)s?$',
+    r'(?:password|passphrase|passwd|pwd|secret|token|(?:api|access|private)[_-]?key(?:[_-]?id)?|credential)s?$',
     re.I)
 XML_ATTRIBUTE_BOUNDARY = re.compile(r"""['"<>]""")
 XML_CAMEL_CASE = re.compile(r'(?<=[a-z0-9])(?=[A-Z])')
@@ -409,6 +409,8 @@ def redact_yaml_env(lines):
 
 def xml_kind(name):
     local = name.rpartition(':')[2]
+    if local.lower() == 'master':  # Maven settings-security.xml
+        return 'password'
     # Preserve the original suffix too, since splitting dbPaSSword breaks the match.
     match = XML_SENSITIVE.search(XML_CAMEL_CASE.sub('-', local)) or XML_SENSITIVE.search(local)
     return match[0].lstrip('._-').lower() if match else None
@@ -492,6 +494,13 @@ def redact_xml(lines):
         yield ''.join(parts)
 
 
+# Groovy permits method calls without parentheses or an assignment sign.
+GRADLE_FIELD = r'(?:[\w$]*(?:password|passphrase)|passwd|pwd|username|accessToken|apiKey)'
+GRADLE_LITERAL = re.compile(
+    r'(?P<prefix>\b' + GRADLE_FIELD + r'[ \t]+)(?P<value>' + QUOTED_SCALAR + ')', re.I)
+GRADLE_CALL = re.compile(r'\b' + GRADLE_FIELD + r'(?:\.set)?$', re.I)
+
+
 def redact_patterns(lines):
     in_private_key = False
     pem_source = None
@@ -508,6 +517,7 @@ def redact_patterns(lines):
                 pem_source = grep[1] if grep else None
             in_private_key = end is None
             line = prefix + '<redacted:private_key>' + suffix
+        line = GRADLE_LITERAL.sub(contextual_value, line)
         line = CLOUD_KEY.sub(lambda m: '<redacted:' + {'aws': 'aws_access_key',
                                   'aliyun': 'aliyun_access_key',
                                   'tencent': 'tencent_secret_id'}[m.lastgroup] + '>', line)
@@ -753,7 +763,7 @@ CALL_ARG = {'createHmac': 1, 'createSecretKey': 0, 'jwt.sign': 1, 'jwt.verify': 
             'jsonwebtoken.sign': 1, 'jsonwebtoken.verify': 1, 'hmac.new': 0}
 WRAPPERS = {'Buffer.from', 'Buffer', 'bytes', 'byte', 'encode'}
 CALL_TOKEN = re.compile(QUOTED_SCALAR + r'|/\*|//|\*/|[\w$.]+|[()\[\]{},]|[^\s]')
-CALL_START = re.compile(r'\b(?:createHmac|createSecretKey|(?:jwt|jsonwebtoken)\.(?:sign|verify)|hmac\.new)\s*\(')
+CALL_START = re.compile(r'\b(?:(?i:' + GRADLE_FIELD + r'(?:\.set)?)|createHmac|createSecretKey|(?:jwt|jsonwebtoken)\.(?:sign|verify)|hmac\.new)\s*\(')
 
 
 def redact_calls(lines):
@@ -785,6 +795,8 @@ def redact_calls(lines):
                 if word in ('(', '[', '{'):
                     name = previous.lstrip('.') if word == '(' else ''
                     target = CALL_ARG.get(name, CALL_ARG.get(name.split('.')[-1]))
+                    if GRADLE_CALL.search(name):
+                        target = 0
                     if secret and (not name or name in WRAPPERS):
                         target = 0
                     if stack or target is not None:

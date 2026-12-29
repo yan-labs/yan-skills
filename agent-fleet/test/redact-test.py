@@ -235,7 +235,40 @@ def check_edge_literals():
               and hx not in found.stdout and b64 not in found.stdout, 'edge literal matches')
 
 
+def check_build_credentials():
+    marker = 'sample' + 'Suffix'
+    lines = [
+        "username 'sampleSuffix'",
+        '- password "sampleSuffix"',
+        "credentials { password 'escaped\\' sampleSuffix' }",
+        'storePassword "sampleSuffix"',
+        'keyPassword("sampleSuffix")',
+        'credentials.password.set(',
+        '    "sampleSuffix")',
+        'password = "sampleSuffix"',
+        'mavenPassword=sampleSuffix',
+        '<server><id>public-id</id><password>sampleSuffix</password></server>',
+        '<passphrase>sampleSuffix</passphrase>',
+        '<settingsSecurity><master>sampleSuffix</master></settingsSecurity>',
+        'implementation "public:package:1"',
+    ]
+    source = '\n'.join(lines) + '\n'
+    result = run(source)
+    check(result.returncode == 0 and marker not in result.stdout and
+          'public-id' in result.stdout and lines[-1] in result.stdout,
+          'Gradle and Maven literals masked while public metadata stays readable')
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'build.gradle'
+        path.write_text(source)
+        grep = subprocess.run(['safe-grep', marker, str(path)], env=env,
+                              capture_output=True, text=True)
+        check(grep.returncode == 0 and marker not in grep.stdout + grep.stderr and
+              len(grep.stdout.splitlines()) == source.count(marker) and
+              'build.gradle:7:' in grep.stdout, 'safe-grep masks matching build lines')
+
+
 def main():
+    check_build_credentials()
     check_edge_literals()
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)
