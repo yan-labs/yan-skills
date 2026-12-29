@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """给总指挥派一张 Gemini 监督单，正文取自 skill/references/supervisor.md。"""
-import argparse, collections, datetime as dt, json, re, shlex, subprocess, sys
+import argparse, collections, datetime as dt, json, os, re, shlex, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -40,6 +40,9 @@ def body(doc, owner, project, by, count):
 
 def newest_transcript(cwd):
     folder = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    own = folder / (os.environ.get("CLAUDE_CODE_SESSION_ID", "") + ".jsonl")
+    if own.is_file():  # 同目录可能有别的会话，先认自己这份
+        return own
     files = sorted(folder.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
     return files[-1] if files else None
 
