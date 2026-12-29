@@ -1324,6 +1324,10 @@ async function main() {
               process.stderr.write(`[agent-fleet] ${label}，终态前提问 ${item.signals.map(s => s.id).join("、")}，随报告验收。\n`);
             } else process.stderr.write(`[agent-fleet] ${label}，执行已结束（${item.status}），待验收。\n`);
           }
+          if (flags['batch-asks'] && !probe) { // 主管每次等单返回都推一遍，正文只写在 managers.md
+            const manual = readFileSync(new URL('../skill/references/managers.md', import.meta.url), 'utf8');
+            process.stderr.write('【决策提示】' + (manual.split('## 决策提示\n')[1] || '').split('\n## ')[0].trim() + '\n');
+          }
           process.stderr.write(`重挂监听：${event.rehang}\n`);
           if (receipt && !probe) boardStore('board-wait-cursor', receipt);
           notifySchedule(event.events.filter(e => e.event === 'terminal').map(e => readState(e.runId, { includeArchive: true }) || e), flags.anchor);

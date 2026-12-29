@@ -184,6 +184,7 @@ test('batch-asks holds ordinary asks and returns urgent or release asks at once'
       { env, encoding: 'utf8', timeout: 15000 });
     const event = JSON.parse(result.stdout);
     assert.match(event.rehang, /--batch-asks/);
+    assert.match(result.stderr, /【决策提示】[\s\S]*1\. \*\*到底替用户解决什么[\s\S]*5\. \*\*定了就落地/);
     return event.events.flatMap(item => (item.signals || []).map(ask => ask.id));
   };
   start('coder'); start('web-prod');

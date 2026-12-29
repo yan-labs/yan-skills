@@ -26,6 +26,12 @@ class Supervise(unittest.TestCase):
         for part in ("总要求：先治最大的瓶颈", "需求分析", "拆解", "抽象", "怎样算过", "05:40", "demo-ceo"):
             self.assertIn(part, text)
 
+    def test_decision_prompt_is_whole(self):
+        text = mod.decide((ROOT / "skill/references/managers.md").read_text(encoding="utf-8"))
+        self.assertIn("1. **到底替用户解决什么**", text)
+        self.assertIn("5. **定了就落地**", text)
+        self.assertNotIn("## 主管怎么干", text)
+
 
 if __name__ == "__main__":
     unittest.main()

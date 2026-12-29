@@ -39,6 +39,10 @@ def body(doc, owner, project, by, count):
             f"- 主对话最近 30 分钟被叫醒：{seen}。\n")
 
 
+def decide(doc):
+    return doc.split("## 决策提示\n", 1)[1].split("\n## ", 1)[0].strip()
+
+
 def newest_transcript(cwd):
     folder = Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
     own = folder / (os.environ.get("CLAUDE_CODE_SESSION_ID", "") + ".jsonl")
@@ -78,6 +82,7 @@ def main():
     busy = [r for r in listed.stdout.splitlines() if prefix in r and re.search(r"\t(running|queued|parked)\t", r)]
     if busy:
         print("上一张监督单还没交，这轮不重复派：" + busy[0].split("\t")[1])
+        print("【决策提示】" + decide((HERE / "skill/references/managers.md").read_text(encoding="utf-8")))
         return 0
     stamp = dt.datetime.now().strftime("%m%d-%H%M")
     name, q = prefix + stamp, shlex.quote
@@ -90,6 +95,7 @@ def main():
     print((done.stdout + done.stderr)[-1200:])
     if done.returncode == 0:
         print("报告：" + report.replace("$HOME", "~"))
+        print("【决策提示】" + decide((HERE / "skill/references/managers.md").read_text(encoding="utf-8")))
     return done.returncode
 
 
