@@ -409,6 +409,8 @@ def redact_yaml_env(lines):
 
 def xml_kind(name):
     local = name.rpartition(':')[2]
+    if local.lower() == 'master':  # Maven search hits and diffs may omit the root element.
+        return 'password'
     # Preserve the original suffix too, since splitting dbPaSSword breaks the match.
     match = XML_SENSITIVE.search(XML_CAMEL_CASE.sub('-', local)) or XML_SENSITIVE.search(local)
     return match[0].lstrip('._-').lower() if match else None
@@ -449,9 +451,9 @@ def redact_xml(lines):
                         if closing:
                             if stack and stack[-1][0] == name:
                                 stack.pop()
-                        elif line[boundary.start() - 1] != '/':
+                        elif line[boundary.start() - 1] != '/' and (stack or kind):
                             # Keep public metadata in a credentials container readable.
-                            if not kind and stack:
+                            if not kind:
                                 parent = stack[-1][1]
                                 if parent != 'credentials' or name.rpartition(':')[2] not in ('id', 'username'):
                                     kind = parent
@@ -482,10 +484,7 @@ def redact_xml(lines):
                 if name.lower().startswith('redacted:'):
                     continue
                 kind = xml_kind(name)
-                local = name.rpartition(':')[2].lower()
-                if local == 'master' and stack and stack[-1][0].rpartition(':')[2] == 'settingssecurity':
-                    kind = 'password'
-                if not stack and not kind and local != 'settingssecurity':
+                if not stack and not kind:
                     continue
                 parts.append(xml_text(line[start:match.start()], stack[-1][1] if stack else None))
                 start = match.start()
