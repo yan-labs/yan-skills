@@ -6,7 +6,7 @@ if (!path || !anchorPath) { console.error('用法: fleet-handoff-check.mjs <会�
 const anchor = readFileSync(anchorPath,'utf8').split(/^## 方向锚[^\n]*\n/m)[1]?.split(/^## |^> /m)[0];
 if (!anchor) throw Error('缺方向锚');
 const user = [], inherited = [], dispatch = new Map(), dynamic = new Set(); let commands=0;
-const ignored = /^(?:\s*(?:【15 分钟巡检】|<system-reminder>|<local-command-|<command-name>|<task-notification>|<context-summary>|<skill|This session is being continued|Message Type:|# AGENTS\.md instructions|【行动共识】))/i;
+const ignored = /^(?:\s*(?:【(?:15|30) 分钟巡检】|<system-reminder>|<local-command-|<command-name>|<task-notification>|<context-summary>|<skill|This session is being continued|Message Type:|# AGENTS\.md instructions|【行动共识】))/i;
 for (const [i, raw] of readFileSync(path,'utf8').split('\n').entries()) {
   if (!raw.trim()) continue;
   let r; try { r=JSON.parse(raw); } catch { console.error(`无法解析第 ${i+1} 行`); continue; }

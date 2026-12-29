@@ -8,4 +8,4 @@
   1. 按 [派单纪律](dispatch-discipline.md) 过四步、写正文四块并自行脱敏，用宿主工具（如 `spawn_agent`）派发并记标识。
   2. 用 `wait_agent` / `send_message` 监听并逐条回追问、异议；超时先 `list_agents` 查状态，未结束继续等。
   3. 核对交付物、交单五项与证据；独立复核另开只读子智能体，可用 [复核提示词](codex-coding.md#可直接使用的-review-提示词)。
-- **沿用与隔离**：沿用授权红线、15 分钟巡检、1 小时上限和交单五项（见 [执行手册](operations.md)、[巡检与监听](patrol-and-watch.md)），信号与交接走宿主消息，换班另开原生子智能体。不混用 `fleet-go new`、`fleet wait`、`fleet close` 或 Bash 监听。
+- **沿用与隔离**：沿用授权红线、定时巡检、1 小时上限和交单五项（见 [执行手册](operations.md)、[巡检与监听](patrol-and-watch.md)），信号与交接走宿主消息，换班另开原生子智能体。不混用 `fleet-go new`、`fleet wait`、`fleet close` 或 Bash 监听。

@@ -92,10 +92,11 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet wait <id|latest> [--timeout 秒]   等待终态；ask 醒目标出并继续等待
   fleet wait --owner <会话> --follow            监听归属会话名下所有单
   fleet wait --line <业务线> [--timeout 秒]  监听整条线，包括后续派单。普通交单默认合并 10 分钟（--interval 10m，0 关闭），新提问、异常终态和单名含 prod、deploy、rollback 的交单立即返回
+                          加 --batch-asks 时，不急的提问也合并；带 --urgent 的提问和发版单的提问仍立即返回
   fleet wait --any <id>... [--timeout 秒]   任一终态或未答信号即返回（已答复、等恢复的不返回）
   fleet mailbox           列已保存但尚未投递的消息及年龄
   fleet asks --pending   列未答信号；status=awaiting-resume 表示已答复、等任务恢复
-  fleet signal --kind resource|decision|challenge|progress "说明"（progress 仅记账，fleet ls --json 查看）
+  fleet signal --kind resource|decision|challenge|progress [--urgent] "说明"（--urgent 只用于攻击、伤到用户、正式发版卡住；progress 仅记账，fleet ls --json 查看）
   fleet review-request --repo owner/repo --range base..head [--range base..head] --focus "重点"
   fleet heavy [--gcp] -- <命令> [参数]
   fleet park --until <条件> --timeout 2h --item V1 --say <醒来做什么> [--ask <完整信号ID>]
@@ -1268,7 +1269,7 @@ async function main() {
         if (!['review', 'resource', 'decision', 'challenge', 'progress'].includes(kind)) throw new Error('signal --kind review|resource|decision|challenge|progress');
         if (kind === 'review' && (!/^[\w.-]+\/[\w.-]+$/.test(flags.repo || '') || !ranges.length || ranges.some(r => !/^\S+\.\.\S+$/.test(r || '')) || !flags.focus)) throw new Error('review-request 需要 --repo、--range 和 --focus');
         const details = kind === 'review' ? { repo: flags.repo, ranges, focus: flags.focus } : undefined;
-        console.log(JSON.stringify(ask(id, { kind, text: details ? JSON.stringify(details) : positionals.join(' '), review: details })));
+        console.log(JSON.stringify(ask(id, { kind, text: details ? JSON.stringify(details) : positionals.join(' '), review: details, urgent: Boolean(flags.urgent) })));
         break;
       }
       case 'bg': {
@@ -1292,11 +1293,11 @@ async function main() {
           const owner = ownerName(flags.owner);
           if ((!line && !owner) || (line && owner) || (owner && !flags.follow) || positionals.length || flags.any ||
               (rest.includes('--timeout') && !flags.timeout)) {
-            throw new Error('用法: fleet wait --line <业务线> 或 fleet wait --owner <会话> --follow [--timeout 秒] [--local]');
+            throw new Error('用法: fleet wait --line <业务线> 或 fleet wait --owner <会话> --follow [--timeout 秒] [--batch-asks] [--local]');
           }
           const event = await waitDispatches({ line, owner, interval: flags.interval === undefined ? undefined :
             /^0(?:ms|s|m|h)?$/.test(flags.interval) ? 0 : duration(flags.interval), timeout: flags.timeout === undefined ? undefined : duration(flags.timeout),
-            local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
+            batchAsks: Boolean(flags['batch-asks']), local: Boolean(flags.local), quiet: Boolean(flags.quiet || flags.json) });
           if (flags.anchor) event.rehang += " --anchor '" + flags.anchor.replaceAll("'", "'\\''") + "'";
           const receipt = event.receipt;
           const probe = process.env.FLEET_WAIT_PROBE === '1';

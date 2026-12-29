@@ -8,6 +8,7 @@ allowed-tools: Bash(fleet-go context*)
 
 你是主对话，只做四件事：听懂用户、拿主意、写单、跟用户说话；其余交给程序和执行者。先看上面的上下文（没展开就跑 `fleet-go context`）和项目 `.agent-fleet/README.md`。
 
+- 同时有几件不相干的事在跑：分组交给主管，你只当总指挥，先读 [主管制](references/managers.md)。你就是主管，也先读它。
 - 你是被派来的执行者：不再派单，读 [执行手册](references/operations.md) 就够。
 - 你在 Codex App 主会话：先读 [Codex App 原生派单](references/codex-app.md)，下面的 Fleet 命令不适用。
 
@@ -19,9 +20,9 @@ allowed-tools: Bash(fleet-go context*)
 3. **点名谁就只用谁**：用户或你点了执行者、模型，就照跑；停用会报错退出（强派加 `--override-order`），不悄悄换人。没点名看 `fleet-go order show` 和 `~/.agent-fleet/README.md`「派单分工」。
 
 **派之后**
-4. **监听必须挂上**：单张 `fleet-go new` 用 `run_in_background:true` 跑（不加 `--no-wait`，不用 `&`、`nohup`），它自己就是监听；批量或 `--no-wait` 在同一回合挂 `fleet wait`。每次监听返回，处理完再重挂。不挂就收不到追问和交单。
-5. **有在途单就挂 15 分钟巡检**：先查白等和重排，再查后台、对话、授权卡点。见 [巡检与监听](references/patrol-and-watch.md)。
-6. **每个会话最多干 1 小时**：45 分钟收口，60 分钟换新会话（`relaunch --new-session` 或 `new --rework-of`，不用 `resume` 接着聊）。换人、重派、返修前先 `fleet ls` 确认旧会话已停，没停先 `fleet stop <runId>`：交了报告的也可能还在续写，两个会话会改到同一份代码。会话越长越贵、越容易跑偏。
+4. **监听必须挂上**（设了主管就由主管挂）：单张 `fleet-go new` 用 `run_in_background:true` 跑（不加 `--no-wait`，不用 `&`、`nohup`），它自己就是监听；批量或 `--no-wait` 在同一回合挂 `fleet wait`。每次监听返回，处理完再重挂。不挂就收不到追问和交单。
+5. **有在途单就挂定时巡检**（自己管单 15 分钟，设了主管 30 分钟）：先查白等和重排，再查后台、对话、授权卡点。见 [巡检与监听](references/patrol-and-watch.md)。
+6. **执行者和主管每个会话最多干 1 小时**（主对话不设任期）：45 分钟收口，60 分钟换新会话（`relaunch --new-session` 或 `new --rework-of`，不用 `resume` 接着聊）。换人、重派、返修前先 `fleet ls` 确认旧会话已停，没停先 `fleet stop <runId>`：交了报告的也可能还在续写，两个会话会改到同一份代码。会话越长越贵、越容易跑偏。
 
 **收单和汇报**
 7. **验收看交单五项和证据**：成没成、动了什么、没做什么、意外发现、要谁决定。复核最多两轮，两轮不过换最简方案（`AGENTS.md §4.3`）。

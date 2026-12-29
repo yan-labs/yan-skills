@@ -26,6 +26,7 @@
 - **① 局部可逆优化**：直接做，报告记一句。用户已定的事不再反驳，无关顾虑放报告末尾，都不停工。
 - **② 方向硬伤、高风险或白等**：路绕了、要你等一个没写原因的时间、原因已经不在，都算。暂停风险动作，发 `fleet signal --kind challenge "问题+证据+更快的做法"`，不受影响的先做完，再 `fleet park --until reply` 等裁定。反驳靠证据，不分谁派的；用户已定的和安全红线除外。
 - **③ 缺授权或资源**：发 `fleet signal --kind decision|resource "<说明>"`，只冻缺口步，其余照做。
+- **加急**：普通提问最多等 10 分钟才有人看。正被攻击、正伤到用户、正式发版卡住这三种，在 `fleet signal` 后加 `--urgent`，立刻叫人；别的不加。
 - **外部等待超过 2 分钟**：先做独立事项，再用 `fleet park --until <条件> --say "<醒后首动作>"`（长命令用 `fleet bg` / `fleet bg --ready-fd`，推已授权 PR 分支用 `fleet push-head owner/repo branch`），不用 `sleep` 轮询。挂起不占会话，也不计 1 小时工时。
   - 条件：`job:<id>`、`deploy:{"repo":"...","sha":"...","jenkins":"..."|context/namespace/deployment/container/image}`、`reply`（写明哪个活动任务会回，无生产者则查权威源或报 `resource`）、`review`。默认超时 2 小时，到期先读真实终态再判。
 - **等 GitHub PR**：用 `fleet bg -- gh-pr-wait <PR 链接> --for checks|merged|review|head [--head <完整 SHA>] --timeout 30m`，再 `fleet park --until job:<id>`。不反复跑 `gh run view` 或 `gh pr checks`（项目另有合并脚本时只用它等状态；需原生 watch 设 `FLEET_GITHUB_WATCH_BYPASS=1`）。
@@ -51,6 +52,6 @@
 - **自明与可画图**：先结论后依据，单名和 PR 号前一句说清做什么；进度、数量、耗时、前后对比和时间点列成表并标单位来源，方便主对话出图（brief 要求直接给用户看的做成网页）。缺数据写「未知」并列已查入口与恢复条件。
 - **收尾**：清 `/tmp/<单名>/`、本单进程和已合 worktree（未合写释放条件），缺收尾按未完成。
 
-## 15 分钟巡检
+## 巡检
 
-主对话和受派巡检的单按 [巡检与监听](patrol-and-watch.md#15-分钟巡检) 做，其他接单人略过。
+主对话和受派巡检的单按 [巡检与监听](patrol-and-watch.md#巡检) 做，其他接单人略过。

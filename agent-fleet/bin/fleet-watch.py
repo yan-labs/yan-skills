@@ -1430,6 +1430,7 @@ def serve(args, directory=None):
     runs_archive = RunsArchiveSupervisor(archive_interval)
     config = watch_dir() / 'standby.json'
     standby = {} if args.dispatch and not args.once and config.is_file() else None
+    takeover, takeovers = runpy.run_path(str(FLEET / 'src/takeover.py')), {}
     with closing(store['connect']()) as db:
         previous = None
         while True:
@@ -1459,6 +1460,7 @@ def serve(args, directory=None):
                 if not one_shot:
                     runs_archive.tick(time.monotonic())
                     if standby is not None: standby_tick(db, store['millis'](), config, standby)
+                    takeover['tick'](db, store['millis'](), config.parent, takeovers)
             if directory and seats is not None and facts is not None:
                 (directory / 'supervisor.heartbeat').touch()
             if args.once:
