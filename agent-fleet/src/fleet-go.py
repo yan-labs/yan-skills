@@ -333,12 +333,9 @@ def store_grants(meta, action=None, *, review=None):
     if meta.get('neon_autocompact'):
         if meta.get('model') != 'apily-neon' or meta.get('bulk') or not meta.get('report'):
             raise ValueError('--neon-autocompact 仅用于有报告路径的单张 apily-neon 单')
-        parts = re.split(r'\s*[/、,，;；]\s*', action_text.strip())
-        safe = {'只读', '改代码', '本地提交', '推送', '推功能分支', '推送功能分支'}
-        if (not parts or any(part not in safe for part in parts)
-                or (set(meta.get('auth') or []) | set(meta.get('configured_auth') or [])) - {'review', 'readonly-web', 'local', 'local-commit'}):
-            raise ValueError('仅可为明确的只读、本地代码、提交或功能分支推送开启自动压缩')
-        facts['neon_safe_action'] = action_text
+        if (not all(is_readonly_action(part) for part in re.split(r'[/、,，;；\s()（）]+', action_text.strip()))
+                or not set(meta.get('auth') or []) or (set(meta.get('auth') or []) | set(meta.get('configured_auth') or [])) - READONLY_AUTH):
+            raise ValueError('自动压缩仅允许只读授权和只读动作')
     facts.update(grant_scope(meta, facts['project_write']))
     # 版本号随事实变化递增：执行器每轮按最新版本判定，修订时正文与 grants 一起换代。
     prev = meta.get('grants') if isinstance(meta.get('grants'), dict) else {}
@@ -3564,7 +3561,7 @@ def amend(args):
             raise ValueError(authorization_hint(gaps))
     elif args.auth is not None:
         meta.pop('inferred_push', None)
-    if meta.get('neon_autocompact') and set(raw_auth) - {'review', 'readonly-web', 'local', 'local-commit'}: raise ValueError('该授权不允许自动压缩')
+    if meta.get('neon_autocompact') and (not set(raw_auth) or set(raw_auth) - READONLY_AUTH): raise ValueError('自动压缩仅允许只读授权')
     auth, can_write, target = effective_authorization(
         raw_auth,
         review=bool(meta.get('review')),
@@ -4761,8 +4758,8 @@ def new(args, prepare=False):
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
     raw_auth = args.auth.split(',')
-    if getattr(args, 'neon_autocompact', False) and set(raw_auth) & {'deploy-test', 'deploy-prod', 'paid'}:
-        raise ValueError('部署和付费授权不能与 --neon-autocompact 同用')
+    if getattr(args, 'neon_autocompact', False) and (not set(raw_auth) or set(raw_auth) - READONLY_AUTH):
+        raise ValueError('自动压缩仅允许只读授权')
     bad_auth = [a for a in raw_auth if a not in CLI_AUTH]
     if bad_auth:
         suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in CLI_AUTH)) or 'local'

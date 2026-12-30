@@ -40,7 +40,7 @@ const server = createServer(async (req, res) => {
   const seq = requests.push(messages);
   const pattern = /summariz|summary|compact/i;
   const summary = seq > 1 && pattern.test(JSON.stringify(body.messages.at(-1)));
-  const restored = messages.includes('原 brief 全文') && messages.includes(brief) && messages.includes(checkpoint);
+  const restored = messages.includes('最新 brief 全文') && messages.includes(brief) && messages.includes(checkpoint);
   const content = seq === 1
     ? { type: 'tool_use', id: 'toolu_neon18', name: 'Bash', input: {
       command: `printf '%s\\n' N18 >> '${writesPath}' && printf '%s\\n' '${checkpoint}' > '${checkpointPath}'`,
@@ -90,9 +90,25 @@ try {
   const safeMeta = JSON.parse(readFileSync(join(cwd, 'brief.json'), 'utf8'));
   writeFileSync(join(cwd, 'brief.json'), JSON.stringify({ ...safeMeta, last_action: '生产写入' }));
   assert.throws(enable, /不允许/);
+  for (const action of ['改代码', '本地提交', '推送', '推送功能分支', '生产写入', '无法识别', '只读 / 无法识别', '只读（生产写入）']) {
+    metadata(true);
+    const current = JSON.parse(readFileSync(join(cwd, 'brief.json'), 'utf8'));
+    writeFileSync(join(cwd, 'brief.json'), JSON.stringify({ ...current, last_action: action }));
+    assert.throws(enable, /不允许/, action);
+  }
   metadata(true);
   enable();
   assert.equal(options.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '120000');
+  const updated = JSON.parse(readFileSync(join(cwd, 'brief.json'), 'utf8'));
+  writeFileSync(join(cwd, 'brief.json'), JSON.stringify({ ...updated, configured_auth: ['local-commit'] }));
+  await assert.rejects(options.hooks.SessionStart[0].hooks[0](), /不允许/);
+  metadata(true);
+  writeFileSync(briefPath, '最新 brief');
+  writeFileSync(checkpointPath, '最新检查点');
+  const restoredContext = await options.hooks.SessionStart[0].hooks[0]();
+  assert.match(restoredContext.hookSpecificOutput.additionalContext, /最新 brief/);
+  assert.match(restoredContext.hookSpecificOutput.additionalContext, /最新检查点/);
+  writeFileSync(briefPath, brief);
   const stream = query({ prompt: brief, options });
   const events = [];
   for await (const event of stream) events.push(event);

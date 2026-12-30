@@ -1,3 +1,4 @@
+import { positiveActions } from './code-continue.mjs';
 import { executorEnv } from './env.mjs';
 // 构造「干净的」子进程环境,并产出一份把安全敏感配置钉死的 flag 层 settings。
 //
@@ -258,16 +259,17 @@ export function applyNeonCompaction(options, { friendlyModel, liveAuth, checkpoi
   if (liveAuth.initialMeta?.neon_autocompact !== true) return;
   const readBrief = () => {
     const { grants, meta } = liveAuth();
-    if (friendlyModel !== 'apily-neon' || !checkpointPath || !grants || grants.legacy ||
+    if (friendlyModel !== 'apily-neon' || !checkpointPath || !grants || grants.legacy || meta?.neon_autocompact !== true || grants.actions?.join() !== '只读' ||
         grants.deploy_test || grants.deploy_prod || grants.paid ||
-        !grants.neon_safe_action || grants.neon_safe_action !== (meta?.amended_action || meta?.last_action) ||
-        [...(meta?.auth || []), ...(meta?.configured_auth || [])].some(auth => !['review', 'readonly-web', 'local', 'local-commit'].includes(auth))) {
+        ![...(meta?.auth || []), ...(meta?.configured_auth || [])].length ||
+        [...(meta?.auth || []), ...(meta?.configured_auth || [])].some(auth => !['review', 'readonly-web'].includes(auth)) ||
+        !(meta?.amended_action || meta?.last_action || '').split(/[/、,，;；\s()（）]+/).every(part => positiveActions(part).join() === '只读')) {
       throw new Error('本单授权或启动配置不允许 Neon 自动压缩');
     }
     return readFileSync(liveAuth.briefPath, 'utf8');
   };
   readBrief();
-  const rule = `压缩后先检查 git 状态和工作树，再核对原 brief 和检查点，确认当前进度后继续。`;
+  const rule = `压缩后先核对最新 brief 和检查点，确认当前进度后继续。`;
   options.systemPrompt.append += `\n\n${rule}`;
   // Claude Code 2.1.352 reserves 20K from this window before testing its threshold.
   for (const env of [options.env, options.settings.env]) {
@@ -279,9 +281,9 @@ export function applyNeonCompaction(options, { friendlyModel, liveAuth, checkpoi
     try { checkpoint = readFileSync(resolve(cwd, checkpointPath), 'utf8'); }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      checkpoint = '缺少检查点。先核对 ops-log 和写入对象的实际状态，再继续。';
+      checkpoint = '缺少检查点，先核对当前进度再继续。';
     }
     return { hookSpecificOutput: { hookEventName: 'SessionStart',
-      additionalContext: `${rule}\n\n原 brief 全文\n${brief}\n\n检查点\n${checkpoint}` } };
+      additionalContext: `${rule}\n\n最新 brief 全文\n${brief}\n\n检查点\n${checkpoint}` } };
   }] }];
 }
