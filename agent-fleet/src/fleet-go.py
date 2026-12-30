@@ -1254,7 +1254,7 @@ def authorization_hint(gaps):
 
 
 PUSH_TO = r'(?:推送|推|直推)[^。；;，,、\n]{0,8}?(?:到|至)'
-PUSH_VERB = r'推送|推到|推至|直推|推(?=\s)|\b(?:git\s+)?push\b'
+PUSH_VERB = r'推送|推到|推至|直推|推(?=\s|[a-z0-9`])|\b(?:git\s+)?push\b'
 
 
 def targeted_push_action(action):
@@ -1290,8 +1290,8 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
     ):
         return auth, action, None
     test_branches = '|'.join(map(re.escape, TEST_MERGE_BRANCHES))
-    protected = rf'{test_branches}|main|master|qa|staging|dev|develop|pre|release|(?:test|prod(?:uction)?)(?:-[\w.-]+)?'
-    protected_ref = rf'(?:refs/heads/|origin/)?(?:{protected})(?![\w./-])'
+    protected = rf'{test_branches}|main|master|qa|staging|dev|develop|pre|release|(?:test|prod(?:uction)?)(?:-[a-z0-9_.-]+)?'
+    protected_ref = rf'(?:refs/heads/|origin/)?(?:{protected})(?![a-z0-9_./-])'
     for clause in re.split(r'[。；;，,、\n]|\s+/\s+', text):
         clause = re.sub(
             r'(?:不(?:要|得|允许)?|禁止|勿|别|无需|无须|未授权)\s*(?:合并|合入|直推)',
@@ -1299,7 +1299,7 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
         )
         if re.search(
             r'(?:合入|合并到|合并\s*(?:PR|$)|(?:gh\s+)?pr\s+merge|git\s+merge)'
-            rf'|(?:{PUSH_TO}|推送|推到|推至|直推|推(?=\s))\s*`?(?:{protected_ref}|(?:环境|生产|线上|发布|测试|预发)分支)'
+            rf'|(?:{PUSH_TO}|推送|推到|推至|直推|推(?=\s|[a-z0-9`]))\s*`?(?:{protected_ref}|(?:环境|生产|线上|发布|测试|预发)分支)'
             rf'|\b(?:git\s+)?push\s+(?:[^\s]+\s+)*(?:[^\s:]*:)?{protected_ref}'
             r'|\bgit\s+push\b[^\n]*\s--(?:all|mirror|tags|delete)\b',
             clause, re.I,

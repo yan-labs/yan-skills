@@ -196,10 +196,11 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     [[], '只在本地修改。', /开 PR缺许可/],
     [[], '推送到 origin/main。', /开 PR缺许可/],
     [[], '推送代码到 main。', /开 PR缺许可/],
+    [[], '推送到main并开PR。', /开 PR缺许可/],
     ...['test-oversea', 'ai-dev', 'ai-dev-oversea', 'dev', 'pre'].map(branch =>
       [[], '推送到 ' + branch + '。', /开 PR缺许可/]),
     ...['推到 test-oversea', '推至 feature/custom', '推送代码到 main', 'push origin feature/custom',
-      '推送 feature/custom', '推送（到 feature/custom）', '推 custom'].map(action =>
+      '推送 feature/custom', '推送（到 feature/custom）', '推 custom', '推main'].map(action =>
       [['--action', '改代码 / ' + action], '', /开 PR缺许可/]),
     [[], '合入测试分支。', /开 PR缺许可/],
     [[], '不部署并合入 main。', /开 PR缺许可/],
