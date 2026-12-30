@@ -1316,6 +1316,10 @@ async function main() {
               process.stderr.write(item.summary + '\n');
               continue;
             }
+            if (item.event === 'say-warning') {
+              process.stderr.write(item.summary + '\n');
+              continue;
+            }
             if (item.event === 'alert') {
               process.stderr.write(`项目告警：${item.summary}\n`);
               continue;

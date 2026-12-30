@@ -1,3 +1,4 @@
+import { deferredMessages } from './inbox.mjs';
 import { mainCommand } from './standby.mjs';
 import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
@@ -1055,7 +1056,11 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       const askMeta = {};
       active.clear();
       const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates, listener, activeFiles: active });
+      const overdueMail = (!delegated || process.env.FLEET_WAIT_SAY === '1') ? deferredMessages(Date.now(), { unackedOnly: true }).filter(mail => mail.echoWatch && mail.ageMs >= (Number(process.env.FLEET_SAY_WARNING_MS) || 270000)) : [];
       for (const row of rows) {
+        if (!row.endedAt && !row.executionFinished && !['parked', 'queued'].includes(row.executionStatus)) for (const mail of overdueMail.filter(mail => mail.runId === row.runId)) {
+          candidates.set(`alert:say:${mail.id}`, { id: row.id, runId: row.runId, name: row.name, messageId: mail.id, event: 'say-warning', summary: `可能没收到：${row.name}，${mail.text.split('\n')[0].slice(0, 30)}` });
+        }
         if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
           heartbeatWaiter(row.runId, dispatchSession());
           nextHeartbeat.set(row.runId, Date.now() + 60000);
@@ -1101,10 +1106,10 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
           const grouped = new Map();
           for (const key of keys) {
             if (overdueKeys.has(key)) continue;
-            const raw = key.startsWith('ask-overdue:') ? candidates.get('ask:' + key.slice(12)) : candidates.get(key);
+            const raw = key.startsWith("ask-overdue:") ? candidates.get("ask:" + key.slice(12)) : candidates.get(key);
             if (!raw) continue;
-            const item = key.startsWith('ask-overdue:') ? { ...raw, signals: raw.signals.map(s => ({ ...s, overdue: true })) } : raw;
-            const id = item.event === 'alert' ? key : item.runId;
+            const item = key.startsWith("ask-overdue:") ? { ...raw, signals: raw.signals.map(s => ({ ...s, overdue: true })) } : raw;
+            const id = ["alert", "say-warning"].includes(item.event) ? key : item.runId;
             const prior = grouped.get(id);
             if (prior?.signals && item.signals) prior.signals.push(...item.signals);
             else grouped.set(id, { ...prior, ...item });

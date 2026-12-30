@@ -351,10 +351,11 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAs
     const mail = deferMessage({ runId, taskId: source?.taskId, candidateSha: source?.candidateSha, auth: source?.auth, actions: source?.actions, baton: source?.baton, askId: resolvedAsk?.id, askOwnerId: resolvedAsk?.ownerId, text });
     return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
+  let state;
   function enqueue() {
     const resolvedAsk = inheritedAsk || resolvePendingAsk(runId, askId);
     const canonicalAskId = resolvedAsk?.id;
-    const rec = appendInbox(runId, { type: 'say', text, askId: canonicalAskId, askOwnerId: resolvedAsk?.ownerId, ...(urgent ? { urgent: true } : {}) });
+    const rec = appendInbox(runId, { type: 'say', text, state, askId: canonicalAskId, askOwnerId: resolvedAsk?.ownerId, ...(urgent ? { urgent: true } : {}) });
     if (!rec.messageId && resolvedAsk && resolvedAsk.ownerId !== runId) {
       appendInbox(resolvedAsk.ownerId, { type: 'say', text, askId: canonicalAskId, auditOnly:true });
     }
@@ -386,7 +387,7 @@ export function deliverSay(spec, text, { cwd, askId, urgent = false, inheritedAs
     return { runId, delivered: false, deferred: true, messageId: mail.id };
   }
   if (detached?.status === 'running') {
-    const state = detachedState(detached);
+    state = detachedState(detached);
     if (state === 'queued' && detached.agyQueue?.waiting && isRecordedProcessAlive(detached.childPid, detached.childCommand)) {
       const messageId = enqueue();
       return { runId, delivered: true, ...(messageId ? { messageId } : {}) };
