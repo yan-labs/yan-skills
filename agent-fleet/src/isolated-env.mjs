@@ -1,3 +1,4 @@
+import { positiveActions, READONLY_AUTH } from './code-continue.mjs';
 import { executorEnv } from './env.mjs';
 // 构造「干净的」子进程环境,并产出一份把安全敏感配置钉死的 flag 层 settings。
 //
@@ -23,9 +24,9 @@ import { executorEnv } from './env.mjs';
 // 来说这些变量本来就不存在,剥离是无操作的;只有在被嵌套调用、CI 环境或未来 SDK 新增
 // 类似机制时才会真正生效,但防御性地做这件事没有下行风险。
 
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 /**
  * 需要从继承环境里整族剥离的变量名前缀。
@@ -252,3 +253,37 @@ const EXECUTION_CRITICAL_ENV = [
   'DYLD_LIBRARY_PATH',
   'DYLD_FRAMEWORK_PATH',
 ];
+
+
+export function applyNeonCompaction(options, { friendlyModel, liveAuth, checkpointPath, cwd }) {
+  if (liveAuth.initialMeta?.neon_autocompact !== true) return;
+  const readBrief = () => {
+    const { grants, meta } = liveAuth();
+    if (friendlyModel !== 'apily-neon' || !checkpointPath || !grants || grants.legacy || meta?.neon_autocompact !== true || grants.actions?.join() !== '只读' ||
+        grants.deploy_test || grants.deploy_prod || grants.paid ||
+        ![...(meta?.auth || []), ...(meta?.configured_auth || [])].length ||
+        [...(meta?.auth || []), ...(meta?.configured_auth || [])].some(auth => !READONLY_AUTH.has(auth)) ||
+        !(meta?.amended_action || meta?.last_action || '').split(/[/、,，;；\s()（）]+/).every(part => positiveActions(part).join() === '只读')) {
+      throw new Error('本单授权或启动配置不允许 Neon 自动压缩');
+    }
+    return readFileSync(liveAuth.briefPath, 'utf8');
+  };
+  readBrief();
+  const rule = `压缩后先核对最新 brief 和检查点，确认当前进度后继续。`;
+  options.systemPrompt.append += `\n\n${rule}`;
+  // Claude Code 2.1.352 reserves 20K from this window before testing its threshold.
+  for (const env of [options.env, options.settings.env]) {
+    env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '120000';
+  }
+  options.hooks.SessionStart = [{ matcher: 'compact', hooks: [async () => {
+    const brief = readBrief();
+    let checkpoint;
+    try { checkpoint = readFileSync(resolve(cwd, checkpointPath), 'utf8'); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      checkpoint = '缺少检查点，先核对当前进度再继续。';
+    }
+    return { hookSpecificOutput: { hookEventName: 'SessionStart',
+      additionalContext: `${rule}\n\n最新 brief 全文\n${brief}\n\n检查点\n${checkpoint}` } };
+  }] }];
+}

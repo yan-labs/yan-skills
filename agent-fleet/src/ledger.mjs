@@ -687,6 +687,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     ...(progress.length && { progress }),
     v: LEDGER_VERSION, runId: rec.runId, taskId: null, name,
     date, startedAt: rec.startedAt, finishedAt: rec.finishedAt ?? null,
+    ...(meta.neon_autocompact === true ? { neonAutocompact: true } : {}),
     durationSec: rec.finishedAt ? Math.round((Date.parse(rec.finishedAt) - Date.parse(rec.startedAt)) / 1000) : null,
     executor, family: rec.family ?? brief.family ?? executor, model: brief.resolvedModel ?? rec.resolvedModel ?? rec.model, route,
     channel: channelInfo.channel, channelLabel: channelInfo.channelLabel,

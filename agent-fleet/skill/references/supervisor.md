@@ -4,7 +4,7 @@
 
 ```sh
 # 主对话所在的电脑上跑，自己会转到 Mini；上一张没交就不重复派
-~/.agent-fleet/runtime/current/agent-fleet/bin/fleet-supervise --owner <项目>-ceo --project <Mini 上的项目目录> --by <HH:MM>
+~/.agent-fleet/runtime/current/agent-fleet/bin/fleet-supervise --owner <项目>-ceo --project <Mini 上的项目目录> --by <HH:MM>  # 可加 --model gemini-4-carbon-high 指定模型
 ```
 - `--by` 是全部做完的期限：定下时从那一刻起 3 小时，之后每轮沿用同一个，不往后滚；到点没做完，先说清卡在哪，再定新的。
 - 命令会先数主对话近 30 分钟被什么叫醒，数字写进单里；执行者看不到主对话，只能靠它。
