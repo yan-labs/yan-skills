@@ -247,7 +247,7 @@ function extractAuthSection(brief) {
 
 // ---- 结构化授权（grants）：派单器写进 <名>.brief.json 的唯一授权事实；续做器只读它，不解析授权正文。----
 const AUTH_NAMES = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review'];
-const READONLY_AUTH = new Set(['review', 'readonly-web']);
+export const READONLY_AUTH = new Set(['review', 'readonly-web']);
 const PROJECT_WRITE_AUTH = new Set(['local', 'local-commit', 'deploy-test', 'deploy-prod']);
 // 动作词表与算法只在 action-vocab.json 写一处，fleet-go.py positive_actions 读同一份、同一算法；判例表 test/fixtures/action-cases.json 两边共跑。
 const ACTION_VOCAB = JSON.parse(readFileSync(new URL('./action-vocab.json', import.meta.url), 'utf8'));

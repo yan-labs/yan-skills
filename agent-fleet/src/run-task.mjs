@@ -15,7 +15,7 @@ import { startOpenAIBridge } from './openai-bridge.mjs';
 import { resolveModel, ConfigError } from './config.mjs';
 import { channelStopReason, orderChannelOfModel, readOrderStates } from './executor-caps.mjs';
 import { triageCommandBlock } from './triage-command.mjs';
-import { buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
+import { applyNeonCompaction, buildIsolatedEnv, buildPinnedSettings } from './isolated-env.mjs';
 import { assertProjectSettingsTrusted, ProjectTrustError } from './project-trust.mjs';
 import { createProgress, runsDir } from './progress.mjs';
 import { snapshotGit, inspectGit, attachArtifacts, redactEvidence } from './brief.mjs';
@@ -425,6 +425,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   const initialReport = fleetPark ? readReport() : '';
   // 启动时记下派单正文与 grants；续做判定前经 liveAuth 重读最新一版（src/live-auth.mjs）。
   const liveAuth = createLiveAuth({ prompt });
+  applyNeonCompaction(options, { friendlyModel, liveAuth, checkpointPath, cwd });
   let stream, q;
   let pendingAfterResult = 0;
   let seenResult = false;

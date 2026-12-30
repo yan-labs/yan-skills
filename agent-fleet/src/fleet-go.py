@@ -330,6 +330,12 @@ def store_grants(meta, action=None, *, review=None):
     review_flag = bool(meta.get('review')) if review is None else bool(review)
     facts = authorization_facts(meta.get('auth') or [], review=review_flag,
                                 action=action_text, deploy_target=meta.get('deploy_target'))
+    if meta.get('neon_autocompact'):
+        if meta.get('model') != 'apily-neon' or meta.get('bulk') or not meta.get('report'):
+            raise ValueError('--neon-autocompact 仅用于有报告路径的单张 apily-neon 单')
+        if (not all(is_readonly_action(part) for part in re.split(r'[/、,，;；\s()（）]+', action_text.strip()))
+                or not set(meta.get('auth') or []) or (set(meta.get('auth') or []) | set(meta.get('configured_auth') or [])) - READONLY_AUTH):
+            raise ValueError('自动压缩仅允许只读授权和只读动作')
     facts.update(grant_scope(meta, facts['project_write']))
     # 版本号随事实变化递增：执行器每轮按最新版本判定，修订时正文与 grants 一起换代。
     prev = meta.get('grants') if isinstance(meta.get('grants'), dict) else {}
@@ -2697,6 +2703,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if local_reason and on != 'local':
         print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     path, meta = locate(name)
+    if meta.get('neon_autocompact'):
+        store_grants(meta)
     if meta.get('scope_error'):
         raise ValueError(meta['scope_error'])
     require_deploy_target(meta.get('auth') or (), meta.get('deploy_target'), meta.get('project'), relaunch_name=name)
@@ -2991,7 +2999,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     elif target == 'gpt' and selected != old_tier:
         meta['reroute_reason'] = f'relaunch:tier:{old_tier}->{selected}'
     print_route_line(requested_desc, actual_desc, gemini_fallback_reason)
-    if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
+    if meta.get('neon_autocompact') or not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
     dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id, pending), category='preflight')
 
@@ -3553,6 +3561,7 @@ def amend(args):
             raise ValueError(authorization_hint(gaps))
     elif args.auth is not None:
         meta.pop('inferred_push', None)
+    if meta.get('neon_autocompact') and (not set(raw_auth) or set(raw_auth) - READONLY_AUTH): raise ValueError('自动压缩仅允许只读授权')
     auth, can_write, target = effective_authorization(
         raw_auth,
         review=bool(meta.get('review')),
@@ -4749,6 +4758,8 @@ def new(args, prepare=False):
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
     raw_auth = args.auth.split(',')
+    if getattr(args, 'neon_autocompact', False) and (not set(raw_auth) or set(raw_auth) - READONLY_AUTH):
+        raise ValueError('自动压缩仅允许只读授权')
     bad_auth = [a for a in raw_auth if a not in CLI_AUTH]
     if bad_auth:
         suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in CLI_AUTH)) or 'local'
@@ -5149,6 +5160,8 @@ def new(args, prepare=False):
         meta['inferred_push'] = True
     if scope_error:
         meta['scope_error'] = scope_error
+    if getattr(args, 'neon_autocompact', False):
+        meta['neon_autocompact'] = True
     meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
     # A new, locally launched task without inherited history can establish a
@@ -5511,6 +5524,7 @@ def build_parser():
     p.add_argument('--task-id', dest='task_id', help='显式指定任务 ID，用于改名重派或换班归并到同一任务')
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')
+    p.add_argument('--neon-autocompact', action='store_true', help='仅本张 Apily Neon 单在约 10 万 token 自动压缩')
     p.add_argument('--auth')
     p.add_argument('--deploy-target', help='部署目标：项目 .agent-fleet/project.json 里 deployTargets 登记的 id，须完全相等，一单一个；deploy-test 和 deploy-prod 必填')
     p.add_argument('--track-worktree', action='append', default=[], help='本单还要在这个工作树（绝对路径）里干活：登记后它的提交和改动才算本单进展，可重复')
