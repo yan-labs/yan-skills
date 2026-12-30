@@ -20,7 +20,10 @@ delete process.env.FLEET_DETACHED_BATCH;
 for (const dir of [process.env.HOME, process.env.AGENT_FLEET_RUNS_DIR, process.env.FLEET_WATCH_DIR]) mkdirSync(dir, {recursive:true});
 process.env.FLEET_CAPACITY_TEST_SCALE = '0.0004';
 process.env.TEST_GATEWAY_KEY = 'dummy';
-const config = { mock: { model: 'claude-sonnet-4-6', baseURL: 'http://127.0.0.1', apiKeyEnv: 'TEST_GATEWAY_KEY' } };
+const config = {
+  'apily-neon': { model: 'gemini-4-neon', baseURL: 'http://127.0.0.1', apiKeyEnv: 'TEST_GATEWAY_KEY' },
+  'claude-sonnet': { model: 'sonnet', baseURL: 'http://127.0.0.1', apiKeyEnv: 'TEST_GATEWAY_KEY' },
+};
 let replies = [], requests = 0;
 const server = createServer((req, res) => {
   requests++;
@@ -30,7 +33,7 @@ const server = createServer((req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
-async function run(name, sequence, { tool = false, message = '', stop = false, grants = {version:1,deploy_test:false,deploy_prod:false} } = {}) {
+async function run(name, sequence, { friendlyModel = 'apily-neon', tool = false, message = '', stop = false, grants = {version:1,deploy_test:false,deploy_prod:false} } = {}) {
   const brief = join(scratch, name + '.md');
   writeFileSync(brief, 'test'); writeFileSync(brief.replace(/\.md$/, '.json'), JSON.stringify({grants}));
   process.env.FLEET_SLOT_RUN_ID = 'test-auth-slot';
@@ -70,7 +73,7 @@ async function run(name, sequence, { tool = false, message = '', stop = false, g
     if (!response.ok) yield { type:'result', subtype:'error_during_execution', is_error:true, session_id:'original-session', http_status:429, errors:[body.error.message] };
     else yield { type:'result', subtype:'success', is_error:false, session_id:'original-session', result:'done' };
   }});
-  const result = await runTask({ friendlyModel:'mock', prompt:'original instruction', cwd:scratch, config, queryImpl, progress });
+  const result = await runTask({ friendlyModel, prompt:'original instruction', cwd:scratch, config, queryImpl, progress });
   const finishedAt = Date.now();
   const inboxAt = stop ? statSync(join(process.env.AGENT_FLEET_RUNS_DIR, `${id}.inbox`)).mtimeMs : null;
   if (stopCommand) await stopCommand;
@@ -112,6 +115,100 @@ const cases = {
   async overtime() {
     const now = Date.now();
     assert.equal(sessionWork({startedAt:now-120000, sessionStartedAt:now-120000, waitMs:10000, externalWait:{waiting:true,reason:'capacity',startedAt:now-30000}}, null, now).workMs, 80000);
+  },
+  async realSdk() {
+    let plan = [], fallbackStep = '429-retry', hits = 0, first429At = 0, sawToolResult = false;
+    const realServer = createServer((req, res) => {
+      let raw = '';
+      req.on('data', chunk => { raw += chunk; });
+      req.on('end', () => {
+        if (req.url?.startsWith('/v1/messages/count_tokens')) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end('{"input_tokens":50}');
+        }
+        if (!req.url?.startsWith('/v1/messages')) {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end('{}');
+        }
+        hits++;
+        const payload = JSON.parse(raw || '{}');
+        if (JSON.stringify(payload.messages ?? []).includes('"tool_use_id":"tool_w1"')) sawToolResult = true;
+        const step = plan.shift() ?? fallbackStep;
+        if (step === '429-retry' || step === '429-final') {
+          first429At ||= Date.now();
+          res.writeHead(429, { 'content-type': 'application/json', ...(step === '429-final' ? { 'x-should-retry': 'false' } : {}) });
+          return res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'All routes are rate limited. Please retry later.' } }));
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const send = (type, fields) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+        send('message_start', { message: { id: `msg_${hits}`, type: 'message', role: 'assistant', content: [], model: payload.model || 'mock', stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } });
+        if (step.tool) {
+          send('content_block_start', { index: 0, content_block: { type: 'tool_use', id: step.id, name: step.tool, input: {} } });
+          send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(step.input) } });
+          send('content_block_stop', { index: 0 });
+          send('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 10 } });
+        } else {
+          send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+          send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: step.text } });
+          send('content_block_stop', { index: 0 });
+          send('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+        }
+        send('message_stop', {});
+        res.end();
+      });
+    });
+    await new Promise(resolve => realServer.listen(0, '127.0.0.1', resolve));
+    const baseURL = `http://127.0.0.1:${realServer.address().port}`;
+    const realConfig = {
+      'apily-neon': { model: 'gemini-4-neon', baseURL, apiKeyEnv: 'TEST_GATEWAY_KEY' },
+      'claude-sonnet': { model: 'sonnet', baseURL, apiKeyEnv: 'TEST_GATEWAY_KEY' },
+    };
+    try {
+      // 1. 持续 429（保留 SDK 内层重试），上限缩为 3 秒：到点失败，误差 <= 2 秒。
+      process.env.FLEET_CAPACITY_TEST_SCALE = '0.002';
+      plan = ['429-retry', '429-final', '429-retry', '429-final', '429-retry', '429-final', '429-retry', '429-final'];
+      fallbackStep = '429-retry'; hits = 0; first429At = 0;
+      const limitRes = await runTask({ friendlyModel: 'apily-neon', prompt: 'continuous 429', cwd: scratch, config: realConfig });
+      const elapsedFromFirst429 = Date.now() - first429At;
+      assert.equal(limitRes.ok, false);
+      assert.equal(limitRes.failureSignal?.code, 'capacity');
+      assert.ok(hits >= 2, `expected SDK internal retry hits >= 2, got ${hits}`);
+      assert.ok(Math.abs(elapsedFromFirst429 - 3000) <= 2000, `expected ~3000ms after first 429 (<=2s drift), got ${elapsedFromFirst429}ms`);
+      assert.ok(Math.abs(limitRes.durationMs - 3000) <= 2000, `expected total duration within 2s of 3000ms, got ${limitRes.durationMs}ms`);
+
+      // 2. 429 后恢复：真实 SDK 执行写操作仅一次，续跑携带原工具回执完成；中途恢复后再次限流重新计时。
+      process.env.FLEET_CAPACITY_TEST_SCALE = '0.003';
+      const onceFile = join(scratch, 'real-sdk-once.txt');
+      plan = [
+        '429-retry', '429-final',
+        { tool: 'Bash', id: 'tool_w1', input: { command: `printf 'once\\n' >> ${JSON.stringify(onceFile)}` } },
+        '429-retry', '429-final',
+        { text: 'neon recovered' },
+      ];
+      hits = 0; first429At = 0; sawToolResult = false;
+      const recRes = await runTask({ friendlyModel: 'apily-neon', prompt: 'write once and finish', cwd: scratch, config: realConfig });
+      assert.equal(recRes.ok, true, recRes.error);
+      assert.equal(recRes.result, 'neon recovered');
+      assert.equal(readFileSync(onceFile, 'utf8'), 'once\n');
+      assert.equal(sawToolResult, true);
+      assert.equal(hits, 6);
+
+      // 3. 同一组 429 -> 恢复响应给 apily-neon vs claude-sonnet：claude-sonnet 不触发新增等待续跑。
+      const sharedSeq = ['429-final', '429-final', { text: 'recovered' }];
+      plan = [...sharedSeq]; hits = 0;
+      const neonShared = await runTask({ friendlyModel: 'apily-neon', prompt: 'shared sequence', cwd: scratch, config: realConfig });
+      const neonHits = hits;
+      plan = [...sharedSeq]; hits = 0;
+      const sonnetShared = await runTask({ friendlyModel: 'claude-sonnet', prompt: 'shared sequence', cwd: scratch, config: realConfig });
+      const sonnetHits = hits;
+      assert.equal(neonShared.ok, true);
+      assert.equal(neonHits, 3);
+      assert.equal(sonnetShared.ok, false);
+      assert.equal(sonnetShared.failureSignal?.code, 'capacity');
+      assert.equal(sonnetHits, 1);
+    } finally {
+      await new Promise(resolve => realServer.close(resolve));
+    }
   },
 };
 try {

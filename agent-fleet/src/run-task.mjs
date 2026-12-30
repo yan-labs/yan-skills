@@ -435,17 +435,22 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   let lastSessionId = resume ?? null;
   const retryDelays = networkRetryDelays();
   const interruptions = interruptionRetries({ cwd, reportPath });
-  let networkRetries = 0, capacityRetries = 0, capacityWaitMs = 0;
+  let networkRetries = 0, capacityRetries = 0, capacityDeadline = 0, capacityTimer = null, capacityExpired = false, capacityFailure = null, queryPid = 0;
+  const isNeonRoute = friendlyModel === 'apily-neon';
   const capacityScale = Math.min(1, Math.max(0.000001, Number(process.env.FLEET_CAPACITY_TEST_SCALE) || 1));
   const capacityLimit = 25 * 60_000 * capacityScale;
   const capacityDelays = [1, 2, 4, 8, 10].map(n => n * 60_000 * capacityScale);
   let retryWaiting = false, capacityBaseInput = null;
   const retryMessages = [];
+  const clearCapacityTimer = () => { clearTimeout(capacityTimer); capacityTimer = null; };
+  const resetCapacity = () => { clearCapacityTimer(); capacityDeadline = 0; capacityExpired = false; capacityFailure = null; capacityRetries = 0; capacityBaseInput = null; retryMessages.length = 0; };
+  const armCapacityTimer = () => capacityDeadline && !capacityTimer && (capacityTimer = setTimeout(() => { if (!stopping()) { capacityExpired = true; stream.close(); q.interrupt().catch(() => {}); if (queryPid) try { process.kill(queryPid, 'SIGTERM'); } catch {} q.close?.(); } }, Math.max(0, capacityDeadline - Date.now()))).unref?.();
   let imageRecoveryCount = 0;
   let queryCount = 0;
   let workerTurn;
   const startQuery = (input, session) => {
     queryCount += 1;
+    queryPid = 0;
     currentInput = input;
     currentSession = session;
     resumeMissing = false;
@@ -454,11 +459,9 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     stream = createPromptStream(input);
     workerTurn = subscriptionSeat ? subagentTurn({ seat: subscriptionSeat, tier: subscriptionTier,
       input, systemPrompt: options.systemPrompt.append, options }) : null;
+    // The SDK keeps draining stderr. A custom spawn would leave it to fill up and hang.
     q = query({ prompt: stream, options: { ...(workerTurn?.options ?? options), resume: session,
-      ...(process.connected && process.env.FLEET_DETACHED_RUN_ID === runId ? {
-        // The SDK keeps draining stderr. A custom spawn would leave it to fill up and hang.
-        onProcessSpawned: pid => process.send?.({ providerPid:pid }),
-      } : {}),
+      onProcessSpawned: pid => { queryPid = pid; if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send?.({ providerPid: pid }); },
       ...(handoff ? { systemPrompt: prompt, tools: [], permissionMode: 'plan', allowDangerouslySkipPermissions: false } : {}),
       // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
       ...(wakeAttempt ? { stderr: text => { resumeMissing ||= missingResume(text, session); } } : {}) } });
@@ -629,8 +632,15 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     }
   };
   const consumeQuery = async () => {
-    for await (const message of q) {
+    capacityExpired = false; armCapacityTimer();
+    try { for await (const message of q) {
       if (message.stop_reason === 'refusal' || message.message?.stop_reason === 'refusal') explicitRefusal = true;
+      if (isNeonRoute && !explicitRefusal && !pendingYield() && (toolCalls === 0 || lastSessionId) && message.type === 'system' &&
+          message.subtype === 'api_retry' && !message.usage_limit && (['rate_limit', 'overloaded'].includes(message.error) || ([429, 529].includes(message.error_status) && message.error !== 'billing_error'))) {
+        capacityDeadline ||= Date.now() + capacityLimit;
+        capacityFailure ??= { sdkError: Object.assign(new Error(`Claude Code returned an error result: API Error: Request rejected (${message.error_status ?? 429}) ${message.error ?? 'rate_limit'}`), { status: message.error_status ?? 429 }), finalResult: null, assistantText };
+        armCapacityTimer();
+      }
       if (Array.isArray(message.message?.content)) {
         for (const block of message.message.content) {
           if (block.type === 'tool_use') {
@@ -659,7 +669,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           if (syntheticErrors > 1 || (message.error && hasRefusalOrAuthEvidence(message.error, message.message?.content))) preToolObserved = true;
         } else {
           assistantTurnMessages += 1;
-          if (!message.error) { capacityRetries = 0; capacityBaseInput = null; retryMessages.length = 0; }
+          if (!message.error) resetCapacity();
         }
         if (message.message?.model) resolved.actualModel = message.message.model;
         // The provider was contacted; no checkpoint replay is safe past here.
@@ -685,7 +695,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
             : { ...message, is_error: true, subtype: 'error_during_execution',
               errors: [explicitRefusal ? 'Claude 子代理拒绝执行。' : 'Claude 子代理没有返回完成回执。'] }
           : message;
-        seenResult = true;
+        seenResult = true; if (!finalResult.is_error) resetCapacity();
         if (wakeAttempt && message.is_error) {
           resumeMissing ||= (message.errors ?? []).some(text => missingResume(text, wakeAttempt.sessionId));
           if (resumeMissing) { stream.close(); continue; }
@@ -728,7 +738,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         }
         maybeCloseAfterResult();
       }
-    }
+    } } finally { queryPid = 0; clearCapacityTimer(); }
   };
   try {
     for (;;) {
@@ -736,6 +746,9 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       try { await consumeQuery(); } catch (err) { sdkError = err; }
       cancelCloseTimer();
       stream.close();
+      if (capacityExpired && !stopping() && capacityFailure) {
+        ({ sdkError, finalResult, assistantText } = capacityFailure); if (sdkError) throw sdkError; else break;
+      }
 
       if (parkEntry) {
         // Until the old query has drained, neither release capacity nor open a new
@@ -862,15 +875,20 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           });
         }
         const canRetryState = toolCalls === 0 || Boolean(lastSessionId);
-        const capacity = netSignal?.code === 'capacity' && !explicitRefusal && !pendingYield() && capacityWaitMs < capacityLimit;
+        const isCapacity = isNeonRoute && netSignal?.code === 'capacity' && !explicitRefusal && !pendingYield();
+        if (!isCapacity) resetCapacity(); else if (canRetryState) capacityDeadline ||= Date.now() + capacityLimit;
+        const capacityRemaining = isCapacity ? capacityDeadline - Date.now() : 0;
+        const capacity = isCapacity && capacityRemaining > 0;
         if (canRetryState && (capacity || (networkRetries < retryDelays.length && netSignal && isTransientNetworkFailure(netSignal)))) {
-          const delayMs = capacity ? Math.min(capacityLimit - capacityWaitMs, capacityDelays[Math.min(capacityRetries++, capacityDelays.length - 1)] * (0.5 + Math.random())) : retryDelays[networkRetries++];
+          if (capacity) capacityFailure = { sdkError, finalResult, assistantText };
+          const rawDelay = capacity ? capacityDelays[Math.min(capacityRetries++, capacityDelays.length - 1)] * (0.5 + Math.random()) : retryDelays[networkRetries++];
+          const delayMs = capacity ? Math.min(capacityRemaining, rawDelay) : rawDelay;
           log(capacity ? `[capacity-retry] 限流，${Math.ceil(delayMs / 60000)} 分钟后续跑` : `[network-retry] 瞬时网络错误（${oneLine(netSignal.raw, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
           const waitStart = Date.now();
           if (capacity) { retryWaiting = true; setWaitState(true, 'capacity'); }
           await idle(delayMs);
-          if (capacity) { const elapsed = Date.now() - waitStart; capacityWaitMs += elapsed; waitedMs += elapsed; retryWaiting = false; setWaitState(false); }
-          if (stopping()) {
+          if (capacity) { waitedMs += Date.now() - waitStart; retryWaiting = false; setWaitState(false); }
+          if (stopping() || (capacity && (rawDelay >= capacityRemaining || Date.now() >= capacityDeadline))) {
             if (sdkError) throw sdkError;
             break;
           }
