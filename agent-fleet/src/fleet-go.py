@@ -330,6 +330,12 @@ def store_grants(meta, action=None, *, review=None):
     review_flag = bool(meta.get('review')) if review is None else bool(review)
     facts = authorization_facts(meta.get('auth') or [], review=review_flag,
                                 action=action_text, deploy_target=meta.get('deploy_target'))
+    if meta.get('neon_autocompact'):
+        if meta.get('model') != 'apily-neon' or meta.get('bulk') or not meta.get('report'):
+            raise ValueError('--neon-autocompact 仅用于有报告路径的单张 apily-neon 单')
+        if any(facts[key] for key in ('deploy_test', 'deploy_prod', 'paid')) or any(
+                re.search(r'发布|发版|部署|线上写|生产写|外部写|付费', action) for action in facts['actions']):
+            raise ValueError('发布、生产写入、外部写入和付费单禁止开启 --neon-autocompact')
     facts.update(grant_scope(meta, facts['project_write']))
     # 版本号随事实变化递增：执行器每轮按最新版本判定，修订时正文与 grants 一起换代。
     prev = meta.get('grants') if isinstance(meta.get('grants'), dict) else {}
@@ -4749,6 +4755,8 @@ def new(args, prepare=False):
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
     raw_auth = args.auth.split(',')
+    if getattr(args, 'neon_autocompact', False) and set(raw_auth) & {'deploy-test', 'deploy-prod', 'paid'}:
+        raise ValueError('部署和付费授权不能与 --neon-autocompact 同用')
     bad_auth = [a for a in raw_auth if a not in CLI_AUTH]
     if bad_auth:
         suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in CLI_AUTH)) or 'local'
@@ -5149,6 +5157,8 @@ def new(args, prepare=False):
         meta['inferred_push'] = True
     if scope_error:
         meta['scope_error'] = scope_error
+    if getattr(args, 'neon_autocompact', False):
+        meta['neon_autocompact'] = True
     meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))
     store_grants(meta, normalize_action_value(actions), review=meta['review'])
     # A new, locally launched task without inherited history can establish a
@@ -5511,6 +5521,7 @@ def build_parser():
     p.add_argument('--task-id', dest='task_id', help='显式指定任务 ID，用于改名重派或换班归并到同一任务')
     p.add_argument('--deliverables', action='append', help='交付物及篇幅上限，可多次指定')
     p.add_argument('--action', dest='task_action', help='动作，多项用 / 分隔：只读、改代码、本地提交、推送、部署、付费')
+    p.add_argument('--neon-autocompact', action='store_true', help='仅本张 Apily Neon 单在约 10 万 token 自动压缩')
     p.add_argument('--auth')
     p.add_argument('--deploy-target', help='部署目标：项目 .agent-fleet/project.json 里 deployTargets 登记的 id，须完全相等，一单一个；deploy-test 和 deploy-prod 必填')
     p.add_argument('--track-worktree', action='append', default=[], help='本单还要在这个工作树（绝对路径）里干活：登记后它的提交和改动才算本单进展，可重复')

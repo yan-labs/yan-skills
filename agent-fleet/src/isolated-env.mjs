@@ -23,9 +23,9 @@ import { executorEnv } from './env.mjs';
 // 来说这些变量本来就不存在,剥离是无操作的;只有在被嵌套调用、CI 环境或未来 SDK 新增
 // 类似机制时才会真正生效,但防御性地做这件事没有下行风险。
 
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 /**
  * 需要从继承环境里整族剥离的变量名前缀。
@@ -252,3 +252,35 @@ const EXECUTION_CRITICAL_ENV = [
   'DYLD_LIBRARY_PATH',
   'DYLD_FRAMEWORK_PATH',
 ];
+
+
+export function applyNeonCompaction(options, { friendlyModel, liveAuth, checkpointPath, cwd }) {
+  if (liveAuth.initialMeta?.neon_autocompact !== true) return;
+  const readBrief = () => {
+    const { grants } = liveAuth();
+    if (friendlyModel !== 'apily-neon' || !checkpointPath || !grants || grants.legacy ||
+        grants.deploy_test || grants.deploy_prod || grants.paid ||
+        grants.actions?.some(action => /发布|发版|部署|线上写|生产写|外部写|付费/.test(action))) {
+      throw new Error('本单授权或启动配置不允许 Neon 自动压缩');
+    }
+    return readFileSync(liveAuth.briefPath, 'utf8');
+  };
+  readBrief();
+  const rule = `每次写操作开始前、收到结果后立即更新检查点 ${checkpointPath}，记录目标、当前步骤、写入对象和结果，引用已有 ops-log 回执。压缩后以原 brief 的授权和红线为准，以检查点和 ops-log 核对写入状态。状态未知时先只读核实，禁止盲目重做。`;
+  options.systemPrompt.append += `\n\n${rule}`;
+  // Claude Code 2.1.352 reserves 20K from this window before testing its threshold.
+  for (const env of [options.env, options.settings.env]) {
+    env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '120000';
+  }
+  options.hooks.SessionStart = [{ matcher: 'compact', hooks: [async () => {
+    const brief = readBrief();
+    let checkpoint;
+    try { checkpoint = readFileSync(resolve(cwd, checkpointPath), 'utf8'); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      checkpoint = '缺少检查点。先核对 ops-log 和写入对象的实际状态，再继续。';
+    }
+    return { hookSpecificOutput: { hookEventName: 'SessionStart',
+      additionalContext: `${rule}\n\n原 brief 全文\n${brief}\n\n检查点\n${checkpoint}` } };
+  }] }];
+}
