@@ -316,6 +316,29 @@ def check_build_credentials():
         ], 'safe-grep masks a Gradle body even when the password field is omitted')
 
 
+def check_session_filter():
+    fixture = b'fixture' + b'-only!47'
+    head = b'{"apiKey":"'
+    masked = head + b'<redacted:password>"}'
+    inputs = (
+        b'const signal = result.failureSignal;\nconst password = createPassword();\n'
+        b'const token = process.env.TOKEN;\npassword: Credentials\n'
+        b'if (password === "unchanged") {}\npassword: "new-password"\n' b'{\n"a": "\xe2\x80\xa8", "b": "\x0c"\n}\n'
+    )
+    for padding in (0, 63450, 65530, 131060):
+        prefix = inputs + b'z' * padding + b' '
+        raw = prefix + head + fixture + b'"}'
+        result = subprocess.run([BIN / 'session-redact'], input=raw, capture_output=True, env=env)
+        check(result.returncode == 0 and result.stdout == prefix + masked,
+              'session filter preserves code and masks values across read boundaries')
+    check(run('{\n"a": "\u2028", "b": "\x0c"\n}\n').returncode == 0,
+          'manual redact uses the input stream line boundaries')
+    triple = b'password = "' + b'""\n' + fixture + b'\n"""\n'
+    result = subprocess.run([BIN / 'session-redact'], input=triple, capture_output=True, env=env)
+    check(result.returncode == 0 and fixture not in result.stdout and result.stdout.count(b'\n') == 3,
+          'session filter masks Gradle multiline credentials and keeps newlines')
+
+
 def check_codex_shell_output():
     value = 'fixture' + '-only!47'
     module = (ROOT / 'src/codex-headless.mjs').as_uri()
@@ -397,6 +420,7 @@ def main():
     check(run(result).stdout == result, 'multiline ternary redaction idempotent')
     check_maven_master_fragments()
     check_build_credentials()
+    check_session_filter()
     check_codex_shell_output()
     check_edge_literals()
     secret = 'fake' + '-value-for-redaction'

@@ -10,7 +10,7 @@ safe-grep '目标变量名|目标主机名' /path/to/config-directory
 redact --grep '目标变量名' /path/to/config-file
 ```
 
-Fleet 启动的 Codex 在 Bash、Zsh 命令的输出出口自动调用同一个 `redact`。命令的标准输出和错误输出进入同一条过滤管道，过滤完成后才结束工具调用。命令内部的管道、输入、退出码和用户的启动文件照常使用。脱敏在输出进入执行器前完成，因此后续的 Fleet 日志、模型输入和 Codex 会话记录收到的是过滤后的命令输出。每次命令只启动一个短时过滤进程。
+Fleet 启动的 Codex 在 Bash、Zsh 命令的输出出口自动调用独立的 `session-redact`，只处理知名凭据格式和明确字段中的字面值。命令的标准输出和错误输出进入同一条过滤管道，过滤完成后才结束工具调用。命令内部的管道、输入、退出码和用户的启动文件照常使用。脱敏在输出进入执行器前完成，因此后续的 Fleet 日志、模型输入和 Codex 会话记录收到的是过滤后的命令输出。每次命令只启动一个短时过滤进程。无换行的长输出按块发送。遇到无法处理的片段时先提示，再排干管道。过滤器提前退出时，命令仍可执行完，调用方会收到失败提示和非零退出码。
 
 `redact` 从 stdin 逐行读取，在 stdout 输出，保留换行、键名和引号，以 `<redacted:类型>` 遮挡值。识别大小写不敏感的 password、passwd、pwd、secret、token、apikey/api_key、access_key、private_key、credential、auth 键的赋值（等号、JSON、常见 YAML 冒号）；短键名 `keys`、`*_keys`、`*_ks`、`ak`、`sk` 以及 privateKey、encodingKey、appKey、serperKey、boChaKey 等键的赋值；连接 URL（用户名可为空）中的密码，保留用户名、主机和端口；普通外层键内嵌的敏感赋值与 URL 查询参数中的敏感值；阿里云 LTAI、腾讯云 AKID、AWS AKIA/ASIA 访问密钥标识（包括紧接 URL 编码分隔符的标识，保留周围结构）；Kubernetes 环境变量中，敏感名称对应的标量值（YAML、kubectl JSON、单行对象和统一差异的增删行，支持缩进的多行值、引号、空行和注释）；Bearer；JWT；PEM 私钥块；Redis 口令：`requirepass`/`masterauth`/`sentinel auth-pass <主节点> <口令>`/`tls-key-file-pass` 的空格分隔写法（含 `CONFIG SET`、`redis-server --requirepass`）、`requirepass`/`REDIS_PASS` 键的等号或冒号写法、ACL 行（`user …` 或 `ACL SETUSER`）里的 `>口令`、`<旧口令` 和 64 位十六进制 `#哈希`、`AUTH [用户] 口令`（行首大写 AUTH，或 redis-cli 提示符后任意大小写，保留用户名）、同一行出现 redis-cli/benchmark/server/sentinel 时的 `-a 口令`、`--pass 口令`；至少 32 字符且混合大小写和数字的疑似随机串。普通路径、纯十六进制摘要、含扩展名的文件名、不含密码的普通 URL 保留。随机串即使出现在普通 URL 中也可能被遮挡。
 

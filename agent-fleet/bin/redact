@@ -276,7 +276,7 @@ def assignment(match, depth=0):
     kind = sensitive_key(key)
     if kind:
         if (value in ("''", '""') and match.string[match.end('value'):].startswith(value[0])
-                and GRADLE_MULTILINE.match(match.string)):
+                and GRADLE_MULTILINE.match(match.string, int(match.string[:1] in ('+', '-')))):
             return match[0]
         if value.lstrip(QUOTES).startswith('<redacted:'):
             return match[0]
@@ -845,7 +845,7 @@ def redact_manifest(lines):
                 elif token[0] in ('}', ']'):
                     json_depth -= 1
             if json_depth <= 0:
-                yield from redact_json_document(''.join(json_lines)).splitlines(keepends=True)
+                yield from re.findall(r'[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+', redact_json_document(''.join(json_lines)))
                 json_lines.clear()
                 json_depth = 0
         elif RESOURCE_START.match(body) or SECRET_KIND.fullmatch(body):
@@ -855,7 +855,7 @@ def redact_manifest(lines):
     if yaml_lines:
         yield from redact_yaml_secret(yaml_lines)
     if json_lines:
-        yield from redact_json_document(''.join(json_lines)).splitlines(keepends=True)
+        yield from re.findall(r'[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+', redact_json_document(''.join(json_lines)))
 
 
 def redact_serialized(line, depth):
@@ -924,7 +924,8 @@ def redact_calls(lines):
                     stack.pop()
                 elif stack and word == ',':
                     stack[-1][1] += 1
-                elif secret and word[0] in QUOTES and len(word) >= 2:
+                elif (secret and word[0] in QUOTES and len(word) >= 2
+                      and not (word in ("''", '""') and line[token.end():].startswith(word[0]))):
                     spans.add((token.start()+1, token.end()-1))
                 previous = word
             states[view] = (stack, comment, age+1 if stack else 0)

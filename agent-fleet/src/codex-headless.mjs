@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const shimPath = fileURLToPath(new URL('../shims', import.meta.url));
 const shellStartup = fileURLToPath(new URL('../shell', import.meta.url));
-const outputRedactor = fileURLToPath(new URL('../bin/redact', import.meta.url));
+const outputRedactor = fileURLToPath(new URL('../bin/session-redact', import.meta.url));
 
 export function codexCommandEnvironment(env = process.env) {
   const path = [shimPath, ...(env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== shimPath)].join(delimiter);

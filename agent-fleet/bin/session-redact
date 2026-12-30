@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Filter high-confidence credentials at the Codex shell output boundary."""
+import os
+import re
+import sys
+
+CHUNK = 65536
+TAIL = 2048
+MASK = b'<redacted:password>'
+ERROR = '过滤出错，本段未显示\n'.encode()
+KEY = (rb'(?i:(?:set)?(?:[a-z0-9]{1,24}[_-]){0,4}(?:password|passwd|passphrase|pwd|'
+       rb'(?:api|access|secret|private|client|signing|encryption)[_-]?key|'
+       rb'(?:access|refresh|auth|api)[_-]?token|client[_-]?secret|'
+       rb'storepassword|keypassword|token|secret))')
+HINTS = (b'private key-----', b'akia', b'asia', b'akid', b'ltai', b'ghp_', b'gho_',
+         b'ghu_', b'ghs_', b'ghr_', b'github_pat_', b'xox', b'sk-', b'aiza', b'eyj',
+         b'://', b'password', b'passwd', b'passphrase', b'pwd', b'key', b'token', b'secret')
+MATCH = re.compile(
+    rb'(?P<pem>-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----)'
+    rb'|(?P<known>(?<![\w])(?:A(?:KIA|SIA)[A-Z0-9]{16}|AKID[A-Za-z0-9]{13,40}|'
+    rb'LTAI[A-Za-z0-9]{12,28}|gh[pousr]_[A-Za-z0-9]{30,80}|github_pat_[A-Za-z0-9_]{40,120}|'
+    rb'xox[baprs]-[A-Za-z0-9-]{20,160}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,200}|'
+    rb'AIza[A-Za-z0-9_-]{35}|eyJ[\w-]{5,512}\.[\w-]{8,768}\.[\w-]{12,512})(?![\w-]))'
+    rb'|[a-zA-Z][a-zA-Z0-9+.-]{0,25}://[^\s:/@]{1,128}:(?P<url>[^\s/@]{1,512})@'
+    rb'|(?<![\w$-])(?P<key_quote>["\']?)' + KEY +
+    rb'(?P=key_quote)[ \t]{0,32}(?:[:=](?![=>])|(?:\.set)?\()[ \t]{0,32}'
+    rb'(?:(?P<triple>"""|\x27\x27\x27)|(?P<quote>["\'])(?P<quoted>'
+    rb'(?:\\[^\r\n]|(?!(?P=quote))[^\\\r\n]){0,1024})(?P=quote)'
+    rb'|(?P<bare>[A-Za-z0-9_!%+/~.-]{8,512})(?=[ \t]{0,32}(?:[#\r\n]|\Z)))',
+    re.M)
+# Bare assignments need a configuration-shaped line; normal source expressions
+# and identifier-shaped type names are ambiguous.
+CONFIG = re.compile(rb'(?:[+-]|(?:[^\r\n]{1,180}[:-])?[0-9]{1,8}[:-])?[ \t]{0,80}(?:export[ \t]+)?\Z')
+PLACEHOLDER = re.compile(rb'(?i)(?:your[_-]|example|placeholder|changeme|replace[_-]|'
+                         rb'undefined$|password$|[x*<>]{8,}$)')
+DELIMITERS = {quote: re.compile(rb'(?<!\\)(?:\\\\)*(' + quote + rb')')
+              for quote in (b'"""', b"'''")}
+
+
+class Filter:
+    previous = b'\n'
+    closing = None
+
+    def segment(self, data, limit):
+        if not self.closing:
+            lower = data.lower()
+            if not any(hint in lower for hint in HINTS):
+                self.previous = data[limit-1:limit] if limit else self.previous
+                return data[:limit], limit
+        data = self.previous + data
+        limit += 1
+        pos, out = 1, bytearray()
+        while pos < limit:
+            if self.closing:
+                end = self.closing.search(data, pos)
+                stop = end.start(1) if end and end.start(1) < limit else limit
+                out.extend(re.sub(rb'[^\r\n]+', b'', data[pos:stop]))
+                pos = stop
+                if stop < limit:
+                    out.extend(end[1])
+                    pos = end.end(1)
+                    self.closing = None
+                continue
+            found = MATCH.search(data, pos)
+            if not found or found.start() >= limit:
+                out.extend(data[pos:limit])
+                pos = limit
+                break
+            group = next(name for name in ('pem', 'known', 'url', 'triple', 'quoted', 'bare')
+                         if found[name] is not None)
+            start, end = found.span(group)
+            value = found[group]
+            if group in ('pem', 'triple'):
+                self.closing = (re.compile(b'(' + value.replace(b'BEGIN', b'END') + b')')
+                                if group == 'pem' else DELIMITERS[value])
+                out.extend(data[pos:end] + MASK)
+                pos = end
+                continue
+            valid = True
+            if group in ('quoted', 'bare', 'url'):
+                valid = not PLACEHOLDER.match(value) and not re.search(rb'\$|[<>{}]', value)
+            if group in ('quoted', 'bare'):
+                valid = (valid and len(value) >= 8 and re.fullmatch(rb'[!-~]+', value)
+                         and re.search(rb'[^A-Za-z_-]', value))
+            if group == 'bare':
+                line = data.rfind(b'\n', 0, found.start()) + 1
+                valid = (valid and CONFIG.fullmatch(data[line:found.start()])
+                         and not re.fullmatch(rb'(?:[\w]+\.)+[\w]+|[0-9]+', value))
+            out.extend(data[pos:start] + (MASK if valid else value) + data[end:found.end()])
+            pos = found.end()
+        self.previous = data[pos-1:pos]
+        return bytes(out), pos - 1
+
+
+def main():
+    scanner, pending = Filter(), b''
+    while True:
+        block = os.read(0, CHUNK)
+        pending += block
+        limit = (max(pending.rfind(b'\n') + 1, len(pending) - TAIL)
+                 if block else len(pending))
+        if limit:
+            try:
+                output, used = scanner.segment(pending, limit)
+            except Exception:
+                sys.stdout.buffer.write(ERROR)
+                sys.stdout.buffer.flush()
+                while os.read(0, CHUNK):
+                    pass
+                return 125
+            sys.stdout.buffer.write(output)
+            sys.stdout.buffer.flush()
+            pending = pending[used:]
+        if not block:
+            return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

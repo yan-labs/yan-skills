@@ -15,13 +15,33 @@ else
 fi
 unset FLEET_CODEX_ORIGINAL_ZDOTDIR FLEET_CODEX_ORIGINAL_BASH_ENV
 
-# Run the whole command as a pipeline so the tool process waits for the
-# filter to drain. The inner shell runs the user's startup file normally.
+# Keep the input pipe open even if the filter exits early. Never relay its
+# diagnostics, which could include input from a failed match.
+fleet_filter_output() {
+    local filter_rc
+    if "$redactor" 2>/dev/null; then
+        return 0
+    else
+        filter_rc=$?
+    fi
+    /bin/cat >/dev/null
+    return "$filter_rc"
+}
+
 if [[ -n ${ZSH_EXECUTION_STRING:-} ]]; then
-    "$ZSH_ARGZERO" -c "$ZSH_EXECUTION_STRING" "$ZSH_ARGZERO" "$@" 2>&1 | "$redactor"
-    exit "${pipestatus[1]}"
+    zsh_bin=${commands[zsh]:-/bin/zsh}
+    "$zsh_bin" -c "$ZSH_EXECUTION_STRING" "$ZSH_ARGZERO" "$@" 2>&1 | fleet_filter_output
+    result=( "${pipestatus[@]}" )
+    command_rc=${result[1]} filter_rc=${result[2]}
+elif [[ -n ${BASH_EXECUTION_STRING:-} ]]; then
+    "$BASH" -c "$BASH_EXECUTION_STRING" "$0" "$@" 2>&1 | fleet_filter_output
+    result=( "${PIPESTATUS[@]}" )
+    command_rc=${result[0]} filter_rc=${result[1]}
+else
+    return 0
 fi
-if [[ -n ${BASH_EXECUTION_STRING:-} ]]; then
-    "$BASH" -c "$BASH_EXECUTION_STRING" "$0" "$@" 2>&1 | "$redactor"
-    exit "${PIPESTATUS[0]}"
+if (( filter_rc != 0 )); then
+    printf '[fleet-redact] filter failed (exit %s); output incomplete\n' "$filter_rc" >&2
+    (( command_rc != 0 )) || command_rc=125
 fi
+exit "$command_rc"
