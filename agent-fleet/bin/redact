@@ -275,6 +275,9 @@ def assignment(match, depth=0):
     key, value = match['key'], match['value']
     kind = sensitive_key(key)
     if kind:
+        if (value in ("''", '""') and match.string[match.end('value'):].startswith(value[0])
+                and GRADLE_MULTILINE.match(match.string)):
+            return match[0]
         if value.lstrip(QUOTES).startswith('<redacted:'):
             return match[0]
         return match['prefix'] + masked_value(value, kind)
@@ -505,6 +508,13 @@ GRADLE_LITERAL = re.compile(
 GRADLE_NEXT = re.compile(r'[ \t]*(?P<value>' + GRADLE_VALUE + ')')
 
 
+# A Groovy triple-quoted credential can span lines, including when used as
+# a parenthesized setter argument. Match the field at the start of a statement.
+GRADLE_MULTILINE = re.compile(
+    r"[ \t]*(?:[\w$]+\.)*(?:set)?" + GRADLE_FIELD + r"(?:\.set)?"
+    r"(?:[ \t]*[=(][ \t]*|[ \t]+)(?P<quote>'{3}|\x22{3})", re.I)
+
+
 TERNARY_HEADER = re.compile(KEY + r'(?P<rest>[^;\r\n]*)', re.I)
 TERNARY_BRANCH = re.compile(r':[ \t]*(?P<value>' + QUOTED_SCALAR + ')')
 
@@ -553,12 +563,45 @@ def redact_ternary(lines):
 
 def redact_gradle(lines):
     pending = set()
+    multiline = {}
     for line in lines:
         side = line[:1]
         views = {side} if side in ('+', '-') else {'+', '-'}
         offset = int(len(views) == 1)
         if line.startswith(('@@', 'diff --git')):
             pending.clear()
+            multiline.clear()
+
+        # Diff sides have independent literals. Keep the original delimiters
+        # and line breaks, and mask everything between the delimiters.
+        start = GRADLE_MULTILINE.match(line, offset)
+        if start or multiline.keys() & views:
+            spans = set()
+            eol = len(line.rstrip('\r\n'))
+            for view in views:
+                delimiter = multiline.get(view)
+                if delimiter:
+                    begin = offset
+                elif start:
+                    delimiter = start['quote']
+                    begin = start.end()
+                else:
+                    continue
+                close = re.search(r'(?<!\\)(?:\\\\)*' + delimiter, line[begin:eol])
+                end = begin + close.end() - len(delimiter) if close else eol
+                if end > begin:
+                    spans.add((begin, end))
+                if close:
+                    multiline.pop(view, None)
+                else:
+                    multiline[view] = delimiter
+            if spans or multiline.keys() & views:
+                if spans:
+                    begin = min(start for start, _ in spans)
+                    end = max(end for _, end in spans)
+                    line = line[:begin] + '<redacted:password>' + line[end:]
+                yield line
+                continue
         if pending & views:
             match = GRADLE_NEXT.match(line, offset)
             if match:

@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -294,6 +295,67 @@ def check_build_credentials():
                   'safe-grep preserves assignment line numbers and public text')
 
 
+    multiline = (
+        'credentials {\n'
+        '    password = """\n'
+        f'        {marker}First\n'
+        f'        {marker}Last"""\n'
+        '    implementation "public:package:1"\n'
+        '}\n'
+    )
+    expected = multiline.replace(f'        {marker}First', '<redacted:password>').replace(
+        f'        {marker}Last', '<redacted:password>')
+    check(run(multiline).stdout == expected, 'Gradle multiline password masks each line and keeps delimiters')
+    check(run(expected).stdout == expected, 'Gradle multiline masking is idempotent')
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'build.gradle'
+        path.write_text(multiline)
+        grep = subprocess.run(['safe-grep', marker, str(path)], env=env, capture_output=True, text=True)
+        check(grep.returncode == 0 and grep.stdout.splitlines() == [
+            f'{path}:3:<redacted:password>', f'{path}:4:<redacted:password>"""',
+        ], 'safe-grep masks a Gradle body even when the password field is omitted')
+
+
+def check_codex_shell_output():
+    value = 'fixture' + '-only!47'
+    module = (ROOT / 'src/codex-headless.mjs').as_uri()
+    with tempfile.TemporaryDirectory() as folder:
+        fixture = Path(folder)
+        (fixture / 'config.json').write_text(json.dumps({'password': value}) + '\n')
+        init = 'export ORIGINAL_INIT=preserved\n'
+        (fixture / '.zshenv').write_text(init)
+        (fixture / 'bashenv').write_text(init)
+        script = f"""
+            import {{ codexCommandEnvironment }} from {json.dumps(module)};
+            console.log(JSON.stringify(codexCommandEnvironment({{
+              PATH: process.env.PATH, ZDOTDIR: process.argv[1], BASH_ENV: process.argv[2]
+            }}).overrides));
+        """
+        overrides = json.loads(subprocess.check_output(
+            ['node', '--input-type=module', '-e', script, folder, str(fixture / 'bashenv')], env=env))
+        prefix = 'shell_environment_policy.set.'
+        tool_env = {'HOME': folder}
+        for option in overrides:
+            if option.startswith(prefix):
+                key, raw = option[len(prefix):].split('=', 1)
+                tool_env[key] = json.loads(raw)
+        for name in ('bash', 'zsh'):
+            shell = shutil.which(name)
+            if not shell:
+                continue
+            commands = (
+                'cat config.json; cat config.json >&2; '
+                'grep -q password config.json && printf "%s\\n" "$ORIGINAL_INIT"; '
+                'read line; printf "%s\\n" "$line"; exit 7'
+            )
+            result = subprocess.run([shell, '-c', commands], input='unchanged stdin\n',
+                                    cwd=fixture, env=tool_env, capture_output=True, text=True)
+            check(result.returncode == 7 and not result.stderr and value not in result.stdout
+                  and result.stdout.count('<redacted:password>') == 2
+                  and result.stdout.endswith('preserved\nunchanged stdin\n'),
+                  f'{name} drains masked output, preserves stdin, startup and exit code')
+
+
 def check_maven_master_fragments():
     marker = 'synthetic' + 'Master'
     xml = f'<settingsSecurity>\n  <master>{marker}</master>\n</settingsSecurity>\n'
@@ -335,6 +397,7 @@ def main():
     check(run(result).stdout == result, 'multiline ternary redaction idempotent')
     check_maven_master_fragments()
     check_build_credentials()
+    check_codex_shell_output()
     check_edge_literals()
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)

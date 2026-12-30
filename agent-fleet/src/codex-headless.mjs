@@ -3,15 +3,29 @@ import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const shimPath = fileURLToPath(new URL('../shims', import.meta.url));
+const shellStartup = fileURLToPath(new URL('../shell', import.meta.url));
+const outputRedactor = fileURLToPath(new URL('../bin/redact', import.meta.url));
 
 export function codexCommandEnvironment(env = process.env) {
   const path = [shimPath, ...(env.PATH ?? '').split(delimiter).filter(entry => entry && entry !== shimPath)].join(delimiter);
+  // Scope startup to tool commands. Redirect before Codex captures and
+  // persists the result, including output streamed while a tool still runs.
+  const toolEnvironment = {
+    PATH: path,
+    ZDOTDIR: shellStartup,
+    BASH_ENV: `${shellStartup}/startup`,
+    FLEET_CODEX_OUTPUT_REDACTOR: outputRedactor,
+  };
+  for (const key of ['ZDOTDIR', 'BASH_ENV']) {
+    if (env[key] !== undefined) toolEnvironment[`FLEET_CODEX_ORIGINAL_${key}`] = env[key];
+  }
   return {
     env: { ...executorEnv(['OPENAI_API_KEY', 'CODEX_API_KEY'], env), PATH: path, NODE_USE_ENV_PROXY: '1' },
     // Login startup can replace PATH (for example via macOS path_helper).
     overrides: [
       '-c', 'allow_login_shell=false',
-      '-c', `shell_environment_policy.set.PATH=${JSON.stringify(path)}`,
+      ...Object.entries(toolEnvironment).flatMap(([key, value]) =>
+        ['-c', `shell_environment_policy.set.${key}=${JSON.stringify(value)}`]),
       ...(env.FLEET_CODEX_MEMORIES === '1' ? [] : [
         '-c', 'memories.use_memories=false',
         '-c', 'memories.generate_memories=false',
