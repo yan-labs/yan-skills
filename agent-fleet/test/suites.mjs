@@ -36,7 +36,7 @@ export const suites = {
     'deploy-test-auth-test.mjs', 'order-test.mjs', 'dispatch-examples.mjs', 'redact-test.py',
     'mini-test.py', 'status-cache-test.py', 'status-list-test.py', 'fleet-deploy-test.py', 'worktree-test.py',
     'clean-test.py', 'watch-busy-test.py', 'lookback-test.py', 'rescue-watch-test.py', 'watch-bounded-test.py', 'standby-watch-test.py', 'takeover-test.py', 'standby-revision-test.py', 'watch-durable-test.py',
-    'watch-contention-test.py', 'less-wake-test.mjs',
+    'watch-contention-test.py', 'mailbox-write-guard-test.py', 'less-wake-test.mjs',
   ],
 };
 

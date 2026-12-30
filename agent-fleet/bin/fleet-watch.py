@@ -37,6 +37,7 @@ TIMER_COMMANDS = {'code', 'run', 'run-many', 'grok-cli', 'opencode', 'copy', 'bu
 
 record = store['read_record']
 watch_dir = store['watch_dir']
+guard_mailbox_write = store['guard_mailbox_write']
 
 
 def timestamp(value, fallback):
@@ -1405,6 +1406,7 @@ def main():
     if args.once or args.patrol or args.record_reviews:
         return serve(args)
     directory = watch_dir()
+    guard_mailbox_write(directory / 'mailbox.sqlite3')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / 'supervisor.lock').open('a') as singleton:
         try:

@@ -1376,6 +1376,8 @@ def dispatch_local_command(root, command, options):
 
 
 def dispatch_remote_command(args, probe=None, store_request=None):
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name('watch-store.py')))['guard_mailbox_write']()
     script = PATH_FIX + REMOTE_FLEET + """
 import base64,json,os,subprocess,sys
 binary,args,owner,line,since,probe,request=json.loads(base64.b64decode(sys.argv[1]))

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import random
 import sqlite3
@@ -85,12 +86,42 @@ def watch_dir():
                  if os.environ.get('AGENT_FLEET_RUNS_DIR') else Path.home() / '.agent-fleet/watch'))
 
 
+def same_mailbox(path, official):
+    if path.resolve() == official.resolve():
+        return True
+    try:
+        return path.samefile(official)
+    except FileNotFoundError:
+        return False
+
+
+def guard_mailbox_write(path=None):
+    # HOME can point to a fixture while an override still names the account's real mailbox.
+    state_dirs = {(home / '.agent-fleet').resolve() for home in
+                  (Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir))}
+    release = FLEET.parent
+    targets = [state for state in state_dirs if path is None or
+               same_mailbox(path, state / 'watch/mailbox.sqlite3')]
+    for state in targets:
+        marker = release / '.fleet-release'
+        if (release.parent == (state / 'runtime').resolve()
+                and re.fullmatch(r'[0-9a-f]{12}', release.name)
+                and marker.is_file()
+                and re.fullmatch(release.name + r'[0-9a-f]{28}', marker.read_text().strip())):
+            return
+    if targets:
+        raise ValueError('未正式安装的 Fleet 不可写正式派单库。请使用隔离副本，'
+                         '设置 FLEET_WATCH_DIR=<副本目录>（内含 mailbox.sqlite3）后重试。')
+
+
 def connect():
     root = watch_dir()
+    path = root / 'mailbox.sqlite3'
+    guard_mailbox_write(path)
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
     root.chmod(0o700)
-    db = sqlite3.connect(root / 'mailbox.sqlite3', timeout=10)
+    db = sqlite3.connect(path, timeout=10)
     db.execute('PRAGMA busy_timeout=10000')
     try:
         db.row_factory = sqlite3.Row
@@ -575,6 +606,7 @@ def acknowledge(db, event_id, session, seat):
 
 def request_once(action, data, remote=False):
     if remote:
+        guard_mailbox_write()
         import mini
         ssh_host = os.environ.get('FLEET_MINI_SSH_HOST') or mini.CONFIG.get('ssh_host') or 'remote-host'
         ssh_cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4']
@@ -743,6 +775,7 @@ def main():
             if not seat:
                 raise ValueError('当前目录无法解析席位，请指定 --seat')
             remote = remote_machine()
+            guard_mailbox_write(None if remote else watch_dir() / 'mailbox.sqlite3')
             announced = set()
             previous_unread = 0
             while True:
@@ -772,6 +805,9 @@ def main():
                 args.owner = mini.dispatch_owner()
             if not valid_owner(args.owner):
                 raise ValueError('无效派单会话标识。')
+            guard_mailbox_write(watch_dir() / 'mailbox.sqlite3')
+            if remote_machine():
+                guard_mailbox_write()
             announced = set()
             while True:
                 try:
