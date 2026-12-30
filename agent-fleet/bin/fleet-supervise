@@ -63,6 +63,7 @@ def main():
     p.add_argument("--owner", required=True)
     p.add_argument("--project", required=True, help="Mini 上的项目目录")
     p.add_argument("--by", required=True, help="全部做完的期限，如 05:40")
+    p.add_argument("--model", default="apily-neon", help="监督单模型")
     p.add_argument("--transcript", help="主对话记录；省略时取当前目录最新的一份")
     p.add_argument("--dry-run", action="store_true", help="只打印正文")
     a = p.parse_args()
@@ -89,7 +90,7 @@ def main():
     report = f"$HOME/.agent-fleet/reports/{dt.date.today()}/{name}.md"
     here = "SUPERVISE_BODY_END"
     command = (path + f"cd {a.project if a.project.startswith('~') else q(a.project)} && f=$(mktemp) && cat > $f <<'{here}'\n{text}\n{here}\n"
-               f"FLEET_OWNER={q(a.owner)} FLEET_LINE=supervise fleet-go new {q(name)} --to gemini --model apily-neon --xhigh --auth review "
+               f"FLEET_OWNER={q(a.owner)} FLEET_LINE=supervise fleet-go new {q(name)} --to gemini --model {q(a.model)} --xhigh --auth review "
                f"--action 只读 --goal '监督全部在途任务并给出提速方案' --body $f --report {report} --no-wait; s=$?; rm -f $f; exit $s")
     done = on_mini(command)
     print((done.stdout + done.stderr)[-1200:])
