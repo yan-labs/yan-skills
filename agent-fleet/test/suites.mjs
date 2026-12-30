@@ -6,7 +6,7 @@ export const suites = {
     'auto-fallback-test.mjs', 'sdk-402-test.mjs', 'auto-fallback-test.py', 'reroute-test.py',
     'task-admission-e2e-test.mjs', 'auto-clean-test.mjs', 'env-precedence-test.mjs',
     'patrol-artifact-test.mjs', 'requests-test.mjs', 'queue-health-test.mjs',
-    'park-alert-test.mjs', 'drift-guard-test.mjs', 'schedule-test.mjs', 'queue-lock-test.mjs', 'owner-cap-test.mjs',
+    'park-alert-test.mjs', 'drift-guard-test.mjs', 'schedule-test.mjs', 'queue-lock-test.mjs', 'owner-cap-test.mjs', 'owner-park-test.mjs',
     'patrol-summary-test.mjs', 'wait-health-test.mjs', 'queue-park-test.mjs', 'quota-queue-test.mjs',
     'park-job-wake-test.mjs', 'job-inherited-pipe-test.mjs', 'orphan-jobs-test.mjs', 'status-index-test.mjs',
     'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'standby-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',

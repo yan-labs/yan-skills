@@ -6,8 +6,11 @@ import { briefMetadata, json } from './run-line.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
-const runs = process.env.AGENT_FLEET_RUNS_DIR;
-export const watch = process.env.FLEET_WATCH_DIR || (runs ? join(runs, '.watch') : join(homedir(), '.agent-fleet/watch'));
+export function watchDir() {
+  const runs = process.env.AGENT_FLEET_RUNS_DIR;
+  return process.env.FLEET_WATCH_DIR || (runs ? join(runs, '.watch') : join(homedir(), '.agent-fleet/watch'));
+}
+export const watch = watchDir();
 const file = join(watch, 'standby.json');
 export const projects = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).filter(p => p.enabled === true) : [];
 

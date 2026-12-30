@@ -612,8 +612,15 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
         if (msg.interruptions) interruptions.update(msg.interruptions);
         if (msg.idleTree) idleTree = msg.idleTree;
         if (msg.idleExit) idleExit = true;
-        if (msg.providerPid) providerPid = msg.providerPid;
-        if (msg.wrapperPid) wrapperPid = msg.wrapperPid;
+        if (msg.providerPid) {
+          providerPid = rec.providerPid = msg.providerPid;
+          rec.providerCommand = processCommand(providerPid);
+        }
+        if (msg.wrapperPid) {
+          wrapperPid = rec.wrapperPid = msg.wrapperPid;
+          rec.wrapperCommand = processCommand(wrapperPid);
+        }
+        if (msg.providerPid || msg.wrapperPid) beat();
         if (typeof msg.unsafeToResume === 'boolean') unsafeToResume = msg.unsafeToResume;
         if (msg.executionReady && rec.taskId && child.connected) {
           if (stopping || existsSync(stopPath(rec.runId))) stop();
@@ -724,6 +731,10 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
         fingerprint = artifacts();
         rescue.restart(now(), action === 'fresh');
         summary = output = wrapperPid = providerPid = idleTree = idleExit = undefined;
+        delete rec.providerPid;
+        delete rec.providerCommand;
+        delete rec.wrapperPid;
+        delete rec.wrapperCommand;
         delete rec.agyError;
         unsafeToResume = false;
         delete rec.failureSignal;

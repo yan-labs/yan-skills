@@ -6,9 +6,9 @@ import { homedir, hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { watch } from './standby.mjs';
+import { watchDir } from './standby.mjs';
 import { runsDir } from './progress.mjs';
-import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
+import { readPidRecord, isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
 import { currentQueueEnv } from './env.mjs';
 import { fleetEvent } from './timeline.mjs';
 import {
@@ -463,16 +463,20 @@ function refreshedRows() {
     const rec = read(join(runsDir(), `${row.runId}.json`));
     row.dispatchOwner ||= rec?.dispatchOwner;
     const supervisorAlive = isRecordedProcessAlive(row.pid, row.command);
-    const childAlive = (!supervisorAlive || row.state === 'parked') && isRecordedProcessAlive(rec?.childPid, rec?.childCommand);
+    const childAlive = !supervisorAlive && isRecordedProcessAlive(rec?.childPid, rec?.childCommand);
     if ((rec && rec.desktopCleanup !== 'pending' && ['done', 'failed', 'stopped', 'blocked'].includes(rec.status)) ||
         (!supervisorAlive && !childAlive)) {
       row.state = rec?.status && !live.has(rec.status) ? rec.status : 'failed';
       row.finishedAt = Date.now(); write(row);
     }
-    // Detached supervisors may outlive the parked executor. Attached runs own their PID.
+    // The runner stays alive to wait for a wake event after the executor exits.
     if (row.state === 'parked') {
-      const attached = !rec?.detach && !Object.hasOwn(rec || {}, 'childPid');
-      Object.defineProperty(row, 'parkedAlive', { value: attached ? supervisorAlive : childAlive });
+      const parkedAlive = [rec, readPidRecord(row.runId)].some(r => r && (
+        isRecordedProcessAlive(r.codexPid, r.codexCommand) ||
+        isRecordedProcessAlive(r.providerPid, r.providerCommand) ||
+        isRecordedProcessAlive(r.wrapperPid, r.wrapperCommand)
+      ));
+      Object.defineProperty(row, 'parkedAlive', { value: parkedAlive });
     }
     if (row.state === 'waiting') {
       const before = row.waiters?.length ?? 0;
@@ -540,22 +544,28 @@ function countLegacyPool(rows, samePool) {
 // Read only the latest transfers for live tasks, under the admission lock.
 // Like fleet ls, key transfers by logical task across attempts. Never cache counts.
 function currentOwners(rows) {
-  const db = join(watch, 'mailbox.sqlite3');
-  if (!existsSync(db)) return {};
-  const ids = rows.map(r => r.taskId || r.runId);
-  const result = spawnSync('python3', ['-c', `
-import json, pathlib, sqlite3, sys
-db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
-db.execute('BEGIN')
-owners = {}
-if db.execute("SELECT 1 FROM sqlite_master WHERE name='dispatch_owner_changes'").fetchone():
-    for task in json.load(sys.stdin):
-        row = db.execute('SELECT owner FROM dispatch_owner_changes WHERE task=? ORDER BY seq DESC LIMIT 1', (task,)).fetchone()
-        if row: owners[task] = row[0]
-print(json.dumps(owners))
-`, db], { input: JSON.stringify(ids), encoding: 'utf8' });
-  if (result.status !== 0) throw result.error || new Error('无法读取派单归属：' + result.stderr);
-  return JSON.parse(result.stdout);
+  const path = join(watchDir(), 'mailbox.sqlite3');
+  if (!existsSync(path)) return {};
+  try {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const db = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
+    try {
+      db.exec('BEGIN');
+      const latest = db.prepare('SELECT owner FROM dispatch_owner_changes WHERE task=? ORDER BY seq DESC LIMIT 1');
+      const owners = Object.create(null);
+      for (const row of rows) {
+        const id = row.taskId || row.runId;
+        const change = latest.get(id);
+        if (change) owners[id] = change.owner;
+      }
+      return owners;
+    } finally {
+      db.close();
+    }
+  } catch {
+    // An unavailable transfer ledger must not invalidate the task's recorded owner.
+    return {};
+  }
 }
 
 const OWNER_LIMIT = 6;
