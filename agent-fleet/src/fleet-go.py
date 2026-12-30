@@ -1196,7 +1196,9 @@ def authorization_gaps(text, action, grants, *, push_alias=False):
     if '付费' in acts:
         required.add('付费')
     if '部署' in acts and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
-        required.add('部署')
+        required.add('生产部署' if re.search(
+            r'(?:部署|发布|上线)\s*(?:到|至|在)?\s*(?:生产|线上|prod\b)', action, re.I,
+        ) else '部署')
     prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
     verbs = (r'推送|推到|git +push|(?:开|创建|提|提交)\s*(?:草稿\s*)?PR(?![a-z0-9_])'
              r'|本地提交|git +commit|提交(?=\s*(?:$|代码|改动|并|、))'
@@ -1291,7 +1293,7 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
             _, repo, _ = dispatch_defaults.git_project(path)
         except ValueError:
             continue
-        if not os.access(path, os.W_OK):
+        if not os.access(path, os.W_OK) or not os.access(repo, os.W_OK):
             continue
         push = bool(gaps & {'推送', '开 PR'})
         if push and '推送' not in positive_actions(action):
@@ -4884,10 +4886,14 @@ def new(args, prepare=False):
     gate_text = (args.goal or '') + '\n' + body
     facts = authorization_facts(auth, review=args.review, action=action, deploy_target=deploy_target)
     gaps = authorization_gaps(gate_text, action, facts, push_alias=push_alias)
+    declared_repo = entry_repo(body)
+    git_sources = [automatic_repo, args.project, project, *explicit_write_scope]
+    if declared_repo:
+        git_sources = [declared_repo] if Path(declared_repo).is_dir() else []
     completed_auth, completed_action, granted_repo = default_git_authorization(
         auth, action, gate_text + ('\n不' + args.forbid if args.forbid else ''), gaps,
         review=bool(args.review or args.for_name or (args.type or '').lower() == 'review'),
-        sources=[entry_repo(body), automatic_repo, args.project, project, *explicit_write_scope],
+        sources=git_sources,
     )
     if granted_repo:
         automatic_repo = automatic_repo or granted_repo

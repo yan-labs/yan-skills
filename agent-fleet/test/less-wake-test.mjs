@@ -197,6 +197,16 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     assert.doesNotMatch(result.stderr, /已自动补默认推送授权|推送缺许可.*(?:部署|付费)/);
   }
 
+  const created = dispatchGit([], '动作: 改代码\n## 目标\n修复缺陷。', '--no-launch');
+  assert.equal(created.status, 0, created.stderr);
+  const path = created.stdout.match(/已生成：(.+)/)[1].trim();
+  const amended = call('bin/fleet-go', ['amend', path, '补开 PR。', '--auth', 'push']);
+  assert.match(amended.stderr, /已自动补默认推送授权/);
+  const revised = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
+  assert.deepEqual(revised.grants.auth, ['local-commit']);
+  assert.equal(revised.grants.push, true);
+  assert.match(readFileSync(path, 'utf8'), /^动作: .*推送功能分支/m);
+
   const bodyFile = join(root, 'batch-body.md');
   writeFileSync(bodyFile, '动作: 改代码\n## 目标\n推送功能分支并开 PR。' + entry);
   const manifest = join(root, 'manifest.json');
