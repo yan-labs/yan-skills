@@ -1430,7 +1430,7 @@ def replace_positional(argv, old_value, new_value):
     value_flags = {
         '--to', '--on', '--local-reason', '--tier', '--model', '--make',
         '--why', '--goal', '--body', '--budget', '--forbid', '--pitfalls',
-        '--report', '--after', '--environment', '--question', '--override-order',
+        '--report', '--after', '--environment', '--question', '--override-order', '--user-named',
         '--level', '--type', '--for', '--task-id', '--deliverables', '--action', '--auth',
         '--scene', '--project',
     }
@@ -5130,6 +5130,7 @@ def new(args, prepare=False):
             'tier': gpt_selected if args.to == 'gpt' else args.tier, 'review': bool(args.review or (args.for_name and 'review' in auth)), 'terra': args.terra, 'sol': args.sol, 'astra': args.astra, 'low': args.low, 'medium': args.medium, 'high': args.high, 'persistent': args.persistent,
             'xhigh': True if (args.to == 'gemini' and not via_gateway(args.to, args.model) and args.model != 'agy' and not routing.resolve_agy_model(args.model) and not (args.low or args.high)) else args.xhigh,
             'max': args.max, 'luna': args.luna, 'fast': args.fast, 'no-fast': args.no_fast, 'model': args.model,
+            'user_named_reason': getattr(args, 'user_named', None),
             'explicit_to': stage_info['explicit_to'], 'explicit_model': stage_info['explicit_model'], 'explicit_route': stage_info['explicit_route'],
             'requested_route': requested_desc, 'actual_route': actual_desc,
             'channel': order.channel_of(args.to, args.model), 'channel_label': order.channel_label(order.channel_of(args.to, args.model)),
@@ -5467,6 +5468,12 @@ class DispatchParser(argparse.ArgumentParser):
         super().error(message + ('\n修改后重跑：' + retry if retry else ''))
 
 
+def user_named_reason(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError('用户点名越过组上限需要写明理由')
+    return value.strip()
+
+
 def build_parser():
     """解析公开命令入口；状态默认仅保留非终态及最近一小时。"""
     parser = DispatchParser(description='fleet-go：短参数组装标准 brief；前台执行 fleet。')
@@ -5492,6 +5499,7 @@ def build_parser():
         p.add_argument('--' + option, action='store_true')
     for option in ['why', 'goal', 'body', 'budget', 'forbid', 'pitfalls', 'report', 'after', 'environment', 'question']:
         p.add_argument('--' + option)
+    p.add_argument('--user-named', type=user_named_reason, metavar='理由', help='用户点名本单，允许超出归属组 6 单上限，仍受执行者与机器限制')
     p.add_argument('--override-order', metavar='理由', help='强派调遣令已停用的点名通道（必填理由，仍保持原通道不改派）')
     p.add_argument('--level', type=level_arg, help='难度档 L1–L4，记入账本')
     p.add_argument('--type', type=str.lower, help='任务类型，记入账本：work|review|research|copy|media|orchestrate|judge|ops 等')

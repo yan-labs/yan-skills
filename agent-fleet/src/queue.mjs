@@ -6,6 +6,7 @@ import { homedir, hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { watch } from './standby.mjs';
 import { runsDir } from './progress.mjs';
 import { isRecordedProcessAlive, isRunStateFile, processCommand, prefetchProcessCommands, withProcessSnapshot } from './pid.mjs';
 import { currentQueueEnv } from './env.mjs';
@@ -97,6 +98,11 @@ export function taskIdentity(rec) {
     ...(typeof explicitRoute === 'boolean' ? { explicitRoute } : {}),
     ...(meta?.requested_route || rec.requestedRoute ? { requestedRoute: meta?.requested_route || rec.requestedRoute } : {}),
     ...(meta?.reroute_reason || rec.rerouteReason ? { rerouteReason: meta?.reroute_reason || rec.rerouteReason } : {}),
+    dispatchOwner: rec.dispatchOwner || meta?.dispatch_owner || process.env.FLEET_OWNER,
+    userNamedReason: meta?.user_named_reason?.trim() || rec.userNamedReason,
+    priority: Boolean(rec.priority || meta?.urgent || /急|发版/.test(rec.name || '') ||
+      /^# +.*(?:急|发版)/m.test(brief) || list.some(a => /发布|发版|部署/.test(a)) ||
+      grants.some(a => a === 'deploy-prod' || a === 'deploy-test')),
     reviewRequestId: meta?.review_request_id || null,
     ...(meta?.triage_auto || rec.triageAuto ? { triageAuto: true } : {}),
     scopeObject: meta?.object || null,
@@ -455,10 +461,18 @@ function refreshedRows() {
   return rows.map(row => {
     if (!live.has(row.state)) return row;
     const rec = read(join(runsDir(), `${row.runId}.json`));
+    row.dispatchOwner ||= rec?.dispatchOwner;
+    const supervisorAlive = isRecordedProcessAlive(row.pid, row.command);
+    const childAlive = (!supervisorAlive || row.state === 'parked') && isRecordedProcessAlive(rec?.childPid, rec?.childCommand);
     if ((rec && rec.desktopCleanup !== 'pending' && ['done', 'failed', 'stopped', 'blocked'].includes(rec.status)) ||
-        (!isRecordedProcessAlive(row.pid, row.command) && !isRecordedProcessAlive(rec?.childPid, rec?.childCommand))) {
-      row.state = rec?.status && rec.status !== 'running' ? rec.status : 'failed';
+        (!supervisorAlive && !childAlive)) {
+      row.state = rec?.status && !live.has(rec.status) ? rec.status : 'failed';
       row.finishedAt = Date.now(); write(row);
+    }
+    // Detached supervisors may outlive the parked executor. Attached runs own their PID.
+    if (row.state === 'parked') {
+      const attached = !rec?.detach && !Object.hasOwn(rec || {}, 'childPid');
+      Object.defineProperty(row, 'parkedAlive', { value: attached ? supervisorAlive : childAlive });
     }
     if (row.state === 'waiting') {
       const before = row.waiters?.length ?? 0;
@@ -523,26 +537,62 @@ function countLegacyPool(rows, samePool) {
   }
   return legacy.size;
 }
+// Read only the latest transfers for live tasks, under the admission lock.
+// Like fleet ls, key transfers by logical task across attempts. Never cache counts.
+function currentOwners(rows) {
+  const db = join(watch, 'mailbox.sqlite3');
+  if (!existsSync(db)) return {};
+  const ids = rows.map(r => r.taskId || r.runId);
+  const result = spawnSync('python3', ['-c', `
+import json, pathlib, sqlite3, sys
+db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
+owners = {}
+if db.execute("SELECT 1 FROM sqlite_master WHERE name='dispatch_owner_changes'").fetchone():
+    for task in json.load(sys.stdin):
+        row = db.execute('SELECT owner FROM dispatch_owner_changes WHERE task=? ORDER BY seq DESC LIMIT 1', (task,)).fetchone()
+        if row: owners[task] = row[0]
+print(json.dumps(owners))
+`, db], { input: JSON.stringify(ids), encoding: 'utf8' });
+  if (result.status !== 0) throw result.error || new Error('无法读取派单归属：' + result.stderr);
+  return JSON.parse(result.stdout);
+}
+
+const OWNER_LIMIT = 6;
 function canAdmitRow(row, rows, quota, env = currentQueueEnv()) {
-  const dep = row.after && dependency(rows, row.after);
-  if (dep && live.has(dep.state)) return false;
+  const active = rows.filter(r => live.has(r.state) && r.runId !== row.runId);
+  const changes = currentOwners([...active, row]);
+  const owner = r => Object.hasOwn(changes, r.taskId || r.runId)
+    ? changes[r.taskId || r.runId] : r.dispatchOwner;
+  const counts = new Map();
+  for (const r of active) {
+    if (r.state === 'queued' || (r.state === 'parked' && !r.parkedAlive)) continue;
+    counts.set(owner(r), (counts.get(owner(r)) || 0) + 1);
+  }
   const quotaLimited = isCodexQuotaLimited(quota);
-  if (/^gpt-/.test(row.model) && quotaLimited) return false;
-  if (executorCapBusy(row, rows, env)) return false;
-  if (row.readonly) return true;
-  const pool = slotPool(row.model);
-  const totalOverride = env.FLEET_SLOT_CAPACITY;
-  const samePool = r => totalOverride || slotPool(r.model) === pool;
-  const capacity = totalOverride ? Number(totalOverride) : poolCapacity(pool, env);
-  const active = rows.filter(r => (!row.runId || r.runId !== row.runId) && r.state === 'running' && !r.readonly && samePool(r)).length;
-  if (active >= capacity) return false;
-  if (active + countLegacyPool(rows, samePool) >= capacity) return false;
-  const earlier = rows.some(r => (!row.runId || r.runId !== row.runId) && r.state === 'queued' && !r.readonly && !executorCapBusy(r, rows, env) && samePool(r) &&
-    (r.createdAt < row.createdAt || (r.createdAt === row.createdAt && r.runId < row.runId)) &&
+  const eligible = r => (!owner(r) || r.userNamedReason || !(counts.get(owner(r)) >= OWNER_LIMIT)) &&
     (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
-    !(/^gpt-/.test(r.model) && quotaLimited));
-  if (earlier) return false;
-  return true;
+    !(/^gpt-/.test(r.model) && quotaLimited) && !executorCapBusy(r, rows, env);
+  if (!eligible(row)) return false;
+  const total = env.FLEET_SLOT_CAPACITY;
+  const room = new Map();
+  function poolReady(candidate) {
+    if (candidate.readonly) return true;
+    const pool = total ? 'all' : slotPool(candidate.model);
+    if (!room.has(pool)) {
+      const same = r => total || slotPool(r.model) === pool;
+      const used = active.filter(r => r.state === 'running' && !r.readonly && same(r)).length;
+      const capacity = total ? Number(total) : poolCapacity(pool, env);
+      room.set(pool, used < capacity && used + countLegacyPool(rows, same) < capacity);
+    }
+    return room.get(pool);
+  }
+  if (!poolReady(row)) return false;
+  return !active.some(r => r.state === 'queued' &&
+    ((owner(row) && owner(r) === owner(row) && !row.userNamedReason) ||
+      (!row.readonly && !r.readonly && (total || slotPool(r.model) === slotPool(row.model)))) &&
+    (Boolean(r.priority) !== Boolean(row.priority) ? r.priority :
+      r.createdAt < row.createdAt || (r.createdAt === row.createdAt && r.runId < row.runId)) &&
+    eligible(r) && poolReady(r));
 }
 function prepareQueueRow(rec, rows, warn) {
   const quote = s => "'" + String(s).replaceAll("'", "'\\''") + "'";
