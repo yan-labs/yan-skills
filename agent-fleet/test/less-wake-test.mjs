@@ -107,20 +107,20 @@ test('new blocks auth gaps, supports FLEET_GATE_SKIP, and respects negative boun
   const blocked = preview('提交并推送', '开 PR，合入 main，部署生产。');
   assert.equal(blocked.status, 1, blocked.stderr);
   assert.equal(blocked.stderr.split('\n').filter(line => line.includes('缺授权或动作声明')).length, 1);
-  assert.match(blocked.stderr, /推送并开 PR 需.*生产部署需/);
+  assert.match(blocked.stderr, /生产部署需/);
 
   const combo = preview('交付', '推送、开 PR、合入、部署');
   assert.equal(combo.status, 1, combo.stderr);
-  assert.match(combo.stderr, /推送并开 PR 需.*部署需/);
+  assert.match(combo.stderr, /部署需/);
 
   const pushOnly = preview('推送功能分支', '不合入、不部署。');
   assert.equal(pushOnly.status, 1, pushOnly.stderr);
-  assert.match(pushOnly.stderr, /推送需/);
+  assert.match(pushOnly.stderr, /推送缺许可/);
 
   // 反例①：brief 写「推送分支并开草稿 PR」配 --auth local 必须被拦
   const localPushPr = preview('修缺陷', '推送分支并开草稿 PR。', '改代码', 'local');
   assert.equal(localPushPr.status, 1, '反例①必须失败：local 授权不得派出推送并开草稿 PR');
-  assert.match(localPushPr.stderr, /推送并开 PR 需/);
+  assert.match(localPushPr.stderr, /开 PR缺许可/);
 
   // 反例⑤：只在硬边界里写「不推送、不开 PR」的只读单必须放行
   const readonlyNeg = preview('核对代码', '## 硬边界\n只读，不推送、不开 PR。', '只读', 'review');
@@ -143,6 +143,67 @@ test('new blocks auth gaps, supports FLEET_GATE_SKIP, and respects negative boun
   assert.match(skipped.stderr, /已按 FLEET_GATE_SKIP 跳过缺授权拦截（原因：紧急验证放行）/);
   const rows = readFileSync(rejects, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.ok(rows.some(row => row.stage === 'gate-skip' && row.category === 'auth-gap' && row.reason.includes('紧急验证放行')));
+});
+test('Git defaults go through the same metadata and brief renderer', () => {
+  call('git', ['init', root]);
+  call('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-m', 'fixture']);
+  const entry = '\n## 入口\n仓库: ' + root + '\n';
+  const dispatchGit = (flags, body, mode = '--dry-run') => spawnSync('bin/fleet-go',
+    ['new', 'git-default-' + n++, '--to', 'gpt', '--on', 'local', '--write', root,
+      '--scene', 'none', '--body', '-', mode, ...flags],
+    { env: { ...executorEnv(), FLEET_STRICT: '', FLEET_GATE_SKIP: '' }, encoding: 'utf8', input: body + entry });
+
+  for (const [flags, body, push] of [
+    [[], '动作: 改代码\n## 目标\n提交、推送功能分支并开 PR。', true],
+    [['--auth', 'push'], '动作: 改代码\n## 目标\n修复缺陷。', true],
+    [[], '动作: 改代码 / 本地提交\n## 目标\n修复缺陷。', false],
+  ]) {
+    const result = dispatchGit(flags, body, '--no-launch');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal((result.stderr.match(/已自动补默认推送授权/g) || []).length, 1);
+    const path = result.stdout.match(/已生成：(.+)/)[1].trim();
+    const meta = JSON.parse(readFileSync(path.replace(/\.md$/, '.json'), 'utf8'));
+    const brief = readFileSync(path, 'utf8');
+    assert.deepEqual(meta.auth, ['local-commit']);
+    assert.deepEqual(meta.grants.auth, meta.auth);
+    assert.equal(meta.grants.commit, true);
+    assert.equal(meta.grants.push, push);
+    assert.equal(meta.grants.actions.includes('推送'), push);
+    assert.match(brief, /本地开发授权（`local-commit`）/);
+    assert.equal(brief.includes('允许动作行要求的分支推送。'), push);
+    const actions = [...brief.matchAll(/^动作: (.*)$/gm)];
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0][1].includes('推送'), push);
+  }
+
+  for (const [flags, body, expected] of [
+    [[], '部署到测试。', /部署需/],
+    [[], '部署到生产。', /生产部署需/],
+    [[], '付费调用。', /付费需/],
+    [['--review'], '', /开 PR缺许可/],
+    [['--auth', 'review'], '', /开 PR缺许可/],
+    [['--action', '只读'], '', /开 PR缺许可/],
+    [['--auth', 'readonly-web'], '', /开 PR缺许可/],
+    [[], '## 硬边界\n不推送。', /开 PR缺许可/],
+    [['--action', '改代码 / 不提交'], '', /开 PR缺许可/],
+    [[], '只在本地修改。', /开 PR缺许可/],
+    [[], '推送到 origin/main。', /开 PR缺许可/],
+    [[], '合入测试分支。', /开 PR缺许可/],
+  ]) {
+    const result = dispatchGit(['--goal', '开 PR。', ...flags], body);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, expected);
+    assert.doesNotMatch(result.stderr, /已自动补默认推送授权|推送缺许可.*(?:部署|付费)/);
+  }
+
+  const bodyFile = join(root, 'batch-body.md');
+  writeFileSync(bodyFile, '动作: 改代码\n## 目标\n推送功能分支并开 PR。' + entry);
+  const manifest = join(root, 'manifest.json');
+  writeFileSync(manifest, JSON.stringify([['git-default-batch', '--to', 'gpt', '--on', 'local',
+    '--write', root, '--scene', 'none', '--body', bodyFile]]));
+  const batch = call('bin/fleet-go', ['new', '--batch', manifest, '--dry-run']);
+  assert.match(batch.stderr, /已自动补默认推送授权/);
 });
 test('cursor groups five events across reconnects at exactly two minutes, alerts bypass it', () => {
   call('python3', ['-B', '-c', `

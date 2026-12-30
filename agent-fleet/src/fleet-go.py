@@ -744,7 +744,7 @@ def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_
     auth_joined = '\n'.join(auth_rendered)
     auth_label_prefix = ('授权块：' + ','.join(effective_auth)) if ('deploy-test' in effective_auth or 'deploy-prod' in effective_auth) else ''
     # 只在 local-commit 且正向动作含推送时加推送许可；部署档的授权块自带推功能分支，不重复。
-    push_note = PUSH_NOTE if (not strict_dispatch() and facts['push'] and not facts['deploy_test']) else ''
+    push_note = PUSH_NOTE if (facts['push'] and not facts['deploy_test']) else ''
     values['PUSH_NOTE'] = push_note
     readonly_review_hint = (not is_review) and ('review' in effective_auth)
     rule_line = brief_rule_line(
@@ -1179,20 +1179,29 @@ def enforce_dispatch_gate(args, category, label, message):
     dispatch_gate(args, 'gate', fail, category=category)
 
 
-def authorization_hint(text, action, grants):
-    """检查目标、正文或动作行明确要求的交付动作是否缺授权；缺授权返回拦截原因，绝不改变 grants。"""
-    if grants['deploy_prod']:
-        return ''
+DEFAULT_GIT_ACTIONS = {'提交', '推送', '开 PR'}
+CLI_AUTH = [*AUTH, 'push']
+
+
+def authorization_gaps(text, action, grants, *, push_alias=False):
+    """识别未获授权的交付动作，不改授权事实。"""
     required = set()
     acts = set(positive_actions(action))
     if '本地提交' in acts and not grants['commit']:
         required.add('提交')
-    if '推送' in acts:
+    if '推送' in acts or push_alias:
         required.add('推送')
-    if '部署' in acts and not grants['paid'] and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
+    if re.search(r'(?:^|[/、])\s*(?:开|创建|提)\s*(?:草稿\s*)?PR\s*(?=$|[/、])', action, re.I):
+        required.add('开 PR')
+    if '付费' in acts:
+        required.add('付费')
+    if '部署' in acts and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
         required.add('部署')
     prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
-    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|部署'
+    verbs = (r'推送|推到|git +push|(?:开|创建|提|提交)\s*(?:草稿\s*)?PR(?![a-z0-9_])'
+             r'|本地提交|git +commit|提交(?=\s*(?:$|代码|改动|并|、))'
+             r'|部署|(?:发布|上线)(?=\s*(?:到|至|生产|线上|测试|预发|prod\b|test\b))'
+             r'|付费(?=\s*(?:$|调用|验证|购买|测试|额度))|付款|充值')
     request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
     boundary = (r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|'
                 r'核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|'
@@ -1209,25 +1218,87 @@ def authorization_hint(text, action, grants):
             tail = clause[match.end():].strip()
             if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
                 continue
-            if verb == '部署':
+            if verb in ('部署', '发布', '上线'):
                 if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并)', tail, re.I):
                     required.add('生产部署' if re.match(r'(?:到|至)?\s*(?:生产|线上|prod)', tail, re.I) else '部署')
+            elif verb.startswith(('付费', '付款', '充值')):
+                required.add('付费')
             elif 'pr' in verb.lower():
                 required.add('开 PR')
+            elif re.search(r'提交|commit', verb, re.I):
+                required.add('提交')
             elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提|、合|、部署)', tail, re.I):
                 required.add('推送')
-    fixes = []
-    if '提交' in required and '推送' not in required and '开 PR' not in required:
-        fixes.append('提交需 --auth local-commit')
-    if '推送' in required and '开 PR' not in required and not grants['push']:
-        fixes.append('推送需 --auth local-commit 且 --action 写推送')
-    if '开 PR' in required and not grants['push']:
-        fixes.append('推送并开 PR 需 --auth local-commit 且 --action 写推送')
-    if '生产部署' in required:
-        fixes.append('生产部署需 --auth deploy-prod')
-    elif '部署' in required and not grants['deploy_test']:
-        fixes.append('部署需按环境补 --auth deploy-test 或 deploy-prod')
-    return '目标或正文要求的动作缺授权或动作声明：' + '，'.join(fixes) + '。' if fixes else ''
+    if grants['commit']:
+        required.discard('提交')
+    if grants['push']:
+        required -= {'推送', '开 PR'}
+    if grants['deploy_test']:
+        required.discard('部署')
+    if grants['deploy_prod']:
+        required.discard('生产部署')
+    if grants['paid']:
+        required.discard('付费')
+    return required
+
+
+def authorization_hint(gaps):
+    manual = gaps - DEFAULT_GIT_ACTIONS
+    if manual:
+        labels = {'生产部署': '生产部署需 --auth deploy-prod',
+                  '部署': '部署需按环境补 --auth deploy-test 或 deploy-prod',
+                  '付费': '付费需 --auth paid'}
+        if '生产部署' in manual:
+            manual = manual - {'部署'}
+        fixes = [labels[item] for item in labels if item in manual]
+    elif gaps:
+        fixes = ['、'.join(item for item in ('提交', '推送', '开 PR') if item in gaps)
+                 + '缺许可（默认授权仅适用于有可写 Git 仓库、无冲突边界的功能分支任务）']
+    else:
+        return ''
+    return '目标或正文要求的动作缺授权或动作声明：' + '，'.join(fixes) + '。'
+
+
+def default_git_authorization(auth, action, text, gaps, *, review, sources):
+    """仅在派单入口补 Git 默认值，再交给 authorization_facts 解析。"""
+    if not gaps or gaps - DEFAULT_GIT_ACTIONS or review or set(auth) & READONLY_AUTH or is_readonly_action(action):
+        return auth, action, None
+    text = action + '\n' + text
+    if re.search(
+        r'(?:不(?:再|要|得|允许|需要|做|会)?|禁止|拒绝|无需|无须|勿|别|暂不)\s*(?:git\s+)?(?:推送|推到|提交|开\s*PR)'
+        r'|(?:只|仅)(?:允许|限|做|在|能)?\s*本地|(?:推送|提交)\s*(?:须|需)\s*(?:另行|另有)'
+        r'|\b(?:no|never|without|do not|don.t)\s+(?:git\s+)?(?:push|commit)\b|\blocal[- ]only\b',
+        text, re.I,
+    ):
+        return auth, action, None
+    protected = r'main|master|test|qa|staging|prod(?:uction)?|develop|release'
+    protected_ref = rf'(?:refs/heads/|origin/)?(?:{protected})(?![\w./-])'
+    for clause in re.split(r'[。；;，,、\n]|\s+/\s+', text):
+        if re.search(r'(?:不|禁止|勿|别|禁直|无需|无须|未授权)\s*(?:合并|合入|推送|直推|部署|上线)', clause):
+            continue
+        if re.search(
+            r'(?:合入|合并到|合并\s*(?:PR|$)|(?:gh\s+)?pr\s+merge|git\s+merge)'
+            rf'|(?:推送|推到|推至|直推)\s*(?:到|至)?\s*`?(?:{protected_ref}|(?:环境|生产|线上|发布|测试|预发)分支)'
+            rf'|\bgit\s+push\s+(?:[^\s]+\s+)*(?:[^\s:]+:)?{protected_ref}',
+            clause, re.I,
+        ):
+            return auth, action, None
+    for source in dict.fromkeys(filter(None, sources)):
+        path = Path(source).expanduser()
+        while not path.is_dir() and path != path.parent and path.is_absolute():
+            path = path.parent
+        try:
+            _, repo, _ = dispatch_defaults.git_project(path)
+        except ValueError:
+            continue
+        if not os.access(path, os.W_OK):
+            continue
+        push = bool(gaps & {'推送', '开 PR'})
+        if push and '推送' not in positive_actions(action):
+            action = ' / '.join(filter(None, (action, '推送功能分支')))
+        print('提示：已自动补默认推送授权。', file=sys.stderr)
+        return [*auth, 'local-commit'], action, repo
+    return auth, action, None
 
 
 # deploy-test 能合入的分支只有这几条内置的测试分支，写死在这里，不靠登记放行：
@@ -1953,7 +2024,7 @@ def refresh_body(path, meta, text):
     next_push = bool(next_facts['push'])
     # 旧版本可能已把推送许可错写进外层授权段（例如动作写「不推送」）；与结构化事实不一致就重渲染。
     rendered_push_note = PUSH_NOTE in outer_text or bool(re.search(r'^推送范围[：:]', outer_text, re.M))
-    expected_push_note = (not strict_dispatch()) and next_push and not next_facts['deploy_test']
+    expected_push_note = next_push and not next_facts['deploy_test']
     auth_changed = (
         effective_auth != list(meta.get('auth') or [])
         or effective_target != meta.get('deploy_target')
@@ -3405,13 +3476,16 @@ def amend(args):
         explicit_action if explicit_action
         else normalize_action_value(meta.get('amended_action')) or normalize_action_value(declared_action(original_raw)) or effective_meta_action(meta)
     )
+    push_alias = False
     if args.auth is not None:
         raw_auth = args.auth.split(',')
-        bad_auth = [a for a in raw_auth if a not in AUTH]
+        bad_auth = [a for a in raw_auth if a not in CLI_AUTH]
         if bad_auth:
-            suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in AUTH)) or 'local'
+            suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in CLI_AUTH)) or 'local'
             hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
-            raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
+            raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(CLI_AUTH) + hint)
+        push_alias = 'push' in raw_auth
+        raw_auth = ['local' if a == 'push' else a for a in raw_auth]
         normalized_req = normalize_auth_list(raw_auth)
         candidate_target = prev_configured_target if deploy_tier(normalized_req) == deploy_tier(prev_configured_auth) else None
     else:
@@ -3421,6 +3495,23 @@ def amend(args):
         candidate_target = args.deploy_target
     if args.auth is not None and not deploy_tier(normalize_auth_list(raw_auth)):
         candidate_target = None
+    if push_alias:
+        revision = args.message + '\n' + (meta.get('body_text') or '')
+        facts = authorization_facts(raw_auth, review=bool(meta.get('review')), action=effective_action)
+        gaps = authorization_gaps(revision, effective_action, facts, push_alias=True)
+        raw_auth, action, repo = default_git_authorization(
+            raw_auth, effective_action, revision, gaps,
+            review=bool(meta.get('review') or meta.get('for') or (meta.get('type') or '').lower() == 'review'),
+            sources=[(meta.get('object') or {}).get('repo'), meta.get('project'),
+                     *prev_configured_writes, *prev_configured_entry_writes, *(args.write or [])],
+        )
+        if repo:
+            if action != effective_action:
+                explicit_action = effective_action = action
+            if not (meta.get('object') or {}).get('repo'):
+                meta['object'] = {**(meta.get('object') or {}), 'repo': repo}
+        elif gaps:
+            raise ValueError(authorization_hint(gaps))
     auth, can_write, target = effective_authorization(
         raw_auth,
         review=bool(meta.get('review')),
@@ -4609,11 +4700,13 @@ def new(args, prepare=False):
     if args.task_action is None and not re.search(r'^动作[ \t]*[:：]', body, re.M):
         args.task_action = scene_default(scenes, 'action') or getattr(args, 'stage_action', None)
     raw_auth = args.auth.split(',')
-    bad_auth = [a for a in raw_auth if a not in AUTH]
+    bad_auth = [a for a in raw_auth if a not in CLI_AUTH]
     if bad_auth:
-        suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in AUTH)) or 'local'
+        suggested = ','.join(dict.fromkeys(a for a in raw_auth if a in CLI_AUTH)) or 'local'
         hint = fix_hint(lambda argv: replace_option(argv, '--auth', suggested))
-        raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(AUTH) + hint)
+        raise ValueError('未知授权块：' + ','.join(bad_auth) + '。可用：' + ','.join(CLI_AUTH) + hint)
+    push_alias = 'push' in raw_auth
+    raw_auth = ['local' if a == 'push' else a for a in raw_auth]
     action = args.task_action or declared_action(body)
     auth, can_write, deploy_target = effective_authorization(
         raw_auth,
@@ -4788,6 +4881,24 @@ def new(args, prepare=False):
                 print(f'正式派单将停止：{scope_error}', file=sys.stderr)
         else:
             args.worktree = commit if args.on == 'local' else ''
+    gate_text = (args.goal or '') + '\n' + body
+    facts = authorization_facts(auth, review=args.review, action=action, deploy_target=deploy_target)
+    gaps = authorization_gaps(gate_text, action, facts, push_alias=push_alias)
+    completed_auth, completed_action, granted_repo = default_git_authorization(
+        auth, action, gate_text + ('\n不' + args.forbid if args.forbid else ''), gaps,
+        review=bool(args.review or args.for_name or (args.type or '').lower() == 'review'),
+        sources=[entry_repo(body), automatic_repo, args.project, project, *explicit_write_scope],
+    )
+    if granted_repo:
+        automatic_repo = automatic_repo or granted_repo
+        if completed_action != action:
+            args.task_action = action = completed_action
+            body = strip_body_action_line(body)
+        auth, can_write, deploy_target = effective_authorization(
+            completed_auth, review=args.review, action=action, deploy_target=deploy_target,
+        )
+        facts = authorization_facts(auth, review=args.review, action=action, deploy_target=deploy_target)
+        gaps = authorization_gaps(gate_text, action, facts, push_alias=push_alias)
     body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action,
                              strict=bool(scope_error) or strict_dispatch())
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
@@ -5002,8 +5113,7 @@ def new(args, prepare=False):
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
             raise ValueError('--adopt 需要旧棒 runId 或任务名，逗号分隔。')
         meta['adopt_runs'] = adopt_runs
-    gate_text = (args.goal or '') + '\n' + body
-    enforce_dispatch_gate(args, 'auth-gap', '缺授权', authorization_hint(gate_text, actions, meta['grants']))
+    enforce_dispatch_gate(args, 'auth-gap', '缺授权', authorization_hint(gaps))
     if meta['review'] and args.for_name:
         failed_prior = [(rep, v) for rep, v in stage_info['prior'] if v.startswith('不可放行')]
         if len(failed_prior) >= 2:

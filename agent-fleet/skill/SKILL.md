@@ -33,12 +33,14 @@ allowed-tools: Bash(fleet-go context*)
 ```sh
 fleet-go new inspect-docs --auth review --action 只读 --goal "核对入口" --body task.md --dry-run
 fleet-go new fix-login --auth local --action 改代码 --goal "修登录页报错" --write /path/to/repo/src --dry-run
-# 正式派去掉 --dry-run。其他：--body - | --line | --auth review|readonly-web|local|local-commit|deploy-test|deploy-prod|paid | --report | --worktree | --for | --scene | --deploy-target
+# 正式派去掉 --dry-run。其他：--body - | --line | --auth review|readonly-web|local|local-commit|push|deploy-test|deploy-prod|paid | --report | --worktree | --for | --scene | --deploy-target
 fleet wait --owner <会话> --follow      # 监听名下所有单（按业务线用 --line <线>）
 fleet ls [--owner <会话>] [--line <线>] # 在途、待回复、待验收、待认领
 fleet say <runId> "<答复>" [--ask <id>] # 回提问；改口径用 fleet-go amend <名> "<口径>" --say
 fleet close <编号> --accepted           # 结单（或 --archived "<原因>" / --superseded-by <编号>）
 ```
+可写 Git 任务要求提交、推送功能分支或开 PR 时，程序自动补本地提交档和所需的推送动作。
+
 批量 `fleet-go new --batch manifest.json`；换班或换人 `fleet-go relaunch <名> --new-session [--to ...]`。
 
 ## 什么时候读哪份
