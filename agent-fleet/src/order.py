@@ -22,14 +22,14 @@ import tempfile
 from codex_quota import parse_instant, read_credits, read_snapshot, write_credits
 from routing import is_agy_helium_model
 
-EXECUTORS = ('codex', 'astra', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'gemini', 'gemini-sub', 'agy-claude', 'gemini-app', 'apily', 'bailian', 'jev', '全局')
+EXECUTORS = ('codex', 'astra', 'openai-api', 'claude-sub', 'claude-api', 'grok', 'grok-api', 'opencode', 'gemini', 'gemini-sub', 'agy-claude', 'gemini-app', 'apily', 'bailian', 'jev', '全局')
 ALIASES = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'sub': 'claude-sub', 'subagent': 'claude-sub',
            'agy-third-party': 'agy-claude', 'agy-sonnet': 'agy-claude', 'agy-opus': 'agy-claude',
            'global': '全局'}
 STATES = ('优先', '正常', '省着用', '停用')
 # fleet-go --to 对应的调遣令执行者。
 # gemini 是 agy 订阅通道；apily / bailian 是独立网关通道，独立于 gemini / gemini-sub 停用状态。
-TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'claude-api': 'claude-api', 'grok': 'grok', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-app': 'gemini-app', 'gemini-api': 'gemini', 'apily': 'apily', 'bailian': 'bailian', 'jev': 'jev'}
+TO_EXECUTOR = {'gpt': 'codex', 'openai': 'openai-api', 'claude': 'claude-sub', 'claude-api': 'claude-api', 'grok': 'grok', 'opencode': 'opencode', 'gemini': 'gemini-sub', 'gemini-sub': 'gemini-sub', 'gemini-app': 'gemini-app', 'gemini-api': 'gemini', 'apily': 'apily', 'bailian': 'bailian', 'jev': 'jev'}
 CHANNEL_LABELS = {
     'apily': 'Apily 接口',
     'gemini-sub': 'agy 订阅',
@@ -40,6 +40,7 @@ CHANNEL_LABELS = {
     'claude-sub': 'Claude 订阅',
     'claude-api': 'Claude API',
     'grok': 'Grok',
+    'opencode': 'OpenCode 自建 DeepSeek',
     'gemini-app': 'Gemini 桌面版',
     'gemini': 'Gemini API',
     'jev': 'JEV',
@@ -60,7 +61,7 @@ def is_agy_claude_model(model):
 # order.py 不再对自由文本/stdout/日志做正则猜测，只在确认 code == 'quota' 后按此表确定重置时间。
 # reset：重置时间的取法，依次尝试；'est:' 开头是估计（reason 里会标「估计」），'none' 表示没有自动重置，写「用户另说」。
 ROUTE_EXECUTOR = [(r'^gpt-', 'codex'), (r'^openai-', 'openai-api'), (r'^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$|^claude-(?:sonnet|opus)-\d+(?:-\d+)*-(?:low|medium|high)$', 'agy-claude'),
-                  (r'^claude-sub:', 'claude-sub'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'),
+                  (r'^claude-sub:', 'claude-sub'), (r'^claude-', 'claude-api'), (r'^grok', 'grok'), (r'^opencode(?:$|:)', 'opencode'),
                   (r'^agy', 'gemini-sub'), (r'^apily-', 'apily'), (r'^bailian-', 'bailian'), (r'^gemini-app(?:$|:)', 'gemini-app'), (r'gemini', 'gemini'), (r'^jev', 'jev')]
 QUOTA_RULES = {
     'codex': {'reset': ['codex_quota', 'fields', 'try_again', 'est:24h'], 'label': 'Codex 用量上限'},

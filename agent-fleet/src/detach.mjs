@@ -637,8 +637,8 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
         if (msg.rescueStep?.kind === '工具开始') unsafeToResume = true;
         if (msg.rescueStep) rescue.observe(msg.rescueStep, now());
         if (msg.externalObservation) rescue.observe({ kind:'命令完成', pair:msg.externalObservation.command + msg.externalObservation.output }, now());
-        if (msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
-          const meta = msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
+        if (msg.opencodeMetadata || msg.grokMetadata || msg.codexMetadata || msg.agyMetadata || msg.sdkMetadata) {
+          const meta = msg.opencodeMetadata ?? msg.grokMetadata ?? msg.codexMetadata ?? msg.agyMetadata ?? msg.sdkMetadata;
           const session = meta.threadId || meta.sessionId;
           if (session && rec.sessionId && session !== rec.sessionId) rescue.restart(now(), true);
           const prevSig = rec.failureSignal;

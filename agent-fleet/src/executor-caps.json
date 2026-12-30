@@ -43,6 +43,16 @@
       "candidate": "grok",
       "channels": ["grok"]
     },
+    "opencode": {
+      "label": "OpenCode",
+      "maxInflightEnv": "FLEET_OPENCODE_MAX_INFLIGHT",
+      "defaultMaxInflight": 1,
+      "defaultMaxParallel": 1,
+      "enforceInQueue": true,
+      "overflowReroute": false,
+      "candidate": null,
+      "channels": ["opencode"]
+    },
     "gemini-app": {
       "label": "Gemini 桌面版",
       "maxInflightEnv": "FLEET_GEMINI_APP_MAX_INFLIGHT",

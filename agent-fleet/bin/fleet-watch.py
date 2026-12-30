@@ -32,7 +32,7 @@ STALLED_SECONDS = 1800
 RUN_ID = re.compile(r'[\w.-]+', re.ASCII)
 IDLE_LINE = re.compile(rb'\[agent-fleet (\d+)s\] still waiting')
 PROGRESS_AT = re.compile(rb'\[agent-fleet (\d+)s\]')
-TIMER_COMMANDS = {'code', 'run', 'run-many', 'grok-cli', 'copy', 'bulk', 'haiku', 'sonnet', 'opus', 'fable', 'gpt', 'openai', 'judge'}
+TIMER_COMMANDS = {'code', 'run', 'run-many', 'grok-cli', 'opencode', 'copy', 'bulk', 'haiku', 'sonnet', 'opus', 'fable', 'gpt', 'openai', 'judge'}
 
 
 record = store['read_record']

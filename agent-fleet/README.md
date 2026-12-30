@@ -35,6 +35,10 @@ GPT 与 Gemini 均可用 `--low`/`--high`/`--xhigh` 覆盖思考档（未点名�
 
 Codex 周用量取最新 rollout 的 `rate_limits.primary`（`window_minutes=10080`）的 `used_percent`，额度状态以调遣令（`fleet-go order show`）为准。
 
+## OpenCode 自建 DeepSeek
+
+显式用 `fleet-go new <名称> --to opencode` 派发，模型固定为 `gpullm/deepseek`；不参与自动选人或改派。Mini 安装官方 `anomalyco/tap/opencode-v2`，按本机 OpenCode 配置设置 provider 与文件引用密钥。执行器用 `--standalone --auto`，关闭标准输入；`FLEET_OPENCODE_MAX_INFLIGHT=1` 限制并发，超过时原通道排队。模型机器将删除，因此从 2027-01-02 11:45（台北时间）起自动拒绝派单和启动，截止时间在执行器代码中。
+
 ## xAI Grok Build CLI
 
 ```bash
