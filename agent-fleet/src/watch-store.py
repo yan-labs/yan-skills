@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS dispatch_wakes (scope TEXT PRIMARY KEY, at INTEGER NO
 CREATE TABLE IF NOT EXISTS dispatch_wait_seen (
   scope TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(scope, event)
 );
+CREATE TABLE IF NOT EXISTS dispatch_wait_seen_at (
+  scope TEXT NOT NULL, event TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(scope, event)
+);
 CREATE TABLE IF NOT EXISTS wait_terminals (run TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS lookbacks (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, baseline REAL NOT NULL,
@@ -460,7 +463,7 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=(), attach=False, seenThrough=None, batchAsks=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=(), attach=False, seenThrough=None, batchAsks=False, askMeta=None):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         since = db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
@@ -473,25 +476,44 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=
         if event.startswith('flow:'):
             return ('flow', event)
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
-    unseen = []
-    concurrent = False
+    now, unseen, seen_at, concurrent = millis(), [], {}, False
     for event in events:
-        row = db.execute('SELECT rowid FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()
+        key = receipt(event)
+        row = db.execute('SELECT s.rowid, a.at FROM dispatch_wait_seen s LEFT JOIN dispatch_wait_seen_at a ON a.scope=s.scope AND a.event=s.event WHERE s.scope=? AND s.event=?', key).fetchone()
         if not row:
             unseen.append(event)
-        elif preview and seenThrough is not None and row[0] > seenThrough and event.startswith(('ask:', 'terminal:')):
-            # Another listener delivered it after we attached. Do not throttle
-            # this listener's copy, or replay it on the next attachment.
-            unseen.append(event)
-            concurrent = True
-    now = millis()
+        else:
+            seen_at[event] = row['at']
+            if preview and seenThrough is not None and row[0] > seenThrough and event.startswith(('ask:', 'terminal:')):
+                # Another listener delivered it after we attached. Do not throttle
+                # this listener's copy, or replay it on the next attachment.
+                unseen.append(event)
+                concurrent = True
+    urgent_set, min_wait = set(urgent), None
+    last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
+    last_wake = last['at'] if last else None
+    for ask_key, meta in (askMeta or {}).items():
+        overdue_key = 'ask-overdue:' + ask_key[4:]
+        if db.execute('SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', (scope, overdue_key)).fetchone():
+            continue
+        threshold = meta['threshold']
+        if ask_key in seen_at:
+            rem = (seen_at[ask_key] if seen_at[ask_key] is not None else meta['at']) + threshold - now
+            if rem <= 0: unseen.append(overdue_key); urgent_set.add(overdue_key)
+            else: min_wait = rem if min_wait is None else min(min_wait, rem)
+        elif ask_key in unseen:
+            eff = interval + threshold if (not meta.get('urgent') and batchAsks and interval and last_wake is not None and meta['at'] >= last_wake) else threshold
+            if now - meta['at'] >= eff: unseen.append(overdue_key); urgent_set.update((ask_key, overdue_key))
     immediate = ('alert:',) if batchAsks else ('alert:', 'ask:')
-    if interval and unseen and not concurrent and not any(key.startswith(immediate) for key in unseen) and set(unseen).isdisjoint(urgent):
-        last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
+    if interval and unseen and not concurrent and not any(key.startswith(immediate) for key in unseen) and set(unseen).isdisjoint(urgent_set):
         if last and now < last['at'] + interval:
             return {'waitMs': last['at'] + interval - now, 'held': unseen} if preview else []
+    if preview and not unseen and min_wait is not None:
+        return {'waitMs': min_wait, 'held': []}
     if not preview:
-        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
+        keys = list(map(receipt, unseen))
+        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', keys)
+        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen_at VALUES (?,?,?)', ((s, e, now) for s, e in keys))
         if delivered or any(not key.startswith('alert:') for key in unseen):
             db.execute('INSERT OR REPLACE INTO dispatch_wakes VALUES (?,?)', (scope, now))
     return unseen

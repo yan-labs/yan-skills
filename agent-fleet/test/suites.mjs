@@ -21,7 +21,7 @@ export const suites = {
     'model-mapping-test.mjs', 'team-test.mjs', 'openai-bridge-test.mjs', 'openai-park-test.mjs',
     'agy-park-test.mjs', 'ledger-test.mjs', 'structured-failure-guard-test.mjs',
     'timeline-test.mjs', 'live-progress-test.mjs', 'sdk-usage-test.mjs', 'detach-test.mjs', 'detach-ipc-test.mjs',
-    'runs-archive-test.mjs', 'runtime-slim-p1-test.mjs', 'runner-test.mjs', 'elastic-heavy-test.py', 'free-test.py',
+    'runs-archive-test.mjs', 'runtime-slim-p1-test.mjs', 'runner-test.mjs', 'elastic-heavy-test.py', 'free-test.py', 'gapcheck-test.mjs',
   ],
   smoke: [
     'smoke-test.mjs',

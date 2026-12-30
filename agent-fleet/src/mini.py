@@ -744,7 +744,8 @@ def print_dispatch_wake(run_id, signals, file=None, owner=None, line=None):
     for ask in signals:
         kind = ask.get('kind') or 'ask'
         text = (ask.get('text') or '').strip()
-        print(f"[agent-fleet] 未答 {kind} runId={run_id} askId={ask.get('id')}{(' ' + text) if text else ''}", file=out, flush=True)
+        tag = f"【提问超时 {int((ask.get('ageMs') or 0) // 60000)}m{' urgent' if ask.get('urgent') else ''}】" if ask.get('overdue') else ''
+        print(f"[agent-fleet] {tag}未答 {kind} runId={run_id} askId={ask.get('id')}{(' ' + text) if text else ''}", file=out, flush=True)
         print(f'回复：fleet say {run_id} "<答复>" --ask {ask.get("id")}', file=out, flush=True)
     print('本单仍在运行。答复后重挂（run_in_background:true）：', file=out, flush=True)
     rehang = f'fleet wait --owner {owner} --follow' if owner and owner != 'unknown' else (f'fleet wait --line {line}' if line and line != 'unknown' else f'fleet wait --any {run_id}')

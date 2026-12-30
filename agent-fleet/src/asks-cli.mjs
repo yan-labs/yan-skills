@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadRuntimeEnv } from './env.mjs';
 import { duration } from './duration.mjs';
-import { records } from './requests.mjs';
+import { isAskOverdue, records } from './requests.mjs';
 import { boardStore, dispatchBoard, recordedOwner, taskOwner } from './dispatch-board.mjs';
 import { findArchivedFile } from './runs-archive.mjs';
 import { redactEvidence } from './redact-evidence.mjs';
@@ -74,7 +74,7 @@ export async function asksCli(args) {
     if (!scoped) rows.push(...task.awaitingResume.map(ask => ({ ...ask, status: 'awaiting-resume' })));
     return rows.map(ask => ({ ...ask, line: task.line, name: task.name, owner: task.owner,
       summary: ask.text.replace(/\s+/g, ' ').trim().slice(0, 180),
-      status: ask.status || (ask.ageMs >= 900000 ? 'overdue' : 'pending') }));
+      status: ask.status || (isAskOverdue(ask) ? 'overdue' : 'pending') }));
   }).sort((a, b) => Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || b.ageMs - a.ageMs);
   if (json || !scoped) {
     console.log(JSON.stringify(visible, null, 2));
