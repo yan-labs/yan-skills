@@ -117,7 +117,7 @@ const cases = {
     assert.equal(sessionWork({startedAt:now-120000, sessionStartedAt:now-120000, waitMs:10000, externalWait:{waiting:true,reason:'capacity',startedAt:now-30000}}, null, now).workMs, 80000);
   },
   async realSdk() {
-    let plan = [], fallbackStep = '429-retry', hits = 0, first429At = 0, sawToolResult = false;
+    let plan = [], fallbackStep = '429-retry', hits = 0, hitTimes = [], sawToolResult = false;
     const realServer = createServer((req, res) => {
       let raw = '';
       req.on('data', chunk => { raw += chunk; });
@@ -131,12 +131,16 @@ const cases = {
           return res.end('{}');
         }
         hits++;
+        hitTimes.push(Date.now());
         const payload = JSON.parse(raw || '{}');
         if (JSON.stringify(payload.messages ?? []).includes('"tool_use_id":"tool_w1"')) sawToolResult = true;
         const step = plan.shift() ?? fallbackStep;
-        if (step === '429-retry' || step === '429-final') {
-          first429At ||= Date.now();
-          res.writeHead(429, { 'content-type': 'application/json', ...(step === '429-final' ? { 'x-should-retry': 'false' } : {}) });
+        if (step === '429-retry' || step === '429-retry-1s' || step === '429-final') {
+          res.writeHead(429, {
+            'content-type': 'application/json',
+            ...(step === '429-retry-1s' ? { 'retry-after': '1' } : {}),
+            ...(step === '429-final' ? { 'x-should-retry': 'false' } : {}),
+          });
           return res.end(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: 'All routes are rate limited. Please retry later.' } }));
         }
         res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -147,14 +151,19 @@ const cases = {
           send('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(step.input) } });
           send('content_block_stop', { index: 0 });
           send('message_delta', { delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 10 } });
+          send('message_stop', {});
+          res.end();
         } else {
           send('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
           send('content_block_delta', { index: 0, delta: { type: 'text_delta', text: step.text } });
-          send('content_block_stop', { index: 0 });
-          send('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+          const finishStream = () => {
+            send('content_block_stop', { index: 0 });
+            send('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } });
+            send('message_stop', {});
+            res.end();
+          };
+          if (step.pauseMs) setTimeout(finishStream, step.pauseMs); else finishStream();
         }
-        send('message_stop', {});
-        res.end();
       });
     });
     await new Promise(resolve => realServer.listen(0, '127.0.0.1', resolve));
@@ -164,28 +173,47 @@ const cases = {
       'claude-sonnet': { model: 'sonnet', baseURL, apiKeyEnv: 'TEST_GATEWAY_KEY' },
     };
     try {
-      // 1. 持续 429（保留 SDK 内层重试），上限缩为 3 秒：到点失败，误差 <= 2 秒。
+      // 1. 二审反例：首条 429（Retry-After: 1），第二条 200 流式先出字、停 3.8 秒跨过 3 秒预算再结束 -> 正常完成不误杀。
       process.env.FLEET_CAPACITY_TEST_SCALE = '0.002';
-      plan = ['429-retry', '429-final', '429-retry', '429-final', '429-retry', '429-final', '429-retry', '429-final'];
-      fallbackStep = '429-retry'; hits = 0; first429At = 0;
-      const limitRes = await runTask({ friendlyModel: 'apily-neon', prompt: 'continuous 429', cwd: scratch, config: realConfig });
-      const elapsedFromFirst429 = Date.now() - first429At;
+      plan = ['429-retry-1s', { text: 'streamed across limit', pauseMs: 3800 }];
+      hits = 0; hitTimes = [];
+      const streamRes = await runTask({ friendlyModel: 'apily-neon', prompt: 'rvcap25 counterexample', cwd: scratch, config: realConfig });
+      assert.equal(streamRes.ok, true, streamRes.error);
+      assert.equal(streamRes.result, 'streamed across limit');
+      assert.equal(hits, 2);
+
+      // 2. 持续 429：首次查询保持 SDK 默认重试（>1 次，3 次请求后因 429-final 失败并记起点）；
+      //    限流续跑查询压到 CLAUDE_CODE_MAX_RETRIES=1（纯可重试 429 下每次续跑仅 2 次请求），满预算不再续跑，超出部分仅来自最后一次查询内部重试。
+      process.env.FLEET_CAPACITY_TEST_SCALE = '0.002';
+      plan = ['429-retry', '429-retry', '429-final'];
+      fallbackStep = '429-retry'; hits = 0; hitTimes = [];
+      let firstCapacityAt = 0;
+      const limitBase = createProgress({ quiet: true, label: 'real-limit' });
+      const limitProgress = { ...limitBase, log(line) { if (!firstCapacityAt && line.includes('[capacity-retry]')) firstCapacityAt = Date.now(); limitBase.log(line); } };
+      const limitRes = await runTask({ friendlyModel: 'apily-neon', prompt: 'continuous 429', cwd: scratch, config: realConfig, progress: limitProgress });
+      const finishedAt = Date.now();
+      const postFirstHits = hits - 3;
+      const lastQueryFirstHitAt = hitTimes.at(-2);
+      const elapsedFromDeadlineStart = finishedAt - firstCapacityAt;
+      const overshootMs = Math.max(0, elapsedFromDeadlineStart - 3000);
+      const lastQueryTailMs = finishedAt - lastQueryFirstHitAt;
       assert.equal(limitRes.ok, false);
       assert.equal(limitRes.failureSignal?.code, 'capacity');
-      assert.ok(hits >= 2, `expected SDK internal retry hits >= 2, got ${hits}`);
-      assert.ok(Math.abs(elapsedFromFirst429 - 3000) <= 2000, `expected ~3000ms after first 429 (<=2s drift), got ${elapsedFromFirst429}ms`);
-      assert.ok(Math.abs(limitRes.durationMs - 3000) <= 2000, `expected total duration within 2s of 3000ms, got ${limitRes.durationMs}ms`);
+      assert.ok(firstCapacityAt > 0, 'expected [capacity-retry] log');
+      assert.ok(postFirstHits >= 2 && postFirstHits % 2 === 0, `expected each capacity-resumed query to hit twice (CLAUDE_CODE_MAX_RETRIES=1), got postFirstHits=${postFirstHits}`);
+      assert.ok(lastQueryFirstHitAt - firstCapacityAt < 4000, `expected last query to launch before 3000ms limit (+startup), got ${lastQueryFirstHitAt - firstCapacityAt}ms`);
+      assert.ok(overshootMs <= lastQueryTailMs + 1000, `expected overshoot (${overshootMs}ms) <= last query lifecycle (${lastQueryTailMs}ms + startup)`);
 
-      // 2. 429 后恢复：真实 SDK 执行写操作仅一次，续跑携带原工具回执完成；中途恢复后再次限流重新计时。
+      // 3. 429 后恢复、再次纯可重试 429（靠 CLAUDE_CODE_MAX_RETRIES=1 收束为 2 次请求）再恢复：完成，写操作只有一次。
       process.env.FLEET_CAPACITY_TEST_SCALE = '0.003';
       const onceFile = join(scratch, 'real-sdk-once.txt');
       plan = [
         '429-retry', '429-final',
         { tool: 'Bash', id: 'tool_w1', input: { command: `printf 'once\\n' >> ${JSON.stringify(onceFile)}` } },
-        '429-retry', '429-final',
+        '429-retry', '429-retry',
         { text: 'neon recovered' },
       ];
-      hits = 0; first429At = 0; sawToolResult = false;
+      hits = 0; hitTimes = []; sawToolResult = false;
       const recRes = await runTask({ friendlyModel: 'apily-neon', prompt: 'write once and finish', cwd: scratch, config: realConfig });
       assert.equal(recRes.ok, true, recRes.error);
       assert.equal(recRes.result, 'neon recovered');
@@ -193,8 +221,14 @@ const cases = {
       assert.equal(sawToolResult, true);
       assert.equal(hits, 6);
 
-      // 3. 同一组 429 -> 恢复响应给 apily-neon vs claude-sonnet：claude-sonnet 不触发新增等待续跑。
-      const sharedSeq = ['429-final', '429-final', { text: 'recovered' }];
+      // 4. 没遇限流的 Neon 单与 claude-sonnet 与主分支一致。
+      plan = [{ text: 'neon clean ok' }]; hits = 0;
+      const cleanNeon = await runTask({ friendlyModel: 'apily-neon', prompt: 'no rate limit', cwd: scratch, config: realConfig });
+      assert.equal(cleanNeon.ok, true);
+      assert.equal(cleanNeon.result, 'neon clean ok');
+      assert.equal(hits, 1);
+
+      const sharedSeq = ['429-final', '429-retry', '429-retry', { text: 'recovered' }];
       plan = [...sharedSeq]; hits = 0;
       const neonShared = await runTask({ friendlyModel: 'apily-neon', prompt: 'shared sequence', cwd: scratch, config: realConfig });
       const neonHits = hits;
@@ -202,7 +236,7 @@ const cases = {
       const sonnetShared = await runTask({ friendlyModel: 'claude-sonnet', prompt: 'shared sequence', cwd: scratch, config: realConfig });
       const sonnetHits = hits;
       assert.equal(neonShared.ok, true);
-      assert.equal(neonHits, 3);
+      assert.equal(neonHits, 4);
       assert.equal(sonnetShared.ok, false);
       assert.equal(sonnetShared.failureSignal?.code, 'capacity');
       assert.equal(sonnetHits, 1);

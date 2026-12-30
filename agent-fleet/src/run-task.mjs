@@ -436,22 +436,19 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   let lastSessionId = resume ?? null;
   const retryDelays = networkRetryDelays();
   const interruptions = interruptionRetries({ cwd, reportPath });
-  let networkRetries = 0, capacityRetries = 0, capacityDeadline = 0, capacityTimer = null, capacityExpired = false, capacityFailure = null, queryPid = 0;
+  let networkRetries = 0, capacityRetries = 0, capacityDeadline = 0;
   const isNeonRoute = friendlyModel === 'apily-neon';
   const capacityScale = Math.min(1, Math.max(0.000001, Number(process.env.FLEET_CAPACITY_TEST_SCALE) || 1));
   const capacityLimit = 25 * 60_000 * capacityScale;
   const capacityDelays = [1, 2, 4, 8, 10].map(n => n * 60_000 * capacityScale);
   let retryWaiting = false, capacityBaseInput = null;
   const retryMessages = [];
-  const clearCapacityTimer = () => { clearTimeout(capacityTimer); capacityTimer = null; };
-  const resetCapacity = () => { clearCapacityTimer(); capacityDeadline = 0; capacityExpired = false; capacityFailure = null; capacityRetries = 0; capacityBaseInput = null; retryMessages.length = 0; };
-  const armCapacityTimer = () => capacityDeadline && !capacityTimer && (capacityTimer = setTimeout(() => { if (!stopping()) { capacityExpired = true; stream.close(); q.interrupt().catch(() => {}); if (queryPid) try { process.kill(queryPid, 'SIGTERM'); } catch {} q.close?.(); } }, Math.max(0, capacityDeadline - Date.now()))).unref?.();
+  const resetCapacity = () => { capacityDeadline = 0; capacityRetries = 0; capacityBaseInput = null; retryMessages.length = 0; };
   let imageRecoveryCount = 0;
   let queryCount = 0;
   let workerTurn;
-  const startQuery = (input, session) => {
+  const startQuery = (input, session, capacityRetry = false) => {
     queryCount += 1;
-    queryPid = 0;
     currentInput = input;
     currentSession = session;
     resumeMissing = false;
@@ -460,9 +457,12 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     stream = createPromptStream(input);
     workerTurn = subscriptionSeat ? subagentTurn({ seat: subscriptionSeat, tier: subscriptionTier,
       input, systemPrompt: options.systemPrompt.append, options }) : null;
-    // The SDK keeps draining stderr. A custom spawn would leave it to fill up and hang.
-    q = query({ prompt: stream, options: { ...(workerTurn?.options ?? options), resume: session,
-      onProcessSpawned: pid => { queryPid = pid; if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send?.({ providerPid: pid }); },
+    const baseOptions = workerTurn?.options ?? options;
+    q = query({ prompt: stream, options: { ...baseOptions, ...(capacityRetry ? { env: { ...baseOptions.env, CLAUDE_CODE_MAX_RETRIES: '1' } } : {}), resume: session,
+      ...(process.connected && process.env.FLEET_DETACHED_RUN_ID === runId ? {
+        // The SDK keeps draining stderr. A custom spawn would leave it to fill up and hang.
+        onProcessSpawned: pid => process.send?.({ providerPid:pid }),
+      } : {}),
       ...(handoff ? { systemPrompt: prompt, tools: [], permissionMode: 'plan', allowDangerouslySkipPermissions: false } : {}),
       // Only keep a boolean startup diagnosis, never persist arbitrary SDK stderr.
       ...(wakeAttempt ? { stderr: text => { resumeMissing ||= missingResume(text, session); } } : {}) } });
@@ -633,15 +633,8 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     }
   };
   const consumeQuery = async () => {
-    capacityExpired = false; armCapacityTimer();
-    try { for await (const message of q) {
+    for await (const message of q) {
       if (message.stop_reason === 'refusal' || message.message?.stop_reason === 'refusal') explicitRefusal = true;
-      if (isNeonRoute && !explicitRefusal && !pendingYield() && (toolCalls === 0 || lastSessionId) && message.type === 'system' &&
-          message.subtype === 'api_retry' && !message.usage_limit && (['rate_limit', 'overloaded'].includes(message.error) || ([429, 529].includes(message.error_status) && message.error !== 'billing_error'))) {
-        capacityDeadline ||= Date.now() + capacityLimit;
-        capacityFailure ??= { sdkError: Object.assign(new Error(`Claude Code returned an error result: API Error: Request rejected (${message.error_status ?? 429}) ${message.error ?? 'rate_limit'}`), { status: message.error_status ?? 429 }), finalResult: null, assistantText };
-        armCapacityTimer();
-      }
       if (Array.isArray(message.message?.content)) {
         for (const block of message.message.content) {
           if (block.type === 'tool_use') {
@@ -739,7 +732,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         }
         maybeCloseAfterResult();
       }
-    } } finally { queryPid = 0; clearCapacityTimer(); }
+    }
   };
   try {
     for (;;) {
@@ -747,9 +740,6 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
       try { await consumeQuery(); } catch (err) { sdkError = err; }
       cancelCloseTimer();
       stream.close();
-      if (capacityExpired && !stopping() && capacityFailure) {
-        ({ sdkError, finalResult, assistantText } = capacityFailure); if (sdkError) throw sdkError; else break;
-      }
 
       if (parkEntry) {
         // Until the old query has drained, neither release capacity nor open a new
@@ -881,7 +871,6 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         const capacityRemaining = isCapacity ? capacityDeadline - Date.now() : 0;
         const capacity = isCapacity && capacityRemaining > 0;
         if (canRetryState && (capacity || (networkRetries < retryDelays.length && netSignal && isTransientNetworkFailure(netSignal)))) {
-          if (capacity) capacityFailure = { sdkError, finalResult, assistantText };
           const rawDelay = capacity ? capacityDelays[Math.min(capacityRetries++, capacityDelays.length - 1)] * (0.5 + Math.random()) : retryDelays[networkRetries++];
           const delayMs = capacity ? Math.min(capacityRemaining, rawDelay) : rawDelay;
           log(capacity ? `[capacity-retry] 限流，${Math.ceil(delayMs / 60000)} 分钟后续跑` : `[network-retry] 瞬时网络错误（${oneLine(netSignal.raw, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
@@ -903,7 +892,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           }
           finalResult = null;
           assistantText = { messageId: null, text: '' };
-          startQuery(retryInput, retrySession);
+          startQuery(retryInput, retrySession, capacity);
           continue;
         }
       }
