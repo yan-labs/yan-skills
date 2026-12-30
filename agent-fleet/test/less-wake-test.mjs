@@ -190,6 +190,8 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     [[], '只在本地修改。', /开 PR缺许可/],
     [[], '推送到 origin/main。', /开 PR缺许可/],
     [[], '合入测试分支。', /开 PR缺许可/],
+    [[], '不部署并合入 main。', /开 PR缺许可/],
+    [[], 'git push --mirror。', /开 PR缺许可/],
   ]) {
     const result = dispatchGit(['--goal', '开 PR。', ...flags], body);
     assert.equal(result.status, 1, result.stderr);

@@ -1276,12 +1276,15 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
     protected = r'main|master|test|qa|staging|prod(?:uction)?|develop|release'
     protected_ref = rf'(?:refs/heads/|origin/)?(?:{protected})(?![\w./-])'
     for clause in re.split(r'[。；;，,、\n]|\s+/\s+', text):
-        if re.search(r'(?:不|禁止|勿|别|禁直|无需|无须|未授权)\s*(?:合并|合入|推送|直推|部署|上线)', clause):
-            continue
+        clause = re.sub(
+            r'(?:不(?:要|得|允许)?|禁止|勿|别|无需|无须|未授权)\s*(?:合并|合入|直推)',
+            '', clause,
+        )
         if re.search(
             r'(?:合入|合并到|合并\s*(?:PR|$)|(?:gh\s+)?pr\s+merge|git\s+merge)'
             rf'|(?:推送|推到|推至|直推)\s*(?:到|至)?\s*`?(?:{protected_ref}|(?:环境|生产|线上|发布|测试|预发)分支)'
-            rf'|\bgit\s+push\s+(?:[^\s]+\s+)*(?:[^\s:]+:)?{protected_ref}',
+            rf'|\bgit\s+push\s+(?:[^\s]+\s+)*(?:[^\s:]*:)?{protected_ref}'
+            r'|\bgit\s+push\b[^\n]*\s--(?:all|mirror|tags|delete)\b',
             clause, re.I,
         ):
             return auth, action, None
@@ -1296,8 +1299,11 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
         if not os.access(path, os.W_OK) or not os.access(repo, os.W_OK):
             continue
         push = bool(gaps & {'推送', '开 PR'})
-        if push and '推送' not in positive_actions(action):
-            action = ' / '.join(filter(None, (action, '推送功能分支')))
+        if push:
+            if '推送' not in positive_actions(action):
+                action = ' / '.join(filter(None, (action, '推送功能分支')))
+            else:
+                action = re.sub(r'(^|[ /、])推送(?=$|[ /、])', r'\1推送功能分支', action)
         print('提示：已自动补默认推送授权。', file=sys.stderr)
         return [*auth, 'local-commit'], action, repo
     return auth, action, None
