@@ -9,7 +9,7 @@ export const suites = {
     'park-alert-test.mjs', 'drift-guard-test.mjs', 'schedule-test.mjs', 'queue-lock-test.mjs', 'owner-cap-test.mjs', 'owner-park-test.mjs',
     'patrol-summary-test.mjs', 'wait-health-test.mjs', 'queue-park-test.mjs', 'quota-queue-test.mjs',
     'park-job-wake-test.mjs', 'job-inherited-pipe-test.mjs', 'orphan-jobs-test.mjs', 'status-index-test.mjs',
-    'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'standby-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',
+    'status-scale-test.mjs', 'wait-any-test.mjs', 'dispatch-board-test.mjs', 'say-warning-test.mjs', 'standby-test.mjs', 'overtime-test.mjs', 'subscription-routes-test.mjs',
     'gemini-app-test.mjs', 'gemini-dual-test.mjs', 'agy-default-parallel-test.mjs', 'agy-helium-resume-test.mjs',
     'honor-explicit-model-test.mjs', 'opencode-test.mjs', 'opencode-expiry-test.py',
     'neon-concurrency-cap-test.mjs', 'disabled-route-failover-test.mjs', 'gemini-fallback-e2e-test.mjs',
