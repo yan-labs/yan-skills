@@ -90,6 +90,8 @@ def cap_key_of_model(model):
         return 'codex'
     if NEON_MODEL_RE.fullmatch(text):
         return 'neon'
+    if text.startswith('opencode:') or text == 'opencode':
+        return 'opencode'
     if text in ('gemini-app:carbon', 'gemini-app'):
         return 'gemini-app'
     if (text in ('agy', 'agy-carbon', 'agy-neon', 'agy-sonnet', 'agy-opus')
@@ -117,6 +119,8 @@ def cap_key_of_meta(meta):
         return 'codex'
     if to == 'grok':
         return 'grok'
+    if to == 'opencode':
+        return 'opencode'
     if to == 'gemini-app':
         return 'gemini-app'
     if to == 'gemini':

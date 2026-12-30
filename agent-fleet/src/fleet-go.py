@@ -78,7 +78,7 @@ BLOCKS = Path(__file__).resolve().parents[1] / 'skill/templates/blocks'
 SKILL_ROOT = Path(__file__).resolve().parents[1] / 'skill'
 LEGACY_RULE = "禁止单纯转发，允许分发子步骤：不能把整个任务原样甩给另一个 agent 后只回'已启动/等结果'就结束当轮；可以拆出边界清晰的子步骤交给更便宜的 agent 做，但你必须自己掌握全局、消化并验证子任务结果，最终给出真正的结论作为你的最终答案"
 PRODUCTS = {'gpt': 'Codex', 'claude': 'Claude 订阅', 'claude-api': 'Claude API', 'openai': 'OpenAI',
-            'grok': 'Grok', 'gemini': 'Gemini', 'gemini-app': 'Gemini-App', 'jev': 'JEV'}
+            'grok': 'Grok', 'opencode': 'OpenCode', 'gemini': 'Gemini', 'gemini-app': 'Gemini-App', 'jev': 'JEV'}
 AUTH = ['local', 'local-commit', 'readonly-web', 'deploy-test', 'deploy-prod', 'paid', 'review']
 PROJECT_WRITE_AUTH = frozenset({'local', 'local-commit', 'deploy-test', 'deploy-prod'})
 READONLY_AUTH = frozenset({'review', 'readonly-web'})
@@ -1564,6 +1564,8 @@ def format_route_desc(to, model=None, tier=None, effort=None):
         return 'openai（OpenAI API）'
     if to == 'grok':
         return f'grok{":" + str(model) if model else ""}（Grok）'
+    if to == 'opencode':
+        return 'opencode:gpullm/deepseek（OpenCode 自建 DeepSeek）'
     if to == 'gemini-app':
         return f'gemini-app:{model or "carbon"}（Gemini 桌面版）'
     if to == 'jev':
@@ -1602,12 +1604,19 @@ def disabled_channel_failover(to, model, *, task_meta, override_order=None, runs
 def command(meta):
     to = meta['to']
     entry = {'gpt': 'code', 'openai': 'openai', 'claude': meta.get('tier') or 'sonnet', 'claude-api': meta.get('tier') or 'sonnet', 'grok': 'grok-cli',
-             'gemini-app': 'gemini-app', 'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
+             'opencode': 'opencode', 'gemini-app': 'gemini-app', 'gemini': 'bulk' if meta.get('bulk') else 'copy', 'jev': 'judge'}[to]
     if meta.get('triage_auto'):
         if to != 'gemini' or meta.get('model') not in (None, 'agy', 'apily-neon') or meta.get('bulk'):
             raise ValueError('告警自动分诊只允许 Gemini 默认路由。')
         entry = 'code'
     args = ['fleet', entry, meta['brief']]
+    if to == 'opencode':
+        writes = (meta.get('object') or {}).get('writes') or meta.get('writes') or []
+        root = (meta.get('worktree') or {}).get('path') or (writes[0] if len(writes) == 1 else None) or (meta.get('object') or {}).get('repo') or meta.get('project') or os.getcwd()
+        root = Path(root).expanduser()
+        if root.is_file():
+            root = root.parent
+        args.extend(['--cwd', str(root)])
     if to == 'gemini-app':
         root = (meta.get('worktree') or {}).get('path') or (meta.get('object') or {}).get('repo') or meta.get('project')
         if not root:
@@ -2735,6 +2744,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     effort_flags = dict(low=low, medium=medium, high=high, xhigh=xhigh, persistent=persistent, max=max)
     if (low or high or xhigh) and target not in ('gpt', 'gemini'):
         raise ValueError('--low、--high 和 --xhigh 仅用于 --to gpt|gemini。')
+    if target == 'opencode':
+        check_opencode_expiry()
     if model and target not in ('grok', 'gemini', 'gemini-app'):
         raise ValueError('--model 仅用于 --to grok|gemini|gemini-app。')
     if target == 'gemini' and eff_model and eff_model != 'agy' and not via_gateway(target, eff_model) and not routing.resolve_agy_model(eff_model):
@@ -4546,8 +4557,16 @@ def review_context(args, info):
     return '\n'.join(lines)
 
 
+def check_opencode_expiry(now=None):
+    deadline = datetime.datetime.fromisoformat('2027-01-02T11:45:00+08:00')
+    if (now or datetime.datetime.now(datetime.timezone.utc)) >= deadline:
+        raise ValueError('OpenCode 自建 DeepSeek 已于 2027-01-02 11:45（台北时间）到期停用，模型机器已计划删除。')
+
+
 def new(args, prepare=False):
     """组装标准 brief；预览不写盘，正文文件与 stdin 使用明确输入规则。"""
+    if args.to == 'opencode':
+        check_opencode_expiry()
     args.attempt_id = str(uuid.uuid4())
     args.gate_stage = None
     if not getattr(args, '_mini_resolved', False):

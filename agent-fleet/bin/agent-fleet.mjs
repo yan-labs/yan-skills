@@ -58,6 +58,7 @@ import { shortRunOptions, splitShortArgs, resolveBrief, withAmbition } from '../
 import { runCode as executeCode, launchArchiveSweep } from '../src/code-runner.mjs';
 import { runDesktop, checkDesktopFlags } from '../src/gemini-app.mjs';
 import { runGrok as executeGrok } from '../src/grok-runner.mjs';
+import { runOpenCode as executeOpenCode, checkOpenCodeExpiry, OPENCODE_MODEL } from '../src/opencode-runner.mjs';
 import { admitTask, awaitWorkerAdmission } from '../src/task-admission.mjs';
 import { taskIdentity } from '../src/queue.mjs';
 import { launchDetached, readState, resolveDetached, supervise, waitDetached, finishLaunchWait, wakesOnAsk, reconcileDetached, detachedState, waitDispatches, formatDispatchWake } from '../src/detach.mjs';
@@ -72,6 +73,7 @@ const PKG_VERSION = JSON.parse(readFileSync(join(PKG_ROOT, 'package.json'), 'utf
 const runTask = withCloseout(executeTask);
 const runCode = withCloseout(executeCode);
 const runGrok = withCloseout(executeGrok);
+const runOpenCode = withCloseout(executeOpenCode);
 const runAgy = withCloseout(executeAgy);
 
 const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
@@ -1110,7 +1112,7 @@ async function main() {
     const requestedWorkspace = parsedFlags.workspace;
     if (requestedWorkspace && !['local', 'gcp'].includes(requestedWorkspace)) throw new Error('无效工作区。');
     if (requestedWorkspace === 'gcp') throw new Error('--workspace gcp 已退役（实验 gcpx 工作区已移除）；请改用默认 --workspace local 或项目 _tools/gcp-run.sh。');
-    if (['wait', 'resume', 'code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
+    if (['wait', 'resume', 'code', 'grok-cli', 'opencode', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command) && !rest.includes('--no-wait') && !process.env.FLEET_DETACHED_RUN_ID) {
       resumeParent = await releaseParentSlot();
     }
     if (['code', 'gpt', 'copy', 'bulk', 'grok', 'grok-cli', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run'].includes(command)
@@ -1138,9 +1140,9 @@ async function main() {
       throw new Error(`--${codexTiers[0]} 仅用于 Codex 任务。`);
     }
     if (command === '__supervise') { await supervise(fileURLToPath(import.meta.url)); return; }
-    if (['code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
+    if (['code', 'grok-cli', 'opencode', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many', 'judge'].includes(command)
       && !process.env.FLEET_DETACHED_RUN_ID && !rest.includes('--help')) launchArchiveSweep();
-    if ((['code', 'grok-cli', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many'].includes(command) || (command === 'judge' && rest.includes('--no-wait')))
+    if ((['code', 'grok-cli', 'opencode', 'gemini-app', 'copy', 'grok', 'bulk', 'gpt', 'openai', 'haiku', 'sonnet', 'opus', 'fable', 'run', 'run-many'].includes(command) || (command === 'judge' && rest.includes('--no-wait')))
       && !process.env.FLEET_DETACHED_RUN_ID) {
       const { flags, positionals } = splitShortArgs(rest);
       if (flags.help) { console.log(HELP_TEXT); return; }
@@ -1174,7 +1176,9 @@ async function main() {
       }
       const explicitCopyAgy = ['copy', 'bulk', 'run'].includes(command) ? resolveAgyModel(flags.model, resolveEffortFlag(flags)) : null;
       if (command === 'gemini-app') checkDesktopFlags(flags);
-      const selectedModel = command === 'gemini-app' ? 'gemini-app:carbon'
+      if (command === 'opencode') checkOpenCodeExpiry();
+      const selectedModel = command === 'opencode' ? OPENCODE_MODEL
+        : command === 'gemini-app' ? 'gemini-app:carbon'
         : isCodeCmd ? codeRoute.model
         : command === 'grok-cli' ? `grok-cli:${flags.model || 'default'}`
         : command === 'run-many' ? 'run-many'
@@ -1447,6 +1451,16 @@ async function main() {
         let prompt = resolveBrief(flags.prompt ?? positionals[0]);
         if (flags['desktop-source']) prompt = prompt.replaceAll(flags['desktop-source'], () => flags.cwd);
         const result = await runDesktop({ prompt, cwd: resolvePath(flags.cwd), reportPath: resolvePath(flags.report) });
+        await printRunResult(result, outputOptions(flags));
+        process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
+        break;
+      }
+      case 'opencode': {
+        const { positionals, flags } = splitShortArgs(rest);
+        const prompt = checkpointPrompt(resolveBrief(flags.prompt ?? positionals[0]));
+        const result = await runOpenCode({ prompt, cwd: flags.cwd ? resolvePath(flags.cwd) : process.cwd(), reportPath: flags.report, noContinue: Boolean(flags['no-continue']), resume: flags['resume-session'] });
+        Object.defineProperty(result, 'prompt', { value: prompt });
+        result.reportPath = flags.report;
         await printRunResult(result, outputOptions(flags));
         process.exitCode = buildBrief(result, outputOptions(flags)).verdict === 'ok' ? 0 : 1;
         break;
