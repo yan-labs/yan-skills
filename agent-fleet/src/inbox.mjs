@@ -19,7 +19,7 @@ export function inboxPath(runId) {
 // Terminal deliveries without a live, verified recipient are retained, never
 // automatically injected as execution instructions. A separate directory keeps
 // these receipts out of the old run inbox and its implicit reply semantics.
-export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidateSha, auth, actions, text, nonce }) {
+export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidateSha, auth, actions, text, nonce, echoWatch }) {
   const dir = join(runsDir(), 'deferred-mail');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const safe = redactEvidence(text);
@@ -28,7 +28,7 @@ export function deferMessage({ runId, taskId, baton, askId, askOwnerId, candidat
   const temp = join(dir, randomUUID() + '.tmp');
   const record = { id, runId, taskId: taskId ?? null, baton: baton ?? null, askId: askId ?? null,
     ...(askOwnerId && askOwnerId !== runId ? { askOwnerId } : {}),
-    candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed', waitReceiptVersion: 1 };
+    candidateSha: candidateSha ?? null, auth: Array.isArray(auth) ? auth : [], actions: Array.isArray(actions) ? actions : [], text: safe, at: new Date().toISOString(), state: 'unclaimed', waitReceiptVersion: 1, ...(echoWatch ? { echoWatch: true } : {}) };
   const fd = openSync(temp, 'wx', 0o600);
   try {
     try { writeFileSync(fd, JSON.stringify(record) + '\n'); fsyncSync(fd); }
@@ -244,9 +244,11 @@ export function appendInbox(runId, entry) {
   let identity;
   try { identity = JSON.parse(readFileSync(join(runsDir(), runId + '.json'), 'utf8')); } catch { /* legacy inbox */ }
   if (entry.type === 'say' && identity?.detach && identity.taskId && !entry.auditOnly) {
+    const echoWatch = /(?:^|[-:])neon(?:$|[-:])/i.test(identity.model || '') && identity.status === 'running';
+    const text = echoWatch ? entry.text + '\n先用一句话复述这条再继续。' : entry.text;
     const mail = deferMessage({ runId, taskId: identity.taskId, candidateSha: identity.candidateSha,
       auth: identity.auth, actions: identity.actions, baton: identity.baton,
-      askId: entry.askId, askOwnerId: entry.askOwnerId, text: entry.text, nonce: randomUUID() });
+      askId: entry.askId, askOwnerId: entry.askOwnerId, text, echoWatch, nonce: randomUUID() });
     const rec = { type:'mail', messageId:mail.id, at:entry.at ?? new Date().toISOString() };
     appendFileSync(inboxPath(runId), `${JSON.stringify(rec)}\n`);
     return rec;

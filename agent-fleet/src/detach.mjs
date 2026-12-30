@@ -1,3 +1,4 @@
+import { deferredMessages } from './inbox.mjs';
 import { mainCommand } from './standby.mjs';
 import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
@@ -1054,7 +1055,11 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       const candidates = new Map();
       active.clear();
       const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates, listener, activeFiles: active });
+      const overdueMail = deferredMessages(Date.now(), { unackedOnly: true }).filter(mail => mail.echoWatch && mail.ageMs >= (Number(process.env.FLEET_SAY_WARNING_MS) || 270000));
       for (const row of rows) {
+        if (!row.endedAt && !row.executionFinished) for (const mail of overdueMail.filter(mail => mail.runId === row.runId)) {
+          candidates.set(`ask:say:${mail.id}`, { id: row.id, runId: row.runId, name: row.name, event: 'say-warning', summary: `可能没收到：${row.name}，${mail.text.split('\n')[0].slice(0, 30)}` });
+        }
         if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
           heartbeatWaiter(row.runId, dispatchSession());
           nextHeartbeat.set(row.runId, Date.now() + 60000);
@@ -1096,7 +1101,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
           const grouped = new Map();
           for (const key of keys) {
             const item = candidates.get(key);
-            const id = item.event === 'alert' ? key : item.runId;
+            const id = ['alert', 'say-warning'].includes(item.event) ? key : item.runId;
             const prior = grouped.get(id);
             if (prior?.signals && item.signals) prior.signals.push(...item.signals);
             else grouped.set(id, { ...prior, ...item });
