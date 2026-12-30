@@ -23,7 +23,8 @@ export function sessionWork(rec, park, now = Date.now()) {
   const started = stamp(rec.startedAt);
   if (started === null) return null;
   const parkedMs = park?.type === 'park' && !park.resolvedAt ? Math.max(0, now - (stamp(park.at) ?? now)) : 0;
-  const waitMs = Number(rec.waitMs) || 0;
+  const currentWait = rec.externalWait?.waiting && rec.externalWait?.reason === 'capacity' ? Math.max(0, now - (stamp(rec.externalWait.startedAt) ?? now)) : 0;
+  const waitMs = (Number(rec.waitMs) || 0) + currentWait;
   const totalMs = Math.max(0, now - started - waitMs - parkedMs);
   // 旧版 runner 没记会话起点；Codex 的 threadId 是 UUIDv7，前 48 位就是会话创建时间。
   const thread = /^[0-9a-f]{8}-[0-9a-f]{4}-7/i.test(rec.threadId || '') ? parseInt(rec.threadId.replace('-', '').slice(0, 12), 16) : null;

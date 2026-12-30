@@ -584,9 +584,10 @@ process.stdout.write('agy 正常结果\\n');
     assert.equal(count, 4, '1 次初始 + 3 次重试 = 共 4 次后判失败');
   }
 
-  // 4c. 非网络错（429 capacity / refusal / 401 auth）绝不重试。
+  // 4c. 非网络错（非 Neon 路线的 429 capacity / 额度耗尽 / 401 auth）绝不重试。
   for (const [label, msg, expectedCode] of [
     ['capacity', 'API Error: Request rejected (429) concurrent request limit', 'capacity'],
+    ['quota', 'API Error: 429 credit_balance_exhausted', 'quota'],
     ['auth', 'API Error: 401 unauthorized', 'auth'],
   ]) {
     let count = 0;

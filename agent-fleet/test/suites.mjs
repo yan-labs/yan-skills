@@ -2,7 +2,7 @@
 export const suites = {
   unit: [
     'day1-test.mjs', 'image-budget-test.mjs', 'image-repeated-test.mjs', 'image-sdk-test.mjs',
-    'brief-check-test.mjs', 'refusal-boundary-test.mjs', 'resume-robust-test.mjs',
+    'brief-check-test.mjs', 'refusal-boundary-test.mjs', 'resume-robust-test.mjs', 'capacity-retry-test.mjs',
     'auto-fallback-test.mjs', 'sdk-402-test.mjs', 'auto-fallback-test.py', 'reroute-test.py',
     'task-admission-e2e-test.mjs', 'auto-clean-test.mjs', 'env-precedence-test.mjs',
     'patrol-artifact-test.mjs', 'requests-test.mjs', 'queue-health-test.mjs',
