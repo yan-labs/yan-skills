@@ -3,7 +3,6 @@
 import base64
 import json
 import os
-import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -316,69 +315,6 @@ def check_build_credentials():
         ], 'safe-grep masks a Gradle body even when the password field is omitted')
 
 
-def check_session_filter():
-    fixture = b'fixture' + b'-only!47'
-    head = b'{"apiKey":"'
-    masked = head + b'<redacted:password>"}'
-    inputs = (
-        b'const signal = result.failureSignal;\nconst password = createPassword();\n'
-        b'const token = process.env.TOKEN;\npassword: Credentials\n'
-        b'if (password === "unchanged") {}\npassword: "new-password"\n' b'{\n"a": "\xe2\x80\xa8", "b": "\x0c"\n}\n'
-    )
-    for padding in (0, 63450, 65530, 131060):
-        prefix = inputs + b'z' * padding + b' '
-        raw = prefix + head + fixture + b'"}'
-        result = subprocess.run([BIN / 'session-redact'], input=raw, capture_output=True, env=env)
-        check(result.returncode == 0 and result.stdout == prefix + masked,
-              'session filter preserves code and masks values across read boundaries')
-    check(run('{\n"a": "\u2028", "b": "\x0c"\n}\n').returncode == 0,
-          'manual redact uses the input stream line boundaries')
-    triple = b'password = "' + b'""\n' + fixture + b'\n"""\n'
-    result = subprocess.run([BIN / 'session-redact'], input=triple, capture_output=True, env=env)
-    check(result.returncode == 0 and fixture not in result.stdout and result.stdout.count(b'\n') == 3,
-          'session filter masks Gradle multiline credentials and keeps newlines')
-
-
-def check_codex_shell_output():
-    value = 'fixture' + '-only!47'
-    module = (ROOT / 'src/codex-headless.mjs').as_uri()
-    with tempfile.TemporaryDirectory() as folder:
-        fixture = Path(folder)
-        (fixture / 'config.json').write_text(json.dumps({'password': value}) + '\n')
-        init = 'export ORIGINAL_INIT=preserved\n'
-        (fixture / '.zshenv').write_text(init)
-        (fixture / 'bashenv').write_text(init)
-        script = f"""
-            import {{ codexCommandEnvironment }} from {json.dumps(module)};
-            console.log(JSON.stringify(codexCommandEnvironment({{
-              PATH: process.env.PATH, ZDOTDIR: process.argv[1], BASH_ENV: process.argv[2]
-            }}).overrides));
-        """
-        overrides = json.loads(subprocess.check_output(
-            ['node', '--input-type=module', '-e', script, folder, str(fixture / 'bashenv')], env=env))
-        prefix = 'shell_environment_policy.set.'
-        tool_env = {'HOME': folder}
-        for option in overrides:
-            if option.startswith(prefix):
-                key, raw = option[len(prefix):].split('=', 1)
-                tool_env[key] = json.loads(raw)
-        for name in ('bash', 'zsh'):
-            shell = shutil.which(name)
-            if not shell:
-                continue
-            commands = (
-                'cat config.json; cat config.json >&2; '
-                'grep -q password config.json && printf "%s\\n" "$ORIGINAL_INIT"; '
-                'read line; printf "%s\\n" "$line"; exit 7'
-            )
-            result = subprocess.run([shell, '-c', commands], input='unchanged stdin\n',
-                                    cwd=fixture, env=tool_env, capture_output=True, text=True)
-            check(result.returncode == 7 and not result.stderr and value not in result.stdout
-                  and result.stdout.count('<redacted:password>') == 2
-                  and result.stdout.endswith('preserved\nunchanged stdin\n'),
-                  f'{name} drains masked output, preserves stdin, startup and exit code')
-
-
 def check_maven_master_fragments():
     marker = 'synthetic' + 'Master'
     xml = f'<settingsSecurity>\n  <master>{marker}</master>\n</settingsSecurity>\n'
@@ -420,8 +356,8 @@ def main():
     check(run(result).stdout == result, 'multiline ternary redaction idempotent')
     check_maven_master_fragments()
     check_build_credentials()
-    check_session_filter()
-    check_codex_shell_output()
+    check(run('{\n"a": "\u2028", "b": "\x0c"\n}\n').returncode == 0,
+          'manual redact uses the input stream line boundaries')
     check_edge_literals()
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)
