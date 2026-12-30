@@ -44,6 +44,7 @@ export const CHANNEL_LABELS = Object.freeze({
   'claude-sub': 'Claude 订阅',
   'claude-api': 'Claude API',
   grok: 'Grok',
+  opencode: 'OpenCode 自建 DeepSeek',
   'gemini-app': 'Gemini 桌面版',
   gemini: 'Gemini API',
   jev: 'JEV',
@@ -57,6 +58,7 @@ export function orderChannelOfModel(model) {
   if (/^agy:(?:claude-|gpt-)|^agy-(?:sonnet|opus)$/i.test(text) || AGY_CLAUDE_RE.test(text)) return 'agy-claude';
   if (text.startsWith('claude-sub:')) return 'claude-sub';
   if (/^claude-/i.test(text)) return 'claude-api';
+  if (/^opencode(?::|$)/i.test(text)) return 'opencode';
   if (GROK_MODEL_RE.test(text)) return 'grok';
   if (text === 'agy' || text.startsWith('agy:') || text === 'agy-carbon' || text === 'agy-neon' || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) return 'gemini-sub';
   if (/^apily-/i.test(text)) return 'apily';
@@ -104,6 +106,7 @@ export function capKeyOfModel(model) {
     || text === 'agy-sonnet' || text === 'agy-opus' || AGY_CLAUDE_RE.test(text) || AGY_GEMINI_RE.test(text) || isAgyHeliumModel(text)) {
     return 'agy';
   }
+  if (/^opencode(?::|$)/i.test(text)) return 'opencode';
   if (GROK_MODEL_RE.test(text)) return 'grok';
   return null;
 }

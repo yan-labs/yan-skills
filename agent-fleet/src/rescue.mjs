@@ -15,7 +15,7 @@ export function observeStep(kind, command, result) {
 // amendments that stay inside the allowlist (e.g. local -> local-commit).
 export function rescueScope(rec) {
   if (rec.resumeBlocked || rec.triageAuto || rec.handoffOnly || rec.desktopReceipt ||
-      ['run-many','gemini-app:carbon'].includes(rec.model) || !rec.briefPath) return;
+      (['run-many','gemini-app:carbon'].includes(rec.model) || String(rec.model || '').startsWith('opencode:')) || !rec.briefPath) return;
   try {
     const text = readFileSync(rec.briefPath, 'utf8');
     const meta = JSON.parse(readFileSync(rec.briefPath.replace(/\.md$/, '.json'), 'utf8'));

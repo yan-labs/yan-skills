@@ -100,6 +100,7 @@ export function executorOf(model = '', resolved = '') {
   if (/sol/.test(m)) return 'sol';
   const legacyGpt = /\bgpt-[\d.]+-([a-z]+)\b/i.exec(m);
   if (legacyGpt) return legacyGpt[1].toLowerCase();
+  if (/^opencode:/.test(m)) return 'opencode';
   if (/^gemini-app:/.test(m)) return 'gemini-app';
   if (/^agy(?::|\s|$|-)/.test(m)) return 'gemini-sub';
   if (/^gemini-4-(?:neon|carbon|hydrogen)-(?:low|medium|high|xhigh)$/i.test(String(model).trim())) return 'gemini-sub';
