@@ -89,6 +89,7 @@ try {
   writeFileSync(join(env.FLEET_WATCH_DIR, 'mailbox.sqlite3'), 'broken');
   writeFileSync(join(cwd, 'exit'), 'ready');
   for (let i = 0; i < 400 && queueRecord(queued).state === 'queued'; i++) await delay(25);
+  assert(['running', 'done'].includes(queueRecord(queued).state), 'supervisor refills the slot despite corrupt ledger');
   renameSync(env.FLEET_WATCH_DIR, join(cwd, 'broken-watch'));
   renameSync(join(cwd, 'original-watch'), env.FLEET_WATCH_DIR);
   assert.equal(queueRecord(held).state, 'parked');
