@@ -1780,8 +1780,8 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     symlinkSync('AGENTS.md', join(repo, 'CLAUDE.md'));
     writeFileSync(join(repo, '.agent-fleet/context-map.json'), JSON.stringify({ documents: ['project-notes.md', 'CLAUDE.md'] }));
     const input = `## 入口\n仓库: ${repo}\n`;
-    const preview = (cwd, goal, to = 'gpt') => spawnSync(script, ['new', 'context-preview', '--to', to,
-      '--goal', goal, '--body', '-', '--dry-run', '--no-lint'], { encoding: 'utf8', env, cwd, input });
+    const preview = (cwd, goal, to = 'gpt', extraEnv = {}) => spawnSync(script, ['new', 'context-preview', '--to', to,
+      '--goal', goal, '--body', '-', '--dry-run', '--no-lint'], { encoding: 'utf8', env: { ...env, ...extraEnv }, cwd, input });
     const inspection = preview(repo, '读仓库');
     assert.equal(inspection.status, 0, inspection.stderr);
     assert.match(inspection.stdout, /project-notes\.md/);
@@ -1791,7 +1791,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.match(scoped.stdout, /AGENTS\.md/);
       assert.doesNotMatch(scoped.stdout, /CLAUDE\.md/);
     }
-    const incident = preview(repo, '处理告警，核对已定决策');
+    const incident = preview(repo, '处理告警并部署，核对已定决策', 'gpt', { FLEET_GATE_SKIP: '测试上下文' });
     assert.equal(incident.status, 0, incident.stderr);
     for (const path of ['dev-workflow', 'alerts', 'decisions']) assert.ok(incident.stdout.includes(path + '.md'));
     writeFileSync(join(repo, 'AGENTS.override.md'), 'override fixture');
