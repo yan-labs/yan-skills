@@ -14,8 +14,8 @@ const put = (id, model, status='running') => writeFileSync(join(runs,id+'.json')
 const send = (id,text) => appendInbox(id,{type:'say',text}).messageId;
 const mail = id => join(runs,'deferred-mail',id+'.json');
 const age = id => {const x=JSON.parse(readFileSync(mail(id))); x.at=new Date(Date.now()-10000).toISOString(); writeFileSync(mail(id),JSON.stringify(x));};
-put('neon','apily-neon'); put('codex','gpt-6.1-terra'); put('ended','apily-neon');
-const n=send('neon','改变口径'), c=send('codex','原样消息'), e=send('ended','结束消息');
+put('neon','apily-neon'); put('codex','gpt-6.1-terra'); put('ended','apily-neon'); put('parked','apily-neon','parked');
+const n=send('neon','改变口径'), c=send('codex','原样消息'), e=send('ended','结束消息'), p=send('parked','停等消息');
 assert.match(JSON.parse(readFileSync(mail(n))).text,/先用一句话复述/);
 assert.equal(JSON.parse(readFileSync(mail(c))).text,'原样消息');
 assert.match(JSON.parse(readFileSync(mail(n))).text,/fleet mailbox ack/);

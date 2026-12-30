@@ -1106,10 +1106,10 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
           const grouped = new Map();
           for (const key of keys) {
             if (overdueKeys.has(key)) continue;
-            const raw = key.startsWith(ask-overdue:) ? candidates.get(ask: + key.slice(12)) : candidates.get(key);
+            const raw = key.startsWith("ask-overdue:") ? candidates.get("ask:" + key.slice(12)) : candidates.get(key);
             if (!raw) continue;
-            const item = key.startsWith(ask-overdue:) ? { ...raw, signals: raw.signals.map(s => ({ ...s, overdue: true })) } : raw;
-            const id = [alert, say-warning].includes(item.event) ? key : item.runId;
+            const item = key.startsWith("ask-overdue:") ? { ...raw, signals: raw.signals.map(s => ({ ...s, overdue: true })) } : raw;
+            const id = ["alert", "say-warning"].includes(item.event) ? key : item.runId;
             const prior = grouped.get(id);
             if (prior?.signals && item.signals) prior.signals.push(...item.signals);
             else grouped.set(id, { ...prior, ...item });
