@@ -41,7 +41,7 @@ class FleetFreeTest(unittest.TestCase):
             self.assertEqual(len(data['machines'][0]['load']), 3)
             self.assertGreaterEqual(data['machines'][0]['cpus'], 1)
             self.assertEqual(len(data['machines'][0]['disk']), 2)
-            self.assertEqual([e['key'] for e in data['executors']], ['codex', 'neon', 'agy', 'grok', 'gemini-app'])
+            self.assertEqual([e['key'] for e in data['executors']], ['codex', 'neon', 'agy', 'grok', 'opencode', 'gemini-app'])
             human = subprocess.run([str(FLEET), 'free'], capture_output=True, text=True, env=base_env(home), timeout=15)
             self.assertEqual(human.returncode, 0, human.stderr)
             self.assertIn('（本机）', human.stdout)
