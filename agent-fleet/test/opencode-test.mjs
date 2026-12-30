@@ -23,25 +23,32 @@ test('OpenCode 独占执行且不参与自动选择', () => {
 });
 
 test('runner 处理 JSON 输出并记录会话和工具调用', async () => {
-  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { mkdirSync, writeFileSync, readFileSync } = await import('node:fs');
   const { runOpenCode } = await import('../src/opencode-runner.mjs');
-  const root = `/tmp/fleet-opencode/runner-test-${process.pid}`;
+  const root = `/tmp/fleet-opencode-cwd/runner-test-${process.pid}`;
   mkdirSync(root, { recursive: true });
   process.env.AGENT_FLEET_RUNS_DIR = `${root}/runs`;
   const fake = `${root}/fake-opencode`;
-  writeFileSync(fake, `#!/bin/sh\nprintf '%s\\n' '{"type":"step_start","sessionID":"ses_test"}' '{"type":"tool_use","sessionID":"ses_test","part":{"state":{"status":"completed"}}}' '{"type":"text","sessionID":"ses_test","part":{"text":"结论：完成"}}'\n`, { mode: 0o755 });
+  writeFileSync(fake, `#!/bin/sh\nfor arg do last="$arg"; done\nprintf '%s' "$last" > '${root}/prompt'\nprintf '%s\\n' '{"type":"step_start","sessionID":"ses_test"}' '{"type":"tool_use","sessionID":"ses_test","part":{"state":{"status":"completed"}}}' '{"type":"text","sessionID":"ses_test","part":{"text":"结论：完成"}}'\n`, { mode: 0o755 });
   const result = await runOpenCode({ prompt: 'test', cwd: root, opencodeBin: fake });
   assert.equal(result.ok, true);
   assert.equal(result.sessionId, 'ses_test');
   assert.equal(result.toolCalls, 1);
   assert.match(result.result, /完成/);
+  assert.equal(readFileSync(`${root}/prompt`, 'utf8'), `工作目录：${root}\n所有新建和修改的文件只能在此目录内，报告路径除外。\n\ntest`);
+  const { runGrok } = await import('../src/grok-runner.mjs');
+  const grok = `${root}/fake-grok`;
+  writeFileSync(grok, `#!/bin/sh\nif [ "$1" = models ]; then exit 0; fi\nwhile [ "$1" != --prompt-file ]; do shift; done\ncp "$2" '${root}/grok-prompt'\nprintf '%s\n' '{"type":"text","data":"结论：完成"}' '{"type":"end","stopReason":"end_turn"}'\n`, { mode: 0o755 });
+  const other = await runGrok({ prompt: 'test', cwd: root, grokBin: grok });
+  assert.equal(other.ok, true);
+  assert.doesNotMatch(readFileSync(`${root}/grok-prompt`, 'utf8'), /所有新建和修改的文件只能在此目录内/);
   delete process.env.AGENT_FLEET_RUNS_DIR;
 });
 
 test('已有任务运行时后续任务保留原通道排队', async () => {
   const { mkdirSync } = await import('node:fs');
   const { registerAndAdmit, setSlotState } = await import('../src/queue.mjs');
-  const root = `/tmp/fleet-opencode/queue-test-${process.pid}`;
+  const root = `/tmp/fleet-opencode-cwd/queue-test-${process.pid}`;
   mkdirSync(root, { recursive: true });
   process.env.AGENT_FLEET_RUNS_DIR = root;
   const one = await registerAndAdmit({ runId: 'opencode-first', name: 'first', model: OPENCODE_MODEL, explicitRoute: true });
