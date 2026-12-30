@@ -1,4 +1,4 @@
-import { positiveActions } from './code-continue.mjs';
+import { positiveActions, READONLY_AUTH } from './code-continue.mjs';
 import { executorEnv } from './env.mjs';
 // 构造「干净的」子进程环境,并产出一份把安全敏感配置钉死的 flag 层 settings。
 //
@@ -262,7 +262,7 @@ export function applyNeonCompaction(options, { friendlyModel, liveAuth, checkpoi
     if (friendlyModel !== 'apily-neon' || !checkpointPath || !grants || grants.legacy || meta?.neon_autocompact !== true || grants.actions?.join() !== '只读' ||
         grants.deploy_test || grants.deploy_prod || grants.paid ||
         ![...(meta?.auth || []), ...(meta?.configured_auth || [])].length ||
-        [...(meta?.auth || []), ...(meta?.configured_auth || [])].some(auth => !['review', 'readonly-web'].includes(auth)) ||
+        [...(meta?.auth || []), ...(meta?.configured_auth || [])].some(auth => !READONLY_AUTH.has(auth)) ||
         !(meta?.amended_action || meta?.last_action || '').split(/[/、,，;；\s()（）]+/).every(part => positiveActions(part).join() === '只读')) {
       throw new Error('本单授权或启动配置不允许 Neon 自动压缩');
     }
