@@ -9,7 +9,7 @@ for (const dir of [runs, home, watch]) mkdirSync(dir, {recursive:true});
 Object.assign(process.env, {HOME:home, AGENT_FLEET_RUNS_DIR:runs, FLEET_WATCH_DIR:watch, FLEET_MACHINE:'mini', FLEET_OWNER:'operator', FLEET_SAY_WARNING_MS:'1'});
 const {appendInbox, acknowledgeMail} = await import('../src/inbox.mjs');
 const fleet = new URL('../bin/fleet', import.meta.url).pathname;
-const wait = () => spawnSync(fleet, ['wait','--owner','operator','--follow','--interval=0','--timeout=400ms'], {env:process.env, encoding:'utf8', timeout:10000});
+const wait = () => spawnSync(fleet, ['wait','--owner','operator','--follow','--batch-asks','--interval=15m','--timeout=400ms'], {env:process.env, encoding:'utf8', timeout:10000});
 const put = (id, model, status='running') => writeFileSync(join(runs,id+'.json'), JSON.stringify({runId:id, taskId:id, detach:true, status, name:id, model, startedAt:new Date().toISOString(), dispatchOwner:'operator'}));
 const send = (id,text) => appendInbox(id,{type:'say',text}).messageId;
 const mail = id => join(runs,'deferred-mail',id+'.json');

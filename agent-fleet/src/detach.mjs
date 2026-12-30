@@ -1058,7 +1058,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       const overdueMail = deferredMessages(Date.now(), { unackedOnly: true }).filter(mail => mail.echoWatch && mail.ageMs >= (Number(process.env.FLEET_SAY_WARNING_MS) || 270000));
       for (const row of rows) {
         if (!row.endedAt && !row.executionFinished) for (const mail of overdueMail.filter(mail => mail.runId === row.runId)) {
-          candidates.set(`ask:say:${mail.id}`, { id: row.id, runId: row.runId, name: row.name, event: 'say-warning', summary: `可能没收到：${row.name}，${mail.text.split('\n')[0].slice(0, 30)}` });
+          candidates.set(`alert:say:${mail.id}`, { id: row.id, runId: row.runId, name: row.name, event: 'say-warning', summary: `可能没收到：${row.name}，${mail.text.split('\n')[0].slice(0, 30)}` });
         }
         if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
           heartbeatWaiter(row.runId, dispatchSession());
