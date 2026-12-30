@@ -4,7 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { runsDir } from './progress.mjs';
 import { readJSON, localCondition, duration } from './yield.mjs';
-import { pendingFor, records, repliedAskIds } from './requests.mjs';
+import { isAskOverdue, pendingFor, records, repliedAskIds } from './requests.mjs';
 import { isRecordedProcessAlive, readPidRecord } from './pid.mjs';
 import { queueRecord } from './queue.mjs';
 
@@ -61,10 +61,11 @@ export function scheduledWaitTarget(until, entryAt) {
   return null;
 }
 
-export async function health(rec, { now = Date.now(), overdueMs = 900000, readOnly = false, reviewRecords = records } = {}) {
+export async function health(rec, { now = Date.now(), overdueMs, urgentOverdueMs, readOnly = false, reviewRecords = records } = {}) {
   const pid = readPidRecord(rec.runId) || {};
   const y = readJSON(join(runsDir(), `${rec.runId}.yield`));
-  const pending = pendingFor(rec.runId, readOnly ? reviewRecords : undefined).map(a => ({ ...a, ageMs: now - Date.parse(a.at), overdue: now - Date.parse(a.at) >= overdueMs }));
+  const overdueOpts = { ...(overdueMs !== undefined && { ordinaryMs: overdueMs }), ...(urgentOverdueMs !== undefined && { urgentMs: urgentOverdueMs }) };
+  const pending = pendingFor(rec.runId, readOnly ? reviewRecords : undefined).map(a => ({ ...a, ageMs: now - Date.parse(a.at), overdue: isAskOverdue(a, now, overdueOpts) }));
   const answered = repliedAskIds().get(rec.runId);
   const unanswered = answered ? pending.filter(a => !answered.has(a.id)) : pending;
   const active = ['running','queued','parked','waiting','abnormal'].includes(rec.state || rec.status);

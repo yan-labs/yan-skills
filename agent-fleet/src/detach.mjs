@@ -8,7 +8,7 @@ import { createRescue, rescueScope } from './rescue.mjs';
 import { artifactFingerprint } from './external-supervision.mjs';
 import { liveChildren } from './manager-guard.mjs';
 import { heartbeatWaiter } from './waiters.mjs';
-import { pendingFor, repliedAskIds } from './requests.mjs';
+import { askOverdueMs, pendingFor, repliedAskIds } from './requests.mjs';
 import { publishDispatchEvent } from './dispatch-notice.mjs';
 import { boardStore, dispatchBoard, ownerName, recordedOwner, taskOwner } from './dispatch-board.mjs';
 import { briefMetadata, lineName, runLine } from './run-line.mjs';
@@ -1052,6 +1052,7 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       // Lease lasts 35 seconds. Renew during the board read, even on an idle line.
       let scanIn = 15000;
       const candidates = new Map();
+      const askMeta = {};
       active.clear();
       const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates, listener, activeFiles: active });
       for (const row of rows) {
@@ -1061,7 +1062,10 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
         }
         const common = { id: row.id, runId: row.runId, line: row.line, owner: row.owner, name: row.name, reportPath: row.reportPath };
         for (const ask of row.unanswered) {
-          candidates.set(`ask:${row.runId}:${ask.id}`, { ...common, event: 'pending', signals: [ask] });
+          const key = `ask:${row.runId}:${ask.id}`;
+          candidates.set(key, { ...common, event: 'pending', signals: [ask] });
+          const at = Date.parse(ask.at);
+          if (Number.isFinite(at)) askMeta[key] = { at, threshold: askOverdueMs(ask), urgent: Boolean(ask.urgent) };
         }
         if (!row.endedAt && !row.historical && row.executionFinished && Date.parse(row.finishedAt) >= since) {
           for (const ask of row.asks) {
@@ -1081,10 +1085,10 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
             : item.signals && (release || item.signals.some(signal => signal.urgent))) urgent.push(key);
         }
         const result = boardStore('board-wait-cursor', { scope: cursorScope, since, interval, urgent, batchAsks,
-          events: [...candidates.keys()], preview: true, seenThrough });
+          events: [...candidates.keys()], preview: true, seenThrough, askMeta });
         // At probe expiry the coordinator can flush this side with a wake on the other machine.
         const held = delegated && result.waitMs && expired;
-        const keys = held ? result.held : result;
+        const keys = Array.isArray(result) ? result : (held ? result.held : []);
         if (result.waitMs) scanIn = Math.min(scanIn, result.waitMs);
         if (keys.length && !readyToReturn && !held) {
           // A short collection window gathers near-simultaneous writes.
@@ -1093,9 +1097,13 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
           continue;
         }
         if (keys.length) {
+          const overdueKeys = new Set(keys.filter(k => k.startsWith('ask-overdue:')).map(k => 'ask:' + k.slice(12)));
           const grouped = new Map();
           for (const key of keys) {
-            const item = candidates.get(key);
+            if (overdueKeys.has(key)) continue;
+            const raw = key.startsWith('ask-overdue:') ? candidates.get('ask:' + key.slice(12)) : candidates.get(key);
+            if (!raw) continue;
+            const item = key.startsWith('ask-overdue:') ? { ...raw, signals: raw.signals.map(s => ({ ...s, overdue: true })) } : raw;
             const id = item.event === 'alert' ? key : item.runId;
             const prior = grouped.get(id);
             if (prior?.signals && item.signals) prior.signals.push(...item.signals);
@@ -1132,7 +1140,8 @@ export function formatDispatchWake(runId, signals, rehang = `fleet wait --any ${
   for (const ask of signals) {
     const kind = ask.kind || 'ask';
     const text = String(ask.text || '').replace(/\s+/g, ' ').trim().slice(0, 400);
-    lines.push(`[agent-fleet] 未答 ${kind} runId=${runId} askId=${ask.id}${text ? ' ' + text : ''}`);
+    const tag = ask.overdue ? `【提问超时 ${Math.floor((ask.ageMs || 0) / 60000)}m${ask.urgent ? ' urgent' : ''}】` : '';
+    lines.push(`[agent-fleet] ${tag}未答 ${kind} runId=${runId} askId=${ask.id}${text ? ' ' + text : ''}`);
     lines.push(`回复：fleet say ${runId} "<答复>" --ask ${ask.id}`);
   }
   lines.push('答复后重挂监听（run_in_background:true）：');
@@ -1237,7 +1246,7 @@ export async function waitDetached(spec, { cwd, timeout, originalOutput = false,
   const started = Date.now();
   const cmdCache = new Map();
   const asksPath = join(runsDir(), `${id}.asks`);
-  const overdueMs = Number(process.env.FLEET_ASK_OVERDUE_MS) || 900000;
+  const overdueMs = askOverdueMs();
   let warnedAbnormal = false, warnedMailbox = false, nextHeartbeat = 0, offset = 0;
   let lastCheckedAsksSig = undefined; // undefined = not checked yet
   const reports = new Set();

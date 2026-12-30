@@ -1,6 +1,64 @@
 #!/usr/bin/env node
 // Local transcript only. Report candidate gaps, never claim semantic equivalence.
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { records } from '../src/requests.mjs';
+function readClosedReadOnly() {
+  const wdir = process.env.FLEET_WATCH_DIR || (process.env.AGENT_FLEET_RUNS_DIR ? join(process.env.AGENT_FLEET_RUNS_DIR, '.watch') : join(homedir(), '.agent-fleet', 'watch'));
+  const dbPath = join(wdir, 'mailbox.sqlite3');
+  if (!existsSync(dbPath)) return {};
+  const py = 'import json,sqlite3,sys,pathlib; p=pathlib.Path(sys.argv[1]).resolve().as_uri()+"?mode=ro"; c=sqlite3.connect(p,uri=True,timeout=5); print(json.dumps({r[0]:{"disposition":r[1],"at":r[2]} for r in c.execute("SELECT task,disposition,at FROM dispatch_closed")}))';
+  const r = spawnSync('python3', ['-c', py, dbPath], { encoding: 'utf8', timeout: 5000 });
+  try { return r.status === 0 ? JSON.parse(r.stdout) : {}; } catch { return {}; }
+}
+if (process.argv[2] === '--stale') {
+  const files = process.argv.slice(3);
+  if (!files.length) { console.error('用法: fleet-handoff-check.mjs --stale <文件...>'); process.exit(2); }
+  const closed = readClosedReadOnly(), openNames = new Set(), closedByName = new Map();
+  const noteClosed = (name, row) => { if (name && row?.disposition && (!closedByName.has(name) || (row.at || 0) >= (closedByName.get(name).at || 0))) closedByName.set(name, row); };
+  for (const [id, row] of Object.entries(closed)) {
+    noteClosed(id, row);
+    const m = id.match(/^task-\d{8}-(.+)-[0-9a-f]{8}$/);
+    if (m) noteClosed(m[1], row);
+  }
+  for (const r of records()) closed[r.taskId || r.runId] ? noteClosed(r.name, closed[r.taskId || r.runId]) : r.name && openNames.add(r.name);
+  const findings = [];
+  for (const file of files) {
+    const seen = new Set();
+    const report = (ln, kind, target) => { if (!seen.has(`${ln}:${kind}:${target}`)) { seen.add(`${ln}:${kind}:${target}`); findings.push(`过期指向｜${file}:${ln}｜${kind}｜${target}`); } };
+    for (const [i, line] of readFileSync(file, 'utf8').split('\n').entries()) {
+      const ln = i + 1;
+      for (const m of line.matchAll(/\[[^\]]+\]\(([^)]+)\)/g)) {
+        const target = m[1].split(/[?#]/)[0].trim();
+        if (!target || /^(?:https?:|mailto:)/i.test(target) || /[*?<>{}$]/.test(target)) continue;
+        if (!existsSync(target.startsWith('~/') ? join(homedir(), target.slice(2)) : resolve(dirname(file), target))) report(ln, '相对链接不存在', target);
+      }
+      for (const m of line.matchAll(/(^|[\s`('（【：:，、；=])(~\/[A-Za-z0-9._/@*+-]+)/g)) {
+        const before = line.slice(0, m.index + m[1].length), raw = m[2].replace(/[.,;:)`]+$/, '');
+        if (!/[*?<>{}$]/.test(raw) && !/(?:ubuntu|root|admin|ec2-user|[\w.-]+@[\w.-]+)\s+`?$/i.test(before) && !/:\s*$/.test(before.replace(/`$/, '')) && !existsSync(join(homedir(), raw.slice(2)))) report(ln, '路径不存在', raw);
+      }
+      for (const m of line.matchAll(/(^|[\s`('（【：:，、；=])(\/(?:Users|tmp|private\/tmp)\/[A-Za-z0-9._/*+-]+)/g)) {
+        const raw = m[2].replace(/[.,;:)`]+$/, '');
+        if (!/[*?<>{}$]/.test(raw) && !existsSync(raw)) report(ln, '路径不存在', raw);
+      }
+      const stoppedLine = /^\s*(?:\d+\.\s*|-\s*)?(?:\*\*|##\s*)?(?:停下|已停)/.test(line);
+      const pausedLine = /^\s*(?:\d+\.\s*|-\s*)?(?:\*\*|##\s*)?(?:待续|挂起待续)/.test(line);
+      const stripped = line.replace(/\[[^\]]+\]\([^)]+\)/g, ' ').replace(/(?:~|\/[A-Za-z0-9_.-]+)(?:\/[A-Za-z0-9._@*+-]+)+/g, ' ')
+        .replace(/\b[A-Za-z0-9._-]+\.(?:md|tsv|csv|json|jsonl|sh|py|mjs|js|ts|txt|yaml|yml|log|before|after)\b/gi, ' ');
+      for (const m of stripped.matchAll(/(?<![A-Za-z0-9_./-])([a-z][a-z0-9_-]{3,})(?![A-Za-z0-9_./-])/g)) {
+        const name = m[1], info = closedByName.get(name), before = stripped.slice(0, m.index), after = stripped.slice(m.index + name.length);
+        if (!info || openNames.has(name) || stoppedLine || (info.disposition === 'archived' && pausedLine)) continue;
+        if (/(?:工作树|worktree|分支|branch|目录|镜像|容器|仓库)\s*`?$/i.test(before)) continue;
+        if (/(?:已签|已验收|已结单|已归档|已停|已作废)[（(\s`]*$/.test(before) || /^[）)\s`]*(?:已签|已验收|已结单|已归档|已停|已作废)/.test(after)) continue;
+        report(ln, `单已结单(${info.disposition})`, name);
+      }
+    }
+  }
+  console.log(findings.length ? findings.join('\n') : `无过期指向｜已核 ${files.length} 个文件`);
+  process.exit(findings.length ? 1 : 0);
+}
 if (process.argv[2] === '--size') {
   // 上限见 skill/references/managers.md「交班文件就是组织目录」。
   const files = process.argv.slice(3);
