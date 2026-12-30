@@ -87,15 +87,11 @@ def watch_dir():
 
 
 def same_mailbox(path, official):
-    if path.resolve() == official.resolve():
-        return True
-    try:
-        return path.samefile(official)
-    except FileNotFoundError:
-        return False
+    return (path.resolve() == official.resolve()
+            or (path.exists() and official.exists() and path.samefile(official)))
 
 
-def guard_mailbox_write(path=None):
+def guard_mailbox_write(path=None, *, probe=False):
     # HOME can point to a fixture while an override still names the account's real mailbox.
     state_dirs = {(home / '.agent-fleet').resolve() for home in
                   (Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir))}
@@ -108,10 +104,11 @@ def guard_mailbox_write(path=None):
                 and re.fullmatch(r'[0-9a-f]{12}', release.name)
                 and marker.is_file()
                 and re.fullmatch(release.name + r'[0-9a-f]{28}', marker.read_text().strip())):
-            return
-    if targets:
+            return True
+    if targets and not probe:
         raise ValueError('未正式安装的 Fleet 不可写正式派单库。请使用隔离副本，'
                          '设置 FLEET_WATCH_DIR=<副本目录>（内含 mailbox.sqlite3）后重试。')
+    return not targets
 
 
 def connect():
@@ -805,9 +802,7 @@ def main():
                 args.owner = mini.dispatch_owner()
             if not valid_owner(args.owner):
                 raise ValueError('无效派单会话标识。')
-            guard_mailbox_write(watch_dir() / 'mailbox.sqlite3')
-            if remote_machine():
-                guard_mailbox_write()
+            guard_mailbox_write(None if remote_machine() else watch_dir() / 'mailbox.sqlite3')
             announced = set()
             while True:
                 try:

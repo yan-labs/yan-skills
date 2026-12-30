@@ -6,6 +6,7 @@ import runpy
 import shutil
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 
 fleet = Path(__file__).resolve().parents[1]
@@ -87,5 +88,33 @@ with TemporaryDirectory(prefix='fleet-mailbox-guard-') as tmp:
     blocked(runtime / 'current' / fleet.name / 'bin/fleet')
     with sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True) as conn:
         assert conn.execute('SELECT id FROM runs ORDER BY id').fetchall() == [('current',), ('release',)]
+
+    # Run the real remote polling payload locally against the simulated Mini.
+    # A checkout can read the task and open asks without consuming the mailbox event.
+    runs = state / 'runs'
+    runs.mkdir()
+    (runs / 'remote.json').write_text(json.dumps({
+        'runId': 'remote', 'detach': True, 'status': 'done', 'name': 'fixture',
+    }))
+    (runs / 'remote.asks').write_text(json.dumps({
+        'id': 'pending', 'runId': 'remote', 'kind': 'decision',
+        'text': 'fixture', 'at': '2026-12-30T00:00:00Z',
+    }) + '\n')
+    poll = """
+import base64, json, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import mini
+def local_transport(script, payload, **kwargs):
+    encoded = base64.b64encode(json.dumps(payload).encode()).decode()
+    return subprocess.run([sys.executable, '-c', script, encoded],
+                          capture_output=True, text=True, check=True, timeout=8)
+mini.call = local_transport
+print(json.dumps(mini.wait_poll({'id': 'remote'}, 0)))
+"""
+    for source, expected in [(fleet / 'src', []), (package / 'src', ['decision：fixture'])]:
+        result = subprocess.run([sys.executable, '-c', poll, str(source)],
+                                env={**env, 'FLEET_MINI_BIN': str(package / 'bin/fleet')},
+                                capture_output=True, text=True, check=True, timeout=12)
+        assert json.loads(result.stdout)['events'] == expected, result
 
 print('PASS: checkout and aliases blocked, releases and isolated writes allowed')
