@@ -667,7 +667,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.doesNotMatch(r.stderr, /brief 体检|入口仓库|入口没写分支|正文未写分支|缺少动作行|动作行缺少授权/);
     }
     for (const [action, body, opts, pat] of [
-      ['推送 / 部署', entry, ['--auth', 'local'], /推送需.*部署需/],
+      ['推送 / 部署', entry, ['--auth', 'local'], /部署需/],
       ['发布', entry, ['--auth', 'local-commit'], /部署需/],
       ['上线', entry, ['--auth', 'local-commit'], /部署需/],
     ]) {
@@ -1208,7 +1208,10 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     for (let i=0;i<300;i++) add('mini-bulk-'+i);
     for (let i=0;i<300;i++) writeFileSync(join(runs,`mini-bulk-${i}.json`),JSON.stringify({runId:'mini-bulk-'+i,status:'done',startedAt:ago(2000),finishedAt:ago(1900)}));
     const mm=join(bin,'fake-mm');
-    const opts={FLEET_MINI_MM:mm,FLEET_MINI_BIN:miniBin,FLEET_MINI_STATUS_TIMEOUT:'3',MINI_LISTED:join(miniHome,'listed.json'),MM_COUNT:counter};
+    // The suite runner isolates the board by default. Use the fake HOME and Mini
+    // transport here so both status and pending asks exercise the remote path.
+    const opts={FLEET_MACHINE:'fixture-client',AGENT_FLEET_RUNS_DIR:'',FLEET_WATCH_DIR:'',
+      FLEET_MINI_MM:mm,FLEET_MINI_BIN:miniBin,FLEET_MINI_STATUS_TIMEOUT:'3',MINI_LISTED:join(miniHome,'listed.json'),MM_COUNT:counter};
     const field=(r,id)=>r.stdout.split('\n').some(l=>l.includes(id));
     try {
       // 假 mm 在 Mini 家目录里本地执行整条命令，并记录调用次数。
@@ -1622,15 +1625,15 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
 
     // 1. 该拦的：--auth local + --action 或正文「动作:」含提交/推送/发布/部署
     for (const [label, extraArgs, input, expected] of [
-      ['叠加 paid 仍只含 local', ['--auth', 'local,paid', '--action', '提交 推送'], entry, /推送需/],
-      ['--action 提交 推送', ['--auth', 'local', '--action', '提交 推送'], entry, /推送需/],
-      ['--action 改代码 / 本地提交', ['--auth', 'local', '--action', '改代码 / 本地提交'], entry, /提交需 --auth local-commit/],
-      ['--action 提交和推送', ['--auth', 'local', '--action', '提交和推送'], entry, /推送需/],
+      ['无仓库时叠加 paid 仍只含 local', ['--auth', 'local,paid', '--action', '提交 推送'], entry, /缺许可/],
+      ['--action 提交 推送', ['--auth', 'local', '--action', '提交 推送'], entry, /缺许可/],
+      ['--action 改代码 / 本地提交', ['--auth', 'local', '--action', '改代码 / 本地提交'], entry, /提交缺许可/],
+      ['--action 提交和推送', ['--auth', 'local', '--action', '提交和推送'], entry, /缺许可/],
       ['--action 发布', ['--auth', 'local', '--action', '发布'], entry, /部署需/],
       ['--action 部署', ['--auth', 'local', '--action', '部署'], entry, /部署需/],
       ['--action 上线', ['--auth', 'local', '--action', '上线'], entry, /部署需/],
-      ['--action git commit / push / deploy', ['--auth', 'local', '--action', 'git commit / push / deploy'], entry, /推送需.*部署需/],
-      ['正文 动作: 改代码 提交 推送', ['--auth', 'local', '--body', '-'], '动作: 改代码 提交 推送\n' + entry, /推送需/],
+      ['--action git commit / push / deploy', ['--auth', 'local', '--action', 'git commit / push / deploy'], entry, /部署需/],
+      ['正文 动作: 改代码 提交 推送', ['--auth', 'local', '--body', '-'], '动作: 改代码 提交 推送\n' + entry, /缺许可/],
       ['正文全角冒号 动作：发布', ['--auth', 'local', '--body', '-'], '动作：发布\n' + entry, /部署需/],
     ]) {
       const r = preview('hint-hit', extraArgs, input);
