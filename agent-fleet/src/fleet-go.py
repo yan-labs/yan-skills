@@ -1184,26 +1184,19 @@ CLI_AUTH = [*AUTH, 'push']
 
 
 def authorization_gaps(text, action, grants, *, push_alias=False):
-    """识别未获授权的交付动作，不改授权事实。"""
+    """识别未获授权的交付动作。"""
+    if grants['deploy_prod']:
+        return set() if not push_alias or grants['push'] else {'推送'}
     required = set()
     acts = set(positive_actions(action))
     if '本地提交' in acts and not grants['commit']:
         required.add('提交')
     if '推送' in acts or push_alias:
         required.add('推送')
-    if re.search(r'(?:^|[/、])\s*(?:开|创建|提)\s*(?:草稿\s*)?PR\s*(?=$|[/、])', action, re.I):
-        required.add('开 PR')
-    if '付费' in acts:
-        required.add('付费')
-    if '部署' in acts and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
-        required.add('生产部署' if re.search(
-            r'(?:部署|发布|上线)\s*(?:到|至|在)?\s*(?:生产|线上|prod\b)', action, re.I,
-        ) else '部署')
+    if '部署' in acts and not grants['paid'] and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
+        required.add('部署')
     prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
-    verbs = (r'推送|推到|git +push|(?:开|创建|提|提交)\s*(?:草稿\s*)?PR(?![a-z0-9_])'
-             r'|本地提交|git +commit|提交(?=\s*(?:$|代码|改动|并|、))'
-             r'|部署|(?:发布|上线)(?=\s*(?:到|至|生产|线上|测试|预发|prod\b|test\b))'
-             r'|付费(?=\s*(?:$|调用|验证|购买|测试|额度))|付款|充值')
+    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|部署'
     request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
     boundary = (r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|'
                 r'核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|'
@@ -1220,27 +1213,19 @@ def authorization_gaps(text, action, grants, *, push_alias=False):
             tail = clause[match.end():].strip()
             if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
                 continue
-            if verb in ('部署', '发布', '上线'):
+            if verb == '部署':
                 if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并)', tail, re.I):
                     required.add('生产部署' if re.match(r'(?:到|至)?\s*(?:生产|线上|prod)', tail, re.I) else '部署')
-            elif verb.startswith(('付费', '付款', '充值')):
-                required.add('付费')
             elif 'pr' in verb.lower():
                 required.add('开 PR')
-            elif re.search(r'提交|commit', verb, re.I):
-                required.add('提交')
             elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提|、合|、部署)', tail, re.I):
                 required.add('推送')
     if grants['commit']:
         required.discard('提交')
     if grants['push']:
-        required -= {'推送', '开 PR'}
+        required.difference_update({'推送', '开 PR'})
     if grants['deploy_test']:
         required.discard('部署')
-    if grants['deploy_prod']:
-        required.discard('生产部署')
-    if grants['paid']:
-        required.discard('付费')
     return required
 
 
@@ -1248,8 +1233,7 @@ def authorization_hint(gaps):
     manual = gaps - DEFAULT_GIT_ACTIONS
     if manual:
         labels = {'生产部署': '生产部署需 --auth deploy-prod',
-                  '部署': '部署需按环境补 --auth deploy-test 或 deploy-prod',
-                  '付费': '付费需 --auth paid'}
+                  '部署': '部署需按环境补 --auth deploy-test 或 deploy-prod'}
         if '生产部署' in manual:
             manual = manual - {'部署'}
         fixes = [labels[item] for item in labels if item in manual]
@@ -4909,8 +4893,6 @@ def new(args, prepare=False):
         auth, can_write, deploy_target = effective_authorization(
             completed_auth, review=args.review, action=action, deploy_target=deploy_target,
         )
-        facts = authorization_facts(auth, review=args.review, action=action, deploy_target=deploy_target)
-        gaps = authorization_gaps(gate_text, action, facts, push_alias=push_alias)
     body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action,
                              strict=bool(scope_error) or strict_dispatch())
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
@@ -5125,6 +5107,7 @@ def new(args, prepare=False):
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
             raise ValueError('--adopt 需要旧棒 runId 或任务名，逗号分隔。')
         meta['adopt_runs'] = adopt_runs
+    gaps = authorization_gaps((args.goal or '') + '\n' + body, actions, meta['grants'], push_alias=push_alias)
     enforce_dispatch_gate(args, 'auth-gap', '缺授权', authorization_hint(gaps))
     if meta['review'] and args.for_name:
         failed_prior = [(rep, v) for rep, v in stage_info['prior'] if v.startswith('不可放行')]

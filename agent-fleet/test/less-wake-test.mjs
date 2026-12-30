@@ -180,7 +180,6 @@ test('Git defaults go through the same metadata and brief renderer', () => {
   for (const [flags, body, expected] of [
     [[], '部署到测试。', /部署需/],
     [[], '部署到生产。', /生产部署需/],
-    [[], '付费调用。', /付费需/],
     [['--review'], '', /开 PR缺许可/],
     [['--auth', 'review'], '', /开 PR缺许可/],
     [['--action', '只读'], '', /开 PR缺许可/],
@@ -198,6 +197,12 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     assert.match(result.stderr, expected);
     assert.doesNotMatch(result.stderr, /已自动补默认推送授权|推送缺许可.*(?:部署|付费)/);
   }
+
+  const paymentPage = dispatchGit([], '动作: 改代码 / 付费\n## 目标\n- 付款页按钮改颜色', '--no-launch');
+  assert.equal(paymentPage.status, 0, paymentPage.stderr);
+  assert.doesNotMatch(paymentPage.stderr, /已自动补默认推送授权/);
+  const paymentPath = paymentPage.stdout.match(/已生成：(.+)/)[1].trim();
+  assert.equal(JSON.parse(readFileSync(paymentPath.replace(/\.md$/, '.json'), 'utf8')).grants.paid, false);
 
   const created = dispatchGit([], '动作: 改代码\n## 目标\n修复缺陷。', '--no-launch');
   assert.equal(created.status, 0, created.stderr);

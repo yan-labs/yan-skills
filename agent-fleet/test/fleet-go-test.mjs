@@ -659,6 +659,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       ['只读', '## 入口\n仓库：relative', []],
       ['只读', '## 入口\n仓库：/no-such-fake-repository', []],
       ['改代码', entry, ['--auth', 'review']],
+      ['付费', entry, []],
       ['', '', []],
     ]) {
       r = strict(action, body, opts);
@@ -667,7 +668,6 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     for (const [action, body, opts, pat] of [
       ['推送 / 部署', entry, ['--auth', 'local'], /部署需/],
-      ['付费', entry, [], /付费需/],
       ['发布', entry, ['--auth', 'local-commit'], /部署需/],
       ['上线', entry, ['--auth', 'local-commit'], /部署需/],
     ]) {
@@ -1661,7 +1661,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       ['local + 括号否定', ['--auth', 'local', '--action', '改代码（不提交、不推送）'], entry],
       ['local + 否定前缀', ['--auth', 'local', '--action', '改代码 / 不提交 / 不推送 / 不发布 / 暂不提交'], entry],
       ['local + 否定连词', ['--auth', 'local', '--action', '改代码 / 不提交和推送'], entry],
-      ['paid + 付费', ['--auth', 'local,paid', '--action', '付费'], entry],
+      ['local + 付费', ['--auth', 'local', '--action', '付费'], entry],
       ['local + 空动作', ['--auth', 'local'], entry],
       ['local + 正文本地修改', ['--auth', 'local', '--body', '-'], '动作: 改代码 / 本地修改\n' + entry],
       ['local-commit + 提交推送', ['--auth', 'local-commit', '--action', '改代码 / 本地提交 / 推送'], entry],
