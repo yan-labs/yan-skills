@@ -294,6 +294,27 @@ def check_build_credentials():
                   'safe-grep preserves assignment line numbers and public text')
 
 
+    multiline = (
+        'credentials {\n'
+        '    password = """\n'
+        f'        {marker}First\n'
+        f'        {marker}Last"""\n'
+        '    implementation "public:package:1"\n'
+        '}\n'
+    )
+    expected = multiline.replace(f'        {marker}First', '<redacted:password>').replace(
+        f'        {marker}Last', '<redacted:password>')
+    check(run(multiline).stdout == expected, 'Gradle multiline password masks each line and keeps delimiters')
+    check(run(expected).stdout == expected, 'Gradle multiline masking is idempotent')
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / 'build.gradle'
+        path.write_text(multiline)
+        grep = subprocess.run(['safe-grep', marker, str(path)], env=env, capture_output=True, text=True)
+        check(grep.returncode == 0 and grep.stdout.splitlines() == [
+            f'{path}:3:<redacted:password>', f'{path}:4:<redacted:password>"""',
+        ], 'safe-grep masks a Gradle body even when the password field is omitted')
+
+
 def check_maven_master_fragments():
     marker = 'synthetic' + 'Master'
     xml = f'<settingsSecurity>\n  <master>{marker}</master>\n</settingsSecurity>\n'
@@ -335,6 +356,8 @@ def main():
     check(run(result).stdout == result, 'multiline ternary redaction idempotent')
     check_maven_master_fragments()
     check_build_credentials()
+    check(run('{\n"a": "\u2028", "b": "\x0c"\n}\n').returncode == 0,
+          'manual redact uses the input stream line boundaries')
     check_edge_literals()
     secret = 'fake' + '-value-for-redaction'
     check_credentials(secret)

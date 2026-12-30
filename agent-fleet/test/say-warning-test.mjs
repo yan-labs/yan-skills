@@ -18,12 +18,13 @@ put('neon','apily-neon'); put('codex','gpt-6.1-terra'); put('ended','apily-neon'
 const n=send('neon','改变口径'), c=send('codex','原样消息'), e=send('ended','结束消息');
 assert.match(JSON.parse(readFileSync(mail(n))).text,/先用一句话复述/);
 assert.equal(JSON.parse(readFileSync(mail(c))).text,'原样消息');
-for (const id of [n,c,e]) age(id);
+assert.match(JSON.parse(readFileSync(mail(n))).text,/fleet mailbox ack/);
+for (const id of [n,c,e,p]) age(id);
 put('ended','apily-neon','done');
 let out=wait();
 assert.equal(out.status,0,out.stderr);
 assert.match(out.stdout,/可能没收到：neon/);
-assert.doesNotMatch(out.stdout,/结束消息|原样消息/);
+assert.doesNotMatch(out.stdout,/结束消息|原样消息|停等消息/);
 out=wait(); assert.doesNotMatch(out.stdout,/say-warning/);
 put('ack','apily-neon'); const a=send('ack','已收'); age(a);
 symlinkSync('ack', join(runs,'deferred-mail',a+'.claim'));

@@ -245,7 +245,7 @@ export function appendInbox(runId, entry) {
   try { identity = JSON.parse(readFileSync(join(runsDir(), runId + '.json'), 'utf8')); } catch { /* legacy inbox */ }
   if (entry.type === 'say' && identity?.detach && identity.taskId && !entry.auditOnly) {
     const echoWatch = /(?:^|[-:])neon(?:$|[-:])/i.test(identity.model || '') && identity.status === 'running';
-    const text = echoWatch ? entry.text + '\n先用一句话复述这条再继续。' : entry.text;
+    const text = echoWatch ? entry.text + '\n先用一句话复述这条，并运行上面的 fleet mailbox ack 确认命令，再继续。' : entry.text;
     const mail = deferMessage({ runId, taskId: identity.taskId, candidateSha: identity.candidateSha,
       auth: identity.auth, actions: identity.actions, baton: identity.baton,
       askId: entry.askId, askOwnerId: entry.askOwnerId, text, echoWatch, nonce: randomUUID() });

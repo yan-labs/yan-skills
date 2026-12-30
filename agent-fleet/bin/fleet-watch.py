@@ -37,6 +37,7 @@ TIMER_COMMANDS = {'code', 'run', 'run-many', 'grok-cli', 'opencode', 'copy', 'bu
 
 record = store['read_record']
 watch_dir = store['watch_dir']
+guard_mailbox_write = store['guard_mailbox_write']
 
 
 def timestamp(value, fallback):
@@ -307,7 +308,35 @@ def evidence_summary(root, run, state, pid, meta, yielded, watch):
     }
 
 
-def patrol(db, root, now, reviews=None):
+def overdue_asks(db, root, run_ids, now):
+    ord_s, urg_s = float(os.environ.get('FLEET_ASK_OVERDUE_MS') or 600000) / 1000, float(os.environ.get('FLEET_ASK_URGENT_OVERDUE_MS') or 180000) / 1000
+    def jsonl(path):
+        try: return [json.loads(line) for line in path.read_text(encoding='utf8').splitlines() if line.strip()]
+        except (OSError, ValueError): return []
+    dm = root / 'deferred-mail'
+    deferred = {(rid, m['askId']) for p in (dm.glob('*.json') if dm.is_dir() else ()) if (m := record(p)).get('askId')
+                for rid in (m.get('runId'), m.get('askOwnerId')) if rid}
+    live, candidates = set(run_ids), {}
+    for p in (root.glob('*.asks') if root.is_dir() else ()):
+        run = p.name[:-5]
+        if run not in live and record(root / (run + '.json')).get('status') not in store['ACTIVE']: continue
+        asks = [a for a in jsonl(p) if a.get('id') and a.get('kind') != 'progress']
+        if not asks: continue
+        answered = ({r.get('askId') for r in jsonl(root / (run + '.inbox')) if r.get('type') == 'say'}
+                    | {r.get('id') for r in jsonl(root / (run + '.asks-expired'))})
+        for a in asks:
+            aid, at = a['id'], timestamp(a.get('at'), None)
+            if aid in answered or (run, aid) in deferred or at is None: continue
+            age = max(0.0, now - at)
+            if age >= (urg_s if a.get('urgent') else ord_s):
+                candidates[f'ask-overdue:{run}:{aid}'] = {'runId': run, 'id': aid, 'kind': a.get('kind'), 'urgent': bool(a.get('urgent')), 'ageMs': int(age * 1000)}
+    if not candidates: return []
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        return [candidates[k] for k in store['dispatch_wait_cursor'](db, 'watch-patrol:overdue', 0, list(candidates), interval=0)]
+
+
+def patrol(db, root, now, reviews=None, emit_overdue=False):
     """Batch current facts and retain decisions only for identical evidence."""
     db.execute("""CREATE TABLE IF NOT EXISTS patrol (
         run TEXT PRIMARY KEY, evidence TEXT NOT NULL, due REAL NOT NULL,
@@ -386,11 +415,14 @@ def patrol(db, root, now, reviews=None):
             facts.update(evidence=evidence, nextReviewAt=due, reviewRequired=review_required,
                          reusedAt=reviewed, review=verdict, inputTokens=input_tokens)
             rows.append(facts)
-    return {
+    result = {
         'rows': rows,
         'reviewBatch': [row['runId'] for row in rows if row['reviewRequired']],
         'orphanJobs': find_orphan_jobs(root, now),
     }
+    if emit_overdue:
+        result['overdueAsks'] = overdue_asks(db, root, [row['runId'] for row in rows], now)
+    return result
 
 
 def wake_legacy_review_parks(db, root, now):
@@ -1374,6 +1406,7 @@ def main():
     if args.once or args.patrol or args.record_reviews:
         return serve(args)
     directory = watch_dir()
+    guard_mailbox_write(directory / 'mailbox.sqlite3')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / 'supervisor.lock').open('a') as singleton:
         try:
@@ -1439,7 +1472,7 @@ def serve(args, directory=None):
             one_shot = args.once or args.patrol or args.record_reviews
             if one_shot:
                 seats = reconcile(db, root, now)
-                facts = patrol(db, root, now, reviews)
+                facts = patrol(db, root, now, reviews, emit_overdue=args.patrol)
             else:
                 seats = bounded_busy(db, 'reconcile', lambda: reconcile(db, root, now))
                 facts = bounded_busy(db, 'patrol', lambda: patrol(db, root, now, reviews))

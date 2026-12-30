@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,8 +29,8 @@ function question(runId, id, minutes = 0) {
   return ask;
 }
 
-function command(args, actor = 'operator', options = {}) {
-  return spawnSync(fleet, args, { cwd: home, env: { ...env, FLEET_OWNER: actor }, encoding: 'utf8', timeout: 12000, ...options });
+function command(args, actor = 'operator', { binary = fleet, ...options } = {}) {
+  return spawnSync(binary, args, { cwd: home, env: { ...env, FLEET_OWNER: actor }, encoding: 'utf8', timeout: 12000, ...options });
 }
 
 function json(args, actor) {
@@ -39,8 +39,8 @@ function json(args, actor) {
   return JSON.parse(output.stdout);
 }
 
-function asyncCommand(args, actor = 'operator', onReady = () => {}, options = {}) {
-  const child = spawn(fleet, args, { cwd: home, env: { ...env, FLEET_OWNER: actor }, ...options });
+function asyncCommand(args, actor = 'operator', onReady = () => {}, { binary = fleet, ...options } = {}) {
+  const child = spawn(binary, args, { cwd: home, env: { ...env, FLEET_OWNER: actor }, ...options });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', part => { stdout += part; });
@@ -425,13 +425,28 @@ if (name === 'batch-second') {
   assert.ok(existsSync(join(runs, 'batch-second-fixture.json')), 'the next batch task starts after execution finishes');
   await delay(50);
   const machineHomes = [join(root, 'laptop'), join(root, 'mini')];
-  for (const machineHome of machineHomes) mkdirSync(join(machineHome, '.agent-fleet', 'runs'), { recursive: true });
+  const sha = '1'.repeat(40);
+  const installed = machineHomes.map(machineHome => {
+    const state = join(machineHome, '.agent-fleet');
+    mkdirSync(join(state, 'runs'), { recursive: true });
+    const release = join(state, 'runtime', sha.slice(0, 12));
+    const pkg = join(release, 'agent-fleet');
+    for (const directory of ['bin', 'src', 'hooks', 'shims']) {
+      cpSync(fileURLToPath(new URL('../' + directory, import.meta.url)), join(pkg, directory),
+        { recursive: true, verbatimSymlinks: true });
+    }
+    for (const file of ['package.json', 'models.config.json']) {
+      cpSync(fileURLToPath(new URL('../' + file, import.meta.url)), join(pkg, file));
+    }
+    writeFileSync(join(release, '.fleet-release'), sha + '\n');
+    return join(pkg, 'bin', 'fleet');
+  });
   const fakeMM = join(root, 'with-mini');
   writeFileSync(fakeMM, '#!/bin/sh\nexport HOME="$FIXTURE_MINI_HOME"\nexec /bin/sh -c "$1"\n', { mode: 0o700 });
   const crossEnv = { ...env, HOME: machineHomes[0], FLEET_MACHINE: 'laptop', FLEET_OWNER: 'two-machines',
-    AGENT_FLEET_RUNS_DIR: '', FLEET_WATCH_DIR: '', FLEET_MINI_BIN: fleet, FLEET_MINI_MM: fakeMM,
+    AGENT_FLEET_RUNS_DIR: '', FLEET_WATCH_DIR: '', FLEET_MINI_BIN: installed[1], FLEET_MINI_MM: fakeMM,
     FLEET_MINI_SSH_MUX: '0', FIXTURE_MINI_HOME: machineHomes[1] };
-  const cross = (args, options = {}) => command(args, 'two-machines', { env: crossEnv, ...options });
+  const cross = (args, options = {}) => command(args, 'two-machines', { binary: installed[0], env: crossEnv, ...options });
   const pairState = (machine, status) => {
     const id = machine ? 'remote-fixture' : 'local-fixture';
     writeFileSync(join(machineHomes[machine], '.agent-fleet', 'runs', id + '.json'), JSON.stringify({
@@ -450,7 +465,7 @@ if (name === 'batch-second') {
 |事项|还缺什么|谁在补|排到几点|因为什么|什么情况作废|占哪台机器|
 |网页|审查|remote-fixture|||||
 `);
-  const pairWait = spawn(fleet, ['wait', '--owner', 'two-machines', '--follow', '--anchor', join(machineHomes[0], 'handoff.md'), '--timeout=6s'], {
+  const pairWait = spawn(installed[0], ['wait', '--owner', 'two-machines', '--follow', '--anchor', join(machineHomes[0], 'handoff.md'), '--timeout=6s'], {
     cwd: home, env: crossEnv, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let pairOut = '';
@@ -486,7 +501,7 @@ if (name === 'batch-second') {
   writeFileSync(transport, '#!/bin/sh\nexec /bin/sleep 14\n', { mode: 0o700 });
   const transportEnv = { ...crossEnv, FLEET_MINI_MM: transport };
   const crossWait = (args, fixtureEnv = transportEnv, onReady) => asyncCommand(
-    ['wait', ...args], 'two-machines', onReady, { env: fixtureEnv });
+    ['wait', ...args], 'two-machines', onReady, { binary: installed[0], env: fixtureEnv });
   const pairRun = (machine, id, line, status) => writeFileSync(join(machineHomes[machine], '.agent-fleet', 'runs', id + '.json'), JSON.stringify({
     runId: id, name: id, detach: true, dispatchOwner: 'two-machines', line, status, startedAt: iso(),
     ...(status === 'done' ? { finishedAt: iso() } : {}),
@@ -531,7 +546,7 @@ exec /bin/sh -c "$1"
   let closed = false;
   const readyPair = new Promise(resolve => { ready = resolve; });
   const gapStarted = performance.now();
-  const gapWait = spawn(fleet, ['wait', '--owner', 'gap-owner', '--follow', '--timeout=8s'], {
+  const gapWait = spawn(installed[0], ['wait', '--owner', 'gap-owner', '--follow', '--timeout=8s'], {
     cwd: home, env: { ...transportEnv, FLEET_OWNER: 'gap-owner' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let gapOut = '';
@@ -558,7 +573,7 @@ exec /bin/sh -c "$1"
     const deadline = gapStarted + 8000;
     let rounds = 0;
     while (performance.now() < deadline && timeoutAt === null && !closed) {
-      const state = await asyncCommand(['listening', '--owner', 'gap-owner', '--local'], 'two-machines', undefined, { env: transportEnv, timeout: 12000 });
+      const state = await asyncCommand(['listening', '--owner', 'gap-owner', '--local'], 'two-machines', undefined, { binary: installed[0], env: transportEnv, timeout: 12000 });
       assert.equal(state.status, 0, state.stderr);
       const listening = JSON.parse(state.stdout).listening;
       if (!listening) {

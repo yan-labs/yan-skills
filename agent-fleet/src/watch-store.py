@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import random
 import sqlite3
@@ -62,6 +63,9 @@ CREATE TABLE IF NOT EXISTS dispatch_wakes (scope TEXT PRIMARY KEY, at INTEGER NO
 CREATE TABLE IF NOT EXISTS dispatch_wait_seen (
   scope TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(scope, event)
 );
+CREATE TABLE IF NOT EXISTS dispatch_wait_seen_at (
+  scope TEXT NOT NULL, event TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(scope, event)
+);
 CREATE TABLE IF NOT EXISTS wait_terminals (run TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS lookbacks (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, goal TEXT NOT NULL, baseline REAL NOT NULL,
@@ -82,12 +86,39 @@ def watch_dir():
                  if os.environ.get('AGENT_FLEET_RUNS_DIR') else Path.home() / '.agent-fleet/watch'))
 
 
+def same_mailbox(path, official):
+    return (path.resolve() == official.resolve()
+            or (path.exists() and official.exists() and path.samefile(official)))
+
+
+def guard_mailbox_write(path=None, *, probe=False):
+    # HOME can point to a fixture while an override still names the account's real mailbox.
+    state_dirs = {(home / '.agent-fleet').resolve() for home in
+                  (Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir))}
+    release = FLEET.parent
+    targets = [state for state in state_dirs if path is None or
+               same_mailbox(path, state / 'watch/mailbox.sqlite3')]
+    for state in targets:
+        marker = release / '.fleet-release'
+        if (release.parent == (state / 'runtime').resolve()
+                and re.fullmatch(r'[0-9a-f]{12}', release.name)
+                and marker.is_file()
+                and re.fullmatch(release.name + r'[0-9a-f]{28}', marker.read_text().strip())):
+            return True
+    if targets and not probe:
+        raise ValueError('未正式安装的 Fleet 不可写正式派单库。请使用隔离副本，'
+                         '设置 FLEET_WATCH_DIR=<副本目录>（内含 mailbox.sqlite3）后重试。')
+    return not targets
+
+
 def connect():
     root = watch_dir()
+    path = root / 'mailbox.sqlite3'
+    guard_mailbox_write(path)
     os.umask(0o077)
     root.mkdir(parents=True, exist_ok=True)
     root.chmod(0o700)
-    db = sqlite3.connect(root / 'mailbox.sqlite3', timeout=10)
+    db = sqlite3.connect(path, timeout=10)
     db.execute('PRAGMA busy_timeout=10000')
     try:
         db.row_factory = sqlite3.Row
@@ -460,7 +491,7 @@ def close_dispatch_ask(db, actor, task, initial_owner, root, run, ask, reason):
     return result
 
 
-def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=(), attach=False, seenThrough=None, batchAsks=False):
+def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=0, delivered=False, urgent=(), attach=False, seenThrough=None, batchAsks=False, askMeta=None):
     db.execute('INSERT OR IGNORE INTO dispatch_wait_scopes VALUES (?,?)', (scope, since))
     if events is None:
         since = db.execute('SELECT since FROM dispatch_wait_scopes WHERE scope=?', (scope,)).fetchone()['since']
@@ -473,25 +504,44 @@ def dispatch_wait_cursor(db, scope, since, events=None, preview=False, interval=
         if event.startswith('flow:'):
             return ('flow', event)
         return ('project-alerts', event[6:]) if event.startswith('alert:') else (scope, event)
-    unseen = []
-    concurrent = False
+    now, unseen, seen_at, concurrent = millis(), [], {}, False
     for event in events:
-        row = db.execute('SELECT rowid FROM dispatch_wait_seen WHERE scope=? AND event=?', receipt(event)).fetchone()
+        key = receipt(event)
+        row = db.execute('SELECT s.rowid, a.at FROM dispatch_wait_seen s LEFT JOIN dispatch_wait_seen_at a ON a.scope=s.scope AND a.event=s.event WHERE s.scope=? AND s.event=?', key).fetchone()
         if not row:
             unseen.append(event)
-        elif preview and seenThrough is not None and row[0] > seenThrough and event.startswith(('ask:', 'terminal:')):
-            # Another listener delivered it after we attached. Do not throttle
-            # this listener's copy, or replay it on the next attachment.
-            unseen.append(event)
-            concurrent = True
-    now = millis()
+        else:
+            seen_at[event] = row['at']
+            if preview and seenThrough is not None and row[0] > seenThrough and event.startswith(('ask:', 'terminal:')):
+                # Another listener delivered it after we attached. Do not throttle
+                # this listener's copy, or replay it on the next attachment.
+                unseen.append(event)
+                concurrent = True
+    urgent_set, min_wait = set(urgent), None
+    last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
+    last_wake = last['at'] if last else None
+    for ask_key, meta in (askMeta or {}).items():
+        overdue_key = 'ask-overdue:' + ask_key[4:]
+        if db.execute('SELECT 1 FROM dispatch_wait_seen WHERE scope=? AND event=?', (scope, overdue_key)).fetchone():
+            continue
+        threshold = meta['threshold']
+        if ask_key in seen_at:
+            rem = (seen_at[ask_key] if seen_at[ask_key] is not None else meta['at']) + threshold - now
+            if rem <= 0: unseen.append(overdue_key); urgent_set.add(overdue_key)
+            else: min_wait = rem if min_wait is None else min(min_wait, rem)
+        elif ask_key in unseen:
+            eff = interval + threshold if (not meta.get('urgent') and batchAsks and interval and last_wake is not None and meta['at'] >= last_wake) else threshold
+            if now - meta['at'] >= eff: unseen.append(overdue_key); urgent_set.update((ask_key, overdue_key))
     immediate = ('alert:',) if batchAsks else ('alert:', 'ask:')
-    if interval and unseen and not concurrent and not any(key.startswith(immediate) for key in unseen) and set(unseen).isdisjoint(urgent):
-        last = db.execute('SELECT at FROM dispatch_wakes WHERE scope=?', (scope,)).fetchone()
+    if interval and unseen and not concurrent and not any(key.startswith(immediate) for key in unseen) and set(unseen).isdisjoint(urgent_set):
         if last and now < last['at'] + interval:
             return {'waitMs': last['at'] + interval - now, 'held': unseen} if preview else []
+    if preview and not unseen and min_wait is not None:
+        return {'waitMs': min_wait, 'held': []}
     if not preview:
-        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', map(receipt, unseen))
+        keys = list(map(receipt, unseen))
+        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen VALUES (?,?)', keys)
+        db.executemany('INSERT OR IGNORE INTO dispatch_wait_seen_at VALUES (?,?,?)', ((s, e, now) for s, e in keys))
         if delivered or any(not key.startswith('alert:') for key in unseen):
             db.execute('INSERT OR REPLACE INTO dispatch_wakes VALUES (?,?)', (scope, now))
     return unseen
@@ -553,6 +603,7 @@ def acknowledge(db, event_id, session, seat):
 
 def request_once(action, data, remote=False):
     if remote:
+        guard_mailbox_write()
         import mini
         ssh_host = os.environ.get('FLEET_MINI_SSH_HOST') or mini.CONFIG.get('ssh_host') or 'remote-host'
         ssh_cmd = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=4']
@@ -721,6 +772,7 @@ def main():
             if not seat:
                 raise ValueError('当前目录无法解析席位，请指定 --seat')
             remote = remote_machine()
+            guard_mailbox_write(None if remote else watch_dir() / 'mailbox.sqlite3')
             announced = set()
             previous_unread = 0
             while True:
@@ -750,6 +802,7 @@ def main():
                 args.owner = mini.dispatch_owner()
             if not valid_owner(args.owner):
                 raise ValueError('无效派单会话标识。')
+            guard_mailbox_write(None if remote_machine() else watch_dir() / 'mailbox.sqlite3')
             announced = set()
             while True:
                 try:
