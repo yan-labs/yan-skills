@@ -49,8 +49,8 @@ try {
         assert.equal(r.status, 0, target + JSON.stringify(env) + r.stderr);
       }
       // 已传 --deploy-target 时保留现有派单行为，正文不自行赋权。
-      assert.equal(preview('dt-miss-test', { auth: 'local-commit', target: 'gcp-test-03', env }).status, 0);
-      assert.equal(preview('dt-miss-none', { auth: 'local-commit', env }).status, 0);
+      assert.equal(preview('dt-miss-test', { auth: 'local-commit', action: '改代码 / 本地提交', target: 'gcp-test-03', env }).status, 0);
+      assert.equal(preview('dt-miss-none', { auth: 'local-commit', action: '改代码 / 本地提交', env }).status, 0);
       refused(preview('dt-none', { auth: 'deploy-test', env, body: '部署目标: fu-test\n' }),
         /deploy-test 缺少 --deploy-target.*bin-test-flow、fu-test、fu-test-flow、gcp-test-03.*加 --deploy-target/, '正文中的目标不能代替参数');
       assert.equal(preview('dt-unreg', { auth: 'deploy-test', target: 'unregistered-target', env }).status, 0);
@@ -79,7 +79,7 @@ try {
       const auth = 'deploy-' + tier;
       const missing = new RegExp(`--auth ${auth} 缺少 --deploy-target.*可选 id：${ids}。`);
       refused(preview(name, { auth, mode: '--no-launch', env }), missing, 'new');
-      assert.equal(preview(name, { auth: 'local', mode: '--no-launch', env }).status, 0, '同名可用，未落盘');
+      assert.equal(preview(name, { auth: 'local', action: '改代码', mode: '--no-launch', env }).status, 0, '同名可用，未落盘');
       const dir = join(home, '.agent-fleet/reports', readdirSync(join(home, '.agent-fleet/reports')).sort().pop());
       const brief = join(dir, name + '.brief.md'), metadata = join(dir, name + '.brief.json');
       const oldBrief = readFileSync(brief, 'utf8'), oldMeta = readFileSync(metadata, 'utf8');

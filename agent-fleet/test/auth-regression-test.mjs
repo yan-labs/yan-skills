@@ -47,7 +47,7 @@ function registerWorker(runId) {
     runId, detach: true, status: 'running', childPid: process.pid,
   }));
 }
-const go = (args, { input = '', cwd = temp } = {}) => {
+const go = (args, { input = '', cwd = temp, extraEnv = {} } = {}) => {
   const a = [...args];
   if (['new', 'relaunch', 'amend'].includes(a[0])) {
     // Unrelated launch fixtures run outside Git and need an explicit writable directory.
@@ -58,7 +58,7 @@ const go = (args, { input = '', cwd = temp } = {}) => {
     if (!a.includes('--on')) a.push('--on', 'local');
     if (!a.includes('--local-reason')) a.push('--local-reason', 'test fixture');
   }
-  return spawnSync(script, a, { encoding: 'utf8', env, input, cwd });
+  return spawnSync(script, a, { encoding: 'utf8', env: { ...env, ...extraEnv }, input, cwd });
 };
 const created = r => r.stdout.match(/已生成：(.+)/)?.[1].trim();
 const metaOf = bp => JSON.parse(readFileSync(bp.replace(/\.md$/, '.json'), 'utf8'));
@@ -79,10 +79,10 @@ async function test(id, name, fn) {
   results.push(id);
   console.log(`PASS ${id} - ${name}`);
 }
-const newFile = (name, auth, bodyText, extra = []) => {
+const newFile = (name, auth, bodyText, extra = [], extraEnv = {}) => {
   const bodyFile = join(temp, `${name}.body.md`);
   writeFileSync(bodyFile, bodyText);
-  const r = go(['new', name, '--to', 'gpt', '--auth', auth, ...extra, '--body', bodyFile, '--no-launch']);
+  const r = go(['new', name, '--to', 'gpt', '--auth', auth, ...extra, '--body', bodyFile, '--no-launch'], { extraEnv });
   assert.equal(r.status, 0, `${name}: ${r.stderr}`);
   return { bp: created(r), bodyFile };
 };
@@ -477,7 +477,7 @@ _d.datetime = _F
   ]) {
     await test(id, `续做器推送判定：${label} → ${expected ? '催办' : '不催办'}`, () => {
       const name = id.toLowerCase();
-      const { bp } = newFile(name, auth, pushBody(action), [...extra, '--write', singleFile]);
+      const { bp } = newFile(name, auth, pushBody(action), [...extra, '--write', singleFile], expected ? {} : { FLEET_GATE_SKIP: 'continue-fixture' });
       const brief = textOf(bp);
       const meta = metaOf(bp);
       assert.equal(meta.grants.push, expected, `grants.push`);
@@ -509,7 +509,7 @@ _d.datetime = _F
   ]) {
     await test(id, `文件单重派：${label} 不加推送许可`, () => {
       const name = id.toLowerCase();
-      const { bp, bodyFile } = newFile(name, 'local-commit', pushBody('改代码 / 本地提交'), ['--write', singleFile]);
+      const { bp, bodyFile } = newFile(name, 'local-commit', pushBody('改代码 / 本地提交'), ['--write', singleFile], { FLEET_GATE_SKIP: 'relaunch-fixture' });
       assert.ok(!textOf(bp).includes(PUSH_NOTE));
       relaunch(name, bodyFile, pushBody(next) + '\n第二版\n');
       assert.ok(!textOf(bp).includes(PUSH_NOTE), '不得新增推送许可');
@@ -517,13 +517,13 @@ _d.datetime = _F
     });
   }
   await test('R5-2C1', '对照：正文明确写推送 → 有推送许可', () => {
-    const { bp, bodyFile } = newFile('r5-2c1', 'local-commit', pushBody('改代码 / 本地提交'), ['--write', singleFile]);
+    const { bp, bodyFile } = newFile('r5-2c1', 'local-commit', pushBody('改代码 / 本地提交'), ['--write', singleFile], { FLEET_GATE_SKIP: 'relaunch-fixture' });
     relaunch('r5-2c1', bodyFile, pushBody('改代码 / 本地提交 / 推送'));
     assert.ok(textOf(bp).includes(PUSH_NOTE));
     assert.equal(metaOf(bp).grants.push, true);
   });
   await test('R5-2C2', '对照：维持原动作只改正文 → 无推送许可', () => {
-    const { bp, bodyFile } = newFile('r5-2c2', 'local-commit', pushBody('改代码 / 本地提交'), ['--write', singleFile]);
+    const { bp, bodyFile } = newFile('r5-2c2', 'local-commit', pushBody('改代码 / 本地提交'), ['--write', singleFile], { FLEET_GATE_SKIP: 'relaunch-fixture' });
     relaunch('r5-2c2', bodyFile, pushBody('改代码 / 本地提交') + '\n补充说明\n');
     assert.ok(!textOf(bp).includes(PUSH_NOTE));
     assert.equal(metaOf(bp).grants.push, false);
@@ -584,7 +584,7 @@ _d.datetime = _F
   const committedReport = { conclusion: '完成', report: '## 结论\n完成。已本地提交 abc1234。' };
   for (const [id, action, push, write] of R61) {
     await test(id, `本地提交档动作「${action}」：推送许可=${push}、项目写入=${write}，正文、旧文本回退与续做一致`, () => {
-      const r = go(['new', id.toLowerCase(), '--to', 'gpt', '--auth', 'local-commit', '--action', action, '--goal', '复核改动', '--body', '-', '--no-launch'], { input: '## 验收\n- 推送到远端分支\n' });
+      const r = go(['new', id.toLowerCase(), '--to', 'gpt', '--auth', 'local-commit', '--action', action, '--goal', '复核改动', '--body', '-', '--no-launch'], { input: '## 验收\n- 推送到远端分支\n', extraEnv: push ? {} : { FLEET_GATE_SKIP: 'r6-fixture' } });
       assert.equal(r.status, 0, r.stderr);
       const bp = created(r);
       const g = metaOf(bp).grants;
@@ -773,7 +773,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
     try {
       const rows = {};
       for (const [name, start, change] of [['r6-2cut', true, true], ['r6-2yes', true, false], ['r6-2no', false, false]]) {
-        const { bp } = newFile(name, 'local-commit', '## 入口\n仓库: ' + proj + '\n## 验收\n- 推送到远端分支\n', ['--write', singleFile, '--action', '改代码 / 本地提交' + (start ? ' / 推送' : '')]);
+        const { bp } = newFile(name, 'local-commit', '## 入口\n仓库: ' + proj + '\n## 验收\n- 推送到远端分支\n', ['--write', singleFile, '--action', '改代码 / 本地提交' + (start ? ' / 推送' : '')], start ? {} : { FLEET_GATE_SKIP: 'r6-fixture' });
         const report = metaOf(bp).report;
         const trace = join(temp, name + '.trace');
         Object.assign(process.env, { BP: bp, GO: script, BIN: bin, PROJ: proj, NAME: name, FLEET_DETACHED_RUN_ID: name, REPORT_FILE: report, TRACE: trace, CHANGE: change ? 'yes' : 'no' });

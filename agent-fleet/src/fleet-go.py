@@ -1160,39 +1160,62 @@ def declared_action(text):
     return match.group(1) if match else ''
 
 
-LOCAL_RESTRICTED_ACTIONS = (
-    ('提交', re.compile(r'提交|\bcommit\b', re.I)),
-    ('推送', re.compile(r'推送|\bpush\b', re.I)),
-    ('发布', re.compile(r'发布|上线|发版|\bpublish\b', re.I)),
-    ('部署', re.compile(r'部署|\bdeploy\b', re.I)),
+BODY_WRITE_PATH_RE = re.compile(
+    r'(?<![不禁止勿别])(?:已?授权(?:[：:\s]*在|写|修改|改动|改)?|工作树|worktree|改动在(?:工作树)?|可写路径)'
+    r'[：:\s`「（(]*((?:/|~/)[A-Za-z0-9._/@-]+(?:/[A-Za-z0-9._/@-]+)+)',
+    re.I,
 )
-NEG_BEFORE_ACTION = re.compile(r'(?:(?:不|无|非|未|免|禁止|不得|勿|别)(?:本地|自动|直接|代码)?|(?:no|non|without|don\'?t)[-_ \t]+)[ \t]*$', re.I)
 
 
-def local_restricted_actions(action_text):
-    """返回动作文本中超出 local 授权范围的动作类别（提交/推送/发布/部署），忽略括号说明与否定前缀。"""
-    if not action_text:
-        return []
-    cleaned = re.sub(r'[（(].*?[）)]', '', action_text)
-    parts = [part for part in re.split(r'[/、,，;；\s]+', cleaned.strip()) if part]
+def extract_body_write_path(body, report=''):
+    """从正文「授权在 <路径>」「工作树 <路径>」等处提取唯一绝对写路径；不唯一或无匹配返回 ''。"""
+    cleaned = re.sub(r'```.*?```', '', body or '', flags=re.S)
+    report_abs = str(Path(report).expanduser().absolute()).rstrip('/') if report else ''
     found = []
-    for label, pattern in LOCAL_RESTRICTED_ACTIONS:
-        for part in parts:
-            if NEG_ACTION_PREFIX.match(part):
-                continue
-            if any(not NEG_BEFORE_ACTION.search(part[:m.start()]) for m in pattern.finditer(part)):
-                found.append(label)
-                break
-    return found
+    for raw in BODY_WRITE_PATH_RE.findall(cleaned):
+        path = raw.rstrip('.,;:）)】」`"\'/')
+        if path.startswith('~/'):
+            path = str(Path.home()) + path[1:]
+        if not path.startswith('/'):
+            continue
+        if path == report_abs or '/.agent-fleet/reports/' in path or path.endswith('.md'):
+            continue
+        if path not in found:
+            found.append(path)
+    return found[0] if len(found) == 1 else ''
+
+
+def gate_skip_reason():
+    return ' '.join((os.environ.get('FLEET_GATE_SKIP') or '').split())[:500]
+
+
+def enforce_dispatch_gate(args, category, label, message):
+    if not message:
+        return
+    skip = gate_skip_reason()
+    if skip:
+        safe = redact_secrets(skip)[0]
+        print(f'提示：已按 FLEET_GATE_SKIP 跳过{label}拦截（原因：{safe}）。', file=sys.stderr)
+        record_rejection(args.attempt_id, 'gate-skip', category, args.name,
+                         f'skip={skip} | {message}', getattr(args, 'dry_run', False))
+        return
+    def fail():
+        raise ValueError(f'{message}急用可设 FLEET_GATE_SKIP="原因" 放行。')
+    dispatch_gate(args, 'gate', fail, category=category)
 
 
 def authorization_hint(text, action, grants):
-    """仅提示明确要求的交付动作，绝不改变 grants。"""
+    """检查目标、正文或动作行明确要求的交付动作是否缺授权；缺授权返回拦截原因，绝不改变 grants。"""
     if grants['deploy_prod']:
         return ''
     required = set()
+    acts = set(positive_actions(action))
+    if '推送' in acts:
+        required.add('推送')
+    if '部署' in acts and not grants['paid'] and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
+        required.add('部署')
     prefix = r'(?:^\s*[-*#\d.、)） ]*|[：:、/]|必须|需要|要求|请|完成后|改完|通过后|验证后|随后|提交|并|再|然后|最后|负责|修复后)'
-    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|合入|合并|部署'
+    verbs = r'推送|推到|git +push|(?:开|创建|提)\s*(?:草稿\s*)?PR(?![a-z0-9_])|部署'
     request = re.compile(prefix + r'\s*(' + verbs + ')', re.I)
     boundary = (r'不|禁|勿|别|步骤|隔离环境|模拟|举例|可提交|可改代码|无需|无须|未授权|另行|另需|之外|只读|已|如果|若|等待|'
                 r'核对|检查|是否|能否|示例|比如|例如|授权后|交给|由.+(?:负责|做|派发)|派单方推送|主线派|之后|就 signal|'
@@ -1208,10 +1231,7 @@ def authorization_hint(text, action, grants):
             tail = clause[match.end():].strip()
             if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
                 continue
-            if verb.startswith('合'):
-                if re.match(r'(?:到|至|进)?\s*(?:$|、部署|、推送|main\b|master\b|test\b|PR\b|主分支|生产|测试|环境分支|主干|并)', tail, re.I):
-                    required.add('合入')
-            elif verb == '部署':
+            if verb == '部署':
                 if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并|、)', tail, re.I):
                     required.add('生产部署' if re.match(r'(?:到|至)?\s*(?:生产|线上|prod)', tail, re.I) else '部署')
             elif 'pr' in verb.lower():
@@ -1221,30 +1241,13 @@ def authorization_hint(text, action, grants):
     fixes = []
     if '推送' in required and '开 PR' not in required and not grants['push']:
         fixes.append('推送需 --auth local-commit 且 --action 写推送')
-    if '开 PR' in required and not grants['deploy_test'] and not (grants['push'] and re.search(r'(?<!不)(?:开|创建|提)\s*(?:草稿\s*)?PR', action, re.I)):
-        fixes.append('推送并开 PR 需 --auth local-commit 且 --action 写推送并开 PR')
-    if '合入' in required and not (grants['deploy_test'] and re.search(r'(?<!不)合[并入]', action)):
-        fixes.append('合入需在 --action 写合入并授权对应环境')
-    if '生产部署' in required or ('部署' in required and not grants['deploy_test']):
+    if '开 PR' in required and not grants['push']:
+        fixes.append('推送并开 PR 需 --auth local-commit 且 --action 写推送')
+    if '生产部署' in required:
+        fixes.append('生产部署需 --auth deploy-prod')
+    elif '部署' in required and not grants['deploy_test']:
         fixes.append('部署需按环境补 --auth deploy-test 或 deploy-prod')
-    return '提示：目标或正文要求的动作缺授权或动作声明，' + '，'.join(fixes) + '。' if fixes else ''
-
-
-def warn_local_auth_action(auth, action_text):
-    """动作含提交/推送/发布但授权仍是 local 时，在 stderr 打一行提示，不拦截、不改授权。"""
-    auth_set = set(auth or ())
-    if 'local' not in auth_set or auth_set & {'local-commit', 'deploy-test', 'deploy-prod'}:
-        return False
-    restricted = local_restricted_actions(action_text)
-    if not restricted:
-        return False
-    matched = '/'.join(restricted)
-    print(
-        f'提示：动作含{matched}，但当前授权 local 仅允许本机改动、不允许提交/推送/发布；'
-        '建议改用 --auth local-commit 或 --auth deploy-prod，仍按当前授权继续派发。',
-        file=sys.stderr,
-    )
-    return True
+    return '目标或正文要求的动作缺授权或动作声明：' + '，'.join(fixes) + '。' if fixes else ''
 
 
 # deploy-test 能合入的分支只有这几条内置的测试分支，写死在这里，不靠登记放行：
@@ -4787,9 +4790,19 @@ def new(args, prepare=False):
         )
     report = str(Path(args.report).expanduser().absolute()) if args.report else str(folder / (args.name + '.md'))
     body = narrow_report_entry(body, report)
+    explicit_write_scope = [p for p in report_writes([*args.write, *entry_write_paths(body)], report) if p != report]
+    code_action = '改代码' in positive_actions(action)
+    if can_write and args.worktree is None and not explicit_write_scope:
+        inferred_write = extract_body_write_path(body, report)
+        if inferred_write:
+            args.write = [inferred_write]
+            explicit_write_scope = [inferred_write]
+            if not prepare:
+                print(f'提示：已从正文唯一绝对路径自动补齐 --write {inferred_write}。', file=sys.stderr)
+        elif code_action and not prepare:
+            print('提示：改代码单未写能改哪里，请补 --write <绝对路径> 或 --worktree。', file=sys.stderr)
     automatic_repo = local_root = scope_error = None
-    if can_write and args.worktree is None and not any(
-            p != report for p in report_writes([*args.write, *entry_write_paths(body)], report)):
+    if can_write and args.worktree is None and not explicit_write_scope:
         source = entry_repo(body) or args.project or project
         try:
             automatic_repo, local_root, commit = dispatch_defaults.git_project(source)
@@ -4804,7 +4817,6 @@ def new(args, prepare=False):
             args.worktree = commit if args.on == 'local' else ''
     body = sync_entry_writes(body, auth, args.write, project, report, review=bool(args.review), action=action,
                              strict=bool(scope_error) or strict_dispatch())
-    warn_local_auth_action(auth, action.strip() or declared_action(body))
     pitfalls = [p.strip() for p in args.pitfalls.split(',') if p.strip()] if args.pitfalls is not None else [
         key.removeprefix('pitfall-') for _, data, _ in scenes for key in data.get('blocks', [])]
     if args.pitfalls is not None and pitfalls:
@@ -5017,13 +5029,20 @@ def new(args, prepare=False):
         if not adopt_runs or any(not re.fullmatch(r'[\w.-]+', item) or item in ('.', '..') for item in adopt_runs):
             raise ValueError('--adopt 需要旧棒 runId 或任务名，逗号分隔。')
         meta['adopt_runs'] = adopt_runs
+    gate_text = (args.goal or '') + '\n' + body
+    enforce_dispatch_gate(args, 'auth-gap', '缺授权', authorization_hint(gate_text, actions, meta['grants']))
+    if meta['review'] and args.for_name:
+        failed_prior = [(rep, v) for rep, v in stage_info['prior'] if v.startswith('不可放行')]
+        if len(failed_prior) >= 2:
+            refs = '、'.join(Path(rep).name for rep, _ in failed_prior)
+            enforce_dispatch_gate(
+                args, 'review-rounds', '第三轮独审',
+                f'两轮不过，砍范围换最简做法，另开新单（原单 {args.for_name} 返修链已有 {len(failed_prior)} 轮不可放行：{refs}）。',
+            )
     if not prepare:
         if args.dry_run:
             print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)
         print_route_line(requested_desc, actual_desc, switch_reason)
-        hint = authorization_hint((args.goal or '') + '\n' + body, actions, meta['grants'])
-        if hint:
-            print(hint, file=sys.stderr)
         missing = preflow['missing'].copy()
         tip = ''
         if '许愿目标' in missing:

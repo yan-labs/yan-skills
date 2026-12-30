@@ -36,14 +36,13 @@ try {
 
   test('派单工具不设 brief 预检与拦截：仓库路径、续做节、动作、部署授权一律放行且无预检提示；密钥字面量自动脱敏为 [REDACTED]', () => {
     const cases = [
-      '动作: 改代码\n## 入口\n仓库: relative/repo\n',
-      '动作: 改代码\n## 入口\n仓库: /no-such-repo-xyz-1206\n',
+      '动作: 改代码\n## 入口\n仓库: relative/repo\n可写路径: /tmp/example\n',
+      '动作: 改代码\n## 入口\n仓库: /no-such-repo-xyz-1206\n可写路径: /tmp/example\n',
       '动作: 改代码\n' + entry + '## 主线续做（一）\n先做甲\n## 裁定（二）\n改做乙\n',
       '动作: 修复构建机代理\n' + entry,
-      '动作: 改代码\n## 入口\n环境: test\n',
+      '动作: 改代码\n## 入口\n环境: test\n可写路径: /tmp/example\n',
       '动作: 改代码 / 推送\n' + entry,
       '动作: 改代码 / 本地提交\n' + entry,
-      '动作: 改代码 / 部署 / 发布 / 上线 / 付费\n' + entry,
       '动作: 改代码\n' + entry + '## 许愿目标\n1. 把体验做到极致\n',
     ];
     for (const body of cases) {
@@ -51,6 +50,11 @@ try {
       assert.equal(r.status, 0, r.stderr);
       assert.doesNotMatch(r.stderr, /brief 体检|入口仓库|入口没写分支|正文未写分支|缺少动作行|动作行缺少授权/);
     }
+    // 动作要求部署但授权仅 local-commit：被缺授权门禁拦截，设 FLEET_GATE_SKIP 可放行。
+    const deployMismatch = go(['new', 'gate-deploy-gap', '--to', 'gpt', '--auth', 'local-commit', '--body', '-', '--dry-run'],
+      '动作: 改代码 / 部署 / 发布 / 上线\n' + entry);
+    assert.equal(deployMismatch.status, 1, deployMismatch.stderr);
+    assert.match(deployMismatch.stderr, /缺授权或动作声明.*部署需/);
     // 密钥字面量不拦截，自动替换为 [REDACTED] 并打一行提示。
     const withSecret = go(['new', 'gate-secret', '--to', 'gpt', '--goal', '使用 sk-testsecret1234567890abcd 调用', '--body', '-', '--dry-run'],
       '动作: 改代码\n' + entry + 'Authorization: Bearer secret_token_value_1234567890\nAPI_KEY=supersecretvalue1234567890\n');
@@ -145,24 +149,42 @@ try {
     setOrder([]);
   });
 
-  test('返修两轮未过：要求直接给修复方案，仍按 Apily Neon 优先不切贵模型，前几轮报告列进 brief', () => {
-    const day = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+  test('返修两轮不可放行：拦截第三轮独审，无结论重派不算一轮，FLEET_GATE_SKIP 可急用放行', () => {
     const folder = join(home, '.agent-fleet/reports');
     const makerMeta = JSON.parse(readFileSync(spawnSync('sh', ['-c', `ls ${folder}/*/mk-plain.brief.json`], { encoding: 'utf8' }).stdout.trim(), 'utf8'));
     const dir = dirname(makerMeta.brief);
-    for (const round of [1, 2]) {
-      const report = join(dir, `rv-old-${round}.md`);
-      writeFileSync(report, `## 结论\n不可放行（1 项必修）：第 ${round} 轮\n`);
-      writeFileSync(join(dir, `rv-old-${round}.brief.json`), JSON.stringify({ to: 'gpt', tier: 'sol', name: `rv-old-${round}`, for: 'mk-plain', report }));
-      writeFileSync(join(dir, `rv-old-${round}.brief.md`), 'x');
-    }
-    const r = review('rv-third', 'mk-plain');
-    assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stderr, /已有 2 轮以上复审未过：本轮直接给出完整修复方案/);
-    assert.match(r.stderr, /自动选 Apily Neon（Apily 接口）/);
-    assert.match(r.stdout, /前几轮复审（先读；已核过且没变的部分不重复审，只审新差异）：\n  - \S+rv-old-1\.md（不可放行（1 项必修）：第 1 轮）\n  - \S+rv-old-2\.md/);
-    assert.match(r.stdout, /已经返修 2 轮以上还没过：不要再只列问题，直接给出完整的修复方案/);
-    assert.ok(day);
+    // 先放一轮不可放行 + 一轮中途断开（无报告/无结论）：合计仅 1 轮不可放行，必须放行第二轮。
+    const rep1 = join(dir, 'rv-old-1.md');
+    writeFileSync(rep1, '## 结论\n不可放行（1 项必修）：第 1 轮\n');
+    writeFileSync(join(dir, 'rv-old-1.brief.json'), JSON.stringify({ to: 'gpt', tier: 'sol', name: 'rv-old-1', for: 'mk-plain', report: rep1 }));
+    writeFileSync(join(dir, 'rv-old-1.brief.md'), 'x');
+    const repCrash = join(dir, 'rv-old-crash.md');
+    writeFileSync(repCrash, '只写了半截，没有结论节\n');
+    writeFileSync(join(dir, 'rv-old-crash.brief.json'), JSON.stringify({ to: 'gpt', tier: 'sol', name: 'rv-old-crash', for: 'mk-plain', report: repCrash }));
+    writeFileSync(join(dir, 'rv-old-crash.brief.md'), 'x');
+    const secondOk = review('rv-second-ok', 'mk-plain');
+    assert.equal(secondOk.status, 0, secondOk.stderr);
+
+    // 补上第二轮不可放行：第三轮必须被拦（反例③）。
+    const rep2 = join(dir, 'rv-old-2.md');
+    writeFileSync(rep2, '## 结论\n不可放行（1 项必修）：第 2 轮\n');
+    writeFileSync(join(dir, 'rv-old-2.brief.json'), JSON.stringify({ to: 'gpt', tier: 'sol', name: 'rv-old-2', for: 'mk-plain', report: rep2 }));
+    writeFileSync(join(dir, 'rv-old-2.brief.md'), 'x');
+    const blocked = review('rv-third', 'mk-plain');
+    assert.equal(blocked.status, 1, '反例③必须失败：两轮不可放行后不得派第三轮');
+    assert.match(blocked.stderr, /两轮不过，砍范围换最简做法，另开新单/);
+    assert.match(blocked.stderr, /FLEET_GATE_SKIP/);
+
+    // 急用出口：FLEET_GATE_SKIP 放行并把原因记入 gate-rejects.jsonl。
+    const rejects = join(scratch, 'gate3-rejects.jsonl');
+    const skipped = go(['new', 'rv-third', '--for', 'mk-plain', '--goal', '复核', '--dry-run'], '',
+      { FLEET_GATE_SKIP: '主线特批第三轮', AGENT_FLEET_GATE_REJECTS: rejects });
+    assert.equal(skipped.status, 0, skipped.stderr);
+    assert.match(skipped.stderr, /已按 FLEET_GATE_SKIP 跳过第三轮独审拦截（原因：主线特批第三轮）/);
+    assert.match(skipped.stderr, /已有 2 轮以上复审未过：本轮直接给出完整修复方案/);
+    assert.match(skipped.stdout, /前几轮复审（先读；已核过且没变的部分不重复审，只审新差异）：\n  - \S+rv-old-1\.md（不可放行（1 项必修）：第 1 轮）\n  - \S+rv-old-2\.md/);
+    const skipRows = readFileSync(rejects, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.ok(skipRows.some(row => row.stage === 'gate-skip' && row.category === 'review-rounds' && row.reason.includes('主线特批第三轮')));
   });
 
   test('不点名、前端单与巡检单自动选人顺位（Apily Neon xhigh 优先 → agy，不选 GPT）；显式 --to 不拦截', () => {
@@ -404,7 +426,7 @@ try {
     assert.match(r2.stdout, /rv-scope-1\.md（不可放行（1 项必修）：解析分支边界遗漏）/);
     assert.match(r2.stdout, /同一块前几轮已经被挑过、这轮又出问题的：不再给补丁式修法，直接建议把这块简化或砍掉/);
     assert.match(r2.stdout, /本单是删除、保护或生产类改动：每次返修后仍要复审，但只审返修的差异（窄复审）/);
-    // 再经历第 2 轮不放行 + 返修单 mk-scope-r3：第 3 轮复审看到前两轮并自动升级。
+    // 再经历第 2 轮不放行 + 返修单 mk-scope-r3：第 3 轮复审沿返修链识别两轮不可放行并拦截；FLEET_GATE_SKIP 可放行。
     const rv2Report = join(dir, 'rv-scope-2.md');
     writeFileSync(rv2Report, '## 结论与判断\n**不可放行**（1 项必修）：同一块又出错\n');
     writeFileSync(join(dir, 'rv-scope-2.brief.json'), JSON.stringify({ to: 'claude', tier: 'fable', name: 'rv-scope-2', for: 'mk-scope-r2', report: rv2Report }));
@@ -412,7 +434,10 @@ try {
     const rw3 = go(['new', 'mk-scope-r3', '--rework-of', 'mk-scope-r2', '--goal', '直接简化该解析逻辑', '--no-launch']);
     assert.equal(rw3.status, 0, rw3.stderr);
     assert.equal((readFileSync(join(dir, 'mk-scope-r3.brief.md'), 'utf8').match(/^## 原单正文（/gm) || []).length, 1, '多轮返修不嵌套重复原单正文标题');
-    const r3 = review('rv-scope-3', 'mk-scope-r3');
+    const r3Blocked = review('rv-scope-3', 'mk-scope-r3');
+    assert.equal(r3Blocked.status, 1, r3Blocked.stderr);
+    assert.match(r3Blocked.stderr, /两轮不过，砍范围换最简做法，另开新单/);
+    const r3 = go(['new', 'rv-scope-3', '--for', 'mk-scope-r3', '--goal', '复核', '--dry-run'], '', { FLEET_GATE_SKIP: '高风险核验' });
     assert.equal(r3.status, 0, r3.stderr);
     assert.match(r3.stderr, /已有 2 轮以上复审未过：本轮直接给出完整修复方案/);
     assert.match(r3.stdout, /rv-scope-1\.md[\s\S]*rv-scope-2\.md/);
@@ -591,6 +616,40 @@ try {
     assert.equal(forcedBothOff.status, 0, forcedBothOff.stderr);
     assert.match(forcedBothOff.stderr, /提示：调遣令把 apily 设为「停用」/);
     setOrder([]);
+  });
+  test('改代码单写入范围门禁：缺 --write/--worktree 时先尝试正文唯一绝对路径自动补齐，认不出则提醒，纯发版单和只读单放行', () => {
+    const rejects = join(scratch, 'scope-gate-rejects.jsonl');
+    // 1. 缺 --write 和 --worktree 且正文无唯一绝对路径：local / local-commit 均直接报错
+    for (const auth of ['local', 'local-commit']) {
+      const blocked = go(['new', `scope-miss-${auth}`, '--to', 'gpt', '--auth', auth, '--action', '改代码', '--goal', '修缺陷', '--dry-run'],
+        '仅描述需求，未写绝对路径。\n', { AGENT_FLEET_GATE_REJECTS: rejects });
+      assert.equal(blocked.status, 0, blocked.stderr);
+      assert.match(blocked.stderr, /改代码单未写能改哪里.*请补 --write <绝对路径> 或 --worktree/);
+    }
+    // 2. 正文含唯一绝对路径（如「授权在 /...」或「改动在工作树 /...」）：自动补 --write 并落盘
+    const inferredDir = join(scratch, 'auto-wt-dir');
+    mkdirSync(inferredDir, { recursive: true });
+    const autoFilled = go(['new', 'scope-auto-fill', '--to', 'gpt', '--auth', 'local-commit', '--action', '改代码', '--goal', '修缺陷', '--body', '-', '--no-launch'],
+      `已授权：在 \`${inferredDir}\` 修改并自测。\n`);
+    assert.equal(autoFilled.status, 0, autoFilled.stderr);
+    assert.match(autoFilled.stderr, new RegExp(`已从正文唯一绝对路径自动补齐 --write ${inferredDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    const savedBrief = autoFilled.stdout.match(/已生成：(.+)/)[1].trim();
+    const savedMeta = JSON.parse(readFileSync(savedBrief.replace(/\.md$/, '.json'), 'utf8'));
+    assert.deepEqual(savedMeta.writes, [inferredDir]);
+    assert.deepEqual(savedMeta.grants.writes, [inferredDir]);
+
+    // 3. 正文含多个不同工作树路径（不唯一）：不乱猜，直接拦截
+    const ambig = go(['new', 'scope-ambig', '--to', 'gpt', '--auth', 'local-commit', '--action', '改代码', '--goal', '修两处', '--body', '-', '--dry-run'],
+      `工作树 ${join(scratch, 'wt-a')} 和工作树 ${join(scratch, 'wt-b')} 都要改。\n`);
+    assert.equal(ambig.status, 0, ambig.stderr);
+    assert.match(ambig.stderr, /改代码单未写能改哪里/);
+
+    // 4. 纯发版单（deploy-prod --action 发布）和只读单不拦
+    const pureRelease = go(['new', 'scope-pure-rel', '--to', 'gpt', '--auth', 'deploy-prod', '--deploy-target', 'fixture-prod', '--action', '发布', '--goal', '发布正式', '--dry-run']);
+    assert.equal(pureRelease.status, 0, pureRelease.stderr);
+    const readonly = go(['new', 'scope-readonly', '--to', 'gpt', '--auth', 'review', '--action', '只读', '--goal', '只读核对', '--dry-run']);
+    assert.equal(readonly.status, 0, readonly.stderr);
+
   });
   console.log(`PASS - brief 体检硬拦与三段式自动选人，共 ${checks} 组`);
 } finally { rmSync(scratch, { recursive: true, force: true }); }
