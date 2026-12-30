@@ -287,6 +287,7 @@ def is_readonly_action(action):
 
 GRANTS_VERSION = 1
 PUSH_NOTE = '允许动作行要求的分支推送。'
+FEATURE_PUSH_NOTE = '推送范围：只推本单功能分支并开 PR，不合并、不推环境分支。'
 
 
 def authorization_facts(auth, *, review=False, action='', deploy_target=None, notify=False):
@@ -728,7 +729,7 @@ def brief_rule_line(name='', *, orchestrator=False, is_review=False,
 
 def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_target=None,
                         action='', orchestrator=False, is_review=False, review_readonly=None,
-                        worktree_note='', shared_tree=False, location='local'):
+                        worktree_note='', shared_tree=False, location='local', inferred_push=False):
     review_flag = is_review if review_readonly is None else review_readonly
     facts = authorization_facts(auth, review=review_flag, action=action, deploy_target=deploy_target)
     effective_auth, has_project_write, effective_target = facts['auth'], facts['project_write'], facts['deploy_target']
@@ -744,7 +745,7 @@ def render_auth_section(auth, *, name, report, checkpoint, project=None, deploy_
     auth_joined = '\n'.join(auth_rendered)
     auth_label_prefix = ('授权块：' + ','.join(effective_auth)) if ('deploy-test' in effective_auth or 'deploy-prod' in effective_auth) else ''
     # 只在 local-commit 且正向动作含推送时加推送许可；部署档的授权块自带推功能分支，不重复。
-    push_note = PUSH_NOTE if (facts['push'] and not facts['deploy_test']) else ''
+    push_note = (FEATURE_PUSH_NOTE if inferred_push else PUSH_NOTE) if facts['push'] and not facts['deploy_test'] else ''
     values['PUSH_NOTE'] = push_note
     readonly_review_hint = (not is_review) and ('review' in effective_auth)
     rule_line = brief_rule_line(
@@ -1205,9 +1206,13 @@ def authorization_gaps(text, action, grants, *, push_alias=False):
     # 复核对象中的目标分支、历史修复和旧报告摘要只是背景。
     text = re.sub(r'tier\s*=\s*\w+[，,]\s*合入\s*[\w.-]+|^.*?\.md（(?:不可放行|可放行).*$', '', text, flags=re.I | re.M)
     text = re.sub(r'[^。；;\n]*(?:只通知|只提醒|不自动|仅通知|仅提示|不动手)[^。；;\n]*', '', text)
+    check_paid = not grants['paid'] and not grants['push']
+    paid_request = '付费' in acts
     for clause in re.split(r'[。；;，,\n]', text):
         if re.search(boundary, clause, re.I) or re.match(r'\s*[a-z][\w.-]+\s+(?:去掉|删掉|修改了|修复了)', clause, re.I):
             continue
+        if check_paid and not paid_request and re.search(r'付费\s*(?:调用|验证|测试|购买|接口|额度)|调用\s*付费|充值', clause):
+            paid_request = True
         for match in request.finditer(clause):
             verb = match[1]
             tail = clause[match.end():].strip()
@@ -1226,6 +1231,8 @@ def authorization_gaps(text, action, grants, *, push_alias=False):
         required.difference_update({'推送', '开 PR'})
     if grants['deploy_test']:
         required.discard('部署')
+    if required & {'推送', '开 PR'} and required <= DEFAULT_GIT_ACTIONS and not grants['paid'] and paid_request:
+        required.add('付费')
     return required
 
 
@@ -1233,7 +1240,8 @@ def authorization_hint(gaps):
     manual = gaps - DEFAULT_GIT_ACTIONS
     if manual:
         labels = {'生产部署': '生产部署需 --auth deploy-prod',
-                  '部署': '部署需按环境补 --auth deploy-test 或 deploy-prod'}
+                  '部署': '部署需按环境补 --auth deploy-test 或 deploy-prod',
+                  '付费': '付费需 --auth paid'}
         if '生产部署' in manual:
             manual = manual - {'部署'}
         fixes = [labels[item] for item in labels if item in manual]
@@ -1245,9 +1253,33 @@ def authorization_hint(gaps):
     return '目标或正文要求的动作缺授权或动作声明：' + '，'.join(fixes) + '。'
 
 
+PUSH_TO = r'(?:推送|推|直推)[^。；;，,、\n]{0,8}?(?:到|至)'
+PUSH_VERB = r'推送|推到|推至|直推|推(?=\s)|\b(?:git\s+)?push\b'
+
+
+def targeted_push_action(action):
+    for _, clause in _clauses(action):
+        # A generic push may be followed by the PR action or a parenthetical boundary.
+        for match in re.finditer(PUSH_VERB, clause, re.I):
+            if _negated(clause[:match.start()], clause[match.end():], '推送'):
+                continue
+            tail = clause[match.end():].strip()
+            target = re.split(
+                r'、|(?:并|再|然后|和)\s*(?=开|创建|提)|/\s+(?=改代码|本地提交|开\s*PR|付费|部署)',
+                tail, 1,
+            )[0].strip()
+            # Parentheses can carry a destination as well as a negative boundary.
+            target = re.sub(r'[（(]\s*(?:不|只开|仅开)[^）)]*[）)]', '', target).strip()
+            if target and not re.fullmatch(r'(?:本单)?(?:功能)?分支', target):
+                return True
+    return False
+
+
 def default_git_authorization(auth, action, text, gaps, *, review, sources):
     """仅在派单入口补 Git 默认值，再交给 authorization_facts 解析。"""
-    if not gaps or gaps - DEFAULT_GIT_ACTIONS or review or set(auth) & READONLY_AUTH or is_readonly_action(action):
+    if (not gaps or gaps - DEFAULT_GIT_ACTIONS or review or set(auth) & READONLY_AUTH
+            or not set(auth) & PROJECT_WRITE_AUTH or is_readonly_action(action)
+            or targeted_push_action(action)):
         return auth, action, None
     text = action + '\n' + text
     if re.search(
@@ -1257,7 +1289,8 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
         text, re.I,
     ):
         return auth, action, None
-    protected = r'main|master|test|qa|staging|prod(?:uction)?|develop|release'
+    test_branches = '|'.join(map(re.escape, TEST_MERGE_BRANCHES))
+    protected = rf'{test_branches}|main|master|qa|staging|dev|develop|pre|release|(?:test|prod(?:uction)?)(?:-[\w.-]+)?'
     protected_ref = rf'(?:refs/heads/|origin/)?(?:{protected})(?![\w./-])'
     for clause in re.split(r'[。；;，,、\n]|\s+/\s+', text):
         clause = re.sub(
@@ -1266,8 +1299,8 @@ def default_git_authorization(auth, action, text, gaps, *, review, sources):
         )
         if re.search(
             r'(?:合入|合并到|合并\s*(?:PR|$)|(?:gh\s+)?pr\s+merge|git\s+merge)'
-            rf'|(?:推送|推到|推至|直推)\s*(?:到|至)?\s*`?(?:{protected_ref}|(?:环境|生产|线上|发布|测试|预发)分支)'
-            rf'|\bgit\s+push\s+(?:[^\s]+\s+)*(?:[^\s:]*:)?{protected_ref}'
+            rf'|(?:{PUSH_TO}|推送|推到|推至|直推|推(?=\s))\s*`?(?:{protected_ref}|(?:环境|生产|线上|发布|测试|预发)分支)'
+            rf'|\b(?:git\s+)?push\s+(?:[^\s]+\s+)*(?:[^\s:]*:)?{protected_ref}'
             r'|\bgit\s+push\b[^\n]*\s--(?:all|mirror|tags|delete)\b',
             clause, re.I,
         ):
@@ -2025,12 +2058,14 @@ def refresh_body(path, meta, text):
     next_push = bool(next_facts['push'])
     # 旧版本可能已把推送许可错写进外层授权段（例如动作写「不推送」）；与结构化事实不一致就重渲染。
     rendered_push_note = PUSH_NOTE in outer_text or bool(re.search(r'^推送范围[：:]', outer_text, re.M))
+    inferred_push = bool(meta.get('inferred_push'))
     expected_push_note = next_push and not next_facts['deploy_test']
     auth_changed = (
         effective_auth != list(meta.get('auth') or [])
         or effective_target != meta.get('deploy_target')
         or prev_push != next_push
         or rendered_push_note != expected_push_note
+        or (expected_push_note and inferred_push and FEATURE_PUSH_NOTE not in outer_text)
     )
     body_has_action = bool(declared_action(body))
     need_set_outer_explicit = bool(explicit_outer_action) and current_outer_action != explicit_outer_action
@@ -2080,7 +2115,7 @@ def refresh_body(path, meta, text):
             project=meta.get('project'), deploy_target=effective_target, action=effective_action,
             orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
             review_readonly=bool(meta.get('review')), worktree_note=worktree_note,
-            shared_tree=shared_tree, location=location,
+            shared_tree=shared_tree, location=location, inferred_push=inferred_push,
         )
         text = replace_tool_auth_section(
             text, body_span=body_span, compact_block=compact_block,
@@ -3509,12 +3544,15 @@ def amend(args):
                      *prev_configured_writes, *prev_configured_entry_writes, *(args.write or [])],
         )
         if repo:
+            meta['inferred_push'] = bool(gaps & {'推送', '开 PR'})
             if action != effective_action:
                 explicit_action = effective_action = action
             if not (meta.get('object') or {}).get('repo'):
                 meta['object'] = {**(meta.get('object') or {}), 'repo': repo}
         elif gaps:
             raise ValueError(authorization_hint(gaps))
+    elif args.auth is not None:
+        meta.pop('inferred_push', None)
     auth, can_write, target = effective_authorization(
         raw_auth,
         review=bool(meta.get('review')),
@@ -3616,7 +3654,7 @@ def amend(args):
             project=meta.get('project'), deploy_target=target, action=effective_action,
             orchestrator=(meta.get('type') == 'orchestrate'), is_review=is_review_role,
             review_readonly=bool(meta.get('review')), worktree_note=worktree_note,
-            shared_tree=shared_tree, location=location,
+            shared_tree=shared_tree, location=location, inferred_push=bool(meta.get('inferred_push')),
         )
         original = replace_tool_auth_section(
             original, body_span=body_span, compact_block=compact_block,
@@ -4898,12 +4936,13 @@ def new(args, prepare=False):
     declared_repo = entry_repo(body)
     git_sources = [automatic_repo, args.project, project, *explicit_write_scope]
     if declared_repo:
-        git_sources = [declared_repo] if Path(declared_repo).is_dir() else []
+        git_sources = [declared_repo] if Path(declared_repo).expanduser().is_dir() else []
     completed_auth, completed_action, granted_repo = default_git_authorization(
         auth, action, gate_text + ('\n不' + args.forbid if args.forbid else ''), gaps,
         review=bool(args.review or args.for_name or (args.type or '').lower() == 'review'),
         sources=git_sources,
     )
+    inferred_push = bool(granted_repo and gaps & {'推送', '开 PR'})
     if granted_repo:
         automatic_repo = automatic_repo or granted_repo
         if completed_action != action:
@@ -4938,7 +4977,7 @@ def new(args, prepare=False):
         auth, name=args.name, report=report, checkpoint=checkpoint, project=project,
         deploy_target=deploy_target, action=action, orchestrator=orchestrator,
         is_review=is_review, review_readonly=bool(args.review),
-        worktree_note=worktree_note, shared_tree=shared_tree, location=location,
+        worktree_note=worktree_note, shared_tree=shared_tree, location=location, inferred_push=inferred_push,
     )
     parts = [header_text + '\n' + auth_section]
     review_part = review_context(args, stage_info)
@@ -5105,6 +5144,8 @@ def new(args, prepare=False):
             'dispatch_rerouted': bool(fallback),
             'reroute_reason': switch_reason or ('quota-fallback:codex->openai' if fallback else None),
             'on': args.on or 'mini', 'local_reason': args.local_reason, 'pull': args.pull, 'no_wait': bool(getattr(args, 'no_wait', False)), 'object': object_ if object_['repo'] or object_['writes'] or object_.get('window') else None, 'after': args.after, 'level': args.level, 'type': (args.type or ('review' if is_review else 'media' if args.make else None)), 'for': args.for_name, 'for_task_id': for_task_id, 'maker': stage_info['maker'], 'skills': list(args.skill or []), 'stage': stage_info['stage'], 'brief_from': args.brief_from, 'risk': stage_info['risk'], 'review_request_id': getattr(args, 'review_request_id', None) or (retry or {}).get('review_request_id'), 'candidate_sha': candidate_sha}
+    if inferred_push:
+        meta['inferred_push'] = True
     if scope_error:
         meta['scope_error'] = scope_error
     meta['triage_auto'] = triage_dispatch or bool((retry or {}).get('triage_auto'))

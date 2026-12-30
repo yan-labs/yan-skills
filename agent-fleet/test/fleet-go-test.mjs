@@ -1208,20 +1208,23 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     for (let i=0;i<300;i++) add('mini-bulk-'+i);
     for (let i=0;i<300;i++) writeFileSync(join(runs,`mini-bulk-${i}.json`),JSON.stringify({runId:'mini-bulk-'+i,status:'done',startedAt:ago(2000),finishedAt:ago(1900)}));
     const mm=join(bin,'fake-mm');
-    const opts={FLEET_MINI_MM:mm,FLEET_MINI_BIN:miniBin,FLEET_MINI_STATUS_TIMEOUT:'3',MINI_LISTED:join(miniHome,'listed.json'),MM_COUNT:counter};
+    // The suite runner isolates the board by default. Use the fake HOME and Mini
+    // transport here so both status and pending asks exercise the remote path.
+    const opts={FLEET_MACHINE:'fixture-client',AGENT_FLEET_RUNS_DIR:'',FLEET_WATCH_DIR:'',
+      FLEET_MINI_MM:mm,FLEET_MINI_BIN:miniBin,FLEET_MINI_STATUS_TIMEOUT:'3',MINI_LISTED:join(miniHome,'listed.json'),MM_COUNT:counter};
     const field=(r,id)=>r.stdout.split('\n').some(l=>l.includes(id));
     try {
       // 假 mm 在 Mini 家目录里本地执行整条命令，并记录调用次数。
       writeFileSync(mm,`#!/bin/sh\necho x >> "$MM_COUNT"\nHOME=${miniHome} exec /bin/sh -c "$1"\n`,{mode:0o755});
       let start=Date.now(), r=run(['status'],opts); assert.equal(r.status,0,r.stderr); assert.ok(Date.now()-start<2000);
-      assert.equal(readFileSync(counter,'utf8').trim().split('\n').length,1); // 未答提问在本机统计，只有 Mini 批量状态走 ssh
+      assert.equal(readFileSync(counter,'utf8').trim().split('\n').length,2); // 批量状态一次，未答提问一次；不随记录数增加
       assert.doesNotMatch(r.stderr,/Mini 状态未取到/); assert.match(r.stdout,/fake-run/);
       assert.ok(field(r,'mini-live')&&field(r,'mini-file-recent')&&!field(r,'mini-gone')); // 默认隐藏缺失记录
       assert.ok(!field(r,'mini-listed-old')&&!field(r,'mini-file-old')&&!field(r,'mini-bulk-1'));
       assert.match(r.stdout,/mini-live running .* mini$/m);
       rmSync(counter);
       r=run(['status','--all'],opts); assert.equal(r.status,0,r.stderr);
-      assert.equal(readFileSync(counter,'utf8').trim().split('\n').length,1);
+      assert.equal(readFileSync(counter,'utf8').trim().split('\n').length,2);
       for (const id of ['mini-live','mini-listed-old','mini-file-recent','mini-file-old','mini-bulk-1','mini-bulk-299']) assert.ok(field(r,id),id);
       assert.match(r.stdout,/mini-gone missing .* mini$/m);
       // 超时：保留本机结果并说明原因。

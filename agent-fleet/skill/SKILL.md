@@ -39,7 +39,7 @@ fleet ls [--owner <会话>] [--line <线>] # 在途、待回复、待验收、�
 fleet say <runId> "<答复>" [--ask <id>] # 回提问；改口径用 fleet-go amend <名> "<口径>" --say
 fleet close <编号> --accepted           # 结单（或 --archived "<原因>" / --superseded-by <编号>）
 ```
-可写 Git 任务要求提交、推送功能分支或开 PR 时，程序自动补本地提交档和所需的推送动作。
+已有项目写权的 Git 任务要求提交、推送功能分支或开 PR 时，程序自动补本地提交档和所需的推送动作。默认推送授权只允许推本单功能分支并开 PR。动作行指定推送目标、要求合并或推环境分支、同时缺部署或付费授权时，保留原拦截。
 
 批量 `fleet-go new --batch manifest.json`；换班或换人 `fleet-go relaunch <名> --new-session [--to ...]`。
 

@@ -148,7 +148,8 @@ test('Git defaults go through the same metadata and brief renderer', () => {
   call('git', ['init', root]);
   call('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
     'commit', '--allow-empty', '-m', 'fixture']);
-  const entry = '\n## 入口\n仓库: ' + root + '\n';
+  const entry = '\n## 入口\n仓库: ~/\n';
+  const pushScope = '推送范围：只推本单功能分支并开 PR，不合并、不推环境分支。';
   const dispatchGit = (flags, body, mode = '--dry-run') => spawnSync('bin/fleet-go',
     ['new', 'git-default-' + n++, '--to', 'gpt', '--on', 'local', '--write', root,
       '--scene', 'none', '--body', '-', mode, ...flags],
@@ -158,6 +159,7 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     [[], '动作: 改代码\n## 目标\n提交、推送功能分支并开 PR。', true],
     [['--auth', 'push'], '动作: 改代码\n## 目标\n修复缺陷。', true],
     [[], '动作: 改代码 / 本地提交\n## 目标\n修复缺陷。', false],
+    [[], '动作: 改代码 / 推送功能分支并开 PR\n## 目标\n修复缺陷。', true],
   ]) {
     const result = dispatchGit(flags, body, '--no-launch');
     assert.equal(result.status, 0, result.stderr);
@@ -171,7 +173,8 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     assert.equal(meta.grants.push, push);
     assert.equal(meta.grants.actions.includes('推送'), push);
     assert.match(brief, /本地开发授权（`local-commit`）/);
-    assert.equal(brief.includes('允许动作行要求的分支推送。'), push);
+    assert.equal(brief.includes(pushScope), push);
+    assert.doesNotMatch(brief, /允许动作行要求的分支推送/);
     const actions = [...brief.matchAll(/^动作: (.*)$/gm)];
     assert.equal(actions.length, 1);
     assert.equal(actions[0][1].includes('推送'), push);
@@ -182,12 +185,22 @@ test('Git defaults go through the same metadata and brief renderer', () => {
     [[], '部署到生产。', /生产部署需/],
     [['--review'], '', /开 PR缺许可/],
     [['--auth', 'review'], '', /开 PR缺许可/],
+    [['--auth', 'paid', '--action', '改代码'], '', /开 PR缺许可/],
+    [['--action', '改代码 / 付费'], '', /付费需 --auth paid/],
+    [[], '执行付费调用验证。', /付费需 --auth paid/],
+    [['--auth', 'push', '--action', '改代码 / 付费'], '', /付费需 --auth paid/],
     [['--action', '只读'], '', /开 PR缺许可/],
     [['--auth', 'readonly-web'], '', /开 PR缺许可/],
     [[], '## 硬边界\n不推送。', /开 PR缺许可/],
     [['--action', '改代码 / 不提交'], '', /开 PR缺许可/],
     [[], '只在本地修改。', /开 PR缺许可/],
     [[], '推送到 origin/main。', /开 PR缺许可/],
+    [[], '推送代码到 main。', /开 PR缺许可/],
+    ...['test-oversea', 'ai-dev', 'ai-dev-oversea', 'dev', 'pre'].map(branch =>
+      [[], '推送到 ' + branch + '。', /开 PR缺许可/]),
+    ...['推到 test-oversea', '推至 feature/custom', '推送代码到 main', 'push origin feature/custom',
+      '推送 feature/custom', '推送（到 feature/custom）', '推 custom'].map(action =>
+      [['--action', '改代码 / ' + action], '', /开 PR缺许可/]),
     [[], '合入测试分支。', /开 PR缺许可/],
     [[], '不部署并合入 main。', /开 PR缺许可/],
     [[], 'git push --mirror。', /开 PR缺许可/],
@@ -204,6 +217,17 @@ test('Git defaults go through the same metadata and brief renderer', () => {
   const paymentPath = paymentPage.stdout.match(/已生成：(.+)/)[1].trim();
   assert.equal(JSON.parse(readFileSync(paymentPath.replace(/\.md$/, '.json'), 'utf8')).grants.paid, false);
 
+  const paidAmend = spawnSync('bin/fleet-go', ['amend', paymentPath, '补推送并开 PR。', '--auth', 'push'],
+    { env: executorEnv(), encoding: 'utf8' });
+  assert.equal(paidAmend.status, 1, paidAmend.stderr);
+  assert.match(paidAmend.stderr, /付费需 --auth paid/);
+  assert.doesNotMatch(paidAmend.stderr, /已自动补默认推送授权|推送缺许可/);
+  assert.equal(JSON.parse(readFileSync(paymentPath.replace(/\.md$/, '.json'), 'utf8')).grants.push, false);
+
+  const paymentCopy = dispatchGit(['--goal', '开 PR。'], '动作: 改代码\n付款页按钮改颜色。');
+  assert.equal(paymentCopy.status, 0, paymentCopy.stderr);
+  assert.match(paymentCopy.stdout, /只推本单功能分支/);
+
   const created = dispatchGit([], '动作: 改代码\n## 目标\n修复缺陷。', '--no-launch');
   assert.equal(created.status, 0, created.stderr);
   const path = created.stdout.match(/已生成：(.+)/)[1].trim();
@@ -213,6 +237,13 @@ test('Git defaults go through the same metadata and brief renderer', () => {
   assert.deepEqual(revised.grants.auth, ['local-commit']);
   assert.equal(revised.grants.push, true);
   assert.match(readFileSync(path, 'utf8'), /^动作: .*推送功能分支/m);
+
+  assert.ok(readFileSync(path, 'utf8').includes(pushScope));
+
+  call('bin/fleet-go', ['amend', path, '补充验收。']);
+  assert.ok(readFileSync(path, 'utf8').includes(pushScope));
+  call('bin/fleet-go', ['amend', path, '收窄权限。', '--action', '改代码 / 不推送']);
+  assert.ok(!readFileSync(path, 'utf8').includes(pushScope));
 
   const bodyFile = join(root, 'batch-body.md');
   writeFileSync(bodyFile, '动作: 改代码\n## 目标\n推送功能分支并开 PR。' + entry);
