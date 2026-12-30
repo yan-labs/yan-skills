@@ -100,7 +100,7 @@ export function taskIdentity(rec) {
     ...(meta?.reroute_reason || rec.rerouteReason ? { rerouteReason: meta?.reroute_reason || rec.rerouteReason } : {}),
     dispatchOwner: rec.dispatchOwner || meta?.dispatch_owner || process.env.FLEET_OWNER,
     userNamedReason: meta?.user_named_reason?.trim() || rec.userNamedReason,
-    priority: Boolean(rec.priority || meta?.urgent || /急|发版/.test(rec.name || '') ||
+    priority: Boolean(rec.priority || meta?.urgent || /急|发版/.test(rec.name || meta?.name || '') ||
       /^# +.*(?:急|发版)/m.test(brief) || list.some(a => /发布|发版|部署/.test(a)) ||
       grants.some(a => a === 'deploy-prod' || a === 'deploy-test')),
     reviewRequestId: meta?.review_request_id || null,
@@ -546,6 +546,7 @@ function currentOwners(rows) {
   const result = spawnSync('python3', ['-c', `
 import json, pathlib, sqlite3, sys
 db = sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True)
+db.execute('BEGIN')
 owners = {}
 if db.execute("SELECT 1 FROM sqlite_master WHERE name='dispatch_owner_changes'").fetchone():
     for task in json.load(sys.stdin):
@@ -569,7 +570,7 @@ function canAdmitRow(row, rows, quota, env = currentQueueEnv()) {
     counts.set(owner(r), (counts.get(owner(r)) || 0) + 1);
   }
   const quotaLimited = isCodexQuotaLimited(quota);
-  const eligible = r => (!owner(r) || r.userNamedReason || !(counts.get(owner(r)) >= OWNER_LIMIT)) &&
+  const eligible = r => (!owner(r) || r.userNamedReason || (counts.get(owner(r)) || 0) < OWNER_LIMIT) &&
     (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
     !(/^gpt-/.test(r.model) && quotaLimited) && !executorCapBusy(r, rows, env);
   if (!eligible(row)) return false;

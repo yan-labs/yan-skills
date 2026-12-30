@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -42,8 +43,16 @@ with sqlite3.connect(sys.argv[1]) as db:
 `, join(watch, 'mailbox.sqlite3')]);
   assert(await acquireSlot('ordinary'));
   assert(!(await submit('急单')).admitted);
-  save('4.queue', { ...queueRecord('4'), pid: 2147483647 });
-  assert(await acquireSlot('急单'));
+  // A fresh process must recover the slot even if the old owner never wrote a terminal state.
+  const worker = spawn(process.execPath, ['-e', "process.stdin.on('end', () => process.exit(17)).resume()"]);
+  const closed = once(worker, 'close');
+  save('4.queue', { ...queueRecord('4'), pid: worker.pid, command: null });
+  assert(!await acquireSlot('急单'));
+  worker.stdin.end();
+  assert.equal((await closed)[0], 17);
+  execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { acquireSlot } from '${new URL('../src/queue.mjs', import.meta.url)}';
+     if (!await acquireSlot('急单')) process.exit(1);`]);
   assert.equal(queueRecord('4').state, 'failed');
 } finally {
   rmSync(root, { recursive: true, force: true });

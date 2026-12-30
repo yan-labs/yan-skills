@@ -648,6 +648,16 @@ else {
     for(const id of [...six,book7])release(id);
     for(const id of [...six,book7])await waitDetached(id);
 
+    // With spare machine capacity, only the owner limit can hold this seventh run.
+    const group = [];
+    for (let i=0;i<7;i++) group.push(await start('group-'+i,[],null,'mini','mock','group-'+i,10,{dispatch_owner:'group'}));
+    for (const id of group.slice(0,6)) await until(()=>began(id),'six owner slots start');
+    assert.equal(queueRecord(group[6]).state,'queued');
+    release(group[0]);
+    await until(()=>began(group[6]),'owner slot automatically refilled by supervisor');
+    for (const id of group.slice(1)) release(id);
+    for (const id of group) await waitDetached(id);
+
     const full=[];
     for(let i=0;i<5;i++)full.push(await start('priority-full-'+i));
     for(const id of full)await until(()=>began(id),'priority full');
@@ -655,7 +665,7 @@ else {
     assert.equal(queueRecord(writingPatrol).state,'queued');
     const readers=[];
     for(const [name,identity] of [['review-auth',{auth:['review']}],['patrol-check',{actions:['只读']}],['prodwatch-check',{actions:['只读']}],['explicit-read',{actions:['只读']}],['flag-review',{review:true}]]) {
-      const id=await start(name,[],null,'mini','mock',name,5,identity);readers.push(id);
+      const id=await start(name,[],null,'mini','mock',name,5,{...identity,dispatch_owner:'readers'});readers.push(id);
       await until(()=>began(id),'readonly starts despite FIFO/full slots');assert.equal(queueRecord(id).readonly,true);
     }
     const frontRead=await cliRun(['code','read fixture','--sol','--review','--attach','--json','--cwd',scratch],{AGENT_FLEET_RUNS_DIR:queueRuns,FLEET_SLOT_CAPACITY:'5',FLEET_TEST_SESSION:'priority-thread'});
