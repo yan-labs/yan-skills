@@ -95,15 +95,54 @@ test('partial delivery retains external items without counting a failure', () =>
   }
   assert.equal(buildBrief({ ...result, continueRequired: true }).verdict, 'partial');
 });
-test('new warns once without blocking, respecting action and negative boundaries', () => {
-  const preview = (goal, body, action = '本地提交') => dispatch(['--dry-run', '--auth', 'local-commit', '--action', action, '--goal', goal], body).stderr;
-  const hint = preview('提交并推送', '开 PR，合入 main，部署生产。');
-  assert.equal(hint.split('\n').filter(line => line.includes('缺授权或动作声明')).length, 1);
-  assert.match(hint, /推送并开 PR 需.*合入需.*部署需/);
-  assert.match(preview('交付', '推送、开 PR、合入、部署'), /推送并开 PR 需.*合入需.*部署需/);
-  assert.match(preview('推送功能分支', '不合入、不部署。'), /推送需/);
-  assert.doesNotMatch(preview('不要推送、开 PR', '不合并、不部署。禁止推送和部署。核对部署脚本。'), /缺授权或动作声明/);
-  assert.doesNotMatch(preview('提交并推送', '开 PR，不合入。', '提交、推送并开 PR'), /缺授权或动作声明/);
+test('new blocks auth gaps, supports FLEET_GATE_SKIP, and respects negative boundaries', () => {
+  const rejects = join(root, 'gate1-rejects.jsonl');
+  const tryDispatch = (args, body, extra = {}) => spawnSync('bin/fleet-go', ['new', 'auth-gate-' + n++, '--to', 'gpt', '--on', 'local',
+    '--local-reason', 'test', '--write', root, '--body', '-', '--scene', 'none', '--dry-run', ...args],
+    { env: { ...executorEnv(), AGENT_FLEET_GATE_REJECTS: rejects, ...extra }, encoding: 'utf8', input: body, timeout: 15000 });
+  const preview = (goal, body, action = '本地提交', auth = 'local-commit', extra = {}) =>
+    tryDispatch(['--auth', auth, '--action', action, '--goal', goal], body, extra);
+
+  // 缺授权报错退出，且只报一次
+  const blocked = preview('提交并推送', '开 PR，合入 main，部署生产。');
+  assert.equal(blocked.status, 1, blocked.stderr);
+  assert.equal(blocked.stderr.split('\n').filter(line => line.includes('缺授权或动作声明')).length, 1);
+  assert.match(blocked.stderr, /推送并开 PR 需.*生产部署需/);
+
+  const combo = preview('交付', '推送、开 PR、合入、部署');
+  assert.equal(combo.status, 1, combo.stderr);
+  assert.match(combo.stderr, /推送并开 PR 需.*部署需/);
+
+  const pushOnly = preview('推送功能分支', '不合入、不部署。');
+  assert.equal(pushOnly.status, 1, pushOnly.stderr);
+  assert.match(pushOnly.stderr, /推送需/);
+
+  // 反例①：brief 写「推送分支并开草稿 PR」配 --auth local 必须被拦
+  const localPushPr = preview('修缺陷', '推送分支并开草稿 PR。', '改代码', 'local');
+  assert.equal(localPushPr.status, 1, '反例①必须失败：local 授权不得派出推送并开草稿 PR');
+  assert.match(localPushPr.stderr, /推送并开 PR 需/);
+
+  // 反例⑤：只在硬边界里写「不推送、不开 PR」的只读单必须放行
+  const readonlyNeg = preview('核对代码', '## 硬边界\n只读，不推送、不开 PR。', '只读', 'review');
+  assert.equal(readonlyNeg.status, 0, readonlyNeg.stderr);
+  assert.doesNotMatch(readonlyNeg.stderr, /缺授权或动作声明/);
+
+  for (const body of ['部署、合并到环境分支、删除，仍只通知。', '部署、删除及付款属于受控动作。', '部署测试，不自动执行。']) {
+    const result = preview('修复流程', body, '修复、本地提交、推送功能分支并开 PR');
+    assert.equal(result.status, 0, result.stderr);
+  }
+
+  // 否定边界与足够授权放行（含 --auth local-commit --action 推送 开 PR，不误拦）
+  assert.equal(preview('不要推送、开 PR', '不合并、不部署。禁止推送和部署。核对部署脚本。').status, 0);
+  assert.equal(preview('提交并推送', '开 PR，不合入。', '提交、推送并开 PR').status, 0);
+  assert.equal(preview('提交并推送', '开草稿 PR，不合入。', '推送').status, 0);
+
+  // FLEET_GATE_SKIP 放行并把原因写入现有 gate-rejects.jsonl
+  const skipped = preview('修缺陷', '推送分支并开草稿 PR。', '改代码', 'local', { FLEET_GATE_SKIP: '紧急验证放行' });
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stderr, /已按 FLEET_GATE_SKIP 跳过缺授权拦截（原因：紧急验证放行）/);
+  const rows = readFileSync(rejects, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(rows.some(row => row.stage === 'gate-skip' && row.category === 'auth-gap' && row.reason.includes('紧急验证放行')));
 });
 test('cursor groups five events across reconnects at exactly two minutes, alerts bypass it', () => {
   call('python3', ['-B', '-c', `

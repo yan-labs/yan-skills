@@ -21,8 +21,10 @@ name=args[1]
 root=Path.home()
 body=sys.stdin.read()
 if os.getenv('BRIEFS'):
-    subprocess.run([os.environ['BRIEFS'],*args,'--no-launch'],input=body,text=True,check=True,
-                   stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    r=subprocess.run([os.environ['BRIEFS'],*args,'--no-launch'],input=body,text=True,
+                     stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    if r.returncode:
+        sys.stderr.write(r.stderr); sys.exit(r.returncode)
     meta=json.loads(next((root/'.agent-fleet/reports').glob('*/'+name+'.brief.json')).read_text())
     assert meta['task_id']==value('--task-id')
     if '--for' in args:
@@ -86,7 +88,7 @@ class Flow(unittest.TestCase):
     def chain(self):
         self.load(self.item('maker', auth='local-commit', approval='maker', body='不发布、不部署，推送功能分支',
                             action='改代码、本地提交、推送功能分支并开 PR'),
-                  self.item('next', after='maker', body='不发布、不部署，推送功能分支', exempt='简单配置'))
+                  self.item('next', after='maker', body='不发布、不部署、不推送', exempt='简单配置'))
         self.go('on')
 
     def test_chain(self):
@@ -877,6 +879,31 @@ class SharedSlot(unittest.TestCase):
         self.assertIn('beta-check2', self.names())
         notices = [e['summary'] for e in self.wait_owner()]
         self.assertFalse([s for s in notices if '排不下' in s], notices)
+
+    def test_gate_rejection_stops_cleanly_without_retry(self):
+        # 真实 fleet-go 门禁拦截时（缺授权）：
+        # fleet-flow 停在明确「派单被拦」状态、只通知一次、后续 tick 不无限重试，也不锁死共用资源。
+        self.env.pop('FLOW_FAKE_CLOCK', None)
+        self.env.pop('HOLD', None)
+        self.env['BRIEFS'] = str(ROOT / 'bin/fleet-go')
+        # 1) 缺授权拦截：auth=local 但正文要求推送并开草稿 PR；同线另一个共用资源任务必须不受阻。
+        self.load(
+            self.item('bad-auth', resource='shared-box', auth='local', body='推送分支并开草稿 PR', exempt='文案'),
+            self.item('good-peer', resource='shared-box', auth='local', body='只改本地文件，不推送', exempt='文案'),
+        )
+        self.go('on', '--slots', '2')
+        self.go('tick')
+        self.go('tick')
+        self.go('tick')
+        self.assertEqual(self.names(), ['good-peer'])
+        notices = [e['summary'] for e in self.wait_owner()]
+        blocked_notices = [s for s in notices if '派单被拦' in s and '缺授权' in s]
+        self.assertEqual(len(blocked_notices), 1, notices)
+        self.assertIn('派单被拦', self.go('list'))
+        # 后续 tick 不得再重试或重发通知
+        self.go('tick')
+        self.assertEqual(self.wait_owner(), [])
+        self.assertEqual(self.names(), ['good-peer'])
 
     def test_shared_slot_dual_deadline_uses_margin_and_blocks_urgent(self):
         # 场景 A：22:00 时 beta（at:22:14, 60m, 截止 23:30，有 16m 余量）+ gamma（就绪, 30m, 截止 23:40）。

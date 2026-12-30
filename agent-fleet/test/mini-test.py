@@ -685,8 +685,10 @@ with tempfile.TemporaryDirectory() as tmp_dir:
     assert '检测到已在 Mini 本机运行' in detected.stderr
     saved_meta = json.loads(next((tmp / '.agent-fleet/reports').glob('*/mini-auto-config.brief.json')).read_text())
     assert saved_meta['on'] == 'local' and saved_meta['local_reason'] == '已在 Mini 本机运行'
-    # 派单不设拦截，且自动识别本机不会放宽默认授权块（仍只含 local 授权）
-    preview = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env=env, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
+    # 自动识别本机不会放宽默认授权块（仍只含 local 授权），缺部署授权时被拦，设 FLEET_GATE_SKIP 放行仍保持 local 授权
+    blocked_deploy = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env=env, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
+    assert blocked_deploy.returncode == 1 and '缺授权或动作声明' in blocked_deploy.stderr, (blocked_deploy.stdout, blocked_deploy.stderr)
+    preview = subprocess.run([str(root / 'bin/fleet-go'), 'new', 'mini-auto-auth', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], env={**env, 'FLEET_GATE_SKIP': 'test'}, input='## 入口\n仓库: /tmp\n可写路径: /tmp/example\n', text=True, capture_output=True)
     assert preview.returncode == 0 and '本单不做 git 提交、推送、部署、线上写入或付费' in preview.stdout, (preview.stdout, preview.stderr)
 print('PASS: mini refresh probe & auto-detect on Mini')
 

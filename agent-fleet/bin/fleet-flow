@@ -761,9 +761,22 @@ def tick(db, line, view=None, multi_line=False, dispatch=True):
         save(db)  # Never replay an ambiguous launch, including after a crash.
         args, body = command(t)
         try:
-            subprocess.run(args + (['--body', '-'] if body else []), input=body, text=True,
-                           stdout=subprocess.DEVNULL, env={**os.environ, 'FLEET_OWNER': 'auto'}, check=True)
+            launched = subprocess.run(args + (['--body', '-'] if body else []), input=body, text=True,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                      env={**os.environ, 'FLEET_OWNER': 'auto'}, check=True)
+            if launched.stderr:
+                sys.stderr.write(launched.stderr)
+                sys.stderr.flush()
         except (OSError, subprocess.CalledProcessError) as error:
+            stderr = error.stderr if isinstance(error, subprocess.CalledProcessError) else ''
+            if isinstance(error, subprocess.CalledProcessError) and '急用可设 FLEET_GATE_SKIP=' in (stderr or ''):
+                lines = [ln.strip() for ln in stderr.splitlines()
+                         if ln.strip() and not ln.startswith(('选人：', '提示：', '修改后重跑：', '可复制修正命令：'))]
+                detail = ' '.join(lines).removeprefix('错误：')[:240]
+                t.pop('ticket', None)
+                t['stop'] = f'派单被拦：{detail}'
+                notify(t, t['stop'])
+                continue
             cause = f'退出码 {error.returncode}' if isinstance(error, subprocess.CalledProcessError) else error.strerror
             t['stop'] = f'派单回执异常（{cause}），核对后再处理'
             if res:
