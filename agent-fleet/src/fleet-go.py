@@ -1160,31 +1160,6 @@ def declared_action(text):
     return match.group(1) if match else ''
 
 
-BODY_WRITE_PATH_RE = re.compile(
-    r'(?<![不禁止勿别])(?:已?授权(?:[：:\s]*在|写|修改|改动|改)?|工作树|worktree|改动在(?:工作树)?|可写路径)'
-    r'[：:\s`「（(]*((?:/|~/)[A-Za-z0-9._/@-]+(?:/[A-Za-z0-9._/@-]+)+)',
-    re.I,
-)
-
-
-def extract_body_write_path(body, report=''):
-    """从正文「授权在 <路径>」「工作树 <路径>」等处提取唯一绝对写路径；不唯一或无匹配返回 ''。"""
-    cleaned = re.sub(r'```.*?```', '', body or '', flags=re.S)
-    report_abs = str(Path(report).expanduser().absolute()).rstrip('/') if report else ''
-    found = []
-    for raw in BODY_WRITE_PATH_RE.findall(cleaned):
-        path = raw.rstrip('.,;:）)】」`"\'/')
-        if path.startswith('~/'):
-            path = str(Path.home()) + path[1:]
-        if not path.startswith('/'):
-            continue
-        if path == report_abs or '/.agent-fleet/reports/' in path or path.endswith('.md'):
-            continue
-        if path not in found:
-            found.append(path)
-    return found[0] if len(found) == 1 else ''
-
-
 def gate_skip_reason():
     return ' '.join((os.environ.get('FLEET_GATE_SKIP') or '').split())[:500]
 
@@ -1210,6 +1185,8 @@ def authorization_hint(text, action, grants):
         return ''
     required = set()
     acts = set(positive_actions(action))
+    if '本地提交' in acts and not grants['commit']:
+        required.add('提交')
     if '推送' in acts:
         required.add('推送')
     if '部署' in acts and not grants['paid'] and not re.search(r'(?:Mini.*部署|部署.*Mini|发布\s*Mini)', action, re.I):
@@ -1223,6 +1200,7 @@ def authorization_hint(text, action, grants):
     text = re.sub(r'```.*?```', '', text, flags=re.S)
     # 复核对象中的目标分支、历史修复和旧报告摘要只是背景。
     text = re.sub(r'tier\s*=\s*\w+[，,]\s*合入\s*[\w.-]+|^.*?\.md（(?:不可放行|可放行).*$', '', text, flags=re.I | re.M)
+    text = re.sub(r'[^。；;\n]*(?:只通知|只提醒|不自动|仅通知|仅提示|不动手)[^。；;\n]*', '', text)
     for clause in re.split(r'[。；;，,\n]', text):
         if re.search(boundary, clause, re.I) or re.match(r'\s*[a-z][\w.-]+\s+(?:去掉|删掉|修改了|修复了)', clause, re.I):
             continue
@@ -1232,13 +1210,15 @@ def authorization_hint(text, action, grants):
             if re.match(r'(?:main|master|test|PR)?\s*(?:后|前|会|时|新提交)', tail, re.I):
                 continue
             if verb == '部署':
-                if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并|、)', tail, re.I):
+                if re.match(r'(?:$|到|至|在|生产|线上|测试|预发|test\b|prod\b|并)', tail, re.I):
                     required.add('生产部署' if re.match(r'(?:到|至)?\s*(?:生产|线上|prod)', tail, re.I) else '部署')
             elif 'pr' in verb.lower():
                 required.add('开 PR')
             elif re.match(r'(?:$|到|至|分支|功能分支|远端|远程|代码|改动|提交|origin|并|和|、开|、提|、合|、部署)', tail, re.I):
                 required.add('推送')
     fixes = []
+    if '提交' in required and '推送' not in required and '开 PR' not in required:
+        fixes.append('提交需 --auth local-commit')
     if '推送' in required and '开 PR' not in required and not grants['push']:
         fixes.append('推送需 --auth local-commit 且 --action 写推送')
     if '开 PR' in required and not grants['push']:
@@ -4792,15 +4772,8 @@ def new(args, prepare=False):
     body = narrow_report_entry(body, report)
     explicit_write_scope = [p for p in report_writes([*args.write, *entry_write_paths(body)], report) if p != report]
     code_action = '改代码' in positive_actions(action)
-    if can_write and args.worktree is None and not explicit_write_scope:
-        inferred_write = extract_body_write_path(body, report)
-        if inferred_write:
-            args.write = [inferred_write]
-            explicit_write_scope = [inferred_write]
-            if not prepare:
-                print(f'提示：已从正文唯一绝对路径自动补齐 --write {inferred_write}。', file=sys.stderr)
-        elif code_action and not prepare:
-            print('提示：改代码单未写能改哪里，请补 --write <绝对路径> 或 --worktree。', file=sys.stderr)
+    if can_write and code_action and args.worktree is None and not explicit_write_scope and not prepare:
+        print('提示：改代码单未写能改哪里，请补 --write <绝对路径> 或 --worktree。', file=sys.stderr)
     automatic_repo = local_root = scope_error = None
     if can_write and args.worktree is None and not explicit_write_scope:
         source = entry_repo(body) or args.project or project
@@ -5034,11 +5007,7 @@ def new(args, prepare=False):
     if meta['review'] and args.for_name:
         failed_prior = [(rep, v) for rep, v in stage_info['prior'] if v.startswith('不可放行')]
         if len(failed_prior) >= 2:
-            refs = '、'.join(Path(rep).name for rep, _ in failed_prior)
-            enforce_dispatch_gate(
-                args, 'review-rounds', '第三轮独审',
-                f'两轮不过，砍范围换最简做法，另开新单（原单 {args.for_name} 返修链已有 {len(failed_prior)} 轮不可放行：{refs}）。',
-            )
+            print(f'提示：同一原单已有 {len(failed_prior)} 次不可放行，先确认是不是同一个 PR，是就换最简做法。', file=sys.stderr)
     if not prepare:
         if args.dry_run:
             print(format_preflow_checklist(preflow), file=sys.stderr, flush=True)

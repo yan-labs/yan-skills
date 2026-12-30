@@ -881,7 +881,7 @@ class SharedSlot(unittest.TestCase):
         self.assertFalse([s for s in notices if '排不下' in s], notices)
 
     def test_gate_rejection_stops_cleanly_without_retry(self):
-        # 真实 fleet-go 门禁拦截时（缺授权 / 自动派复核遇到快检红灯）：
+        # 真实 fleet-go 门禁拦截时（缺授权）：
         # fleet-flow 停在明确「派单被拦」状态、只通知一次、后续 tick 不无限重试，也不锁死共用资源。
         self.env.pop('FLOW_FAKE_CLOCK', None)
         self.env.pop('HOLD', None)

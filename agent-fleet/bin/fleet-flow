@@ -769,7 +769,7 @@ def tick(db, line, view=None, multi_line=False, dispatch=True):
                 sys.stderr.flush()
         except (OSError, subprocess.CalledProcessError) as error:
             stderr = error.stderr if isinstance(error, subprocess.CalledProcessError) else ''
-            if isinstance(error, subprocess.CalledProcessError) and 'FLEET_GATE_SKIP' in (stderr or ''):
+            if isinstance(error, subprocess.CalledProcessError) and '急用可设 FLEET_GATE_SKIP=' in (stderr or ''):
                 lines = [ln.strip() for ln in stderr.splitlines()
                          if ln.strip() and not ln.startswith(('选人：', '提示：', '修改后重跑：', '可复制修正命令：'))]
                 detail = ' '.join(lines).removeprefix('错误：')[:240]

@@ -1466,7 +1466,9 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     assert.equal(autoMeta.local_reason, '已在 Mini 本机运行');
     assert.doesNotMatch(readFileSync(autoBrief, 'utf8'), /本机执行偏差：已在 Mini 本机运行/);
     const autoMiniDeploy = rawSpawnSync(script, ['new', 'mini-auto-auth-check', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], { encoding: 'utf8', env: { ...env, FLEET_MACHINE: 'mini' }, input: '## 入口\n仓库: /tmp\n可写路径: /tmp/example\n' });
-    assert.equal(autoMiniDeploy.status, 0, autoMiniDeploy.stderr);
+    assert.equal(autoMiniDeploy.status, 1, autoMiniDeploy.stderr);
+    const autoMiniSkipped = rawSpawnSync(script, ['new', 'mini-auto-auth-check', '--to', 'gpt', '--action', '部署', '--goal', '上线', '--dry-run', '--no-lint'], { encoding: 'utf8', env: { ...env, FLEET_MACHINE: 'mini', FLEET_GATE_SKIP: '测试' }, input: '## 入口\n仓库: /tmp\n可写路径: /tmp/example\n' });
+    assert.equal(autoMiniSkipped.status, 0, autoMiniSkipped.stderr);
   });
   test('内建 review-panel 场景自动补只读授权且不自动误匹配普通派单', () => {
     const panel = run(['new', 'search-panel-usage', '--to', 'grok', '--scene', 'review-panel', '--goal', '评审团视角①：search-prod', '--body', '-', '--dry-run'], '## 入口\n仓库: /tmp\n当前卡点：索引器恢复协议反复返工\n');
@@ -1620,6 +1622,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
 
     // 1. 该拦的：--auth local + --action 或正文「动作:」含提交/推送/发布/部署
     for (const [label, extraArgs, input, expected] of [
+      ['叠加 paid 仍只含 local', ['--auth', 'local,paid', '--action', '提交 推送'], entry, /推送需/],
       ['--action 提交 推送', ['--auth', 'local', '--action', '提交 推送'], entry, /推送需/],
       ['--action 改代码 / 本地提交', ['--auth', 'local', '--action', '改代码 / 本地提交'], entry, /提交需 --auth local-commit/],
       ['--action 提交和推送', ['--auth', 'local', '--action', '提交和推送'], entry, /推送需/],
@@ -1788,7 +1791,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       assert.match(scoped.stdout, /AGENTS\.md/);
       assert.doesNotMatch(scoped.stdout, /CLAUDE\.md/);
     }
-    const incident = preview(repo, '处理告警并部署，核对已定决策');
+    const incident = preview(repo, '处理告警，核对已定决策');
     assert.equal(incident.status, 0, incident.stderr);
     for (const path of ['dev-workflow', 'alerts', 'decisions']) assert.ok(incident.stdout.includes(path + '.md'));
     writeFileSync(join(repo, 'AGENTS.override.md'), 'override fixture');

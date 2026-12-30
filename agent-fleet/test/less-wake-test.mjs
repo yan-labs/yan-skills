@@ -127,6 +127,11 @@ test('new blocks auth gaps, supports FLEET_GATE_SKIP, and respects negative boun
   assert.equal(readonlyNeg.status, 0, readonlyNeg.stderr);
   assert.doesNotMatch(readonlyNeg.stderr, /缺授权或动作声明/);
 
+  for (const body of ['部署、合并到环境分支、删除，仍只通知。', '部署、删除及付款属于受控动作。', '部署测试，不自动执行。']) {
+    const result = preview('修复流程', body, '修复、本地提交、推送功能分支并开 PR');
+    assert.equal(result.status, 0, result.stderr);
+  }
+
   // 否定边界与足够授权放行（含 --auth local-commit --action 推送 开 PR，不误拦）
   assert.equal(preview('不要推送、开 PR', '不合并、不部署。禁止推送和部署。核对部署脚本。').status, 0);
   assert.equal(preview('提交并推送', '开 PR，不合入。', '提交、推送并开 PR').status, 0);
