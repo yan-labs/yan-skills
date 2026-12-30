@@ -435,7 +435,12 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
   let lastSessionId = resume ?? null;
   const retryDelays = networkRetryDelays();
   const interruptions = interruptionRetries({ cwd, reportPath });
-  let networkRetries = 0;
+  let networkRetries = 0, capacityRetries = 0, capacityWaitMs = 0;
+  const capacityScale = Math.min(1, Math.max(0.000001, Number(process.env.FLEET_CAPACITY_TEST_SCALE) || 1));
+  const capacityLimit = 25 * 60_000 * capacityScale;
+  const capacityDelays = [1, 2, 4, 8, 10].map(n => n * 60_000 * capacityScale);
+  let retryWaiting = false, capacityBaseInput = null;
+  const retryMessages = [];
   let imageRecoveryCount = 0;
   let queryCount = 0;
   let workerTurn;
@@ -475,7 +480,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
     return entry && !entry.resolvedAt ? entry : null;
   };
   const setWaitState = (waiting, reason = null, extra = {}) => {
-    waitState = { waiting, reason };
+    waitState = { waiting, reason, ...(waiting && reason === 'capacity' ? { startedAt: Date.now() } : {}) };
     const metadata = { externalWait: waitState, waitMs: waitedMs, wakeCount, ...extra };
     patchPidRecord(runId, metadata);
     if (process.connected && process.env.FLEET_DETACHED_RUN_ID === runId) process.send?.({ sdkMetadata: metadata });
@@ -530,7 +535,9 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           const text = entry.type === 'ask'
             ? `子任务 ${entry.runId} 请求帮助（${entry.kind}）：\n${entry.text}\n用 fleet say ${entry.runId} "<答复>" --ask ${entry.id} 回复。`
             : entry.text;
-          if (!stopping() && (parked || pendingYield()?.type === 'park' || wakeAttempt)) {
+          if (!stopping() && retryWaiting) {
+            retryMessages.push(text);
+          } else if (!stopping() && (parked || pendingYield()?.type === 'park' || wakeAttempt)) {
             parkedMessages.push({ type: entry.type, text });
             wakeIdle?.();
           } else {
@@ -541,7 +548,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           log(`收到插话：${oneLine(text, 160)}`);
         } else if (entry.type === 'stop') {
           stopRequested = true;
-          if (parked) { wakeIdle?.(); return; }
+          if (parked || retryWaiting) { wakeIdle?.(); return; }
           if (seenResult) pendingAfterResult += 1;
           cancelCloseTimer();
           stream.push(STOP_USER_MESSAGE);
@@ -650,7 +657,10 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         if (message.message?.model === '<synthetic>') {
           syntheticErrors += 1;
           if (syntheticErrors > 1 || (message.error && hasRefusalOrAuthEvidence(message.error, message.message?.content))) preToolObserved = true;
-        } else assistantTurnMessages += 1;
+        } else {
+          assistantTurnMessages += 1;
+          if (!message.error) { capacityRetries = 0; capacityBaseInput = null; retryMessages.length = 0; }
+        }
         if (message.message?.model) resolved.actualModel = message.message.model;
         // The provider was contacted; no checkpoint replay is safe past here.
         if (wakeAttempt && providerRequestCount() > wakeAttempt.requestCount) flushWakeMessages();
@@ -831,7 +841,7 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
         startQuery('上一轮因单次输出长度上限中断。核对既有进展，只续写未完成部分；分段输出，不重复已经完成的外部操作，保留原授权、停止或拒绝决定。', lastSessionId);
         continue;
       }
-      if (!stopping() && networkRetries < retryDelays.length) {
+      if (!stopping()) {
         let netSignal = null;
         if (sdkError) {
           netSignal = classifyRunnerErrorChannel({
@@ -852,16 +862,26 @@ async function runTaskInner({ handoff, friendlyModel, prompt, cwd, config, maxTu
           });
         }
         const canRetryState = toolCalls === 0 || Boolean(lastSessionId);
-        if (netSignal && isTransientNetworkFailure(netSignal) && canRetryState) {
-          const delayMs = retryDelays[networkRetries++];
-          log(`[network-retry] 瞬时网络错误（${oneLine(netSignal.raw, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
+        const capacity = netSignal?.code === 'capacity' && !explicitRefusal && !pendingYield() && capacityWaitMs < capacityLimit;
+        if (canRetryState && (capacity || (networkRetries < retryDelays.length && netSignal && isTransientNetworkFailure(netSignal)))) {
+          const delayMs = capacity ? Math.min(capacityLimit - capacityWaitMs, capacityDelays[Math.min(capacityRetries++, capacityDelays.length - 1)] * (0.5 + Math.random())) : retryDelays[networkRetries++];
+          log(capacity ? `[capacity-retry] 限流，${Math.ceil(delayMs / 60000)} 分钟后续跑` : `[network-retry] 瞬时网络错误（${oneLine(netSignal.raw, 120)}），${delayMs}ms 后第 ${networkRetries}/${retryDelays.length} 次退避重试`);
+          const waitStart = Date.now();
+          if (capacity) { retryWaiting = true; setWaitState(true, 'capacity'); }
           await idle(delayMs);
+          if (capacity) { const elapsed = Date.now() - waitStart; capacityWaitMs += elapsed; waitedMs += elapsed; retryWaiting = false; setWaitState(false); }
           if (stopping()) {
             if (sdkError) throw sdkError;
             break;
           }
           const retrySession = toolCalls > 0 ? lastSessionId : currentSession;
-          const retryInput = toolCalls > 0 ? NETWORK_RETRY_CONTINUE_PROMPT : currentInput;
+          if (capacity && capacityBaseInput === null) capacityBaseInput = currentInput;
+          let retryInput = toolCalls > 0 ? (capacity ? '上一轮请求因限流中断。请检查当前状态与已完成进展，继续完成剩余任务，不要重复已完成的外部操作。' : NETWORK_RETRY_CONTINUE_PROMPT) : (capacity ? capacityBaseInput : currentInput);
+          if (capacity) {
+            const grants = liveAuth().meta?.grants;
+            if (!grants || grants.deploy_test || grants.deploy_prod) retryInput += '\n先读一遍线上现状和操作日志，核对已经做过什么，再动手。';
+            if (retryMessages.length) retryInput += `\n\n等待期间的插话：\n${retryMessages.join('\n')}`;
+          }
           finalResult = null;
           assistantText = { messageId: null, text: '' };
           startQuery(retryInput, retrySession);
