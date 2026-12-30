@@ -1477,7 +1477,7 @@ def wait_board_pair(root, options):
     anchor = option_value(options, '--anchor') or os.getenv('FLEET_ANCHOR')
     if anchor: rehang += ' --anchor ' + shlex.quote(anchor)
     lease = dict(owner=owner, pid=int.from_bytes(os.urandom(6), 'big')) if owner and owner == dispatch_owner() else None
-    probe = {'FLEET_WAIT_PROBE': '1', 'FLEET_WAIT_LEASE': str(lease['pid']) if lease else ''}
+    probe = {'FLEET_WAIT_PROBE': '1', 'FLEET_WAIT_SAY': '1', 'FLEET_WAIT_LEASE': str(lease['pid']) if lease else ''}
     if anchor: probe['FLEET_ANCHOR'] = anchor
     if lease:
         board_store(root, {0: ['board-listening', lease]})
@@ -1499,7 +1499,7 @@ def wait_board_pair(root, options):
                     root, 'wait', [*forwarded, '--quiet', '--timeout', f'{span}ms'], 12, probe=probe, snapshots=snapshots)):
                 try:
                     payload = json.loads(out)
-                    if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert', 'flow'):
+                    if code not in (0, 1) or payload.get('event') not in ('timeout', 'pending', 'terminal-ask', 'terminal', 'alert', 'flow', 'say-warning'):
                         raise ValueError('invalid listener output')
                     connected.add(side)
                     cursor = payload.get('cursor') or payload.get('receipt') or {}
@@ -1509,7 +1509,7 @@ def wait_board_pair(root, options):
                     notices.extend(line[7:] for line in err.splitlines() if line.startswith('排期提醒 >>'))
                     for event in payload['events']:
                         signal_ids = tuple(signal['id'] for signal in event.get('signals', []))
-                        events[(event['runId'], event['event'], signal_ids)] = event
+                        events[(event['runId'], event['event'], event.get('messageId'), signal_ids)] = event
                     if payload.get('cursor'):
                         receipts[side] = ['board-wait-cursor', dict(payload['cursor'], events=[])]
                     if payload.get('receipt'):
@@ -1526,7 +1526,7 @@ def wait_board_pair(root, options):
                     receipts.clear()
                     notices.clear()
                 ordered = sorted(events.values(), key=lambda item: item['event'] != 'pending')
-                if any(item['event'] != 'alert' for item in ordered):
+                if any(item['event'] not in ('alert', 'say-warning') for item in ordered):
                     for _, receipt in receipts.values():
                         receipt['delivered'] = True
                 else:
@@ -1551,8 +1551,8 @@ def wait_board_pair(root, options):
 
 
 def print_dispatch_event(event):
-    if event['event'] == 'flow':
-        print(event['summary'], file=sys.stderr)
+    if event['event'] in ('flow', 'say-warning'):
+        print(event['summary'], file=sys.stderr, flush=True)
         return
     if event['event'] == 'alert':
         print(f"项目告警：{event['summary']}", file=sys.stderr, flush=True)

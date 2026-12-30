@@ -1056,10 +1056,10 @@ export async function waitDispatches({ line, owner, timeout, interval = DEFAULT_
       const askMeta = {};
       active.clear();
       const rows = dispatchBoard({ line, owner, archives: false, alerts: candidates, listener, activeFiles: active });
-      const overdueMail = deferredMessages(Date.now(), { unackedOnly: true }).filter(mail => mail.echoWatch && mail.ageMs >= (Number(process.env.FLEET_SAY_WARNING_MS) || 270000));
+      const overdueMail = (!delegated || process.env.FLEET_WAIT_SAY === '1') ? deferredMessages(Date.now(), { unackedOnly: true }).filter(mail => mail.echoWatch && mail.ageMs >= (Number(process.env.FLEET_SAY_WARNING_MS) || 270000)) : [];
       for (const row of rows) {
-        if (!row.endedAt && !row.executionFinished) for (const mail of overdueMail.filter(mail => mail.runId === row.runId)) {
-          candidates.set(`alert:say:${mail.id}`, { id: row.id, runId: row.runId, name: row.name, event: 'say-warning', summary: `可能没收到：${row.name}，${mail.text.split('\n')[0].slice(0, 30)}` });
+        if (!row.endedAt && !row.executionFinished && !['parked', 'queued'].includes(row.executionStatus)) for (const mail of overdueMail.filter(mail => mail.runId === row.runId)) {
+          candidates.set(`alert:say:${mail.id}`, { id: row.id, runId: row.runId, name: row.name, messageId: mail.id, event: 'say-warning', summary: `可能没收到：${row.name}，${mail.text.split('\n')[0].slice(0, 30)}` });
         }
         if (!row.endedAt && !row.executionFinished && Date.now() >= (nextHeartbeat.get(row.runId) || 0)) {
           heartbeatWaiter(row.runId, dispatchSession());
