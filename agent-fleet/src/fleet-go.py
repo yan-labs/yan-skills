@@ -333,9 +333,12 @@ def store_grants(meta, action=None, *, review=None):
     if meta.get('neon_autocompact'):
         if meta.get('model') != 'apily-neon' or meta.get('bulk') or not meta.get('report'):
             raise ValueError('--neon-autocompact 仅用于有报告路径的单张 apily-neon 单')
-        if any(facts[key] for key in ('deploy_test', 'deploy_prod', 'paid')) or any(
-                re.search(r'发布|发版|部署|线上写|生产写|外部写|付费', action) for action in facts['actions']):
-            raise ValueError('发布、生产写入、外部写入和付费单禁止开启 --neon-autocompact')
+        parts = re.split(r'\s*[/、,，;；]\s*', action_text.strip())
+        safe = {'只读', '改代码', '本地提交', '推送', '推功能分支', '推送功能分支'}
+        if (not parts or any(part not in safe for part in parts)
+                or (set(meta.get('auth') or []) | set(meta.get('configured_auth') or [])) - {'review', 'readonly-web', 'local', 'local-commit'}):
+            raise ValueError('仅可为明确的只读、本地代码、提交或功能分支推送开启自动压缩')
+        facts['neon_safe_action'] = action_text
     facts.update(grant_scope(meta, facts['project_write']))
     # 版本号随事实变化递增：执行器每轮按最新版本判定，修订时正文与 grants 一起换代。
     prev = meta.get('grants') if isinstance(meta.get('grants'), dict) else {}
@@ -2703,6 +2706,8 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     if local_reason and on != 'local':
         print('提示：--local-reason 仅用于 --on local，已忽略。', file=sys.stderr)
     path, meta = locate(name)
+    if meta.get('neon_autocompact'):
+        store_grants(meta)
     if meta.get('scope_error'):
         raise ValueError(meta['scope_error'])
     require_deploy_target(meta.get('auth') or (), meta.get('deploy_target'), meta.get('project'), relaunch_name=name)
@@ -2997,7 +3002,7 @@ def relaunch(name, to=None, tier=None, fast=False, no_fast=False, luna=False, hi
     elif target == 'gpt' and selected != old_tier:
         meta['reroute_reason'] = f'relaunch:tier:{old_tier}->{selected}'
     print_route_line(requested_desc, actual_desc, gemini_fallback_reason)
-    if not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
+    if meta.get('neon_autocompact') or not isinstance(meta.get('grants'), dict) or meta['grants'].get('version') != GRANTS_VERSION:
         store_grants(meta)
     dispatch_gate(attempt, 'lint', lambda: launch(meta, resume_id, pending), category='preflight')
 
@@ -3559,6 +3564,7 @@ def amend(args):
             raise ValueError(authorization_hint(gaps))
     elif args.auth is not None:
         meta.pop('inferred_push', None)
+    if meta.get('neon_autocompact') and set(raw_auth) - {'review', 'readonly-web', 'local', 'local-commit'}: raise ValueError('该授权不允许自动压缩')
     auth, can_write, target = effective_authorization(
         raw_auth,
         review=bool(meta.get('review')),

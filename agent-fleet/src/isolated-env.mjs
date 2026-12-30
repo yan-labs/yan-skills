@@ -257,16 +257,17 @@ const EXECUTION_CRITICAL_ENV = [
 export function applyNeonCompaction(options, { friendlyModel, liveAuth, checkpointPath, cwd }) {
   if (liveAuth.initialMeta?.neon_autocompact !== true) return;
   const readBrief = () => {
-    const { grants } = liveAuth();
+    const { grants, meta } = liveAuth();
     if (friendlyModel !== 'apily-neon' || !checkpointPath || !grants || grants.legacy ||
         grants.deploy_test || grants.deploy_prod || grants.paid ||
-        grants.actions?.some(action => /发布|发版|部署|线上写|生产写|外部写|付费/.test(action))) {
+        !grants.neon_safe_action || grants.neon_safe_action !== (meta?.amended_action || meta?.last_action) ||
+        [...(meta?.auth || []), ...(meta?.configured_auth || [])].some(auth => !['review', 'readonly-web', 'local', 'local-commit'].includes(auth))) {
       throw new Error('本单授权或启动配置不允许 Neon 自动压缩');
     }
     return readFileSync(liveAuth.briefPath, 'utf8');
   };
   readBrief();
-  const rule = `每次写操作开始前、收到结果后立即更新检查点 ${checkpointPath}，记录目标、当前步骤、写入对象和结果，引用已有 ops-log 回执。压缩后以原 brief 的授权和红线为准，以检查点和 ops-log 核对写入状态。状态未知时先只读核实，禁止盲目重做。`;
+  const rule = `压缩后先检查 git 状态和工作树，再核对原 brief 和检查点，确认当前进度后继续。`;
   options.systemPrompt.append += `\n\n${rule}`;
   // Claude Code 2.1.352 reserves 20K from this window before testing its threshold.
   for (const env of [options.env, options.settings.env]) {

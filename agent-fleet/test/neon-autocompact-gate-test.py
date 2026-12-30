@@ -1,0 +1,35 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+GO = Path(__file__).resolve().parents[1] / 'src/fleet-go.py'
+
+class GateTest(unittest.TestCase):
+    def test_new_amend_relaunch(self):
+        with tempfile.TemporaryDirectory(prefix='compact-gate-') as tmp:
+            root = Path(tmp)
+            (root / 'bin').mkdir()
+            fleet = root / 'bin/fleet'
+            fleet.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo "[]"; fi\nexit 0\n')
+            fleet.chmod(0o755)
+            body = root / 'body.md'
+            body.write_text('隔离测试。\n')
+            env = dict(os.environ, HOME=tmp, FLEET_WATCH_DIR=str(root / 'watch'), TMPDIR=tmp, PATH=str(root / 'bin') + ':' + os.environ['PATH'])
+            env.pop('FLEET_DETACHED_RUN_ID', None)
+            def go(*args):
+                return subprocess.run(['python3', str(GO), *args], env=env, cwd=tmp, text=True, capture_output=True)
+            common = ['--to', 'gemini', '--model', 'apily-neon', '--xhigh', '--on', 'local', '--local-reason', 'test', '--scene', 'none', '--auth', 'review', '--goal', '验证', '--body', str(body), '--report', str(root / 'report.md'), '--neon-autocompact', '--no-lint']
+            for action in ('生产写入', '改代码 / 生产写入', '无法识别'):
+                self.assertNotEqual(go('new', 'bad', *common, '--action', action, '--dry-run').returncode, 0, action)
+            self.assertEqual(go('new', 'safe', *common, '--action', '只读', '--no-launch').returncode, 0)
+            self.assertNotEqual(go('amend', 'safe', '测试', '--action', '生产写入').returncode, 0)
+            self.assertNotEqual(go('amend', 'safe', '测试', '--action', '只读', '--auth', 'paid').returncode, 0)
+            meta_path = next((root / '.agent-fleet/reports').glob('*/safe.brief.json'))
+            meta = json.loads(meta_path.read_text()); meta['amended_action'] = '生产写入'
+            meta_path.write_text(json.dumps(meta, ensure_ascii=False))
+            self.assertNotEqual(go('relaunch', 'safe', '--new-session', '--on', 'local', '--local-reason', 'test').returncode, 0)
+
+if __name__ == '__main__': unittest.main()

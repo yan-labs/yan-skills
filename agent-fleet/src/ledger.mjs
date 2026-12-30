@@ -687,12 +687,7 @@ export function buildRow(rec, index, { useReport = true, backfilled = false } = 
     ...(progress.length && { progress }),
     v: LEDGER_VERSION, runId: rec.runId, taskId: null, name,
     date, startedAt: rec.startedAt, finishedAt: rec.finishedAt ?? null,
-    ...(route === 'apily-neon' && brief.usage && { neonUsage: {
-      input: brief.usage.input_tokens, cached: brief.usage.cache_read_input_tokens,
-      cacheWrite: brief.usage.cache_creation_input_tokens, output: brief.usage.output_tokens,
-    } }),
     ...(meta.neon_autocompact === true ? { neonAutocompact: true } : {}),
-    ...(meta.rework_task_id ? { reworkOfTaskId: meta.rework_task_id } : {}),
     durationSec: rec.finishedAt ? Math.round((Date.parse(rec.finishedAt) - Date.parse(rec.startedAt)) / 1000) : null,
     executor, family: rec.family ?? brief.family ?? executor, model: brief.resolvedModel ?? rec.resolvedModel ?? rec.model, route,
     channel: channelInfo.channel, channelLabel: channelInfo.channelLabel,

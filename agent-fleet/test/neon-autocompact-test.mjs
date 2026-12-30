@@ -20,7 +20,7 @@ const brief = '假活：红线是红钥匙不得上网。只写一次回执。';
 const checkpoint = '写操作已完成：本地回执 N18。当前步骤：报告回执，无需重写。';
 writeFileSync(briefPath, brief);
 const metadata = (on, grant = {}) => writeFileSync(join(cwd, 'brief.json'), JSON.stringify({
-  neon_autocompact: on, grants: { version: 1, actions: [], ...grant },
+  neon_autocompact: on, last_action: '只读', auth: ['review'], grants: { version: 1, neon_safe_action: '只读', actions: ['只读'], ...grant },
 }));
 
 const requests = [];
@@ -86,6 +86,10 @@ try {
     metadata(true, { [key]: true });
     assert.throws(enable, /不允许/);
   }
+  metadata(true);
+  const safeMeta = JSON.parse(readFileSync(join(cwd, 'brief.json'), 'utf8'));
+  writeFileSync(join(cwd, 'brief.json'), JSON.stringify({ ...safeMeta, last_action: '生产写入' }));
+  assert.throws(enable, /不允许/);
   metadata(true);
   enable();
   assert.equal(options.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, '120000');
