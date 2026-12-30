@@ -36,7 +36,7 @@ export async function runOpenCode({ prompt, cwd = process.cwd(), resume, opencod
     do {
       const args = ['run', '--standalone', '--auto', '--format', 'json', '--model', 'gpullm/deepseek'];
       if (sessionId) args.push('--session', sessionId);
-      args.push(next);
+      args.push(`工作目录：${workdir}\n所有新建和修改的文件只能在此目录内，报告路径除外。\n\n${next}`);
       child = spawn(opencodeBin, args, { cwd: workdir, env: executorEnv([]), stdio: ['ignore', 'pipe', 'pipe'] });
       process.send?.({ providerPid: child.pid });
       let buffer = '', parseError = null, segmentText = '', reportedError = null;
