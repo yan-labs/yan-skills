@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import shlex
 import signal
@@ -744,7 +745,8 @@ def print_dispatch_wake(run_id, signals, file=None, owner=None, line=None):
     for ask in signals:
         kind = ask.get('kind') or 'ask'
         text = (ask.get('text') or '').strip()
-        print(f"[agent-fleet] 未答 {kind} runId={run_id} askId={ask.get('id')}{(' ' + text) if text else ''}", file=out, flush=True)
+        tag = f"【提问超时 {int((ask.get('ageMs') or 0) // 60000)}m{' urgent' if ask.get('urgent') else ''}】" if ask.get('overdue') else ''
+        print(f"[agent-fleet] {tag}未答 {kind} runId={run_id} askId={ask.get('id')}{(' ' + text) if text else ''}", file=out, flush=True)
         print(f'回复：fleet say {run_id} "<答复>" --ask {ask.get("id")}', file=out, flush=True)
     print('本单仍在运行。答复后重挂（run_in_background:true）：', file=out, flush=True)
     rehang = f'fleet wait --owner {owner} --follow' if owner and owner != 'unknown' else (f'fleet wait --line {line}' if line and line != 'unknown' else f'fleet wait --any {run_id}')
@@ -808,7 +810,12 @@ print(json.dumps({'failureSignal':signal,'codexQuota':quota}))
     except Exception as error:
         print(f'警告：Mini 额度调遣令自动记账失败（{type(error).__name__}）。', file=sys.stderr)
 
+def guard_remote_mailbox(*, probe=False):
+    return runpy.run_path(str(Path(__file__).with_name('watch-store.py')))['guard_mailbox_write'](probe=probe)
+
+
 def wait_events(run, terminal):
+    guard_remote_mailbox()
     script = PATH_FIX + REMOTE_FLEET + '''import base64,json,pathlib,subprocess,sys
 binary, data = json.loads(base64.b64decode(sys.argv[1]))
 binary = remote_fleet(binary)
@@ -1028,7 +1035,7 @@ if not p['quiet']:
                     chunk['reports'].append(f'{ts} [report] {safe}'[:160])
         except OSError: pass
     # Only touch watch-store SQLite when terminal or an .asks file exists for this run.
-    if terminal or (runs/(run_id+'.asks')).is_file():
+    if p['mailbox'] and (terminal or (runs/(run_id+'.asks')).is_file()):
         try:
             sys.path.insert(0, str(fleet_root/'src'))
             ws=runpy.run_path(str(fleet_root/'src/watch-store.py'))
@@ -1112,6 +1119,7 @@ print(json.dumps({'row':output,'chunk':chunk,'events':events,'eventsOk':events_o
         'schedule': sys.argv[1:2] in (['wait'], ['wait-any']),
         'anchor': remote_path(option_value(sys.argv, '--anchor') or os.getenv('FLEET_ANCHOR', '')),
         'quiet': quiet,
+        'mailbox': not quiet and guard_remote_mailbox(probe=True),
         'report': remote_path(rec.get('report') or ''),
     }, timeout=timeout, kill_group=True)
     if p.returncode:
@@ -1375,6 +1383,7 @@ def dispatch_local_command(root, command, options):
 
 
 def dispatch_remote_command(args, probe=None, store_request=None):
+    guard_remote_mailbox()
     script = PATH_FIX + REMOTE_FLEET + """
 import base64,json,os,subprocess,sys
 binary,args,owner,line,since,probe,request=json.loads(base64.b64decode(sys.argv[1]))
@@ -1566,7 +1575,6 @@ def dispatch_board_command(args):
     if command == 'listening' and '--local' in options:
         owner = option_value(options, '--owner')
         if owner and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}', owner) and sorted(options) == sorted(['--local', '--owner', owner]):
-            import runpy
             store = runpy.run_path(str(root / 'src/watch-store.py'))
             print(json.dumps({'listening': store['request']('board-listening', {'owner': owner})}, separators=(',', ':')))
             return

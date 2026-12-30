@@ -156,12 +156,20 @@ export function repliedAskIds(getDeferred = deferredMessages) {
   return byRun;
 }
 
+export const askOverdueMs = (ask, { ordinaryMs, urgentMs } = {}) => ask?.urgent
+  ? (urgentMs ?? (Number(process.env.FLEET_ASK_URGENT_OVERDUE_MS) || 180_000))
+  : (ordinaryMs ?? (Number(process.env.FLEET_ASK_OVERDUE_MS) || 600_000));
+export const isAskOverdue = (ask, now = Date.now(), opts) => {
+  const at = typeof ask?.at === 'number' ? ask.at : Date.parse(ask?.at);
+  return Number.isFinite(at) && now - at >= askOverdueMs(ask, opts);
+};
+
 export function pendingRows() {
-  const replied = repliedAskIds();
+  const replied = repliedAskIds(), now = Date.now();
   return allPending().map(a => {
-    const ageMs = Math.max(0, Date.now() - Date.parse(a.at));
+    const ageMs = Math.max(0, now - Date.parse(a.at));
     const awaiting = replied.get(a.runId)?.has(a.id);
-    return { ...a, ageMs, status: awaiting ? 'awaiting-resume' : (ageMs >= 900000 ? 'overdue' : 'pending') };
+    return { ...a, ageMs, status: awaiting ? 'awaiting-resume' : (isAskOverdue(a, now) ? 'overdue' : 'pending') };
   });
 }
 

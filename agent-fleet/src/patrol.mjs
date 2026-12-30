@@ -8,8 +8,8 @@ import { finalizeDeadPidRecord, readPidRecord } from './pid.mjs';
 import { ensureTracking, isOrphan } from './waiters.mjs';
 import { health } from './health.mjs';
 import { duration, listOrphanJobs } from './yield.mjs';
-import { expireAsks, allPending } from './requests.mjs';
-import { pendingFor } from './requests.mjs';
+import { expireAsks, allPending, pendingFor, repliedAskIds, isAskOverdue } from './requests.mjs';
+import { boardStore } from './dispatch-board.mjs';
 import { runsDir } from './progress.mjs';
 import { queueAnomalies, formatAnomaly } from './queue-reroute.mjs';
 const read = p => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
@@ -42,13 +42,19 @@ if (args.includes('--summary')) {
     if (detached) reconcileDetached(detached);
     else { const pid = readPidRecord(r.runId); if (pid && !pid.finished) finalizeDeadPidRecord(r.runId, pid); }
   }
+  const now = Date.now(), replied = repliedAskIds(), liveStates = new Set(['running','queued','parked','waiting','abnormal']);
   const asks = allPending().map(a => {
     const run = read(join(runsDir(), `${a.runId}.json`));
-    const orphan = isOrphan(run);
-    return {...a, ageMs:Date.now()-Date.parse(a.at), orphan};
+    const awaiting = Boolean(replied.get(a.runId)?.has(a.id));
+    return {...a, ageMs: now - Date.parse(a.at), orphan: isOrphan(run), overdue: !awaiting && isAskOverdue(a, now), active: Boolean(run && liveStates.has(run.status))};
   }).sort((a,b)=>Number(b.kind === 'challenge') - Number(a.kind === 'challenge') || b.ageMs-a.ageMs);
+  const overdueActive = asks.filter(a => a.overdue && a.active);
+  const freshOverdue = overdueActive.length
+    ? new Set(boardStore('board-wait-cursor', { scope: 'patrol:overdue', since: 0, interval: 0, events: overdueActive.map(a => `ask-overdue:${a.runId}:${a.id}`) }))
+    : new Set();
+  const overdueAsks = overdueActive.filter(a => freshOverdue.has(`ask-overdue:${a.runId}:${a.id}`));
   const orphanJobs = listOrphanJobs();
-  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks, queue:queueAnomalies(), orphanJobs}, null, 2));
+  if (args.includes('--json')) console.log(JSON.stringify({jobs:rows, asks, overdueAsks, queue:queueAnomalies(), orphanJobs}, null, 2));
   else {
     for (const r of rows) {
       const base = ({active:'-', 'valid-wait':'等待', 'stale-wait':'检查等待', dead:'核对终态', 'no-progress':'检查进展', orphan:'核对创建方', 'queue-blocked':'排在不可用执行者上，核对改道', 'queue-stale':'排队超 15 分钟，查容量或改派'})[r.category];
@@ -60,7 +66,11 @@ if (args.includes('--summary')) {
     console.log('全机排队异常（零进展）:');
     for (const a of queue) console.log(formatAnomaly(a));
     console.log('未答 ask:');
-    for (const a of asks) console.log(`${a.kind === 'challenge' ? '[CHALLENGE] ' : ''}${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.ageMs>=900000?'overdue｜':''}${a.id}`);
+    for (const a of asks) console.log(`${a.kind === 'challenge' ? '[CHALLENGE] ' : ''}${a.runId}｜${Math.floor(a.ageMs/1000)}s｜${a.orphan ? 'orphan｜' : ''}${a.urgent ? 'urgent｜' : ''}${a.overdue ? 'overdue｜' : ''}${a.id}`);
+    if (overdueAsks.length) {
+      console.log('超时未答 ask（首次提醒）:');
+      for (const a of overdueAsks) console.log(`${a.urgent ? '[URGENT] ' : ''}${a.runId}｜${Math.floor(a.ageMs/60000)}m｜${a.kind}｜${a.id}`);
+    }
     if (orphanJobs.length) {
       console.log('孤儿后台作业（父单已结束、作业仍在跑）:');
       for (const o of orphanJobs) {
