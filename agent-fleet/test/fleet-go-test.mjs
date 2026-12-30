@@ -659,7 +659,6 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
       ['只读', '## 入口\n仓库：relative', []],
       ['只读', '## 入口\n仓库：/no-such-fake-repository', []],
       ['改代码', entry, ['--auth', 'review']],
-      ['付费', entry, []],
       ['', '', []],
     ]) {
       r = strict(action, body, opts);
@@ -668,6 +667,7 @@ with patch.dict(m.mini.os.environ, {'FLEET_MINI_HOSTNAME':'remote-host'}), patch
     }
     for (const [action, body, opts, pat] of [
       ['推送 / 部署', entry, ['--auth', 'local'], /部署需/],
+      ['付费', entry, [], /付费需/],
       ['发布', entry, ['--auth', 'local-commit'], /部署需/],
       ['上线', entry, ['--auth', 'local-commit'], /部署需/],
     ]) {
