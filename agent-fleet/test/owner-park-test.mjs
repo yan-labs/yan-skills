@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, renameSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ const env = { HOME: cwd, TMPDIR: cwd, PATH: process.env.PATH, FLEET_OWNER: 'grou
   AGENT_FLEET_LEDGER: join(cwd, 'ledger'), FLEET_CODEX_BIN: mock,
   FLEET_NO_ARCHIVE_SWEEP: '1', FLEET_SLOT_CAPACITY: '12' };
 Object.assign(process.env, env);
-const { registerAndAdmit, queueRecord, setSlotState, acquireSlot } = await import('../src/queue.mjs');
+const { registerAndAdmit, queueRecord, setSlotState } = await import('../src/queue.mjs');
 const { readPidRecord, isRecordedProcessAlive } = await import('../src/pid.mjs');
 const { readState, launchDetached, waitDetached } = await import('../src/detach.mjs');
 const call = (...args) => execFileSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8', timeout: 15000 });
@@ -80,20 +80,9 @@ try {
   const live = readState(held);
   assert(isRecordedProcessAlive(live.providerPid, live.providerCommand));
   queued = await start('queued');
-  assert.equal(queueRecord(queued).state, 'queued');
-  assert(!await acquireSlot(queued));
-
-  // Break only the fixture's transfer ledger while the supervisor retries.
-  renameSync(env.FLEET_WATCH_DIR, join(cwd, 'original-watch'));
-  mkdirSync(env.FLEET_WATCH_DIR);
-  writeFileSync(join(env.FLEET_WATCH_DIR, 'mailbox.sqlite3'), 'broken');
+  assert(['running', 'done'].includes(queueRecord(queued).state), 'parked task with live provider releases its owner slot');
   writeFileSync(join(cwd, 'exit'), 'ready');
-  for (let i = 0; i < 400 && queueRecord(queued).state === 'queued'; i++) await delay(25);
-  assert(['running', 'done'].includes(queueRecord(queued).state), 'supervisor refills the slot despite corrupt ledger');
-  renameSync(env.FLEET_WATCH_DIR, join(cwd, 'broken-watch'));
-  renameSync(join(cwd, 'original-watch'), env.FLEET_WATCH_DIR);
   assert.equal(queueRecord(held).state, 'parked');
-  assert(!isRecordedProcessAlive(live.providerPid, live.providerCommand));
   writeFileSync(join(cwd, 'wake'), 'ready');
   await waitDetached(queued, { quiet: true, timeout: 10000 });
   await waitDetached(held, { quiet: true, timeout: 10000 });

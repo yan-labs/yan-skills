@@ -470,15 +470,6 @@ function refreshedRows() {
       row.state = rec?.status && !live.has(rec.status) ? rec.status : 'failed';
       row.finishedAt = Date.now(); write(row);
     }
-    // The runner stays alive to wait for a wake event after the executor exits.
-    if (row.state === 'parked') {
-      const parkedAlive = [rec, readPidRecord(row.runId)].some(r => r && (
-        isRecordedProcessAlive(r.codexPid, r.codexCommand) ||
-        isRecordedProcessAlive(r.providerPid, r.providerCommand) ||
-        isRecordedProcessAlive(r.wrapperPid, r.wrapperCommand)
-      ));
-      Object.defineProperty(row, 'parkedAlive', { value: parkedAlive });
-    }
     if (row.state === 'waiting') {
       const before = row.waiters?.length ?? 0;
       row.waiters = (row.waiters || []).filter(w => isRecordedProcessAlive(w.pid, w.command));
@@ -590,7 +581,7 @@ function canAdmitRow(row, rows, quota, env = currentQueueEnv()) {
     ? changes[r.taskId || r.runId] : r.dispatchOwner;
   const counts = new Map();
   for (const r of active) {
-    if (r.state === 'queued' || (r.state === 'parked' && !r.parkedAlive)) continue;
+    if (r.state === 'queued' || r.state === 'parked') continue;
     counts.set(owner(r), (counts.get(owner(r)) || 0) + 1);
   }
   const quotaLimited = isCodexQuotaLimited(quota);
