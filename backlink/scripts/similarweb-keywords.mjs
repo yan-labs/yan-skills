@@ -269,7 +269,7 @@ try {
         selectedTab: document.querySelector('[role="tab"][aria-selected="true"]')?.innerText || null,
         loadingWitness: (() => {
           const watch = window.__keywordLoadWatch;
-          const type = ({ phraseMatch: 'Broad' })[${JSON.stringify(tab)}];
+          const type = ({ phraseMatch: 'Broad', relatedKeywords: 'Related' })[${JSON.stringify(tab)}];
           if (!watch || !type) return { observed: false, empty: false, response: false };
           const response = performance.getEntriesByType('resource').some(entry => {
             if (entry.startTime < watch.start || watch.emptyAt === null || entry.responseEnd < watch.emptyAt || entry.responseStatus !== 200) return false;
