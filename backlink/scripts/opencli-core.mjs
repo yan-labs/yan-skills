@@ -12,6 +12,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { ensurePanelGroup } from './lib-panel-group.mjs';
 import { compileEgoBatch, resolveBackend } from './ego-backend.mjs';
 import { readFileSync } from 'node:fs';
 import { appendFileSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -481,6 +482,7 @@ export function resolveBrowserWindowArgs(args, options = {}) {
 }
 
 export async function opencli(args, options = {}) {
+  ensurePanelGroup(args, options);
   let resolved = resolveBrowserWindowArgs(args, options);
   // Preserve the vendored window policy while translating the removed 1.x
   // positional session syntax at the actual 2.x CLI boundary.
