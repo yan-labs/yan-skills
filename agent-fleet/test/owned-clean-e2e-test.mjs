@@ -12,6 +12,9 @@ if (process.argv[2] === '__supervise') {
   const { supervise } = await import('../src/detach.mjs');
   await supervise(self, { heartbeatMs: 100 });
 } else if (process.argv[2] === 'execute') {
+  const unregistered = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
+  unregistered.unref();
+  writeFileSync(join(process.env.OWNED_TEST_ROOT, 'unregistered.pid'), String(unregistered.pid));
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { detached: true, stdio: 'ignore' });
   child.unref();
   writeFileSync(join(process.env.OWNED_TEST_ROOT, 'child.pid'), String(child.pid));
@@ -28,7 +31,7 @@ if (process.argv[2] === '__supervise') {
   for (const key of ['FLEET_SLOT_RUN_ID', 'FLEET_DETACHED_RUN_ID', 'FLEET_PARENT_RUN_ID', 'FLEET_DISPATCH_ATTEMPT', 'FLEET_DISPATCH_TASK']) delete process.env[key];
   const outsider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 10000)'], { stdio: 'ignore' });
   const outsiderExit = once(outsider, 'exit');
-  let childPid, runId;
+  let childPid, unregisteredPid, runId;
   try {
     const { launchDetached, waitDetached, readState } = await import('../src/detach.mjs');
     const report = join(root, 'report.md');
@@ -38,13 +41,17 @@ if (process.argv[2] === '__supervise') {
     const state = readState(runId);
     assert.equal(state.status, 'done');
     childPid = Number(readFileSync(join(root, 'child.pid'), 'utf8'));
+    unregisteredPid = Number(readFileSync(join(root, 'unregistered.pid'), 'utf8'));
     assert.throws(() => process.kill(childPid, 0), error => error.code === 'ESRCH');
+    assert.doesNotThrow(() => process.kill(unregisteredPid, 0), 'unregistered process in same group must survive');
     assert.equal(outsider.exitCode, null);
     const text = readFileSync(report, 'utf8');
     assert.match(text, /浏览器会话 fake-browser：仅登记，未关闭/);
     assert.match(text, /模拟器 00000000-0000-0000-0000-000000000001：仅登记，未关闭/);
     console.log('PASS detached task cleans registered process and lists resources without touching sibling');
   } finally {
+    if (!unregisteredPid && existsSync(join(root, 'unregistered.pid'))) unregisteredPid = Number(readFileSync(join(root, 'unregistered.pid'), 'utf8'));
+    if (unregisteredPid) { try { process.kill(unregisteredPid, 'SIGTERM'); } catch (err) { if (err.code !== 'ESRCH') throw err; } }
     if (runId) {
       const { cleanupOwnedProcesses } = await import('../src/owned-process.mjs');
       await cleanupOwnedProcesses(runId);

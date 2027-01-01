@@ -810,7 +810,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
     rec.exitCode = rec.verdict === 'ok' ? 0 : 1;
     const blocked = !!(pendingRestart && rec.rescue.alert) || rec.yield?.type === 'blocked' || rec.brief?.continueStop?.startsWith('受阻：');
     rec.status = stopping ? 'stopped' : blocked ? 'blocked' : rec.verdict === 'ok' ? 'done' : 'failed';
-    if (stopping || (!blocked && rec.verdict === 'ok' && rec.pending === 'none')) forceStop();
+    if (stopping) forceStop();
   } catch (err) {
     if (existsSync(stopPath(rec.runId))) stopping = true;
     if (child?.pid) forceStop();
