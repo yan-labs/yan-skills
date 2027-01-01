@@ -45,6 +45,7 @@ backlink/
 │   │                               extension then treats it as borrowed and the next isolated run opens a new
 │   │                               window on the main screen. See references/authorized-data-sources.md
 │   ├── lib-tools-share.mjs         ★ the ONE panel launcher
+│   ├── lib-panel-group.mjs         ★ scoped OpenCLI group lifecycle
 │   ├── tools-share-open.mjs        launch a tool by name; --goto for a deep link
 │   ├── tools-share-node.mjs        `list` a tool's nodes, read today's `quota` (both read-only) or `probe` them one by
 │   │                               one — each node is a DIFFERENT shared account, so a node

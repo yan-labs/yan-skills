@@ -93,7 +93,7 @@ Similarweb 给的是**总访问量**。同一个站两边差三倍以上是常�
 否则会得出「竞品比想象中弱」这种错误判断。绝不放进同一列。
 </division>
 <panel-launch>
-Use `node scripts/tools-share-open.mjs --tool semrush` or `--tool similarweb`; reuse the same session for a task and check the landed route, target and quota. Semrush organic estimates and Similarweb total visits have different denominators. Panel launch, node quotas, and the Semrush overview criteria: <ref file="references/data-source-operations.md"/>. Tool account and source details: <ref file="references/authorized-data-sources.md"/>.
+Panel scripts create and close their own OpenCLI group when `OPENCLI_GROUP` is unset; an existing group stays owned by its caller. Check panel login with `node scripts/tools-share-ensure-login.mjs check`; use `ensure` only with Chrome-autofilled credentials, and it stops on verification or missing fields. Use `node scripts/tools-share-open.mjs --tool semrush` or `--tool similarweb`; reuse the same session for a task and check the landed route, target and quota. Semrush organic estimates and Similarweb total visits have different denominators. Panel launch, node quotas, and the Semrush overview criteria: <ref file="references/data-source-operations.md"/>. Tool account and source details: <ref file="references/authorized-data-sources.md"/>.
 </panel-launch>
 </data-sources>
 

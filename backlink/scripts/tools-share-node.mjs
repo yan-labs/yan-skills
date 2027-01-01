@@ -69,6 +69,7 @@ import {
   scrub,
   TOOLS,
   toolsShareBlockReason,
+  toolsShareDashboardNeedsLogin,
 } from './lib-tools-share.mjs';
 
 // 每探测一个节点，lib-tools-share.mjs 里的 acquireToolsShareBrowserLocks() 都会给
@@ -156,13 +157,15 @@ async function ensurePanelRendered({ session, env, dashboardUrl, wait }) {
 
   const readPanel = () => evalPage(`(() => {
     const text = document.body.innerText.replace(/\\s+/g, ' ');
-    return JSON.stringify({ len: text.trim().length, hasCard: /打开/.test(text), url: location.href, title: document.title, bodyText: text.slice(0, 1000) });
+    return JSON.stringify({ len: text.trim().length, hasCard: /打开/.test(text), url: location.href, path: location.pathname, hashPath: location.hash.slice(1).split('?')[0], hasPassword: [...document.querySelectorAll('input[type=password]')].some(e => e.getClientRects().length), title: document.title, bodyText: text.slice(0, 1000) });
   })()`);
 
   const deadline = Date.now() + Math.max(60, Number(wait) * 4) * 1000;
   let seen = await readPanel();
   while (!seen.hasCard && Date.now() < deadline) {
-    if (/没有账号|去注册/.test(seen.bodyText || '')) throw new Error('Tools Share dashboard is not logged in.');
+    if (toolsShareDashboardNeedsLogin({ ...seen, text: seen.bodyText }) || toolsShareDashboardNeedsLogin({ path: seen.hashPath })) {
+      throw Object.assign(new Error('Tools Share dashboard is not logged in; run tools-share-ensure-login.mjs ensure.'), { code: 'TOOLS_SHARE_DASHBOARD_AUTH_REQUIRED' });
+    }
     const blocked = toolsShareBlockReason(seen);
     if (blocked) throw Object.assign(new Error(`${blocked}; stopped immediately without retrying.`), { code: 'TOOLS_SHARE_BLOCKED' });
     await evalPage('(() => { location.reload(); return JSON.stringify({ r: 1 }); })()').catch(() => {});

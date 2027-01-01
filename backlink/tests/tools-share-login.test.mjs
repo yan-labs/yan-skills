@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import { runLogin, inspectPanel } from '../scripts/tools-share-ensure-login.mjs';
+let reads = [];
+const notFilled = await runLogin({ mode: 'ensure', read: async submit => { reads.push(submit); return { stage: submit ? 'credentials-not-filled' : 'signed-out' }; } });
+assert.deepEqual(notFilled, { ok: false, stage: 'credentials-not-filled' });
+assert.deepEqual(reads, [false, true]);
+reads = [];
+assert.deepEqual(await runLogin({ mode: 'check', read: async submit => { reads.push(submit); return { stage: 'signed-out' }; } }), { ok: false, stage: 'signed-out' });
+assert.deepEqual(reads, [false]);
+let count = 0;
+assert.deepEqual(await runLogin({ mode: 'ensure', pause: async () => {}, read: async submit => ({ stage: submit ? 'submitted' : ++count === 1 ? 'signed-out' : 'logged-in' }) }), { ok: true, stage: 'logged-in' });
+console.log('tools-share login tests passed');
+
+let clicked = false;
+const user = { type: 'text', getClientRects: () => [1], matches: () => false };
+const password = { getClientRects: () => [1], matches: () => false, form: { querySelectorAll: () => [user], } };
+globalThis.location = { origin: 'https://example.invalid', protocol: 'https:' };
+globalThis.getComputedStyle = () => ({ visibility: 'visible' });
+globalThis.document = { body: { innerText: '' }, querySelectorAll: selector => selector === 'input[type="password"]' ? [password] : [] };
+assert.deepEqual(inspectPanel({ origin: 'https://example.invalid', submit: true }), { stage: 'credentials-not-filled' });
+assert.equal(clicked, false);

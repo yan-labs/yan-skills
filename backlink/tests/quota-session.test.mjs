@@ -113,6 +113,7 @@ function sessionUsedBy(relScript, args) {
       ...process.env,
       PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
       OPENCLI_STUB_LOG: log,
+      OPENCLI_GROUP: 'test-owned-group',
       // 测试不许写进真实的访问日志。桩的 stderr 是 `opencli stub` + 退出码 3，
       // 每跑一轮就往 ~/.opencli/logs/site-access.jsonl 里灌一批「失败」——
       // 实测 4 小时的日志里 220 条失败有 182 条是这个桩，真实故障只有 2 条。
