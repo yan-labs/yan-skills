@@ -362,7 +362,16 @@ try {
     })
     : null;
   launchError = error;
-  results.push({ status: 'unavailable', evidence: scene, error: { code: 'query_failed', message: redactSecrets(error.message) } });
+  const message = String(error?.message || error);
+  const requestedRoute = message.match(/requested route:\s*(\S+)/)?.[1];
+  const landedRoute = message.match(/landed route:\s*(\S+)/)?.[1];
+  const generatorRoute = /^\/digitalsuite\/acquisition\/findkeywords\/keyword-generator-tool\/(\d+)\/28d$/;
+  const requestedCountry = requestedRoute?.match(generatorRoute)?.[1];
+  const landedCountry = landedRoute?.match(generatorRoute)?.[1];
+  const countryRedirect = requestedCountry === country && landedCountry && landedCountry !== country;
+  results.push({ status: 'unavailable', evidence: scene, error: countryRedirect
+    ? { code: 'country_redirect', message: `请求国家库 ${country} 时页面跳转到国家库 ${landedCountry}；无法获取请求的国家数据，是否受账号限制或不支持尚未确认。` }
+    : { code: 'query_failed', message: redactSecrets(message) } });
 } finally {
   await launched?.releaseBrowserLocks?.();
   if (!flags['keep-open']) await closeSession(session);
