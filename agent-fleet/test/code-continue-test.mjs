@@ -1428,6 +1428,25 @@ console.log(JSON.stringify({type:'thread.started',thread_id:'exec-thread'}));
   writeFileSync(join(repo, 'local-file'), 'local'); git(['add', 'local-file']); git(['commit', '-m', 'local only']);
   const localCommit = git(['rev-parse', 'HEAD']).toString().trim();
   assert(continuationRules({ ...remoteState, report: completeReport.report + `\n提交 ${localCommit}` }, remoteBrief, scratch, { head: previousCommit }).some(x => x.includes('实现改动')));
+  // brief 只列根仓，子仓推送后根仓指针不变。仅在本地的完整提交仍应报缺。
+  const parent = join(scratch, 'parent');
+  execFileSync('git', ['init', parent], { stdio: 'pipe' });
+  const parentGit = args => execFileSync('git', args, { cwd: parent, stdio: 'pipe' });
+  parentGit(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-b', 'main', remote, 'fe-app-web']);
+  parentGit(['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'record submodule']);
+  const parentHead = parentGit(['rev-parse', 'HEAD']).toString().trim();
+  const child = join(parent, 'fe-app-web');
+  const childGit = args => execFileSync('git', args, { cwd: child, stdio: 'pipe' });
+  childGit(['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'child change']);
+  const childHead = childGit(['rev-parse', 'HEAD']).toString().trim();
+  const missingChild = () => continuationRules(
+    { ...carriedState, head: parentHead, report: completeReport.report + `\n提交 ${childHead}` },
+    `${commitBrief}\nworktree：${parent}`, parent, { head: parentHead },
+  ).includes('缺少实现改动和提交');
+  assert(missingChild(), '子仓只有本地提交时仍报缺');
+  childGit(['push', 'origin', 'HEAD:child-change']);
+  childGit(['update-ref', '-d', 'refs/remotes/origin/child-change']);
+  assert(!missingChild(), '子仓推送后应认出完整提交');
   const trackedReport = join(repo, 'report.md');
   writeFileSync(trackedReport, 'before');
   const reportState = readContinuationState(repo, trackedReport, '产物清单：\n- 报告：report.md\n');
