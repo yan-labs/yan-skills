@@ -22,6 +22,10 @@ try {
   assert.equal(cli.status, 0, cli.stderr);
   assert.equal(JSON.parse(cli.stdout).pid, first.pid);
   registerOwnedProcess(run, second.pid);
+  const resourceCli = (type, value) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/agent-fleet.mjs', import.meta.url)), 'resource', type, value], { env: { ...process.env, FLEET_SLOT_RUN_ID: run }, encoding: 'utf8' });
+  assert.equal(resourceCli('browser', 'fake-browser').status, 0);
+  assert.equal(resourceCli('simulator', '00000000-0000-0000-0000-000000000001').status, 0);
+  assert.notEqual(resourceCli('browser', '../foreign').status, 0);
   const secondRecord = join(dir, `${run}.owned-processes`, `${second.pid}.json`);
   const stale = JSON.parse(readFileSync(secondRecord, 'utf8'));
   stale.identity += ' changed';
@@ -31,6 +35,8 @@ try {
   assert.equal(first.signalCode, 'SIGTERM');
   assert.equal(second.exitCode, null);
   assert(notes.some(note => note.includes('身份已变化')));
+  assert(notes.includes('浏览器会话 fake-browser：仅登记，未关闭'));
+  assert(notes.includes('模拟器 00000000-0000-0000-0000-000000000001：仅登记，未关闭'));
 } finally {
   if (first.exitCode === null && first.signalCode === null) first.kill('SIGKILL');
   if (second.exitCode === null && second.signalCode === null) second.kill('SIGKILL');

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { registerOwnedProcess } from '../src/owned-process.mjs';
+import { registerOwnedProcess, registerListedResource } from '../src/owned-process.mjs';
 import { mainCommand } from '../src/standby.mjs';
 import { checkpointPrompt } from '../src/rescue.mjs';
 import { subscriptionClaude } from '../src/claude-sub.mjs';
@@ -109,6 +109,7 @@ const HELP_TEXT = `fleet ${PKG_VERSION} — 简短任务入口
   fleet adopt <旧棒runId>[,...]   新棒接管已结束旧棒的在途子单与未答求助（总管换棒时用）
   fleet handoff --next <第一动作> --file <五项交接单，≤2KB>
   fleet resource process <PID>   登记本单执行进程的子孙，结束时核对身份后停止
+  fleet resource browser <会话名>|simulator <UUID>   登记并在收单时列出，不关闭
   fleet bg [--ready-fd] [--run <runId>] -- <命令> [参数]
   本地条件：file:<路径> / run:<本机runId> / job:<jobId> / after:2m / at:<ISO时间> / reply / review
   all:/any: 后接条件 JSON 数组；cmd:<命令> 探测间隔至少 2 分钟。
@@ -1243,8 +1244,8 @@ async function main() {
         break;
       }
       case 'resource': {
-        if (rest.length !== 2 || rest[0] !== 'process') throw new Error('用法: fleet resource process <PID>');
-        console.log(JSON.stringify(registerOwnedProcess(currentRun(), rest[1])));
+        if (rest.length !== 2 || !['process', 'browser', 'simulator'].includes(rest[0])) throw new Error('用法: fleet resource process <PID>|browser <会话名>|simulator <UUID>');
+        console.log(JSON.stringify(rest[0] === 'process' ? registerOwnedProcess(currentRun(), rest[1]) : registerListedResource(currentRun(), rest[0], rest[1])));
         break;
       }
       case 'push-head': {

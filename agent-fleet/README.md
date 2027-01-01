@@ -122,7 +122,7 @@ node bin/agent-fleet.mjs list-models  # 只显示 present/missing，绝不打印
 
 依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm test:quick`、`pnpm test`），详见 [执行与运维细则](skill/references/operations.md)。本地假上游冒烟（`pnpm run smoke-test`）与安全回归（`pnpm run security-test`）均无需真实密钥。Apily 路由密钥放在 0600 权限的 `~/.config/agent-fleet/apily.env`。
 
-任务执行期间可用 `fleet resource process <PID>` 登记其执行进程的子孙。收单时核对登记的进程启动时间和程序名，只向匹配的 PID 发送终止信号；无法核对或未退出的进程写入残留清单。共享浏览器和模拟器进程不得登记。此命令不会自动发现脱组进程，也不登记浏览器会话或模拟器。
+任务执行期间可用 `fleet resource process <PID>` 登记其执行进程的子孙。收单时核对登记的进程启动时间和程序名，只向匹配的 PID 发送终止信号；无法核对或未退出的进程写入残留清单。共享浏览器和模拟器进程不得登记。脱组进程须在仍属于本单执行进程的子孙时登记，无法确认归属的不清理。用 `fleet resource browser <会话名>` 或 `fleet resource simulator <UUID>` 登记的浏览器会话和模拟器会列在残留清单中，不会被自动关闭。
 
 ## 底层 CLI 用法
 
