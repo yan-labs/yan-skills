@@ -120,6 +120,16 @@ function routeFor(seed) {
     + `?searchEngine=google&webSource=Total&isWWW=*&tab=${tab}&keyword=${encodeURIComponent(seed)}`;
 }
 
+// 路由与选中的标签都匹配时才读取表格；这仍不能证明加载已经完成。
+function matchesRequestedQuery(hash, selectedTab, seed, expectedTab, expectedCountry) {
+  const [path, query = ''] = String(hash || '').split('?');
+  const params = new URLSearchParams(query);
+  const labels = { phraseMatch: '语句匹配', relatedKeywords: '相关关键词', trending: '热门关键词', questions: '问题查询' };
+  return path.endsWith(`/keyword-generator-tool/${expectedCountry}/28d`)
+    && params.get('keyword') === seed && params.get('tab') === expectedTab
+    && String(selectedTab || '').trim().startsWith(labels[expectedTab] || '\u0000');
+}
+
 /** 页面自报的「显示的关键词总数」，用来判断读全了没有。 */
 function shownTotal(text) {
   const m = String(text).match(/([\d,.]+[KMB万]?)\s*\n\s*显示的关键词总数/);
@@ -184,6 +194,13 @@ if (flags['self-test']) {
   if (!decisionsOk) {
     throw new Error(`similarweb-keywords self-test failed [decideKeywordsScopeStatus]: ${JSON.stringify(decisions)}`);
   }
+  const testHash = '#/digitalsuite/acquisition/findkeywords/keyword-generator-tool/999/28d?tab=phraseMatch&keyword=ai%20api';
+  if (!matchesRequestedQuery(testHash, '语句匹配(10)', 'ai api', 'phraseMatch', '999')
+      || matchesRequestedQuery(testHash, '相关关键词(10)', 'ai api', 'phraseMatch', '999')
+      || matchesRequestedQuery(testHash, '语句匹配(10)', 'other', 'phraseMatch', '999')
+      || matchesRequestedQuery(testHash, '语句匹配(10)', 'ai api', 'phraseMatch', '643')) {
+    throw new Error('similarweb-keywords self-test failed [query binding]');
+  }
   console.log('similarweb-keywords self-test: PASS');
   process.exit(0);
 }
@@ -228,6 +245,8 @@ try {
       read: async () => {
         const cap = await evaluate(`(() => JSON.stringify({
         visibilityState: document.visibilityState,
+        hash: location.hash,
+        selectedTab: document.querySelector('[role="tab"][aria-selected="true"]')?.innerText || null,
         text: (document.body?.innerText || '').slice(0, 40000),
         cells: ${SW_KEYWORD_TABLE_CELLS},
       }))()`);
@@ -242,6 +261,7 @@ try {
       // 一格内容还在变时，两次读数的字符串就不相等，指纹不会稳，不需要另外
       // 单独去比行数。
       fingerprint: (cap) => {
+        if (!matchesRequestedQuery(cap?.hash, cap?.selectedTab, seed, tab, country)) return null;
         if (!cap?.cells?.rows?.length) return null;
         const parsed = deriveKeywordRows(cap.cells);
         return parsed.rows.length ? JSON.stringify(parsed) : null;
