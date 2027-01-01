@@ -2,6 +2,7 @@ import { deferredMessages } from './inbox.mjs';
 import { mainCommand } from './standby.mjs';
 import { notifySchedule } from './schedule.mjs';
 import { splitShortArgs } from './shortcuts.mjs';
+import { cleanupOwnedProcesses } from './owned-process.mjs';
 import { cleanupDesktop, prepareDesktopSnapshot } from './gemini-app.mjs';
 import { interruptionRetries } from './interruption.mjs';
 import { pushReceiptCount } from './code-continue.mjs';
@@ -809,7 +810,7 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
     rec.exitCode = rec.verdict === 'ok' ? 0 : 1;
     const blocked = !!(pendingRestart && rec.rescue.alert) || rec.yield?.type === 'blocked' || rec.brief?.continueStop?.startsWith('受阻：');
     rec.status = stopping ? 'stopped' : blocked ? 'blocked' : rec.verdict === 'ok' ? 'done' : 'failed';
-    if (stopping || (!blocked && rec.verdict === 'ok' && rec.pending === 'none')) forceStop();
+    if (stopping) forceStop();
   } catch (err) {
     if (existsSync(stopPath(rec.runId))) stopping = true;
     if (child?.pid) forceStop();
@@ -877,6 +878,17 @@ export async function supervise(cli, { heartbeatMs = 10_000, now = Date.now } = 
     if (rec.desktopReceipt) rec.desktopCleanup = 'pending';
     // 先回填报告供清理追加，等队列释放后再一次发布终态。
     backfillReport(rec);
+    try {
+      const notes = await cleanupOwnedProcesses(rec.runId);
+      if (notes.length) {
+        appendFileSync(rec.logPath, `[agent-fleet] 登记进程残留：${notes.join('；')}\n`);
+        appendResidual(rec, notes);
+      }
+    } catch (error) {
+      const note = '登记进程清理失败：' + redactEvidence(error.message);
+      appendFileSync(rec.logPath, `[agent-fleet] ${note}\n`);
+      appendResidual(rec, [note]);
+    }
     if (rec.desktopReceipt) {
       try {
         const removed = await cleanupDesktop(rec);
