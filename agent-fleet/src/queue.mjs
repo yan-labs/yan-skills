@@ -2,7 +2,7 @@
 import { closeSync, openSync, existsSync, linkSync, rmdirSync, statSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { once } from 'node:events';
-import { homedir, hostname } from 'node:os';
+import { homedir, hostname, loadavg } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -100,6 +100,7 @@ export function taskIdentity(rec) {
     ...(meta?.reroute_reason || rec.rerouteReason ? { rerouteReason: meta?.reroute_reason || rec.rerouteReason } : {}),
     dispatchOwner: rec.dispatchOwner || meta?.dispatch_owner || process.env.FLEET_OWNER,
     userNamedReason: meta?.user_named_reason?.trim() || rec.userNamedReason,
+    forceLoad: meta?.force_load === true || rec.forceLoad === true,
     priority: Boolean(rec.priority || meta?.urgent || /急|发版/.test(rec.name || meta?.name || '') ||
       /^# +.*(?:急|发版)/m.test(brief) || list.some(a => /发布|发版|部署/.test(a)) ||
       grants.some(a => a === 'deploy-prod' || a === 'deploy-test')),
@@ -568,8 +569,21 @@ function currentOwners(rows) {
   }
 }
 
+// Match the transport's Mini identification, including runs launched directly on Mini.
+function onMini() {
+  if (process.env.FLEET_MACHINE) return process.env.FLEET_MACHINE === 'mini';
+  let config = {};
+  try { config = JSON.parse(readFileSync(join(homedir(), '.agent-fleet', 'mini.json'), 'utf8')); } catch {}
+  const name = process.env.FLEET_MINI_HOSTNAME || config.hostname || '';
+  if (name && hostname().toLowerCase().split('.')[0] === name.toLowerCase().split('.')[0]) return true;
+  const remoteHome = process.env.FLEET_MINI_HOME || config.remote_home || '';
+  const localHome = process.env.FLEET_LOCAL_HOME || config.local_home || homedir();
+  if (!config.remote_home || !remoteHome || remoteHome !== localHome) return false;
+  try { return realpathSync(homedir()) === realpathSync(remoteHome); } catch { return false; }
+}
 const OWNER_LIMIT = 6;
 function canAdmitRow(row, rows, quota, env = currentQueueEnv()) {
+  const busy = onMini() && loadavg()[0] > 60;
   const active = rows.filter(r => live.has(r.state) && r.runId !== row.runId);
   const changes = currentOwners([...active, row]);
   const owner = r => Object.hasOwn(changes, r.taskId || r.runId)
@@ -580,7 +594,7 @@ function canAdmitRow(row, rows, quota, env = currentQueueEnv()) {
     counts.set(owner(r), (counts.get(owner(r)) || 0) + 1);
   }
   const quotaLimited = isCodexQuotaLimited(quota);
-  const eligible = r => (!owner(r) || r.userNamedReason || (counts.get(owner(r)) || 0) < OWNER_LIMIT) &&
+  const eligible = r => (!busy || r.forceLoad) && (!owner(r) || r.userNamedReason || (counts.get(owner(r)) || 0) < OWNER_LIMIT) &&
     (!r.after || !live.has(dependency(rows, r.after)?.state)) &&
     !(/^gpt-/.test(r.model) && quotaLimited) && !executorCapBusy(r, rows, env);
   if (!eligible(row)) return false;

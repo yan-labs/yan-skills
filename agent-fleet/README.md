@@ -122,6 +122,8 @@ node bin/agent-fleet.mjs list-models  # 只显示 present/missing，绝不打印
 
 依赖安装与升级一律用 `pnpm`（`pnpm run check-sdk`、`pnpm test:quick`、`pnpm test`），详见 [执行与运维细则](skill/references/operations.md)。本地假上游冒烟（`pnpm run smoke-test`）与安全回归（`pnpm run security-test`）均无需真实密钥。Apily 路由密钥放在 0600 权限的 `~/.config/agent-fleet/apily.env`。
 
+Mini 的一分钟负载超过 60 时，新任务进入现有队列，负载降至 60 或以下自动继续。急单可在 `fleet-go new` 加 `--force-load` 跳过负载门槛，其他队列限制仍生效。
+
 ## 底层 CLI 用法
 
 ```bash
