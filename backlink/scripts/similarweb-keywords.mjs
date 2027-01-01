@@ -97,14 +97,14 @@ const REQUESTED_WINDOW_SEG = '28d';
  *   - `blocked`：确认窗口不一致且没有接受放宽——立即（不等超时）判 scope-mismatch，
  *     词落进 unconfirmedRows，不进 rows。
  *   - `ok-window-fallback-accepted`：确认不一致，但显式接受了放宽。
- *   - `ok-unverified`：没有确认的不一致，但窗口读不到，或者加载指示器 DOM
- *     本次没有实测确认过（`loadingIndicatorUnverified` 恒为 true，直到有一次
- *     实测确认了这张页面具体用的加载指示器 class/属性为止）。
- *   - `ok`：理论上限——目前 loadingIndicatorUnverified 恒为 true，所以这一档
- *     暂时打不到，如实反映"这个维度还没被验证过"，不是 bug。
+ *   - `ok-unverified`：窗口或加载完成证据不足。
+ *   - `ok`：窗口匹配，并观察到表格消失和匹配查询的成功响应。
  */
-function decideKeywordsScopeStatus({ windowMatchesRequest, acceptWindowFallback: accept }) {
-  const loadingIndicatorUnverified = true;
+function hasLoadingEvidence(witness) {
+  return witness?.observed === true && witness?.empty === true && witness?.response === true;
+}
+
+function decideKeywordsScopeStatus({ windowMatchesRequest, acceptWindowFallback: accept, loadingIndicatorUnverified = true }) {
   if (windowMatchesRequest === false && !accept) {
     return { blocked: true, status: 'scope-mismatch' };
   }
@@ -118,6 +118,16 @@ function decideKeywordsScopeStatus({ windowMatchesRequest, acceptWindowFallback:
 function routeFor(seed) {
   return `${appOrigin}/#/digitalsuite/acquisition/findkeywords/keyword-generator-tool/${encodeURIComponent(country)}/28d`
     + `?searchEngine=google&webSource=Total&isWWW=*&tab=${tab}&keyword=${encodeURIComponent(seed)}`;
+}
+
+// 路由与选中的标签都匹配时才读取表格；这仍不能证明加载已经完成。
+function matchesRequestedQuery(hash, selectedTab, seed, expectedTab, expectedCountry) {
+  const [path, query = ''] = String(hash || '').split('?');
+  const params = new URLSearchParams(query);
+  const labels = { phraseMatch: '语句匹配', relatedKeywords: '相关关键词', trending: '热门关键词', questions: '问题查询' };
+  return path.endsWith(`/keyword-generator-tool/${expectedCountry}/28d`)
+    && params.get('keyword') === seed && params.get('tab') === expectedTab
+    && String(selectedTab || '').trim().startsWith(labels[expectedTab] || '\u0000');
 }
 
 /** 页面自报的「显示的关键词总数」，用来判断读全了没有。 */
@@ -173,16 +183,28 @@ if (flags['self-test']) {
     mismatchBlocked: decideKeywordsScopeStatus({ windowMatchesRequest: false, acceptWindowFallback: false }),
     mismatchAccepted: decideKeywordsScopeStatus({ windowMatchesRequest: false, acceptWindowFallback: true }),
     unverified: decideKeywordsScopeStatus({ windowMatchesRequest: null, acceptWindowFallback: false }),
+    verified: decideKeywordsScopeStatus({ windowMatchesRequest: true, acceptWindowFallback: false, loadingIndicatorUnverified: false }),
   };
   const decisionsOk =
-    // 窗口匹配，但 loadingIndicatorUnverified 恒为 true——目前不可能是纯 "ok"，
-    // 如实反映"这个维度还没被验证过"。
+    // 没有加载完成证据时不能返回 ok。
     decisions.matched.blocked === false && decisions.matched.status === 'ok-unverified'
     && decisions.mismatchBlocked.blocked === true && decisions.mismatchBlocked.status === 'scope-mismatch'
     && decisions.mismatchAccepted.blocked === false && decisions.mismatchAccepted.status === 'ok-window-fallback-accepted'
-    && decisions.unverified.blocked === false && decisions.unverified.status === 'ok-unverified';
+    && decisions.unverified.blocked === false && decisions.unverified.status === 'ok-unverified'
+    && decisions.verified.status === 'ok';
   if (!decisionsOk) {
     throw new Error(`similarweb-keywords self-test failed [decideKeywordsScopeStatus]: ${JSON.stringify(decisions)}`);
+  }
+  if (!hasLoadingEvidence({ observed: true, empty: true, response: true })
+      || hasLoadingEvidence({ observed: true, empty: false, response: true })
+      || hasLoadingEvidence({ observed: true, empty: true, response: false })
+      || hasLoadingEvidence(null)) throw new Error('similarweb-keywords self-test failed [loading evidence]');
+  const testHash = '#/digitalsuite/acquisition/findkeywords/keyword-generator-tool/999/28d?tab=phraseMatch&keyword=ai%20api';
+  if (!matchesRequestedQuery(testHash, '语句匹配(10)', 'ai api', 'phraseMatch', '999')
+      || matchesRequestedQuery(testHash, '相关关键词(10)', 'ai api', 'phraseMatch', '999')
+      || matchesRequestedQuery(testHash, '语句匹配(10)', 'other', 'phraseMatch', '999')
+      || matchesRequestedQuery(testHash, '语句匹配(10)', 'ai api', 'phraseMatch', '643')) {
+    throw new Error('similarweb-keywords self-test failed [query binding]');
   }
   console.log('similarweb-keywords self-test: PASS');
   process.exit(0);
@@ -223,11 +245,42 @@ try {
   for (const seed of seeds) {
     // hash 路由的 SPA：换 hash 不重载页面，深链之后必须等它自己渲染完。
     await launched.automationWindow?.ensureVisible('before-navigation');
+    // Install before navigation so a fast table removal is not missed during settle.
+    await evaluate(`(() => {
+      window.__keywordLoadWatch?.observer?.disconnect();
+      const watch = { start: performance.now(), emptyAt: null };
+      const seed = ${JSON.stringify(seed)};
+      const tab = ${JSON.stringify(tab)};
+      watch.observer = new MutationObserver(() => {
+        const params = new URLSearchParams(location.hash.split('?')[1] || '');
+        if (params.get('keyword') === seed && params.get('tab') === tab
+            && !document.querySelector('.swReactTable-column') && watch.emptyAt === null) watch.emptyAt = performance.now();
+      });
+      watch.observer.observe(document.documentElement, { childList: true, subtree: true });
+      window.__keywordLoadWatch = watch;
+      return JSON.stringify({ armed: true });
+    })()`);
     await gotoInTool(evaluate, routeFor(seed), settle);
     const settled = await captureStable({
       read: async () => {
         const cap = await evaluate(`(() => JSON.stringify({
         visibilityState: document.visibilityState,
+        hash: location.hash,
+        selectedTab: document.querySelector('[role="tab"][aria-selected="true"]')?.innerText || null,
+        loadingWitness: (() => {
+          const watch = window.__keywordLoadWatch;
+          const type = ({ phraseMatch: 'Broad', relatedKeywords: 'Related' })[${JSON.stringify(tab)}];
+          if (!watch || !type) return { observed: false, empty: false, response: false };
+          const response = performance.getEntriesByType('resource').some(entry => {
+            if (entry.startTime < watch.start || watch.emptyAt === null || entry.responseEnd < watch.emptyAt || entry.responseStatus !== 200) return false;
+            const url = new URL(entry.name);
+            return url.pathname === '/api/KeywordGenerator/google/suggest'
+              && url.searchParams.get('keyword') === ${JSON.stringify(seed)}
+              && url.searchParams.get('country') === ${JSON.stringify(country)}
+              && url.searchParams.get('type') === type;
+          });
+          return { observed: true, empty: watch.emptyAt !== null, response };
+        })(),
         text: (document.body?.innerText || '').slice(0, 40000),
         cells: ${SW_KEYWORD_TABLE_CELLS},
       }))()`);
@@ -242,6 +295,7 @@ try {
       // 一格内容还在变时，两次读数的字符串就不相等，指纹不会稳，不需要另外
       // 单独去比行数。
       fingerprint: (cap) => {
+        if (!matchesRequestedQuery(cap?.hash, cap?.selectedTab, seed, tab, country)) return null;
         if (!cap?.cells?.rows?.length) return null;
         const parsed = deriveKeywordRows(cap.cells);
         return parsed.rows.length ? JSON.stringify(parsed) : null;
@@ -251,13 +305,7 @@ try {
       // 的默认值**本身就是隐患（库的默认值以后变了，这里不会跟着报错，行为却
       // 悄悄变了）。至少连续两次行数与内容一致，才收下。
       //
-      // 「+ 无加载占位」（审计原话）本轮**没有**实现成硬性阻断条件：这张页面
-      // 用的加载指示器/骨架屏具体是什么 class、什么 aria 属性，本次审计没有
-      // 实测记录，本仓库现在也不能开浏览器去确认（另一个 checker 正在独占）。
-      // 硬编码一个没验证过的选择器风险是不对称的——猜错方向信号最多是「多一次
-      // 不知道」，但猜错"是否在加载"这个判据一旦选择器命中了不该命中的东西，
-      // 会让这张表永远等不到 stable，把所有正常查询都拖到超时，比现在的问题更糟。
-      // 留在待实测清单里，等有条件实测到具体 class/属性后再接进来。
+      // 表格稳定与加载证据独立记录；缺少证据时继续返回 ok-unverified。
       needed: 2,
       timeoutMs,
       intervalMs: Number(flags['stable-interval'] || 2.5) * 1000,
@@ -285,7 +333,9 @@ try {
     const windowLabel = findWindowLabel(lines);
     const windowCompare = compareWindowToRequest(windowLabel, REQUESTED_WINDOW_SEG);
     const windowUnverified = windowLabel === null || windowCompare.matches === null;
-    const decision = decideKeywordsScopeStatus({ windowMatchesRequest: windowCompare.matches, acceptWindowFallback });
+    const witness = settled.capture?.loadingWitness;
+    const loadingIndicatorUnverified = !hasLoadingEvidence(witness);
+    const decision = decideKeywordsScopeStatus({ windowMatchesRequest: windowCompare.matches, acceptWindowFallback, loadingIndicatorUnverified });
 
     // **2026-09-13 二次复核：确认窗口不一致时不能只打一行 stderr、词照样收下**——
     // 那仍然是"以为抓到了、其实没抓到"，大多数只看 `rows` 的消费代码不会去翻
@@ -338,11 +388,9 @@ try {
       windowActual: windowLabel,
       windowMatchesRequest: windowCompare.matches,
       windowUnverified,
-      // 同 similarweb-query.mjs 的理由：这张页面的加载指示器/骨架屏 DOM 本次
-      // 没有实测确认过（另一个 checker 正在独占浏览器），恒为 true，直到有
-      // 一次实测确认了具体 class/属性为止——不能因为"没测到加载中"就说成
-      // "确认没有"，见 decideKeywordsScopeStatus 顶部注释。
-      loadingIndicatorUnverified: true,
+      // 仅对实测过的标签和可观察到的表格消失、成功响应组合确认加载。
+      loadingIndicatorUnverified,
+      loadingWitness: witness || null,
     });
     if (total !== null && parsed.rows.length < total) {
       console.error(`[partial] ${seed}: 页面自报 ${total} 个词，本次只读到 ${parsed.rows.length} 个（当前页）。`);
@@ -373,6 +421,9 @@ try {
     ? { code: 'country_redirect', message: `请求国家库 ${country} 时页面跳转到国家库 ${landedCountry}；无法获取请求的国家数据，是否受账号限制或不支持尚未确认。` }
     : { code: 'query_failed', message: redactSecrets(message) } });
 } finally {
+  if (launched?.evalPage) {
+    try { await launched.evalPage("(() => { window.__keywordLoadWatch?.observer?.disconnect(); delete window.__keywordLoadWatch; return JSON.stringify({ cleaned: true }); })()"); } catch { /* Page may already be closed. */ }
+  }
   await launched?.releaseBrowserLocks?.();
   if (!flags['keep-open']) await closeSession(session);
 }
