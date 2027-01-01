@@ -244,7 +244,7 @@ const REPORTS = {
     needs: 'keyword',
     path: (t, db) => `/analytics/keywordmagic/?q=${encodeURIComponent(t)}${db ? `&db=${db}` : ''}&type=all&mode=0`,
     // 就绪判据认**表体**：列名在骨架阶段就挂出来了，认它等于在空表上解析。
-    ready: (t) => /(?:Page|页码)\s*[:：]/.test(t) || /未找到|No results|没有数据/.test(t),
+    ready: (t, target) => t.includes(target) && (/(?:Page|页码)\s*[:：]/.test(t) || /未找到|No results|没有数据|我们未能找到与您的请求相关的任何数据/.test(t)),
     cells: ARIA_GRID_CELLS,
     parse: parseKeywordMagic,
     paginated: true,
@@ -723,7 +723,7 @@ function looksEmpty(parsed) {
  * （见上面的 REPORTS），这里复用同一组词，用途不同——那边是入场券，这边是
  * 「空结果可以下结论」的依据。
  */
-const EMPTY_STATE_RENDERED = /未找到结果|未找到匹配|未找到|没有找到|没有数据|暂无数据|No results|No backlinks|No data|Nothing found/i;
+const EMPTY_STATE_RENDERED = /未找到结果|未找到匹配|未找到|没有找到|没有数据|暂无数据|我们未能找到与您的请求相关的任何数据|No results|No backlinks|No data|Nothing found/i;
 
 function isConfirmedEmpty(name, parsed, bodyText) {
   const noData = ['keyword-magic', 'referring-domains'].includes(name)
@@ -857,7 +857,15 @@ async function loadReport(url, spec, {
       },
       // 瞬时错误页要的是重载，不是更长的超时——立刻出让，别把 timeout 白烧完。
       abortIf: (cap) => Boolean(cap?.transient),
-      fingerprint: makeReportFingerprint({ isReady, parseText, target }),
+      fingerprint: (cap) => {
+        if (name === 'keyword-magic') {
+          try {
+            const landed = new URL(cap.landedUrl);
+            if (landed.pathname !== '/analytics/keywordmagic/' || landed.searchParams.get('q') !== target || landed.searchParams.get('db') !== db) return null;
+          } catch { return null; }
+        }
+        return makeReportFingerprint({ isReady, parseText, target })(cap);
+      },
       // 空结果不再靠「多读一次」确认——那由 makeReportFingerprint 的结构判据管。
       needed: 2,
       timeoutMs: timeout * 1000,
@@ -1601,6 +1609,12 @@ function parseBacklinksList(lines) {
 }
 
 if (flags['self-test']) {
+  const magicEmptyText = '关键词魔法工具:\nclaude api\n我们未能找到与您的请求相关的任何数据';
+  if (!REPORTS['keyword-magic'].ready(magicEmptyText, 'claude api') ||
+      REPORTS['keyword-magic'].ready(magicEmptyText, 'another seed') ||
+      !isConfirmedEmpty('keyword-magic', parseKeywordMagic([], null), magicEmptyText)) {
+    throw new Error('keyword-magic observed empty-state self-test failed');
+  }
   for (const [name, parse] of [['keyword-magic', parseKeywordMagic], ['referring-domains', parseReferringDomains]]) {
     for (const cells of [null, { headers: ['Keyword'], rows: [] }]) {
       const parsed = parse([], cells);
