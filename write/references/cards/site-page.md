@@ -1,6 +1,6 @@
 # 开工卡 · 站内 SEO 内容（工具首页、长尾内页、FAQ、title 与 description）
 
-适用：一页或一批站内页面的可见文案与 title、description，任何语言。文章类页面（blog、模型页、对比文）走 blog Skill；做哪些页、目标词由 rankup 给。
+适用：一页或一批站内页面的可见文案与 title、description，任何语言。文章类页面（blog、模型页、对比文，以及讲购买、接入、报错、选型的指南文章）走 blog Skill 的整合式写法；做哪些页、目标词由 rankup 给。
 
 ## 输入（缺的写「未提供」交回，不自己编）
 
