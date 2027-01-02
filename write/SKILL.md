@@ -40,7 +40,7 @@ metadata:
 | 小红书、口播稿、平台口径、传播与共鸣诊断 | `references/hooks-and-platforms.md` |
 | 带引用和来源的文章 | `references/sourced-article.md` |
 | 翻译、摘要、只调格式、公众号 HTML | `references/translate-and-format.md` |
-| 站内 blog、模型页、对比文 | 交 blog Skill |
+| 站内 blog、模型页、对比文、指南文章（购买、接入、报错、选型） | 交 blog Skill，按整合式写法：官方原话、视频、用户帖子加原文链接 |
 | 这页该不该做、目标词是什么 | 交 rankup |
 
 稿子要落到建在站点引擎上的站时，字段落点、写入与验收顺序见 `cards/site-page.md`「落稿与验收：有站点引擎时」：先过 check.py，再写入，再用引擎的预览和体检验收，三步都过才算交稿。
